@@ -20,6 +20,9 @@ import type * as ModeModule from '~/server/services/text-scan/mode';
 import type * as NotificationService from '~/server/services/notification.service';
 import { dbMock, loggingMock } from '~/__tests__/mocks';
 import { CrucibleSort, NotificationCategory } from '~/server/common/enums';
+import { imageNotRestrictedWhere } from '~/server/common/image-visibility';
+import { crucibleCoverListedWhere } from '~/server/services/crucible-visibility.sql';
+import { createCrucibleInputSchema } from '~/server/schema/crucible.schema';
 
 // `~/server/db/client` and `~/server/redis/client` are registered globally by the setup file
 // and reset per test file — see docs/testing/shared-module-mocks.md.
@@ -82,20 +85,22 @@ const { activateScheduledCrucibles, createCrucible, getCrucibles } = await impor
 // 24 hours is free and the split below is custom, so the customization fee is the whole setup cost.
 const SETUP_FEE = CRUCIBLE_PRIZE_CUSTOMIZATION_COST;
 
-const input = (overrides: Record<string, unknown> = {}) => ({
-  userId: 4,
-  name: 'Test Crucible',
-  description: 'A description',
-  coverImage: { url: '6a1c3f3d-29e5-49c1-816f-bfc0f7c5c900', width: 512, height: 704 },
-  nsfwLevel: 1,
-  entryFee: 100,
-  entryLimit: 1,
-  maxTotalEntries: undefined,
-  prizePositions: { '1': 70, '2': 30 },
-  duration: 24,
-  seededPrizePool: 0,
-  ...overrides,
-});
+const input = (overrides: Record<string, unknown> = {}) =>
+  ({
+    userId: 4,
+    name: 'Test Crucible',
+    description: 'A description',
+    coverImage: { url: '6a1c3f3d-29e5-49c1-816f-bfc0f7c5c900', width: 512, height: 704 },
+    nsfwLevel: 1,
+    entryFee: 100,
+    entryLimit: 1,
+    maxTotalEntries: undefined,
+    prizePositions: { '1': 70, '2': 30 },
+    duration: 24,
+    seededPrizePool: 0,
+    startingImageMode: 'flag',
+    ...overrides,
+  } as Parameters<typeof createCrucible>[0]);
 
 const balance = (amount: number) =>
   getUserBuzzAccount.mockResolvedValue([{ balance: amount, type: 'yellow' }]);
@@ -135,6 +140,25 @@ beforeEach(() => {
   crucibleDelete.mockResolvedValue({ id: 1 });
 });
 
+describe('createCrucible — a participation-banned moderator', () => {
+  it('is refused before anything is written or charged: the ban beats the moderator exemption', async () => {
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({
+      meta: { contestBanDetails: { bannedAt: '2026-11-28T00:00:00.000Z' } },
+    } as never);
+    await expect(createCrucible(input({ isModerator: true }))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(crucibleCreate).not.toHaveBeenCalled();
+    expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
+  });
+
+  it('control: a moderator without the ban creates one', async () => {
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ meta: {} } as never);
+    await createCrucible(input({ isModerator: true }));
+    expect(crucibleCreate).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('createCrucible — cover image', () => {
   it('stores the cover from the scanned upload path, not a row rated by the allowed levels', async () => {
     await createCrucible(input({ nsfwLevel: 31 }));
@@ -148,6 +172,11 @@ describe('createCrucible — cover image', () => {
     expect(dbMock.dbWrite.image.create).not.toHaveBeenCalled();
     const [{ data }] = crucibleCreate.mock.calls[0];
     expect(data).toMatchObject({ imageId: 99, nsfwLevel: 31 });
+  });
+
+  it("stores the host's banner layout", async () => {
+    await createCrucible(input({ bannerAbove: true }));
+    expect(storedData()).toMatchObject({ bannerAbove: true });
   });
 
   it('resolves the cover before any Buzz moves', async () => {
@@ -436,6 +465,53 @@ describe('createCrucible — resource requirements', () => {
 
     expect(crucibleCreate).toHaveBeenCalled();
   });
+
+  it('lets a video crucible require a music model', async () => {
+    modelVersionFindMany.mockResolvedValue([{ baseModel: 'ACE Audio' }]);
+
+    await createCrucible(
+      input({
+        contentType: MediaType.video,
+        allowedResources: [2727094],
+        allowedBaseModels: ['ACE Audio'],
+      })
+    );
+
+    expect(crucibleCreate).toHaveBeenCalled();
+  });
+
+  it('lets a video crucible require YuE2 and a YuE2 checkpoint', async () => {
+    modelVersionFindMany.mockResolvedValue([{ baseModel: 'YuE2' }]);
+    expect(createCrucibleInputSchema.shape.allowedBaseModels.safeParse(['YuE2']).success).toBe(
+      true
+    );
+
+    await createCrucible(
+      input({
+        contentType: MediaType.video,
+        allowedResources: [3337846],
+        allowedBaseModels: ['YuE2'],
+      })
+    );
+
+    expect(crucibleCreate).toHaveBeenCalled();
+  });
+
+  it('refuses YuE2 on an image crucible', async () => {
+    await expect(createCrucible(input({ allowedBaseModels: ['YuE2'] }))).rejects.toThrow(
+      /allowed base model must make images/
+    );
+    expect(crucibleCreate).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a music model on an image crucible', async () => {
+    modelVersionFindMany.mockResolvedValue([{ baseModel: 'ACE Audio' }]);
+
+    await expect(createCrucible(input({ allowedResources: [2727094] }))).rejects.toThrow(
+      /must make images/
+    );
+    expect(crucibleCreate).not.toHaveBeenCalled();
+  });
 });
 
 describe('createCrucible — base model requirements', () => {
@@ -684,12 +760,14 @@ describe('getCrucibles — browsing level', () => {
     expect(levels.image.nsfwLevel.in).toEqual(levels.nsfwLevel.in);
   });
 
-  it('lists only crucibles whose text and cover passed their scans, level or not', async () => {
+  it('lists only scanned crucibles, applying the shared cover rule and the base-model restriction, level or not', async () => {
     for (const browsingLevel of [undefined, 1]) {
       const where = await whereFor({ browsingLevel });
       expect(where.AND[0].AND[0]).toEqual({
         ingestion: CrucibleIngestionStatus.Scanned,
-        image: { ingestion: ImageIngestionStatus.Scanned },
+        image: {
+          AND: [crucibleCoverListedWhere, imageNotRestrictedWhere()],
+        },
       });
     }
   });
@@ -973,5 +1051,55 @@ describe('createCrucible — name and description', () => {
     await expect(createCrucible(input({ name: 'Fukushima', nsfwLevel: 1 }))).resolves.toMatchObject(
       { id: 1 }
     );
+  });
+});
+
+describe('createCrucible — starting images', () => {
+  const startingImage = { id: 99, url: 'u-99', width: 512, height: 512 };
+  beforeEach(() => {
+    dbMock.dbWrite.image.findMany.mockResolvedValue([
+      {
+        id: 99,
+        userId: 4,
+        url: 'u-99',
+        type: 'image',
+        width: 512,
+        height: 512,
+        nsfwLevel: 1,
+        ingestion: 'Scanned',
+        needsReview: null,
+        tosViolation: false,
+        minor: false,
+        poi: false,
+        acceptableMinor: false,
+        blockedFor: null,
+        modelRestricted: false,
+      },
+    ]);
+    dbMock.dbWrite.crucible.findMany.mockResolvedValue([]);
+  });
+
+  it('refuses starting images on a video crucible, before any money moves', async () => {
+    await expect(
+      createCrucible(input({ contentType: 'video', startingImages: [startingImage] }))
+    ).rejects.toThrow('image crucibles only');
+    expect(crucibleCreate).not.toHaveBeenCalled();
+  });
+
+  it('stores no check mode without starting images', async () => {
+    await createCrucible(input({ startingImageMode: 'enforce' }));
+    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBeNull();
+  });
+
+  it('takes no money and deletes the crucible when saving its starting images fails', async () => {
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      createCrucible(input({ startingImages: [startingImage], startingImageMode: 'enforce' }))
+    ).rejects.toThrow('db down');
+
+    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('enforce');
+    expect(crucibleDelete).toHaveBeenCalledWith({ where: { id: 1 } });
+    expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
   });
 });

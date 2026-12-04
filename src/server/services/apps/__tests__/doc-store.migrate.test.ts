@@ -238,4 +238,34 @@ describe('migrateDocuments', () => {
     expect([b?.data, b?.version]).toEqual([{ stars: 4 }, 2]);
     await assertUsageConsistent(h, app, NS_PROD);
   });
+
+  it('🔴 REINDEX: a stored value the newly declared type refuses gets no row, its other indexes do, and it is sampled index_value but not failed', async () => {
+    const app = freshApp('REINDEXVALUE');
+    const me = ctx(app, NS_PROD, ALICE);
+    const before: DocCollection = { name: 'tags', config: decl({ visibility: 'private' }) };
+    const after: DocCollection = {
+      name: 'tags',
+      config: decl({ visibility: 'private', indexes: { rank: 'number', label: 'string' } }),
+    };
+    await store.put(me, before, 'bad', { rank: 'high', label: 'lab-bad' });
+    await store.put(me, before, 'good', { rank: 7, label: 'lab-good' });
+    const r = await maint.migrateDocuments(app, after, () => null, { limit: 10, reindex: true });
+    // Reindexed, not failed: `failed` counts only rolled-back documents, so the run can complete.
+    expect([r.scanned, r.migrated, r.unchanged, r.failed, r.failures]).toEqual([
+      2,
+      0,
+      2,
+      0,
+      [{ scopeUid: ALICE, key: 'bad', code: 'index_value' }],
+    ]);
+    // Through the store's lists: the refused index has no row for `bad`, its other index does.
+    const keys = async (q: Parameters<DocStore['list']>[2]) =>
+      (await store.list(me, after, q)).items.map((d) => d.key);
+    expect(await keys({ sort: 'rank' })).toEqual(['good']);
+    expect(await keys({ sort: 'label' })).toEqual(['bad', 'good']);
+    expect(await keys({ where: { label: 'lab-bad' } })).toEqual(['bad']);
+    // The document itself is untouched.
+    const bad = await store.get(me, after, 'bad');
+    expect([bad?.data, bad?.version]).toEqual([{ rank: 'high', label: 'lab-bad' }, 1]);
+  });
 });

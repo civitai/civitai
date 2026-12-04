@@ -97,7 +97,8 @@ beforeAll(async () => {
   db.pg = await PGlite.create();
   await bootLabelStore(db.pg);
   await db.pg.exec(
-    `CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL, minor boolean NOT NULL DEFAULT false)`
+    // The label store fixture creates "Model" (id, minor, poi).
+    `ALTER TABLE "Model" ADD COLUMN "userId" int NOT NULL`
   );
 });
 

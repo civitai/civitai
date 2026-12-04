@@ -9,7 +9,11 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { getModelsWithVersions } from '~/server/services/model.service';
 import { runModelSearch } from '~/server/services/model-search.service';
-import { getImagesForModelVersionCache } from '~/server/services/image.service';
+import {
+  getImagesForModelVersionCache,
+  isShowcaseCacheImage,
+} from '~/server/services/image.service';
+import type * as ImageService from '~/server/services/image.service';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import type * as SystemCache from '~/server/services/system-cache';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -18,8 +22,8 @@ import type { NextApiRequest, NextApiResponse } from 'next';
  * Card images on the REST model routes (`/api/v1/models`, `/api/v1/models/{id}`, and the block
  * catalogs through `runModelSearch`) all come from `getModelsWithVersions`. They follow the
  * browsing-settings exclusions resolved at the request's level, also on a by-id lookup that skips
- * them for finding the model. Runs the real `getModelsRaw` and addon resolution over a stubbed
- * addon list.
+ * them for finding the model, except that an SFW image is held to the minor rule of the SFW levels.
+ * Runs the real `getModelsRaw` and addon resolution over a stubbed addon list.
  */
 
 const OWNER = 7;
@@ -32,7 +36,8 @@ const OTHER_TAG = 42;
 redisMock.redis.packed.get.mockImplementation(async () => null);
 redisMock.redis.packed.set.mockImplementation(async () => undefined);
 
-vi.mock('~/server/services/image.service', () => ({
+vi.mock('~/server/services/image.service', async (importOriginal) => ({
+  isShowcaseCacheImage: (await importOriginal<typeof ImageService>()).isShowcaseCacheImage,
   getImagesForModelVersion: vi.fn(),
   getImagesForModelVersionCache: vi.fn(),
   queueImageSearchIndexUpdate: vi.fn(),
@@ -181,7 +186,13 @@ vi.mock('~/server/services/generation/coverage-source', async (importOriginal) =
 
 const image = (
   id: number,
-  extra: { tags?: number[]; poi?: boolean; minor?: boolean; userId?: number } = {}
+  extra: {
+    tags?: number[];
+    poi?: boolean;
+    minor?: boolean;
+    userId?: number;
+    nsfwLevel?: number;
+  } = {}
 ) => ({
   id,
   userId: OWNER,
@@ -283,13 +294,15 @@ describe('REST card images and the browsing-settings exclusions', () => {
       ]);
     });
 
-    it('at every level (?nsfw=true), also drops the R+ tag and minor', async () => {
-      expect(await cardImages({ browsingLevel: allBrowsingLevelsFlag, user })).toEqual([1, 4]);
+    it('at every level (?nsfw=true), also drops the R+ tag, keeps the SFW minor image', async () => {
+      expect(await cardImages({ browsingLevel: allBrowsingLevelsFlag, user })).toEqual([1, 4, 5]);
     });
   });
 
   it('applies them on a by-id lookup that skips them for finding the model', async () => {
-    expect(await cardImages({ browsingLevel: allBrowsingLevelsFlag, byId: true })).toEqual([1, 4]);
+    expect(await cardImages({ browsingLevel: allBrowsingLevelsFlag, byId: true })).toEqual([
+      1, 4, 5,
+    ]);
   });
 
   it("applies a caller's own excluded tags too, with or without an addon rule", async () => {
@@ -321,6 +334,43 @@ describe('REST card images and the browsing-settings exclusions', () => {
   });
 });
 
+// A minor-flagged image is served only when rated PG or PG-13, at any request level, unless a rule
+// turns minor on at an SFW level; unrated or R+ ones never are. Same rule as /api/v1/model-versions
+// (#9876; it replaces #8798's request-level rule here).
+const MINOR_IMAGES = [
+  image(10, { minor: true, nsfwLevel: NsfwLevel.PG }),
+  image(11, { minor: true, nsfwLevel: NsfwLevel.PG13 }),
+  image(12, { minor: true, nsfwLevel: NsfwLevel.R }),
+  image(13, { minor: true, nsfwLevel: NsfwLevel.PG | NsfwLevel.R }),
+  image(14, { nsfwLevel: NsfwLevel.R }),
+  image(15, { minor: true, nsfwLevel: 0 }),
+];
+const serveMinorImages = (images = MINOR_IMAGES) =>
+  vi.mocked(getImagesForModelVersionCache).mockResolvedValue({
+    [VERSION]: { modelVersionId: VERSION, images },
+  } as never);
+
+describe('minor-flagged card images', () => {
+  beforeEach(() => {
+    serveMinorImages();
+  });
+
+  it.each([
+    ['a list lookup', false],
+    ['a by-id lookup', true],
+  ])('at every level, %s keeps SFW minor images and drops mature ones', async (_label, byId) => {
+    expect(await cardImages({ browsingLevel: allBrowsingLevelsFlag, byId })).toEqual([10, 11, 14]);
+  });
+
+  it('drops SFW minor images too when a rule turns minor on at an SFW level', async () => {
+    vi.mocked(getBrowsingSettingAddons).mockResolvedValue([
+      ...ADDONS,
+      { type: 'some', nsfwLevels: [NsfwLevel.PG13], disableMinor: true },
+    ]);
+    expect(await cardImages({ browsingLevel: allBrowsingLevelsFlag, byId: true })).toEqual([14]);
+  });
+});
+
 // `/api/v1/models` and the block catalogs serve through `runModelSearch`; `?nsfw=true` there widens
 // only the level filter on images, never the tag and flag exclusions.
 describe('the REST list and block catalogs (runModelSearch)', () => {
@@ -349,7 +399,23 @@ describe('the REST list and block catalogs (runModelSearch)', () => {
   ] as const)('?nsfw=true serves %s no excluded card image', async (_label, user) => {
     expect(
       await servedImages({ browsingLevel: allBrowsingLevelsFlag, nsfwImagePassthrough: true, user })
-    ).toEqual([1, 4]);
+    ).toEqual([1, 4, 5]);
+  });
+
+  it('?nsfw=true serves PG and PG-13 minor-flagged images and no mature one', async () => {
+    serveMinorImages();
+    expect(
+      await servedImages({ browsingLevel: allBrowsingLevelsFlag, nsfwImagePassthrough: true })
+    ).toEqual([10, 11, 14]);
+  });
+
+  // Pins the predicate the cache's appendFn applies, not the appendFn call itself.
+  it('isShowcaseCacheImage leaves mature minor-flagged images out at ?nsfw=true without an addon minor rule', async () => {
+    vi.mocked(getBrowsingSettingAddons).mockResolvedValue([]);
+    serveMinorImages(MINOR_IMAGES.filter(isShowcaseCacheImage));
+    expect(
+      await servedImages({ browsingLevel: allBrowsingLevelsFlag, nsfwImagePassthrough: true })
+    ).toEqual([10, 11, 14]);
   });
 
   it('the default request drops the every-level tag and poi', async () => {
@@ -409,14 +475,11 @@ describe('the REST handlers, for an anonymous caller', () => {
 
   it('GET /api/v1/models?nsfw=true', async () => {
     const body = await call('~/pages/api/v1/models/index', '/api/v1/models', { nsfw: 'true' });
-    expect(imageUrls(body.items.find((m: { id: number }) => m.id === MODEL))).toEqual(['u1', 'u4']);
-  });
-
-  it('GET /api/v1/models/{id}', async () => {
-    const body = await call('~/pages/api/v1/models/[id]', `/api/v1/models/${MODEL}`, {
-      id: String(MODEL),
-    });
-    expect(imageUrls(body)).toEqual(['u1', 'u4']);
+    expect(imageUrls(body.items.find((m: { id: number }) => m.id === MODEL))).toEqual([
+      'u1',
+      'u4',
+      'u5',
+    ]);
   });
 
   it('GET /api/v1/blocks/models, on a token whose ceiling is every level', async () => {
@@ -434,9 +497,16 @@ describe('the REST handlers, for an anonymous caller', () => {
       ctx: {},
       scopes: [],
       maxBrowsingLevel: allBrowsingLevelsFlag,
+      // The viewer at every level too: the route serves the viewer's level held to the
+      // domain, and a token without the claim fails closed to PG.
+      viewerBrowsingLevel: allBrowsingLevelsFlag,
       domain: 'red',
     };
     const body = await call('~/pages/api/v1/blocks/models', '/api/v1/blocks/models', {});
-    expect(imageUrls(body.items.find((m: { id: number }) => m.id === MODEL))).toEqual(['u1', 'u4']);
+    expect(imageUrls(body.items.find((m: { id: number }) => m.id === MODEL))).toEqual([
+      'u1',
+      'u4',
+      'u5',
+    ]);
   });
 });

@@ -1,19 +1,9 @@
 import { usePathname, useSearchParams } from 'next/navigation';
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useState,
-  useMemo,
-  useRef,
-} from 'react';
+import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useStorage } from '~/hooks/useStorage';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { TourSettingsSchema } from '~/server/schema/user.schema';
-import type { StepWithData } from '~/types/tour';
-import type { TourEndReason, TourTrigger } from '~/utils/faro/tour';
 import type { TourKey } from '~/components/Tours/tours';
 import { tourSteps } from '~/components/Tours/tours';
 import { trpc } from '~/utils/trpc';
@@ -21,63 +11,13 @@ import dynamic from 'next/dynamic';
 import type { StoreHelpers } from 'react-joyride';
 import { useMutateUserSettings } from '~/components/UserSettings/hooks';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
+import { TourContext } from '~/components/Tours/tour-context';
+import type { TourContextState, TourState } from '~/components/Tours/tour-context';
+
+export { useTourContext } from '~/components/Tours/tour-context';
+export type { TourState } from '~/components/Tours/tour-context';
 
 const LazyTours = dynamic(() => import('~/components/Tours/LazyTours'));
-
-export type TourState = {
-  running: boolean;
-  forceRun: boolean;
-  paused: boolean;
-  trigger: TourTrigger;
-  currentStep: number;
-  activeTour?: TourKey | null;
-  steps?: StepWithData[];
-  returnUrl?: string;
-  // The target selector of the step whose real control is currently disabled — not a bare
-  // boolean, so a step whose footer is hidden for an unrelated reason (e.g. the terms gate)
-  // never inherits another step's blocked state. `FormFooter`'s reporting effect stays mounted
-  // (see GenerationLayout's hidden footer slot) for the whole tour, so scoping by target is
-  // load-bearing, not cosmetic.
-  blockedTarget: string | null;
-};
-
-type TourContextState = TourState & {
-  runTour: (opts?: {
-    key?: TourKey;
-    step?: number;
-    forceRun?: boolean;
-    trigger?: TourTrigger;
-  }) => void;
-  pauseTour: () => void;
-  closeTour: (opts: { reason: TourEndReason }) => void;
-  setSteps: (steps: StepWithData[]) => void;
-  setBlockedTarget: (target: string | null) => void;
-  completed?: boolean;
-  run?: boolean;
-  helpers?: StoreHelpers | null;
-};
-
-const TourContext = createContext<TourContextState>({
-  running: false,
-  forceRun: false,
-  paused: false,
-  trigger: 'auto',
-  currentStep: 0,
-  blockedTarget: null,
-  runTour: () => null,
-  pauseTour: () => null,
-  closeTour: () => null,
-  setSteps: () => null,
-  setBlockedTarget: () => null,
-  steps: [],
-});
-
-export const useTourContext = () => {
-  const context = useContext(TourContext);
-  if (!context) throw new Error('useTourContext must be used within a TourProvider');
-
-  return context;
-};
 
 export function ToursProvider({ children }: { children: React.ReactNode }) {
   const currentUser = useCurrentUser();

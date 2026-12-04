@@ -42,11 +42,12 @@ vi.mock('~/server/services/cosmetic-phash.service', async (importOriginal) => ({
 import { submitCreatorShopItem, updateCreatorShopItem } from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { cosmeticCache } from '~/server/redis/caches';
 
 // Shop artwork is a bare upload key; this one's issue record names the creator (user 11).
 const ART_KEY = '1a2b3c4d-0000-4000-8000-0000000000bb';
 beforeEach(() => {
-  redisMock.sysRedis.mGet.mockResolvedValue(['11'] as never);
+  redisMock.redis.mGet.mockResolvedValue(['11'] as never);
 });
 dbMock.dbRead.cosmeticShopItem.findUnique.mockImplementation((...args: unknown[]) =>
   (mocks.shopItemFindUnique as (...a: unknown[]) => unknown)(...args)
@@ -188,5 +189,16 @@ describe('updateCreatorShopItem re-hashes swapped artwork', () => {
     await updateCreatorShopItem({ id: 42, userId: 11, price: 600 });
 
     expect(mocks.queueCosmeticPerceptualHash).not.toHaveBeenCalled();
+  });
+
+  // Every card wearing it reads the cosmetic's data through this cache.
+  it('refreshes the cached cosmetic when its content changes, not for a price change', async () => {
+    const refresh = vi.spyOn(cosmeticCache, 'refresh').mockResolvedValue(undefined as never);
+    await updateCreatorShopItem({ id: 42, userId: 11, price: 600 });
+    expect(refresh).not.toHaveBeenCalled();
+
+    await updateCreatorShopItem({ id: 42, userId: 11, imageUrl: ART_KEY, rightsAffirmed: true });
+    expect(refresh).toHaveBeenCalledExactlyOnceWith([7]);
+    refresh.mockRestore();
   });
 });

@@ -40,7 +40,7 @@ const autoMuteTags = ['Impersonating Civitai Staff'];
 const log = createLogger(jobName, 'blue');
 const logAx = (data: MixedObject) => {
   log(data);
-  logToAxiom({ name: jobName, type: 'error', ...data }, 'webhooks').catch();
+  logToAxiom({ name: jobName, type: 'error', ...data }, 'webhooks');
 };
 
 const tracker = new Tracker();
@@ -204,7 +204,7 @@ type RedisDisabledType = {
   [K in AllModKeys]?: boolean;
 };
 
-function hasIssue(
+export function hasIssue(
   text: string | null,
   modWordBlocklist: ModWordBlocklist,
   modURLBlocklist: ModWordBlocklist,
@@ -216,13 +216,15 @@ function hasIssue(
   // special handling for repetitive Collection data
   if (type === 'Collection') {
     // name
-    if (['Bookmarked Articles', 'Liked Models', 'Bookmarked Model'].includes(text)) return false;
+    if (['Bookmarked Articles', 'Liked Models', 'Bookmarked Model', 'Liked Songs'].includes(text))
+      return false;
     // description
     if (
       [
         'Your bookmarked articles will appear in this collection.',
         'Your liked models will appear in this collection.',
         'Your bookmarked model will appear in this collection.',
+        'Your liked songs will appear in this collection.',
       ].includes(text)
     )
       return false;

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { omit } from 'lodash-es';
 import { DEFAULT_CANVAS } from '~/components/Cosmetics/EventDecoration/event-decoration-placement';
 import type { CosmeticEntity } from '~/shared/utils/prisma/enums';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
@@ -32,6 +33,7 @@ import {
 import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
 import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
 import { getEntityOwnerId } from '~/server/services/entity-owner.service';
+import { takeOffEventHats } from '~/server/services/event-hat-removal.sql';
 import {
   WITHHELD_COSMETIC_ERROR,
   getWithheldCosmeticIds,
@@ -76,6 +78,15 @@ export async function getCosmeticDetail({ id }: GetByIdInput) {
   });
 
   return cosmetic;
+}
+
+/** A cosmetic's shop items, for the editor: a creator's item in any of them is edited through it. */
+export function getCosmeticShopItemStatuses({ id }: GetByIdInput) {
+  return dbRead.cosmeticShopItem.findMany({
+    where: { cosmeticId: id },
+    select: { id: true, status: true },
+    orderBy: { id: 'asc' },
+  });
 }
 
 export async function getStickerCosmetics({ ids }: GetStickerCosmeticsInput) {
@@ -177,6 +188,14 @@ export async function getOwnedStickerCosmetics(userId: number) {
   return getStickerCosmetics({ ids });
 }
 
+/** A cosmetic's claim window is open: both ends set, and now strictly between them. */
+export function isCosmeticWindowOpen(cosmetic: {
+  availableStart: Date | null;
+  availableEnd: Date | null;
+}) {
+  return dayjs().isBetween(cosmetic.availableStart, cosmetic.availableEnd);
+}
+
 export async function isCosmeticAvailable(id: number, userId?: number) {
   const cosmetic = await dbRead.cosmetic.findUnique({
     where: { id },
@@ -184,18 +203,21 @@ export async function isCosmeticAvailable(id: number, userId?: number) {
   });
   if (!cosmetic) throw new Error("That cosmetic doesn't exist");
 
-  if (!dayjs().isBetween(cosmetic.availableStart, cosmetic.availableEnd)) return false;
+  if (!isCosmeticWindowOpen(cosmetic)) return false;
   else if (cosmetic.availableQuery) {
     if (!userId) return false;
-
-    // If the cosmetic has a query, check if the user is eligible
-    const result = await dbRead.$queryRawUnsafe<{ available: boolean }[]>(
-      cosmetic.availableQuery.replace(/\$\{userId\}/g, `${userId}`)
-    );
-    if (!result[0].available) return false;
+    if (!(await cosmeticQueryPasses(cosmetic.availableQuery, userId))) return false;
   }
 
   return true;
+}
+
+/** Runs a cosmetic's `availableQuery` for a user. */
+export async function cosmeticQueryPasses(query: string, userId: number) {
+  const result = await dbRead.$queryRawUnsafe<{ available: boolean }[]>(
+    query.replace(/\$\{userId\}/g, `${userId}`)
+  );
+  return !!result[0]?.available;
 }
 
 export const getPaginatedCosmetics = async (input: GetPaginatedCosmeticsInput) => {
@@ -203,7 +225,11 @@ export const getPaginatedCosmetics = async (input: GetPaginatedCosmeticsInput) =
   const { take, skip } = getPagination(limit, page);
 
   const where: Prisma.CosmeticFindManyArgs['where'] = {};
-  if (input.name) where.name = { contains: input.name, mode: 'insensitive' };
+  const search = input.name?.trim();
+  if (search) {
+    const byName = { name: { contains: search, mode: 'insensitive' as const } };
+    where.OR = /^\d{1,9}$/.test(search) ? [byName, { id: Number(search) }] : [byName];
+  }
   if (input.types && input.types.length) where.type = { in: input.types };
   const items = await dbRead.cosmetic.findMany({
     where,
@@ -398,6 +424,17 @@ export async function unequipCosmetic({
   return updated;
 }
 
+/** Takes every hat of `event` the user has on their content off it. */
+export async function unequipEventHats({ userId, event }: { userId: number; event: string }) {
+  const takenOff = await takeOffEventHats(dbWrite, { userId, event });
+  if (takenOff.length)
+    await afterHoldingsRemoved(
+      [userId],
+      takenOff.map(({ data, ...hat }) => ({ ...hat, cosmetic: { data } }))
+    );
+  return { removed: takenOff.length };
+}
+
 export async function getCosmeticsForEntity({
   ids,
   entity,
@@ -582,7 +619,7 @@ async function refreshEntityDecorationCaches(type: CosmeticEntity, ids: number[]
   await eventDecorationEntityCaches[type].refresh(ids);
 }
 
-function asObject(value: unknown): Record<string, unknown> {
+export function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
@@ -1017,29 +1054,103 @@ export async function createCosmetic(data: Prisma.CosmeticUncheckedCreateInput) 
   return cosmetic;
 }
 
-export async function updateCosmetic({
-  id,
-  data,
-}: {
-  id: number;
-  data: Prisma.CosmeticUncheckedUpdateInput;
-}) {
+/** All a catalog edit may change on a creator's shop cosmetic. */
+const CREATOR_SHOP_COSMETIC_CATALOG_FIELDS = ['availableStart', 'availableEnd'];
+
+/** True for a creator's cosmetic that has a shop item; `c` is the "Cosmetic" row. */
+export const isCreatorShopCosmeticSql = Prisma.sql`(c."createdById" IS NOT NULL
+  AND EXISTS (SELECT 1 FROM "CosmeticShopItem" s WHERE s."cosmeticId" = c.id))`;
+
+/**
+ * A creator's cosmetic with a shop item, in any status, changes through `updateCreatorShopItem`, which
+ * writes the item's history. The catalog routes (the cosmetic editor, the REST `cosmetic.update` and
+ * `upsertCosmetic`) may change only its availability window.
+ */
+export async function assertCatalogMayEdit(
+  id: number,
+  fields: string[],
+  client: Prisma.TransactionClient = dbWrite
+) {
+  const locked = fields.filter((field) => !CREATOR_SHOP_COSMETIC_CATALOG_FIELDS.includes(field));
+  if (!locked.length) return;
+  const [creatorItem] = await client.$queryRaw<{ id: number }[]>`
+    SELECT c.id FROM "Cosmetic" c
+    WHERE c.id = ${id} AND ${isCreatorShopCosmeticSql}
+  `;
+  if (creatorItem)
+    throw throwBadRequestError(
+      `This creator cosmetic changes through its shop item; only its availability window can change here (not ${locked.join(
+        ', '
+      )})`
+    );
+}
+
+/** `data` with the `unset` keys dropped and `set` merged in key by key, so keys a caller never sent survive. */
+export const mergedCosmeticDataSql = (
+  data: Prisma.Sql,
+  set: Record<string, unknown>,
+  unset: string[]
+) => Prisma.sql`(CASE WHEN jsonb_typeof(${data}) = 'object' THEN ${data} ELSE '{}'::jsonb END
+  - ${unset}::text[]) || ${JSON.stringify(set)}::jsonb`;
+
+/**
+ * The update behind the REST `cosmetic.update` and `upsertCosmetic`. A `data` it is given merges into
+ * the stored one key by key, and `unsetData` drops keys, so keys the caller never sent survive.
+ */
+export async function updateCosmetic(
+  {
+    id,
+    data: { data: dataSet, ...columns },
+    unsetData = [],
+  }: {
+    id: number;
+    data: Prisma.CosmeticUncheckedUpdateInput;
+    unsetData?: string[];
+  },
+  {
+    queueHash = queueCosmeticPerceptualHash,
+  }: { queueHash?: typeof queueCosmeticPerceptualHash } = {}
+) {
+  const touchesData = dataSet !== undefined || unsetData.length > 0;
+  const fields = [
+    ...Object.keys(columns).filter((key) => columns[key as keyof typeof columns] !== undefined),
+    ...(touchesData ? ['data'] : []),
+  ];
   const existing = await dbWrite.cosmetic.findUnique({
     where: { id },
     select: { type: true, data: true },
   });
+  const set = asObject(dataSet);
+  const merged = touchesData
+    ? omit({ ...asObject(existing?.data), ...set }, unsetData)
+    : existing?.data;
   await validateStickerCosmetic({
     id,
-    type: (data.type as CosmeticType | undefined) ?? existing?.type,
-    data: data.data ?? existing?.data,
+    type: (columns.type as CosmeticType | undefined) ?? existing?.type,
+    data: merged,
   });
 
-  const previous = data.data !== undefined ? await getCosmeticDetail({ id }) : undefined;
-  const cosmetic = await dbWrite.cosmetic.update({ where: { id }, data });
+  const cosmetic = await dbWrite.$transaction(async (tx) => {
+    // Locking the row makes a shop item created now wait for this edit (its foreign key shares the
+    // lock), so the check below cannot miss it.
+    await tx.$queryRaw`SELECT id FROM "Cosmetic" WHERE id = ${id} FOR UPDATE`;
+    await assertCatalogMayEdit(id, fields, tx);
+    if (touchesData)
+      await tx.$queryRaw`
+        UPDATE "Cosmetic"
+        SET data = ${mergedCosmeticDataSql(Prisma.raw('data'), set, unsetData)}
+        WHERE id = ${id}
+        RETURNING id
+      `;
+    return tx.cosmetic.update({ where: { id }, data: columns });
+  });
+  await cosmeticCache.refresh([id]);
+  if (isWornOnContent(cosmetic.type, cosmetic.data))
+    await refreshCosmeticWearers(id, cosmetic.data);
 
   const url = getCosmeticArtworkUrl(cosmetic.data);
-  if (previous && url && url !== getCosmeticArtworkUrl(previous.data)) {
-    queueCosmeticPerceptualHash({ id: cosmetic.id, url });
+  if (touchesData && url && url !== getCosmeticArtworkUrl(existing?.data)) {
+    queueHash({ id: cosmetic.id, url });
   }
 
   return cosmetic;
@@ -1080,22 +1191,40 @@ export async function updateEventHatFit({ id, fit }: UpdateEventHatFitInput) {
   `;
   if (!updated) throw throwBadRequestError('Only an event hat has a fit to edit');
 
+  await cosmeticCache.refresh([id]);
+  await refreshCosmeticWearers(id, updated.data);
+  return { id, data: updated.data };
+}
+
+/**
+ * The frame and event decoration caches copy a cosmetic's name and data onto each entity wearing it,
+ * for a day; after such a cosmetic changes, every wearer is refreshed so none keeps the old copy.
+ */
+export async function refreshCosmeticWearers(id: number, data: unknown) {
   const worn = await dbWrite.userCosmetic.findMany({
     where: { cosmeticId: id, equippedToId: { not: null } },
     select: { equippedToId: true, equippedToType: true },
   });
-  // First: the event decoration caches copy the hat's data out of this one. The frame caches
-  // (cosmeticEntityCaches) never hold an event hat, so they need nothing.
-  await cosmeticCache.refresh([id]);
-  await refreshEventDecorations(
-    worn.flatMap(({ equippedToId, equippedToType }) =>
-      equippedToId !== null && equippedToType !== null
-        ? [{ entityType: equippedToType, entityId: equippedToId }]
-        : []
-    )
+  const entities = worn.flatMap(({ equippedToId, equippedToType }) =>
+    equippedToId !== null && equippedToType !== null
+      ? [{ entityType: equippedToType, entityId: equippedToId }]
+      : []
   );
-  return { id, data: updated.data };
+  // The frame cache skips event cosmetics and the event cache holds only them.
+  if (isEventCosmeticData(data)) return refreshEventDecorations(entities);
+  const byType = new Map<CosmeticEntity, number[]>();
+  for (const { entityType, entityId } of entities)
+    byType.set(entityType, [...(byType.get(entityType) ?? []), entityId]);
+  for (const [entityType, ids] of byType)
+    for (let i = 0; i < ids.length; i += 1000)
+      await cosmeticEntityCaches[entityType].refresh(ids.slice(i, i + 1000));
 }
+
+const isEventCosmeticData = (data: unknown) => typeof asObject(data).event === 'string';
+
+/** A frame or an event cosmetic: the kinds copied onto the content wearing them. */
+export const isWornOnContent = (type: CosmeticType | string, data: unknown) =>
+  type === CosmeticType.ContentDecoration || isEventCosmeticData(data);
 
 export async function deleteCosmetic({ id }: { id: number }) {
   await dbWrite.cosmetic.delete({ where: { id } });

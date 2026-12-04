@@ -1,6 +1,6 @@
 ---
 name: mod-actions
-description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, and Creator Shop purchase refunds. All via Civitai tRPC API."
+description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, Creator Shop purchase refunds, and moderator blocklists (profanity, benign words, email domains). All via the Civitai API."
 ---
 
 # Moderator Actions
@@ -42,6 +42,7 @@ cp .claude/skills/mod-actions/.env.example .claude/skills/mod-actions/.env
 | `model3ds.mjs` | 3D Models moderation | list, get, files, unpublish, delete, restore, set-nsfw-level, toggle-tos, toggle-poi, toggle-minor, toggle-nsfw, toggle-unlisted |
 | `csam.mjs` | NCMEC/CSAM reporting | reports, stats, image-resources, create-report |
 | `shop.mjs` | Creator Shop | refund |
+| `blocklists.mjs` | Moderator blocklists | list, add, remove |
 
 ---
 
@@ -54,8 +55,9 @@ node .claude/skills/mod-actions/query.mjs <command> [options]
 | Command | Description |
 |---------|-------------|
 | `user <id\|username>` | Look up user info |
-| `ban <id\|username>` | Toggle ban status |
-| `mute <id\|username>` | Toggle mute status |
+| `ban <id\|username> <true\|false>` | Ban (`true`) or unban (`false`). Already in that state: nothing is written and no ban side effect runs; the output says `Changed: No`. There is no bare toggle: a retried or stale toggle flips the account back. |
+| `contest-ban <id\|username> <true\|false>` | Participation ban: no contests, challenges, crucibles (entering, judging, creating), events or leaderboards; not a site ban. Requires `--internal <reason>` and the `user.participation.ban` permission. |
+| `mute <id\|username> <true\|false>` | Mute (`true`) or unmute (`false`), the same way |
 | `leaderboard <id\|username> <true\|false>` | Set leaderboard eligibility |
 | `remove-content <id\|username>` | Remove all user content (DESTRUCTIVE) |
 | `dm <id\|username>` | Message the user as the shared **Civitai Moderation** account (requires `--message`; needs the `user.message.asCivitai` permission). The user sees only that account and can reply; you are recorded as the sender. Prints an idempotency key first: if the response is lost, rerun with `--key <key>` and it sends at most once. Refused while another moderator holds the thread's claim, or when the user already has several unanswered messages from the account in 24 h. `--as-self` sends from your own account instead (the old behaviour). |
@@ -70,7 +72,8 @@ node .claude/skills/mod-actions/query.mjs <command> [options]
 
 ```bash
 node .claude/skills/mod-actions/query.mjs user 3879899
-node .claude/skills/mod-actions/query.mjs ban 3879899 --reason Other --message "ToS violation" --dry-run
+node .claude/skills/mod-actions/query.mjs ban 3879899 true --reason Other --message "ToS violation" --dry-run
+node .claude/skills/mod-actions/query.mjs mute 3879899 false
 node .claude/skills/mod-actions/query.mjs dm 3879899 --message "Please review our guidelines"
 node .claude/skills/mod-actions/query.mjs inbox
 node .claude/skills/mod-actions/query.mjs thread 3879899
@@ -330,9 +333,31 @@ Refusals and behaviour: `docs/features/creator-shop.md` → "Refunding a purchas
 
 ---
 
+## blocklists.mjs — Moderator Blocklists
+
+```bash
+node .claude/skills/mod-actions/blocklists.mjs list <type> [--contains <text>]
+node .claude/skills/mod-actions/blocklists.mjs add <type> <entry...> [--confirm-impact] [--writable]
+node .claude/skills/mod-actions/blocklists.mjs remove <type> <entry...> [--writable]
+```
+
+| Command | R/W | Description |
+|---------|-----|-------------|
+| `list <type>` | READ | One list's entries (`/api/mod/blocklist/list`); `--contains` ignores case and `|` marks |
+| `add <type> <entries...>` | WRITE | Add entries with the `/blocklists` page's checks (`/api/mod/blocklist/add`) |
+| `remove <type> <entries...>` | WRITE | Remove entries with the page's checks (`/api/mod/blocklist/remove`) |
+
+`<type>` is a `/blocklists` tab name: `ProfanityWord`, `ProfanityBenignWord`, `EmailDomain`, ...
+Dry run unless `--writable`. The key's user needs the moderator app's `/blocklists` page grant (and
+`blocklists.scanMinorReview` for `ScanMinorReviewTag`). Each write records a mod activity row, and
+profanity and scan list edits go to the edit log, as on the page. Remove an entry exactly as `list`
+prints it: profanity entries can carry `|` word-boundary marks.
+
+---
+
 ## Global Options
 
-All scripts except `shop.mjs` (dry run by default; `--writable` writes) support:
+All scripts except `shop.mjs` and `blocklists.mjs` (dry run by default; `--writable` writes) support:
 
 | Flag | Description |
 |------|-------------|

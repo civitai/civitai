@@ -1,21 +1,7 @@
 import { useRouter } from 'next/router';
-import { ArticleFeedFilters } from '~/components/Filters/FeedFilters/ArticleFeedFilters';
-import { BountyFeedFilters } from '~/components/Filters/FeedFilters/BountyFeedFilters';
-import { ComicFeedFilters } from '~/components/Filters/FeedFilters/ComicFeedFilters';
-import { HubFeedFilters } from '~/components/Filters/FeedFilters/HubFeedFilters';
-
-import { ImageFeedFilters } from '~/components/Filters/FeedFilters/ImageFeedFilters';
-import { Model3DFeedFilters } from '~/components/Filters/FeedFilters/Model3DFeedFilters';
-import { ModelFeedFilters } from '~/components/Filters/FeedFilters/ModelFeedFilters';
-import { PostFeedFilters } from '~/components/Filters/FeedFilters/PostFeedFilters';
-import { VideoFeedFilters } from '~/components/Filters/FeedFilters/VideoFeedFilters';
-import { ToolFeedFilters } from '~/components/Filters/FeedFilters/ToolFeedFilters';
-import { AppsStoreFeedFilters } from '~/components/Apps/AppsStoreFeedFilters';
 import { NavCustomizeNotice } from '~/components/Alerts/NavCustomizeNotice';
 import { HomeTabs } from '~/components/HomeContentToggle/HomeContentToggle';
 import { SubNavSettingsButton } from '~/components/HomeContentToggle/SubNavSettingsButton';
-import { ToolImageFeedFilters } from '~/components/Filters/FeedFilters/ToolImageFeedFilters';
-import { StorylineFeedFilters } from '~/components/Storyline/StorylineFeedFilters';
 import clsx from 'clsx';
 
 // The filter group is the wrapper's first child. It gives up its full-width rule to leave room for
@@ -34,39 +20,12 @@ const PHONE_FILTER_ROW = [
   '@max-sm:[&>:first-child_button>svg]:shrink-0 @max-sm:[&>:first-child_button>svg[data-chevron]]:hidden',
 ].join(' ');
 
-const filterSections = [
-  { pathname: '/models', component: <ModelFeedFilters ml="auto" /> },
-  { pathname: '/images', component: <ImageFeedFilters ml="auto" hideMediaTypes /> },
-  { pathname: '/videos', component: <VideoFeedFilters ml="auto" /> },
-  { pathname: '/3d-models', component: <Model3DFeedFilters ml="auto" /> },
-  { pathname: '/posts', component: <PostFeedFilters ml="auto" /> },
-  { pathname: '/articles', component: <ArticleFeedFilters ml="auto" /> },
-  { pathname: '/bounties', component: <BountyFeedFilters ml="auto" /> },
-  // /challenges renders its sort/filters inline with the Community Challenges section instead.
-  { pathname: '/tools', component: <ToolFeedFilters ml="auto" /> },
-  { pathname: '/tools/[slug]', component: <ToolImageFeedFilters ml="auto" /> },
-  { pathname: '/comics', component: <ComicFeedFilters ml="auto" /> },
-  // The store's filters belong to the store (`/apps/store`); `/apps` is the viewer's app home.
-  { pathname: '/apps/store', component: <AppsStoreFeedFilters ml="auto" /> },
-  { pathname: '/storylines', component: <StorylineFeedFilters ml="auto" /> },
-  // Matched on `router.pathname`, which is the ROUTE and not the URL, so this has
-  // to carry the optional slug segment the hub route gained.
-  // Desktop only: below `sm` these are full width (`FeedFilters.module.scss`) and
-  // would sit under the site tabs as a band belonging to nothing, so the hub row
-  // carries them there instead.
-  {
-    pathname: '/hubs/[id]/[[...slug]]',
-    component: (
-      <div className="ml-auto @max-sm:hidden">
-        <HubFeedFilters />
-      </div>
-    ),
-  },
-];
-
-export function SubNav2() {
+/**
+ * The site tabs and settings gear, plus the feed filters a page passes in through the `subNav` page
+ * option. Filters stay out of this module so each bar ships only with its page.
+ */
+export function SubNav2({ filters }: { filters?: React.ReactNode }) {
   const router = useRouter();
-  const section = filterSections.find((x) => x.pathname === router.pathname);
 
   return (
     // `items-start`, not `items-center`: `HomeTabs` is a horizontal scroller, and on platforms
@@ -85,11 +44,11 @@ export function SubNav2() {
     >
       <HomeTabs />
       <NavCustomizeNotice />
-      {section ? (
+      {filters ? (
         // Below `sm` the feed filters and the gear share ONE row under the tabs, so the tabs row
         // keeps all its width to scroll in. `contents` leaves desktop as it was.
         <div className={PHONE_FILTER_ROW}>
-          {section.component}
+          {filters}
           {/* Pushes the gear right when the group is hidden on phones (the hub pages). */}
           <SubNavSettingsButton className="@max-sm:ml-auto" />
         </div>

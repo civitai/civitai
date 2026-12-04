@@ -1,9 +1,12 @@
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
-import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
-import { dbWrite } from '~/server/db/client';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
+import { RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
+import { dbRead, dbWrite } from '~/server/db/client';
+import { ownerIngestionSignalData } from '~/server/common/image-block-marker';
 import type { TagType } from '~/shared/utils/prisma/enums';
 import {
   ImageIngestionStatus,
+  MediaType,
   ModerationRuleAction,
   NewOrderRankType,
   TagSource,
@@ -11,28 +14,42 @@ import {
 import {
   BlockedReason,
   BlocklistType,
-  NotificationCategory,
   NsfwLevel,
   SearchIndexUpdateQueueAction,
   SignalMessages,
 } from '~/server/common/enums';
-import { stripBenignPhrases } from '~/server/services/blocklist.service';
+import { getBlocklistData, stripBenignPhrases } from '~/server/services/blocklist.service';
+import { rateSong, songOfCover } from '~/server/services/audio-scan/song-rating';
 import {
   auditPostImageMeta,
   getTagsFromPrompt,
   includesInappropriate,
+  includesMinorAge,
+  includesNsfw,
   includesPoi,
 } from '~/utils/metadata/audit';
-import { getComputedTags, getConditionalTagsForReview } from '~/server/utils/tag-rules';
+import { decideAgeRegexHit } from '~/server/services/age-prompt-shadow.service';
+import {
+  getComputedTags,
+  getConditionalTagsForReview,
+  isMinorRestrictedScanLevel,
+  isMinorTagName,
+  scanTagsNeedMinorReview,
+} from '~/server/utils/tag-rules';
 import { getTagRules } from '~/server/services/system-cache';
 import { Prisma } from '@prisma/client';
-import { captureImageKeptSql, ownerHeld, ownerHeldSql } from '~/server/services/legal-hold.service';
 import { insertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
 import { isDefined } from '~/utils/type-guards';
 import { normalizeText } from '~/utils/normalize-text';
-import { styleTags, tagsNeedingReview } from '~/libs/tags';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
+import { holdSongsOfCovers } from '~/server/services/csam-image-review';
+import { withRetries } from '~/utils/errorHandling';
+import {
+  queueArticlesAndComicsForImages,
+  queueDocumentsForBlockedImages,
+  queueDocumentsForImageMinorChanges,
+} from '~/server/services/image-models-reindex.service';
 import {
   tagIdsForImagesCache,
   tagCacheByName,
@@ -41,11 +58,12 @@ import {
 } from '~/server/redis/caches';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { queueScanSampleForKnights } from '~/server/services/knights/sources';
 import { classifyImageScanFailure } from '~/server/services/image-scan-failure';
 import type { MediaMetadata } from '~/server/schema/media.schema';
 import {
-  deleteUserProfilePictureCache,
   refreshProfilePicturesForImages,
+  refreshProfilePicturesForUsers,
 } from '~/server/services/user.service';
 import { bustCachesForPosts, updatePostNsfwLevel } from '~/server/services/post.service';
 import {
@@ -56,10 +74,17 @@ import {
 import { getImagesModRules, queueImageSearchIndexUpdate } from '~/server/services/image.service';
 import { getPendingAppealImageIds } from '~/server/services/image-appeal-flag';
 import {
+  graceBlockedSql,
   hasBlockMarker,
+  hasBlockMarkerSql,
   ingestionAfterScanErrorSql,
+  keepPermanentScanFailureSql,
   ingestionAfterVerdictSql,
+  scanKeepsRowSql,
   ingestionKeptAfterVerdict,
+  reviewKeyAfterSql,
+  csamBlockedSql,
+  withoutGraceMarkersSql,
 } from '~/server/common/image-visibility';
 import { judgeRatingFloorSql } from '~/server/common/judge-rating';
 import {
@@ -68,6 +93,7 @@ import {
   type RatingAxes,
 } from '~/server/services/image-nsfw-axes';
 import { signalClient } from '~/utils/signal-client';
+import { isV1KnightsLive } from '~/server/games/new-order/v1-gate';
 import { addImageToQueue } from '~/server/services/games/new-order.service';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -75,9 +101,10 @@ import {
   submitShadowSexualPromptScan,
 } from '~/server/services/shadow-sexual-prompt.service';
 import { evaluateRules } from '~/server/utils/mod-rules';
-import { createNotification } from '~/server/services/notification.service';
+import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import { decreaseDate } from '~/utils/date-helpers';
 import { getIsImageBlocked } from '~/server/services/blocked-image-hash';
+import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import {
   FEEDBACK_CAPTURE_OWNER_ID,
   isFeedbackCaptureOwner,
@@ -152,7 +179,8 @@ export const LEGACY_SCAN_LOG: ScanLog = {
  * Push the resolved ingestion state to the uploader's open editor. The editor renders
  * Pending as an in-progress spinner, so any state that LEAVES Pending has to send —
  * Error included, retryable though it is — or the card goes on claiming to analyze
- * until the page is reloaded.
+ * until the page is reloaded. The owner gets only an owner-actionable block reason
+ * (`ownerIngestionSignalData`).
  */
 export async function sendIngestionSignal({
   imageId,
@@ -173,7 +201,7 @@ export async function sendIngestionSignal({
   await signalClient
     .send({
       target: SignalMessages.ImageIngestionStatus,
-      data: { imageId, ingestion, blockedFor, nsfwLevel },
+      data: ownerIngestionSignalData({ imageId, ingestion, blockedFor, nsfwLevel }),
       userId,
     })
     .catch((error) =>
@@ -188,7 +216,7 @@ export async function sendIngestionSignal({
           source: log.source,
         },
         'webhooks'
-      ).catch(() => null)
+      )
     );
 }
 
@@ -217,7 +245,7 @@ export async function logPerceptualHashMatch({
         source: log.source,
       },
       'webhooks'
-    ).catch(() => null);
+    );
     return false;
   });
   if (!pHashBlocked) return;
@@ -229,11 +257,10 @@ export async function logPerceptualHashMatch({
       type: 'info',
       message: 'Image pHash matched a blocked image',
       imageId,
-      pHash: pHash.toString(),
       source: log.source,
     },
     'webhooks'
-  ).catch(() => null);
+  );
 }
 
 /**
@@ -247,15 +274,16 @@ export function extractFailedSteps(steps: unknown[]): string[] {
 }
 
 /**
- * Flip an image to `Error`, increment its scan `retryCount`, and stamp a small
+ * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, see
+ * `ingestionAfterScanErrorSql`), increment its scan `retryCount`, and stamp a small
  * `scanJobs.error = { status, failureType, failedSteps, reason, failureClass, at }`
  * so a plain Postgres query can tell WHY a scan errored (and which step) without an
  * orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling
  * from `failureClass`. retryCount ALWAYS increments: it's the absolute attempt
- * count the per-class ceilings are applied against. Returns the new (post-increment)
- * retryCount, the image's mediaType, and the computed failureClass; retryCount /
- * mediaType are `null` when no row matched (e.g. the image was deleted between scan
- * request and callback).
+ * count the per-class ceilings are applied against. Returns the new retryCount, mediaType,
+ * userId, failureClass, and the stored ingestion and blockedFor, which the owner signal
+ * reports; all but failureClass are `null` when no row matched (e.g. the image was deleted
+ * between scan request and callback).
  */
 export async function markImageScanError({
   workflowId,
@@ -279,6 +307,8 @@ export async function markImageScanError({
   retryCount: number | null;
   mediaType: string | null;
   userId: number | null;
+  ingestion: ImageIngestionStatus | null;
+  blockedFor: string | null;
   failureClass: string;
 }> {
   const failureClass = classifyImageScanFailure({ reason, failureType, middleware, failedSteps });
@@ -294,7 +324,13 @@ export async function markImageScanError({
     at: new Date().toISOString(),
   });
   const rows = await dbWrite.$queryRaw<
-    { retryCount: number | null; mediaType: string | null; userId: number | null }[]
+    {
+      retryCount: number | null;
+      mediaType: string | null;
+      userId: number | null;
+      ingestion: ImageIngestionStatus;
+      blockedFor: string | null;
+    }[]
   >`
     UPDATE "Image"
     SET
@@ -311,15 +347,24 @@ export async function markImageScanError({
         ),
         '{error}',
         ${errorJson}::jsonb
-      )
+      ) || ${keepPermanentScanFailureSql()}
     WHERE id = ${imageId}
     RETURNING ("scanJobs"->>'retryCount')::int as "retryCount", type as "mediaType",
-      "userId"
+      "userId", "ingestion", "blockedFor"
   `;
+  await queueCdnAccessSyncWhen(
+    imageId,
+    Prisma.sql`"ingestion" = ${
+      ImageIngestionStatus.Error
+    }::"ImageIngestionStatus" AND ${scanKeepsRowSql('Image')}`,
+    'scan-error-cdn-sync'
+  );
   return {
     retryCount: rows[0]?.retryCount ?? null,
     mediaType: rows[0]?.mediaType ?? null,
     userId: rows[0]?.userId ?? null,
+    ingestion: rows[0]?.ingestion ?? null,
+    blockedFor: rows[0]?.blockedFor ?? null,
     failureClass,
   };
 }
@@ -343,6 +388,9 @@ export async function loadImageForScan(imageId: number) {
       ingestion: true,
       blockedFor: true,
       needsReview: true,
+      minor: true,
+      poi: true,
+      modelRestricted: true,
     },
   });
 
@@ -513,14 +561,96 @@ export type ScanOutcome = {
   audit?: Awaited<ReturnType<typeof auditScanResults>>;
 };
 
-/** Whether the owner is held or a hold kept the image. A read that fails counts as held. */
-function isBlockKeptByHold(imageId: number) {
-  return ownerHeld(
-    dbWrite,
-    Prisma.sql`FROM "Image" m WHERE m.id = ${imageId}`,
-    Prisma.sql`(${ownerHeldSql(Prisma.raw('m."userId"'))}
-      OR EXISTS (SELECT 1 FROM "EvidenceHoldImage" k WHERE k."imageId" = m.id)
-      OR ${captureImageKeptSql('m')})`
+/** The `needsReview` a skipped verdict leaves: it fills only an empty one. */
+export const reviewKeyAfterSkipSql = (
+  reviewKey: string | null
+) => Prisma.sql`COALESCE("needsReview", CASE
+  WHEN COALESCE("ingestion" = 'Blocked'::"ImageIngestionStatus" OR lower("blockedFor") = ${BlockedReason.Moderated}, false)
+    AND ${reviewKey}::text NOT IN ('csam', 'appeal') THEN NULL
+  ELSE ${reviewKey}::text END)`;
+
+/**
+ * Queues a CDN access sync for the image when `condition` holds on its row. A failure is logged and
+ * never thrown: the caller's write has landed, and a retried callback would count twice.
+ */
+async function queueCdnAccessSyncWhen(imageId: number, condition: Prisma.Sql, name: string) {
+  await dbWrite.$queryRaw`
+    SELECT queue_cdn_access_sync(id, 'Image', NULL)::text AS queued
+    FROM "Image" WHERE id = ${imageId} AND ${condition}
+  `.catch((error: Error) => {
+    logToAxiom({ type: 'error', name, imageId, message: error.message });
+  });
+}
+
+/**
+ * A block a scan must not lift: the owner is banned. The fresh read and the write's WHERE share it,
+ * since a ban can land between the two.
+ */
+export const blockKeptByBanSql = (alias: string) => {
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`(${hasBlockMarkerSql(alias)} AND
+    EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${t}."userId" AND u."bannedAt" IS NOT NULL))`;
+};
+
+/** Whether `blockKeptByBanSql` holds for the image. A read that fails counts as kept. */
+async function isBlockKeptByBan(imageId: number) {
+  const rows = await dbWrite.$queryRaw<{ kept: unknown }[]>`
+    SELECT ${blockKeptByBanSql('m')} AS kept FROM "Image" m WHERE m.id = ${imageId}
+  `.catch((e: unknown) => {
+    logToAxiom({
+      type: 'error',
+      name: 'scan-block-kept-check-failed',
+      message: (e as Error).message,
+    });
+    return null;
+  });
+  if (!rows) return true;
+  return rows.some((r) => r.kept !== false);
+}
+
+/** One image in this many is logged without a prior review, so the line's volume shows it runs. */
+const SCAN_AFTER_REVIEW_SAMPLE = 100;
+
+/**
+ * Counts only: what this scan newly set on an image a moderator reviewed earlier, against a fixed
+ * sample of unreviewed images. Never throws: the outcome is already written.
+ */
+async function logScanAfterReview(image: ScanImage, toUpdate: Prisma.ImageUpdateInput) {
+  // Read now, before the caller's later mappings change `toUpdate`.
+  const newlySet = {
+    newlyBlocked:
+      toUpdate.ingestion === ImageIngestionStatus.Blocked &&
+      image.ingestion !== ImageIngestionStatus.Blocked,
+    newlyMinor: toUpdate.minor === true && !image.minor,
+    newlyPoi: toUpdate.poi === true && !image.poi,
+    newlyNeedsReview: !!toUpdate.needsReview && !image.needsReview,
+  };
+  try {
+    const sampled = image.id % SCAN_AFTER_REVIEW_SAMPLE === 0;
+    const [row] = await dbRead.$queryRaw<{ reviewed: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM "ModActivity"
+        WHERE "entityType" = 'image' AND "entityId" = ${image.id} AND activity = 'review'
+      ) AS reviewed
+    `;
+    const priorReview = !!row?.reviewed;
+    if (!priorReview && !sampled) return;
+    logToAxiom({
+      name: 'scan-outcome-after-review',
+      type: 'info',
+      payload: { priorReview, sampled, ...newlySet },
+    });
+  } catch {
+    /* empty */
+  }
+}
+
+/** Never throws: the block has landed, and a failure leaves the song as it was. */
+async function holdSongOfCsamBlockedCover(imageId: number) {
+  // One immediate retry before logging.
+  await withRetries(() => dbWrite.$transaction((tx) => holdSongsOfCovers(tx, [imageId])), 1).catch(
+    (error: Error) =>
+      logToAxiom({ type: 'error', name: 'song-csam-hold', imageId, message: error.message })
   );
 }
 
@@ -529,9 +659,8 @@ function isBlockKeptByHold(imageId: number) {
  * post-update side effects need. Three terminal shapes:
  *  - `blocked` (legacy mediaRating hard block, already written by the caller): only
  *    stamp provenance — re-auditing would recompute nsfwLevel/ingestion and silently
- *    un-block the image. A *prior* block is deliberately not sticky, so a moderator
- *    rescan can clear it, unless the owner is banned or held, a hold kept the image, or the
- *    image is under appeal.
+ *    un-block the image. A *prior* block is decided again by the verdict, within the
+ *    conditions on the write below.
  *    imageScanning never passes `blocked`, so on that path only `audit.blockedFor` and
  *    moderation rules re-block.
  *  - `audit.blockedFor` (prompt TOS/CSAM): block.
@@ -545,6 +674,7 @@ export async function resolveScanOutcome({
   workflowId,
   prompt,
   negativePrompt,
+  fixed,
   axes,
   log = LEGACY_SCAN_LOG,
 }: {
@@ -554,6 +684,18 @@ export async function resolveScanOutcome({
   workflowId: string;
   prompt?: string;
   negativePrompt?: string;
+  /**
+   * For media with nothing to audit (a song has no tags): the level to store, and the reason when the
+   * scan blocked it, and the metadata to store with the verdict. Replaces the tag audit; every guard
+   * below still runs.
+   */
+  fixed?: {
+    nsfwLevel: number;
+    blockedFor?: string;
+    metadata?: Record<string, unknown>;
+    /** The scan found a minor involved, which the image row records as `minor`. */
+    minor?: boolean;
+  };
   /** Rating axes, written with the verdict while `image-axis-shadow-write` is on. */
   axes?: RatingAxes;
   log?: ScanLog;
@@ -577,25 +719,36 @@ export async function resolveScanOutcome({
       axesSet,
       axesTarget
     );
-    return {
-      ingestion: ImageIngestionStatus.Blocked,
-      blockedFor: blocked.reason,
-      reviewKey: null,
-    };
+    // The caller's block write keeps a stored CSAM reason. Read the row as stored now, not as
+    // loaded: a moderator can lift that block while the scan runs. A failed read falls back to the
+    // loaded copy, so a CSAM reason is never dropped for want of a read.
+    const stored = await dbWrite.$queryRaw<{ blockedFor: string | null }[]>`
+      SELECT i."blockedFor" FROM "Image" i WHERE i.id = ${image.id}
+    `.then(
+      ([row]) => row?.blockedFor ?? null,
+      () => image.blockedFor
+    );
+    const blockedFor = stored && blockedForNamesCsam(stored) ? stored : blocked.reason;
+    if (blockedForNamesCsam(blockedFor)) await holdSongOfCsamBlockedCover(image.id);
+    return { ingestion: ImageIngestionStatus.Blocked, blockedFor, reviewKey: null };
   }
 
   // A collection judge's floor, read before the audit so its checks run at the level the image
   // will be written at, not only the level its tags carry.
-  const [floorRow] = await dbWrite.$queryRaw<{ judgeFloor: number }[]>`
-    SELECT ${judgeRatingFloorSql()} AS "judgeFloor" FROM "Image" WHERE id = ${image.id}
-  `;
-  const audit = await auditScanResults({
-    imageId: image.id,
-    userId: image.userId,
-    prompt,
-    negativePrompt,
-    floorLevel: typeof floorRow?.judgeFloor === 'number' ? floorRow.judgeFloor : 0,
-  });
+  const floorLevel = fixed
+    ? 0
+    : await dbWrite.$queryRaw<{ judgeFloor: number }[]>`
+        SELECT ${judgeRatingFloorSql()} AS "judgeFloor" FROM "Image" WHERE id = ${image.id}
+      `.then(([row]) => (typeof row?.judgeFloor === 'number' ? row.judgeFloor : 0));
+  const audit = fixed
+    ? fixedAudit(fixed)
+    : await auditScanResults({
+        imageId: image.id,
+        userId: image.userId,
+        prompt,
+        negativePrompt,
+        floorLevel,
+      });
   let reviewKey = audit.reviewKey ?? null;
 
   const toUpdate: Prisma.ImageUpdateInput = { updatedAt, pHash };
@@ -613,6 +766,7 @@ export async function resolveScanOutcome({
     toUpdate.scannedAt = now;
   else toUpdate.scannedAt = image.scannedAt;
 
+  const ratingLocked = image.nsfwLevelLocked && image.nsfwLevel !== 0;
   if (audit.blockedFor) {
     // A block outranks a locked rating: it is a ToS decision, not a rating.
     toUpdate.ingestion = ImageIngestionStatus.Blocked;
@@ -622,15 +776,17 @@ export async function resolveScanOutcome({
     toUpdate.ingestion = ImageIngestionStatus.Scanned;
     toUpdate.needsReview = reviewKey;
     toUpdate.blockedFor = null;
-    // Respect a manually-locked nsfw level — never overwrite it from the scan.
-    toUpdate.nsfwLevel = image.nsfwLevelLocked ? image.nsfwLevel : audit.nsfwLevel;
+    // Respect a manually-locked nsfw level — never overwrite it from the scan. A lock on no rating
+    // (level 0) is not a rating, so the scan's level stands and the lock is dropped in the write.
+    toUpdate.nsfwLevel = ratingLocked ? image.nsfwLevel : audit.nsfwLevel;
   }
 
   // Moderation rules can block the image, hold it for review, or annotate its
   // metadata with the matched rule. Applied after the scan audit so a Block/Hold
   // takes precedence over the audit's own decision.
   const modRule = await evaluateImageModRules(image, audit.tags);
-  let metadataUpdate: Record<string, any> | undefined;
+  let ruleBlocked = false;
+  let metadataUpdate: Record<string, any> | undefined = fixed?.metadata;
   if (modRule) {
     metadataUpdate = modRule.metadata;
     if (modRule.ingestion) toUpdate.ingestion = modRule.ingestion;
@@ -640,25 +796,32 @@ export async function resolveScanOutcome({
       toUpdate.needsReview = modRule.needsReview;
       if (typeof modRule.needsReview === 'string') reviewKey = modRule.needsReview;
     }
-    // Notify the user only when a rule auto-blocked the image (not on Hold).
-    if (modRule.ingestion === ImageIngestionStatus.Blocked) {
-      await notifyImageAutoBlocked({
-        imageId: image.id,
-        userId: image.userId,
-        reason: modRule.ruleReason,
-        log,
-      });
-    }
+    // The owner is told only of a rule block (not a Hold), after the write below.
+    ruleBlocked = modRule.ingestion === ImageIngestionStatus.Blocked;
   }
+
+  // Decided by this verdict (audit or rule). The appeal and hold branches below only keep a block
+  // the row already has, which must not turn a grace block into a permanent one.
+  const blocking = toUpdate.ingestion === ImageIngestionStatus.Blocked;
+
+  // Read fresh, not from `image`: a moderator can lift or set a block while the scan runs. Only a
+  // verdict that does not block reads it, as both checks below keep a block only then.
+  const [current] = blocking
+    ? []
+    : await dbWrite.$queryRaw<
+        { ingestion: ImageIngestionStatus; blockedFor: string | null; nsfwLevel: number }[]
+      >`
+        SELECT i.ingestion, i."blockedFor", i."nsfwLevel" FROM "Image" i WHERE i.id = ${image.id}
+      `;
 
   // The appeal is the open decision on this image's block: a scan may tighten it, never lift it.
   // A rescan request may already have cleared `ingestion` and `blockedFor`; it leaves the Blocked level.
   if ((await getPendingAppealImageIds([image.id])).size) {
     toUpdate.needsReview = 'appeal';
     reviewKey = 'appeal';
-    if (hasBlockMarker(image) && toUpdate.ingestion !== ImageIngestionStatus.Blocked) {
+    if (current && hasBlockMarker(current) && toUpdate.ingestion !== ImageIngestionStatus.Blocked) {
       toUpdate.ingestion = ImageIngestionStatus.Blocked;
-      toUpdate.blockedFor = image.blockedFor ?? BlockedReason.Moderated;
+      toUpdate.blockedFor = current.blockedFor ?? BlockedReason.Moderated;
       toUpdate.nsfwLevel = NsfwLevel.Blocked;
     }
   }
@@ -670,61 +833,166 @@ export async function resolveScanOutcome({
     reviewKey = 'csam';
   }
 
-  // A block on a banned or held owner's image, or on one a hold kept, is that decision, not a stale
-  // automated one, so a scan never lifts it. Read fresh, not from `image`: the ban or hold can block
-  // the row after this scan loaded it.
+  // A block on a banned owner's image is that decision, not a stale automated one, so a scan never
+  // lifts it. Uses `current`: the ban can block the row after this scan loaded it.
   if (toUpdate.ingestion !== ImageIngestionStatus.Blocked) {
-    const [current] = await dbWrite.$queryRaw<
-      {
-        ingestion: ImageIngestionStatus;
-        blockedFor: string | null;
-        nsfwLevel: number;
-        ownerBanned: boolean;
-      }[]
-    >`
-      SELECT i.ingestion, i."blockedFor", i."nsfwLevel", u."bannedAt" IS NOT NULL AS "ownerBanned"
-      FROM "Image" i
-      JOIN "User" u ON u.id = i."userId"
-      WHERE i.id = ${image.id}
-    `;
-    if (
-      current &&
-      hasBlockMarker(current) &&
-      (current.ownerBanned || (await isBlockKeptByHold(image.id)))
-    ) {
+    if (current && hasBlockMarker(current) && (await isBlockKeptByBan(image.id))) {
       toUpdate.ingestion = ImageIngestionStatus.Blocked;
       toUpdate.blockedFor = current.blockedFor ?? BlockedReason.Moderated;
       toUpdate.nsfwLevel = NsfwLevel.Blocked;
     }
   }
 
-  const scanLevel = toUpdate.nsfwLevel as number;
+  let scanLevel = toUpdate.nsfwLevel as number;
   // The rule's keys, merged over the stored row so no other key is replaced.
   const metadataJson = metadataUpdate ? JSON.stringify(metadataUpdate) : null;
+  // Decided on the row, so a stored CSAM block holds whatever this scan loaded or decided.
+  const csamBlocked = csamBlockedSql();
+  // The CSAM block the row holds once this write lands: the stored one, or one this verdict writes.
+  const csamAfterWrite = Prisma.sql`(${csamBlocked} OR ${blockedForNamesCsam(
+    toUpdate.blockedFor as string | undefined
+  )})`;
+  // A block outlives an account restore (every write that lands drops the breadcrumbs); anything
+  // else leaves a grace-blocked row as it is.
+  const metadataSet = Prisma.sql`CASE WHEN ${metadataJson}::jsonb IS NULL OR ${csamBlocked} THEN "metadata"
+        ELSE COALESCE("metadata", '{}'::jsonb) || ${metadataJson}::jsonb END`;
+  const lifting = toUpdate.ingestion !== ImageIngestionStatus.Blocked;
+  // Blocked/Error/NotFound rows a block marker keeps: the verdict skips them (CSAM is left to csamBlocked below).
+  const keptFromScan = Prisma.sql`(COALESCE("ingestion" IN ('Blocked'::"ImageIngestionStatus", 'Error'::"ImageIngestionStatus", 'NotFound'::"ImageIngestionStatus"), false)
+    AND ${scanKeepsRowSql('Image')} AND NOT ${csamBlocked})`;
+  let rowsWritten: number | undefined;
   await writeWithNsfwAxes(
-    (axesTerm) => dbWrite.$executeRaw`
+    async (axesTerm) =>
+      (rowsWritten = await dbWrite.$executeRaw`
     UPDATE "Image"
     SET
       "updatedAt" = ${toUpdate.updatedAt},
       "pHash" = ${pHash ?? null},
-      "ingestion" = ${ingestionAfterVerdictSql(toUpdate.ingestion as string)},
-      "blockedFor" = ${(toUpdate.blockedFor as string) ?? null},
-      "nsfwLevel" = ${scanLevel},
-      "needsReview" = CASE WHEN "needsReview" = 'csam' THEN 'csam'
-        ELSE ${(toUpdate.needsReview as string) ?? null} END,
-      "minor" = ${(toUpdate.minor as boolean) ?? false},
-      "poi" = ${(toUpdate.poi as boolean) ?? false},
+      "ingestion" = CASE WHEN ${csamBlocked} THEN 'Blocked'::"ImageIngestionStatus"
+        ELSE ${ingestionAfterVerdictSql(toUpdate.ingestion as string)} END,
+      "blockedFor" = CASE WHEN ${csamBlocked} THEN "blockedFor"
+        ELSE ${(toUpdate.blockedFor as string) ?? null} END,
+      "nsfwLevel" = CASE WHEN ${csamBlocked} THEN ${Prisma.raw(String(NsfwLevel.Blocked))}
+        -- A rating locked since the image was loaded stands over a rating, never over a block; a
+        -- lock that holds no level does not stand.
+        WHEN "nsfwLevelLocked" AND "nsfwLevel" <> 0
+          AND ${scanLevel}::int <> ${Prisma.raw(String(NsfwLevel.Blocked))} THEN "nsfwLevel"
+        ELSE ${scanLevel}::int END,
+      -- Every way the row ends Blocked, a stored CSAM block included, settles its review as any block does.
+      "needsReview" = CASE WHEN ${csamBlocked} THEN ${reviewKeyAfterSql(
+        'block',
+        (toUpdate.needsReview as string) ?? null
+      )} ELSE ${reviewKeyAfterSql(
+        lifting ? 'verdict' : 'block',
+        (toUpdate.needsReview as string) ?? null,
+        csamAfterWrite
+      )} END,
+      "nsfwLevelLocked" = "nsfwLevelLocked" AND "nsfwLevel" <> 0,
+      -- Only a moderator clears these.
+      "minor" = "minor" OR ${(toUpdate.minor as boolean) ?? false},
+      "poi" = "poi" OR ${(toUpdate.poi as boolean) ?? false},
       "scannedAt" = ${(toUpdate.scannedAt as Date) ?? null},
-      "metadata" = CASE WHEN ${metadataJson}::jsonb IS NULL THEN "metadata"
-        ELSE COALESCE("metadata", '{}'::jsonb) || ${metadataJson}::jsonb END,
+      "metadata" = ${withoutGraceMarkersSql(metadataSet)},
       "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
         workflowId
       )}::jsonb)${axesTerm}
-    WHERE id = ${image.id}
-  `,
+    WHERE id = ${image.id}${blocking ? Prisma.empty : Prisma.sql` AND NOT ${graceBlockedSql}`}${
+        lifting
+          ? Prisma.sql` AND NOT ${blockKeptByBanSql('Image')} AND NOT ${keptFromScan}`
+          : Prisma.empty
+      }
+  `),
     axesSet,
     axesTarget
   );
+  if (!blocking && rowsWritten === 0) {
+    // Skipped as grace-blocked, kept from the scan, or blocked by a ban or hold since the read: the hash is still kept (a later block reads it), and the outcome is
+    // the row as it stands, so no Scanned effects run.
+    await dbWrite.$executeRaw`
+      UPDATE "Image" SET "pHash" = COALESCE(${pHash ?? null}, "pHash") WHERE id = ${image.id}
+    `.catch((error: Error) => {
+      logToAxiom({
+        type: 'error',
+        name: 'scan-skipped-phash',
+        imageId: image.id,
+        message: error.message,
+      });
+      return 0;
+    });
+    // A skipped row still takes what the scan adds; nothing is cleared.
+    await dbWrite.$executeRaw`
+      UPDATE "Image" SET
+        "minor" = "minor" OR ${(toUpdate.minor as boolean) ?? false},
+        "poi" = "poi" OR ${(toUpdate.poi as boolean) ?? false},
+        "needsReview" = ${reviewKeyAfterSkipSql(reviewKey)}
+      WHERE id = ${image.id} AND ${keptFromScan} AND NOT ${graceBlockedSql}
+    `.catch((error: Error) => {
+      logToAxiom({
+        type: 'error',
+        name: 'scan-skipped-flags',
+        imageId: image.id,
+        message: error.message,
+      });
+      return 0;
+    });
+    await queueCdnAccessSyncWhen(image.id, keptFromScan, 'scan-skip-cdn-sync');
+    const rows = await dbWrite.$queryRaw<
+      { ingestion: ImageIngestionStatus; blockedFor: string | null; nsfwLevel: number }[]
+    >`
+      SELECT ingestion, "blockedFor", "nsfwLevel" FROM "Image" WHERE id = ${image.id}
+    `.catch(() => null);
+    // A failed read is reported blocked, the stricter outcome; no row at all means the image is
+    // gone, and the verdict is reported as before.
+    const kept =
+      rows === null
+        ? {
+            ingestion: ImageIngestionStatus.Blocked,
+            blockedFor: BlockedReason.Moderated,
+            nsfwLevel: NsfwLevel.Blocked,
+          }
+        : rows?.[0];
+    if (kept) {
+      toUpdate.ingestion = kept.ingestion;
+      toUpdate.blockedFor = kept.blockedFor;
+      toUpdate.nsfwLevel = scanLevel = kept.nsfwLevel;
+    }
+  }
+  if (!blocking && rowsWritten && hasBlockMarker(image))
+    await queueCdnAccessSyncWhen(
+      image.id,
+      Prisma.sql`"ingestion" = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"`,
+      'scan-lift-cdn-sync'
+    );
+  // The side effects follow the row as written, not the verdict above: a Scanned outcome queues the
+  // image for Knights review and signals its owner, though the guard kept the row CSAM-blocked. The
+  // verdict has landed, so a failed read must not turn it into a scan error.
+  const [written] = await dbWrite.$queryRaw<{ blockedFor: string | null }[]>`
+    SELECT "blockedFor" FROM "Image" WHERE id = ${image.id}
+  `.catch((error: Error) => {
+    logToAxiom({
+      type: 'error',
+      name: 'scan-outcome-read-back',
+      imageId: image.id,
+      message: error.message,
+    });
+    return [];
+  });
+  // Not awaited: a slow replica must not hold up the outcome.
+  void logScanAfterReview(image, toUpdate).catch(() => undefined);
+  if (written?.blockedFor && blockedForNamesCsam(written.blockedFor)) {
+    toUpdate.ingestion = ImageIngestionStatus.Blocked;
+    toUpdate.blockedFor = written.blockedFor;
+    toUpdate.nsfwLevel = scanLevel = NsfwLevel.Blocked;
+  }
+  // A CSAM block is decided only in a moderator's CSAM review, so its owner gets no rule notice.
+  if (ruleBlocked && !blockedForNamesCsam(toUpdate.blockedFor as string | undefined))
+    await notifyImageAutoBlocked({
+      imageId: image.id,
+      userId: image.userId,
+      reason: modRule?.ruleReason,
+      logName: log.name,
+      type: image.type,
+    });
 
   // A collection judge's rating is a floor under an unlocked, unblocked level. Read from the row
   // after the write above, so a rating that landed after this scan loaded the image still holds; the
@@ -744,9 +1012,11 @@ export async function resolveScanOutcome({
     `.catch(() => []); // the verdict has landed: a failed read-back must not turn it into a scan error
     ingestion = row?.ingestion ?? ingestion;
   }
-  if (scanLevel !== NsfwLevel.Blocked && !image.nsfwLevelLocked) {
+  if (scanLevel !== NsfwLevel.Blocked && !ratingLocked) {
     const floor = judgeRatingFloorSql();
     const rescan = Prisma.sql`(${floor} > ${audit.checkedLevel}::int AND ${floor} > ${sfwBrowsingLevelsFlag}::int)`;
+    const minorAtFloor = Prisma.sql`(COALESCE(("scanJobs"->'hasMinor')::boolean, false)
+      AND ${floor} > 1 AND ${floor} < ${NsfwLevel.Blocked})`;
     try {
       const [raised] = await dbWrite.$queryRaw<
         { nsfwLevel: number; ingestion: ImageIngestionStatus }[]
@@ -754,14 +1024,15 @@ export async function resolveScanOutcome({
         UPDATE "Image" SET
           -- A rescan keeps the level until its checks have run at the floor; it applies it then.
           "nsfwLevel" = CASE WHEN ${rescan} THEN "nsfwLevel" ELSE ${floor} END,
-          ingestion = CASE WHEN ${rescan} THEN ${ImageIngestionStatus.Rescan}::"ImageIngestionStatus"
+          ingestion = CASE WHEN ${rescan} THEN ${
+        ImageIngestionStatus.Rescan
+      }::"ImageIngestionStatus"
             ELSE ingestion END,
-          "needsReview" = CASE
-            WHEN "needsReview" IN ('csam', 'appeal') THEN "needsReview"
-            WHEN ("scanJobs"->'hasMinor')::boolean AND ${floor} > 1 AND ${floor} < ${NsfwLevel.Blocked}
-            THEN 'minor'
-            ELSE "needsReview"
-          END
+          "needsReview" = ${reviewKeyAfterSql(
+            'verdict',
+            Prisma.sql`CASE WHEN ${minorAtFloor} THEN 'minor' END`
+          )},
+          "minor" = "minor" OR ${minorAtFloor}
         WHERE id = ${image.id}
           AND NOT "nsfwLevelLocked"
           AND ingestion NOT IN (
@@ -786,7 +1057,7 @@ export async function resolveScanOutcome({
         name: 'scan-judge-floor',
         imageId: image.id,
         message: (error as Error).message,
-      }).catch(() => null);
+      });
       await dbWrite.$executeRaw`
         UPDATE "Image" SET ingestion = ${ImageIngestionStatus.Rescan}::"ImageIngestionStatus"
         WHERE id = ${image.id}
@@ -804,6 +1075,8 @@ export async function resolveScanOutcome({
     }
   }
 
+  if (blockedForNamesCsam(toUpdate.blockedFor as string | null | undefined))
+    await holdSongOfCsamBlockedCover(image.id);
   return {
     ingestion,
     nsfwLevel,
@@ -847,8 +1120,47 @@ async function withPromptKeywordTags(tags: AuditTag[], prompt?: string): Promise
   ];
 }
 
-/** Log event for an unrated scan that would take the newer minor review routing. */
-export const UNRATED_MINOR_REVIEW_EVENT = 'unrated-minor-review-candidate';
+/** The audit of media that has nothing to audit: no tags, no review, the level it was given. */
+function fixedAudit({
+  nsfwLevel,
+  blockedFor,
+  minor = false,
+}: {
+  nsfwLevel: number;
+  blockedFor?: string;
+  minor?: boolean;
+}): Awaited<ReturnType<typeof auditScanResults>> {
+  return {
+    tags: [],
+    nsfwLevel,
+    checkedLevel: nsfwLevel,
+    nsfw: false,
+    minorTags: [],
+    poiTags: [],
+    reviewTags: [],
+    tagReview: false,
+    poiReview: false,
+    minorReview: false,
+    newUserReview: false,
+    minor,
+    poi: false,
+    reviewKey: undefined,
+    blockedFor,
+  };
+}
+
+async function readScanMinorReviewTags(): Promise<string[] | null> {
+  try {
+    return await getBlocklistData(BlocklistType.ScanMinorReviewTag);
+  } catch (e) {
+    logToAxiom({
+      type: 'error',
+      name: 'scan-minor-review-tags-unreadable',
+      message: (e as Error).message,
+    });
+    return null;
+  }
+}
 
 async function auditScanResults(args: {
   imageId: number;
@@ -878,28 +1190,30 @@ async function auditScanResults(args: {
   const tags = await withPromptKeywordTags(imageTags, args.prompt);
   const nsfwLevel = Math.max(...[...tags.map((x) => x.nsfwLevel), 0], args.floorLevel ?? 0);
   const nsfw = nsfwLevel > sfwBrowsingLevelsFlag;
-  const minorTags = tags.filter((tag) => tagsNeedingReview.includes(tag.name.toLowerCase()));
+  const minorTags = tags.filter((tag) => isMinorTagName(tag.name));
   const poiTags = tags.filter((tag) => poiWords.includes(tag.name.toLowerCase()));
   const reviewTags = [
     ...tags.filter((tag) => tag.nsfwLevel === NsfwLevel.Blocked),
     ...getConditionalTagsForReview(tags, nsfwLevel),
   ];
-  const adultTags = tags.filter((tag) => tag.name === 'adult');
-  const cartoonTags = tags.filter((tag) => styleTags.includes(tag.name));
-
-  // An unrated scan keeps its earlier minor review routing for now: the minor content rule's
-  // unrated arm does not reach this queue yet.
-  const minorRestrictedScan = nsfwLevel !== 0 && isMinorRestrictedLevel(nsfwLevel);
+  const minorRestrictedScan = isMinorRestrictedScanLevel(nsfwLevel);
 
   const tagReview = reviewTags.length > 0;
   let poiReview = poiTags.length > 0;
-  let minorReview =
-    minorTags.length > 0 &&
-    adultTags.length === 0 &&
-    (cartoonTags.length === 0 || minorRestrictedScan);
+  const imageTagIds = new Set(imageTags.map((tag) => tag.id));
+  let minorReview = scanTagsNeedMinorReview({
+    imageTags,
+    promptTags: tags.filter((tag) => !imageTagIds.has(tag.id)),
+    checkedLevel: nsfwLevel,
+    signalTags:
+      minorTags.length > 0 && !minorRestrictedScan ? await readScanMinorReviewTags() : null,
+  });
   let newUserReview = false;
 
-  const inappropriate = includesInappropriate({ prompt, negativePrompt }, nsfw);
+  const inappropriate = includesInappropriate(
+    { prompt, negativePrompt },
+    nsfw || !!includesNsfw(normalizeText(args.prompt))
+  );
   if (inappropriate === 'minor') minorReview = true;
   if (inappropriate === 'poi') poiReview = true;
 
@@ -909,22 +1223,6 @@ async function auditScanResults(args: {
   // not queued for moderator review.
   if (associatedEntities.poi && nsfw) poiReview = true;
   if (associatedEntities.minor && minorRestrictedScan) minorReview = true;
-
-  // Log, without routing, when an unrated scan would take the newer minor review routing.
-  if (nsfwLevel === 0 && !minorReview && !poiReview) {
-    const arms = [
-      ...(associatedEntities.minor ? ['resource'] : []),
-      ...(minorTags.length > 0 && adultTags.length === 0 ? ['tag'] : []),
-    ];
-    for (const arm of arms)
-      logToAxiom({
-        name: UNRATED_MINOR_REVIEW_EVENT,
-        type: 'info',
-        imageId: args.imageId,
-        arm,
-        at: new Date().toISOString(),
-      }).catch(() => null);
-  }
 
   // The capture account is no one's new account: its captures get only the content keys.
   if (!minorReview && !poiReview && !tagReview && nsfw && !isFeedbackCaptureOwner(args.userId)) {
@@ -943,7 +1241,17 @@ async function auditScanResults(args: {
   let blockedFor: string | undefined;
   if (nsfw && prompt) {
     // The post editor's own verdict, so the scan never blocks what the editor let through.
-    const auditResult = auditPostImageMeta({ prompt }, nsfw);
+    let auditResult = auditPostImageMeta({ prompt }, nsfw);
+    const ageHit = auditResult.success ? undefined : includesMinorAge(normalizeText(prompt));
+    if (ageHit?.found && ageHit.age != null) {
+      const decision = await decideAgeRegexHit({
+        surface: 'post-scan',
+        age: ageHit.age,
+        prompt,
+        source: 'other',
+      });
+      if (!decision.block) auditResult = auditPostImageMeta({ prompt: decision.withoutAge }, nsfw);
+    }
     if (!auditResult.success)
       blockedFor = auditResult.blockedFor.join(',') ?? 'Failed audit, no explanation';
     else if (auditResult.softBlockedFor?.length)
@@ -958,7 +1266,7 @@ async function auditScanResults(args: {
             matchedWord: word,
           })),
         },
-      }).catch(() => null);
+      });
   }
 
   return {
@@ -1068,10 +1376,10 @@ async function evaluateImageModRules(
   };
 
   if (appliedRule.action === ModerationRuleAction.Block) {
-    result.ingestion = ImageIngestionStatus.Blocked;
-    result.nsfwLevel = NsfwLevel.Blocked;
-    result.blockedFor = BlockedReason.Moderated;
-    result.needsReview = null;
+    result.ingestion = RULE_BLOCK_STATE.ingestion;
+    result.nsfwLevel = RULE_BLOCK_STATE.nsfwLevel;
+    result.blockedFor = RULE_BLOCK_STATE.blockedFor;
+    result.needsReview = RULE_BLOCK_STATE.needsReview;
   } else if (appliedRule.action === ModerationRuleAction.Hold) {
     result.needsReview = 'modRule';
   }
@@ -1079,46 +1387,49 @@ async function evaluateImageModRules(
   return result;
 }
 
-async function notifyImageAutoBlocked({
-  imageId,
-  userId,
-  reason,
-  log,
-}: {
-  imageId: number;
-  userId: number;
-  reason?: string | null;
-  log: ScanLog;
-}) {
-  if (isFeedbackCaptureOwner(userId)) return;
-  await createNotification({
-    category: NotificationCategory.System,
-    key: `image-block:${imageId}`,
-    type: 'system-message',
-    userId,
-    details: {
-      message: `One of your images has been blocked due to a moderation rule violation${
-        reason ? ` by the following reason: ${reason}` : ''
-      }. If you believe this is a mistake, you can appeal this decision.`,
-      url: `/images/${imageId}`,
-    },
-  }).catch((error) =>
-    logToAxiom({
-      name: log.name,
-      type: 'error',
-      message: 'Could not create notification when blocking image',
-      data: {
-        imageId,
-        error: error.message,
-        cause: error.cause,
-        stack: error.stack,
-      },
-    })
-  );
-}
-
 // Post-update side effects
 // --------------------------------------------------
+const SONG_RATING_LOG: ScanLog = { name: 'song-rating', source: 'image-scan-pipeline' };
+
+/**
+ * Re-rates a decided song after one of its inputs changed (its cover, a lyrics verdict), with the
+ * effects a scan verdict's level has.
+ */
+export async function rerateSong(songId: number) {
+  await rateSong(songId, async (nsfwLevel) => {
+    const image = await loadImageForScan(songId);
+    const outcome: ScanOutcome = {
+      ingestion: ImageIngestionStatus.Scanned,
+      nsfwLevel,
+      blockedFor: null,
+      reviewKey: image.needsReview,
+    };
+    await sendIngestionSignal({
+      imageId: songId,
+      userId: image.userId,
+      ingestion: outcome.ingestion,
+      nsfwLevel,
+      log: SONG_RATING_LOG,
+    });
+    await applyIngestionSideEffects({ image, outcome });
+  });
+}
+
+/** Never throws: the cover's own verdict has landed. */
+async function rerateSongOfCover(coverId: number) {
+  try {
+    const songId = await songOfCover(coverId);
+    if (songId !== null) await rerateSong(songId);
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: SONG_RATING_LOG.name,
+      message: (error as Error).message,
+      payload: { coverId },
+    });
+  }
+}
+
 export async function applyIngestionSideEffects({
   image,
   outcome,
@@ -1126,6 +1437,8 @@ export async function applyIngestionSideEffects({
   image: ScanImage;
   outcome: ScanOutcome;
 }) {
+  if (image.type === MediaType.image && image.postId == null) await rerateSongOfCover(image.id);
+
   // handle blocked image updates
   if (outcome.ingestion === ImageIngestionStatus.Blocked) {
     await queueImageSearchIndexUpdate({
@@ -1142,6 +1455,9 @@ export async function applyIngestionSideEffects({
     // moderation gates in `comics.search-index.ts:WHERE`.
     await queueComicsForPanelImage(image.id);
     await refreshProfilePicturesForImages([image.id]);
+    // No trigger watches a block, so the documents showing the image are queued here.
+    await queueDocumentsForBlockedImages([image.id]);
+    await evictHomeBlocksForImages({ imageIds: [image.id] });
     return;
   }
 
@@ -1160,7 +1476,7 @@ export async function applyIngestionSideEffects({
       typeof image.metadata === 'object' &&
       (image.metadata as MediaMetadata | undefined)?.profilePicture
     ) {
-      await deleteUserProfilePictureCache(image.userId);
+      await refreshProfilePicturesForUsers([image.userId]);
     } else {
       // A rescan of an image picked as an avatar after its upload can change its rating too.
       await refreshProfilePicturesForImages([image.id]);
@@ -1181,6 +1497,14 @@ export async function applyIngestionSideEffects({
     await queueImageSearchIndexUpdate({
       ids: [image.id],
       action: SearchIndexUpdateQueueAction.Update,
+    });
+    // The scan writes "minor", which no trigger watches. A changed flag requeues the articles and
+    // comics through minorImageIds; otherwise they are queued here.
+    const minorChanged = !!outcome.audit && !!outcome.audit.minor !== !!image.minor;
+    if (!minorChanged) await queueArticlesAndComicsForImages([image.id]);
+    await queueDocumentsForImageMinorChanges({
+      levelImageIds: [image.id],
+      ...(minorChanged && { minorImageIds: [image.id] }),
     });
 
     // Not awaited, and never allowed to throw: the shadow must not fail or slow ingestion.
@@ -1206,7 +1530,13 @@ export async function applyIngestionSideEffects({
       }
 
       if (!reviewKey && image.type === 'image' && image.userId !== FEEDBACK_CAPTURE_OWNER_ID) {
-        await addToNewOrderQueue({ imageId: image.id, nsfw: audit.nsfw });
+        if (await isV1KnightsLive())
+          await addToNewOrderQueue({ imageId: image.id, nsfw: audit.nsfw });
+        await queueScanSampleForKnights({
+          imageId: image.id,
+          nsfw: audit.nsfw,
+          modelRestricted: image.modelRestricted,
+        });
       }
     }
   }

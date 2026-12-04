@@ -1,6 +1,6 @@
 import { defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
-import { SDXL_FULL_AR, SEED } from '../defs';
+import { SDXL_FULL_AR, SEED, comfySamplerAliases, selectDef } from '../defs';
 import { familyScope, makeTextBlock, versionModeOf, type FamilyExt } from '../shared';
 import { comfyResourceBlock } from '../turbo';
 
@@ -23,6 +23,20 @@ const mossImageVersionOptions = [
 /** One lookup for the graph AND the handler — the lanes cannot drift. */
 export const mossImageModelOf = versionModeOf(mossImageVersionIds, 'sft');
 
+// Comfy names. The defaults are the orchestrator's own, so an untouched form runs as before.
+const mossImageSamplers = [
+  'er_sde',
+  'euler',
+  'euler_ancestral',
+  'heun',
+  'heunpp2',
+  'dpm_2',
+  'dpmpp_2m',
+  'dpmpp_sde',
+  'dpmpp_2m_sde',
+];
+const mossImageSchedules = ['simple', 'sgm_uniform', 'normal', 'beta'];
+
 export const mossImage = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
@@ -35,11 +49,16 @@ export const mossImage = defineGraph<FamilyExt>({ scope: familyScope })
   .use(
     comfyResourceBlock({
       cfgScale: { min: 1, max: 10, step: 0.5, default: 3 },
-      steps: { min: 4, max: 60, default: 25 },
+      steps: { min: 4, max: 60, default: 40 },
       // SFT 8-step LoRA
       turbo: { lora: 3411385 },
     })
   )
+  .field(
+    'sampler',
+    selectDef({ options: mossImageSamplers, default: 'er_sde', aliases: comfySamplerAliases })
+  )
+  .field('scheduler', selectDef({ options: mossImageSchedules, default: 'simple' }))
   .field('aspectRatio', SDXL_FULL_AR)
   .field('seed', SEED)
   .use(makeTextBlock({ negativePromptRegistersTarget: false }));

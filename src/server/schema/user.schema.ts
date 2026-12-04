@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { stillMediaTypeSchema } from '~/server/utils/image-columns';
 import { EVENT_POINT_POPS } from '~/shared/constants/event-point-pops.constants';
 import { banReasonDetails } from '~/server/common/constants';
 import { BanReasonCode, OnboardingSteps } from '~/server/common/enums';
@@ -16,7 +17,6 @@ import {
 import {
   ArticleEngagementType,
   BountyEngagementType,
-  MediaType,
   ModelEngagementType,
   TagEngagementType,
 } from '~/shared/utils/prisma/enums';
@@ -107,7 +107,7 @@ export const profilePictureSchema = z.object({
     .looseObject({})
     .transform((metadata) => stripBlockProvenanceMetadata(metadata))
     .optional(),
-  type: z.enum(MediaType).default(MediaType.image),
+  type: stillMediaTypeSchema,
 });
 
 export const creatorCardStatsPreferences = z.array(z.string()).max(3);
@@ -131,6 +131,7 @@ export const userUpdateSchema = z.object({
   profileDecorationId: z.number().nullish(),
   profileBackgroundId: z.number().nullish(),
   cardDecorationId: z.number().nullish(),
+  sidebarBackgroundId: z.number().nullish(),
   autoplayGifs: z.boolean().optional(),
   filePreferences: z
     .object({
@@ -416,6 +417,8 @@ export const userSettingsSchema = z.object({
   hideBlueBuzzInHeader: z.boolean().optional(),
   fitPostImagesToScreen: z.boolean().optional(),
   hideFromCreatorShowcase: z.boolean().optional(),
+  // Opt-out: creators can't feature my images in their model version showcases.
+  hideFromVersionShowcases: z.boolean().optional(),
   // Opt-out: leave me out of every "who reacted" / "who collected" list shown to someone else (image and
   // comment reactions, Creator Studio). Counts still include me. Filtered in SQL via HIDE_FROM_REACTION_LISTS_KEY.
   hideFromReactionLists: z.boolean().optional(),
@@ -452,6 +455,9 @@ export const userSettingsSchema = z.object({
   // stickers the creator owns; the rules are in `shared/utils/sticker-book.ts`.
   hideStickerBook: z.boolean().optional(),
   hidePurchasedStickers: z.boolean().optional(),
+  // Opt-out: no mystery box listings and no box purchases for this user. Boxes already held still
+  // show and open. Read through `mysteryBoxesShownTo` (server) and `useMysteryBoxesShown` (client).
+  hideMysteryBoxes: z.boolean().optional(),
   // Creator Controls defaults: baseline metric-privacy for all of this user's
   // models. Effective only while the user holds a valid Creator Program
   // membership (see server/utils/model-metric-privacy.ts).
@@ -519,11 +525,13 @@ export const setUserSettingsInput = z.object({
   hideBlueBuzzInHeader: z.boolean().optional(),
   fitPostImagesToScreen: z.boolean().optional(),
   hideFromCreatorShowcase: z.boolean().optional(),
+  hideFromVersionShowcases: z.boolean().optional(),
   hideFromReactionLists: z.boolean().optional(),
   showPreLaunchReactions: z.boolean().optional(),
   hideDonationGoals: z.boolean().optional(),
   hideStickerBook: z.boolean().optional(),
   hidePurchasedStickers: z.boolean().optional(),
+  hideMysteryBoxes: z.boolean().optional(),
   hideModelBuzz: z.boolean().optional(),
   hideModelDownloads: z.boolean().optional(),
   hideModelGenerations: z.boolean().optional(),
@@ -651,7 +659,14 @@ export type UpdateContentSettingsInput = z.infer<typeof updateContentSettingsSch
 export const updateContentSettingsSchema = z.object({
   showNsfw: z.boolean().optional(),
   blurNsfw: z.boolean().optional(),
-  browsingLevel: z.number().optional(),
+  // Masked rather than capped: some saved levels carry bits outside the browsing levels, and the
+  // client toggles from the saved value, so rejecting them would refuse every toggle those users make.
+  browsingLevel: z
+    .number()
+    .int()
+    .min(0)
+    .transform((level) => level & allBrowsingLevelsFlag)
+    .optional(),
   disableHidden: z.boolean().optional(),
   allowAds: z.boolean().optional(),
   autoplayGifs: z.boolean().optional(),
@@ -674,6 +689,15 @@ export const toggleBanUserSchema = z.object({
   removeMedia: z.boolean().optional(),
   removeModels: z.boolean().optional(),
   removeComments: z.boolean().optional(),
+  /** The state to end in. Absent flips; already in it, nothing is written. */
+  setTo: z.boolean().optional(),
+});
+
+export type ToggleMuteInput = z.infer<typeof toggleMuteSchema>;
+export const toggleMuteSchema = z.object({
+  id: z.number(),
+  /** The state to end in. Absent flips; already in it, nothing is written. */
+  setTo: z.boolean().optional(),
 });
 
 export type GetBanContentPreviewInput = z.infer<typeof getBanContentPreviewSchema>;
@@ -712,3 +736,9 @@ export const getUserSearchHydrationSchema = z.object({
   ids: z.array(z.number()).min(1).max(200),
 });
 export type GetUserSearchHydrationInput = z.infer<typeof getUserSearchHydrationSchema>;
+
+/** `setTo` sets the saved state rather than flipping it, so a heart showing stale state cannot undo a save. */
+export const toggleBookmarkedSongSchema = z.object({
+  id: z.number(),
+  setTo: z.boolean().optional(),
+});

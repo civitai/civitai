@@ -37,6 +37,11 @@ const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
       'createRemixGallerySubmission: the paid insert busts the host after the create; the free ' +
       'and team-waived insert (createFreePlacement) busts after it returns; approval busts too',
   },
+  'src/server/events/tree-farm/tree-farm.service.ts': {
+    writes: 1,
+    busts: 0,
+    why: 'inserts Tree Farm ornaments, surface sticker only, never a remix gallery row',
+  },
   'src/server/services/free-placement.service.ts': {
     writes: 1,
     busts: 0,

@@ -1,4 +1,3 @@
-import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ActionIcon, Anchor, Box, Group, Text } from '@mantine/core';
@@ -29,6 +28,7 @@ import {
 import type { ChromeSurfaceControl } from './ChromeSurface';
 import { ChromeReviewMenuItem } from './ChromeReviewEntry';
 import { ChromeForkMenuItem } from './ChromeForkEntry';
+import { ChromeWorkMenuItem } from './ChromeWorkEntry';
 import { ChromeRecentAppIcon } from './ChromeRecentAppIcon';
 import type { AppFeedbackModalTarget } from './ChromeFeedbackEntry';
 import { AppFeedbackModal, ChromeFeedbackButton } from './ChromeFeedbackEntry';
@@ -60,6 +60,7 @@ import { BlockConsentNotice } from './BlockConsentNotice';
 import { openBlockConsentModal } from './openBlockConsentModal';
 import { hideBlock } from './hiddenBlocks';
 import { isPageSlot } from '~/shared/constants/slot-registry';
+import { BLOCK_READY_TIMEOUT_MS } from '~/shared/constants/block-ready.constants';
 import { APP_STORAGE_PUBLISH_SCOPE } from '~/shared/constants/block-storage.constants';
 import { sanitizeAppChromeName } from './appChromeName';
 import { resolveChromeGeometry } from './chromeGeometry';
@@ -73,20 +74,23 @@ import {
 } from './appInAppTelemetry';
 import { sendBlockRender } from './sendBlockRender';
 import { effectiveSandboxIsOpaque, intersectSandbox } from './sandbox';
+import { useAppFrameOriginPolicy } from './useAppFrameOriginPolicy';
 import {
   projectBlockInitContext,
   projectBlockInitMaturity,
   projectBlockInitViewer,
 } from './projectBlockInit';
 import { IframeInitController, shouldStartInit } from './iframeInitController';
+import { useDailyLimitRaiseBridge } from './useDailyLimitRaiseBridge';
+import { useOutputUnlockBridge, type OutputUnlockBridgeResult } from './useOutputUnlockBridge';
 import { useIframeAwareMenu } from './useIframeAwareMenu';
 import { blockInitFragmentEnabled } from './blockInitFragmentGate';
 import type { BlockHostSurface } from './blockInitFragmentGate';
 import { useBlockIframeSrc } from './useBlockIframeSrc';
 import { usePostMessage } from './usePostMessage';
 import type { BlockInitPayload, BlockInstall, ModelSlotContext, SlotContext } from './types';
-import { dialogStore } from '~/components/Dialog/dialogStore';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openDialog } from '~/components/Dialog/openDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import {
   buildCollectionFollowConsentCopy,
   createCollectionFollowSettlement,
@@ -102,7 +106,6 @@ import {
   resolveGetEntityReactionsRequest,
   resolveSetEntityReactionRequest,
 } from './reactionGate';
-import type { BuyBuzzModalProps } from '~/components/Modals/BuyBuzzModal';
 import type { AppFeedbackRecentError } from '~/server/schema/app-feedback.schema';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
 import { getBaseModelGroup, getBaseModelsByGroup } from '~/shared/constants/basemodel.constants';
@@ -111,6 +114,7 @@ import {
   sharedStorageErrorReply,
   storageErrorMessage,
 } from '~/components/AppBlocks/sharedStorageError';
+import { rateLimitReplyFields } from '~/components/AppBlocks/bridgeRateLimit';
 import {
   BLOCK_STORAGE_READ_OPTS,
   invalidatePrivateStorageReads,
@@ -122,7 +126,6 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openLoginPopup } from '~/utils/auth-helpers';
 import { appsRunBackTarget, type AppsRunOrigin } from '~/shared/utils/apps-run-origin';
 
-const BuyBuzzModal = dynamic(() => import('~/components/Modals/BuyBuzzModal'));
 // The lazy-consent UI's dynamic import USED to live here, duplicated verbatim in
 // PageBlockHost, and this copy carried NO dedupe id. Both surfaces now go through
 // `openBlockConsentModal`, which owns the lazy component reference alongside the id
@@ -179,12 +182,14 @@ interface IframeHostProps {
    *  `projectBlockInitMaturity`). Absent → the block falls back to
    *  `maxBrowsingLevel`, i.e. the pre-field behaviour. */
   effectiveBrowsingLevel?: number;
+  /** The mint's `viewerImage`, raw → `BLOCK_INIT.viewer.image` (see
+   *  `projectBlockInitViewerImage`). Absent → the key is absent. */
+  viewerImage?: unknown;
   /** Re-mint the block token after a consent grant so it carries the newly
    *  granted scopes (pushed to the iframe via TOKEN_REFRESH). */
   onConsentGranted?: () => void;
 }
 
-const BLOCK_READY_TIMEOUT_MS = 10_000;
 // If the token never arrives within this window, surface a token_error so the
 // user isn't stuck behind an indefinite skeleton.
 const TOKEN_WAIT_TIMEOUT_MS = 15_000;
@@ -413,6 +418,7 @@ export function AppBlockChrome({
   launchOrigin = 'store',
   getRecentFailures,
   appRoute,
+  actions,
 }: {
   blockInstanceId: string;
   /** The approved AppBlock id of the running app. When present, the ⋯ menu
@@ -471,6 +477,11 @@ export function AppBlockChrome({
   getRecentFailures?: () => AppFeedbackRecentError[];
   /** The app's own route on the page host, attached to a feedback report. */
   appRoute?: string;
+  /**
+   * The mounter's own controls, first in the trailing cluster (before feedback and ⋮).
+   * Host-rendered, never from the app's iframe.
+   */
+  actions?: ReactNode;
 }) {
   // Gate the platform-nav "Review" item with the SAME greppable predicate the
   // /apps/review page + its server gate use (isAppReviewer), so the run-nav
@@ -830,8 +841,9 @@ export function AppBlockChrome({
           dropdown AND in the sheet, since Mantine unmounts a closed `Drawer`'s
           children exactly as it unmounts a closed `Menu.Dropdown`'s. */}
       <ChromeReviewMenuItem slug={slug} onOpenReview={setReviewListingId} />
-      {/* FORKABLE APPS — "Fork": same lazy listing read and same render-its-own-gates shape as
-          the review item above; hidden on the dev tunnel and the review preview. */}
+      {/* "Work on this app" (the app's team) and Fork (everyone else): each renders its own
+          gates and is hidden on the hosts `WORK_HOST_SURFACES` / `FORK_HOST_SURFACES` say. */}
+      <ChromeWorkMenuItem slug={slug} hostSurface={hostSurface} />
       <ChromeForkMenuItem slug={slug} hostSurface={hostSurface} />
       {appBlockId && (
         <ChromeSurfaceItem
@@ -958,10 +970,11 @@ export function AppBlockChrome({
             onOpenReview={setReviewListingId}
           />
         )}
-        {/* The trailing cluster: the feedback button, then the ⋮ trigger, with a tighter gap
-          than the bar's own so the pair reads as one group of app actions. The button renders
-          its own gates and may be null. */}
+        {/* The trailing cluster: the mounter's actions, the feedback button, then the ⋮ trigger,
+          with a tighter gap than the bar's own so they read as one group of app actions. The
+          feedback button renders its own gates and may be null. */}
         <Group gap={4} wrap="nowrap">
+          {actions}
           {/* Labelled on a wide bar, icon-only below `sm`: the bar-width test the mobile shell
             uses, but WITHOUT the `isPage` term of the local `compact` above. Two different
             questions, so do not unify them: a narrow model sidebar has no shell but is just as
@@ -1270,6 +1283,7 @@ export function IframeHost({
   domain,
   maxBrowsingLevel,
   effectiveBrowsingLevel,
+  viewerImage,
   onConsentGranted,
 }: IframeHostProps) {
   // Treat the slot context as ModelSlotContext when the optional viewer/theme
@@ -1422,8 +1436,8 @@ export function IframeHost({
   // it must skip the full tRPC middleware chain; mirrors the #2680 addView ->
   // beacon move). The client passes only the three identifiers; `isAnon`/`userId`
   // are derived/stamped server-side in the route. This host only mounts via the
-  // `appBlocks`-flag-gated BlockSlot → BlockSlotClient → BlockHost path, so the
-  // event is dark behind the same flag as the rest of App Blocks.
+  // `canMountModelSlot`-gated BlockSlot → BlockSlotClient → BlockHost path, so the
+  // event is dark behind the same flags as the model-page slot.
   // Slot the block rendered in (e.g. 'model.sidebar_top'). Mirrors the default
   // used everywhere else modelCtx.slotId is read in this component.
   const slotId = modelCtx.slotId ?? 'model.sidebar_top';
@@ -1464,11 +1478,26 @@ export function IframeHost({
 
   // The EFFECTIVE sandbox handed to the iframe attribute below. Derive the
   // transport's opaque-origin mode from the SAME string so they can never
-  // drift: unverified (no allow-same-origin) → opaque frame → opaque transport;
-  // internal/verified (has allow-same-origin) → real origin → pinned transport.
+  // drift: no allow-same-origin → opaque frame → opaque transport; a grant from
+  // `mayGrantSameOrigin` (on the BASE src, never the fragment) → real origin →
+  // pinned transport.
+  const frameOriginPolicy = useAppFrameOriginPolicy();
   const effectiveSandbox = useMemo(
-    () => intersectSandbox(install.manifest.iframe?.sandbox, install.trustTier),
-    [install.manifest.iframe?.sandbox, install.trustTier]
+    () =>
+      intersectSandbox(install.manifest.iframe?.sandbox, install.trustTier, {
+        src: baseIframeSrc,
+        appLabel: install.blockId,
+        scopes: install.manifest.scopes,
+        policy: frameOriginPolicy,
+      }),
+    [
+      install.manifest.iframe?.sandbox,
+      install.trustTier,
+      baseIframeSrc,
+      install.blockId,
+      install.manifest.scopes,
+      frameOriginPolicy,
+    ]
   );
   const opaqueOrigin = useMemo(
     () => effectiveSandboxIsOpaque(effectiveSandbox),
@@ -1655,7 +1684,7 @@ export function IframeHost({
     // Contract `viewer` object (null for anon) — the only place viewer
     // id/username/status are exposed to the iframe. Built via the same pure
     // projection module so the allowlist lives in one tested place.
-    viewer: projectBlockInitViewer(context),
+    viewer: projectBlockInitViewer(context, viewerImage),
     theme: activeTheme,
     renderMode: install.renderMode,
     // Advisory maturity signal — server-authoritative values from the mint.
@@ -2214,6 +2243,11 @@ export function IframeHost({
   const pollWorkflowMutation = trpc.blocks.pollWorkflow.useMutation();
   const cancelWorkflowMutation = trpc.blocks.cancelWorkflow.useMutation();
   const getMyBuzzBalanceMutation = trpc.blocks.getMyBuzzBalance.useMutation();
+  const dailyLimitRaise = useDailyLimitRaiseBridge({
+    appBlockId: install.appBlockId,
+    appName: install.manifest.name,
+  });
+  const outputUnlock = useOutputUnlockBridge({ appName: install.manifest.name });
 
   useEffect(() => {
     const off = onMessage<
@@ -2238,6 +2272,7 @@ export function IframeHost({
         });
         reportAppSubmitResult(install.appBlockId, 'submit', { snapshot });
         send('WORKFLOW_SUBMITTED', { requestId, snapshot });
+        dailyLimitRaise.onRelayedSnapshot(snapshot);
       } catch (err) {
         reportAppSubmitError(install.appBlockId, 'submit', err);
         send('WORKFLOW_SUBMITTED', {
@@ -2247,7 +2282,67 @@ export function IframeHost({
       }
     });
     return off;
-  }, [onMessage, send, token, submitWorkflowMutation, countAppSubmit, install.appBlockId]);
+  }, [
+    onMessage,
+    send,
+    token,
+    submitWorkflowMutation,
+    countAppSubmit,
+    install.appBlockId,
+    dailyLimitRaise,
+  ]);
+
+  // REQUEST_DAILY_LIMIT_RAISE → DAILY_LIMIT_RAISE_ACK, then DAILY_LIMIT_RAISE_RESULT. Same
+  // handler as PageBlockHost; see `useDailyLimitRaiseBridge` for when the dialog may open.
+  useEffect(() => {
+    const off = onMessage<{ requestId?: unknown } | undefined>(
+      'REQUEST_DAILY_LIMIT_RAISE',
+      (raw) => {
+        const requestId = raw?.requestId;
+        if (typeof requestId !== 'string' || requestId.length === 0) return;
+        void dailyLimitRaise.onRaiseRequest({
+          ack: (opened) => send('DAILY_LIMIT_RAISE_ACK', { requestId, opened }),
+          result: (raised) => send('DAILY_LIMIT_RAISE_RESULT', { requestId, raised }),
+        });
+      }
+    );
+    return off;
+  }, [onMessage, send, dailyLimitRaise]);
+
+  // REQUEST_OUTPUT_UNLOCK → OUTPUT_UNLOCK_RESULT { result }. The app names one restricted output
+  // by workflow and position; the server decides what may be offered and the host's own dialog
+  // (`useOutputUnlockBridge`) draws it. The app's word never sets a price or a url.
+  useEffect(() => {
+    const off = onMessage<
+      { requestId?: unknown; workflowId?: unknown; position?: unknown } | undefined
+    >('REQUEST_OUTPUT_UNLOCK', (raw) => {
+      const requestId = raw?.requestId;
+      if (typeof requestId !== 'string' || requestId.length === 0) return;
+      const reply = (result: OutputUnlockBridgeResult) =>
+        send('OUTPUT_UNLOCK_RESULT', { requestId, result });
+      const workflowId = raw?.workflowId;
+      const position = raw?.position;
+      if (
+        typeof workflowId !== 'string' ||
+        workflowId.length === 0 ||
+        typeof position !== 'number' ||
+        !Number.isInteger(position) ||
+        position < 0
+      ) {
+        reply({
+          outcome: 'unavailable',
+          message: 'workflowId and a non-negative integer position are required',
+        });
+        return;
+      }
+      if (!token) {
+        reply({ outcome: 'unavailable', message: 'The app session is not ready yet.' });
+        return;
+      }
+      void outputUnlock.onUnlockRequest({ blockToken: token, workflowId, position }, reply);
+    });
+    return off;
+  }, [onMessage, send, token, outputUnlock]);
 
   useEffect(() => {
     const off = onMessage<{ requestId?: unknown; body?: unknown } | undefined>(
@@ -2370,24 +2465,24 @@ export function IframeHost({
               slotId: typeof modelCtx.slotId === 'string' ? modelCtx.slotId : undefined,
             }
           : undefined;
-        dialogStore.trigger<BuyBuzzModalProps>({
-          // Per-request id so multiple OPEN_BUZZ_PURCHASE calls don't dedup
-          // against each other in the dialog store's exists-check.
-          id: `block-buy-buzz-${requestId}`,
-          component: BuyBuzzModal,
-          props: {
+        openDialog(
+          () => import('~/components/Modals/BuyBuzzModal'),
+          {
             minBuzzAmount: amount,
             attribution,
             onPurchaseSuccess: () => {
               purchased = true;
             },
           },
-          options: {
+          {
+            // Per-request id so multiple OPEN_BUZZ_PURCHASE calls don't dedup
+            // against each other in the dialog store's exists-check.
+            id: `block-buy-buzz-${requestId}`,
             onClose: () => {
               send('BUZZ_PURCHASE_RESULT', { requestId, purchased });
             },
-          },
-        });
+          }
+        );
       }
     );
     return off;
@@ -2539,6 +2634,7 @@ export function IframeHost({
             requestId,
             ok: false,
             error: err instanceof Error ? err.message : 'unknown',
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2635,6 +2731,7 @@ export function IframeHost({
         send('BUZZ_BALANCE_RESULT', {
           requestId,
           error: err instanceof Error ? err.message : 'unknown',
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -2694,6 +2791,7 @@ export function IframeHost({
             requestId,
             value: null,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2726,6 +2824,7 @@ export function IframeHost({
             requestId,
             ok: false,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2758,6 +2857,7 @@ export function IframeHost({
             ok: false,
             deleted: false,
             error: storageErrorMessage(err),
+            ...rateLimitReplyFields(err),
           });
         }
       }
@@ -2807,6 +2907,7 @@ export function IframeHost({
           requestId,
           keys: [],
           error: storageErrorMessage(err),
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -2837,6 +2938,7 @@ export function IframeHost({
           limitBytes: 0,
           limitRows: 0,
           error: storageErrorMessage(err),
+          ...rateLimitReplyFields(err),
         });
       }
     });
@@ -2935,7 +3037,10 @@ export function IframeHost({
           nextCursor: result.nextCursor,
         });
       } catch (err) {
-        send('SHARED_LIST_RESULT', { requestId, error: storageErrorMessage(err) });
+        send('SHARED_LIST_RESULT', {
+          requestId,
+          ...sharedStorageErrorReply(err),
+        });
       }
     });
     return off;
@@ -2957,7 +3062,10 @@ export function IframeHost({
           );
           send('SHARED_GET_COUNT_RESULT', { requestId, count: result.count });
         } catch (err) {
-          send('SHARED_GET_COUNT_RESULT', { requestId, error: storageErrorMessage(err) });
+          send('SHARED_GET_COUNT_RESULT', {
+            requestId,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -2980,7 +3088,10 @@ export function IframeHost({
           );
           send('SHARED_GET_COUNTS_RESULT', { requestId, counts: result.counts });
         } catch (err) {
-          send('SHARED_GET_COUNTS_RESULT', { requestId, error: storageErrorMessage(err) });
+          send('SHARED_GET_COUNTS_RESULT', {
+            requestId,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -3156,7 +3267,11 @@ export function IframeHost({
               : null,
           });
         } catch (err) {
-          send('SHARED_GET_RESULT', { requestId, item: null, error: storageErrorMessage(err) });
+          send('SHARED_GET_RESULT', {
+            requestId,
+            item: null,
+            ...sharedStorageErrorReply(err),
+          });
         }
       }
     );
@@ -3275,42 +3390,42 @@ export function IframeHost({
           collectionId,
           collection: identity.identity,
         });
-        dialogStore.trigger({
+        openConfirm({
           // Per-request id so two SET_COLLECTION_FOLLOW calls can't dedup against
           // each other in the dialog store's silent `if (!exists)` drop — a
           // dropped dialog would be a request that never replies, i.e. a hang.
           // (Insurance, matching the OPEN_IMAGE_UPLOAD handler; the collision was
           // not reproducible, since rendering a Mantine modal costs >1 ms.)
           id: `block-collection-follow-${requestId}`,
-          component: ConfirmDialog,
-          props: {
-            title: copy.title,
-            message: copy.message,
-            labels: { confirm: copy.confirmLabel, cancel: 'Cancel' },
-            confirmProps: { color: 'blue' },
-            onConfirm: async () => {
-              // SYNCHRONOUS, before any await: from here on a dismissal must not
-              // be able to claim `declined` for a write that is under way.
-              settlement.markConsented();
-              try {
-                // Self-bound server-side: the handlers pass `ctx.user.id` as BOTH
-                // actor and target, so `collectionId` is the ONLY thing the block
-                // influences.
-                if (follow) await followCollectionMutation.mutateAsync({ collectionId });
-                else await unfollowCollectionMutation.mutateAsync({ collectionId });
-                settlement.reply({ result: { collectionId, followed: follow } });
-              } catch (err) {
-                // FORBIDDEN from the collection services (e.g. a private
-                // collection this viewer may not follow) lands here as a message,
-                // never as a hang.
-                settlement.reply({ error: err instanceof Error ? err.message : 'unknown' });
-              }
-            },
-            // Dismiss (Cancel / X / escape / overlay) = consent DECLINED. Settle
-            // the block's promise explicitly rather than leaving it to time out —
-            // unless consent was already given, in which case this is a no-op.
-            onCancel: settlement.decline,
+          title: copy.title,
+          message: copy.message,
+          labels: { confirm: copy.confirmLabel, cancel: 'Cancel' },
+          confirmProps: { color: 'blue' },
+          onConfirm: async () => {
+            // SYNCHRONOUS, before any await: from here on a dismissal must not
+            // be able to claim `declined` for a write that is under way.
+            settlement.markConsented();
+            try {
+              // Self-bound server-side: the handlers pass `ctx.user.id` as BOTH
+              // actor and target, so `collectionId` is the ONLY thing the block
+              // influences.
+              if (follow) await followCollectionMutation.mutateAsync({ collectionId });
+              else await unfollowCollectionMutation.mutateAsync({ collectionId });
+              settlement.reply({ result: { collectionId, followed: follow } });
+            } catch (err) {
+              // FORBIDDEN from the collection services (e.g. a private
+              // collection this viewer may not follow) lands here as a message,
+              // never as a hang.
+              settlement.reply({
+                error: err instanceof Error ? err.message : 'unknown',
+                ...rateLimitReplyFields(err),
+              });
+            }
           },
+          // Dismiss (Cancel / X / escape / overlay) = consent DECLINED. Settle
+          // the block's promise explicitly rather than leaving it to time out —
+          // unless consent was already given, in which case this is a no-op.
+          onCancel: settlement.decline,
         });
       })();
     });
@@ -3373,7 +3488,7 @@ export function IframeHost({
         } catch (err) {
           const error = classifyEntityReactionError(err);
           reviveConsentNoticeOnRefusal(entityReactionRefusedScopes(error));
-          latch.reply({ error });
+          latch.reply({ error, ...rateLimitReplyFields(err) });
         }
       })();
     });
@@ -3422,7 +3537,7 @@ export function IframeHost({
           });
           latch.reply({ result });
         } catch (err) {
-          latch.reply({ error: classifyEntityReactionError(err) });
+          latch.reply({ error: classifyEntityReactionError(err), ...rateLimitReplyFields(err) });
         }
       })();
     });

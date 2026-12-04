@@ -124,7 +124,10 @@ describe('the feedback tools on the runner', () => {
         asked.push(`review:${app}`);
         return app === 'my-app'
           ? {
-              listing: { status: 'rejected', problems: [{ label: 'Add a cover', blocking: true }] },
+              listing: {
+                status: 'rejected',
+                problems: [{ code: 'missing-cover', label: 'Add a cover', blocking: true }],
+              },
               submissions: [
                 {
                   kind: 'version',
@@ -207,7 +210,13 @@ describe('the feedback tools on the runner', () => {
     expect(asked).toEqual(['review:my-app']);
     expect(out).toMatchObject({
       app: 'my-app',
-      cannotPublishYet: ['Add a cover'],
+      cannotPublishYet: [
+        {
+          code: 'missing-cover',
+          label: 'Add a cover',
+          fix: { by: 'tool', tool: 'generate_app_cover', how: expect.any(String) },
+        },
+      ],
       submissions: [{ status: 'rejected', untrustedRejectionReason: 'Blank on mobile.' }],
       notice: UNTRUSTED_FEEDBACK_NOTICE,
     });

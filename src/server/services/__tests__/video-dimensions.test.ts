@@ -82,6 +82,24 @@ describe('probeVideoDimensions', () => {
 
     expect(await result).toBeNull();
   });
+
+  // Probes run per scan submit, so a leaked deadline timer accumulates.
+  it('leaves no deadline timer once the probe answers', async () => {
+    vi.useFakeTimers();
+    try {
+      getVideoMetadataMock.mockResolvedValue({
+        width: 640,
+        height: 360,
+        fps: 24,
+        duration: '00:00:12.5000000',
+      });
+
+      await probeVideoDimensions(KEY, { deadlineMs: 3_000 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('parseTimeSpanSeconds', () => {

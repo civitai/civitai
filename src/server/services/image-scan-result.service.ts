@@ -1,5 +1,5 @@
 import type { MediaRatingOutput } from '@civitai/orchestration-client';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { computePerceptualHash } from '~/server/services/orchestrator/orchestrator.service';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { NsfwLevel } from '~/server/common/enums';
@@ -10,7 +10,12 @@ import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { logToAxiom } from '~/server/logging/client';
 import { recordImageScan } from '~/server/services/scanner-audit.service';
 import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
+import { handleLogError } from '~/server/utils/errorHandling';
 import { refreshProfilePicturesForImagesLazy } from '~/server/services/refresh-profile-pictures-lazy';
+import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
+import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
+import { framesOfType } from '~/server/services/scan-frame-repeats';
+import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
 import {
   readJobFailureReason,
   sendIngestionSignal,
@@ -100,14 +105,15 @@ export async function processImageScanWorkflow({
     const failureType =
       status === 'expired' ? 'expired' : status === 'canceled' ? 'canceled' : 'workflow-failed';
     const reason = await readJobFailureReason(workflowId);
-    const { retryCount, mediaType, userId, failureClass } = await markImageScanError({
-      workflowId,
-      imageId,
-      status,
-      failureType,
-      failedSteps,
-      reason,
-    });
+    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+      await markImageScanError({
+        workflowId,
+        imageId,
+        status,
+        failureType,
+        failedSteps,
+        reason,
+      });
     logToAxiom(
       {
         name: 'image-scan-result',
@@ -125,8 +131,13 @@ export async function processImageScanWorkflow({
         retryCount,
       },
       'webhooks'
-    ).catch(() => null);
-    await sendIngestionSignal({ imageId, userId, ingestion: ImageIngestionStatus.Error });
+    );
+    await sendIngestionSignal({
+      imageId,
+      userId,
+      ingestion: ingestion ?? ImageIngestionStatus.Error,
+      blockedFor,
+    });
     if (articleImageScanning) await fanOutArticleImageUpdates(imageId);
     return;
   }
@@ -140,14 +151,15 @@ export async function processImageScanWorkflow({
     parsed = parseScanSteps({ steps, workflowId });
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Unknown error';
-    const { retryCount, mediaType, userId, failureClass } = await markImageScanError({
-      workflowId,
-      imageId,
-      status,
-      failureType: 'unusable-result',
-      failedSteps: extractFailedSteps(steps),
-      reason,
-    });
+    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+      await markImageScanError({
+        workflowId,
+        imageId,
+        status,
+        failureType: 'unusable-result',
+        failedSteps: extractFailedSteps(steps),
+        reason,
+      });
     logToAxiom(
       {
         name: 'image-scan-result',
@@ -163,8 +175,13 @@ export async function processImageScanWorkflow({
         retryCount,
       },
       'webhooks'
-    ).catch(() => null);
-    await sendIngestionSignal({ imageId, userId, ingestion: ImageIngestionStatus.Error });
+    );
+    await sendIngestionSignal({
+      imageId,
+      userId,
+      ingestion: ingestion ?? ImageIngestionStatus.Error,
+      blockedFor,
+    });
     if (articleImageScanning) await fanOutArticleImageUpdates(imageId);
     return;
   }
@@ -232,20 +249,24 @@ export async function processImageScanWorkflow({
           status,
         },
         'webhooks'
-      ).catch(() => null);
+      );
       await refreshProfilePicturesForImagesLazy([imageId]);
+      await bustPostOfImage(imageId);
+      await evictHomeBlocksForImages({ imageIds: [imageId] });
+      await signalHardBlock(imageId);
       if (articleImageScanning) await fanOutArticleImageUpdates(imageId);
       return;
     }
 
-    const { retryCount, mediaType, userId, failureClass } = await markImageScanError({
-      workflowId,
-      imageId,
-      status,
-      failureType: 'processing-failed',
-      failedSteps: extractFailedSteps(steps),
-      reason,
-    });
+    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+      await markImageScanError({
+        workflowId,
+        imageId,
+        status,
+        failureType: 'processing-failed',
+        failedSteps: extractFailedSteps(steps),
+        reason,
+      });
     logToAxiom(
       {
         name: 'image-scan-result',
@@ -263,8 +284,13 @@ export async function processImageScanWorkflow({
         retryCount,
       },
       'webhooks'
-    ).catch(() => null);
-    await sendIngestionSignal({ imageId, userId, ingestion: ImageIngestionStatus.Error });
+    );
+    await sendIngestionSignal({
+      imageId,
+      userId,
+      ingestion: ingestion ?? ImageIngestionStatus.Error,
+      blockedFor,
+    });
     if (articleImageScanning) await fanOutArticleImageUpdates(imageId);
     return;
   }
@@ -306,7 +332,12 @@ export async function processImageScanWorkflow({
         ingestion: outcome.ingestion,
       },
       'webhooks'
-    ).catch(() => null);
+    );
+    // Backstop: the in-pipeline showcase bust may not have run if an earlier step threw.
+    if (image.postId) await bustPostCachesLazy(image.postId);
+    // Likewise the home-block refresh, which never throws.
+    if (outcome.ingestion === ImageIngestionStatus.Blocked)
+      await evictHomeBlocksForImages({ imageIds: [image.id] });
   }
 
   // Last step, after everything is committed — throwing here would 400 a finished webhook
@@ -353,12 +384,7 @@ function hasEveryFrameOutput(frames: Array<{ output?: unknown }>) {
 }
 
 function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
-  const step = steps.find(
-    (x) => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === 'wdTagging'
-  ) as RepeatStep | undefined;
-  if (!step) return;
-
-  const wdTaggingSteps = step.output.steps as WdTaggingStep[];
+  const wdTaggingSteps = framesOfType(steps, 'wdTagging') as WdTaggingStep[];
   if (!hasEveryFrameOutput(wdTaggingSteps)) return;
 
   return wdTaggingSteps.reduce<WdTaggingStep['output']>(
@@ -380,12 +406,7 @@ function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
 }
 
 function aggregateMediaRatingRepeater(steps: ScanResultStep[]) {
-  const step = steps.find(
-    (x) => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === 'mediaRating'
-  ) as RepeatStep | undefined;
-  if (!step) return;
-
-  const mediaRatingSteps = step.output.steps as MediaRatingStep[];
+  const mediaRatingSteps = framesOfType(steps, 'mediaRating') as MediaRatingStep[];
   if (!hasEveryFrameOutput(mediaRatingSteps)) return;
 
   return mediaRatingSteps.reduce<MediaRatingStep['output']>(
@@ -432,7 +453,7 @@ function aggregateMediaRatingRepeater(steps: ScanResultStep[]) {
   );
 }
 
-async function blockImageFromRating({
+export async function blockImageFromRating({
   imageId,
   pHash,
   blockedReason,
@@ -441,13 +462,50 @@ async function blockImageFromRating({
   pHash?: bigint;
   blockedReason?: string | null;
 }) {
-  await dbWrite.image.updateMany({
-    where: { id: imageId },
-    data: {
-      pHash,
+  // A stored CSAM reason is kept: only a moderator's CSAM review re-labels it. The block outlives an
+  // account restore: the grace-block breadcrumbs go in the same write.
+  await dbWrite.$executeRaw`
+    UPDATE "Image"
+    SET
+      "updatedAt" = NOW(),
+      "pHash" = COALESCE(${pHash ?? null}, "pHash"),
+      ingestion = ${ImageIngestionStatus.Blocked}::"ImageIngestionStatus",
+      "nsfwLevel" = ${NsfwLevel.Blocked}::int,
+      "blockedFor" = CASE WHEN ${csamBlockedSql()} OR ${blockedReason === undefined}
+        THEN "blockedFor" ELSE ${blockedReason ?? null} END,
+      "metadata" = ${withoutGraceMarkersSql()}
+    WHERE id = ${imageId}
+  `;
+}
+
+/** Never throws: tells the owner's open page the image is Blocked, so its card stops pending. */
+async function signalHardBlock(imageId: number) {
+  try {
+    // primary: the scan can land seconds after the upload, before the replica has the row.
+    const row = await dbWrite.image.findUnique({
+      where: { id: imageId },
+      select: { userId: true },
+    });
+    await sendIngestionSignal({
+      imageId,
+      userId: row?.userId ?? null,
       ingestion: ImageIngestionStatus.Blocked,
       nsfwLevel: NsfwLevel.Blocked,
-      blockedFor: blockedReason,
-    },
-  });
+    });
+  } catch (error) {
+    handleLogError(error as Error);
+  }
+}
+
+/** Never throws: the block it follows has committed, and the rest of the scan failed. */
+async function bustPostOfImage(imageId: number) {
+  try {
+    const row = await dbRead.image.findUnique({
+      where: { id: imageId },
+      select: { postId: true },
+    });
+    if (row?.postId) await bustPostCachesLazy(row.postId);
+  } catch (error) {
+    handleLogError(error as Error);
+  }
 }

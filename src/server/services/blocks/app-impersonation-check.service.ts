@@ -192,10 +192,8 @@ export const callImpersonationModel: ModelCall = async ({
 export const IMPERSONATION_MODEL_USD_PER_MTOK = { prompt: 0.15, completion: 0.6 } as const;
 
 /**
- * What one model call cost. The OpenRouter SDK strips the vendor's own `usage.cost` from chat
- * responses (see `extractUsage`), so it is computed from the token counts at the pinned list
- * price; a vendor-reported cost is used instead if one ever survives. Always a number, so the
- * check's spend is always metered.
+ * What one model call cost: the vendor-reported `usage.cost` when the call carried one, else the
+ * token counts at the pinned list price. Always a number, so the check's spend is always metered.
  */
 export function impersonationCallCostUsd(usage: TokenUsage): number {
   if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
@@ -306,7 +304,7 @@ export async function gatherImpersonationInputs(
       userId: true,
       appBlockId: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
     },
   });
   // A listing keyed to a different app is not this app's listing.

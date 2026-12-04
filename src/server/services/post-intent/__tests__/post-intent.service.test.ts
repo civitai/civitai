@@ -229,7 +229,7 @@ describe('stageIntent', () => {
 
   it('refuses a video over the site length limit', async () => {
     const MP4 = Buffer.from([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, ...new Array(16).fill(0)]);
-    probeMock.mockResolvedValue({ width: 1080, height: 1920, duration: 300 });
+    probeMock.mockResolvedValue({ width: 1080, height: 1920, duration: 901 });
     serve(
       {
         headers: { 'content-type': 'application/json' },
@@ -278,6 +278,7 @@ describe('stageIntent', () => {
     const requested = serve({ body: manifestJson() });
     await expect(stageIntent({ manifestUrl: MANIFEST_URL, userId: 7, now })).rejects.toMatchObject({
       code: 'rate-limited',
+      rateLimit: { id: 'post-intents.hourly', retryAfterSeconds: 3600, limit: 20, used: 20 },
     });
     expect(requested).toEqual([]);
   });
@@ -482,6 +483,19 @@ describe('stageIntent: one manifest, one key', () => {
   });
 });
 
+/** The member's own unposted image rows, deleted through `deleteImageRows`. */
+function expectImagesDeleted(ids: number[]) {
+  const call = dbMock.dbWrite.$queryRaw.mock.calls.find(
+    ([strings]) => Array.isArray(strings) && strings.join('?').includes('DELETE FROM "Image"')
+  );
+  expect(call).toBeDefined();
+  const [strings, listed, ...rest] = call as unknown as [string[], number[], ...unknown[]];
+  // The first number after the ids: the child-safety case's parameters are text.
+  const owner = rest.find((value) => typeof value === 'number');
+  expect(strings.join('?')).toContain('"postId" IS NULL');
+  expect([listed, owner]).toEqual([ids, 7]);
+}
+
 describe('publishIntent', () => {
   const claim = (over: Record<string, unknown> = {}) => ({
     id: 1,
@@ -549,9 +563,7 @@ describe('publishIntent', () => {
     await expect(
       publishIntent({ manifestUrl: MANIFEST_URL, userId: 7, publish: true, now })
     ).rejects.toMatchObject({ code: 'already-posted' });
-    expect(dbMock.dbWrite.image.deleteMany).toHaveBeenCalledWith({
-      where: { id: { in: [501] }, userId: 7, postId: null },
-    });
+    expectImagesDeleted([501]);
   });
 
   it('says not-staged, not already-posted, when the hold lapsed before commit', async () => {
@@ -573,9 +585,7 @@ describe('publishIntent', () => {
     await expect(
       publishIntent({ manifestUrl: MANIFEST_URL, userId: 7, publish: true, now })
     ).rejects.toThrow('ingest down');
-    expect(dbMock.dbWrite.image.deleteMany).toHaveBeenCalledWith({
-      where: { id: { in: [601] }, userId: 7, postId: null },
-    });
+    expectImagesDeleted([601]);
     expect(dbMock.dbWrite.post.create).not.toHaveBeenCalled();
   });
 
@@ -669,6 +679,13 @@ describe('item: the app sub-listing a share names', () => {
       itemKey: 'blank',
       status: 'approved',
       title: '\u200b\u202e',
+    },
+    {
+      id: 'asl_LINKED',
+      parentListingId: 'apl_games',
+      itemKey: 'linked',
+      status: 'approved',
+      title: 'https://orchestration.civitai.com/v2/consumer/blobs/abc123.jpeg',
     },
     { id: 'asl_PENDING', parentListingId: 'apl_games', itemKey: 'unreviewed', status: 'pending' },
     { id: 'asl_HIDDEN', parentListingId: 'apl_games', itemKey: 'hidden', status: 'hidden' },
@@ -811,6 +828,10 @@ describe('item: the app sub-listing a share names', () => {
   it('strips hidden and reordering characters from the item name', async () => {
     expect(await stageWith('bidi')).toMatchObject({ itemName: 'Fakeful' });
     expect(await stageWith('blank')).not.toHaveProperty('itemName');
+  });
+
+  it('does not name an item whose title is an orchestrator media link', async () => {
+    expect(await stageWith('linked')).not.toHaveProperty('itemName');
   });
 
   it("does not name another app's item on the compose sheet", async () => {

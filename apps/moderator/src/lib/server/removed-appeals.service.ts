@@ -1,5 +1,7 @@
 import { NotificationCategory } from '@civitai/notifications';
 import { sql } from 'kysely';
+import { csamBlockedForSql } from '@civitai/shared/retracted-media-tier';
+import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
 import { z } from 'zod';
 import { dbRead, dbWrite } from './db';
 import { refundAppealFee } from './image-moderation-effects';
@@ -55,8 +57,9 @@ const appealExcluded = sql<boolean>`(
     SELECT 1 FROM "UserReport" ur JOIN "Report" r ON r.id = ur."reportId"
     WHERE ur."userId" = a."userId" AND r.reason = 'CSAM'
   )
-  OR EXISTS (SELECT 1 FROM "Image" o WHERE o."userId" = a."userId" AND o."blockedFor" = 'CSAM')
-  OR EXISTS (SELECT 1 FROM "EvidenceHeldUser" h WHERE h."userId" = a."userId")
+  OR EXISTS (SELECT 1 FROM "Image" o WHERE o."userId" = a."userId" AND ${sql.raw(
+    csamBlockedForSql('o')
+  )})
   OR (a."entityType" = 'Image' AND a."entityId"::text IN (
     SELECT CASE jsonb_typeof(e) WHEN 'object' THEN e->>'id' ELSE e#>>'{}' END
     FROM "CsamReport" cr, jsonb_array_elements(cr.images) e
@@ -77,10 +80,29 @@ export async function countRemovedAppeals(): Promise<number> {
   return Number(row?.count ?? 0);
 }
 
-export async function getRemovedAppeals({ limit }: { limit: number }) {
+/**
+ * `withheld` answers which of the listed songs this moderator may not be shown
+ * (`withheldImageIds(locals.user, ids)`): those rows carry no song, only `songWithheld`.
+ */
+export async function getRemovedAppeals({
+  limit,
+  withheld,
+}: {
+  limit: number;
+  withheld: (imageIds: number[]) => Promise<number[]>;
+}) {
   const rows = await pendingRemoved()
     .leftJoin('User as u', 'u.id', 'a.userId')
+    // A song still on file, which the page plays. Any other row stays text only.
+    .leftJoin('Image as song', (join) =>
+      join
+        .onRef('song.id', '=', 'a.entityId')
+        .on('a.entityType', '=', 'Image')
+        .on('song.type', '=', 'audio')
+    )
     .select([
+      'song.id as songId',
+      'song.url as songUrl',
       'a.id',
       'a.userId',
       'u.username',
@@ -96,11 +118,14 @@ export async function getRemovedAppeals({ limit }: { limit: number }) {
     .limit(limit + 1)
     .execute();
   const page = rows.slice(0, limit);
+  const songIds = page.flatMap((r) => (r.songId != null ? [r.songId] : []));
+  const withheldSongs = new Set(songIds.length ? await withheld(songIds) : []);
 
   const history = page.length
     ? await dbRead
         .selectFrom('ModActivity')
         .select(['entityType', 'entityId', 'activity', 'userId', 'createdAt'])
+        .select(sql<boolean>`NOT ${sql.raw(notOwnerWrittenSql('"ModActivity"'))}`.as('byOwner'))
         .where('entityId', 'in', [...new Set(page.map((r) => r.entityId))])
         .where('entityType', 'in', [...new Set(page.map((r) => r.entityType.toLowerCase()))])
         .orderBy('createdAt', 'asc')
@@ -109,12 +134,22 @@ export async function getRemovedAppeals({ limit }: { limit: number }) {
 
   return {
     hasMore: rows.length > limit,
-    items: page.map(({ buzzTransactionId, ...row }) => ({
+    items: page.map(({ buzzTransactionId, songId, songUrl, ...row }) => ({
       ...row,
+      song:
+        songId != null && songUrl && !withheldSongs.has(songId)
+          ? { id: songId, url: songUrl }
+          : null,
+      songWithheld: songId != null && withheldSongs.has(songId),
       hasFee: buzzTransactionId != null,
       history: history
         .filter((h) => h.entityId === row.entityId && h.entityType === row.entityType.toLowerCase())
-        .map((h) => ({ activity: h.activity, moderatorId: h.userId, at: h.createdAt })),
+        .map((h) => ({
+          activity: h.activity,
+          moderatorId: h.byOwner ? null : h.userId,
+          byOwner: h.byOwner,
+          at: h.createdAt,
+        })),
     })),
   };
 }

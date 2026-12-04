@@ -32,6 +32,9 @@ export const GENERATION_UPDATE_HEADER = 'x-generation-update-required';
 /** Maximum seed value that can be input (unsigned 32-bit integer max) */
 export const MAX_SEED = 4294967295;
 
+/** Max blob ids per `orchestrator.getPostedOutputs` call. */
+export const POSTED_OUTPUTS_MAX_IDS = 500;
+
 /** Maximum seed value for random generation (signed 32-bit integer max) */
 export { maxRandomSeed as MAX_RANDOM_SEED };
 
@@ -240,6 +243,18 @@ export const samplersToSchedulers = {
 } as const as Record<Sampler | 'undefined', Scheduler>;
 
 export const generationSamplers = Object.keys(samplersToSchedulers) as Sampler[];
+
+/** stable-diffusion.cpp sampler names the ZImage and Flux.2 Klein forms send as-is. */
+export const sdCppSampleMethods = [
+  'euler',
+  'heun',
+  'dpm++2s_a',
+  'dpm++2m',
+  'dpm++2mv2',
+  'ipndm',
+  'ipndm_v',
+  'lcm',
+] as const satisfies SdCppSampleMethod[];
 
 // !important - undefined maps to the same values as 'DPM++ 2M Karras'
 export const samplersToComfySamplers: Record<

@@ -1,7 +1,6 @@
-import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { NsfwLevel } from '~/server/common/enums';
+import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
 import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import {
@@ -19,7 +18,7 @@ const { getModel3DRelatedPosts } = await import('~/server/services/model3d.servi
  * would select.
  */
 type Row = Record<string, unknown>;
-const OPERATORS = new Set(['in', 'not', 'lte', 'some']);
+const OPERATORS = new Set(['in', 'notIn', 'not', 'lte', 'some']);
 const matches = (row: Row, where: Row | undefined): boolean =>
   !where ||
   Object.entries(where).every(([key, cond]) => {
@@ -28,10 +27,17 @@ const matches = (row: Row, where: Row | undefined): boolean =>
     if (!(key in row)) throw new Error(`The fake has no column ${key}`);
     const value = row[key];
     if (cond !== null && typeof cond === 'object' && !(cond instanceof Date)) {
-      const ops = cond as { in?: unknown[]; not?: unknown; lte?: Date; some?: Row };
+      const ops = cond as {
+        in?: unknown[];
+        notIn?: unknown[];
+        not?: unknown;
+        lte?: Date;
+        some?: Row;
+      };
       for (const op of Object.keys(ops))
         if (!OPERATORS.has(op)) throw new Error(`The fake does not know ${op}`);
       if ('in' in ops && !ops.in!.includes(value)) return false;
+      if ('notIn' in ops && ops.notIn!.includes(value)) return false;
       if ('not' in ops && value === ops.not) return false;
       if ('lte' in ops && !(value instanceof Date && value <= ops.lte!)) return false;
       if ('some' in ops && !(value as Row[]).some((r) => matches(r, ops.some))) return false;
@@ -54,6 +60,7 @@ const image = (nsfwLevel: number, over: Row = {}) => ({
   needsReview: null,
   blockedFor: null,
   acceptableMinor: false,
+  modelRestricted: false,
   poi: false,
   minor: false,
   ...over,
@@ -92,13 +99,17 @@ const POSTS = [
   post(13, PG | Blocked, [image(PG), image(Blocked)]),
   post(14, PG, [image(PG, { blockedFor: 'tos' })]),
   // A restricted model's mature image is passed over for the next one.
-  post(15, R, [image(R, { id: 9001 }), image(R)]),
+  post(15, R, [image(R, { id: 9001, modelRestricted: true }), image(R)]),
   // Blocked alone is no level a viewer browses at.
   post(16, Blocked, [image(Blocked)]),
   // A post level that has drifted from its images: rated XXX, its one image PG.
   post(17, XXX, [image(PG)]),
+  post(18, PG, [image(PG, { needsReview: 'minor' })]),
+  // The owner's own image under a block the owner may still see.
+  post(19, PG, [image(PG, { ingestion: 'Blocked', blockedFor: BlockedReason.AiNotVerified })]),
+  // The owner's own image after a rescan request cleared its block but left the Blocked level.
+  post(20, PG, [image(Blocked, { ingestion: 'Rescan' })]),
 ];
-const RESTRICTED_MATURE = new Set([9001]);
 
 type Args = {
   where: Row;
@@ -108,14 +119,6 @@ type Args = {
 };
 beforeEach(() => {
   dbMock.dbRead.model3D.findUnique.mockResolvedValue({ id: MODEL3D, userId: OWNER } as never);
-  // The restricted-model lookup, over the cover candidates it is asked about.
-  dbMock.dbRead.$queryRaw.mockImplementation((async (
-    strings: TemplateStringsArray,
-    ...values: unknown[]
-  ) =>
-    Prisma.sql(strings, ...(values as never[]))
-      .values.filter((v): v is number => typeof v === 'number' && RESTRICTED_MATURE.has(v))
-      .map((id) => ({ id }))) as never);
   dbMock.dbRead.post.findMany.mockImplementation((async (args: Args) => {
     const ordered = POSTS.filter((p) => matches(p, args.where)).sort(
       (a, b) =>
@@ -148,6 +151,7 @@ const page = (
     input: { model3dId: MODEL3D, limit: extra.limit ?? 12, cursor: extra.cursor },
     user: user as never,
     browsingLevel: level,
+    asModerator: !!user?.isModerator,
   });
 const listed = async (...args: Parameters<typeof page>) =>
   (await page(...args)).items.map((p) => ({ id: p.id, cover: p.images[0]?.nsfwLevel ?? null }));
@@ -208,6 +212,30 @@ describe('getModel3DRelatedPosts', () => {
     ).toBe(false);
   });
 
+  it("shows the owner their own held cover only with the owner's view", async () => {
+    const ownCover = async (asOwner: boolean) => {
+      const { items } = await getModel3DRelatedPosts({
+        input: { model3dId: MODEL3D, limit: 50 },
+        user: { id: OWNER } as never,
+        browsingLevel: allBrowsingLevelsFlag,
+        asOwner,
+      });
+      return items.find((p) => p.id === 7)?.images[0]?.nsfwLevel ?? null;
+    };
+    // Post 7's one image is the owner's, under a csam hold.
+    expect(await ownCover(true)).toBe(PG);
+    expect(await ownCover(false)).toBe(null);
+  });
+
+  it("gives the owner no cover from their own blocked image, but keeps an exempt block's", async () => {
+    const own = await listed({ id: OWNER }, allBrowsingLevelsFlag, { limit: 50 });
+    // Post 14's one image is blocked for ToS; post 19's for a reason the owner may still see;
+    // post 20's still has the Blocked level a rescan left behind.
+    expect(own.find((p) => p.id === 14)).toEqual({ id: 14, cover: null });
+    expect(own.find((p) => p.id === 19)).toEqual({ id: 19, cover: PG });
+    expect(own.find((p) => p.id === 20)).toEqual({ id: 20, cover: null });
+  });
+
   it('pages through what the viewer may see', async () => {
     const a = await page(undefined, publicBrowsingLevelsFlag, { limit: 2 });
     expect(a.items.map((p) => p.id)).toEqual([13, 4]);
@@ -232,6 +260,23 @@ describe('getModel3DRelatedPosts', () => {
     expect(all.find((p) => p.id === 2)).toEqual({ id: 2, cover: XXX });
     expect(all.find((p) => p.id === 8)).toEqual({ id: 8, cover: PG });
   });
+
+  // civitai/civitai#11411.
+  it('shows a moderator a minor-held cover, not a csam-held one', async () => {
+    const all = await listed({ id: 1, isModerator: true }, publicBrowsingLevelsFlag, { limit: 50 });
+    expect(all.find((p) => p.id === 18)).toEqual({ id: 18, cover: PG });
+    expect(all.find((p) => p.id === 7)).toEqual({ id: 7, cover: null });
+  });
+
+  it('gives a moderator reading without the moderator view what anyone else sees', async () => {
+    const { items } = await getModel3DRelatedPosts({
+      input: { model3dId: MODEL3D, limit: 50 },
+      user: { id: 1, isModerator: true } as never,
+      browsingLevel: publicBrowsingLevelsFlag,
+      asModerator: false,
+    });
+    expect(items.map((p) => p.id)).toEqual([13, 4, 1]);
+  });
 });
 
 describe('relatedPostsBrowsingLevel', () => {
@@ -239,7 +284,7 @@ describe('relatedPostsBrowsingLevel', () => {
     ({
       user: over.user,
       features: { canViewNsfw: over.canViewNsfw, isGreen: over.isGreen },
-      req: { headers: {} },
+      req: { headers: { host: 'example.test' } },
     } as never);
   const mature = (saved: number) =>
     ctx({
@@ -267,7 +312,7 @@ describe('relatedPostsBrowsingLevel', () => {
     const crawler = {
       user: undefined,
       features: { canViewNsfw: true, isGreen: false },
-      req: { headers: { [VERIFIED_BOT_HEADER]: 'googlebot' } },
+      req: { headers: { host: 'example.test', [VERIFIED_BOT_HEADER]: 'googlebot' } },
     } as never;
     expect(relatedPostsBrowsingLevel(crawler, undefined)).toBe(publicBrowsingLevelsFlag);
   });

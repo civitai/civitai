@@ -4,19 +4,16 @@ import * as z from 'zod';
 import type { Sampler } from '~/server/common/constants';
 import { sourceImageSchema } from '~/server/orchestrator/infrastructure/base.schema';
 import { workflowResourceSchema } from '~/server/schema/orchestrator/workflows.schema';
-import { MAX_SEED, generationSamplers } from '~/shared/constants/generation.constants';
-import { flux2KleinSampleMethods } from '~/shared/orchestrator/ImageGen/flux2-klein.config';
-import { zImageSampleMethods } from '~/shared/orchestrator/ImageGen/zImage.config';
+import {
+  MAX_SEED,
+  generationSamplers,
+  sdCppSampleMethods,
+} from '~/shared/constants/generation.constants';
 import { defaultCatch } from '~/utils/zod-helpers';
 
 const schedulers = ['simple', 'discrete', 'karras', 'exponential', 'ays'] as const;
 
-// All valid samplers: UI samplers + the ZImageBase and Flux2Klein sampler names
-const allValidSamplers = [
-  ...generationSamplers,
-  ...zImageSampleMethods,
-  ...flux2KleinSampleMethods,
-] as const;
+const allValidSamplers = [...generationSamplers, ...sdCppSampleMethods] as const;
 
 // #region [step input]
 const workflowKeySchema = z.string().default('txt2img');

@@ -1,0 +1,160 @@
+import { useEffect, useState } from 'react';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
+import { skyBlendAt } from '~/shared/utils/north-pole-time';
+import { useQueryImages } from '~/components/Image/image.utils';
+import { ImageSort } from '~/server/common/enums';
+import { showErrorNotification } from '~/utils/notifications';
+import { trpc } from '~/utils/trpc';
+import type {
+  SkyBlend,
+  TreeFarmBoard,
+  TreeFarmMine,
+  TreeFarmStarter,
+  TreeFarmGoal,
+  TreeFarmLeaderboard,
+  TreeFarmLine,
+  TreeFarmMyMilestone,
+  TreeFarmMyRanks,
+} from './tree-farm.types';
+import { TREE_FARM_EVENT } from './tree-farm.types';
+
+/** Read/play access for the viewer; both false until the query resolves. */
+export function useTreeFarmAccess({ enabled = true } = {}) {
+  const { data: access, isLoading } = trpc.event.getAccess.useQuery(
+    { event: TREE_FARM_EVENT },
+    { enabled, staleTime: 5 * 60 * 1000 }
+  );
+  return {
+    isLoading: enabled && isLoading,
+    canRead: !!access && canReadEvent(access),
+    canPlay: !!access && canPlayEvent(access),
+  };
+}
+
+const EMPTY_LINE: TreeFarmLine = { capacity: 20, liveTopic: null, treesShipped: 0, trees: [] };
+export function useTreeFarmLine() {
+  const browsingLevel = useBrowsingLevelDebounced();
+  const query = trpc.treeFarm.getLine.useQuery({ browsingLevel }, { refetchInterval: 15_000 });
+  return {
+    data: query.data ?? EMPTY_LINE,
+    isLoading: query.isLoading,
+  };
+}
+const EMPTY_GOAL: TreeFarmGoal = { treesShipped: 0, claimsCloseAt: new Date(0), milestones: [] };
+export function useTreeFarmGoal() {
+  const query = trpc.treeFarm.getGoal.useQuery(undefined, { refetchInterval: 60_000 });
+  return { data: query.data ?? EMPTY_GOAL, isLoading: query.isLoading };
+}
+export function useTreeFarmMyMilestones() {
+  const currentUser = useCurrentUser();
+  const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, { enabled: !!currentUser });
+  return { data: (query.data ?? []) as TreeFarmMyMilestone[], isLoading: query.isLoading };
+}
+const NO_RANK = { rank: null, count: 0 };
+const EMPTY_RANKS: TreeFarmMyRanks = { ornaments: NO_RANK, trees: NO_RANK };
+export function useTreeFarmMyRanks() {
+  const currentUser = useCurrentUser();
+  const query = trpc.treeFarm.getMyRanks.useQuery(undefined, { enabled: !!currentUser });
+  return { data: query.data ?? EMPTY_RANKS, isLoading: query.isLoading };
+}
+
+const EMPTY_MINE: TreeFarmMine = {
+  starterCosmeticId: null,
+  ornaments: [],
+  readyToday: 0,
+  nextResetAt: new Date(0),
+};
+export function useTreeFarmMine(enabled = true) {
+  const currentUser = useCurrentUser();
+  const query = trpc.treeFarm.getMine.useQuery(undefined, { enabled: enabled && !!currentUser });
+  return { data: query.data ?? EMPTY_MINE, isLoading: query.isLoading };
+}
+const NO_STARTERS: TreeFarmStarter[] = [];
+export function useTreeFarmStarters() {
+  const query = trpc.treeFarm.getStarters.useQuery();
+  return { data: query.data ?? NO_STARTERS, isLoading: query.isLoading };
+}
+const EMPTY_BOARD: TreeFarmLeaderboard = { rows: [], updatedAt: null };
+export function useTreeFarmLeaderboard(board: TreeFarmBoard, limit = 10) {
+  const query = trpc.treeFarm.getLeaderboard.useQuery({ board, limit });
+  return {
+    data: (query.data as TreeFarmLeaderboard | undefined) ?? EMPTY_BOARD,
+    isLoading: query.isLoading,
+  };
+}
+
+/** Ticks once a second so countdowns move; null until mounted, so server and client agree. */
+export function useNow(active: boolean) {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    setNow(new Date());
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+const SHIPPED_PAGE = 24;
+/** The finished trees, newest first: the "Fresh Trees" collection read through the ordinary image feed. */
+export function useTreeFarmShipped() {
+  const { data: shipped } = trpc.treeFarm.getShipped.useQuery();
+  const collectionId = shipped?.collectionId ?? undefined;
+  const { images, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useQueryImages(
+    { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.Newest },
+    { enabled: !!collectionId }
+  );
+  return {
+    data: images.map((image) => ({
+      id: image.id,
+      url: image.url,
+      href: `/images/${image.id}`,
+    })),
+    isLoading,
+    fetchNextPage,
+    hasNextPage: !!hasNextPage,
+    isFetchingNextPage,
+  };
+}
+
+// The hang draft draws the ornament's art from user.getCosmetics.
+export const afterStarterClaimed = (utils: {
+  treeFarm: { getMine: { invalidate: () => Promise<void> } };
+  user: { getCosmetics: { invalidate: () => Promise<void> } };
+}) => Promise.all([utils.treeFarm.getMine.invalidate(), utils.user.getCosmetics.invalidate()]);
+
+export function useClaimStarter() {
+  const utils = trpc.useUtils();
+  const mutation = trpc.treeFarm.claimStarter.useMutation({
+    onSuccess: () => afterStarterClaimed(utils),
+    onError: (error) =>
+      showErrorNotification({
+        title: 'Unable to keep that ornament',
+        error: new Error(error.message),
+      }),
+  });
+  return {
+    claim: (cosmeticId: number) => mutation.mutate({ cosmeticId }),
+    pending: mutation.isPending,
+  };
+}
+
+const NEUTRAL_SKY: SkyBlend = { from: 'night', to: 'night', blend: 0 };
+
+/** The North Pole sky. Neutral until mounted so the server and first client render agree, then re-read every minute. */
+export function useSkyBlend(): SkyBlend {
+  const [sky, setSky] = useState<SkyBlend>(NEUTRAL_SKY);
+  useEffect(() => {
+    const read = () => setSky(skyBlendAt(new Date()));
+    read();
+    const id = setInterval(read, 60_000);
+    return () => clearInterval(id);
+  }, []);
+  return sky;
+}
+
+export function useNameplateSampleName() {
+  return useCurrentUser()?.username || 'Your name';
+}

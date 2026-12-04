@@ -3,7 +3,7 @@ import {
   enqueueTrackEvent,
   __trackBufferTestHooks as hooks,
 } from '~/components/TrackView/trackEventBuffer';
-import { isImmediateFlushTrackEvent } from '~/server/schema/track.schema';
+import { isImmediateFlushTrackEvent } from '~/shared/constants/track.constants';
 import type { TrackActionInput, TrackBatchEvent } from '~/server/schema/track.schema';
 
 /**
@@ -110,7 +110,10 @@ describe('trackEventBuffer', () => {
   it('preserves event order and the exact per-event payload across a batch', async () => {
     // All low-value so the batch coalesces on the interval (order under test here).
     enqueueTrackEvent({ kind: 'action', data: { type: 'Tip_Click', details: { toUserId: 7 } } });
-    enqueueTrackEvent({ kind: 'search', data: { query: 'dogs', index: 'images', filters: { a: 1 } } });
+    enqueueTrackEvent({
+      kind: 'search',
+      data: { query: 'dogs', index: 'images', filters: { a: 1 } },
+    });
     enqueueTrackEvent({ kind: 'action', data: { type: 'AddToBounty_Click' } });
 
     vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
@@ -133,7 +136,9 @@ describe('trackEventBuffer', () => {
     const [beaconUrl, blob] = sendBeacon.mock.calls[0];
     expect(beaconUrl).toBe('/api/track/batch');
     expect((blob as Blob).type).toBe('application/json');
-    expect(await lastBeaconBody()).toEqual([{ kind: 'search', data: { query: 'x', index: 'models' } }]);
+    expect(await lastBeaconBody()).toEqual([
+      { kind: 'search', data: { query: 'x', index: 'models' } },
+    ]);
     expect(hooks.pendingCount()).toBe(0);
   });
 
@@ -194,13 +199,22 @@ describe('trackEventBuffer', () => {
     // would lose it). No timers are advanced here.
     enqueueTrackEvent({
       kind: 'action',
-      data: { type: 'PurchaseFunds_Confirm', details: { buzzAmount: 100, unitAmount: 1, method: 'card' } },
+      data: {
+        type: 'PurchaseFunds_Confirm',
+        details: { buzzAmount: 100, unitAmount: 1, method: 'card' },
+      },
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(hooks.pendingCount()).toBe(0);
     expect(await lastFetchBody()).toEqual([
-      { kind: 'action', data: { type: 'PurchaseFunds_Confirm', details: { buzzAmount: 100, unitAmount: 1, method: 'card' } } },
+      {
+        kind: 'action',
+        data: {
+          type: 'PurchaseFunds_Confirm',
+          details: { buzzAmount: 100, unitAmount: 1, method: 'card' },
+        },
+      },
     ]);
   });
 
@@ -210,7 +224,10 @@ describe('trackEventBuffer', () => {
     enqueueTrackEvent({ kind: 'search', data: { query: 'held', index: 'models' } });
     expect(fetchMock).not.toHaveBeenCalled();
 
-    enqueueTrackEvent({ kind: 'action', data: { type: 'Tip_Confirm', details: { toUserId: 1, amount: 5 } } });
+    enqueueTrackEvent({
+      kind: 'action',
+      data: { type: 'Tip_Confirm', details: { toUserId: 1, amount: 5 } },
+    });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(await lastFetchBody()).toEqual([
@@ -281,7 +298,9 @@ describe('trackEventBuffer', () => {
     expect(sendBeacon).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect((fetchMock.mock.calls[0][1] as RequestInit).keepalive).toBe(true);
-    expect(await lastFetchBody()).toEqual([{ kind: 'search', data: { query: 'q', index: 'models' } }]);
+    expect(await lastFetchBody()).toEqual([
+      { kind: 'search', data: { query: 'q', index: 'models' } },
+    ]);
     expect(hooks.pendingCount()).toBe(0);
   });
 
@@ -335,8 +354,7 @@ describe('trackEventBuffer', () => {
 });
 
 describe('isImmediateFlushTrackEvent classification', () => {
-  const action = (type: TrackActionInput['type']) =>
-    ({ kind: 'action', data: { type } } as any);
+  const action = (type: TrackActionInput['type']) => ({ kind: 'action', data: { type } } as any);
 
   it('classifies money/conversion AND compliance action types as immediate-flush', () => {
     const immediate: TrackActionInput['type'][] = [
@@ -376,6 +394,8 @@ describe('isImmediateFlushTrackEvent classification', () => {
   });
 
   it('never classifies a search event as immediate-flush', () => {
-    expect(isImmediateFlushTrackEvent({ kind: 'search', data: { query: 'x', index: 'models' } })).toBe(false);
+    expect(
+      isImmediateFlushTrackEvent({ kind: 'search', data: { query: 'x', index: 'models' } })
+    ).toBe(false);
   });
 });

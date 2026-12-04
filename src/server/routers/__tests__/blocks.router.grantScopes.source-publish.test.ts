@@ -455,3 +455,26 @@ describe('blocks.grantScopes with from: publish consent in the source app', () =
     });
   });
 });
+
+describe('blocks.grantScopes while impersonating', () => {
+  const grantAs = (impersonatedBy?: number) =>
+    blocksRouter
+      .createCaller({ ...consentCtx(), impersonatedBy } as never)
+      .grantScopes({ appBlockId: CONSUMER_ID, scopes: [PUBLISH] } as never);
+
+  it('refuses before it reads the app, writing nothing', async () => {
+    dbMock.dbRead.appBlock.findUnique.mockClear();
+    await expect(grantAs(5)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "App permissions can't be changed while impersonating",
+    });
+    expect(dbMock.dbRead.appBlock.findUnique).not.toHaveBeenCalled();
+    nothingWritten();
+  });
+
+  it('control: the user’s own session reads the app', async () => {
+    dbMock.dbRead.appBlock.findUnique.mockClear();
+    await grantAs().catch(() => undefined);
+    expect(dbMock.dbRead.appBlock.findUnique).toHaveBeenCalled();
+  });
+});

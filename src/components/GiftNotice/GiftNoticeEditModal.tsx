@@ -1,7 +1,12 @@
 import { Button, Modal } from '@mantine/core';
 import * as z from 'zod';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
-import { Form, InputDatePicker, InputNumber, InputText, InputTextArea, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import type { UpsertGiftNoticeInput } from '~/server/schema/redeemableCode.schema';
 import { trpc } from '~/utils/trpc';
 

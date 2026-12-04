@@ -27,6 +27,7 @@ import {
   IconSword,
   IconShoppingBag,
   IconStairsUp,
+  IconHeart,
   IconSticker,
   IconThumbUp,
   IconTrophy,
@@ -37,11 +38,10 @@ import {
   IconVideoPlus,
   IconWriting,
 } from '@tabler/icons-react';
-import dynamic from 'next/dynamic';
 import { useRouter } from 'next/router';
 import { myShopNavVisible } from '~/components/AppLayout/AppHeader/myShopNavVisibility';
 import { appsNavVisibility } from '~/components/AppLayout/AppHeader/appsNavVisibility';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { useEventMenuItems } from '~/components/AppLayout/AppHeader/useEventMenuItems';
 import { enabledInventoryTypes } from '~/components/Inventory/inventory-types';
 import { openCivitaiLinkDialog } from '~/components/CivitaiLink/CivitaiLinkPopover';
@@ -50,6 +50,7 @@ import { useQueryNotificationsCount } from '~/components/Notifications/notificat
 import { PLACEMENT_QUEUE_URL } from '~/components/Placement/queue-routes';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { CREATOR_JOURNEY_HREF } from '~/shared/constants/creator-journey.constants';
+import { getKnightsLink } from '~/shared/constants/knights.constants';
 import type { UserMenuItemId } from '~/shared/constants/user-menu.constants';
 import type { LoginRedirectReason } from '~/utils/login-helpers';
 import { trpc } from '~/utils/trpc';
@@ -92,10 +93,6 @@ type UserMenuItemGroup = {
   items: UserMenuItem[];
 };
 
-const FeatureIntroductionModal = dynamic(
-  () => import('~/components/FeatureIntroduction/FeatureIntroduction')
-);
-
 export function useGetMenuItems(): UserMenuItemGroup[] {
   const router = useRouter();
   const features = useFeatureFlags();
@@ -107,11 +104,13 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
     groupedCollections: {
       Article: bookmarkedArticlesCollection,
       Model: bookmarkedModelsCollection,
+      Music: likedSongsCollection,
     },
   } = useSystemCollections();
 
-  // App Blocks nav entry: is the /apps store visible to this viewer. Pure helper
-  // (unit-tested in appsNavVisibility.test.ts) is the source of truth.
+  // App Blocks nav entry: does this viewer get the header Apps link (the `appsNavLink`
+  // flag AND store access). Pure helper (unit-tested in appsNavVisibility.test.ts) is
+  // the source of truth, shared with the top-nav pill.
   const appsNav = appsNavVisibility(features);
 
   // Already in flight for the notification bell — one request per session,
@@ -233,6 +232,14 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
           label: 'Bookmarked Articles',
         },
         {
+          id: 'liked-songs',
+          href: `/collections/${likedSongsCollection?.id}`,
+          visible: !!likedSongsCollection && (!!features.music || !!currentUser?.isModerator),
+          icon: IconHeart,
+          color: theme.colors.pink[getPrimaryShade(theme, colorScheme ?? 'dark')],
+          label: 'Liked Songs',
+        },
+        {
           id: 'bounties',
           href: '/bounties?engagement=favorite',
           visible: features.bounties,
@@ -317,9 +324,9 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
           //
           // `marketplace` still routes through the shared `hasAppsStoreAccess` predicate
           // (#3907) — gating it on `appBlocks` alone hid the store from the catalog-only
-          // and external-only cohorts, and this entry is the ONLY in-product route to
-          // `/apps` (the sub-nav's Marketplace tab renders only once you are already on
-          // an `/apps/*` route).
+          // and external-only cohorts — and ALSO requires the `appsNavLink` flag, so a
+          // store wider than the header links does not put this entry in every menu.
+          // Viewers with store access but no link still reach `/apps` by direct link.
           href: '/apps',
           visible: appsNav.marketplace,
           icon: IconPlugConnected,
@@ -350,8 +357,7 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
         },
         {
           id: 'knights-of-new',
-          href: '/games/knights-of-new-order',
-          visible: features.newOrderGame,
+          ...getKnightsLink(features),
           icon: IconSword,
           color: theme.colors.yellow[getPrimaryShade(theme, colorScheme ?? 'dark')],
           label: 'Knights of New',
@@ -386,12 +392,9 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
           icon: IconPlayerPlayFilled,
           label: 'Getting Started',
           onClick: () => {
-            dialogStore.trigger({
-              component: FeatureIntroductionModal,
-              props: {
-                feature: 'getting-started',
-                contentSlug: ['feature-introduction', 'welcome'],
-              },
+            openDialog(() => import('~/components/FeatureIntroduction/FeatureIntroduction'), {
+              feature: 'getting-started',
+              contentSlug: ['feature-introduction', 'welcome'],
             });
           },
         },

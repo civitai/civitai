@@ -16,8 +16,10 @@
     IconScanLetterT,
     IconChartBar,
     IconScale,
+    IconShield,
     IconTicket,
     IconCircle,
+    IconMusic,
     IconChevronRight,
     IconLogout,
   } from '@tabler/icons-svelte';
@@ -81,6 +83,7 @@
     '/': IconLayoutDashboard,
     '/reports': IconFlag,
     '/images': IconPhoto,
+    '/audio': IconMusic,
     '/articles': IconArticle,
     '/models': IconBox,
     '/audit': IconListSearch,
@@ -92,6 +95,7 @@
   const groupIcons: Record<string, typeof IconPhoto> = {
     Images: IconPhoto,
     Users: IconUsers,
+    'Knights of New Order': IconShield,
     Tickets: IconTicket,
   };
   const iconFor = (item: NavLink) =>

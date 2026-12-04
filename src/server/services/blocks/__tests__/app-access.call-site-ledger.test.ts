@@ -105,6 +105,26 @@ const GATE_LEDGER: Record<string, string> = {
     "repo's owner never had is NOT bound, so a squatter's block owner cannot reach it. " +
     'creationGate uses the same assertAppEditAccess before a repo may be created for a ' +
     'slug that has a block. Pinned in app-source-repo.service.test.ts.',
+  'src/server/services/blocks/app-work-target.service.ts':
+    'resolveWorkTarget is THE gate on "Work on this app" (getWorkTarget, and the work seed ' +
+    'and drift read that go through it): owner | ACCEPTED collaborator via resolveListingAccess, ' +
+    'the people who can already submit a version (mayShipAppVersion). NO mod bypass. Anyone ' +
+    'else, an off-site listing and a missing one all answer the same null, so a pending ' +
+    "version's existence never reaches them; a first version in review (no block yet) opens " +
+    'for its submitter only. Pinned in app-work-target.service.pglite.test.ts.',
+  'src/server/services/blocks/app-source-publish.service.ts':
+    "resolveTarget gates publishing an app's source view on the app block's OWNER " +
+    '(`app.userId`, not banned) ONLY: no collaborator, by the operator decision that only ' +
+    'the owner makes code public; unpublish and the takedown lift also admit a moderator ' +
+    '(actsAsModerator), so a takedown never needs the owner. Read on the primary (dbWrite). ' +
+    'Pinned in app-source-publish.service.test.ts.',
+  'src/server/services/blocks/app-platform-update.service.ts':
+    'appForOwner gates the OWNER half of staff platform updates (listPending, verifyCommit, ' +
+    'resolve) on assertAppEditAccess: owner | ACCEPTED collaborator, the same cell as the ' +
+    "build and source repos, so a collaborator who pulls the app sees and merges staff's " +
+    'updates too. NO mod bypass on that half; the staff half (push, supersede, modList) is a ' +
+    'separate moderatorProcedure, never a bypass here. "No such app" and "not yours" answer ' +
+    'the same NOT_FOUND. Pinned in app-platform-update.service.test.ts.',
   'src/server/services/blocks/app-listing-visibility-write.service.ts':
     'setListingVisibilityAsOwner is THE gate on the owner path for the per-listing ' +
     'VISIBILITY LEVEL: owner | ACCEPTED collaborator, resolved by resolveListingAccess ' +
@@ -141,8 +161,8 @@ const GATE_LEDGER: Record<string, string> = {
     'no longer runs its own early copy of the gate: it called loadOwnedListing on the ' +
     'same listing one line later, so the copy was pure drift surface. loadValidatedImage ' +
     'is NOT widened: it gates IMAGE ownership, and an editor attaches their OWN uploads.',
-  'src/server/services/blocks/offsite-listing.service.ts':
-    'loadOwnedEditableListing, getMyListingForApp and submitListingRevision are owner | ' +
+  'src/server/services/blocks/listing-revision.service.ts':
+    'loadOwnedEditableListing, and (in offsite-listing) getMyListingForApp and submitListingRevision, are owner | ' +
     'ACCEPTED collaborator, all three via the one resolveListingRole helper (a thin read ' +
     'of resolveListingAccess) — the owner half included, so a stale denormalized column ' +
     'cannot invert them (D5). A moderator holding no seat is admitted as role `moderator` ' +
@@ -225,6 +245,13 @@ const GATE_LEDGER: Record<string, string> = {
     'deliberately rather than re-decided. The OWNER-BANNED refusal applies to owner and ' +
     'editor only; moderators keep access to a banned publisher app by design, because ' +
     'reviewing what a banned publisher shipped is the job.',
+  'src/server/services/blocks/page-run-visibility.service.ts':
+    'THE LISTING-LEVEL RUN GATE (pageAppRunVisibleTo), shared by the /apps/run SSR and the ' +
+    'page-token mint. It asks resolveAppAccess only after the viewer floor has refused a ' +
+    'restricted level, so the app OWNER and an ACCEPTED collaborator can run their own ' +
+    'private, moderators-only or testers-only app, the same audience blocks.getAppDetail ' +
+    'admits. It grants RUN of an already-APPROVED block only (both callers resolve ' +
+    'approved-only first), so it widens nothing the private-run predicate decides.',
   'src/server/services/blocks/offsite-moderation.service.ts':
     'loadOwnedListingInTx (unpublish/republish own listing) and ' +
     'listMyListingModerationEvents are NOT widened: unpublishing a live listing and ' +
@@ -312,6 +339,15 @@ const GATE_LEDGER: Record<string, string> = {
     'Collaborators are NOT included by default (an editor consented to edit, not to ' +
     'receive moderation correspondence); `includeCollaborators` opts in per message and ' +
     'reads the ACCEPTED set via listAcceptedCollaboratorUserIds, ignoring `displayed`.',
+  'src/server/services/blocks/app-review-thread.service.ts':
+    'NOT a caller-identity gate on the listing. The review reply thread asks ' +
+    'resolveListingAccess / resolveAppAccess (with `userId: null`) only for the CANONICAL ' +
+    "owner of the request's listing or app, who is the thread's developer side and the one " +
+    "notified of a moderator's reply; the submitter counts only while they are that owner " +
+    '(or while nothing the request is for exists yet), so a former owner loses the thread ' +
+    'after a transfer or claim. The denormalized AppListing.userId could name a former ' +
+    'owner on a drifted onsite row. Collaborators are not participants (operator decision: ' +
+    'current owner only).',
   'src/pages/api/v1/blocks/dev-token.ts':
     'NOT widened, deliberately. This is a THIRD gate shape the ledger surfaced: a ' +
     'positive-match BRANCH CONDITION (`block.app.userId === user.id`) rather than a ' +
@@ -403,6 +439,14 @@ const GATE_LEDGER: Record<string, string> = {
     'NO mod bypass: the figure is the app-wide document-store usage (every user’s data in ' +
     'the app) measured against limits only the owner manages, so it is an owner-only read. ' +
     'The router passes ctx.user.id and takes no input, so no other user’s set is reachable.',
+  'src/server/services/blocks/runner-submit.service.ts':
+    'NOT a caller-identity gate: the caller is a recipe runner acting on a user’s offline ' +
+    'grant. readRunnerAppBlock calls resolveCanonicalListingOwner to answer WHO PUBLISHED ' +
+    'the app, so a ban on that account refuses the app’s runner submits (civitai/civitai#10573). ' +
+    '🔴 Owner only, on purpose, and NO mod bypass: a banned COLLABORATOR is not the publisher, ' +
+    'and stopping every user’s runs of an app because one editor was banned would be a ' +
+    'moderation action against one account taking down another account’s product, the rule ' +
+    'publisher-ban-revocation already follows.',
 };
 
 /**

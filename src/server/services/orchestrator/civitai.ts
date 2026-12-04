@@ -1,19 +1,18 @@
-import { env } from '~/env/server';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import { logToAxiom, safeError } from '~/server/logging/client';
 
 const DELETE_TIMEOUT_MS = 5_000;
 
 /** True only when the orchestrator answered 2xx. */
 async function deleteOrchestratorUserCache(userId: number | string, url: string) {
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN) {
+  if (!isSystemOrchestratorConfigured()) {
     return false;
   }
 
   try {
-    const client = createOrchestratorClient(env.ORCHESTRATOR_ACCESS_TOKEN!);
     // Without throwOnError the client resolves on an error status.
-    await client.delete({
+    await internalOrchestratorClient.delete({
       url,
       throwOnError: true,
       signal: AbortSignal.timeout(DELETE_TIMEOUT_MS),
@@ -27,7 +26,7 @@ async function deleteOrchestratorUserCache(userId: number | string, url: string)
       message: `orchestrator cache invalidation (${url}) failed for user ${userId}`,
       // On an error status the client throws the parsed body, not an Error.
       error: safeError(toError(error)),
-    }).catch(() => {});
+    });
     return false;
   }
 }

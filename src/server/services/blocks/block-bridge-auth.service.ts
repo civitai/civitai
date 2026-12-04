@@ -141,8 +141,16 @@ import { sanitizeAppSlug } from '~/server/utils/apps-slug';
  * change to make is a limiter keyed on something available pre-verification, not a
  * reshuffle of these three steps.
  */
-export async function authorizeBlockBridgeToken(blockToken: string): Promise<BlockTokenClaims> {
+export async function authorizeBlockBridgeToken(
+  blockToken: string,
+  {
+    admitRunner = false,
+    admitDelegate = false,
+  }: { admitRunner?: boolean; admitDelegate?: boolean } = {}
+): Promise<BlockTokenClaims> {
   const resolved = await resolveBlockToken(blockToken, {
+    admitRunner,
+    admitDelegate,
     order: 'revocation-first',
     approval: 'bridge',
     consent: 'strip',
@@ -203,9 +211,17 @@ export type BlockTokenRefusal =
   | 'revoked'
   | 'not_found'
   | 'not_approved'
-  | 'consent_unavailable';
+  | 'consent_unavailable'
+  | 'delegate_refused';
 
 export interface ResolveBlockTokenOptions {
+  /** Accept a `mintOrigin: 'runner'` token (see `verifyBlockToken`). */
+  admitRunner: boolean;
+  /**
+   * Accept a `mintOrigin: 'delegate'` token (see `verifyBlockToken`); its grant is then re-checked
+   * (`checkDelegateGrantLive`) before anything else runs.
+   */
+  admitDelegate: boolean;
   order: BlockTokenStepOrder;
   approval: BlockTokenApprovalPolicy;
   consent: BlockTokenConsentMode;
@@ -260,6 +276,8 @@ export function blockTokenRefusalError(refusal: BlockTokenRefusal): TRPCError {
       return new TRPCError({ code: 'NOT_FOUND', message: 'app block not found' });
     case 'not_approved':
       return new TRPCError({ code: 'FORBIDDEN', message: 'app block is not approved' });
+    case 'delegate_refused':
+      return new TRPCError({ code: 'FORBIDDEN', message: 'delegated access is not active' });
     case 'consent_unavailable':
       // `SERVICE_UNAVAILABLE` rather than `FORBIDDEN` is the whole point — see the consent
       // step in `resolveBlockToken` — and it is the one tRPC 5xx whose message survives
@@ -285,8 +303,17 @@ export async function resolveBlockToken(
 ): Promise<BlockTokenResolution> {
   const refuse = (refusal: BlockTokenRefusal): BlockTokenResolution => ({ ok: false, refusal });
 
-  const claims = await verifyBlockToken(blockToken);
+  const claims = await verifyBlockToken(blockToken, {
+    admitRunner: options.admitRunner,
+    admitDelegate: options.admitDelegate,
+  });
   if (!claims) return refuse('invalid_token');
+  if (claims.mintOrigin === 'delegate') {
+    const { checkDelegateGrantLive } = await import(
+      '~/server/services/blocks/delegate-grant.service'
+    );
+    if (await checkDelegateGrantLive(claims)) return refuse('delegate_refused');
+  }
 
   let slug: string | null = null;
   if (options.slugCheck) {

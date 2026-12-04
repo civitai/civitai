@@ -23,6 +23,7 @@ import {
   upsertCollectionHandler,
 } from '~/server/controllers/collection.controller';
 import { dbRead } from '~/server/db/client';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { getByIdSchema } from '~/server/schema/base.schema';
 import {
@@ -243,7 +244,7 @@ export const collectionRouter = router({
         ...input,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
-        isMember: !!ctx.user.tier && ctx.user.tier !== 'free',
+        isMember: isMemberSessionTier(ctx.user.tier),
       })
     ),
   respondToInvite: protectedProcedure

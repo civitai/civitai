@@ -20,17 +20,15 @@ import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useMutatePurchasableReward } from '~/components/PurchasableRewards/purchasableRewards.util';
-import {
-  Form,
-  InputDatePicker,
-  InputNumber,
-  InputRTE,
-  InputSimpleImageUpload,
-  InputSwitch,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { purchasableRewardUpsertSchema } from '~/server/schema/purchasable-reward.schema';
 import { PurchasableRewardUsage } from '~/shared/utils/prisma/enums';
 import type { PurchasableRewardGetById } from '~/types/router';

@@ -2,7 +2,9 @@ import { Button, CloseButton, Divider, Group, Stack, Text, ThemeIcon, Modal } fr
 import { IconThumbDown } from '@tabler/icons-react';
 import React from 'react';
 import * as z from 'zod';
-import { Form, InputTextArea, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useUpdateImageStepMetadata } from '~/components/ImageGeneration/utils/generationRequestHooks';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import classes from './GenerationQualityFeedbackModal.module.scss';

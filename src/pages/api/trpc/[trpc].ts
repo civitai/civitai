@@ -30,25 +30,27 @@ import {
 import { SITE_ALERTS_VERSION_HEADER } from '~/shared/constants/site-alert.constants';
 import { PRIVATE_CACHE_CONTROL } from '~/server/middleware/middleware-utils';
 import { applyApiRequestPolicy } from '~/server/middleware/api-request-policy';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 import {
   pinResponseWriteToSuperjson,
   responseWritesDevalue,
   runWithResponseWriteFormat,
 } from '~/server/trpc/response-write-format';
-import { redactBlockTokens } from '~/server/logging/redact-block-token';
-import { measureJsonLength } from '~/server/schema/blocks/json-length';
+import { coarseBrowser, safeInputShape } from '~/server/logging/log-scrub';
 import { recordBlockTokenGetRequest } from '~/server/prom/block-token-transport.metrics';
-import { setTrpcProcedureRegistry } from '~/server/prom/trpc-fast-superjson.metrics';
+import {
+  fastSuperjsonPathLabel,
+  setTrpcProcedureRegistry,
+} from '~/server/prom/trpc-fast-superjson.metrics';
+import { pyroscopeArmed, withProfileRoute } from '~/server/pyroscope-labels';
 import { rateLimitHeaders } from '~/server/trpc/rate-limit-headers';
 import { retryAfterHeader } from '~/server/trpc/retry-after-header';
-
-/**
- * The longest input an error log line carries: in JSON characters, and in values (so the measure
- * that checks it stays cheap next to the log line). A longer input is logged as a marker.
- */
-const LOGGED_INPUT_MAX_CHARS = 256 * 1024;
-const LOGGED_INPUT_MAX_VALUES = 16 * 1024;
-const LOGGED_INPUT_OVER_LIMIT = `[input over ${LOGGED_INPUT_MAX_CHARS} characters or ${LOGGED_INPUT_MAX_VALUES} values, not logged]`;
+import {
+  beginFeedGoShadow,
+  finishFeedGoShadow,
+  probeFeedGoShadow,
+  runWithFeedGoShadow,
+} from '~/server/trpc/feed-go-shadow';
 
 export const config = {
   api: {
@@ -150,7 +152,7 @@ const trpcHandler = createNextApiHandler({
     if (isProd) {
       // Batch-cap rejection (see `maxBatchSize` above). The whole point of the cap is that an
       // over-wide batch resolves no procedures; paying a stack capture +
-      // JSON.stringify(input) + an Axiom ingest per reject would put that cost straight back —
+      // an Axiom ingest per reject would put that cost straight back —
       // on the event loop, once per request, during exactly the sustained abuse the cap exists
       // to make cheap. The signal is not lost: `civitai_app_trpc_batch_width` observes every
       // rejected request in its `over_limit="true"` series, with the actual width, which is
@@ -168,7 +170,7 @@ const trpcHandler = createNextApiHandler({
       // does not exist or `image.get` would not show it to this viewer (an image without generation metadata still returns normally). Most of
       // that volume comes from clients calling the procedure directly to enumerate ids, and at
       // that rate its lines were most of this route's Axiom ingest, each paying
-      // JSON.stringify(input) + an ingest for a line that says nothing the 404 doesn't.
+      // an ingest for a line that says nothing the 404 doesn't.
       //
       // Narrow by construction: `shouldSkipExpectedNotFoundLog` matches only the exact
       // (path, code) pairs in `EXPECTED_NOT_FOUND_LOG_SKIPS`, so every other procedure's
@@ -187,7 +189,7 @@ const trpcHandler = createNextApiHandler({
       // responses — the status code already tells the caller + edge what
       // happened, and at scraper/bot scale these are the dominant noise in
       // Axiom while providing zero diagnostic value. Skip the stack capture +
-      // JSON.stringify + ingest to cut event-loop pressure during the storm.
+      // ingest to cut event-loop pressure during the storm.
       //
       // Originally surfaced by recommenders.getResourceRecommendations (~5/s
       // cluster-wide of "API key does not have the required scope"), but the
@@ -198,7 +200,7 @@ const trpcHandler = createNextApiHandler({
       //
       // TOO_MANY_REQUESTS is the heavy-route bulkhead fast-fail (heavyProcedure).
       // It trips precisely during a pile-up, and per-reject stack-capture +
-      // stringify + Axiom ingest would add event-loop pressure during the exact
+      // Axiom ingest would add event-loop pressure during the exact
       // storm the bulkhead exists to relieve. The `civitai_app_heavy_bulkhead_rejects`
       // gauge already carries the signal, so skip the ingest here too.
       //
@@ -206,7 +208,7 @@ const trpcHandler = createNextApiHandler({
       // network blip → 503; see workflows.ts). It is retry-able + self-describing,
       // and the continuously-polled `orchestrator.statusUpdate` turns one upstream
       // blip into a sustained wave of 503 rejects — paying full stack-capture +
-      // JSON.stringify(input) + Axiom ingest per reject would add event-loop
+      // Axiom ingest per reject would add event-loop
       // pressure during the exact outage (the same failure mode TOO_MANY_REQUESTS
       // skips for). The 503 status itself, the preserved `cause`, and the
       // `redis_commands_inflight` cluster gauge already carry the diagnostic
@@ -221,31 +223,6 @@ const trpcHandler = createNextApiHandler({
         error.code === 'SERVICE_UNAVAILABLE'
       ) {
         return error;
-      }
-
-      let axInput: string | undefined;
-      if (!!input) {
-        try {
-          // Measured before it is serialized, without building the string; an input over the
-          // limits is logged as a marker instead. An unserializable one throws below, as before.
-          const meter = { visits: 0, chars: 0, scanned: 0, maxVisits: LOGGED_INPUT_MAX_VALUES };
-          if (measureJsonLength([input], LOGGED_INPUT_MAX_CHARS, { meter }) === 'over') {
-            axInput = LOGGED_INPUT_OVER_LIMIT;
-          } else {
-            // Bearer fields (`blockToken`, `shareToken`) are replaced, key kept — see redactBlockTokens.
-            // Stringify first and redact only when the key appears, so only an input that carries
-            // one is serialized twice.
-            const raw = JSON.stringify(input);
-            axInput =
-              raw?.includes('"blockToken"') || raw?.includes('"shareToken"')
-                ? JSON.stringify(redactBlockTokens(input))
-                : raw;
-          }
-        } catch {
-          axInput = undefined;
-        }
-      } else {
-        axInput = undefined;
       }
 
       // Everything reaching here is either a genuine server fault
@@ -272,13 +249,14 @@ const trpcHandler = createNextApiHandler({
       // its `errorRef`, and the router's own log line doesn't carry one.
       const errorRef = getClientSafeError(error)?.errorRef;
       if (!wasServerFaultLogged(error) || errorRef) {
-        await logToAxiom(
+        logToAxiom(
           {
             path,
             trpcType: type,
             user: ctx?.user?.id,
-            browser: req.headers['user-agent'],
-            input: axInput,
+            browser: coarseBrowser(req.headers['user-agent']),
+            // Inputs carry user content (prompts, messages, search text): log the shape only.
+            input: safeInputShape(input),
             errorRef,
             ...buildCentralErrorLog(error),
           },
@@ -314,6 +292,8 @@ export default withAxiom(async (req: NextApiRequest, res: NextApiResponse) => {
   // API policy the proxy middlewares apply on `/api/v1`. `/api/trpc` is not in the proxy matcher,
   // so this call is the ONLY place tRPC gets it; `trpc-route-api-policy.test.ts` pins that.
   if (applyApiRequestPolicy(req, res)) return;
+  // Preview deploys: the page access gate, applied to the whole batch before any procedure runs.
+  if (await refusePreviewApiRequest(req, res)) return;
 
   // Observe batch width BEFORE delegating, so the histogram sees widths that tRPC is about to
   // reject — those requests resolve zero procedures and would otherwise leave no trace at all.
@@ -334,7 +314,34 @@ export default withAxiom(async (req: NextApiRequest, res: NextApiResponse) => {
   //
   // The response write format (superjson vs devalue) is decided per request from the
   // client headers — see `~/server/trpc/response-write-format`.
-  await runWithResponseWriteFormat(req.headers, () =>
-    runWithSerializeCtx(serializeCtxFromRequest(req), () => trpcHandler(req, res))
-  );
+  //
+  // feed-go shadow (flags `feed-go-shadow`, `feed-go-shadow-infinite` and
+  // `feed-go-shadow-model-getall`, default off): a sampled `image.getImagesAsPostsInfinite`,
+  // `image.getInfinite` or `model.getAll` request runs with a capture scope, and
+  // after the handler has written the response its input, the headers the answer depends on and
+  // the captured body are POSTed to feed-go's internal compare endpoint for that procedure from
+  // `setImmediate`, never awaited. See `~/server/trpc/feed-go-shadow`.
+  //
+  // Go-first probe (flag `feed-go-gofirst-probe`, default off): for a sampled request, BEFORE the
+  // handler computes the page, feed-go is asked which caches a Go-first serve would find cold. It
+  // must run here, ahead of the handler: the handler's own cache fills would hide the misses.
+  const shadow = beginFeedGoShadow(req);
+  probeFeedGoShadow(shadow);
+  // Pyroscope route label for the whole request; procedures re-label their own span (trpc.ts),
+  // so only shared batch work stays on trpc:batch.
+  const serializeCtx = serializeCtxFromRequest(req);
+  const serve = () =>
+    runWithResponseWriteFormat(req.headers, () =>
+      runWithSerializeCtx(serializeCtx, () =>
+        runWithFeedGoShadow(shadow, () => trpcHandler(req, res))
+      )
+    );
+  try {
+    await (pyroscopeArmed
+      ? withProfileRoute(() => `trpc:${fastSuperjsonPathLabel(serializeCtx.path)}`, serve)
+      : serve());
+  } finally {
+    // With the status and the response headers responseMeta set (Cache-Control, Cache-Tag, …).
+    if (shadow) finishFeedGoShadow(shadow, res.statusCode, res);
+  }
 }) as NextApiHandler;

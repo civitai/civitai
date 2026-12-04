@@ -117,7 +117,7 @@ export const STICKER_TRACK_DEFAULT_MS = 100;
 export const STICKER_TRACK_MIN_MS = 10;
 export const STICKER_TRACK_MAX_TICK_MS = 1000;
 /** Above the longest accepted video (`maxVideoDurationSeconds`), so a rounding at the end is not refused. */
-export const STICKER_TRACK_MAX_DURATION_MS = 300_000;
+export const STICKER_TRACK_MAX_DURATION_MS = 960_000;
 /**
  * Longest a segment may fade between a hidden key and a shown one. A fade can be drawn below the
  * opacity floor for up to its whole length, so this and `STICKER_TRACK_MAX_FAINT_MS` bound how
@@ -147,7 +147,11 @@ const round = (value: number, places: number) => {
 };
 
 /** Wraps degrees into [-180, 180). */
-const wrapDegrees = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180;
+export const wrapDegrees = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180;
+
+/** `fraction` of the way from `from` to `to`, the shortest way round: 170° to -170° turns 20°. */
+export const lerpDegrees = (from: number, to: number, fraction: number) =>
+  wrapDegrees(from + wrapDegrees(to - from) * fraction);
 
 function collapse(values: number[], step: boolean): StickerTrackPair[] {
   const pairs: StickerTrackPair[] = [];
@@ -231,9 +235,7 @@ function sampleContinuous(pairs: StickerTrackPair[], tick: number, angular: bool
   const [toTick, to] = pairs[index + 1];
   const fraction = (tick - fromTick) / (toTick - fromTick);
   if (!angular) return from + (to - from) * fraction;
-  // The shortest way round, so a sticker spun from 170° to -170° turns 20°, not 340°.
-  const delta = wrapDegrees(to - from);
-  return wrapDegrees(from + delta * fraction);
+  return lerpDegrees(from, to, fraction);
 }
 
 /** A v1 pose; v1 has no partial opacity, so a shown sticker is drawn as placed. */
@@ -298,8 +300,7 @@ function sampleKeys({ keys }: StickerTrackV2, timeMs: number): StickerTrackPose 
     x: lerp(from.x, to.x),
     y: lerp(from.y, to.y),
     scale: lerp(from.s, to.s),
-    // The shortest way round, as v1 turns.
-    rotation: wrapDegrees(from.r + wrapDegrees(to.r - from.r) * eased),
+    rotation: lerpDegrees(from.r, to.r, eased),
     opacity,
     show: opacity > 0,
   };

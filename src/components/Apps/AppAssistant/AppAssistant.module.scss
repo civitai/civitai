@@ -33,3 +33,52 @@
   height: var(--assistant-fill-height, calc(100dvh - var(--header-height) - 8rem));
   min-height: 32rem;
 }
+
+/* On a phone the composer must be on screen without scrolling, and a 32rem floor is taller than
+   what a short phone has left under the site header and subnav, so the floor drops to what a
+   usable chat needs. Below Mantine's `sm` (48em = 768px). */
+@media (max-width: 47.99em) {
+  .workspace {
+    min-height: 16rem;
+  }
+}
+
+/* The chat docked at the bottom of the Preview tab on the narrow layout (`useChatDock`). It is the
+   SAME chat pane, never a second chat: it keeps its expanded size (about half the screen) the whole
+   time, so nothing inside it is resized or laid out again as it opens and closes, and collapsed it is
+   clipped to its bar and message box. `clip-path` also clips hit testing, so the preview under the
+   clipped part takes taps as if the chat were not there. `--assistant-dock-clip` is measured: how far
+   down the pane its bar starts. */
+.dock {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 10;
+  height: min(50dvh, 100%);
+  clip-path: inset(
+    var(--assistant-dock-clip, calc(100% - 9rem)) 0 0 0 round var(--mantine-radius-md)
+  );
+}
+
+.dock[data-docked='expanded'] {
+  clip-path: inset(0 round var(--mantine-radius-md));
+  box-shadow: var(--mantine-shadow-lg);
+}
+
+/* Only once measured (`useChatDock`), so the first clip does not slide in from the fallback. */
+@media (prefers-reduced-motion: no-preference) {
+  .dock[data-dock-measured] {
+    transition: clip-path 160ms ease-out;
+  }
+}
+
+/* The preview ends where the collapsed chat begins, so no part of it is under the bar; the expanded
+   chat lies over it instead of resizing it (the app's frame keeps its size). `--assistant-dock-visible`
+   is measured: the collapsed chat's height. */
+.dockedPreview {
+  margin-bottom: calc(var(--assistant-dock-visible, 9rem) + 0.75rem);
+}
+
+.unreadDot {
+  background: var(--mantine-primary-color-filled);
+}

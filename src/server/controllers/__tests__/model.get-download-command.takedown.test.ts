@@ -33,10 +33,17 @@ const OWNER = { id: 7, isModerator: false };
 const OTHER_USER = { id: 42, isModerator: false };
 const MODERATOR = { id: 1, isModerator: true };
 
-function call(user: { id: number; isModerator: boolean }, input: { type?: string } = {}) {
+// The owner's own key scoped to the procedure.
+const SCOPED_KEY = { apiKeyId: 5, apiKeyType: 'User', subject: { type: 'apiKey', id: 5 } };
+
+function call(
+  user: { id: number; isModerator: boolean },
+  input: { type?: string } = {},
+  credential: object = {}
+) {
   return getDownloadCommandHandler({
     input: { modelId: 1, modelVersionId: 123, ...input },
-    ctx: { user, track: { modelVersionEvent: vi.fn() } },
+    ctx: { user, track: { modelVersionEvent: vi.fn() }, ...credential },
   } as unknown as Parameters<typeof getDownloadCommandHandler>[0]);
 }
 
@@ -45,26 +52,29 @@ const MODEL_FILE = {
   url: 'https://example.invalid/model.safetensors',
   name: 'model.safetensors',
   type: 'Model',
+  visibility: 'Public',
+  replacedAt: null,
   metadata: {},
   hashes: [{ hash: 'abc' }],
 };
 const DATASET_FILE = {
+  ...MODEL_FILE,
   id: 11,
   url: 'https://example.invalid/data.zip',
   name: 'data.zip',
   type: 'Training Data',
-  metadata: {},
   hashes: [{ hash: 'def' }],
 };
 
 function givenModel(
-  model: { status?: string; mode?: string | null },
+  model: { status?: string; mode?: string | null; poi?: boolean },
   usageControl = 'Download',
-  files: object[] = [MODEL_FILE]
+  files: object[] = [MODEL_FILE],
+  versionStatus = 'Published'
 ) {
   dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({
     id: 123,
-    status: 'Published',
+    status: versionStatus,
     name: 'v1',
     trainedWords: [],
     createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -174,5 +184,116 @@ describe('model.getDownloadCommand returns model files only', () => {
     givenModel({}, 'Download', [MODEL_FILE]);
 
     expect((await call(OTHER_USER, { type: 'Model' }))?.commands).toHaveLength(1);
+  });
+});
+
+// The command must offer what the download route offers (getFileForModelVersion in
+// src/server/services/file.service.ts): its file, POI and version-status rules are the source.
+describe('model.getDownloadCommand offers the files the download route offers', () => {
+  const PRIVATE_MODEL = { ...MODEL_FILE, visibility: 'Private' };
+  const PRIVATE_VAE = { ...MODEL_FILE, id: 13, type: 'VAE', visibility: 'Private' };
+  const REPLACED_VAE = {
+    ...MODEL_FILE,
+    id: 12,
+    type: 'VAE',
+    replacedAt: new Date('2026-10-01T00:00:00Z'),
+  };
+
+  it('is not found for a non-owner when the model file is not Public', async () => {
+    givenModel({}, 'Download', [PRIVATE_MODEL]);
+
+    await expect(call(OTHER_USER)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its owner', OWNER],
+    ['a moderator', MODERATOR],
+  ])('still gives %s a file that is not Public (control)', async (_who, user) => {
+    givenModel({}, 'Download', [PRIVATE_MODEL]);
+
+    expect((await call(user))?.commands).toHaveLength(1);
+  });
+
+  it('leaves a component that is not Public out for a non-owner, and serves the model file', async () => {
+    givenModel({}, 'Download', [MODEL_FILE, PRIVATE_VAE]);
+
+    expect((await call(OTHER_USER))?.commands).toHaveLength(1);
+    expect(vi.mocked(resolveDownloadUrl).mock.calls.map(([id]) => id)).toEqual([MODEL_FILE.id]);
+  });
+
+  it('never adds a replaced component, for anyone', async () => {
+    for (const user of [OTHER_USER, OWNER, MODERATOR]) {
+      givenModel({}, 'Download', [MODEL_FILE, REPLACED_VAE]);
+      vi.mocked(resolveDownloadUrl).mockClear();
+      expect((await call(user))?.commands).toHaveLength(1);
+      expect(vi.mocked(resolveDownloadUrl).mock.calls.map(([id]) => id)).toEqual([MODEL_FILE.id]);
+    }
+  });
+
+  it('adds a Public component next to the model file (control)', async () => {
+    givenModel({}, 'Download', [MODEL_FILE, { ...PRIVATE_VAE, visibility: 'Public' }]);
+
+    expect((await call(OTHER_USER))?.commands).toHaveLength(2);
+  });
+});
+
+// Matches the download route's gate (getFileForModelVersion, file.service.ts); see #10842.
+describe('model.getDownloadCommand on a POI model', () => {
+  it('is not found for a signed-in non-owner', async () => {
+    givenModel({ poi: true });
+
+    await expect(call(OTHER_USER)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its owner', OWNER],
+    ['a moderator', MODERATOR],
+  ])('still gives %s the command (control)', async (_who, user) => {
+    givenModel({ poi: true });
+
+    expect((await call(user))?.commands).toHaveLength(1);
+  });
+});
+
+// Matches the download route's gate (getFileForModelVersion, file.service.ts); see #10842.
+describe('model.getDownloadCommand on an unpublished version of a published model', () => {
+  it('is not found for a signed-in non-owner', async () => {
+    givenModel({}, 'Download', [MODEL_FILE], 'Draft');
+
+    await expect(call(OTHER_USER)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its owner', OWNER],
+    ['a moderator', MODERATOR],
+  ])('still gives %s the command (control)', async (_who, user) => {
+    givenModel({}, 'Download', [MODEL_FILE], 'Draft');
+
+    expect((await call(user))?.commands).toHaveLength(1);
+  });
+});
+
+// civitai/civitai#11015
+describe('model.getDownloadCommand on a POI-flagged model', () => {
+  it('gives the owner the command on a session', async () => {
+    givenModel({ poi: true });
+
+    expect((await call(OWNER))?.commands).toHaveLength(1);
+  });
+
+  it("is not found on the owner's scoped key", async () => {
+    givenModel({ poi: true });
+
+    await expect(call(OWNER, {}, SCOPED_KEY)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it("control: the owner's scoped key still gets its own download-disabled model", async () => {
+    givenModel({}, 'Generation');
+
+    expect((await call(OWNER, {}, SCOPED_KEY))?.commands).toHaveLength(1);
   });
 });

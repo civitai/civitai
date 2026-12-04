@@ -49,7 +49,9 @@ describe('getPostDetail visibility', () => {
     const { where } = findFirst.mock.calls[0][0] as { where: unknown };
     expect(where).toEqual({
       id: 1,
-      OR: [{ publishedAt: { lt: expect.any(Date) }, nsfwLevel: { not: 0 } }],
+      OR: [
+        expect.objectContaining({ publishedAt: { lt: expect.any(Date) }, nsfwLevel: { not: 0 } }),
+      ],
     });
   });
 

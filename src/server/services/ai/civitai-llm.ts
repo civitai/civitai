@@ -1,8 +1,11 @@
-import { isProd } from '~/env/other';
 import { env } from '~/env/server';
-import type { SimpleMessage } from '~/server/services/ai/openrouter';
+import {
+  isSystemOrchestratorConfigured,
+  systemOrchestratorFetch,
+} from '~/server/services/orchestrator/system-token';
+import { isProd } from '~/env/other';
+import { extractUsage, type SimpleMessage, type TokenUsage } from '~/server/services/ai/openrouter';
 import { describeProviderError } from '~/server/services/ai/provider-error';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 export type { SimpleMessage } from '~/server/services/ai/openrouter';
 
@@ -33,6 +36,7 @@ type ChatCompletionResponse = {
     message?: { role: string; content?: string | null };
     finish_reason?: string;
   }>;
+  usage?: unknown;
 };
 
 // Vision works. The orchestrator's /v1/chat/completions accepts the OpenAI
@@ -98,12 +102,14 @@ function extractJsonSlice(content: string): string | null {
 
 export type CivitaiLLM = {
   getJsonCompletion: <T>(params: GetJsonCompletionInput) => Promise<T>;
+  /** The usage is the answering attempt's; tries that failed before it are not counted. */
+  getJsonCompletionWithUsage: <T>(
+    params: GetJsonCompletionInput
+  ) => Promise<{ content: T; usage: TokenUsage }>;
 };
 
-function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
-  const url = `${endpoint.replace(/\/+$/, '')}/v1/chat/completions`;
-
-  const getJsonCompletion = async <T>({
+function createCivitaiLLM(): CivitaiLLM {
+  const getJsonCompletionWithUsage = async <T>({
     model,
     messages,
     temperature = 1,
@@ -111,7 +117,17 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
     retries = 0,
     debug = false,
     suppressThinking = false,
-  }: GetJsonCompletionInput): Promise<T> => {
+  }: GetJsonCompletionInput): Promise<{ content: T; usage: TokenUsage }> => {
+    const retry = () =>
+      getJsonCompletionWithUsage<T>({
+        model,
+        messages,
+        temperature,
+        maxTokens,
+        retries: retries - 1,
+        debug,
+        suppressThinking,
+      });
     const normalized = messages.map(normalizeMessage);
     const finalMessages = suppressThinking ? appendNoPreamble(normalized) : normalized;
     const body = {
@@ -131,18 +147,17 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
       });
     }
 
-    const res = await outboundFetch(url, {
+    const res = await systemOrchestratorFetch('/v1/chat/completions', {
       timeoutMs: 180_000,
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
+      // A hosted model's 5xx is usually transient ("Chat completion failed").
+      if (res.status >= 500 && retries > 0) return retry();
       const reason = describeProviderError(
         { name: 'HTTPError', statusCode: res.status, body: errText },
         { sent: finalMessages.flatMap(messageTexts) }
@@ -171,17 +186,7 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
     }
 
     if (!content || typeof content !== 'string') {
-      if (retries > 0) {
-        return getJsonCompletion<T>({
-          model,
-          messages,
-          temperature,
-          maxTokens,
-          retries: retries - 1,
-          debug,
-          suppressThinking,
-        });
-      }
+      if (retries > 0) return retry();
       throw new Error('No content in Civitai LLM response');
     }
 
@@ -193,23 +198,13 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
 
     for (const candidate of candidates) {
       try {
-        return JSON.parse(candidate) as T;
+        return { content: JSON.parse(candidate) as T, usage: extractUsage(json) };
       } catch {
         // try next candidate
       }
     }
 
-    if (retries > 0) {
-      return getJsonCompletion<T>({
-        model,
-        messages,
-        temperature,
-        maxTokens,
-        retries: retries - 1,
-        debug,
-        suppressThinking,
-      });
-    }
+    if (retries > 0) return retry();
     // Never the content, nor a SyntaxError message (V8 quotes the input in it): a model can be
     // led to repeat the prompts it was sent.
     console.error('[civitai-llm] JSON parse failed', {
@@ -221,21 +216,24 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
     throw new Error('Failed to parse JSON from Civitai LLM completion');
   };
 
-  return { getJsonCompletion };
+  return {
+    getJsonCompletionWithUsage,
+    getJsonCompletion: async <T>(params: GetJsonCompletionInput) =>
+      (await getJsonCompletionWithUsage<T>(params)).content,
+  };
 }
 
 export let civitaiLLM: CivitaiLLM | undefined;
 const endpoint = env.ORCHESTRATOR_ENDPOINT;
-const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-if (endpoint && token) {
+if (endpoint && isSystemOrchestratorConfigured()) {
   if (isProd) {
-    civitaiLLM = createCivitaiLLM(endpoint, token);
+    civitaiLLM = createCivitaiLLM();
   } else {
-    if (!global.globalCivitaiLLM) global.globalCivitaiLLM = createCivitaiLLM(endpoint, token);
+    if (!global.globalCivitaiLLM) global.globalCivitaiLLM = createCivitaiLLM();
     civitaiLLM = global.globalCivitaiLLM;
   }
 } else {
   console.warn(
-    '[civitai-llm] ORCHESTRATOR_ENDPOINT and/or ORCHESTRATOR_ACCESS_TOKEN missing — calls to urn:air:* models will throw "Civitai LLM not connected".'
+    '[civitai-llm] ORCHESTRATOR_ENDPOINT or the system orchestrator credential missing — calls to urn:air:* models will throw "Civitai LLM not connected".'
   );
 }

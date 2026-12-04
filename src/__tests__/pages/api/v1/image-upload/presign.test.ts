@@ -44,6 +44,7 @@ vi.mock('~/server/services/image-upload-action.service', async (importOriginal) 
 import imageUpload from '~/pages/api/v1/image-upload';
 import imageUploadMultipart from '~/pages/api/v1/image-upload/multipart';
 import { UPLOAD_KEY_UNRECORDED_MESSAGE } from '~/server/services/image-url-ownership';
+import { logToAxiom } from '~/server/logging/client';
 
 function makeRes() {
   const res = {
@@ -93,7 +94,7 @@ describe('image upload presign routes', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.id).toEqual(expect.any(String));
     expect(m.track).toHaveBeenCalledExactlyOnceWith(req, res, res.body.id, 7);
-    expect(redisMock.sysRedis.set).toHaveBeenCalledExactlyOnceWith(
+    expect(redisMock.redis.set).toHaveBeenCalledExactlyOnceWith(
       `system:upload-key-owner:${res.body.id}`,
       '7',
       { EX: 30 * 24 * 60 * 60 }
@@ -109,7 +110,7 @@ describe('image upload presign routes', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.key).toEqual(expect.any(String));
     expect(m.track).toHaveBeenCalledExactlyOnceWith(req, res, res.body.key, 7);
-    expect(redisMock.sysRedis.set).toHaveBeenCalledExactlyOnceWith(
+    expect(redisMock.redis.set).toHaveBeenCalledExactlyOnceWith(
       `system:upload-key-owner:${res.body.key}`,
       '7',
       { EX: 30 * 24 * 60 * 60 }
@@ -117,7 +118,7 @@ describe('image upload presign routes', () => {
   });
 
   const failEveryWrite = () =>
-    redisMock.sysRedis.set
+    redisMock.redis.set
       .mockRejectedValueOnce(new Error('down'))
       .mockRejectedValueOnce(new Error('down'))
       .mockRejectedValueOnce(new Error('down'));
@@ -135,7 +136,7 @@ describe('image upload presign routes', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body[field]).toEqual(expect.any(String));
-      expect(redisMock.sysRedis.set).toHaveBeenCalledTimes(3);
+      expect(redisMock.redis.set).toHaveBeenCalledTimes(3);
       // The request log is then the save's only proof, so it must name the caller.
       expect(m.track).toHaveBeenCalledExactlyOnceWith(req, res, res.body[field], 7);
     }
@@ -162,13 +163,13 @@ describe('image upload presign routes', () => {
   );
 
   it('hands out the key once a write that failed is retried', async () => {
-    redisMock.sysRedis.set.mockRejectedValueOnce(new Error('blip'));
+    redisMock.redis.set.mockRejectedValueOnce(new Error('blip'));
     const res = makeRes();
     await imageUpload({} as NextApiRequest, res);
 
     expect(res.statusCode).toBe(200);
-    expect(redisMock.sysRedis.set).toHaveBeenCalledTimes(2);
-    expect(redisMock.sysRedis.set).toHaveBeenLastCalledWith(
+    expect(redisMock.redis.set).toHaveBeenCalledTimes(2);
+    expect(redisMock.redis.set).toHaveBeenLastCalledWith(
       `system:upload-key-owner:${res.body.id}`,
       '7',
       { EX: 30 * 24 * 60 * 60 }
@@ -182,6 +183,118 @@ describe('image upload presign routes', () => {
     await imageUploadMultipart({ body: {} } as NextApiRequest, makeRes());
 
     expect(m.track).not.toHaveBeenCalled();
-    expect(redisMock.sysRedis.set).not.toHaveBeenCalled();
+    expect(redisMock.redis.set).not.toHaveBeenCalled();
+  });
+});
+
+/** The content-type events the routes logged, without the per-call key and user. */
+const contentTypeEvents = () =>
+  vi
+    .mocked(logToAxiom)
+    .mock.calls.map(([e]) => e as Record<string, unknown>)
+    .filter((e) => e.name === 'upload-content-type')
+    .map((e) => e.payload as Record<string, unknown>)
+    .map(({ route, reason, declared, derived, stored }) => ({
+      route,
+      reason,
+      declared,
+      derived,
+      stored,
+    }));
+
+describe('upload content-type allowlist (log-only)', () => {
+  const multipart = async (body: Record<string, unknown>) => {
+    const res = makeRes();
+    await imageUploadMultipart({ body: { size: 10, ...body } } as NextApiRequest, res);
+    return { res, mimeType: m.multipartPut.mock.lastCall?.[4] };
+  };
+
+  it('multipart: an unlisted type is logged and still accepted unchanged', async () => {
+    const { res, mimeType } = await multipart({ mimeType: 'text/html', filename: 'a.png' });
+    expect(res.statusCode).toBe(200);
+    expect(mimeType).toBe('text/html');
+    expect(contentTypeEvents()).toEqual([
+      {
+        route: 'multipart',
+        reason: 'unlisted',
+        declared: 'text/html',
+        derived: undefined,
+        stored: 'text/html',
+      },
+    ]);
+  });
+
+  it.each(['image/png', 'image/gif', 'video/mp4'])(
+    'multipart: %s is accepted with no log',
+    async (type) => {
+      const { res, mimeType } = await multipart({ mimeType: type, filename: 'a.bin' });
+      expect(res.statusCode).toBe(200);
+      expect(mimeType).toBe(type);
+      expect(contentTypeEvents()).toEqual([]);
+    }
+  );
+
+  it('multipart: an empty mimeType falls back to the file extension', async () => {
+    const { mimeType } = await multipart({ mimeType: '', filename: 'a.webp' });
+    expect(mimeType).toBe('image/webp');
+    expect(contentTypeEvents()).toEqual([]);
+  });
+
+  const presign = async (body?: Record<string, unknown>) => {
+    const res = makeRes();
+    await imageUpload({ body } as NextApiRequest, res);
+    expect(res.statusCode).toBe(200);
+    return m.customPut.mock.lastCall?.[3];
+  };
+
+  it('presign: signs a client-sent listed type, with a one hour lifetime', async () => {
+    expect(await presign({ contentType: 'image/png', filename: 'a.png' })).toEqual({
+      expiresIn: 3600,
+      contentType: 'image/png',
+    });
+    expect(contentTypeEvents()).toEqual([]);
+  });
+
+  // 🔴 Today's browser bundles send a filename and no contentType. Signing the type derived from
+  // that filename would make their PUT (sent with whatever Content-Type the browser picks) fail.
+  it('presign: never signs a type derived from the filename', async () => {
+    expect(await presign({ filename: 'a.png' })).toEqual({
+      expiresIn: 3600,
+      contentType: undefined,
+    });
+    expect(await presign()).toEqual({ expiresIn: 3600, contentType: undefined });
+  });
+
+  it('presign: an unlisted sent type is logged and not signed', async () => {
+    expect((await presign({ contentType: 'text/html' }))?.contentType).toBeUndefined();
+    expect(contentTypeEvents()).toEqual([
+      {
+        route: 'presign',
+        reason: 'unlisted',
+        declared: 'text/html',
+        derived: undefined,
+        stored: undefined,
+      },
+    ]);
+  });
+
+  it('presign: an extension naming an Object.prototype key derives no type', async () => {
+    await presign({ contentType: 'image/png', filename: 'a.constructor' });
+    expect(contentTypeEvents()).toEqual([]);
+  });
+
+  it('presign: a sent type that disagrees with the filename is logged; the sent one is signed', async () => {
+    expect((await presign({ contentType: 'image/png', filename: 'a%20b.jpg' }))?.contentType).toBe(
+      'image/png'
+    );
+    expect(contentTypeEvents()).toEqual([
+      {
+        route: 'presign',
+        reason: 'mismatch',
+        declared: 'image/png',
+        derived: 'image/jpeg',
+        stored: undefined,
+      },
+    ]);
   });
 });

@@ -89,5 +89,3 @@ export function getSupportUsImage(maxWidth: number, maxHeight: number) {
     .filter(({ width, height }) => width <= maxWidth && height <= maxHeight)
     .sort((a, b) => b.height - a.height || b.width - a.width)[0];
 }
-
-export const adUnitsLoaded: Record<string, boolean> = {};

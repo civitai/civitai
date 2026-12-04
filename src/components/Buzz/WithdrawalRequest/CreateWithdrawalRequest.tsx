@@ -9,7 +9,9 @@ import {
 } from '~/components/Buzz/WithdrawalRequest/buzzWithdrawalRequest.util';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
-import { Form, InputNumber, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { createBuzzWithdrawalRequestSchema } from '~/server/schema/buzz-withdrawal-request.schema';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { showSuccessNotification } from '~/utils/notifications';

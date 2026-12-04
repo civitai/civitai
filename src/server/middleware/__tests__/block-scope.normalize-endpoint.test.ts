@@ -354,6 +354,8 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       'generation-resources',
       // `v1/blocks/generation-samplers.ts` takes no parameters, so no `:seg` position.
       'generation-samplers',
+      // v1/blocks/generation-sources/persist.ts
+      'generation-sources',
       'get',
       'goods',
       'images',
@@ -364,6 +366,9 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       // mine, sub-listings, upsert: v1/blocks/sub-listings/*.ts
       'mine',
       'models',
+      // `moderation` / `reports`: v1/blocks/moderation/reports.ts, the report moderation API.
+      'moderation',
+      'persist',
       'poll',
       'purchase',
       // `v1/blocks/workflows/query.ts` — the app-subqueue read. The cursor and
@@ -371,6 +376,7 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       'query',
       'quota',
       'report',
+      'reports',
       // `v1/blocks/resource-intent.ts` — the Jev resource-intent primitive. The
       // prompt and every parameter ride the POST body, so there is no `:seg`
       // position to lose. Added deliberately with the route.
@@ -411,6 +417,7 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       'v1',
       'vote',
       'withdraw',
+      'workflow-media',
       'workflows',
     ]);
   });

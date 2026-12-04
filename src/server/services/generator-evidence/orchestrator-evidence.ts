@@ -1,14 +1,18 @@
 import { env } from '~/env/server';
+import {
+  getSystemOrchestratorToken,
+  isSystemOrchestratorConfigured,
+} from '~/server/services/orchestrator/system-token';
 import { EVIDENCE_MEDIA_TYPES } from '~/server/services/generator-evidence/evidence-meta';
 
-export type OrchestratorConfig = { base: string; origin: string; token: string };
+export type OrchestratorConfig = { base: string; origin: string; token: () => Promise<string> };
 
 export function orchestratorEvidenceConfig(): OrchestratorConfig {
   const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!endpoint || !token) throw new Error('The orchestrator is not configured.');
+  if (!endpoint || !isSystemOrchestratorConfigured())
+    throw new Error('The orchestrator is not configured.');
   const base = endpoint.replace(/\/+$/, '');
-  return { base, origin: new URL(base).origin, token };
+  return { base, origin: new URL(base).origin, token: getSystemOrchestratorToken };
 }
 
 const BLOCKED_PATH = '/v2/consumer/blobs/blocked/';
@@ -17,7 +21,7 @@ const BLOCKED_REASON_HEADER = 'x-blocked-reason';
 
 export async function getManagerWorkflow(config: OrchestratorConfig, workflowId: string) {
   const res = await fetch(`${config.base}/v1/manager/workflows/${encodeURIComponent(workflowId)}`, {
-    headers: { authorization: `Bearer ${config.token}`, accept: 'application/json' },
+    headers: { authorization: `Bearer ${await config.token()}`, accept: 'application/json' },
     signal: AbortSignal.timeout(20_000),
   });
   if (res.status === 404) return null;
@@ -34,7 +38,7 @@ export async function listManagerWorkflows(
   const query = new URLSearchParams({ userId: String(userId), take: String(take) });
   if (cursor) query.set('cursor', cursor);
   const res = await fetch(`${config.base}/v1/manager/workflows?${query}`, {
-    headers: { authorization: `Bearer ${config.token}`, accept: 'application/json' },
+    headers: { authorization: `Bearer ${await config.token()}`, accept: 'application/json' },
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`The orchestrator refused the workflow listing (${res.status}).`);
@@ -54,7 +58,7 @@ export type BlobProbe =
  */
 export async function probeBlob(config: OrchestratorConfig, blobId: string): Promise<BlobProbe> {
   const res = await fetch(`${config.base}/v2/consumer/blobs/${encodeURIComponent(blobId)}`, {
-    headers: { authorization: `Bearer ${config.token}` },
+    headers: { authorization: `Bearer ${await config.token()}` },
     redirect: 'manual',
     signal: AbortSignal.timeout(20_000),
   });
@@ -114,7 +118,7 @@ export async function refreshBlob(config: OrchestratorConfig, blobId: string) {
     `${config.base}/v2/consumer/blobs/${encodeURIComponent(blobId)}/refresh`,
     {
       method: 'POST',
-      headers: { authorization: `Bearer ${config.token}` },
+      headers: { authorization: `Bearer ${await config.token()}` },
       signal: AbortSignal.timeout(20_000),
     }
   );

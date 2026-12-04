@@ -5,9 +5,9 @@ import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
   openRemixApp,
   RemixAppIcon,
-  type RemixMenuApp,
   useRemixAppPrices,
-} from '~/components/Image/Remix/RemixApps';
+} from '~/components/Image/Remix/remix-app-parts';
+import type { RemixMenuApp } from '~/components/Image/Remix/RemixApps';
 import { useRemixAppPins } from '~/components/Image/Remix/useRemixAppPins';
 
 export type RemixAppPickerProps = {

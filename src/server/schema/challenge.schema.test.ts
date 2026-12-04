@@ -93,6 +93,15 @@ describe('upsertChallengeSchema judgingCategories', () => {
     visibleAt: new Date('2026-08-01T00:00:00Z'),
   };
 
+  it('accepts allowed levels up to the browsable flag and refuses higher, naming the field', () => {
+    expect(upsertChallengeSchema.safeParse({ ...valid, allowedNsfwLevel: 31 }).success).toBe(true);
+    for (const allowedNsfwLevel of [32, 63]) {
+      const result = upsertChallengeSchema.safeParse({ ...valid, allowedNsfwLevel });
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.issues[0].path).toEqual(['allowedNsfwLevel']);
+    }
+  });
+
   it('accepts a payload that omits judgingCategories (leaves it undefined)', () => {
     const result = upsertChallengeSchema.safeParse(valid);
     expect(result.success).toBe(true);

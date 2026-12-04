@@ -19,9 +19,13 @@ import { maskProfanityOutsideMarkup } from './mask-profanity';
  * on `optionsKey` then refuses to compile until it is part of the cache key too.
  */
 export type RenderHtmlSanitizeOptions = {
-  /** `withProfanityFilter && blurNsfw` at the call site. */
+  /**
+   * Mask in the browser with the shipped list: `withProfanityFilter && blurNsfw` at the call site,
+   * when the server sent no masked copy.
+   */
   maskProfanity: boolean;
   allowStickers: boolean;
+  allowTables: boolean;
   allowCustomStyles: boolean;
   colorScheme: 'light' | 'dark';
   withMentions: boolean;
@@ -54,6 +58,7 @@ export function sanitizeRenderHtml(html: string, options: RenderHtmlSanitizeOpti
 
   return sanitizeHtml(processedHtml, {
     allowStickers,
+    allowTables: options.allowTables,
     parseStyleAttributes: allowCustomStyles,
     allowedAttributes: {
       ...DEFAULT_ALLOWED_ATTRIBUTES,
@@ -201,6 +206,7 @@ export function optionsKey(options: RenderHtmlSanitizeOptions): string {
   const parts: { [K in keyof RenderHtmlSanitizeOptions]: string } = {
     maskProfanity: options.maskProfanity ? '1' : '0',
     allowStickers: options.allowStickers ? '1' : '0',
+    allowTables: options.allowTables ? '1' : '0',
     allowCustomStyles: options.allowCustomStyles ? '1' : '0',
     colorScheme: options.colorScheme,
     withMentions: options.withMentions ? '1' : '0',

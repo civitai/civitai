@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loggingMock, redisMock } from '~/__tests__/mocks';
+import type { ExcludedJudgesReader } from '~/server/services/crucible-bradley-terry';
+import { redisMock } from '~/__tests__/mocks';
 import {
   getAnchorVotesKey,
   getJudgesKey,
@@ -7,7 +8,6 @@ import {
 } from '~/server/services/crucible-redis-keys';
 
 const chQuery = vi.fn();
-const logToAxiom = loggingMock.logToAxiom;
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: { $query: chQuery } }));
 
 const {
@@ -112,8 +112,11 @@ describe('fitCrucibleScoresForPrizes — the prize-ranking guard', () => {
   };
   const now = new Date('2026-12-01T12:00:00Z');
   const endedAgo = (ms: number) => new Date(now.getTime() - ms);
-  const fit = (endedAt = endedAgo(BRADLEY_TERRY_INGEST_WAIT_MS + 1)) =>
-    fitCrucibleScoresForPrizes(1, { endedAt, now });
+  const noneExcluded: ExcludedJudgesReader = async () => new Set<number>();
+  const fit = (
+    endedAt = endedAgo(BRADLEY_TERRY_INGEST_WAIT_MS + 1),
+    excludedJudgesOf: ExcludedJudgesReader = noneExcluded
+  ) => fitCrucibleScoresForPrizes(1, { endedAt, now, excludedJudgesOf });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -125,22 +128,29 @@ describe('fitCrucibleScoresForPrizes — the prize-ranking guard', () => {
     const scores = await fit();
     expect(scores, 'fitted scores').not.toBeNull();
     expect(scores!.get(1)!).toBeGreaterThan(scores!.get(3)!);
-    expect(logToAxiom).not.toHaveBeenCalled();
+  });
+
+  it('leaves a participation-banned judge out of both counts and the fit', async () => {
+    withRedisPairs(2, 1);
+    const withoutJudge7 = fitBradleyTerry(
+      tallyJudgeVotes(
+        judgeVotes.filter((v) => v.userId !== 7),
+        new Map()
+      )
+    );
+    const scores = await fit(undefined, async (ids) => new Set(ids.filter((id) => id === 7)));
+    expect(scores, 'fitted, not a count mismatch').not.toBeNull();
+    expect(Object.fromEntries(scores!)).toEqual(Object.fromEntries(withoutJudge7));
   });
 
   it('defers while ClickHouse is short and the crucible ended moments ago (ingest lag)', async () => {
     withRedisPairs(2, 2);
     await expect(fit(endedAgo(60_000))).rejects.toBeInstanceOf(CrucibleRankingDeferredError);
-    expect(logToAxiom).not.toHaveBeenCalled();
   });
 
-  it('falls back to Elo and names both counts once the wait is over', async () => {
+  it('falls back to Elo once the wait is over', async () => {
     withRedisPairs(2, 2);
     expect(await fit(), 'scores on a mismatch').toBeNull();
-    expect(logToAxiom).toHaveBeenCalledTimes(1);
-    expect(logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'warning', clickhouseVotes: 3, redisVotes: 4 })
-    );
   });
 
   it('does not wait when ClickHouse holds more votes than Redis: lag cannot explain that', async () => {
@@ -152,8 +162,6 @@ describe('fitCrucibleScoresForPrizes — the prize-ranking guard', () => {
     withRedisPairs(2, 1);
     chQuery.mockRejectedValue(new Error('connect ECONNREFUSED'));
     expect(await fit(endedAgo(60_000))).toBeNull();
-    expect(logToAxiom).toHaveBeenCalledTimes(1);
-    expect(logToAxiom).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
   });
 
   it('counts every judge when there are more than one batch of them', async () => {

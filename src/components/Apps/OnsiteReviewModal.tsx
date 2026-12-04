@@ -2,6 +2,7 @@ import {
   Accordion,
   ActionIcon,
   Alert,
+  Anchor,
   Badge,
   Button,
   Card,
@@ -51,6 +52,12 @@ import {
   useNowTick,
 } from '~/components/Apps/reviewRelativeTime';
 import { useReviewPreview } from '~/components/Apps/useReviewPreview';
+import type { ReviewBuildGate } from '~/shared/constants/app-review-build-gate';
+import { reviewProvenanceLines } from '~/components/Apps/reviewSourceProvenance';
+import { reviewOnBehalfLine } from '~/components/Apps/reviewOnBehalf';
+import { reviewSdkFloorLines } from '~/components/Apps/reviewSdkFloor';
+import { reviewPlatformUpdatesLines } from '~/components/Apps/reviewPlatformUpdates';
+import type { ReviewSourceProvenance } from '~/server/schema/blocks/actions-run-source.schema';
 import { PREVIEW_CHIP_COLORS, previewChipState } from '~/components/Apps/reviewQueueSignals';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import {
@@ -60,14 +67,21 @@ import {
   type FileLineDiff,
 } from '~/components/Apps/reviewDiffPanels';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import type { RegistryExportDiff } from '~/shared/constants/block-storage.constants';
+import type {
+  RegistryExportDiff,
+  StorageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
 import {
   parseManifestAnalytics,
   type DeclaredEventProperty,
 } from '~/shared/constants/block-analytics.constants';
 import { parseManifestGoods } from '~/shared/constants/block-goods.constants';
 import { numberWithCommas } from '~/utils/number-helpers';
-import { isSensitiveBlockScope } from '~/shared/constants/block-scope.constants';
+import {
+  isSensitiveBlockScope,
+  resolvePerCallBuzzBudget,
+} from '~/shared/constants/block-scope.constants';
+import { PASS_THROUGH_MAX_BUZZ } from '~/server/schema/blocks/workflow.schema';
 import {
   MARKETPLACE_CATEGORIES,
   MARKETPLACE_CATEGORY_LABELS,
@@ -76,6 +90,12 @@ import {
 } from '~/server/services/blocks/marketplace-categories.constants';
 import { offsiteContentRatingLabel } from '~/shared/constants/browsingLevel.constants';
 import type { FloorAsset } from '~/shared/utils/listing-publish-floor';
+import {
+  bootCheckUnavailable,
+  BOOT_CHECK_UNAVAILABLE_NOTICE,
+  reviewBootCheckSummary,
+  type ReviewBootCheckSummary,
+} from '~/shared/utils/review-boot-check';
 import {
   SCOPE_DESCRIPTIONS,
   SLOT_DESCRIPTIONS,
@@ -106,7 +126,7 @@ export type ManifestDiffSummary = (
       removed: string[];
       changed: Array<{ field: string; from: unknown; to: unknown }>;
     }
-) & { registryExports?: RegistryExportDiff };
+) & { registryExports?: RegistryExportDiff; storageExtensions?: StorageExtensionsDiff };
 
 export type FileSummary = {
   files: Array<{ path: string; sha256: string; sizeBytes: number }>;
@@ -119,6 +139,8 @@ export type ReviewedRequestCommon = {
   id: string;
   appBlockId: string | null;
   slug: string;
+  /** Pending rows: open review holds on the app (`listPendingRequests`); null = unreadable. */
+  openHoldCount?: number | null;
   version: string;
   submittedAt: string | Date;
   bundleSizeBytes: string;
@@ -130,6 +152,9 @@ export type ReviewedRequestCommon = {
   // PUSH-ORIGINATED requests (git-push, empty bundle) have no review-org
   // snapshot — this links the mod to the canonical repo at the exact pushed sha.
   pushCommitUrl?: string | null;
+  /** The client's claimed commit and the checked GitHub Actions run, as two separate facts.
+   *  Set by the pending list and the single-request read; absent elsewhere (renders nothing). */
+  sourceProvenance?: ReviewSourceProvenance | null;
   submittedBy: ReviewUserChip;
   /** Lifetime store opens for this app's listing, joined on slug by the list/detail
    *  reads. Optional so a fixture need not spell it; `undefined` is "unknown", which the
@@ -146,6 +171,17 @@ export type ReviewedRequestCommon = {
   approveRating?: { listingId: string; declared: string | null } | null;
   /** Icon / cover the listing this approve publishes lacks; non-empty ⇒ the server refuses Approve. */
   approveFloorMissing?: FloorAsset[];
+  /** The review boot check's result + mode (pending list + single read); null = no check
+   *  recorded. Approve is refused on the app's boot-check hold or on a recorded enforced failure
+   *  (`bootCheckOverrideMissing`); one written override reason passes both. */
+  previewBootCheck?: ReviewBootCheckSummary | null;
+  /** Under a current `enforce` flag, a pending request with no enforced pass ("not run"). */
+  previewBootCheckUnverified?: boolean;
+  /**
+   * The build gate (pending list + single read): Approve is offered only when `verified`, and the
+   * server refuses it otherwise. Absent on decided rows and in older payloads.
+   */
+  buildGate?: ReviewBuildGate | null;
 };
 
 export type PendingRequest = ReviewedRequestCommon;
@@ -308,6 +344,123 @@ export function ReviewSubmitterMeta({
 }
 
 /**
+ * Where the submitted bundle came from, on two labelled lines: the commit the CLIENT claimed
+ * (unchecked) and the GitHub Actions run the server VERIFIED from a GitHub-signed token. Built by
+ * the pure `reviewProvenanceLines`; renders nothing when the request carries no provenance block.
+ * The run line's note says what verification does not cover (the bundle itself).
+ */
+export function ReviewSourceProvenanceMeta({
+  provenance,
+}: {
+  provenance: ReviewSourceProvenance | null | undefined;
+}) {
+  const lines = reviewProvenanceLines(provenance);
+  if (lines.length === 0) return null;
+  return (
+    <Stack gap={2} data-testid="apps-review-source-provenance">
+      {lines.map((line) => (
+        <div key={line.key} data-review-provenance-line={line.key}>
+          <Text size="xs">
+            <Text span size="xs" c="dimmed">
+              {line.heading}:{' '}
+            </Text>
+            <Text span size="xs" ff="monospace">
+              {line.value}
+            </Text>
+            {line.links.map((link) => (
+              <Text span size="xs" key={link.label}>
+                {' · '}
+                <Anchor
+                  size="xs"
+                  href={link.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-review-provenance-link={`${line.key}-${link.label}`}
+                >
+                  {link.label}
+                </Anchor>
+              </Text>
+            ))}
+          </Text>
+          {line.note ? (
+            <Text size="xs" c="dimmed">
+              {line.note}
+            </Text>
+          ) : null}
+        </div>
+      ))}
+    </Stack>
+  );
+}
+
+/**
+ * "Submitted by <staff> for <owner>" when Civitai staff filed this request on the owner's behalf
+ * (`reviewOnBehalfLine`). Renders nothing for any other request.
+ */
+export function ReviewOnBehalfMeta({ fileSummary }: { fileSummary: unknown }) {
+  const line = reviewOnBehalfLine(fileSummary);
+  if (!line) return null;
+  return (
+    <Text size="xs" data-testid="apps-review-on-behalf">
+      <Text span size="xs" c="blue">
+        {line.heading}:{' '}
+      </Text>
+      <Text span size="xs">
+        {line.value}
+      </Text>
+    </Text>
+  );
+}
+
+/**
+ * The OUTDATED-SDK lines a submit recorded (`reviewSdkFloorLines`): the bundle lockfile's packages
+ * below the platform minimum, and whether the client submitted past its own check with
+ * `--allow-outdated-sdk`. Renders nothing when the request records neither.
+ */
+export function ReviewSdkFloorMeta({ fileSummary }: { fileSummary: unknown }) {
+  const lines = reviewSdkFloorLines(fileSummary);
+  if (lines.length === 0) return null;
+  return (
+    <Stack gap={2} data-testid="apps-review-sdk-floor">
+      {lines.map((line) => (
+        <Text size="xs" key={line.key} data-review-sdk-floor-line={line.key}>
+          <Text span size="xs" c="orange">
+            {line.heading}:{' '}
+          </Text>
+          <Text span size="xs" ff="monospace">
+            {line.value}
+          </Text>
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
+/**
+ * The MISSING PLATFORM UPDATES line a submit or push recorded (`reviewPlatformUpdatesLines`): the
+ * staff platform updates, not yet shipped, that this version's files do not contain, and why it was
+ * queued anyway (the submit override, or a git push). Renders nothing when none are recorded.
+ */
+export function ReviewPlatformUpdatesMeta({ fileSummary }: { fileSummary: unknown }) {
+  const lines = reviewPlatformUpdatesLines(fileSummary);
+  if (lines.length === 0) return null;
+  return (
+    <Stack gap={2} data-testid="apps-review-platform-updates">
+      {lines.map((line) => (
+        <Text size="xs" key={line.key} data-review-platform-updates-line={line.key}>
+          <Text span size="xs" c="orange">
+            {line.heading}:{' '}
+          </Text>
+          <Text span size="xs" ff="monospace">
+            {line.value}
+          </Text>
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
+/**
  * The read-only APPROVED / REJECTED banner for a decided submission — who decided, when,
  * and the notes or reason they left.
  *
@@ -464,6 +617,7 @@ export function ReviewManifestDiffSection({
         <ManifestDiffPreview diff={mds} />
       )}
       {mds.registryExports && <RegistryExportsNotice exports={mds.registryExports} />}
+      {mds.storageExtensions && <StorageExtensionsNotice diff={mds.storageExtensions} />}
     </Stack>
   );
 }
@@ -504,12 +658,54 @@ export function RegistryExportsNotice({ exports }: { exports: RegistryExportDiff
 }
 
 /**
+ * The collections this version declares as EXTENSIONS of another app's collection, each beside
+ * the import that covers it — shown on its own because the generic diff only says `storage`
+ * changed, and an extension reads the viewer's data in another app.
+ */
+export function StorageExtensionsNotice({ diff }: { diff: StorageExtensionsDiff }) {
+  return (
+    <Alert color="blue" variant="light" p="xs" title="Extends other apps' data">
+      <Stack gap={4}>
+        {diff.extensions.map((e) => (
+          <Group key={`e:${e.collection}`} gap={6} data-testid="storage-extension">
+            <Code style={{ fontSize: 11 }}>{e.collection}</Code>
+            <Text size="xs">extends</Text>
+            <Code style={{ fontSize: 11 }}>{`${e.from} / ${e.base}`}</Code>
+            <Badge size="xs" color={e.access === 'read' ? 'gray' : 'red'}>
+              {`import: ${e.access ?? 'missing'}`}
+            </Badge>
+            {diff.added.includes(e.collection) && (
+              <Badge size="xs" color="blue">
+                new in this version
+              </Badge>
+            )}
+          </Group>
+        ))}
+        {diff.removed.map((name) => (
+          <Group key={`r:${name}`} gap={6} data-testid="storage-extension-removed">
+            <Code style={{ fontSize: 11 }}>{name}</Code>
+            <Badge size="xs" color="gray">
+              no longer an extension
+            </Badge>
+          </Group>
+        ))}
+        <Text size="xs" c="dimmed">
+          Each is a private collection keyed by the other app&apos;s documents: the app reads the
+          viewer&apos;s documents there through the import, with their consent, and never writes
+          them.
+        </Text>
+      </Stack>
+    </Alert>
+  );
+}
+
+/**
  * The AGENTIC MOD CODE-REVIEW section, with its full gate.
  *
  * 🔴 THE GATE IS THE COMPONENT, so no caller can re-spell it. On-site PENDING only, and
  * DARK unless the mod-only `app-blocks-agentic-review` CLIENT flag resolves — fail-closed,
- * so an absent Flipt flag means this renders nothing. External/connect requests are out of
- * scope and hidden. Two surfaces mount it now (the modal body and the page's Agent report
+ * so an absent Flipt flag means this renders nothing. External/connect requests are hidden
+ * here; the off-site modal mounts the connect lane behind `app-listings-agentic-review`. Two surfaces mount it now (the modal body and the page's Agent report
  * tab); a copied `mode === 'pending' && !!features?.… && isOnsiteReviewRequest(…)` at each
  * would be the same predicate twice, wrong at one of them eventually.
  */
@@ -701,6 +897,10 @@ export function OnsiteReviewModalBody({
   return (
     <Stack gap="md">
       <ReviewSubmitterMeta request={request} now={now} />
+      <ReviewOnBehalfMeta fileSummary={request.fileSummary} />
+      <ReviewSourceProvenanceMeta provenance={request.sourceProvenance} />
+      <ReviewSdkFloorMeta fileSummary={request.fileSummary} />
+      <ReviewPlatformUpdatesMeta fileSummary={request.fileSummary} />
 
       <ReviewDecisionAlert selection={selection} now={now} />
 
@@ -859,6 +1059,17 @@ function ReviewPreviewPanel({
             {chip}
           </Badge>
         )}
+        {bootCheckUnavailable(reviewBootCheckSummary(state, detail)) && (
+          <Badge
+            size="sm"
+            variant="light"
+            color="yellow"
+            title={BOOT_CHECK_UNAVAILABLE_NOTICE}
+            data-testid="apps-review-boot-check-unavailable-badge"
+          >
+            Boot check couldn&apos;t run
+          </Badge>
+        )}
       </Group>
       <Text size="xs" c="dimmed">
         Run this pending version in a temporary, mod-only preview before approving. Torn down
@@ -961,9 +1172,30 @@ function ReviewPreviewPanel({
           This preview expired and was torn down. Rebuild it from the ⋯ menu.
         </Text>
       )}
+      {chip === 'retrying' && (
+        <Text size="xs" c="dimmed" data-testid="apps-review-preview-retrying">
+          {detail?.error ??
+            "The build failed for a reason that is not the app's; retrying automatically."}
+        </Text>
+      )}
       {isFailed && (
-        <Alert color="red" variant="light" icon={<IconX size={14} />}>
-          {detail?.error ?? 'Review preview failed.'}
+        <Alert
+          color="red"
+          variant="light"
+          icon={<IconX size={14} />}
+          data-testid="apps-review-preview-failed"
+        >
+          <Stack gap={6}>
+            <Text size="sm">{detail?.error ?? 'Review preview failed.'}</Text>
+            {/* Structured fields only: the build-log excerpt is the author's, never returned here. */}
+            {detail?.buildFailure && (
+              <Text size="xs" c="dimmed" data-testid="apps-review-preview-failure-cause">
+                Cause: {detail.buildFailure.cause}
+                {detail.buildFailure.failedStep ? ` · step: ${detail.buildFailure.failedStep}` : ''}
+                {` · attempt ${detail.buildFailure.attempt}`}
+              </Text>
+            )}
+          </Stack>
         </Alert>
       )}
       {isLive && stableIframeSrc && (
@@ -1690,6 +1922,32 @@ export function ManifestScopeRow({
   );
 }
 
+function ManifestPerJobBudget({ manifest }: { manifest: Record<string, unknown> }) {
+  const declared = (manifest.page as { buzzBudgetPerGen?: unknown } | undefined)?.buzzBudgetPerGen;
+  const budget = resolvePerCallBuzzBudget(declared);
+  const usesDefault = !(typeof declared === 'number' && Number.isInteger(declared));
+  const overPassThroughMax = budget > PASS_THROUGH_MAX_BUZZ;
+  return (
+    <Group gap={6} data-testid="apps-review-per-job-budget">
+      <IconCoin size={14} />
+      <Text size="sm">
+        Per-job Buzz budget: <b>{budget}</b>
+        {usesDefault && ' (default)'}
+      </Text>
+      {overPassThroughMax && (
+        <Badge
+          color="orange"
+          variant="light"
+          size="sm"
+          data-testid="apps-review-per-job-budget-over"
+        >
+          Over {PASS_THROUGH_MAX_BUZZ}: approve only if intended
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
 export function ManifestScopes({ manifest }: { manifest: Record<string, unknown> }) {
   const scopes = Array.isArray(manifest.scopes)
     ? (manifest.scopes as unknown[]).filter((s): s is string => typeof s === 'string')
@@ -1753,6 +2011,9 @@ export function ManifestScopes({ manifest }: { manifest: Record<string, unknown>
                 {sensitiveScopes.map((s) => (
                   <ManifestScopeRow key={s} scope={s} justifications={justifications} />
                 ))}
+                {scopes.includes('ai:write:budgeted') && (
+                  <ManifestPerJobBudget manifest={manifest} />
+                )}
               </Stack>
             )}
             <Group gap={6}>

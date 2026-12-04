@@ -1,7 +1,8 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { Prisma } from '@prisma/client';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import type { PrepareResourceStepTemplateWritable } from '@civitai/orchestration-client';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { env } from '~/env/server';
 import { dbRead } from '~/server/db/client';
 import { getResourceLoadCallbacks } from '~/server/orchestrator/orchestrator.utils';
 import type {
@@ -129,7 +130,7 @@ export async function getResourceLoadState(
       return;
     }
 
-    const response = await getModelClient({ token: env.ORCHESTRATOR_ACCESS_TOKEN, air });
+    const response = await getModelClient({ client: internalOrchestratorClient, air });
     if (!response?.data) {
       results.push({ ...base, availability: { status: 'unknown' } });
       return;
@@ -159,7 +160,7 @@ const problemDetail = (error: unknown) =>
  */
 export async function getResourceLoadQueue({ cursor, take }: GetResourceLoadQueueInput) {
   const { data, error } = await queryResourcesClient({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    client: internalOrchestratorClient,
     query: { view: 'queue', cursor, take },
   });
   if (!data)
@@ -221,7 +222,7 @@ async function resolveLoadable(modelVersionId: number) {
   return state;
 }
 
-function prepareResourceStep(air: string) {
+function prepareResourceStep(air: string): PrepareResourceStepTemplateWritable {
   return { $type: 'prepareResource', name: PREPARE_STEP_NAME, input: { resource: air } };
 }
 

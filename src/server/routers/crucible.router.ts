@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   cancelCrucibleHandler,
   removeCrucibleEntryHandler,
@@ -5,11 +6,14 @@ import {
   takeDownCrucibleHandler,
   withdrawCrucibleEntryHandler,
   updateCrucibleHandler,
+  setCrucibleStartingImagesHandler,
+  getCrucibleStartingImagesHandler,
   checkEntryEligibilityHandler,
   getCreateEligibilityHandler,
   getJudgeEligibilityHandler,
   createCrucibleHandler,
   createEntryPostHandler,
+  dismissJudgingPairHandler,
   getCrucibleByIdHandler,
   getCrucibleEntriesHandler,
   getFeaturedCrucibleHandler,
@@ -39,6 +43,8 @@ import {
   takeDownCrucibleSchema,
   withdrawCrucibleEntrySchema,
   updateCrucibleSchema,
+  setCrucibleStartingImagesSchema,
+  getCrucibleStartingImagesSchema,
   createCrucibleInputSchema,
   getCrucibleByIdSchema,
   getCrucibleRequiredModelsSchema,
@@ -56,6 +62,7 @@ import {
   submitEntrySchema,
   submitVoteSchema,
   toggleCrucibleFollowSchema,
+  dismissJudgingPairSchema,
 } from '~/server/schema/crucible.schema';
 import { getFollowedCrucibleIds } from '~/server/services/crucible-engagement.service';
 import { getCrucibleEventTags, setCrucibleEventTags } from '~/server/services/crucible.service';
@@ -83,6 +90,11 @@ export const crucibleRouter = router({
     .use(isFlagProtected('crucible'))
     .input(getCrucibleEntriesSchema)
     .query(getCrucibleEntriesHandler),
+
+  getStartingImages: publicProcedure
+    .use(isFlagProtected('crucible'))
+    .input(getCrucibleStartingImagesSchema)
+    .query(getCrucibleStartingImagesHandler),
 
   getRequiredModels: publicProcedure
     .use(isFlagProtected('crucible'))
@@ -124,28 +136,34 @@ export const crucibleRouter = router({
 
   getJudgingPair: guardedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 120, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-reads')))
     .input(getJudgingPairSchema)
     .query(getJudgingPairHandler),
 
   getJudgingProgress: guardedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 120, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-reads')))
     .input(getJudgingProgressSchema)
     .query(getJudgingProgressHandler),
 
   // protectedProcedure: a read on the feed, so a muted user must not get FORBIDDEN here.
   getJudgingStatuses: protectedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-statuses')))
     .input(getJudgingStatusesSchema)
     .query(getJudgingStatusesHandler),
 
   submitVote: guardedProcedure
     .use(isFlagProtected('crucible'))
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('crucibles.judging-actions')))
     .input(submitVoteSchema)
     .mutation(submitVoteHandler),
+
+  dismissJudgingPair: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .use(rateLimit(usageLimits('crucibles.judging-actions')))
+    .input(dismissJudgingPairSchema)
+    .mutation(dismissJudgingPairHandler),
 
   cancel: guardedProcedure
     .use(isFlagProtected('crucible'))
@@ -176,6 +194,12 @@ export const crucibleRouter = router({
     .use(isFlagProtected('crucible'))
     .input(updateCrucibleSchema)
     .mutation(updateCrucibleHandler),
+
+  setStartingImages: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .use(isFlagProtected('crucibleStartingImages'))
+    .input(setCrucibleStartingImagesSchema)
+    .mutation(setCrucibleStartingImagesHandler),
 
   getUserStats: guardedProcedure
     .use(isFlagProtected('crucible'))

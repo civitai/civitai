@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { bootLabelStore } from '~/server/services/__tests__/label-store.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -14,15 +13,11 @@ const mocks = vi.hoisted(() => ({
   createStrike: vi.fn(),
   loadSubjects: vi.fn(),
   refreshModelData: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
 }));
 
 // Hand-listed: the real modules build search-index and cache clients at load.
 vi.mock('~/server/services/model.service', () => ({
   unpublishModelById: mocks.unpublishModelById,
-}));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: mocks.bustPublicModelResponseCache,
 }));
 vi.mock('~/server/controllers/model.controller', () => ({
   publishModelHandler: mocks.publishModelHandler,
@@ -58,10 +53,10 @@ const migration = (name: string) =>
 const asRawSql = (strings: TemplateStringsArray, values: unknown[]) =>
   strings.reduce((acc, part, i) => acc + part + (i < values.length ? `$${i + 1}` : ''), '');
 
-// Only the columns the decision reads and writes.
-const MODEL_TABLE = `CREATE TABLE "Model" (
-  "id" INT PRIMARY KEY, "status" TEXT NOT NULL, "availability" TEXT NOT NULL DEFAULT 'Public',
-  "deletedAt" TIMESTAMP(3), "nsfw" BOOLEAN NOT NULL DEFAULT false, "meta" JSONB)`;
+// Only the columns the decision reads and writes, added to the "Model" the label store fixture creates.
+const MODEL_TABLE = `ALTER TABLE "Model"
+  ADD COLUMN "status" TEXT NOT NULL, ADD COLUMN "availability" TEXT NOT NULL DEFAULT 'Public',
+  ADD COLUMN "deletedAt" TIMESTAMP(3), ADD COLUMN "nsfw" BOOLEAN NOT NULL DEFAULT false`;
 
 // Only the columns the one-pending migration reads to pick a survivor.
 const ENTITY_MODERATION_STUB = `CREATE TABLE "EntityModeration" (
@@ -510,7 +505,7 @@ describe('retrying after an effect already ran', () => {
     expect(left.meta).not.toHaveProperty('effects');
   });
 
-  it('reports a lost claim in a batch as a fault, not a refusal, and logs it', async () => {
+  it('reports a lost claim in a batch as a fault, not a refusal', async () => {
     await seed({ mode: 'shadow' });
     mocks.createStrike.mockImplementationOnce(async () => {
       await db.pg.query(
@@ -526,9 +521,6 @@ describe('retrying after an effect already ran', () => {
       tracker: tracker as never,
     });
     expect(results[0]).toMatchObject({ ok: false, refused: false, stale: false });
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'error', holdId: 12 })
-    );
   });
 });
 

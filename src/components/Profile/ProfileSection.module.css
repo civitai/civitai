@@ -15,27 +15,7 @@
   margin-left: calc(-1 * var(--mantine-spacing-md));
 
   &:nth-of-type(even) {
-    background: light-dark(
-      var(--mantine-color-gray-0),
-      var(--mantine-color-dark-8)
-    );
-  }
-
-  &:hover {
-
-    .scrollGrid,
-    .grid {
-      &::-webkit-scrollbar {
-        opacity: 1;
-      }
-
-      &::-webkit-scrollbar-thumb {
-        background-color: light-dark(
-          alpha(var(--mantine-color-black), 0.5),
-          alpha(var(--mantine-color-white), 0.5)
-        );
-      }
-    }
+    background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-8));
   }
 }
 
@@ -68,43 +48,72 @@
   }
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(var(--column-count, auto-fill), minmax(var(--width-grid, 380px), 1fr));
-  column-gap: var(--mantine-spacing-md);
-  grid-template-rows: repeat(var(--row-count, 2), auto);
-  grid-auto-rows: 0;
-  overflow: hidden;
-  margin-top: calc(-1 * var(--mantine-spacing-md));
-  padding-bottom: var(--mantine-spacing-md);
+.panelLayout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 18px 16px;
+  padding-top: var(--mantine-spacing-md);
+  padding-bottom: var(--mantine-spacing-xl);
 
-  &::-webkit-scrollbar {
-    background: transparent;
-    opacity: 0;
-    height: 8px;
-  }
-
-  &::-webkit-scrollbar-thumb {
-    border-radius: 4px;
-  }
-
-  &>* {
-    margin-top: var(--mantine-spacing-md);
-  }
-
-  @container (max-width: theme('screens.sm')) {
-    grid-auto-flow: column;
-    grid-template-columns: repeat(var(--count, 4), var(--width-carousel, 280px));
-    grid-template-rows: auto;
-    scroll-snap-type: x mandatory;
-    overflow-x: auto;
-    margin-right: calc(-1 * var(--mantine-spacing-md));
-    margin-left: calc(-1 * var(--mantine-spacing-md));
-    padding-left: var(--mantine-spacing-md);
-    padding-right: var(--mantine-spacing-md);
-
-    &>* {
-      scroll-snap-align: center;
+  & .profileSection {
+    height: 100%;
+    margin: 0;
+    padding: var(--mantine-spacing-md);
+    border: 1px solid light-dark(var(--mantine-color-gray-3), var(--mantine-color-dark-4));
+    border-radius: var(--mantine-radius-md);
+    background: var(
+      --profile-card-bg,
+      light-dark(var(--mantine-color-white), var(--mantine-color-dark-6))
+    );
+    /* Ink set by ProfilePageCustomization for a member's card colour; the theme's otherwise. */
+    --mantine-color-text: var(
+      --profile-ink-text,
+      light-dark(var(--mantine-color-black), var(--mantine-color-dark-0))
+    );
+    --mantine-color-dimmed: var(
+      --profile-ink-dimmed,
+      light-dark(var(--mantine-color-gray-6), var(--mantine-color-dark-2))
+    );
+    --mantine-color-bright: var(
+      --profile-ink-bright,
+      light-dark(var(--mantine-color-black), var(--mantine-color-white))
+    );
+    --mantine-color-anchor: var(
+      --profile-ink-anchor,
+      light-dark(var(--mantine-color-blue-6), var(--mantine-color-blue-4))
+    );
+    color: var(--mantine-color-text);
+    /* A section's "View all" and the in-section link buttons read as links on a member's card
+       colour. Not every subtle Button: unreacted reaction chips are gray subtle Buttons and
+       must keep their own colour. */
+    & .action :global(.mantine-Button-root[data-variant='subtle']),
+    & :global(.mantine-Button-root[data-variant='subtle']).linkButton {
+      /* Mantine sets the button colour inline, so only !important reaches it. */
+      color: var(--mantine-color-anchor) !important;
     }
+  }
+
+  & .title {
+    font-size: 22px;
+  }
+}
+
+.panelCell {
+  flex: 0 0 100%;
+  min-width: 0;
+
+  /* A section with nothing to show renders nothing; its cell must not hold a slot. */
+  &:empty {
+    display: none;
+  }
+}
+
+.panelCellHalf {
+  /* Two halves sit side by side only where each still fits two shelf cards of a feed card's size;
+     narrower, a half's single column stretched cards well past it. */
+  @container (min-width: theme('screens.lg')) {
+    flex-basis: calc(50% - 8px);
+    --showcase-grid-min-width: 250px;
   }
 }

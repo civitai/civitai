@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@civitai/db-schema';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 import type * as FliptClient from '~/server/flipt/client';
 
@@ -233,9 +234,10 @@ async function originalFeed({
 }
 
 async function feed(input: { userId: number; limit?: number; cursor?: number; domain?: string }) {
-  const page = await getFollowedAnnouncements(
-    input as Parameters<typeof getFollowedAnnouncements>[0]
-  );
+  const page = await getFollowedAnnouncements({
+    ...input,
+    servableLevels: allBrowsingLevelsFlag,
+  } as Parameters<typeof getFollowedAnnouncements>[0]);
   return { ids: page.items.map((x) => x.id), nextCursor: page.nextCursor, items: page.items };
 }
 

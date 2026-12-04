@@ -60,7 +60,14 @@ const {
   onNewPendingSubmission,
   onReviewBuildSettled,
   readAutoBuildBudget,
+  resumeDeferredReviewBuilds,
+  maintainReviewBuildGate,
+  notifyModsOfReviewableRequest,
+  deferredUntil,
 } = await import('~/server/services/blocks/review-autodeploy.service');
+const { failStalledReviewBuilds, queueDueReviewRetries } = await import(
+  '~/server/services/blocks/review-autodeploy.service'
+);
 
 // ---------------------------------------------------------------------------
 // In-memory publish-request table + a transaction whose advisory lock serialises.
@@ -100,6 +107,12 @@ const table = {
         }
       : null;
   },
+  // Returns the stored rows themselves (oldest first), as a read the caller then writes back with.
+  findMany: async ({ where, take, skip }: { where: Where; take?: number; skip?: number }) =>
+    rows
+      .filter((r) => matches(r, where))
+      .sort((a, b) => (a.deployUpdatedAt?.getTime() ?? 0) - (b.deployUpdatedAt?.getTime() ?? 0))
+      .slice(skip ?? 0, (skip ?? 0) + (take ?? Infinity)),
   updateMany: async ({ where, data }: { where: Where; data: Partial<Row> }) => {
     const hit = rows.filter((r) => matches(r, where));
     for (const r of hit) Object.assign(r, data);
@@ -131,6 +144,7 @@ function installFakeDb() {
     }
   });
   dbMock.dbRead.appBlockPublishRequest.count.mockImplementation(table.count);
+  dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(table.findMany as never);
   dbMock.dbWrite.appBlockPublishRequest.updateMany.mockImplementation(table.updateMany);
 }
 
@@ -154,10 +168,10 @@ const building = () => row({ deployState: 'preview-building' });
 const queued = () => row({ deployState: 'preview-queued' });
 const states = () => rows.map((r) => r.deployState);
 
-/** sysRedis MULTI whose INCR answers `count` (or throws). */
+/** A MULTI whose INCR answers `count` (or throws). */
 /**
- * Today's agent-review auto-start reservation, in cents: a real counter shared by the MULTI's
- * INCRBY and the plain INCRBY that releases it, so concurrent starts see each other.
+ * Today's agent-review auto-start reservation, in cents: one counter behind the MULTI that takes
+ * and releases it, so concurrent starts see each other.
  */
 const reservation = { cents: 0, fail: false };
 
@@ -182,15 +196,16 @@ function budgetCounter(count: number | Error) {
       return ['OK', count];
     }),
   };
+  // The build budget's MULTI is in system Redis; the reservation's MULTI and its release are on the
+  // cache cluster.
   redisMock.sysRedis.multi.mockImplementation(() => chain);
-  redisMock.sysRedis.incrBy.mockImplementation(async (_k: string, cents: number) => {
-    reservation.cents += cents;
-    return reservation.cents;
-  });
+  redisMock.redis.multi.mockImplementation(() => chain);
   return chain;
 }
 
 beforeEach(() => {
+  // A case that pinned the clock (the daily-allowance deferral) never leaks it into the next.
+  vi.useRealTimers();
   rows = [];
   seq = 0;
   lockTail = Promise.resolve();
@@ -279,7 +294,11 @@ describe('autoStartReviewPreview', () => {
 
   it(`the ${
     AUTO_REVIEW_BUILDS_PER_USER_PER_DAY + 1
-  }th automatic build of the UTC day waits for a moderator`, async () => {
+  }th automatic build of the UTC day is DEFERRED to the next UTC day (the build gate), not dropped`, async () => {
+    // Mid-day, pinned: the expected midnight is derived from the same clock the code reads, and no
+    // UTC-day boundary can fall inside the test.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-02T12:00:00.000Z'));
     const r = row({});
     rows = [r];
     const counter = budgetCounter(AUTO_REVIEW_BUILDS_PER_USER_PER_DAY + 1);
@@ -293,6 +312,12 @@ describe('autoStartReviewPreview', () => {
     ).toBe('budget-refused');
     expect(r.deployState).toBeNull();
     expect(m.startClaimedReviewBuild).not.toHaveBeenCalled();
+    // Waits, still `verifying` (hidden from moderators), until the allowance resets.
+    expect(JSON.parse(r.deployDetail!)).toEqual({
+      actor: 'system',
+      deferredUntil: '2026-12-03T00:00:00.000Z',
+      deferReason: 'daily-limit',
+    });
     // Keyed on the submitter and the UTC date.
     const day = new Date().toISOString().slice(0, 10);
     expect((counter.set.mock.calls[0] as unknown[])[0]).toBe(
@@ -313,10 +338,11 @@ describe('autoStartReviewPreview', () => {
     ).toBe('queued');
   });
 
-  it('an unreadable budget fails CLOSED: nothing queued, and no throw', async () => {
+  it('an unreadable budget fails CLOSED: nothing queued, no throw, and it tries again in minutes', async () => {
     const r = row({});
     rows = [r];
     budgetCounter(new Error('redis down'));
+    const before = Date.now();
     expect(
       await autoStartReviewPreview({
         publishRequestId: r.id,
@@ -325,6 +351,11 @@ describe('autoStartReviewPreview', () => {
       })
     ).toBe('budget-unavailable');
     expect(r.deployState).toBeNull();
+    const detail = JSON.parse(r.deployDetail!);
+    expect(detail.deferReason).toBe('counter-unreadable');
+    const wait = Date.parse(detail.deferredUntil) - before;
+    expect(wait).toBeGreaterThanOrEqual(5 * 60 * 1000 - 1000);
+    expect(wait).toBeLessThanOrEqual(5 * 60 * 1000 + 1000);
   });
 
   it('INVARIANT: a moderator start does not consult the budget and is admitted with the budget spent and every slot held', async () => {
@@ -522,6 +553,7 @@ describe('moderator alert', () => {
         '**My App** my\\-app v1.2.0',
         'Author: alice',
         'Submitted by bundle upload',
+        'Build check: passed',
         'Review: https://civitai.example/apps/review/pubreq_01ABC',
       ].join('\n'),
       { noMentions: true }
@@ -546,7 +578,7 @@ describe('moderator alert', () => {
     await notifyModsOfNewSubmission({ ...sub, appName: 'Evil`\n@everyone', origin: 'push' });
     const [title, description] = m.notifyModAlert.mock.calls[0] as [string, string];
     expect(title).toBe('New app submission: Evil\\` @\u200beveryone');
-    expect(description.split('\n')).toHaveLength(4);
+    expect(description.split('\n')).toHaveLength(5);
     expect(description).toContain('Submitted by git push');
   });
 
@@ -559,11 +591,65 @@ describe('moderator alert', () => {
     expect(r.deployState).toBeNull();
   });
 
-  it('CONTROL: flag ON, the same submission posts exactly one alert', async () => {
+  // THE BUILD GATE: moderators are alerted when a request becomes reviewable, never at submit.
+  it('flag ON: a new submission posts NO alert at submit (its build has not passed yet)', async () => {
     dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'alice' });
     rows = [row({ id: sub.publishRequestId })];
     await onNewPendingSubmission(sub);
-    expect(m.notifyModAlert).toHaveBeenCalledTimes(1);
+    expect(m.notifyModAlert).not.toHaveBeenCalled();
+    expect(rows[0].deployState).toBe('preview-building');
+  });
+
+  it('the alert fires once the request is reviewable: a passed build, from the stored row', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'alice' });
+    dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValueOnce({
+      id: sub.publishRequestId,
+      status: 'pending',
+      slug: 'my-app',
+      version: '1.2.0',
+      manifest: { name: 'My App' },
+      bundleKey: '',
+      submittedByUserId: 9,
+    });
+    expect(await notifyModsOfReviewableRequest(sub.publishRequestId, 'build-passed')).toBe(
+      'delivered'
+    );
+    const [title, description] = m.notifyModAlert.mock.calls[0] as [string, string];
+    expect(title).toBe('New app submission: My App');
+    expect(description).toContain('Submitted by git push');
+    expect(description).toContain('Build check: passed');
+  });
+
+  it('a build that could not be checked alerts as needing a rebuild', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'alice' });
+    dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValueOnce({
+      id: sub.publishRequestId,
+      status: 'pending',
+      slug: 'my-app',
+      version: '1.2.0',
+      manifest: { name: 'My App' },
+      bundleKey: 'b.zip',
+      submittedByUserId: 9,
+    });
+    await notifyModsOfReviewableRequest(sub.publishRequestId, 'build-not-checked');
+    const [title] = m.notifyModAlert.mock.calls[0] as [string, string];
+    expect(title).toBe('App submission needs a rebuild: My App');
+  });
+
+  it('a request decided or withdrawn meanwhile is not alerted', async () => {
+    dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValueOnce({
+      id: sub.publishRequestId,
+      status: 'withdrawn',
+      slug: 'my-app',
+      version: '1.2.0',
+      manifest: {},
+      bundleKey: 'b.zip',
+      submittedByUserId: 9,
+    });
+    expect(await notifyModsOfReviewableRequest(sub.publishRequestId, 'build-passed')).toBe(
+      'skipped'
+    );
+    expect(m.notifyModAlert).not.toHaveBeenCalled();
   });
 
   it('a webhook failure (rejected, or a throw) is reported, never thrown, and the auto-start still runs', async () => {
@@ -618,10 +704,17 @@ describe('agent review auto-start', () => {
     // $37 of reviews + $2 cap = $39 fits; add $1.50 of listing-edit checks and it no longer does.
     spend(37);
     expect(await maybeAutoStartAgentReview(PUBREQ)).toBe('started');
+    // The listing checks' spend is a day counter in system Redis: it must survive eviction.
     redisMock.sysRedis.get.mockImplementation((async (key: string) =>
       key.includes('listing-check-spend') ? '150' : null) as never);
+    redisMock.redis.get.mockClear();
     try {
       expect(await maybeAutoStartAgentReview(PUBREQ)).toBe('budget-refused');
+      expect(
+        redisMock.redis.get.mock.calls.filter(([k]: unknown[]) =>
+          String(k).includes('listing-check-spend')
+        )
+      ).toEqual([]);
     } finally {
       redisMock.sysRedis.get.mockImplementation((async () => null) as never);
     }
@@ -686,7 +779,8 @@ describe('moderator alert throttle', () => {
   /** One counter per Redis key, like the real INCR: the alert key and the budget key apart. */
   function countersByKey(fail?: (key: string) => boolean) {
     const counts = new Map<string, number>();
-    redisMock.sysRedis.multi.mockImplementation(() => {
+    // The alert window is on the cache cluster.
+    redisMock.redis.multi.mockImplementation(() => {
       let key = '';
       const chain = {
         set: vi.fn((k: string) => {
@@ -710,6 +804,7 @@ describe('moderator alert throttle', () => {
   });
 
   it('posts 10 alerts per submitter per hour, then ONE roll-up, then nothing', async () => {
+    redisMock.sysRedis.multi.mockClear();
     const counts = countersByKey();
     const outcomes: string[] = [];
     for (let i = 0; i < 13; i++) outcomes.push(await notifyModsOfNewSubmission(sub));
@@ -722,6 +817,7 @@ describe('moderator alert throttle', () => {
     expect(titles[10]).toBe('More app submissions from alice');
     const hour = new Date().toISOString().slice(0, 13);
     expect([...counts.keys()]).toEqual([`system:blocks:review-submission-alerts:9:${hour}`]);
+    expect(redisMock.sysRedis.multi).not.toHaveBeenCalled();
   });
 
   it('counts per submitter: another account still gets its alerts', async () => {
@@ -1087,5 +1183,231 @@ describe('test-fixture accounts: an automatic-build budget per app slug', () => 
       available: false,
       scope: 'fixture-slug',
     });
+  });
+});
+
+describe('agent review auto-start: a release after the reservation key was evicted', () => {
+  /** The cache cluster as a key store with TTLs: a key missing from `ttls` never expires. */
+  const store = new Map<string, number>();
+  const ttls = new Map<string, number>();
+  const incrBy = (key: string, by: number) => {
+    const next = (store.get(key) ?? 0) + by;
+    store.set(key, next);
+    return next;
+  };
+  const deps = {
+    automationOn: async () => true,
+    startAgentReview: (...a: unknown[]) => m.startAgentReview(...a),
+  };
+
+  beforeEach(() => {
+    store.clear();
+    ttls.clear();
+    dbMock.dbRead.appReviewAgentReport.findFirst.mockResolvedValue(null);
+    dbMock.dbWrite.appReviewAgentReport.aggregate.mockResolvedValue({ _sum: { costUsd: 0 } });
+    dbMock.dbWrite.appReviewAgentReport.count.mockResolvedValue(0);
+    redisMock.redis.multi.mockImplementation(() => {
+      const ops: Array<() => unknown> = [];
+      const chain = {
+        set: vi.fn((key: string, value: string, opts: { NX?: boolean; EX?: number }) => {
+          ops.push(() => {
+            if (opts.NX && store.has(key)) return null;
+            store.set(key, Number(value));
+            if (opts.EX) ttls.set(key, opts.EX);
+            return 'OK';
+          });
+          return chain;
+        }),
+        incr: vi.fn((key: string) => {
+          ops.push(() => incrBy(key, 1));
+          return chain;
+        }),
+        incrBy: vi.fn((key: string, by: number) => {
+          ops.push(() => incrBy(key, by));
+          return chain;
+        }),
+        exec: vi.fn(async () => ops.map((op) => op())),
+      };
+      return chain;
+    });
+    // A bare INCRBY, as Redis does it: creates a missing key with no TTL.
+    redisMock.redis.incrBy.mockImplementation(async (key: string, by: number) => incrBy(key, by));
+  });
+
+  it('leaves no reservation key without a TTL', async () => {
+    m.startAgentReview.mockImplementation(async () => {
+      // The cluster evicts the reservation while the start is in flight.
+      store.clear();
+      ttls.clear();
+      return {};
+    });
+
+    expect(await maybeAutoStartAgentReview('pubreq_evicted', deps)).toBe('started');
+
+    const keys = [...store.keys()];
+    expect(keys).toEqual([
+      expect.stringMatching(/^system:blocks:agent-review-autostart-reserved:\d{4}-\d{2}-\d{2}$/),
+    ]);
+    expect(ttls.get(keys[0])).toBe(26 * 60 * 60);
+  });
+
+  it('CONTROL: a release on a live key hands the reservation back and keeps its TTL', async () => {
+    m.startAgentReview.mockResolvedValue({});
+
+    expect(await maybeAutoStartAgentReview('pubreq_live_key', deps)).toBe('started');
+
+    const keys = [...store.keys()];
+    expect(keys).toHaveLength(1);
+    expect(store.get(keys[0])).toBe(0);
+    expect(ttls.get(keys[0])).toBe(26 * 60 * 60);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE BUILD GATE's upkeep (the queue job): a deferred build tries again when its wait is over, a
+// due automatic retry goes back on the queue, and a build that never reported back is failed.
+// ---------------------------------------------------------------------------
+describe('the build gate: deferred builds, automatic retries, stalled builds', () => {
+  const SHA = 'b'.repeat(40);
+  const past = () => new Date(Date.now() - 60_000).toISOString();
+  const future = () => new Date(Date.now() + 60 * 60_000).toISOString();
+  const deferral = (until: string) =>
+    JSON.stringify({ actor: 'system', deferredUntil: until, deferReason: 'daily-limit' });
+
+  it('deferredUntil: the next UTC midnight for a spent allowance, minutes for an unreadable one', () => {
+    const now = new Date('2026-12-02T23:59:30.000Z');
+    expect(deferredUntil('daily-limit', now).toISOString()).toBe('2026-12-03T00:00:00.000Z');
+    expect(deferredUntil('counter-unreadable', now).toISOString()).toBe('2026-12-03T00:04:30.000Z');
+  });
+
+  it('a deferred build whose wait is over tries for the allowance again and is built', async () => {
+    const r = row({ deployDetail: deferral(past()) });
+    rows = [r];
+    budgetCounter(1);
+    expect(await resumeDeferredReviewBuilds()).toBe(1);
+    expect(r.deployState).toBe('preview-building');
+    expect(startedIds()).toEqual([r.id]);
+  });
+
+  it('CONTROL: a deferred build still inside its wait is left alone', async () => {
+    const detail = deferral(future());
+    const r = row({ deployDetail: detail });
+    rows = [r];
+    expect(await resumeDeferredReviewBuilds()).toBe(0);
+    expect(r.deployState).toBeNull();
+    expect(r.deployDetail).toBe(detail);
+  });
+
+  it('a deferred build whose allowance is STILL spent is deferred again, never dropped', async () => {
+    const r = row({ deployDetail: deferral(past()) });
+    rows = [r];
+    budgetCounter(AUTO_REVIEW_BUILDS_PER_USER_PER_DAY + 1);
+    expect(await resumeDeferredReviewBuilds()).toBe(0);
+    expect(r.deployState).toBeNull();
+    expect(Date.parse(JSON.parse(r.deployDetail!).deferredUntil)).toBeGreaterThan(Date.now());
+  });
+
+  it('a due deferral behind 60 still-waiting ones is not starved until they are due', async () => {
+    const waiting = Array.from({ length: 60 }, () => row({ deployDetail: deferral(future()) }));
+    const due = row({
+      deployDetail: JSON.stringify({
+        actor: 'system',
+        deferredUntil: past(),
+        deferReason: 'counter-unreadable',
+      }),
+    });
+    rows = [...waiting, due];
+    budgetCounter(1);
+    expect(await resumeDeferredReviewBuilds()).toBe(1);
+    expect(startedIds()).toEqual([due.id]);
+    expect(waiting.every((r) => r.deployState === null)).toBe(true);
+  });
+
+  it('a request with no deferral (a moderator dismissed its preview) is never auto-built', async () => {
+    const r = row({ deployDetail: null });
+    rows = [r];
+    expect(await resumeDeferredReviewBuilds()).toBe(0);
+    expect(r.deployState).toBeNull();
+  });
+
+  it('a due automatic retry goes back on the build queue, keeping its attempt number', async () => {
+    const failure = { cause: 'platform', rule: 'clone', attempt: 1, at: past() };
+    const r = row({
+      deployState: 'preview-retrying',
+      deployDetail: JSON.stringify({
+        sha: SHA,
+        actor: 'system',
+        attempt: 2,
+        retryAt: past(),
+        buildFailure: failure,
+      }),
+    });
+    rows = [r];
+    expect(await queueDueReviewRetries()).toBe(1);
+    expect(r.deployState).toBe('preview-queued');
+    expect(JSON.parse(r.deployDetail!)).toMatchObject({
+      actor: 'system',
+      attempt: 2,
+      buildFailure: failure,
+    });
+  });
+
+  it('CONTROL: a retry not yet due stays waiting', async () => {
+    const r = row({
+      deployState: 'preview-retrying',
+      deployDetail: JSON.stringify({ sha: SHA, attempt: 2, retryAt: future() }),
+    });
+    rows = [r];
+    expect(await queueDueReviewRetries()).toBe(0);
+    expect(r.deployState).toBe('preview-retrying');
+  });
+
+  it('a build that never reported back (past the slot window) is failed as platform trouble and retried', async () => {
+    const r = row({
+      deployState: 'preview-building',
+      deployDetail: JSON.stringify({ sha: SHA, actor: 'system', buildStartedAt: past() }),
+      deployUpdatedAt: new Date(Date.now() - REVIEW_BUILD_SLOT_STALE_MS - 60_000),
+    });
+    rows = [r];
+    expect(await failStalledReviewBuilds()).toBe(1);
+    expect(r.deployState).toBe('preview-retrying');
+    expect(JSON.parse(r.deployDetail!)).toMatchObject({
+      attempt: 2,
+      buildFailure: { cause: 'platform', rule: 'stalled', attempt: 1 },
+    });
+  });
+
+  it('CONTROL: a build still inside the slot window is not touched', async () => {
+    const r = building();
+    r.deployDetail = JSON.stringify({ sha: SHA, actor: 'system' });
+    rows = [r];
+    expect(await failStalledReviewBuilds()).toBe(0);
+    expect(r.deployState).toBe('preview-building');
+  });
+
+  it('automatic builds switched off: deferrals are cleared and retries handed to moderators', async () => {
+    m.autodeployOn.mockResolvedValue(false);
+    const deferred = row({ deployDetail: deferral(future()) });
+    const retrying = row({
+      deployState: 'preview-retrying',
+      deployDetail: JSON.stringify({ sha: SHA, attempt: 2, retryAt: future() }),
+    });
+    rows = [deferred, retrying];
+    expect(await maintainReviewBuildGate()).toEqual({ stalled: 0, retried: 0, resumed: 0 });
+    expect(deferred.deployDetail).toBeNull();
+    expect(retrying.deployState).toBe('preview-failed');
+  });
+
+  it("automatic builds switched off: a moderator's build that never reported back still leaves 'verifying'", async () => {
+    m.autodeployOn.mockResolvedValue(false);
+    const r = row({
+      deployState: 'preview-building',
+      deployDetail: JSON.stringify({ sha: SHA, actor: 'moderator', modUserId: 5 }),
+      deployUpdatedAt: new Date(Date.now() - REVIEW_BUILD_SLOT_STALE_MS - 60_000),
+    });
+    rows = [r];
+    expect(await maintainReviewBuildGate()).toMatchObject({ stalled: 1 });
+    // A moderator's build is not retried: it goes to the moderator's queue.
+    expect(r.deployState).toBe('preview-failed');
   });
 });

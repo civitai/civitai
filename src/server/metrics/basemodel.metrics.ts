@@ -1,5 +1,5 @@
 import { chunk } from 'lodash-es';
-import { templateHandler } from '~/server/db/db-helpers';
+import { dbKV, templateHandler } from '~/server/db/db-helpers';
 import type { MetricProcessorRunContext } from '~/server/metrics/base.metrics';
 import { createMetricProcessor } from '~/server/metrics/base.metrics';
 import { executeRefresh } from '~/server/metrics/metric-helpers';
@@ -82,6 +82,8 @@ export const baseModelMetrics = createMetricProcessor({
     const insertDuration = Date.now() - insertStart;
     log(`insert phase complete (${insertDuration}ms)`);
 
+    await sweepStaleBaseModelRows(ctx);
+
     const totalDuration = Date.now() - jobStart;
     log('========== baseModelMetrics update COMPLETE ==========');
     log(`TOTAL TIME: ${totalDuration}ms (${(totalDuration / 1000).toFixed(1)}s)`);
@@ -143,6 +145,8 @@ async function getBaseModelAggregationTasks(ctx: BaseModelMetricContext) {
       getReviewStatsForBatch(ctx, ids),
     ]);
     const queryDuration = Date.now() - queryStart;
+
+    await deleteStaleBaseModelRows(ctx, ids);
 
     // Merge results - version stats are the primary source (defines which baseModels exist)
     for (const vs of versionStats) {
@@ -240,6 +244,60 @@ async function addUniqueGeneratorCounts(ctx: BaseModelMetricContext) {
   }
 }
 
+/**
+ * Drops the rows of these models for a base model they no longer have a Published version of.
+ * The upsert only writes bases that still have one, so a relabel or unpublish would otherwise
+ * leave a frozen row that keeps the model listed, and ranked, under that base. Keyed on the
+ * versions themselves rather than this run's stats, which skip a version with no metric row yet.
+ */
+export async function deleteStaleBaseModelRows(
+  ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
+  ids: number[]
+) {
+  if (!ids.length) return;
+  await executeRefresh(ctx)`
+    -- delete base model metrics for bases a model no longer has
+    DELETE FROM "ModelBaseModelMetric" mbm
+    WHERE mbm."modelId" = ANY(${ids}::int[])
+      AND NOT EXISTS (
+        SELECT 1 FROM "ModelVersion" mv
+        WHERE mv."modelId" = mbm."modelId"
+          AND mv."baseModel" = mbm."baseModel"
+          AND mv."status" = 'Published'
+      )
+  `;
+}
+
+const STALE_SWEEP_SLICE = 10_000;
+const STALE_SWEEP_CURSOR_KEY = 'basemodel-metrics:stale-sweep-cursor';
+
+/**
+ * Runs `deleteStaleBaseModelRows` over the next slice of models in the table, so a model is cleaned
+ * even when nothing moves its metrics: versions are relabelled and unpublished on many write paths,
+ * raw SQL among them, and none of them queue this job. The cursor wraps to the start after the last
+ * slice; a missing cursor starts the pass over.
+ */
+export async function sweepStaleBaseModelRows(
+  ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
+  sliceSize = STALE_SWEEP_SLICE
+) {
+  const after = Number(await dbKV.get<number>(STALE_SWEEP_CURSOR_KEY, 0)) || 0;
+  const query = await ctx.pg.cancellableQuery<{ modelId: number }>(
+    `-- next slice of models for the stale base model sweep
+    SELECT DISTINCT "modelId" FROM "ModelBaseModelMetric"
+    WHERE "modelId" > $1
+    ORDER BY "modelId"
+    LIMIT $2`,
+    [after, sliceSize]
+  );
+  ctx.jobContext.on('cancel', query.cancel);
+  const ids = (await query.result()).map((r) => r.modelId);
+
+  await deleteStaleBaseModelRows(ctx, ids);
+  await dbKV.set(STALE_SWEEP_CURSOR_KEY, ids.length < sliceSize ? 0 : ids[ids.length - 1]);
+  log(`stale sweep: ${ids.length} models after ${after}`);
+}
+
 async function getVersionStatsForBatch(
   ctx: BaseModelMetricContext,
   ids: number[]
@@ -263,7 +321,8 @@ async function getVersionStatsForBatch(
   }>(
     // MIN(publishedAt), not the model's own publish date and not the newest version: a
     // model's first version in a new ecosystem should read as new in that ecosystem's feed,
-    // and a later version in the same one must not refresh it. Migration 20261012120000.
+    // and a later version in the same one must not refresh it (it earns its own capped credit
+    // in the trigger instead). Migrations 20261012120000 and 20271117190000.
     `-- aggregate version metrics by base model
     SELECT
       mv."modelId",

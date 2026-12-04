@@ -1,10 +1,11 @@
 /**
  * Shared model3DPreview step builder for 3D-model ecosystems (PolyGen, Tripo,
- * Hunyuan3D). Every polyGen-based ecosystem chains the same controllable 2D
+ * Pixal3D, Trellis.2). Every polyGen-based ecosystem chains the same controllable 2D
  * preview render after its generation step, so the camera pose + step shape
  * live here rather than being copy-pasted into each `*-graph.handler.ts`.
  */
 
+import type { Model3dPreviewStepTemplateWritable } from '@civitai/orchestration-client';
 import { buildStepRef } from '../step-ref';
 
 /** Square dimensions of the generated 2D preview (matches the queue card aspect). */
@@ -33,11 +34,11 @@ const MODEL_3D_PREVIEW_CAMERA_POSE = {
  * grid/counters; the queue card's 3D renderer reads it directly as the
  * thumbnail.
  */
-export function buildModel3DPreviewStep(baseStepIndex: number) {
+export function buildModel3DPreviewStep(baseStepIndex: number): Model3dPreviewStepTemplateWritable {
   return {
     $type: 'model3DPreview',
     input: {
-      model: buildStepRef(baseStepIndex, 'output.model.url') as unknown as string,
+      model: buildStepRef(baseStepIndex, 'output.model.url'),
       format: 'glb',
       width: MODEL_3D_PREVIEW_SIZE,
       height: MODEL_3D_PREVIEW_SIZE,

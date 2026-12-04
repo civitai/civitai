@@ -463,6 +463,28 @@ describe('resolveRatingReview', () => {
     expect(await countRows(db, 'JobQueue')).toBe(0);
   });
 
+  it.each([33, 32, 48, 63])(
+    'refuses an applied level %i that carries the Blocked bit, writing nothing',
+    async (appliedLevel) => {
+      const challengeId = await seedEntity(db, 'Challenge', {
+        createdById: owner,
+        nsfwLevel: 16,
+        allowedNsfwLevel: 31,
+      });
+      const id = await fileReview('Challenge', challengeId, 16, 1);
+      await expect(
+        service.resolveRatingReview({ reviewId: id, appliedLevel, moderatorId: mod })
+      ).rejects.toThrow(/cannot be applied/);
+      const [c] = await rows<{ nsfwLevel: number; allowedNsfwLevel: number }>(
+        db,
+        `SELECT "nsfwLevel", "allowedNsfwLevel" FROM "Challenge" WHERE "id" = $1`,
+        [challengeId]
+      );
+      expect(c).toEqual({ nsfwLevel: 16, allowedNsfwLevel: 31 });
+      expect((await review(id)).status).toBe('Pending');
+    }
+  );
+
   it("refuses to raise a challenge, judged against its live level rather than the review's snapshot", async () => {
     const raise = await fileReview(
       'Challenge',
@@ -1140,5 +1162,20 @@ describe('rating review images', () => {
       total: 0,
       images: [],
     });
+  });
+});
+
+describe('the review rows', () => {
+  it("never send the owner's legacy profile image", async () => {
+    await db.exec(`UPDATE "User" SET image = 'legacy-key'`);
+    const crucibleId = await seedEntity(db, 'Crucible', {
+      userId: owner,
+      nsfwLevel: 4,
+      textNsfw: true,
+      status: 'Active',
+    });
+    const id = await fileReview('Crucible', crucibleId, 4, 1);
+    const item = (await listPending()).find((i) => i.id === id);
+    expect(item?.user).toEqual({ id: owner, username: 'owner' });
   });
 });

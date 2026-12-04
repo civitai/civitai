@@ -88,3 +88,105 @@ describe('getImagesForModelVersion: tosViolation', () => {
     expect(images.map((i) => i.id)).toEqual([2]);
   });
 });
+
+const XXX = 16;
+const BLOCKED = 32;
+
+async function imageAt(id: number, index: number, nsfwLevel: number) {
+  await db.query(
+    `INSERT INTO "Image" (id, "userId", "postId", index, "nsfwLevel")
+     VALUES ($1, $2, $3, $4, $5)`,
+    [id, OWNER, POST, index, nsfwLevel]
+  );
+}
+
+const versionImageIds = async () =>
+  (await getImagesForModelVersion({ modelVersionIds: [VERSION], imagesPerVersion: 20 })).map(
+    (i) => i.id
+  );
+
+describe('getImagesForModelVersion with no browsing level', () => {
+  it('serves an image at the highest browsable level (control)', async () => {
+    await imageAt(1, 0, XXX);
+
+    expect(await versionImageIds()).toEqual([1]);
+  });
+
+  it('leaves out an unrated image', async () => {
+    await imageAt(1, 0, 0);
+    await imageAt(2, 1, XXX);
+
+    expect(await versionImageIds()).toEqual([2]);
+  });
+
+  it('leaves out an image rated Blocked even at a level past 32 bits', async () => {
+    await imageAt(1, 0, BLOCKED);
+    await imageAt(2, 1, XXX);
+
+    const images = await getImagesForModelVersion({
+      modelVersionIds: [VERSION],
+      imagesPerVersion: 20,
+      browsingLevel: 2 ** 32 + 63,
+    });
+    expect(images.map((i) => i.id)).toEqual([2]);
+  });
+
+  it('leaves out an image rated Blocked and keeps the one beside it', async () => {
+    await imageAt(1, 0, BLOCKED);
+    await imageAt(2, 1, XXX);
+
+    expect(await versionImageIds()).toEqual([2]);
+  });
+});
+
+describe('getImagesForModelVersion pending: images held for review', () => {
+  const HELD_CSAM = 1;
+  const HELD_MINOR = 2;
+  const CLEAN = 3;
+  beforeEach(async () => {
+    await db.query(
+      `INSERT INTO "Image" (id, "userId", "postId", index, "nsfwLevel", "needsReview") VALUES
+         ($1, $4, $5, 0, $6, 'csam'), ($2, $4, $5, 1, $6, 'minor'), ($3, $4, $5, 2, $6, NULL)`,
+      [HELD_CSAM, HELD_MINOR, CLEAN, OWNER, POST, PG]
+    );
+  });
+  const pendingIds = async (
+    user: { id: number; isModerator?: boolean },
+    view: { ownerSeesHeld?: boolean; asModerator?: boolean }
+  ) =>
+    (
+      await getImagesForModelVersion({
+        modelVersionIds: [VERSION],
+        imagesPerVersion: 20,
+        pending: true,
+        browsingLevel: PG,
+        user: user as never,
+        ...view,
+      })
+    )
+      .map((i) => i.id)
+      .sort();
+
+  it('shows a moderator on a session a minor hold, never a csam hold', async () => {
+    expect(await pendingIds({ id: 99, isModerator: true }, { asModerator: true })).toEqual([
+      HELD_MINOR,
+      CLEAN,
+    ]);
+  });
+
+  it('shows a moderator on an app token no held image', async () => {
+    expect(await pendingIds({ id: 99, isModerator: true }, {})).toEqual([CLEAN]);
+  });
+
+  it('shows the owner on a session both of their own held images', async () => {
+    expect(await pendingIds({ id: OWNER }, { ownerSeesHeld: true })).toEqual([
+      HELD_CSAM,
+      HELD_MINOR,
+      CLEAN,
+    ]);
+  });
+
+  it('shows the owner on a scoped key or app token neither of their own held images', async () => {
+    expect(await pendingIds({ id: OWNER }, {})).toEqual([CLEAN]);
+  });
+});

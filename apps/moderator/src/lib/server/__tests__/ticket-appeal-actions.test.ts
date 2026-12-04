@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../db', () => ({ dbRead: {}, dbWrite: {} }));
 
 const { createTicketAppealActions } = await import('../tickets/appeal-write');
-const { AppealRestoreRefusedError, APPEAL_RESTORE_REFUSED } = await import(
-  '../image-moderation.service'
-);
+const {
+  AppealRestoreRefusedError,
+  APPEAL_RESTORE_REFUSED,
+  AppealRuleBlockedError,
+  APPEAL_RULE_BLOCKED,
+} = await import('../image-moderation.service');
 
 const linkedUser = vi.fn();
 const canAct = vi.fn();
@@ -13,12 +16,15 @@ const parseReason = vi.fn();
 const needsReviewOf = vi.fn();
 const resolve = vi.fn();
 const note = vi.fn();
+const songImage = vi.fn();
 
 const actions = createTicketAppealActions({
   linkedUser: (...a) => linkedUser(...a),
   canAct: (...a) => canAct(...a),
+  withheld: async () => false,
   appealOf: (...a) => appealOf(...a),
   needsReviewOf: (...a) => needsReviewOf(...a),
+  songImage: (...a) => songImage(...a),
   parseReason: (...a) => parseReason(...a),
   resolve: (...a) => resolve(...a),
   note: (...a) => note(...a),
@@ -61,6 +67,7 @@ beforeEach(() => {
     .mockReturnValue({ resolvedReason: 'not-violation', internalNotes: undefined });
   resolve.mockReset().mockResolvedValue({ id: 12 });
   note.mockReset().mockResolvedValue({ status: 'ok' });
+  songImage.mockReset().mockResolvedValue(false);
 });
 
 describe('appealResolveImage', () => {
@@ -72,6 +79,7 @@ describe('appealResolveImage', () => {
       resolvedReason: 'not-violation',
       internalNotes: undefined,
       userId: 4,
+      csamReview: false,
     });
     expect(parseReason).toHaveBeenCalledWith(expect.any(FormData), 'Approved');
     const text = note.mock.calls[0][1] as string;
@@ -196,9 +204,31 @@ describe('appealResolveImage', () => {
     expect(note).not.toHaveBeenCalled();
   });
 
+  it("notes the ticket when the approval applied the rule's Block and reopened the appeal", async () => {
+    note.mockResolvedValue({ status: 'ok' });
+    resolve.mockRejectedValue(new AppealRuleBlockedError(100, 13, '77'));
+
+    const result = await run();
+
+    expect(result).toMatchObject({ status: 409, data: { error: APPEAL_RULE_BLOCKED } });
+    expect(note).toHaveBeenCalledTimes(1);
+    expect(note).toHaveBeenCalledWith('5', expect.stringContaining('appeal #13 (image 100)'));
+    expect(note).toHaveBeenCalledWith('5', expect.stringContaining('moderation rule 77'));
+  });
+
   it('lets any other failure of the resolve through', async () => {
     resolve.mockRejectedValue(new Error('db down'));
 
     await expect(run()).rejects.toThrow('db down');
+  });
+
+  it('refuses a song or song-cover appeal: Audio review decides it', async () => {
+    songImage.mockResolvedValue(true);
+    expect(await run()).toMatchObject({
+      status: 409,
+      data: { error: expect.stringMatching(/Audio review/) },
+    });
+    expect(songImage).toHaveBeenCalledWith(100);
+    expect(resolve).not.toHaveBeenCalled();
   });
 });

@@ -45,7 +45,7 @@ export function DraftStickerLayer() {
   const showGuides = useStickerPlacementDraftStore(
     (state) => !state.videoPlaying && !state.previewing && !state.trayOpen
   );
-  const { sticker } = useOwnedSticker();
+  const { sticker } = useOwnedSticker({ includeOrnaments: true });
   // A draft dragged out of the shop is a sticker the placer does not own yet, so
   // its artwork is not in `useOwnedSticker` — without this it renders nothing and
   // the drag looks like it failed.

@@ -19,6 +19,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
+    CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
     CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp(3), "bannedAt" timestamp(3));
     CREATE TABLE "Image" (
       id int PRIMARY KEY,
@@ -27,7 +28,9 @@ beforeAll(async () => {
       ingestion text NOT NULL,
       poi boolean NOT NULL,
       minor boolean NOT NULL,
-      "needsReview" text
+      "needsReview" text,
+      "blockedFor" text,
+      type text NOT NULL DEFAULT 'image'
     );
     CREATE TABLE "CollectionItem" (
       id serial PRIMARY KEY,
@@ -92,6 +95,7 @@ const fetchCandidates = async (): Promise<AutoFeatureCandidate[]> => {
 const config: AutoFeatureSchema = {
   collectionId: TARGET,
   dryRun: false,
+  selectorDryRun: true,
   perRun: 1,
   intervalHours: 6,
   windowDays: 7,

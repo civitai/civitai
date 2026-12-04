@@ -18,7 +18,6 @@ import {
   ThemeIcon,
 } from '@mantine/core';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
-import { openConfirmModal } from '@mantine/modals';
 import {
   IconAlertTriangle,
   IconArrowBackUp,
@@ -37,12 +36,21 @@ import {
 } from '@tabler/icons-react';
 import { getQueryKey } from '@trpc/react-query';
 import { remove, uniq } from 'lodash-es';
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { openSetBrowsingLevelModal } from '~/components/Dialog/triggers/set-browsing-level';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
 import { RefreshImageResources } from '~/components/Image/RefreshImageResources/RefreshImageResources';
 import { UnblockImage } from '~/components/Image/UnblockImage/UnblockImage';
 import { ResourceSelectMultiple } from '~/components/ImageGeneration/GenerationForm/ResourceSelectMultiple';
@@ -55,6 +63,7 @@ import { ImageMetaModal } from '~/components/Post/EditV2/ImageMetaModal';
 import { MoveImageToPostModal } from '~/components/Post/EditV2/MoveImageToPostModal';
 import { usePostContestCollectionDetails } from '~/components/Post/post.utils';
 import { usePostEditStore, usePostPreviewContext } from '~/components/Post/EditV2/PostEditProvider';
+import { usePostResourceReviews } from '~/components/Post/EditV2/PostResourceReviews/usePostResourceReviews';
 import { ResourceReviewEditButton } from '~/components/Post/EditV2/PostResourceReviews/ResourceReviewEditButton';
 import { useReviewFocusStore } from '~/components/Post/EditV2/PostResourceReviews/reviewFocus';
 import {
@@ -72,6 +81,7 @@ import { ImageToolsPopover } from '~/components/Post/EditV2/Tools/PostImageTools
 import { VotableTags } from '~/components/VotableTags/VotableTags';
 import { StorylineCaptionSlot } from '~/components/Storyline/editor/StorylineCaptionSlot';
 import { useCurrentUserRequired } from '~/hooks/useCurrentUser';
+import { editorBlockNotice } from '~/shared/utils/image-blocked';
 import {
   DEFAULT_EDGE_IMAGE_WIDTH,
   MAX_MANUAL_CHECKPOINTS_PER_IMAGE,
@@ -119,6 +129,11 @@ import { getReleasedEventDecoration } from '~/shared/constants/event-decoration.
 import { isDefined } from '~/utils/type-guards';
 import { RemixSourcesCard } from '~/components/RemixGallery/RemixSourcesCard';
 import { CustomCard } from './CustomCard';
+import { SongDetails } from './SongDetails';
+import { SongMedia } from './SongMedia';
+import { SongGenreSelect, SongTags } from './SongGenreTags';
+import { SongRemixSwitch } from './SongRemixSwitch';
+import { useDeletePostImage } from './useDeletePostImage';
 
 // #region [types]
 type SimpleMetaPropsKey = keyof typeof simpleMetaProps;
@@ -164,6 +179,8 @@ const useAddedImageContext = () => {
   return context;
 };
 // #endregion
+
+const COLLAPSED_RESOURCE_COUNT = 3;
 
 export const getAllowedResources = (resources: ResourceHelper[], advancedMode: boolean) => {
   // Advanced Mode allows unrestricted mixing of base models; an empty list leaves the picker
@@ -218,18 +235,14 @@ export function AddedImage({ image }: { image: PostEditImageDetail }) {
   // #region [state]
   const { showPreview } = usePostPreviewContext();
   const storedImage = useImageStore(image);
-  const queryUtils = trpc.useUtils();
 
-  const [images, updateImage, setImages, postId, postPublishedAt, collectionId] = usePostEditStore(
-    (state) => [
-      state.images,
-      state.updateImage,
-      state.setImages,
-      state.post?.id,
-      state.post?.publishedAt,
-      state.collectionId,
-    ]
-  );
+  const [images, updateImage, postId, postPublishedAt, collectionId] = usePostEditStore((state) => [
+    state.images,
+    state.updateImage,
+    state.post?.id,
+    state.post?.publishedAt,
+    state.collectionId,
+  ]);
 
   const { id, meta, blockedFor, ingestion, nsfwLevel, hideMeta, type, needsReview } = storedImage;
   const minor = image.minor ?? false;
@@ -239,6 +252,7 @@ export function AddedImage({ image }: { image: PostEditImageDetail }) {
     .filter((data) => data.id !== id && canAddManualResources(data));
 
   const { generation } = useCurrentUserSettings();
+  const viewerIsModerator = !!useCurrentUserRequired().isModerator;
   const advancedMode = generation?.advancedMode ?? false;
 
   const allowedResources = useMemo(() => {
@@ -250,46 +264,21 @@ export function AddedImage({ image }: { image: PostEditImageDetail }) {
   }, [storedImage.nsfwLevel, storedImage.resourceHelper]);
 
   const isPending = ingestion === ImageIngestionStatus.Pending;
-  // const isBlocked = ingestion === ImageIngestionStatus.Blocked;
   const isScanned = ingestion === ImageIngestionStatus.Scanned;
   const isPendingManualAssignment = ingestion === ImageIngestionStatus.PendingManualAssignment;
   const isScanFailed = ingestion === ImageIngestionStatus.Error;
   const isScanNotFound = ingestion === ImageIngestionStatus.NotFound;
-  const isBlocked = false;
+  const { isBlocked } = editorBlockNotice({ ingestion, blockedFor }, viewerIsModerator);
   const isMinor = minor && !needsReview;
   const canAdd = canAddManualResources({ type, meta });
   // #endregion
 
   // #region [delete image]
-  const removeFromEditor = (id: number) => {
-    setImages((state) => state.filter((x) => x.type !== 'added' || x.data.id !== id));
-    if (postId)
-      queryUtils.post.getEdit.setData({ id: postId }, (old) => {
-        if (!old) return old;
-
-        return { ...old, images: old.images?.filter((x) => x.id !== id) };
-      });
-  };
-
-  const deleteImageMutation = trpc.image.delete.useMutation({
-    onSuccess: (_, { id }) => removeFromEditor(id),
-    onError: (error) => showErrorNotification({ error: new Error(error.message) }),
-  });
-
-  const handleDelete = () => {
-    if (!isBlocked)
-      dialogStore.trigger({
-        component: ConfirmDialog,
-        props: {
-          title: 'Delete image',
-          message: 'Are you sure you want to delete this image?',
-          labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
-          confirmProps: { color: 'red', loading: deleteImageMutation.isPending },
-          onConfirm: async () => await deleteImageMutation.mutateAsync({ id: image.id }),
-        },
-      });
-    else deleteImageMutation.mutate({ id: image.id });
-  };
+  const {
+    onDelete: handleDelete,
+    removeFromEditor,
+    isDeleting,
+  } = useDeletePostImage(image.id, image.type, isBlocked);
   // #endregion
 
   // #region [move image]
@@ -380,7 +369,7 @@ export function AddedImage({ image }: { image: PostEditImageDetail }) {
         onDelete: handleDelete,
         onMove: canMove ? handleMove : undefined,
         onEditMetaClick: handleEditMetaClick,
-        isDeleting: deleteImageMutation.isPending,
+        isDeleting,
         isUpdating: updateImageMutation.isPending,
         isAddingResource: addResourceMutation.isPending,
         toggleHidePrompt,
@@ -596,10 +585,9 @@ const ResourceRow = ({ resource, i }: { resource: ResourceHelper; i: number }) =
 
   const handleRemoveResource = () => {
     if (!canAdd || !modelVersionId) return;
-    openConfirmModal({
-      centered: true,
+    openConfirm({
       title: 'Remove Resource',
-      children: detected
+      message: detected
         ? 'This resource was detected from the image metadata. Remove it if it is not what you used.'
         : 'Are you sure you want to remove this resource from this image?',
       labels: { confirm: 'Yes, remove it', cancel: 'Cancel' },
@@ -613,10 +601,9 @@ const ResourceRow = ({ resource, i }: { resource: ResourceHelper; i: number }) =
 
   const handleCopyResource = () => {
     if (!otherAvailableIDs.length || !modelVersionId) return;
-    openConfirmModal({
-      centered: true,
+    openConfirm({
       title: 'Copy to All',
-      children: `Add this resource to all other valid images (${otherAvailableIDs.length})?`,
+      message: `Add this resource to all other valid images (${otherAvailableIDs.length})?`,
       labels: { confirm: 'Yep!', cancel: 'Cancel' },
       confirmProps: { color: 'green' },
       onConfirm: () => {
@@ -748,20 +735,41 @@ function EditDetail() {
   const updateImage = usePostEditStore((state) => state.updateImage);
 
   const { meta, hideMeta, resourceHelper: resources, blockedFor } = image;
+  const isAudio = image.type === MediaType.audio;
+  const hidePromptDescriptionId = useId();
 
-  // "Next unrated" on the review progress card may target a resource hidden behind "Show All".
+  // Unrated resources stay expanded so they can be rated in place; only rated ones collapse.
+  const ownerId = usePostEditStore((state) => state.post?.user.id);
+  const { byModelVersionId } = usePostResourceReviews({
+    postId: postId ?? 0,
+    ownerId: ownerId ?? 0,
+  });
+  const isUnrated = (r: ResourceHelper) => {
+    const review = r.modelVersionId ? byModelVersionId.get(r.modelVersionId) : undefined;
+    return !!review && review.reviewRecommended == null;
+  };
+  const namedResources = sortByModelTypes(resources).filter((x) => !!x.modelName);
+  // A row stays open once it has been seen unrated, so rating it in place doesn't make it vanish.
+  const openVersionIds = useRef(new Set<number>());
+  for (const r of namedResources)
+    if (r.modelVersionId && isUnrated(r)) openVersionIds.current.add(r.modelVersionId);
+  const isKeptOpen = (r: ResourceHelper) =>
+    !!r.modelVersionId && openVersionIds.current.has(r.modelVersionId);
+
+  // The review stepper may target a rated resource hidden behind "Show All"; unrated ones are never hidden.
   const reviewFocus = useReviewFocusStore((state) => state.target);
   useEffect(() => {
     if (reviewFocus?.imageId !== image.id) return;
     const visible = sortByModelTypes(image.resourceHelper).filter((x) => !!x.modelName);
-    if (visible.findIndex((x) => x.modelVersionId === reviewFocus.modelVersionId) >= 3)
+    const targetIndex = visible.findIndex((x) => x.modelVersionId === reviewFocus.modelVersionId);
+    if (targetIndex >= COLLAPSED_RESOURCE_COUNT && !isKeptOpen(visible[targetIndex]))
       setShowMoreResources(true);
     useReviewFocusStore.setState({ target: null });
   }, [reviewFocus]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const simpleMeta = Object.entries(simpleMetaProps).filter(([key]) => meta?.[key]);
+  // A song's seed is in its source line; the other generation settings are image-only.
+  const simpleMeta = isAudio ? [] : Object.entries(simpleMetaProps).filter(([key]) => meta?.[key]);
   const hasSimpleMeta = !!simpleMeta.length;
-  const resourcesSorted = sortByModelTypes(resources);
   const unmatchedResources = useMemo(() => {
     const derived = meta?.unmatchedResources as UnmatchedResource[] | undefined;
     if (derived) return derived;
@@ -840,6 +848,12 @@ function EditDetail() {
           {(!showPreview || hasSimpleMeta) && (
             <div className={`flex w-full flex-col gap-3 ${!showPreview ? '@sm:w-4/12' : ''}`}>
               {!showPreview && <PostImage />}
+              {!showPreview && isAudio && (
+                <>
+                  <SongGenreSelect image={image} />
+                  <SongRemixSwitch image={image} />
+                </>
+              )}
               {!showPreview && <StorylineCaption />}
               {/* Directly under the image. The wrapper is `flex-row-reverse`, so
                   this narrow column is the one on the RIGHT. Renders nothing
@@ -855,7 +869,8 @@ function EditDetail() {
                       </div>
                     ))}
                   </div>
-                  {!isBlocked && !('engine' in (image.meta ?? {})) && (
+                  {/* A url-null row is under a moderation block: its meta is not editable. */}
+                  {!isBlocked && image.url !== null && !('engine' in (image.meta ?? {})) && (
                     <div>
                       <Button
                         variant="light"
@@ -885,7 +900,7 @@ function EditDetail() {
           // #region [TOS Violation]
           */}
             {isBlocked && !showPreview && <TosViolationBanner />}
-            {cannotVerifyAi && (
+            {!isAudio && cannotVerifyAi && (
               <Alert
                 color="red"
                 className={`p-3 @container ${showPreview ? 'rounded-none' : 'rounded-lg'}`}
@@ -900,8 +915,10 @@ function EditDetail() {
                 </Text>
               </Alert>
             )}
-            <NsfwLicenseViolationAlert />
+            {!isAudio && <NsfwLicenseViolationAlert />}
             {/* #endregion */}
+
+            {isAudio && <SongDetails image={image} />}
 
             {/*
           // #region [prompt]
@@ -912,7 +929,7 @@ function EditDetail() {
                 <h3 className=" text-lg font-semibold leading-none text-dark-7 dark:text-gray-0">
                   Prompt
                 </h3>
-                {!isBlocked && (
+                {!isBlocked && image.url !== null && (
                   <div className="flex gap-1">
                     <Button
                       variant="light"
@@ -923,7 +940,7 @@ function EditDetail() {
                     >
                       EDIT
                     </Button>
-                    {meta?.prompt && (
+                    {(meta?.prompt || isAudio) && (
                       <Button
                         variant={hideMeta ? 'filled' : 'light'}
                         color="blue"
@@ -931,6 +948,7 @@ function EditDetail() {
                         classNames={{ label: 'flex gap-1 text-sm' }}
                         onClick={toggleHidePrompt}
                         loading={isUpdating}
+                        aria-describedby={isAudio ? hidePromptDescriptionId : undefined}
                       >
                         {hideMeta ? <IconEye size={16} /> : <IconEyeOff size={16} />}
                         <span>{hideMeta ? 'SHOW' : 'HIDE'} PROMPT</span>
@@ -939,6 +957,12 @@ function EditDetail() {
                   </div>
                 )}
               </div>
+              {isAudio && (
+                <Text id={hidePromptDescriptionId} size="xs" c="dimmed">
+                  Hides the style prompt, lyrics prompt and seed, and removes Remix this recipe.
+                  Lyrics stay visible.
+                </Text>
+              )}
               {meta?.prompt && (
                 <Text className={`line-clamp-3 leading-5 ${hideMeta ? 'opacity-20' : ''}`}>
                   {meta.prompt}
@@ -963,19 +987,29 @@ function EditDetail() {
 
             {/* #endregion */}
 
+            {/* The preview layout has no cover column; genre and switch keep their own card there. */}
+            {isAudio && showPreview && (
+              <CustomCard className="flex flex-col gap-3">
+                <SongGenreSelect image={image} />
+                <SongRemixSwitch image={image} />
+              </CustomCard>
+            )}
+
             {/*
           // #region [resources]
           */}
             {(!!resources?.length || unmatchedResources.length > 0 || hasLegacyUnmatched) && (
               <CustomCard className="flex flex-col gap-2">
                 <ResourceHeader />
-                {resourcesSorted
-                  .filter((x) => !!x.modelName)
-                  .slice(0, !showMoreResources ? 3 : resources.length)
-                  .map((resource, i) => (
+                {namedResources.map((resource, i) =>
+                  showMoreResources || i < COLLAPSED_RESOURCE_COUNT || isKeptOpen(resource) ? (
                     <ResourceRow key={`${image.id}-${i}`} resource={resource} i={i} />
-                  ))}
-                {resources.length > 3 && (
+                  ) : null
+                )}
+                {(showMoreResources ||
+                  namedResources.some(
+                    (r, i) => i >= COLLAPSED_RESOURCE_COUNT && !isKeptOpen(r)
+                  )) && (
                   <div>
                     <Button
                       variant="light"
@@ -1069,114 +1103,120 @@ function EditDetail() {
               </Alert>
             )} */}
 
-            <CustomCard className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <h3 className=" text-lg font-semibold leading-none text-dark-7 dark:text-gray-0 ">
-                    Tools
-                  </h3>
-                  <InfoPopover
-                    type="hover"
-                    hideClick={true}
-                    variant="transparent"
-                    size="sm"
-                    className="justify-end"
-                    iconProps={{ size: 20 }}
-                  >
-                    Traditional or generative AI programs, platforms or websites used to create this
-                    image.
-                  </InfoPopover>
+            {/* Not on a song for now. */}
+            {!isAudio && (
+              <CustomCard className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <h3 className=" text-lg font-semibold leading-none text-dark-7 dark:text-gray-0 ">
+                      Tools
+                    </h3>
+                    <InfoPopover
+                      type="hover"
+                      hideClick={true}
+                      variant="transparent"
+                      size="sm"
+                      className="justify-end"
+                      iconProps={{ size: 20 }}
+                    >
+                      Traditional or generative AI programs, platforms or websites used to create
+                      this image.
+                    </InfoPopover>
+                  </div>
+                  <Popover>
+                    <PopoverButton
+                      as={Button}
+                      // @ts-ignore eslint-disable-next-line
+                      variant="light"
+                      color="blue"
+                      size="compact-sm"
+                      classNames={{ label: 'flex gap-1' }}
+                      onClick={() => undefined}
+                      className="text-sm"
+                    >
+                      <IconPlus size={16} />
+                      <span>TOOL</span>
+                    </PopoverButton>
+                    <PopoverPanel className="[--anchor-gap:4px]" anchor="top start" focus>
+                      {({ close }) => (
+                        <Card p={0} withBorder>
+                          <ImageToolsPopover image={image} onSuccess={close} />
+                        </Card>
+                      )}
+                    </PopoverPanel>
+                  </Popover>
                 </div>
-                <Popover>
-                  <PopoverButton
-                    as={Button}
-                    // @ts-ignore eslint-disable-next-line
-                    variant="light"
-                    color="blue"
-                    size="compact-sm"
-                    classNames={{ label: 'flex gap-1' }}
-                    onClick={() => undefined}
-                    className="text-sm"
-                  >
-                    <IconPlus size={16} />
-                    <span>TOOL</span>
-                  </PopoverButton>
-                  <PopoverPanel className="[--anchor-gap:4px]" anchor="top start" focus>
-                    {({ close }) => (
-                      <Card p={0} withBorder>
-                        <ImageToolsPopover image={image} onSuccess={close} />
-                      </Card>
-                    )}
-                  </PopoverPanel>
-                </Popover>
-              </div>
-              {!!image.tools?.length && (
-                <ul className="flex flex-col">
-                  {sortAlphabeticallyBy([...image.tools], (x) => x.name).map((tool, index) => (
-                    <li key={tool.id} className="list-none">
-                      {index !== 0 && <Divider />}
-                      <PostImageTool image={image} tool={tool} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CustomCard>
+                {!!image.tools?.length && (
+                  <ul className="flex flex-col">
+                    {sortAlphabeticallyBy([...image.tools], (x) => x.name).map((tool, index) => (
+                      <li key={tool.id} className="list-none">
+                        {index !== 0 && <Divider />}
+                        <PostImageTool image={image} tool={tool} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CustomCard>
+            )}
             {/* #endregion */}
 
             {/*
           // #region [techniques]
           */}
 
-            <CustomCard className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <h3 className=" text-lg font-semibold leading-none text-dark-7 dark:text-gray-0 ">
-                    Techniques
-                  </h3>
-                  {/* <LegacyActionIcon variant="transparent" size="sm">
-                    <IconInfoCircle />
-                  </LegacyActionIcon> */}
+            {/* Not on a song for now, as Tools. */}
+            {!isAudio && (
+              <CustomCard className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <h3 className=" text-lg font-semibold leading-none text-dark-7 dark:text-gray-0 ">
+                      Techniques
+                    </h3>
+                    {/* <LegacyActionIcon variant="transparent" size="sm">
+                      <IconInfoCircle />
+                    </LegacyActionIcon> */}
+                  </div>
+                  <Popover>
+                    <PopoverButton
+                      as={Button}
+                      // @ts-ignore eslint-disable-next-line
+                      variant="light"
+                      color="blue"
+                      size="compact-sm"
+                      classNames={{ label: 'flex gap-1' }}
+                      onClick={() => undefined}
+                      className="text-sm"
+                    >
+                      <IconPlus size={16} />
+                      <span>TECHNIQUE</span>
+                    </PopoverButton>
+                    <PopoverPanel className="[--anchor-gap:4px]" anchor="top start" focus>
+                      {({ close }) => (
+                        <Card p={0} withBorder>
+                          <ImageTechniquesPopover image={image} onSuccess={close} />
+                        </Card>
+                      )}
+                    </PopoverPanel>
+                  </Popover>
                 </div>
-                <Popover>
-                  <PopoverButton
-                    as={Button}
-                    // @ts-ignore eslint-disable-next-line
-                    variant="light"
-                    color="blue"
-                    size="compact-sm"
-                    classNames={{ label: 'flex gap-1' }}
-                    onClick={() => undefined}
-                    className="text-sm"
-                  >
-                    <IconPlus size={16} />
-                    <span>TECHNIQUE</span>
-                  </PopoverButton>
-                  <PopoverPanel className="[--anchor-gap:4px]" anchor="top start" focus>
-                    {({ close }) => (
-                      <Card p={0} withBorder>
-                        <ImageTechniquesPopover image={image} onSuccess={close} />
-                      </Card>
+                {!!image.techniques.length && (
+                  <ul className="flex flex-col">
+                    {sortAlphabeticallyBy([...image.techniques], (x) => x.name).map(
+                      (technique, index) => (
+                        <li key={technique.id} className="list-none">
+                          {index !== 0 && <Divider />}
+                          <PostImageTechnique image={image} technique={technique} />
+                        </li>
+                      )
                     )}
-                  </PopoverPanel>
-                </Popover>
-              </div>
-              {!!image.techniques.length && (
-                <ul className="flex flex-col">
-                  {sortAlphabeticallyBy([...image.techniques], (x) => x.name).map(
-                    (technique, index) => (
-                      <li key={technique.id} className="list-none">
-                        {index !== 0 && <Divider />}
-                        <PostImageTechnique image={image} technique={technique} />
-                      </li>
-                    )
-                  )}
-                </ul>
-              )}
-            </CustomCard>
+                  </ul>
+                )}
+              </CustomCard>
+            )}
             {/* #endregion */}
 
             {/* #region [thumbnail] */}
-            {image.type === MediaType.video && (
+            {image.type === MediaType.video && image.url !== null && (
               <CustomCard className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -1226,7 +1266,7 @@ function EditDetail() {
                     src={image.url}
                     thumbnailFrame={(image.metadata as VideoMetadata)?.thumbnailFrame}
                     thumbnailUrl={image.thumbnailUrl}
-                    width={image.metadata.width}
+                    width={(image.metadata as VideoMetadata).width}
                     updateImage={updateImage}
                   />
                 </div>
@@ -1247,7 +1287,13 @@ function EditDetail() {
         {/*
  // #region [tags]
  */}
-        {(!!image.tags?.length || isScanned) && (
+        {isAudio && (
+          <>
+            <Divider />
+            <SongTags image={image} />
+          </>
+        )}
+        {!isAudio && (!!image.tags?.length || isScanned) && (
           <>
             <Divider />
             <VotableTags
@@ -1310,7 +1356,7 @@ function EditDetail() {
             </Text>
           </Alert>
         )}
-        {isPendingManualAssignment && (
+        {!isAudio && isPendingManualAssignment && (
           <Alert
             color="blue"
             w="100%"
@@ -1330,7 +1376,8 @@ function EditDetail() {
 function StorylineCaption() {
   const { image } = useAddedImageContext();
   const post = usePostEditStore((state) => state.post);
-  if (!post) return null;
+  // The caption box draws the item through EdgeMedia, which has no audio render.
+  if (!post || image.type === MediaType.audio) return null;
   return <StorylineCaptionSlot post={post} image={image} />;
 }
 
@@ -1363,6 +1410,84 @@ function PostImage() {
   const isOwner = usePostEditStore((state) => state.post?.user.id) === useCurrentUserRequired().id;
   const warmMenu = useWarmImageMenu(id, isOwner);
   const imageFlag = isMinor ? 'Minor' : !needsReview && poi ? 'POI' : undefined;
+  const isAudio = type === MediaType.audio;
+
+  const reactionCount = (
+    <ImageReactionCount
+      count={image.reactionCount}
+      className="pointer-events-none absolute bottom-2 left-2 z-20"
+    />
+  );
+  const menu = (
+    <div className="absolute right-2 top-2 z-20 flex gap-1">
+      <Menu withArrow position="bottom-end">
+        <Menu.Target>
+          <LegacyActionIcon
+            onPointerEnter={warmMenu}
+            onTouchStart={warmMenu}
+            onFocus={warmMenu}
+            aria-label={isAudio ? 'Song options' : undefined}
+            // A song's cover may be the light placeholder or a pale image, with no gradient behind.
+            className={isAudio ? 'rounded-full bg-black/40 hover:bg-black/60' : undefined}
+            // The music feed card's trigger: a 26px round with a 16px ⋯.
+            size={isAudio ? 26 : undefined}
+          >
+            <IconDotsVertical
+              size={isAudio ? 16 : undefined}
+              color="#fff"
+              filter="drop-shadow(1px 1px 2px rgb(0 0 0 / 50%)) drop-shadow(0px 5px 15px rgb(0 0 0 / 60%))"
+            />
+          </LegacyActionIcon>
+        </Menu.Target>
+        <Menu.Dropdown>
+          {!isBlocked && !isAudio && (
+            <Menu.Item leftSection={<IconPencil size={16} />} onClick={onEditMetaClick}>
+              Edit image
+            </Menu.Item>
+          )}
+          {!isBlocked && !isAudio && isOwner && image.id > 0 && image.url !== null && (
+            <AddEventDecorationMenuItem
+              entityType={CosmeticEntity.Image}
+              entityId={image.id}
+              image={image}
+            />
+          )}
+          {!isBlocked && !isAudio && image.id > 0 && (
+            // Inside the menu rather than on the card: it is a setting, not an
+            // action, and the card is already carrying every control the
+            // editor needs at a glance.
+            <div className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+              <PlacementSpaceToggle level="image" entityId={image.id} />
+            </div>
+          )}
+          {!isBlocked && !isAudio && onMove && (
+            <Menu.Item leftSection={<IconArrowsExchange size={16} />} onClick={onMove}>
+              Move to another post
+            </Menu.Item>
+          )}
+          <Menu.Item
+            color="red"
+            leftSection={<IconTrash size={16} />}
+            onClick={onDelete}
+            disabled={isDeleting}
+          >
+            {isAudio ? 'Delete song' : 'Delete image'}
+          </Menu.Item>
+        </Menu.Dropdown>
+      </Menu>
+    </div>
+  );
+
+  // A withheld song reaches its owner with no url: it shows as withheld media, not a player.
+  if (isAudio && url !== null)
+    return (
+      <SongMedia
+        image={{ ...image, url }}
+        className={showPreview ? 'p-3' : undefined}
+        coverOverlay={menu}
+      />
+    );
+
   return (
     <div className={`relative`}>
       <div
@@ -1373,17 +1498,21 @@ function PostImage() {
           maxWidth: metadata?.width,
         }}
       >
-        <EdgeMedia
-          src={url}
-          width={metadata?.width ?? DEFAULT_EDGE_IMAGE_WIDTH}
-          type={type}
-          // 🔴 PostImageCards renders every image in the post with no virtualisation, and EdgeImage
-          // sets no `loading`, so without this a 16-image post (p90) fetches all of them eagerly.
-          loading="lazy"
-          className={showPreview ? 'rounded-none' : 'rounded-lg'}
-          anim={type === 'video'}
-          html5Controls
-        />
+        {url === null ? (
+          <WithheldMedia className={showPreview ? 'rounded-none' : 'rounded-lg'} />
+        ) : (
+          <EdgeMedia
+            src={url}
+            width={metadata?.width ?? DEFAULT_EDGE_IMAGE_WIDTH}
+            type={type}
+            // PostImageCards renders every image unvirtualised and EdgeImage sets no default
+            // loading; keep lazy.
+            loading="lazy"
+            className={showPreview ? 'rounded-none' : 'rounded-lg'}
+            anim={type === 'video'}
+            html5Controls
+          />
+        )}
       </div>
       <div className="absolute inset-x-0 top-0 z-10 h-12 bg-gradient-to-b from-black opacity-25" />
       {!!nsfwLevel && (
@@ -1403,57 +1532,8 @@ function PostImage() {
           )}
         </div>
       )}
-      <ImageReactionCount
-        count={image.reactionCount}
-        className="pointer-events-none absolute bottom-2 left-2 z-20"
-      />
-      <div className="absolute right-2 top-2 z-20 flex gap-1">
-        <Menu withArrow position="bottom-end">
-          <Menu.Target>
-            <LegacyActionIcon onPointerEnter={warmMenu} onTouchStart={warmMenu} onFocus={warmMenu}>
-              <IconDotsVertical
-                color="#fff"
-                filter="drop-shadow(1px 1px 2px rgb(0 0 0 / 50%)) drop-shadow(0px 5px 15px rgb(0 0 0 / 60%))"
-              />
-            </LegacyActionIcon>
-          </Menu.Target>
-          <Menu.Dropdown>
-            {!isBlocked && (
-              <Menu.Item leftSection={<IconPencil size={16} />} onClick={onEditMetaClick}>
-                Edit image
-              </Menu.Item>
-            )}
-            {!isBlocked && isOwner && image.id > 0 && (
-              <AddEventDecorationMenuItem
-                entityType={CosmeticEntity.Image}
-                entityId={image.id}
-                image={image}
-              />
-            )}
-            {!isBlocked && image.id > 0 && (
-              // Inside the menu rather than on the card: it is a setting, not an
-              // action, and the card is already carrying every control the
-              // editor needs at a glance.
-              <div className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
-                <PlacementSpaceToggle level="image" entityId={image.id} />
-              </div>
-            )}
-            {!isBlocked && onMove && (
-              <Menu.Item leftSection={<IconArrowsExchange size={16} />} onClick={onMove}>
-                Move to another post
-              </Menu.Item>
-            )}
-            <Menu.Item
-              color="red"
-              leftSection={<IconTrash size={16} />}
-              onClick={onDelete}
-              disabled={isDeleting}
-            >
-              Delete image
-            </Menu.Item>
-          </Menu.Dropdown>
-        </Menu>
-      </div>
+      {reactionCount}
+      {menu}
     </div>
   );
 }
@@ -1516,7 +1596,8 @@ function NsfwLicenseViolationAlert() {
 function TosViolationBanner() {
   const currentUser = useCurrentUserRequired();
   const { image, onDelete, isDeleting } = useAddedImageContext();
-  const { blockedFor, id } = image;
+  const { id } = image;
+  const { reason: blockedFor } = editorBlockNotice(image, !!currentUser.isModerator);
   const { showPreview } = usePostPreviewContext();
   return (
     <Alert

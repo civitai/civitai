@@ -328,7 +328,7 @@ describe('getOrchestratorWorkflowCharges', () => {
       ],
     });
     expect(getWorkflow).toHaveBeenCalledWith({
-      token: 'test-system-token',
+      client: expect.anything(),
       path: { workflowId: 'wf-a' },
     });
   });
@@ -348,13 +348,5 @@ describe('getOrchestratorWorkflowCharges', () => {
   ])('%s propagates — it says nothing about whether the workflow exists', async (code) => {
     getWorkflow.mockRejectedValue(new TRPCError({ code, message: 'x' }));
     await expect(getOrchestratorWorkflowCharges('wf-a')).rejects.toThrow('x');
-  });
-
-  it('refuses to run without a system token', async () => {
-    setEnv({ ORCHESTRATOR_ACCESS_TOKEN: '' });
-    await expect(getOrchestratorWorkflowCharges('wf-a')).rejects.toThrow(
-      'ORCHESTRATOR_ACCESS_TOKEN'
-    );
-    expect(getWorkflow).not.toHaveBeenCalled();
   });
 });

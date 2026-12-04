@@ -1,5 +1,9 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { credentialViews, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbWrite } from '~/server/db/client';
 import { middleware, moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
+import { requestServableLevels } from '~/server/utils/browsing-level';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import {
   addPostTagHandler,
@@ -21,7 +25,6 @@ import {
   updatePostImageHandler,
 } from './../controllers/post.controller';
 import { applyUserPreferences, rateLimit } from './../middleware.trpc';
-import { CacheTTL } from '~/server/common/constants';
 import { getByIdSchema } from './../schema/base.schema';
 import {
   addPostTagSchema,
@@ -51,8 +54,20 @@ import {
   updatePostCollectionTagIdInput,
   updatePostImageSchema,
   validateBatchScheduleSchema,
+  setSongGenreSchema,
+  addSongTagSchema,
+  removeSongTagSchema,
+  searchSongTagsSchema,
 } from './../schema/post.schema';
-import { addPostImage, getPostEditDetail, getPostImageIds } from './../services/post.service';
+import {
+  addPostImage,
+  addSongTag,
+  getPostEditDetail,
+  getPostImageIds,
+  removeSongTag,
+  setSongGenre,
+  suggestSongTags,
+} from './../services/post.service';
 import { getImageMoveTargets, moveImagesToPost } from './../services/post-image-move.service';
 import {
   getPlannerPostDetail,
@@ -67,7 +82,6 @@ import { guardedProcedure, isFlagProtected, publicProcedure, verifiedProcedure }
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { STORYLINE_SUBMIT_RATE_LIMIT } from '~/shared/utils/storyline-placement';
 import type { PostUpdateInput } from '~/server/schema/post.schema';
 
 const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
@@ -130,11 +144,21 @@ export const postRouter = router({
   getEdit: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ ctx, input }) => getPostEditDetail({ ...input, user: ctx.user })),
+    .query(({ ctx, input }) =>
+      getPostEditDetail({
+        ...input,
+        user: ctx.user,
+        servableLevels: requestServableLevels(ctx),
+        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   getImageIds: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ ctx, input }) => getPostImageIds({ ...input, user: ctx.user })),
+    .query(({ ctx, input }) =>
+      getPostImageIds({ ...input, user: ctx.user, asOwner: credentialViews(ctx).asOwner })
+    ),
   create: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(postCreateSchema)
@@ -153,13 +177,8 @@ export const postRouter = router({
     // carries `expectedPrice`: without it the price check refuses the submission.
     .use(
       rateLimit(
-        {
-          limit: STORYLINE_SUBMIT_RATE_LIMIT.limit,
-          period: STORYLINE_SUBMIT_RATE_LIMIT.period,
-          errorMessage: STORYLINE_SUBMIT_RATE_LIMIT.errorMessage,
-        },
-        (input: PostUpdateInput) => input.expectedPrice !== undefined,
-        { sharedKey: STORYLINE_SUBMIT_RATE_LIMIT.rateLimitKey }
+        usageLimits('storylines.continuations'),
+        (input: PostUpdateInput) => input.expectedPrice !== undefined
       )
     )
     .mutation(updatePostHandler),
@@ -171,12 +190,34 @@ export const postRouter = router({
   addImage: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(postAddImageInput)
-    .mutation(({ ctx, input }) => addPostImage({ ...input, user: ctx.user })),
+    .mutation(({ ctx, input }) =>
+      addPostImage({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   updateImage: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(updatePostImageSchema)
     .use(isImageOwnerOrModerator)
     .mutation(updatePostImageHandler),
+  // A song's genre and tags; the service checks the song and the caller again.
+  setSongGenre: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(setSongGenreSchema)
+    .use(isImageOwnerOrModerator)
+    .mutation(({ ctx, input }) => setSongGenre({ ...input, user: ctx.user })),
+  searchSongTags: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(searchSongTagsSchema)
+    .query(({ ctx, input }) => suggestSongTags({ ...input, user: ctx.user })),
+  addSongTag: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(addSongTagSchema)
+    .use(isImageOwnerOrModerator)
+    .mutation(({ ctx, input }) => addSongTag({ ...input, user: ctx.user })),
+  removeSongTag: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(removeSongTagSchema)
+    .use(isImageOwnerOrModerator)
+    .mutation(({ ctx, input }) => removeSongTag({ ...input, user: ctx.user })),
   addResourceToImage: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(addResourceToPostImageInput)
@@ -195,7 +236,9 @@ export const postRouter = router({
   getImageMoveTargets: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getImageMoveTargetsSchema)
-    .query(({ ctx, input }) => getImageMoveTargets({ ...input, userId: ctx.user.id })),
+    .query(({ ctx, input }) =>
+      getImageMoveTargets({ ...input, userId: ctx.user.id, asOwner: credentialViews(ctx).asOwner })
+    ),
   moveImages: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(moveImagesToPostSchema)
@@ -236,16 +279,31 @@ export const postRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getScheduledPostsSchema)
     .use(isFlagProtected('postPlanner'))
-    .query(({ ctx, input }) => getScheduledPosts({ ...input, user: ctx.user })),
+    .query(({ ctx, input }) =>
+      getScheduledPosts({
+        ...input,
+        user: ctx.user,
+        servableLevels: requestServableLevels(ctx),
+        asOwner: credentialViews(ctx).asOwner,
+      })
+    ),
   getPlannerDetail: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(plannerPostIdSchema)
     .use(isFlagProtected('postPlanner'))
-    .query(({ ctx, input }) => getPlannerPostDetail({ ...input, user: ctx.user })),
+    .query(({ ctx, input }) =>
+      getPlannerPostDetail({
+        ...input,
+        user: ctx.user,
+        servableLevels: requestServableLevels(ctx),
+        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   reschedule: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerRescheduleSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) =>
       reschedulePlannerPost({
@@ -258,7 +316,7 @@ export const postRouter = router({
   publishNow: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerPublishNowSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) =>
       reschedulePlannerPost({
@@ -271,13 +329,13 @@ export const postRouter = router({
   unschedule: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerUnscheduleSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) => unschedulePlannerPosts({ ...input, user: ctx.user })),
   shiftSchedule: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(plannerShiftSchema)
-    .use(rateLimit({ limit: 60, period: CacheTTL.md }, undefined, { sharedKey: 'post:planner' }))
+    .use(rateLimit(usageLimits('posts.planner')))
     .use(isFlagProtected('postPlanner'))
     .mutation(({ ctx, input }) => shiftPlannerPosts({ ...input, user: ctx.user })),
   validateBatchSchedule: protectedProcedure
@@ -290,7 +348,7 @@ export const postRouter = router({
     .meta({ blockApiKeys: true })
     .input(checkBatchDraftKeysSchema)
     .use(isFlagProtected('batchPostScheduling'))
-    .use(rateLimit({ limit: 60, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('posts.batch-draft-checks')))
     .mutation(async ({ ctx, input }) => ({
       reupload: await clientKeysToReupload({ keys: input.keys, userId: ctx.user.id }),
     })),
@@ -298,7 +356,7 @@ export const postRouter = router({
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(scheduleBatchSchema)
     .use(isFlagProtected('batchPostScheduling'))
-    .use(rateLimit({ limit: 30, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('posts.batch-schedules')))
     .mutation(({ ctx, input }) => scheduleBatch({ input, ctx })),
   enqueueNsfwLevelUpdate: moderatorProcedure.input(getByIdSchema).mutation(({ input }) =>
     enqueueJobs([

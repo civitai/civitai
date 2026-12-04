@@ -38,11 +38,17 @@ import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { apiBrowsingLevel } from '~/server/utils/browsing-level';
 import {
-  getShowcaseImageFilter,
+  hasCuratedShowcase,
+  withCuratedShowcases,
+} from '~/server/services/version-showcase.service';
+import { showcaseSiteForBrowsingLevel } from '~/shared/constants/version-showcase.constants';
+import {
+  getShowcaseImageFilterByImageLevel,
   resolveShowcaseExclusions,
 } from '~/server/services/blocked-browsing-tags.service';
 import {
   allBrowsingLevelsFlag,
+  isAboveSfwLevel,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { logToAxiom } from '~/server/logging/client';
@@ -53,12 +59,16 @@ import {
   getUserMetricPrivacyDefaults,
   resolveVersionHiddenMetrics,
 } from '~/server/utils/model-metric-privacy';
+import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
+import { restModeratorViewer, restOwnerOrModeratorViewer } from '~/server/auth/rest-viewer';
 
 const hashesAsObject = (hashes: { type: ModelHashType; hash: string }[]) =>
   hashes.reduce((acc, { type, hash }) => ({ ...acc, [type]: hash }), {});
 
 const schema = z.object({ id: z.preprocess((val) => Number(val), z.number()) });
-export default MixedAuthEndpoint(async function handler(
+export default MixedAuthEndpoint(handler, ['GET'], { scope: MODEL_VIEW_SCOPE });
+
+async function handler(
   req: NextApiRequest,
   res: NextApiResponse,
   user: Session['user'] | undefined
@@ -69,7 +79,7 @@ export default MixedAuthEndpoint(async function handler(
 
   const { id } = results.data;
   if (!id) return res.status(400).json({ error: 'Missing modelVersionId' });
-  const status = user?.isModerator ? undefined : ModelStatus.Published;
+  const status = restModeratorViewer(req, user)?.isModerator ? undefined : ModelStatus.Published;
 
   const allowedBrowsingLevels = apiBrowsingLevel(req);
 
@@ -172,12 +182,22 @@ export default MixedAuthEndpoint(async function handler(
         ) as model
       FROM "ModelVersion" mv
       WHERE mv.id = ${id}
-        ${status ? Prisma.sql`AND mv.status = ${status}::"ModelStatus"` : Prisma.empty}
+        ${
+          status
+            ? Prisma.sql`AND mv.status = ${status}::"ModelStatus"
+              AND (mv."publishedAt" IS NULL OR mv."publishedAt" <= now())
+              AND EXISTS (
+                SELECT 1 FROM "Model" m WHERE m.id = mv."modelId" AND m.status = ${status}::"ModelStatus"
+              )`
+            : Prisma.empty
+        }
         AND (mv."nsfwLevel" & ${allowedBrowsingLevels}) != 0
       LIMIT 1
     `.then((results) => results[0] || null);
 
-    await resModelVersionDetails(req, res, modelVersion, async () => user);
+    await resModelVersionDetails(req, res, modelVersion, async () =>
+      restOwnerOrModeratorViewer(req, user)
+    );
   } catch (e) {
     const error = e as Error;
     logToAxiom({
@@ -190,7 +210,7 @@ export default MixedAuthEndpoint(async function handler(
 
     return res.status(500).json({ error: 'Failed to fetch model version details' });
   }
-});
+}
 
 /**
  * A version's showcase at `browsingLevel`, with the tags `getShowcaseImageFilter` reads. What is
@@ -218,8 +238,6 @@ export async function getVersionShowcaseImages(modelVersionIds: number[], browsi
   return images.map((image) => ({ ...image, tags: image.tags ?? [] }));
 }
 
-const aboveSfw = (nsfwLevel: number) => (nsfwLevel & ~sfwBrowsingLevelsFlag) !== 0;
-
 /**
  * Whether a caller in a region served only SFW levels could get a different body than one served
  * every level: the version or a showcase image is above SFW, or the exclusions resolved at the two
@@ -229,10 +247,11 @@ export async function showcaseVariesByRegion(
   versionNsfwLevel: number,
   images: AsyncReturnType<typeof getImagesForModelVersion>
 ) {
-  if (aboveSfw(versionNsfwLevel) || images.some((image) => aboveSfw(image.nsfwLevel))) return true;
+  if (isAboveSfwLevel(versionNsfwLevel) || images.some((image) => isAboveSfwLevel(image.nsfwLevel)))
+    return true;
   const [withinSfw, withinAll] = await Promise.all([
-    getShowcaseImageFilter({ browsingLevel: sfwBrowsingLevelsFlag }),
-    getShowcaseImageFilter({ browsingLevel: allBrowsingLevelsFlag }),
+    getShowcaseImageFilterByImageLevel({ browsingLevel: sfwBrowsingLevelsFlag }),
+    getShowcaseImageFilterByImageLevel({ browsingLevel: allBrowsingLevelsFlag }),
   ]);
   return images.some((image) => withinSfw(image) !== withinAll(image));
 }
@@ -248,7 +267,8 @@ export async function prepareModelVersionResponse(
   // `isRedCapableHost` of the request: decides which training datasets are offered.
   redCapable = false,
   // `apiBrowsingLevel` of the request: the showcase's levels, and the level its exclusions resolve at.
-  browsingLevel = sfwBrowsingLevelsFlag
+  browsingLevel = sfwBrowsingLevelsFlag,
+  curate: typeof withCuratedShowcases = withCuratedShowcases
 ) {
   // `availability` and the owner only decide visibility; they are not part of the response.
   const { files, model: modelRow, metrics, vaeId, availability, ...storedVersion } = modelVersion;
@@ -272,7 +292,10 @@ export async function prepareModelVersionResponse(
   if (!primaryFile) return null;
 
   images ??= await getVersionShowcaseImages([version.id], browsingLevel);
-  const shows = await getShowcaseImageFilter({ browsingLevel });
+  images = (
+    await curate({ [version.id]: { images } }, showcaseSiteForBrowsingLevel(browsingLevel))
+  )[version.id].images;
+  const shows = await getShowcaseImageFilterByImageLevel({ browsingLevel });
   images = images.filter((image) => (image.nsfwLevel & browsingLevel) !== 0 && shows(image));
   images = (
     await holdShowcaseImages(
@@ -289,7 +312,7 @@ export async function prepareModelVersionResponse(
   const listed = await trainingDataListing(dbRead, [{ id: version.id, files }], { redCapable });
 
   // Creator Controls: gate the version download count (public API — no owner/mod
-  // bypass wired here, matching buildPublicModelResponse). The base query doesn't
+  // bypass wired here, matching the public model API). The base query doesn't
   // carry meta/owner, so fetch the privacy inputs directly.
   const { kyselyRead } = await loadKyselyDb();
   let privacy = await readModelVersionPrivacyViaKysely(kyselyRead, version.id);
@@ -430,7 +453,8 @@ export async function resModelVersionDetails(
     isPrivateModelVersion(modelVersion) ||
     browsingLevel !== allBrowsingLevelsFlag ||
     modelVersion.model.sfwName != null ||
-    (await showcaseVariesByRegion(modelVersion.nsfwLevel, images))
+    (await showcaseVariesByRegion(modelVersion.nsfwLevel, images)) ||
+    (await hasCuratedShowcase([modelVersion.id]))
   )
     res.setHeader('Cache-Control', 'private, no-store');
   res.status(200).json(body);

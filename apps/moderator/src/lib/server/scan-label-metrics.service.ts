@@ -12,6 +12,7 @@ import {
   effectiveQuota,
   isoDay,
   quotaStatus,
+  SKIP_REASONS,
   utcDayStart,
   type QuotaRow,
 } from '$lib/scan-labels';
@@ -178,6 +179,13 @@ export type ModeratorStats = {
   votes: number;
   agreement: number | null;
   medianMs: number | null;
+  /** Cards they skipped in the window, media-error skips included. Counted only from claims that
+   *  record a `releaseReason`. */
+  skips: number;
+  /** Of `skips`, those they said were for media that failed to load: their word, not checked. */
+  mediaErrorSkips: number;
+  /** skips / (votes + skips); null with neither. */
+  skipRate: number | null;
 };
 
 export async function getModeratorStats(
@@ -186,31 +194,61 @@ export async function getModeratorStats(
   db: Kysely<DB> = dbRead
 ): Promise<ModeratorStats[]> {
   const since = new Date(utcDayStart(now).getTime() - (sinceDays - 1) * DAY_MS);
-  const rows = await db
-    .selectFrom('ScanLabelVote as v')
-    .innerJoin('ScanLabelItem as i', 'i.id', 'v.itemId')
-    .leftJoin('User as u', 'u.id', 'v.userId')
-    .select([
-      'v.userId',
-      'u.username',
-      (eb) => eb.fn.countAll<string>().as('votes'),
-      sql<string>`count(*) FILTER (WHERE i."status" = 'decided')`.as('decided'),
-      sql<string>`count(*) FILTER (WHERE i."status" = 'decided' AND v."block" = (i."outcome" = 'block'))`.as(
-        'agreed'
-      ),
-      sql<number | null>`percentile_cont(0.5) WITHIN GROUP (ORDER BY v."msOnItem")`.as('medianMs'),
-    ])
-    .where('v.createdAt', '>=', since)
-    .groupBy(['v.userId', 'u.username'])
-    .orderBy('votes', 'desc')
-    .execute();
-  return rows.map((r) => ({
-    userId: r.userId,
-    username: r.username,
-    votes: Number(r.votes),
-    agreement: Number(r.decided) ? Number(r.agreed) / Number(r.decided) : null,
-    medianMs: r.medianMs == null ? null : Math.round(Number(r.medianMs)),
-  }));
+  const [voteRows, skipRows] = await Promise.all([
+    db
+      .selectFrom('ScanLabelVote as v')
+      .innerJoin('ScanLabelItem as i', 'i.id', 'v.itemId')
+      .select([
+        'v.userId',
+        (eb) => eb.fn.countAll<string>().as('votes'),
+        sql<string>`count(*) FILTER (WHERE i."status" = 'decided')`.as('decided'),
+        sql<string>`count(*) FILTER (WHERE i."status" = 'decided' AND v."block" = (i."outcome" = 'block'))`.as(
+          'agreed'
+        ),
+        sql<number | null>`percentile_cont(0.5) WITHIN GROUP (ORDER BY v."msOnItem")`.as(
+          'medianMs'
+        ),
+      ])
+      .where('v.createdAt', '>=', since)
+      .groupBy('v.userId')
+      .execute(),
+    db
+      .selectFrom('ScanLabelClaim')
+      .select([
+        'userId',
+        (eb) => eb.fn.countAll<string>().as('skips'),
+        sql<string>`count(*) FILTER (WHERE "releaseReason" = 'media-error')`.as('mediaErrorSkips'),
+      ])
+      .where('releaseReason', 'in', [...SKIP_REASONS])
+      .where('releasedAt', '>=', since)
+      .groupBy('userId')
+      .execute(),
+  ]);
+  const skipsOf = new Map(skipRows.map((r) => [r.userId, r]));
+  const userIds = [...new Set([...voteRows.map((r) => r.userId), ...skipsOf.keys()])];
+  const names = userIds.length
+    ? await db.selectFrom('User').select(['id', 'username']).where('id', 'in', userIds).execute()
+    : [];
+  const nameOf = new Map(names.map((u) => [u.id, u.username]));
+  const votesOf = new Map(voteRows.map((r) => [r.userId, r]));
+  return userIds
+    .map((userId): ModeratorStats => {
+      const v = votesOf.get(userId);
+      const votes = Number(v?.votes ?? 0);
+      const decided = Number(v?.decided ?? 0);
+      const skips = Number(skipsOf.get(userId)?.skips ?? 0);
+      return {
+        userId,
+        username: nameOf.get(userId) ?? null,
+        votes,
+        agreement: decided ? Number(v!.agreed) / decided : null,
+        medianMs: v?.medianMs == null ? null : Math.round(Number(v.medianMs)),
+        skips,
+        mediaErrorSkips: Number(skipsOf.get(userId)?.mediaErrorSkips ?? 0),
+        skipRate: votes + skips ? skips / (votes + skips) : null,
+      };
+    })
+    .sort((a, b) => b.votes - a.votes || b.skips - a.skips);
 }
 
 export async function getActionHealth(db: Kysely<DB> = dbRead) {
@@ -221,7 +259,7 @@ export async function getActionHealth(db: Kysely<DB> = dbRead) {
         'blocked'
       ),
       sql<string>`count(*) FILTER (WHERE "actionResult" IN ('already-blocked', 'image-missing'))`.as(
-        'skipped'
+        'alreadyBlockedOrGone'
       ),
       sql<string>`count(*) FILTER (WHERE "blockVotes" >= ${BLOCK_MAJORITY} AND "actionedAt" IS NULL AND "status" <> 'void')`.as(
         'pending'
@@ -236,7 +274,7 @@ export async function getActionHealth(db: Kysely<DB> = dbRead) {
     .executeTakeFirstOrThrow();
   return {
     blocked: Number(row.blocked),
-    skipped: Number(row.skipped),
+    alreadyBlockedOrGone: Number(row.alreadyBlockedOrGone),
     pending: Number(row.pending),
     failing: Number(row.failing),
     holdsPending: Number(row.holdsPending),
@@ -354,7 +392,7 @@ async function syncRole(trx: Kysely<DB>, userId: number, active: boolean, actor:
       actor,
       note: removed.note,
       addedById: removed.addedById,
-    }).catch(() => {});
+    });
 }
 
 // After commit, never inside the transaction. A failed bust leaves the write in place: the change then

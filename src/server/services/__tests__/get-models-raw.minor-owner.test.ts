@@ -40,12 +40,17 @@ const MINOR = /\(\w+\."minor" = false OR mm\."userId" = \$(\d+)\)|\w+\."minor" =
  * The minor clause's owner arm, as the id bound into it, or `null` when there is none. `username`
  * scopes the feed to a creator's profile, so the stranger case can tell the viewer from the owner.
  */
-async function exemptedIdFor(viewer: { id: number } | undefined, profile?: string) {
+async function exemptedIdFor(
+  viewer: { id: number } | undefined,
+  profile?: string,
+  ownerView?: boolean
+) {
   capturedQueries.length = 0;
   if (profile) dbMock.dbRead.user.findUnique.mockResolvedValueOnce({ id: OWNER } as never);
   await getModelsRaw({
     input: { browsingLevel: 1, take: 10, disableMinor: true, username: profile } as never,
     user: viewer ? ({ ...viewer, isModerator: false } as never) : undefined,
+    ownerView,
   });
   expect(capturedQueries).toHaveLength(1);
   const { text, values } = capturedQueries[0];
@@ -67,7 +72,49 @@ describe('getModelsRaw minor exclusion', () => {
     expect(await exemptedIdFor({ id: STRANGER }, 'owner')).toBe(STRANGER);
   });
 
+  it("exempts no one on the owner's scoped key (no owner view)", async () => {
+    expect(await exemptedIdFor({ id: OWNER }, undefined, false)).toBeNull();
+  });
+
   it('exempts no one for a signed-out viewer', async () => {
     expect(await exemptedIdFor(undefined, 'owner')).toBeNull();
+  });
+});
+
+describe('getModelsRaw availability=Private', () => {
+  const MODERATOR = 5500;
+  async function privateListing(viewer: { id: number; isModerator?: boolean } | undefined) {
+    capturedQueries.length = 0;
+    dbMock.dbRead.user.findUnique.mockResolvedValueOnce({ id: OWNER } as never);
+    return getModelsRaw({
+      input: { browsingLevel: 1, take: 10, availability: 'Private', username: 'owner' } as never,
+      user: viewer ? ({ isModerator: false, ...viewer } as never) : undefined,
+    }).then(
+      () => {
+        const [query] = capturedQueries;
+        expect(query.text).toMatch(/"availability" = \$\d+::"Availability"/);
+        expect(query.values).toContain('Private');
+        return 'listed';
+      },
+      (error: { code?: string }) => error.code ?? 'error'
+    );
+  }
+
+  it('refuses a signed-out viewer', async () => {
+    expect(await privateListing(undefined)).toBe('UNAUTHORIZED');
+    expect(capturedQueries).toHaveLength(0);
+  });
+
+  it('refuses a signed-in viewer who is not the owner', async () => {
+    expect(await privateListing({ id: STRANGER })).toBe('UNAUTHORIZED');
+    expect(capturedQueries).toHaveLength(0);
+  });
+
+  it("lists the owner's own", async () => {
+    expect(await privateListing({ id: OWNER })).toBe('listed');
+  });
+
+  it('lists them for a moderator', async () => {
+    expect(await privateListing({ id: MODERATOR, isModerator: true })).toBe('listed');
   });
 });

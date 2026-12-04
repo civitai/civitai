@@ -61,20 +61,43 @@ describe('auction bid images', () => {
     shown(capAuctionBidImages(auction(...LEVELS) as never, bidImagesFor(ctx as never)));
 
   it('a capped viewer gets only bid images whose every rating bit is inside the cap', () => {
-    expect(forViewer({ user: { id: 6 }, features: { canViewNsfw: false } })).toEqual([
-      1,
-      null,
-      null,
-      null,
-      5,
-    ]);
-    expect(forViewer({ features: { canViewNsfw: true } })).toEqual([1, null, null, null, null]);
+    expect(
+      forViewer({
+        user: { id: 6 },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      })
+    ).toEqual([1, null, null, null, 5]);
+    expect(
+      forViewer({ features: { canViewNsfw: true }, req: { headers: { host: 'example.test' } } })
+    ).toEqual([1, null, null, null, null]);
   });
 
   it.each([
-    ['the owner', { user: { id: OWNER }, features: { canViewNsfw: false } }],
-    ['a moderator', { user: { id: 7, isModerator: true }, features: { canViewNsfw: false } }],
-    ['an uncapped viewer', { user: { id: 6 }, features: { canViewNsfw: true } }],
+    [
+      'the owner',
+      {
+        user: { id: OWNER },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
+    [
+      'a moderator',
+      {
+        user: { id: 7, isModerator: true },
+        features: { canViewNsfw: false },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
+    [
+      'an uncapped viewer',
+      {
+        user: { id: 6 },
+        features: { canViewNsfw: true },
+        req: { headers: { host: 'example.test' } },
+      },
+    ],
   ])('%s keeps every bid image', (_label, ctx) => {
     expect(forViewer(ctx)).toEqual([1, 2, 3, 4, 5]);
   });
@@ -94,6 +117,83 @@ describe('auction bid images', () => {
       null,
       null,
     ]);
+  });
+});
+
+describe('auction bid creator avatars', () => {
+  const CREATOR = 9;
+  const withAvatar = (nsfwLevel: number | null) => ({
+    bids: [
+      {
+        id: 1,
+        entityData: {
+          model: {
+            id: 1,
+            user: {
+              id: CREATOR,
+              image: 'unrated.png',
+              profilePicture: nsfwLevel === null ? null : { url: 'avatar.png', nsfwLevel },
+            },
+          },
+        },
+      },
+    ],
+  });
+  type Capped = { bids: { entityData?: { model?: { user?: Record<string, unknown> } } }[] };
+  const creator = (a: unknown) => (a as Capped).bids[0].entityData?.model?.user;
+  const capped = {
+    user: { id: 6 },
+    features: { canViewNsfw: false },
+    req: { headers: { host: 'example.test' } },
+  };
+
+  it('drops an avatar above the cap', () => {
+    const out = capAuctionBidImages(
+      withAvatar(NsfwLevel.X) as never,
+      bidImagesFor(capped as never)
+    );
+    expect(creator(out)?.profilePicture).toBeNull();
+  });
+
+  it('never carries the unrated image', () => {
+    const out = capAuctionBidImages(withAvatar(null) as never, bidImagesFor(capped as never));
+    expect(creator(out)?.image).toBeNull();
+  });
+
+  it('keeps an avatar inside the cap (control)', () => {
+    const out = capAuctionBidImages(
+      withAvatar(NsfwLevel.PG) as never,
+      bidImagesFor(capped as never)
+    );
+    expect(creator(out)?.profilePicture).toMatchObject({ url: 'avatar.png' });
+    expect(creator(out)).toMatchObject({ id: CREATOR });
+  });
+
+  it('the creator keeps their own avatar', () => {
+    const own = {
+      user: { id: CREATOR },
+      features: { canViewNsfw: false },
+      req: { headers: { host: 'example.test' } },
+    };
+    const out = capAuctionBidImages(withAvatar(NsfwLevel.X) as never, bidImagesFor(own as never));
+    expect(creator(out)?.profilePicture).toMatchObject({ url: 'avatar.png' });
+  });
+
+  it('a bid-change signal carries only a public avatar', () => {
+    expect(creator(publicSignalData(withAvatar(NsfwLevel.R) as never))?.profilePicture).toBeNull();
+    expect(
+      creator(publicSignalData(withAvatar(NsfwLevel.PG) as never))?.profilePicture
+    ).toMatchObject({ url: 'avatar.png' });
+  });
+
+  it('an uncapped viewer still gets no unrated avatar', () => {
+    const uncapped = {
+      user: { id: 6 },
+      features: { canViewNsfw: true },
+      req: { headers: { host: 'example.test' } },
+    };
+    const out = capAuctionBidImages(withAvatar(0) as never, bidImagesFor(uncapped as never));
+    expect(creator(out)?.profilePicture).toBeNull();
   });
 });
 

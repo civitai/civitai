@@ -1,3 +1,4 @@
+import { getSchema } from '@tiptap/core';
 import { generateJSON } from '@tiptap/html';
 import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -11,10 +12,16 @@ import { tiptapExtensions } from '~/shared/tiptap/extensions';
 // which this scaffold provides.
 vi.mock('~/components/RenderHtml/RenderHtml', async (importOriginal) => ({
   ...(await importOriginal<typeof RenderHtmlModule>()),
-  RenderHtml: ({ html }: { html: string }) => <div data-testid="fallback">{html}</div>,
+  RenderHtml: ({ html, className }: { html: string; className?: string }) => (
+    <div data-testid="fallback" className={className}>
+      {html}
+    </div>
+  ),
 }));
 
-const { RenderRichText } = await import('~/components/RichTextEditor/RenderRichText');
+const { RenderRichText, renderExtensions } = await import(
+  '~/components/RichTextEditor/RenderRichText'
+);
 
 const paragraph = (text: string) => ({
   type: 'doc',
@@ -26,6 +33,19 @@ const paragraph = (text: string) => ({
 const unknownNode = { type: 'doc', content: [{ type: 'sticker', attrs: { id: '1' } }] };
 
 describe('RenderRichText', () => {
+  // The fallback renders the raw HTML without `imageGuard`, so a stored body must never reach it.
+  test('🔴 renders every node and mark a stored body can hold, so the fallback is unreachable', () => {
+    const stored = getSchema(tiptapExtensions);
+    const rendered = getSchema(renderExtensions);
+
+    const missing = (kind: 'nodes' | 'marks') =>
+      Object.keys(stored[kind]).filter((name) => !(name in rendered[kind]));
+
+    expect(Object.keys(stored.nodes)).toContain('image');
+    expect(missing('nodes')).toEqual([]);
+    expect(missing('marks')).toEqual([]);
+  });
+
   test('an @mention in an article links to the profile it names', async () => {
     // The stored HTML, through the same parse the article page does server-side.
     const doc = generateJSON(
@@ -62,6 +82,18 @@ describe('RenderRichText', () => {
     );
 
     await expect.element(page.getByTestId('fallback')).toHaveTextContent('the original body');
+  });
+
+  test("the fallback keeps the caller's className, so an article keeps its typography", async () => {
+    renderWithProviders(
+      <RenderRichText
+        content={unknownNode}
+        fallbackHtml="<p>the original body</p>"
+        className="articleBody"
+      />
+    );
+
+    await expect.element(page.getByTestId('fallback')).toHaveClass('articleBody');
   });
 
   test('renders nothing rather than throwing when there is no fallback', async () => {
@@ -321,5 +353,35 @@ describe('RenderRichText spoilers', () => {
     await page.getByRole('button', { name: 'Spoiler, click to reveal' }).click();
 
     await expect.element(page.getByRole('img', { name: 'the ending' })).toBeInTheDocument();
+  });
+});
+
+describe('RenderRichText body media', () => {
+  const videoBody = {
+    type: 'doc',
+    content: [
+      { type: 'media', attrs: { url: '00000001-0000-4000-8000-000000000000', type: 'video' } },
+    ],
+  };
+  const bodyVideo = async () => {
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    return document.querySelector('video')!;
+  };
+
+  test('a video in an article body loops once played', async () => {
+    renderWithProviders(<RenderRichText content={videoBody} loopVideos />);
+    expect((await bodyVideo()).loop).toBe(true);
+  });
+
+  test('a guarded article body video loops too', async () => {
+    renderWithProviders(
+      <RenderRichText content={videoBody} imageGuard={{ images: [], nsfwLevel: 1 }} loopVideos />
+    );
+    expect((await bodyVideo()).loop).toBe(true);
+  });
+
+  test('a video in any other body, such as a comment, does not loop', async () => {
+    renderWithProviders(<RenderRichText content={videoBody} />);
+    expect((await bodyVideo()).loop).toBe(false);
   });
 });

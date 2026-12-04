@@ -12,14 +12,19 @@ import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
  * `/apps` — the signed-in viewer's app HOME ("My apps"). The marketplace that used to live
  * here is `/apps/store`.
  *
- * `resolveAppsHomeAccess` decides, in order: the store gate (`notFound` for a viewer the
- * store refuses, exactly as before), then a redirect to `/apps/store` — query preserved —
+ * `resolveAppsHomeAccess` decides, in order: the store gate (`resolveStorePageGate`: a viewer
+ * the store refuses is sent to Request access, or to sign-in first), then a redirect to `/apps/store` — query preserved —
  * for an old store link carrying filter params or for a signed-out viewer, else the home.
  */
 export const getServerSideProps = createServerSideProps({
   useSession: true,
   resolver: async ({ features, session, ctx }) =>
-    resolveAppsHomeAccess({ features, user: session?.user, query: ctx.query }),
+    resolveAppsHomeAccess({
+      features,
+      user: session?.user,
+      query: ctx.query,
+      resolvedUrl: ctx.resolvedUrl,
+    }),
 });
 
 export default function AppsHomePage() {
@@ -32,7 +37,10 @@ export default function AppsHomePage() {
   return (
     <>
       <Meta title="My apps — Civitai" description="Your Civitai apps" deIndex />
-      <AppsPageLayout railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}>
+      <AppsPageLayout
+        title="My apps"
+        railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+      >
         <AppsHomeBody />
       </AppsPageLayout>
     </>

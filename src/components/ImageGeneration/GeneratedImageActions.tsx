@@ -1,6 +1,6 @@
 import { Button, Checkbox } from '@mantine/core';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { IconDownload, IconTrash, IconWand } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { useMemo, useState } from 'react';
@@ -24,7 +24,8 @@ import { postGeneratedMedia } from '~/components/ImageGeneration/utils/postGener
 import { useShowCreatePostError } from '~/components/Post/showCreatePostError';
 import { showErrorNotification, showWarningNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
-import { getStepMeta } from './GenerationForm/generation.utils';
+import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMedia';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import classes from './GeneratedImageActions.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { imageGenerationDrawerZIndex } from '~/shared/constants/app-layout.constants';
@@ -49,6 +50,7 @@ export function GeneratedImageActions({
   compact?: boolean;
 }) {
   const router = useRouter();
+  const features = useFeatureFlags();
   const showCreatePostError = useShowCreatePostError();
   const { data, markerTags } = useGetTextToImageRequests(GENERATOR_QUEUE_INPUT);
   const { running, helpers, returnUrl } = useTourContext();
@@ -69,9 +71,9 @@ export function GeneratedImageActions({
   const createPostMutation = trpc.post.create.useMutation();
 
   const deleteSelectedImages = () => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete images',
-      children: 'Are you sure that you want to delete the selected images?',
+      message: 'Are you sure that you want to delete the selected images?',
       labels: { cancel: 'Cancel', confirm: 'Yes, delete them' },
       confirmProps: { color: 'red' },
       onConfirm: () => {
@@ -91,17 +93,15 @@ export function GeneratedImageActions({
           }, [])
         );
       },
-      zIndex: imageGenerationDrawerZIndex + 2,
-      centered: true,
     });
   };
 
   const isMutating = isLoading || createPostMutation.isPending;
 
   const postSelectedImages = async () => {
-    // Audio outputs aren't supported by the post system, and some workflows' outputs can't be posted.
+    // Songs can be posted only by users with the music flag, and some workflows' outputs can't be posted.
     const postable = selected.filter(
-      (image) => image.mediaType !== 'audio' && image.canUse('post')
+      (image) => (image.mediaType !== 'audio' || features.music) && image.canUse('post')
     );
     const skipped = selected.length - postable.length;
 
@@ -120,11 +120,7 @@ export function GeneratedImageActions({
       });
     }
 
-    const imageData = postable.map((image) => ({
-      url: image.url,
-      meta: getStepMeta(image.step),
-      generationWorkflowId: image.workflowId,
-    }));
+    const imageData = postable.map(toPostableMedia);
 
     try {
       await postGeneratedMedia({

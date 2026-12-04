@@ -218,9 +218,7 @@ moves with `maxBuzz`.
 ## The orchestrator contract
 
 Read `node_modules/@civitai/orchestration-client/dist/generated/types.gen.d.ts` rather than trusting
-this section once it ages. The app's own orchestrator calls still go through the older
-`@civitai/orchestration-client`, which predates `downloadPriority` and `preparation` — hence the casts around them.
-The fleet-wide loaded list (`/v1/manager/resources/loaded`) is in neither client, so
+this section once it ages. The fleet-wide loaded list (`/v1/manager/resources/loaded`) is not in the client, so
 `getLoadedResourceAirs` (`src/server/http/orchestrator/loaded-resources.ts`) calls it through the
 orchestrator caller.
 
@@ -295,9 +293,6 @@ Load-progress callbacks target `/users/{userId}/signals/` — **never** a `model
 because the orchestrator posts its event body straight through and `workflowId` is
 `<userId>-<timestamp>`, so a broadcast would name the payer. Pinned by a test asserting `/users/` and
 not `/groups/`.
-
-⚠️ `SignalMessages.SchedulerDownload = 'scheduler:download'` is the generation-history export, not
-this feature.
 
 ### Residency (a repo the site does not check out)
 

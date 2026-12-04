@@ -10,7 +10,14 @@ import { AppealStatus, EntityType, ReportReason, ReportStatus } from '~/shared/u
 import { ReportEntity } from '~/shared/utils/report-helpers';
 
 // #region [report reason detail schemas]
-const baseDetailSchema = z.object({ comment: z.string().optional() });
+const baseDetailSchema = z.object({
+  comment: z.string().optional(),
+  /**
+   * Where in a song the report is about, in whole seconds. Required on a song and refused on anything
+   * else (`assertSongReportTime`); the moderator queue plays from here.
+   */
+  timestampSec: z.number().int().min(0).optional(),
+});
 
 export const reportNsfwDetailsSchema = baseDetailSchema.extend({
   tags: z.string().array().optional(),
@@ -43,6 +50,8 @@ export const TOS_VIOLATIONS = [
 ] as const;
 
 export const REAL_PERSON_VIOLATION = TOS_VIOLATIONS[0];
+/** Not offered for a song, and refused on one (`assertSongReportTime`). */
+export const MINOR_VIOLATION = TOS_VIOLATIONS[6];
 
 export const reportTosViolationDetailsSchema = baseDetailSchema
   .extend({
@@ -170,10 +179,6 @@ export const reportAdminAttentionSchema = baseSchema.extend({
   details: reportAdminAttentionDetailsSchema,
 });
 
-export const reportCsamSchema = baseSchema.extend({
-  reason: z.literal(ReportReason.CSAM),
-});
-
 export const reportSpamSchema = baseSchema.extend({
   reason: z.literal(ReportReason.Spam),
 });
@@ -198,7 +203,6 @@ export const createReportInputSchema = z
     reportOwnershipSchema,
     reportClaimSchema,
     reportAdminAttentionSchema,
-    reportCsamSchema,
     reportAutomatedSchema,
     reportSpamSchema,
     reportStickerPlacementSchema,
@@ -226,6 +230,10 @@ export const createEntityAppealSchema = z.object({
   message: z.string().trim().min(1).max(MAX_APPEAL_MESSAGE_LENGTH),
   /** A model owner's request to review these locked settings, rather than an appeal of a flag. */
   locks: z.string().array().min(1).max(REQUESTABLE_LOCKS.length).optional(),
+  // Minted by the client once per appeal and resent on its retries: the appeal fee's ledger ids
+  // derive from it, so a retry after an unanswered submit cannot charge the fee again. Optional
+  // for clients from before keys, which get a new id per call as before.
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 export type GetLatestAppealInput = z.output<typeof getLatestAppealSchema>;

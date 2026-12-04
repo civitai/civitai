@@ -49,7 +49,7 @@ import type { TRPCDefaultErrorShape } from '@trpc/server';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
 import { forwardRef, useMemo, useRef, useState } from 'react';
-import { AdUnitSide_2 } from '~/components/Ads/AdUnit';
+import { AdSide, AdSideTallComOnly } from '~/components/Ads/AdPlacements';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { DsTooltip } from '~/components/AppLayout/ShellDs/ContentDs';
 import { ShellButton } from '~/components/AppLayout/ShellDs/ShellDs';
@@ -84,7 +84,11 @@ import { useModelShowcaseCollection } from '~/components/Model/model.utils';
 import { ModelAvailabilityUpdate } from '~/components/Model/ModelAvailabilityUpdate/ModelAvailabilityUpdate';
 import { ModelCarousel } from '~/components/Model/ModelCarousel/ModelCarousel';
 import { ModelFileAlert } from '~/components/Model/ModelFileAlert/ModelFileAlert';
+import { OffDomainTrainingDataNotice } from '~/components/Model/ModelVersions/OffDomainTrainingDataNotice';
+import { useRedHref } from '~/hooks/useRedHref';
+import type { OffDomainTrainingData } from '~/server/services/training-data-restricted.service';
 import { ModelHash } from '~/components/Model/ModelHash/ModelHash';
+import { DetailsAccordion } from '~/components/DetailsAccordion/DetailsAccordion';
 import {
   ModelBadge,
   PageGroup,
@@ -107,6 +111,7 @@ import {
   useQueryModelVersionsEngagement,
 } from '~/components/Model/ModelVersions/model-version.utils';
 import {
+  getDownloadAvailability,
   getModelVersionActionLayout,
   showRequestReviewFor,
 } from '~/components/Model/ModelVersions/model-version-layout';
@@ -146,14 +151,13 @@ import {
   getEffectiveCommercialUse,
   getDisplayedBaseModelLicense,
   getEffectiveDifferentLicense,
-  getRestrictedNsfwLevelsForBaseModel,
   hasAdditionalLicensePermissions,
   isNonCommercialBaseModel,
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
-import { getBaseModelGroup } from '~/shared/constants/basemodel.constants';
+import { getBaseModelGroup, isMatureRestricted } from '~/shared/constants/basemodel.constants';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -167,6 +171,7 @@ import {
   AppealCategory,
   Availability,
   CollectionType,
+  LicensingFeeType,
   ModelEngagementType,
   ModelFileVisibility,
   ModelModifier,
@@ -261,19 +266,23 @@ function ModelVersionDetailsContent({
     earnedAmount: version.rank?.earnedAmountAllTime ?? 0,
   });
 
-  // We'll use this flag mainly to let the owner know of the status, but the `isDownloadable` flag determines whether this user can download or not.
   const downloadsDisabled =
     !!version?.usageControl && version?.usageControl !== ModelUsageControl.Download;
-  const hideDownload = !isDownloadable || downloadsDisabled;
 
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
+    withModels: false,
   });
 
   const canDownload = version.canDownload || hasDownloadPermissions;
 
   const isOwner = model.user?.id === user?.id;
   const isOwnerOrMod = isOwner || user?.isModerator;
+  const { hideDownload, notice: generationOnlyNotice } = getDownloadAvailability({
+    isDownloadable: !!isDownloadable,
+    downloadsDisabled,
+    isOwner,
+  });
   // Non-commercial bases can't be bought or charged a fee, so no price, fee or sale is shown. The
   // lock stays for a viewer without access: the file endpoint still refuses them.
   const isNonCommercial = isNonCommercialBaseModel(version.baseModel);
@@ -294,6 +303,7 @@ function ModelVersionDetailsContent({
   );
   const filesVisibleCount = filesVisible.length;
   const hasVisibleFiles = filesVisibleCount > 0;
+  const redHref = useRedHref();
 
   // Group files by variant for the download dropdown
   const groupedFiles = useMemo(
@@ -576,8 +586,7 @@ function ModelVersionDetailsContent({
   const ecosystemSeoPage = getEcosystemSeoPageForKey(getBaseModelGroup(version.baseModel));
   // Base model can restrict mature content (e.g. Ideogram) and/or commercial use.
   // Both are derived per displayed version rather than stored on the model.
-  const baseModelRestrictsMature =
-    getRestrictedNsfwLevelsForBaseModel(version.baseModel).length > 0;
+  const baseModelRestrictsMature = isMatureRestricted(version.baseModel, 'images');
   const onSite = !!version.trainingStatus;
   const showAddendumLicense =
     constants.supportedBaseModelAddendums.includes(version.baseModel as 'SD 1.5' | 'SDXL 1.0') &&
@@ -1110,15 +1119,21 @@ function ModelVersionDetailsContent({
               {downloadSection}
             </Stack>
           )}
+          {!model.poi && <AdSideTallComOnly />}
           {/* Outside the branch ternary on purpose: `publish-pending` is the branch a
               moderator reviewing an unpublished or draft model lands in. */}
           {user?.isModerator && (
             <ModelModerationCard modelId={model.id} versionFlags={version.flags} />
           )}
           {/* Download-related alert */}
-          {hideDownload && (
+          {generationOnlyNotice && (
             <AlertWithIcon color="blue" iconColor="blue" icon={<IconBrush size={16} />} size="sm">
-              {isDownloadable && !isLoadingAccess ? (
+              {generationOnlyNotice === 'moderator' ? (
+                <Text>
+                  The creator set this model to Generation-Only. Other users can&apos;t download it;
+                  as a moderator you can.
+                </Text>
+              ) : generationOnlyNotice === 'owner' && !isLoadingAccess ? (
                 <Text>
                   You&apos;ve set this model to Generation-Only. Other users will not be able to
                   download this model. Click{' '}
@@ -1201,27 +1216,16 @@ function ModelVersionDetailsContent({
             baseModel={version.baseModel}
             usageControl={version.usageControl}
           />
+          <OffDomainTrainingDataNotice
+            stub={
+              (version as { offDomainTrainingData?: OffDomainTrainingData | null })
+                .offDomainTrainingData
+            }
+            href={redHref()}
+          />
           <BaseModelWarningAlert baseModel={version.baseModel} />
 
-          <Accordion
-            variant="separated"
-            multiple
-            onChange={setDetailAccordions}
-            value={detailAccordions}
-            styles={(theme) => ({
-              content: { padding: 0 },
-              label: { padding: 0 },
-              item: {
-                overflow: 'hidden',
-                borderColor: colorScheme === 'dark' ? theme.colors.dark[4] : theme.colors.gray[3],
-                boxShadow: theme.shadows.sm,
-              },
-              control: {
-                padding: theme.spacing.sm,
-                gap: theme.spacing.md,
-              },
-            })}
-          >
+          <DetailsAccordion multiple onChange={setDetailAccordions} value={detailAccordions}>
             {model.meta?.showcaseCollectionId && collection && (
               <Accordion.Item value="collection-showcase" className="group">
                 {/* The follow/edit action sits BESIDE the control, not inside it: the control is a
@@ -1246,7 +1250,7 @@ function ModelVersionDetailsContent({
                       </Link>
                       <Text size="xs" c="dimmed">
                         Collection
-                        {collection.itemCount > 0
+                        {collection.itemCount
                           ? ` - ${collection.itemCount.toLocaleString()} items`
                           : ''}
                       </Text>
@@ -1280,7 +1284,11 @@ function ModelVersionDetailsContent({
                 <Accordion.Panel>
                   {/* Collapsed by default, so deferring the body moves nothing on first paint. */}
                   {!deferBelowFold && (
-                    <CollectionShowcase modelId={model.id} loading={settingShowcase} />
+                    <CollectionShowcase
+                      modelId={model.id}
+                      loading={settingShowcase}
+                      open={detailAccordions.includes('collection-showcase')}
+                    />
                   )}
                 </Accordion.Panel>
               </Accordion.Item>
@@ -1588,45 +1596,47 @@ function ModelVersionDetailsContent({
                       )}
                     </PageGroup>
                   </div>
-                  {/* Generation License Fee */}
-                  {!isNonCommercial && Number(version.licensingFee ?? 0) > 0 && (
-                    <div className={classes.detailRow}>
-                      <span className={classes.detailLabel}>Generation License Fee</span>
-                      <Group gap={4} wrap="nowrap">
-                        <CurrencyIcon currency="BUZZ" size={16} />
-                        <Text size="sm">
-                          {formatLicensingFee(Number(version.licensingFee), version.baseModel)}
-                        </Text>
-                        <Popover
-                          width={260}
-                          shadow="md"
-                          withArrow
-                          position="top"
-                          opened={feeInfoOpened}
-                          onChange={feeInfoHandlers.close}
-                        >
-                          <Popover.Target>
-                            <ActionIcon
-                              size="xs"
-                              variant="subtle"
-                              color="gray"
-                              onClick={feeInfoHandlers.toggle}
-                              aria-label="License fee info"
-                            >
-                              <IconInfoSquareRounded size={18} />
-                            </ActionIcon>
-                          </Popover.Target>
-                          <Popover.Dropdown>
-                            <Text size="xs">
-                              The creator has issued a license fee. This amount is added on top of
-                              the standard generation cost for each image generated on Civitai with
-                              this resource.
-                            </Text>
-                          </Popover.Dropdown>
-                        </Popover>
-                      </Group>
-                    </div>
-                  )}
+                  {/* A percent fee is not Buzz per image, so this row would misstate it. */}
+                  {!isNonCommercial &&
+                    version.licensingFeeType !== LicensingFeeType.PercentOfCompute &&
+                    Number(version.licensingFee ?? 0) > 0 && (
+                      <div className={classes.detailRow}>
+                        <span className={classes.detailLabel}>Generation License Fee</span>
+                        <Group gap={4} wrap="nowrap">
+                          <CurrencyIcon currency="BUZZ" size={16} />
+                          <Text size="sm">
+                            {formatLicensingFee(Number(version.licensingFee), version.baseModel)}
+                          </Text>
+                          <Popover
+                            width={260}
+                            shadow="md"
+                            withArrow
+                            position="top"
+                            opened={feeInfoOpened}
+                            onChange={feeInfoHandlers.close}
+                          >
+                            <Popover.Target>
+                              <ActionIcon
+                                size="xs"
+                                variant="subtle"
+                                color="gray"
+                                onClick={feeInfoHandlers.toggle}
+                                aria-label="License fee info"
+                              >
+                                <IconInfoSquareRounded size={18} />
+                              </ActionIcon>
+                            </Popover.Target>
+                            <Popover.Dropdown>
+                              <Text size="xs">
+                                The creator has issued a license fee. This amount is added on top of
+                                the standard generation cost for each image generated on Civitai
+                                with this resource.
+                              </Text>
+                            </Popover.Dropdown>
+                          </Popover>
+                        </Group>
+                      </div>
+                    )}
                   {/* Reviews */}
                   <div className={classes.detailRow}>
                     <span className={classes.detailLabel}>Reviews</span>
@@ -1811,7 +1821,7 @@ function ModelVersionDetailsContent({
                           controlRef={controlRef}
                           styles={{ control: { display: 'none' } }}
                         >
-                          <RenderHtml html={version.description} withMentions />
+                          <RenderHtml html={version.description} withMentions allowTables />
                         </ContentClamp>
                       </Box>
                     )}
@@ -1835,7 +1845,7 @@ function ModelVersionDetailsContent({
                 </Accordion.Panel>
               </Accordion.Item>
             )}
-          </Accordion>
+          </DetailsAccordion>
 
           {/* Resource Review - shown after model details for users who downloaded */}
           {!model.locked && alreadyDownloaded && (
@@ -2016,7 +2026,8 @@ function ModelVersionDetailsContent({
             </AlertWithIcon>
           )}
           {model.poi && <PoiAlert />}
-          {!model.poi && <AdUnitSide_2 />}
+          {/* .com has the tall ad under the download section instead. */}
+          {!model.poi && features.isRed && <AdSide />}
         </Stack>
       </VersionDetailsCol>
 
@@ -2034,7 +2045,7 @@ function ModelVersionDetailsContent({
           )}
           {model.description ? (
             <ContentClamp maxHeight={460}>
-              <RenderHtml html={model.description} withMentions />
+              <RenderHtml html={model.description} withMentions allowTables />
             </ContentClamp>
           ) : null}
         </Stack>
@@ -2058,7 +2069,7 @@ function VersionDescriptionModal({ description }: { description: string }) {
   const dialog = useDialogContext();
   return (
     <Modal {...dialog} title="About this version" size="lg" centered>
-      <RenderHtml html={description} withMentions />
+      <RenderHtml html={description} withMentions allowTables />
     </Modal>
   );
 }

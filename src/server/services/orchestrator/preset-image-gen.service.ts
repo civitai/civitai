@@ -6,10 +6,12 @@ import {
   buildGenerationContext,
   generateFromGraph,
   whatIfFromGraph,
+  type GenerateOptions,
 } from '~/server/services/orchestrator/orchestration-new.service';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { env } from '~/env/server';
 import { assertGenerationStatusAllows } from '~/server/services/generation/generation-kill-switch';
+import { assertGenerationAllowedNow } from '~/server/services/generation/generation-status-gate';
 
 /**
  * Preset image generation
@@ -86,25 +88,6 @@ export const PRESET_MODEL_CONFIG: Record<string, PresetModelConfig> = {
     maxReferenceImages: 7,
     sizes: PRESET_MODEL_GRAPH_SIZES.Seedream,
     resolution: '2K',
-  },
-  OpenAI: {
-    engine: 'openai',
-    baseModel: 'OpenAI',
-    ecosystem: 'OpenAI',
-    versionId: 2512167,
-    maxReferenceImages: 7,
-    sizes: PRESET_MODEL_GRAPH_SIZES.OpenAI,
-  },
-  OpenAI2: {
-    // gpt-image-2 — different API shape than v1/v1.5. Resolved by the openai
-    // graph (`image/openai.graph.ts` maps versionId 2880272 to the `gpt2` variant)
-    // and built by `openai.handler.ts`.
-    engine: 'openai',
-    baseModel: 'OpenAI',
-    ecosystem: 'OpenAI',
-    versionId: 2880272,
-    maxReferenceImages: 7,
-    sizes: PRESET_MODEL_GRAPH_SIZES.OpenAI2,
   },
   OpenAI25Flare: {
     engine: 'openai',
@@ -291,10 +274,7 @@ export async function assertPresetGenerationAllowed(
   user: Pick<SessionUser, 'isModerator' | 'tier'>
 ): Promise<void> {
   if (!env.PRESET_ENFORCE_GENERATION_STATUS) return;
-  const generation = await import('~/server/services/generation/generation.service');
-  const { status, known } = await generation.getGenerationStatusState();
-  if (!known) throw generation.generationConfigUnavailableError();
-  assertGenerationStatusAllows(status, { isModerator: user.isModerator, tier: user.tier });
+  await assertGenerationAllowedNow(user);
 }
 
 /**
@@ -317,6 +297,7 @@ export async function submitPresetImageGen(
     externalId?: string;
     sourceProvenance?: string[];
     remixRun?: Record<string, unknown>;
+    classified?: GenerateOptions['classified'];
   }
 ) {
   const {
@@ -332,6 +313,7 @@ export async function submitPresetImageGen(
     externalId,
     sourceProvenance,
     remixRun,
+    classified,
   } = args;
   const input = graphInputOf(args, false);
 
@@ -367,6 +349,7 @@ export async function submitPresetImageGen(
     externalId,
     sourceProvenance,
     remixRun,
+    classified,
     inputGate: 'checked-by-caller',
   });
 }

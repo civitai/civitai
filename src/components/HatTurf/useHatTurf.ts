@@ -66,6 +66,7 @@ export function useHatStock() {
         optedIn: data.optedIn,
         left: data.left,
         ownerOff: data.ownerOff,
+        tooNew: data.tooNew,
         cap: data.cap,
         /** How many of the viewer's team's stickers score on an image it leads. */
         creditedPlayers: data.creditedPlayers,
@@ -143,7 +144,8 @@ export function useTurfGate(enabled = true) {
   const features = useFeatureFlags();
   const definition = usePlayableEventDecoration(
     'Image',
-    enabled && !!user && (!!features.hatTurfImageDetail || !!features.hatTurfFeedCard)
+    enabled && !!user && (!!features.hatTurfImageDetail || !!features.hatTurfFeedCard),
+    'play'
   );
   const event = definition?.event;
   const { data: stock } = trpc.hatTurf.getStock.useQuery(

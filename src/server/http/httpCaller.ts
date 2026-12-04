@@ -1,6 +1,7 @@
 import { QS } from '~/utils/qs';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { handleLogError } from '../utils/errorHandling';
+import { getRetryAfterSeconds } from '~/server/services/orchestrator/retry-after';
 
 export abstract class HttpCaller {
   private baseUrl: string;
@@ -16,11 +17,17 @@ export abstract class HttpCaller {
     this.timeout = options?.timeout ?? 120_000;
   }
 
+  protected async requestHeaders(): Promise<MixedObject> {
+    return this.baseHeaders;
+  }
+
   private async prepareResponse<TData = any>(response: Response) {
     return {
       status: response.status,
       ok: response.ok,
       data: (await response.json().catch(() => null)) as TData | null,
+      /** A 429's `Retry-After`, in seconds, when the vendor sent one. */
+      retryAfterSeconds: response.status === 429 ? getRetryAfterSeconds(response) : undefined,
     };
   }
 
@@ -36,7 +43,7 @@ export abstract class HttpCaller {
     const url = QS.stringifyUrl({ url: `${this.baseUrl}${endpoint}`, query: opts?.queryParams });
     return await fetch(url, {
       headers: {
-        ...this.baseHeaders,
+        ...(await this.requestHeaders()),
         ...opts?.headers,
       },
       signal: fetchTimeoutSignal(this.timeout),
@@ -67,7 +74,7 @@ export abstract class HttpCaller {
     return await fetch(url, {
       method: 'POST',
       body,
-      headers: { ...this.baseHeaders, ...headers },
+      headers: { ...(await this.requestHeaders()), ...headers },
       signal: fetchTimeoutSignal(timeout ?? this.timeout),
     });
   }
@@ -107,7 +114,7 @@ export abstract class HttpCaller {
     return await fetch(url, {
       method: 'PUT',
       body,
-      headers: { ...this.baseHeaders, ...headers },
+      headers: { ...(await this.requestHeaders()), ...headers },
       signal: fetchTimeoutSignal(this.timeout),
     });
   }

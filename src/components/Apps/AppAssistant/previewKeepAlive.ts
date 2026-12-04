@@ -32,6 +32,7 @@ export const VIEWER_BRIDGE_TYPES: ReadonlySet<string> = new Set([
   'OPEN_IMAGE_UPLOAD',
   'OPEN_IMAGE_PICKER',
   'OPEN_MEDIA_UPLOAD',
+  'OPEN_MEDIA_UPLOAD_BATCH',
   'SET_USER_CHECKPOINT',
   'APP_STORAGE_SET',
   'APP_STORAGE_DELETE',
@@ -45,10 +46,13 @@ export const VIEWER_BRIDGE_TYPES: ReadonlySet<string> = new Set([
   'SET_COLLECTION_FOLLOW',
   'SET_ENTITY_REACTION',
   'PUBLISH_GENERATION_OUTPUTS',
+  'PERSIST_GENERATION_SOURCE',
   'CREATE_POST_FROM_APP',
   'RUN_TRAINING',
   'RUN_CONFIRMED_STEP',
   'PREPARE_TRAINING_DATASET',
+  'OPEN_REMIX_PREVIEW',
+  'SUBMIT_REMIX_APP',
   // The SDK's own report of input inside the frame (pointer, key, wheel, focus), at most one a
   // minute: the one signal for work in the app that makes no request.
   'VIEWER_ACTIVITY',

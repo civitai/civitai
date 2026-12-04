@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Queues from '~/server/redis/queues';
 import type * as NsfwLevels from '~/server/services/nsfwLevels.service';
-import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 
 const {
@@ -10,14 +9,12 @@ const {
   mockPreviewComFaceIntent,
   mockPreviewTextScanNsfw,
   mockUpdateModelNsfwLevels,
-  mockBust,
 } = vi.hoisted(() => ({
   mockPreviewTextScanNsfw: vi.fn(),
   mockAddToQueue: vi.fn(),
   mockCheckoutQueue: vi.fn(),
   mockPreviewComFaceIntent: vi.fn(),
   mockUpdateModelNsfwLevels: vi.fn(),
-  mockBust: vi.fn(),
 }));
 
 vi.mock('~/server/redis/queues', async (importOriginal) => ({
@@ -34,10 +31,6 @@ vi.mock('~/server/services/nsfwLevels.service', async (importOriginal) => ({
   ...(await importOriginal<typeof NsfwLevels>()),
   updateModelNsfwLevels: mockUpdateModelNsfwLevels,
 }));
-vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelVersionService>()),
-  bustPublicModelResponseCache: mockBust,
-}));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -47,8 +40,11 @@ import {
   COM_FACE_RECHECK_GAVE_UP,
   COM_FACE_RECHECK_MAX_DELAY_MS,
   COM_FACE_RECHECK_WINDOW_MS,
+  faceLossNotice,
+  faceLossRescan,
   processComFaceRechecks,
   queueComFaceRecheck,
+  rescanTextAfterFaceLoss,
 } from '~/server/services/model-com-face-recheck.service';
 
 const db = dbMock.dbWrite;
@@ -154,7 +150,6 @@ describe('the .com face listing re-check', () => {
       data: expect.objectContaining({ activity: 'removeComFace', entityId: MODEL_ID }),
     });
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(mockBust).toHaveBeenCalledWith(MODEL_ID);
     expect(counts.removed).toBe(1);
     // Rated as .com shows them: the stored version names and trigger words.
     const text = (mockPreviewTextScanNsfw.mock.calls[0][0] as { fields: { text: string }[] }).fields
@@ -231,16 +226,106 @@ describe('the .com face listing re-check', () => {
   it('clears the cover and records the removal in one transaction', async () => {
     arrange({ fresh: [MODEL_ID] });
     mockPreviewTextScanNsfw.mockResolvedValue(rated(R));
-    const tx = { $executeRaw: vi.fn(async () => 1), modActivity: { create: vi.fn() } };
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      $queryRaw: vi.fn(async () => []),
+      modActivity: { create: vi.fn() },
+    };
     db.$transaction.mockImplementationOnce((async (fn: (client: typeof tx) => unknown) =>
       fn(tx)) as never);
 
     await processComFaceRechecks(NOW);
 
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    // The removal, then the scan verdict its face held back, rated in the same transaction.
+    const statements = tx.$executeRaw.mock.calls.map((call: unknown[]) => {
+      const [first] = call as [{ sql?: string } | readonly string[]];
+      return Array.isArray(first) ? first.join('?') : (first as { sql: string }).sql;
+    });
+    expect(statements[0]).toMatch(/SET "sfwCoverImageId" = NULL/);
+    const flip = tx.$executeRaw.mock.calls.find((call: unknown[]) => {
+      const [first] = call as [readonly string[]];
+      return Array.isArray(first) && first.join('?').includes('SET nsfw = TRUE');
+    });
+    expect(flip).toBeDefined();
+    expect(flip).toContain(MODEL_ID);
     expect(tx.modActivity.create).toHaveBeenCalledTimes(1);
     expect(db.$executeRaw).not.toHaveBeenCalled();
     expect(db.modActivity.create).not.toHaveBeenCalled();
+  });
+
+  describe("the owner's rating notice after a removal", () => {
+    const realSend = faceLossNotice.send;
+    const send = vi.fn();
+    beforeEach(() => {
+      send.mockReset();
+      faceLossNotice.send = send as never;
+    });
+    afterEach(() => {
+      faceLossNotice.send = realSend;
+    });
+    /** A removal whose held-verdict flip writes `flipped` rows; reports when it committed. */
+    function removal(flipped: number) {
+      let committed = false;
+      const tx = {
+        $executeRaw: vi.fn(async (strings: unknown) =>
+          Array.isArray(strings) && strings.join('?').includes('SET nsfw = TRUE') ? flipped : 1
+        ),
+        $queryRaw: vi.fn(async () => [
+          { name: 'LoRA', userId: 99, meta: { comFaceHeldVerdict: { at: 'h', level: R } } },
+        ]),
+        modActivity: { create: vi.fn() },
+      };
+      db.$transaction.mockImplementationOnce((async (fn: (client: typeof tx) => unknown) => {
+        const result = await fn(tx);
+        committed = true;
+        return result;
+      }) as never);
+      return () => committed;
+    }
+
+    it('tells the owner once, after commit, when the held verdict rates the model', async () => {
+      arrange({ fresh: [MODEL_ID] });
+      mockPreviewTextScanNsfw.mockResolvedValue(rated(R));
+      const committed = removal(1);
+      let committedWhenSent: boolean | undefined;
+      let levelRefreshedWhenSent: boolean | undefined;
+      send.mockImplementation(async () => {
+        committedWhenSent = committed();
+        levelRefreshedWhenSent = mockUpdateModelNsfwLevels.mock.calls.length > 0;
+      });
+
+      await processComFaceRechecks(NOW);
+
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith([
+        expect.objectContaining({ entityId: MODEL_ID, userId: 99, level: R }),
+      ]);
+      expect(committedWhenSent).toBe(true);
+      // After the level refresh: a slow notice must not keep the old level listed.
+      expect(levelRefreshedWhenSent).toBe(true);
+    });
+
+    it('still tells the owner when the level refresh after the removal throws', async () => {
+      arrange({ fresh: [MODEL_ID] });
+      mockPreviewTextScanNsfw.mockResolvedValue(rated(R));
+      removal(1);
+      mockUpdateModelNsfwLevels.mockRejectedValueOnce(new Error('level refresh failed'));
+
+      await processComFaceRechecks(NOW).catch(() => undefined);
+
+      expect(mockUpdateModelNsfwLevels).toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends nothing when the held verdict does not rate it', async () => {
+      arrange({ fresh: [MODEL_ID] });
+      mockPreviewTextScanNsfw.mockResolvedValue(rated(R));
+      removal(0);
+
+      await processComFaceRechecks(NOW);
+
+      expect(send).not.toHaveBeenCalled();
+    });
   });
 
   it('logs the listing intent verdict on a clean version rating', async () => {
@@ -250,7 +335,6 @@ describe('the .com face listing re-check', () => {
     const counts = await processComFaceRechecks(NOW);
 
     expectFaceKept();
-    expect(mockBust).not.toHaveBeenCalled();
     expect(counts.recorded).toBe(1);
     // The check's reason is kept for moderators (`intent` stubs it as 'stub').
     expect(intentLogs()).toEqual([
@@ -487,7 +571,6 @@ describe('the .com face listing re-check', () => {
 
     expect(mockPreviewComFaceIntent).not.toHaveBeenCalled();
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(mockBust).toHaveBeenCalledWith(MODEL_ID);
   });
 
   it('saves the retry before retiring the fresh edit it read', async () => {
@@ -522,6 +605,41 @@ describe('the .com face listing re-check', () => {
 
     expect(finished.skipped).toBe(1);
     expect(db.keyValue.deleteMany).toHaveBeenCalledWith({ where: { key: KEY } });
+  });
+
+  /** The JobQueue rows written: [entityId, entityType, type] each. */
+  const levelJobs = () =>
+    db.$executeRaw.mock.calls
+      .filter(([sql]) => JSON.stringify(sql).includes('INSERT INTO \\"JobQueue\\"'))
+      .map(([, ...values]) => values.flatMap((v) => (v as { values?: unknown[] }).values ?? [v]));
+
+  it('queues the level for the nsfw-level job when the refresh after a removal throws', async () => {
+    arrange({ waiting: [{ since: ago(60_000), attempt: 1, nextAt: NOW.toISOString() }] });
+    db.model.findUnique.mockResolvedValue({
+      ...withFace,
+      sfwCoverImageId: null,
+      meta: { comFaceRemoved: { at: ago(60_000), sfwCoverImageId: COVER_ID, reason: 'detected' } },
+    } as never);
+    mockUpdateModelNsfwLevels.mockRejectedValueOnce(new Error('level service down'));
+
+    await processComFaceRechecks(NOW);
+
+    expect(levelJobs()).toEqual([[MODEL_ID, 'Model', 'UpdateNsfwLevel']]);
+    // The re-check retry stays too: the level job is a second way back, not a replacement.
+    expect(db.keyValue.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('queues no level job when the refresh after a removal works (control)', async () => {
+    arrange({ waiting: [{ since: ago(60_000), attempt: 1, nextAt: NOW.toISOString() }] });
+    db.model.findUnique.mockResolvedValue({
+      ...withFace,
+      sfwCoverImageId: null,
+      meta: { comFaceRemoved: { at: ago(60_000), sfwCoverImageId: COVER_ID, reason: 'detected' } },
+    } as never);
+
+    await processComFaceRechecks(NOW);
+
+    expect(levelJobs()).toEqual([]);
   });
 
   it('keeps going past a model whose bookkeeping throws, and queues that edit again', async () => {
@@ -596,6 +714,45 @@ describe('the .com face listing re-check', () => {
     expect(counts.gaveUp).toBe(0);
     expect(intentLogs()).toEqual([]);
     expect(db.keyValue.deleteMany).toHaveBeenCalledWith({ where: { key: KEY } });
+  });
+});
+
+describe('the text rescan after a face loss', () => {
+  const realLoad = faceLossRescan.loadSubmit;
+  const scan = vi.fn();
+  beforeEach(() => {
+    scan.mockReset();
+    faceLossRescan.loadSubmit = (async () => ({ scanEntityInBackground: scan })) as never;
+  });
+  afterEach(() => {
+    faceLossRescan.loadSubmit = realLoad;
+  });
+
+  it('forces a text rescan of a model the re-check takes off .com', async () => {
+    arrange({ fresh: [MODEL_ID] });
+    mockPreviewTextScanNsfw.mockResolvedValue(rated(R));
+    await processComFaceRechecks(NOW);
+    expect(coverCleared()).toBe(true);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledWith({ entityType: 'Model', entityId: MODEL_ID, force: true });
+  });
+
+  it('forces none when the face stays (control)', async () => {
+    arrange({ fresh: [MODEL_ID] });
+    await processComFaceRechecks(NOW);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('never throws when the scan cannot be started', async () => {
+    faceLossRescan.loadSubmit = (async () => {
+      throw new Error('import failed');
+    }) as never;
+    await expect(rescanTextAfterFaceLoss(MODEL_ID)).resolves.toBeUndefined();
+    scan.mockImplementation(() => {
+      throw new Error('scan threw');
+    });
+    faceLossRescan.loadSubmit = (async () => ({ scanEntityInBackground: scan })) as never;
+    await expect(rescanTextAfterFaceLoss(MODEL_ID)).resolves.toBeUndefined();
   });
 });
 

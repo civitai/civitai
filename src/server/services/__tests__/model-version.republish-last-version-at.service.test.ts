@@ -186,7 +186,7 @@ describe('a future-dated publish of a version', () => {
   it('leaves a live version live', async () => {
     const original = dbMock.dbWrite.$queryRaw.getMockImplementation();
     dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
-      strings.join('?').includes('SELECT status FROM "ModelVersion"')
+      strings.join('?').includes('SELECT status, availability FROM "ModelVersion"')
         ? [{ status: 'Published' }]
         : []) as never);
     try {

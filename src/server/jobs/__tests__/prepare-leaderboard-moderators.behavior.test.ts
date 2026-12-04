@@ -39,6 +39,7 @@ vi.mock('~/server/jobs/job', () => ({
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import {
   clickhouseLeaderboardPopulation,
   leaderboardJobs,
@@ -92,7 +93,7 @@ beforeAll(async () => {
     CREATE TABLE "User" (
       id INT PRIMARY KEY, "isModerator" BOOLEAN DEFAULT false,
       "excludeFromLeaderboards" BOOLEAN NOT NULL DEFAULT false,
-      "deletedAt" TIMESTAMP, "bannedAt" TIMESTAMP, "mutedAt" TIMESTAMP
+      "deletedAt" TIMESTAMP, "bannedAt" TIMESTAMP, "mutedAt" TIMESTAMP, meta jsonb
     );
     CREATE TABLE "Leaderboard" (id TEXT PRIMARY KEY, public BOOLEAN NOT NULL);
     CREATE TABLE "LeaderboardResult" (
@@ -119,6 +120,20 @@ describe('moderators are kept off public leaderboards without the exclusion flag
       { userId: PLAIN, position: 1 },
       { userId: PLAIN_LOW, position: 2 },
     ]);
+  });
+
+  it('Postgres boards: a participation-banned account is off the public board, still on a non-public one', async () => {
+    await q(
+      `UPDATE "User" SET meta = '{"contestBanDetails":{"bannedAt":"2026-11-28T00:00:00.000Z"}}' WHERE id = ${PLAIN_LOW}`
+    );
+    try {
+      await pgBoard('public-board');
+      await pgBoard('mod-only-board');
+      expect((await board('public-board')).map((r) => r.userId)).toEqual([PLAIN]);
+      expect((await board('mod-only-board')).map((r) => r.userId)).toContain(PLAIN_LOW);
+    } finally {
+      await q(`UPDATE "User" SET meta = NULL`);
+    }
   });
 
   // The live 'writer' board is this shape: a bare SELECT with no CTE, wrapped by the job.
@@ -208,5 +223,18 @@ describe('moderators are kept off public leaderboards without the exclusion flag
       ['mod-only-board', MODERATOR],
       ['public-board', PLAIN],
     ]);
+  });
+});
+
+describe('populateLeaderboard shrink check', () => {
+  it('warns when the date it just populated collapsed against the previous one', async () => {
+    await q(
+      `INSERT INTO "LeaderboardResult" ("leaderboardId", date, "userId", position)
+       SELECT 'public-board', current_date - 1, g, g FROM generate_series(1, 1000) g`
+    );
+    await pgBoard('public-board');
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'leaderboard-shrank', id: 'public-board', count: 2 })
+    );
   });
 });

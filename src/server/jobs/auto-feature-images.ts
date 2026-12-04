@@ -1,6 +1,8 @@
 import { AUTO_FEATURE_JOB_DATE_KEY } from '~/server/common/auto-feature';
+import { notifyModAlert } from '~/server/common/mod-alert';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
+import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { runAutoFeatureImages } from '~/server/services/auto-feature-images.service';
 import { createJob, getJobDate } from './job';
 
@@ -41,7 +43,55 @@ export const autoFeatureImages = createJob('auto-feature-images', '20 * * * *', 
       blockedByRunCap: result.blocked.creatorRun,
       blockedByCreatorCap: result.blocked.creatorWindow,
       blockedByCollectionCap: result.blocked.collectionWindow,
-    }).catch(() => null);
+      payload: {
+        gate: result.gate,
+        excluded: result.excluded,
+        exclusionFlag: result.exclusionFlag,
+        selector: result.selector,
+      },
+    });
 
+  await trackSelectorZeroRuns(result);
   return result;
 });
+
+type RunResult = Awaited<ReturnType<typeof runAutoFeatureImages>>;
+const ZERO_RUNS_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Pages when two live selector runs in a row had candidates and the selector removed every one.
+ * Any other live run resets the count. Runs that skipped (a Qdrant failure is its own
+ * `job-misconfigured` signal), dry runs and killed runs leave it alone; caps or an empty window
+ * picking nothing never count.
+ */
+export async function trackSelectorZeroRuns(
+  result: RunResult,
+  deps = {
+    incr: async () => {
+      const key = REDIS_KEYS.HOMEBLOCKS.AUTO_FEATURE_SELECTOR_ZERO_RUNS;
+      const n = await redis.incrBy(key, 1);
+      await redis.expire(key, ZERO_RUNS_TTL_SECONDS);
+      return n;
+    },
+    reset: () => redis.del(REDIS_KEYS.HOMEBLOCKS.AUTO_FEATURE_SELECTOR_ZERO_RUNS),
+    page: notifyModAlert,
+  }
+) {
+  if (!('picked' in result)) return;
+  const { selector } = result;
+  if (selector.status !== 'ran' || selector.dryRun) return;
+  if (!(selector.before > 0 && selector.after === 0)) {
+    await deps.reset();
+    return;
+  }
+  const n = await deps.incr();
+  if (n !== 2) return;
+  const outcome = await deps.page(
+    'Auto-feature: the curation selector removed every candidate twice',
+    `Two consecutive live auto-feature runs had candidates and the curation selector removed all ` +
+      `of them (last run: ${selector.before} in, ${selector.gateFailed} gate-failed, ` +
+      `${selector.noVector} without a vector, ${selector.preempted} pre-empted).`
+  );
+  if (outcome !== 'delivered')
+    logToAxiom({ type: 'error', name: 'auto-feature-selector-page', outcome });
+}

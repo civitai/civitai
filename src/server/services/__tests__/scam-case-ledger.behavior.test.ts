@@ -16,6 +16,8 @@ const run = (strings: TemplateStringsArray, ...values: unknown[]) => {
 const client = {
   $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) =>
     run(strings, ...values).then((r) => r.rows),
+  $queryRawUnsafe: (sql: string, ...values: unknown[]) =>
+    holder.db.query(sql, values).then((r) => r.rows),
   $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) =>
     run(strings, ...values).then((r) => r.affectedRows ?? 0),
 } as unknown as Prisma.TransactionClient;

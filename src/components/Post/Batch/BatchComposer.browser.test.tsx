@@ -58,9 +58,6 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
   useFeatureFlags: () => ({ batchPostScheduling: true, postPlanner: false }),
 }));
-vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 7, username: 'tester', muted: false, isModerator: false }),
-}));
 vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowsingLevelModule>()),
   useBrowsingLevelDebounced: () => 1,
@@ -147,7 +144,8 @@ async function uploadPosts(count: number, opts: { strict?: boolean } = {}) {
       </StrictMode>
     ) : (
       <BatchComposer />
-    )
+    ),
+    { user: { id: 7, username: 'tester', muted: false, isModerator: false } }
   );
   const files = Array.from(
     { length: count },
@@ -344,6 +342,19 @@ describe('BatchComposer', () => {
     await expect
       .element(page.getByTestId('batch-recognised'))
       .toHaveTextContent(formatDate(original, 'MMM D, h:mm A'));
+  });
+
+  test('several per post splits the images evenly and says so', async () => {
+    await uploadPosts(7);
+    await userEvent.click(page.getByRole('radio', { name: 'Several images per post' }));
+    await userEvent.fill(page.getByTestId('batch-images-per-post'), '5');
+    await expect
+      .element(page.getByTestId('batch-grouping-summary'))
+      .toHaveTextContent('2 posts of 3–4');
+    await userEvent.fill(page.getByTestId('batch-images-per-post'), '7');
+    await expect
+      .element(page.getByTestId('batch-grouping-summary'))
+      .toHaveTextContent('1 post of 7');
   });
 
   describe('review: image order', () => {

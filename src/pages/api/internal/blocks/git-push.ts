@@ -9,6 +9,7 @@ import {
   BlockManifestValidator,
   type AppContext,
 } from '~/server/services/block-manifest-validator.service';
+import { recordAppBlockPush } from '~/server/services/blocks/app-block-push-ledger.service';
 import { userIdForForgejoUsername } from '~/server/services/blocks/dev-git-access.service';
 import { approveCommitRequestId } from '~/server/services/blocks/approve-provenance';
 import {
@@ -25,6 +26,7 @@ import {
   APP_DEVELOPER_TERMS_ACCEPT_PATH,
   AppDeveloperTermsNotAcceptedError,
 } from '~/shared/constants/app-developer-terms.constants';
+import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
 
 /**
  * POST /api/internal/blocks/git-push
@@ -297,6 +299,26 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     return;
   }
 
+  // Every push is recorded before any refusal below: a refused commit stays on main, and the next
+  // request filed for this app is checked against everyone who pushed (app-block-push-ledger).
+  try {
+    await recordAppBlockPush({
+      slug,
+      beforeSha: payload.before ?? null,
+      afterSha: sha,
+      pusherUserId: userIdForForgejoUsername(payload.pusher?.login ?? payload.pusher?.username),
+    });
+  } catch (e) {
+    notifyModsOfWebhookFailure({
+      slug,
+      sha,
+      stage: 'record-push',
+      details: `could not record the push: ${String(e).slice(0, 200)}`,
+    });
+    res.status(500).json({ error: 'Could not record the push' });
+    return;
+  }
+
   // SECURITY (no trust-on-push): `approveRequest` is the ONLY path that may
   // ship new iframe code to a live block. When a moderator approves a publish
   // request it commits the reviewed bundle to civitai-apps/<slug>, stamps the
@@ -403,7 +425,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   }
 
   const appContext: AppContext = {
-    allowedScopes: appBlock.app.allowedScopes ?? 0,
+    allowedScopes: appBlock.app.allowedScopes ?? 0n,
     allowedOrigins: (appBlock.app.allowedOrigins ?? []).map((o: string) => o.toLowerCase()),
   };
   // `strictIssueTrackerLink: false`: a push re-validates the app's manifest, which may carry a
@@ -495,7 +517,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // Every recorded push supersedes the slug's pending request and can start a review build, so
   // bound how many a slug records per window. Past it the commit is told why and nothing is
   // recorded; the next push after the window is recorded as usual.
-  const pushSlot = await takePushReviewSlot(`slug:${slug}`);
+  const pushSlot = await takePushReviewSlot(`slug:${slug}`, null);
   if (!pushSlot.ok) {
     await setCommitStatusSafe({
       slug,
@@ -507,13 +529,17 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
         1
       )} min`,
     });
-    res.setHeader('Retry-After', String(Math.max(pushSlot.retryAfterSeconds, 1)));
-    res.status(429).json({ error: 'Too many pushes recorded for review' });
+    sendAppRateLimited(
+      res,
+      appRateLimitMeta('apps.push-review', pushSlot.retryAfterSeconds),
+      'Too many pushes recorded for review'
+    );
     return;
   }
 
+  let advisories: Awaited<ReturnType<typeof recordPendingFromPush>>['advisories'] = [];
   try {
-    await recordPendingFromPush({
+    const recorded = await recordPendingFromPush({
       slug,
       sha,
       appBlockId: appBlock.id,
@@ -521,6 +547,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       version: reviewVersion,
       pusherUserId: userIdForForgejoUsername(payload.pusher?.login ?? payload.pusher?.username),
     });
+    advisories = recorded.advisories ?? [];
   } catch (e) {
     // A refused permission hook (gate closed, or the pushed file does not match its sha256) is the
     // author's to fix, like a manifest-validation failure: say why on the commit, record nothing.
@@ -534,6 +561,20 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
         description: e.message.slice(0, 240),
       });
       res.status(400).json({ error: 'Storage hook refused', storageHookErrors: e.problems });
+      return;
+    }
+    // A refused extension (outside the extensions cohort, or an approved `extends` changed) is the
+    // author's to fix too.
+    const { isStorageExtendsRefusal } = await import('~/server/services/apps/storage-extends');
+    if (isStorageExtendsRefusal(e)) {
+      await setCommitStatusSafe({
+        slug,
+        sha,
+        state: 'failure',
+        context: 'civitai/manifest-validation',
+        description: e.message.slice(0, 240),
+      });
+      res.status(400).json({ error: 'Storage extends refused', storageExtendsErrors: e.problems });
       return;
     }
     if (e instanceof AppDeveloperTermsNotAcceptedError) {
@@ -577,7 +618,22 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // "Apps build-chain rejected" embed for a normal event) was removed as
   // duplicate noise; `notifyModsOfWebhookFailure` is reserved for the
   // genuine failure stages.
-  res.status(202).json({ ok: true, slug, sha, status: 'pending-review', deployed: false });
+  // A commit that lacks a staff platform update no approved version has shipped is recorded all
+  // the same (a push is never refused for it; the moderator is shown what it left out). The
+  // pusher hears it here, as a warning on the commit.
+  const platformUpdateNote = advisories.find((a) => a.code === 'platform-update-missing');
+  if (platformUpdateNote) {
+    await setCommitStatusSafe({
+      slug,
+      sha,
+      state: 'warning',
+      context: 'civitai/platform-updates',
+      description: platformUpdateNote.message, // setCommitStatus truncates to Forgejo's 140
+    });
+  }
+  res
+    .status(202)
+    .json({ ok: true, slug, sha, status: 'pending-review', deployed: false, advisories });
 });
 
 async function setCommitStatusSafe(args: Parameters<typeof setCommitStatus>[0]): Promise<void> {

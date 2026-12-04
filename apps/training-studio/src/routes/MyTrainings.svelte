@@ -307,7 +307,7 @@
               <TableCell class="whitespace-nowrap px-4 py-2.5">
                 <span class="font-mono text-xs text-dark-2">{r.base}</span>
               </TableCell>
-              <TableCell class="px-4 py-2.5"><RunStateBadge state={r.state} /></TableCell>
+              <TableCell class="px-4 py-2.5"><RunStateBadge state={r.state} waiting={r.waiting} /></TableCell>
               <TableCell class="max-w-[32ch] whitespace-normal px-4 py-2.5 font-mono text-xs text-dark-2">
                 {#if r.state === 'training'}
                   {r.progressPct > 0 ? `${r.progressPct}% · ` : ''}{r.progress}
@@ -340,8 +340,7 @@
             ></a>
           {/if}
 
-          <!-- Badge shares the title's line so the second line gets the full card width: it carries the
-               refund notice on a failed run, which must not be lost to truncation. -->
+          <!-- Badge shares the title's line so the second line gets the full card width. -->
           <div class="border-b border-dark-4 p-3.5">
             <div class="flex items-center gap-3">
               <div
@@ -349,7 +348,7 @@
               >
                 {r.name}
               </div>
-              <RunStateBadge state={r.state} />
+              <RunStateBadge state={r.state} waiting={r.waiting} />
             </div>
             <div class="mt-0.5 break-words font-mono text-xs text-dark-2">
               <span class="font-bold text-dark-0">{r.base}</span>{r.sub ? ` · ${r.sub}` : ''}
@@ -358,20 +357,22 @@
 
           <div class="p-3.5">
             {#if r.state === 'training'}
-              <div
-                class="h-1.5 overflow-hidden rounded-full bg-dark-7"
-                role="progressbar"
-                aria-label="Training progress"
-                aria-valuenow={r.progressPct > 0 ? r.progressPct : undefined}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                {#if r.progressPct > 0}
-                  <div class="h-full bg-buzz" style={`width:${r.progressPct}%`}></div>
-                {:else}
-                  <div class="h-full w-1/3 animate-pulse bg-buzz/60"></div>
-                {/if}
-              </div>
+              {#if !r.waiting}
+                <div
+                  class="h-1.5 overflow-hidden rounded-full bg-dark-7"
+                  role="progressbar"
+                  aria-label="Training progress"
+                  aria-valuenow={r.progressPct > 0 ? r.progressPct : undefined}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  {#if r.progressPct > 0}
+                    <div class="h-full bg-buzz" style={`width:${r.progressPct}%`}></div>
+                  {:else}
+                    <div class="h-full w-1/3 animate-pulse bg-buzz/60"></div>
+                  {/if}
+                </div>
+              {/if}
               <div class="mt-2 font-mono text-xs text-dark-2">{r.progress}</div>
               {#if r.sampleUrls.length > 0 && r.media !== 'audio'}
                 <div class="mt-3"><SampleGrid urls={r.sampleUrls} cols={4} isVideo={r.isVideo} /></div>

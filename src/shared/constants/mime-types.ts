@@ -45,10 +45,28 @@ export type IMAGE_MIME_TYPE = (typeof IMAGE_MIME_TYPE)[number];
  */
 export const ENGINE_INPUT_IMAGE_MIME_TYPE = [MIME_TYPES.png, MIME_TYPES.jpeg, MIME_TYPES.webp];
 export const VIDEO_MIME_TYPE = [MIME_TYPES.mp4, MIME_TYPES.webm];
+/**
+ * The content types the image/video upload routes treat as expected; anything else is logged. Wider than
+ * IMAGE_MIME_TYPE (which feeds the dropzones) only by GIF and the video types.
+ */
+export const UPLOAD_MEDIA_MIME_TYPES: readonly string[] = [
+  ...IMAGE_MIME_TYPE,
+  'image/gif',
+  ...VIDEO_MIME_TYPE,
+];
+export function isUploadMediaMimeType(type: string | undefined): type is string {
+  return !!type && UPLOAD_MEDIA_MIME_TYPES.includes(type);
+}
 export const AUDIO_MIME_TYPE = [MIME_TYPES.mp3, MIME_TYPES.wav];
 export const ZIP_MIME_TYPE = [MIME_TYPES.zip, MIME_TYPES.xZipCompressed, MIME_TYPES.xZipMultipart];
 
+/** `.mp3`, `.wav`: the extensions whose MIME type is mapped to audio. */
+export const AUDIO_FILE_EXTENSIONS = Object.entries(MIME_TYPES)
+  .filter(([, mime]) => MEDIA_TYPE[mime] === MediaType.audio)
+  .map(([ext]) => `.${ext}`);
+
 export function getMimeTypeFromExt(ext: string) {
+  if (!Object.hasOwn(MIME_TYPES, ext)) return undefined;
   return MIME_TYPES[ext as keyof typeof MIME_TYPES];
 }
 

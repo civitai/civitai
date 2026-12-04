@@ -34,7 +34,8 @@ vi.mock('~/server/services/report.service', async (importOriginal) => ({
   createReport,
 }));
 
-const { MAX_UNSCORED_ATTEMPTS, runCrucibleThemeReview, themeActions, themeVerdict } = await import(
+const { MAX_UNSCORED_ATTEMPTS } = await import('~/server/services/crucible-theme-review-config');
+const { runCrucibleThemeReview, themeActions, themeVerdict } = await import(
   '~/server/services/crucible-theme-review'
 );
 
@@ -127,6 +128,18 @@ describe('runCrucibleThemeReview', () => {
       expect.objectContaining({ entryId: 1 })
     );
     expect(acceptCrucibleEntry).not.toHaveBeenCalled();
+  });
+
+  it('leaves a passing entry to the accept sweep while an enforce starting-image check holds it', async () => {
+    scoreTheme(PASS);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ ...entry(1), startingImageMode: 'enforce' }]);
+
+    await runCrucibleThemeReview();
+
+    expect(acceptCrucibleEntry).not.toHaveBeenCalled();
+    expect([...(hashes.values().next().value?.values() ?? [])]).toEqual([
+      expect.stringContaining('"done":true'),
+    ]);
   });
 
   it('accepts a passing entry once, and reviews it no more', async () => {

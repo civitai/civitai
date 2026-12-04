@@ -65,8 +65,8 @@ function postHas(versions: Record<number, ReturnType<typeof model>>, name = 'lor
   );
 }
 
-const coversFor = (browsingLevel = allBrowsingLevelsFlag, user = owner) =>
-  getPostResourceCovers({ id: POST_ID, user, browsingLevel });
+const coversFor = (browsingLevel = allBrowsingLevelsFlag, user = owner, asOwner = true) =>
+  getPostResourceCovers({ id: POST_ID, user, browsingLevel, asOwner });
 
 beforeEach(() => {
   mockFetchCovers.mockReset().mockResolvedValue({
@@ -79,6 +79,13 @@ beforeEach(() => {
 describe('getPostResourceCovers', () => {
   it('serves nothing to a viewer who does not own the post', async () => {
     await expect(coversFor(allBrowsingLevelsFlag, { id: 77 } as never)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockFetchCovers).not.toHaveBeenCalled();
+  });
+
+  it("serves nothing to the owner's narrow-scope key", async () => {
+    await expect(coversFor(allBrowsingLevelsFlag, owner, false)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
     expect(mockFetchCovers).not.toHaveBeenCalled();
@@ -111,6 +118,13 @@ describe('getPostResourceCovers', () => {
       1: { modelVersionId: 1, images: [cached(11, 1, 4)] },
     });
     expect((await coversFor(publicBrowsingLevelsFlag))[1]).toBeNull();
+  });
+
+  it('skips an image rated Blocked even when the level carries that bit', async () => {
+    mockFetchCovers.mockResolvedValue({
+      1: { modelVersionId: 1, images: [cached(11, 1, 32), cached(12, 1, 16)] },
+    });
+    expect((await coversFor(allBrowsingLevelsFlag | 32))[1]?.id).toBe(12);
   });
 
   it('gives a mature model with a .com face only its PG and PG-13 images at a .com level', async () => {

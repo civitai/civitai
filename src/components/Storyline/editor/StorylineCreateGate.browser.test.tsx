@@ -39,7 +39,6 @@ vi.mock('~/providers/FeatureFlagsProvider', async (orig) => ({
   ...(await orig<typeof FeatureFlagsMod>()),
   useFeatureFlags: () => mocks.features,
 }));
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1, muted: false }) }));
 
 // eslint-disable-next-line import/first
 import { PostImageDropzone } from '~/components/Post/EditV2/PostImageDropzone';
@@ -58,7 +57,8 @@ function renderCreateFlow() {
       <div data-testid="post-dropzone">
         <PostImageDropzone />
       </div>
-    </StorylineCreateGate>
+    </StorylineCreateGate>,
+    { user: { id: 1, muted: false } }
   );
 }
 
@@ -86,6 +86,19 @@ describe('the chapter 1 page of a storyline', () => {
     await expect
       .element(page.getByRole('link', { name: 'Open storyline' }))
       .toHaveAttribute('href', '/storylines/4');
+    expect(dropzoneInputs()).toHaveLength(0);
+  });
+
+  test('an owner with a chapter 1 draft is sent to it, with no upload the server would refuse', async () => {
+    mocks.storyline = {
+      data: { ...emptyStoryline, firstChapterDraftPostId: 900 },
+      isLoading: false,
+    };
+    renderCreateFlow();
+
+    await expect
+      .element(page.getByRole('link', { name: 'Continue your chapter 1 draft' }))
+      .toHaveAttribute('href', '/posts/900/edit');
     expect(dropzoneInputs()).toHaveLength(0);
   });
 

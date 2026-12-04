@@ -16,6 +16,8 @@ import type {
   GetAnnouncementsPagedSchema,
   UpsertAnnouncementSchema,
 } from '~/server/schema/announcement.schema';
+import { keysIn } from '~/server/services/image-url-ownership';
+import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { DomainColor } from '~/shared/utils/prisma/enums';
@@ -37,6 +39,10 @@ export async function upsertAnnouncement({
   // value here (clear targeting), only an omitted field means "leave unchanged".
   const targets =
     targetUserIds !== undefined ? await validateTargetUserIds(targetUserIds) : undefined;
+  startUploadBytesCheck({
+    keys: keysIn(data.metadata?.image),
+    site: 'announcement',
+  });
 
   const result = data.id
     ? await dbWrite.announcement.update({ where: { id: data.id }, data })

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
+import { winnersVia } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as PrizeService from '~/server/services/prize.service';
 // Namespace type-imports (erased at compile time, so they are safe above the hoisted vi.mock calls)
 // — the repo forbids inline `typeof import(...)` annotations.
@@ -31,6 +33,7 @@ const {
   mockGenerateWinners,
   mockGetChallengeById,
   mockCreateChallengeWinner,
+  mockCreateChallengeWinners,
   mockCreatePrizes,
   mockCreateBuzzTransactionMany,
   mockGetExistingWinnersForRetry,
@@ -39,11 +42,17 @@ const {
   mockResolveJudgingEngine,
   mockRankField,
   mockSelectWinners,
+  mockClaimChallengeSettlement,
+  mockCompleteChallengeIfClaimHeld,
+  mockReleaseCompletionClaim,
 } = vi.hoisted(() => ({
+  mockClaimChallengeSettlement: vi.fn(),
+  mockCompleteChallengeIfClaimHeld: vi.fn(),
   mockGetJudgedEntries: vi.fn(),
   mockGenerateWinners: vi.fn(),
   mockGetChallengeById: vi.fn(),
   mockCreateChallengeWinner: vi.fn(),
+  mockCreateChallengeWinners: vi.fn(),
   mockCreatePrizes: vi.fn().mockResolvedValue([]),
   mockCreateBuzzTransactionMany: vi.fn().mockResolvedValue(undefined),
   mockGetExistingWinnersForRetry: vi.fn().mockResolvedValue([]),
@@ -56,6 +65,7 @@ const {
   mockResolveJudgingEngine: vi.fn(),
   mockRankField: vi.fn(),
   mockSelectWinners: vi.fn(),
+  mockReleaseCompletionClaim: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock('~/server/events', () => ({
@@ -91,12 +101,18 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', () => ({
 }));
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
+  claimChallengeSettlement: mockClaimChallengeSettlement,
+  completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   claimChallengeForCompletion: vi.fn().mockResolvedValue(true),
+  challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
   closeChallengeCollection: vi.fn().mockResolvedValue(undefined),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: mockCreateChallengeWinners,
   getChallengeById: mockGetChallengeById,
   getChallengeWinners: vi.fn().mockResolvedValue([]),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
+  readCompletionAttempt: vi.fn().mockResolvedValue(1),
+  releaseCompletionClaim: mockReleaseCompletionClaim,
+  COMPLETION_LIVENESS_MS: 40 * 60 * 1000,
   incrementOperationSpent: vi.fn().mockResolvedValue(undefined),
   resolveEventContext: vi.fn().mockResolvedValue(undefined),
   updateChallengeStatus: vi.fn().mockResolvedValue(undefined),
@@ -224,6 +240,8 @@ const challengeRow = {
   id: CHALLENGE_ID,
   title: 'Mod Ended Challenge',
   status: ChallengeStatus.Active,
+  // A moderator ending early: the deadline is still ahead.
+  endsAt: new Date('2999-01-01T00:00:00Z'),
   collectionId: 100,
   source: ChallengeSource.System,
   buzzType: 'yellow',
@@ -312,7 +330,8 @@ function paidAmountsById(): Record<string, number> {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetChallengeMetricsForTest();
-  mockDbWrite.$queryRaw.mockResolvedValue([]);
+  mockCreateChallengeWinners.mockImplementation(winnersVia(mockCreateChallengeWinner));
+  answerSendableImages(mockDbWrite.$queryRaw);
   mockDbWrite.$executeRaw.mockResolvedValue(1);
   mockDbWrite.challenge.update.mockResolvedValue(undefined);
   mockDbWrite.challenge.findUnique.mockResolvedValue({ prizePool: 0, prizeDistribution: null });
@@ -332,6 +351,8 @@ beforeEach(() => {
   });
   mockGetJudgedEntries.mockResolvedValue(JUDGED_ENTRIES);
   mockCreatePrizes.mockResolvedValue([]);
+  mockClaimChallengeSettlement.mockResolvedValue(true);
+  mockCompleteChallengeIfClaimHeld.mockResolvedValue(true);
   // Default: the happy path, one invocation — same as real `withRetries` when nothing throws.
   mockWithRetries.mockImplementation((fn: (remaining: number) => unknown) => fn(3));
   stubUniqueWinnerTable();
@@ -403,6 +424,29 @@ describe('endChallengeAndPickWinners — payout keys on the PERSISTED placement'
       [`challenge-winner-prize-${CHALLENGE_ID}-100-place-2`]: 250,
     });
   });
+});
+
+describe('endChallengeAndPickWinners — a podium another run already wrote (#3842)', () => {
+  it.each([
+    ['claim-lost', /already being completed by another process/],
+    ['winners-exist', /already recorded winners/],
+  ] as const)(
+    'refuses with CONFLICT and pays nothing when the write reports %s',
+    async (reason, message) => {
+      llmWinners([
+        { creatorId: 100, creator: 'alice' },
+        { creatorId: 200, creator: 'bob' },
+      ]);
+      mockCreateChallengeWinners.mockResolvedValueOnce({ written: false, reason });
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: expect.stringMatching(message),
+      });
+      expect(mockCreatePrizes).not.toHaveBeenCalled();
+      expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('endChallengeAndPickWinners — one creator named twice is paid once', () => {
@@ -664,6 +708,53 @@ describe('endChallengeAndPickWinners — hands a comparison engine to the comple
     expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
   });
 
+  describe('a moderator retry of a stuck completion (#3841)', () => {
+    const stuck = (claimedMsAgo: number) => ({
+      ...challengeRow,
+      judgingEngine: 'pairwise-ladder',
+      status: ChallengeStatus.Completing,
+      endsAt: new Date('2026-11-01T00:00:00Z'),
+      metadata: { completingClaimedAt: new Date(Date.now() - claimedMsAgo).toISOString() },
+    });
+
+    it('releases a claim older than the liveness floor and queues the challenge again', async () => {
+      mockResolveJudgingEngine.mockResolvedValue(pairwiseEngine);
+      const row = stuck(2 * 60 * 60 * 1000);
+      mockGetChallengeById.mockResolvedValue(row);
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).resolves.toMatchObject({
+        queued: true,
+      });
+
+      expect(mockReleaseCompletionClaim).toHaveBeenCalledWith(
+        CHALLENGE_ID,
+        row.metadata.completingClaimedAt
+      );
+      // Already ended: the deadline stays where it was.
+      expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
+    });
+
+    it('leaves a claim that may still be running alone', async () => {
+      mockResolveJudgingEngine.mockResolvedValue(pairwiseEngine);
+      mockGetChallengeById.mockResolvedValue(stuck(10 * 60 * 1000));
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+        /already being completed/
+      );
+      expect(mockReleaseCompletionClaim).not.toHaveBeenCalled();
+    });
+
+    it('refuses when another run re-claimed it in between', async () => {
+      mockResolveJudgingEngine.mockResolvedValue(pairwiseEngine);
+      mockGetChallengeById.mockResolvedValue(stuck(2 * 60 * 60 * 1000));
+      mockReleaseCompletionClaim.mockResolvedValueOnce(false);
+
+      await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+        /already being completed/
+      );
+    });
+  });
+
   it('still says "must be Active" for a status that really is a mistake', async () => {
     mockResolveJudgingEngine.mockResolvedValue(pairwiseEngine);
     mockGetChallengeById.mockResolvedValue({
@@ -689,6 +780,279 @@ describe('endChallengeAndPickWinners — hands a comparison engine to the comple
 
     const places = mockCreateChallengeWinner.mock.calls.map((call) => call[0]);
     expect(places.map((p: { userId: number }) => p.userId)).toEqual([200, 100]);
-    expect(mockGetJudgedEntries.mock.calls[0][5]).toBeUndefined();
+    // Every entry, so an emptied place can be refilled from below the cut or a user's next entry.
+    expect(mockGetJudgedEntries.mock.calls[0][5]).toEqual({ limit: Infinity, perUserBest: false });
+  });
+});
+
+describe('endChallengeAndPickWinners — settles once with the completion job', () => {
+  const twoWinners = () =>
+    llmWinners([
+      { creatorId: 200, creator: 'bob' },
+      { creatorId: 100, creator: 'alice' },
+    ]);
+
+  it('records the payout after the winner rows and before paying', async () => {
+    twoWinners();
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    expect(mockClaimChallengeSettlement).toHaveBeenCalledWith(
+      expect.objectContaining({ challengeId: CHALLENGE_ID, kind: 'payout' })
+    );
+    const claimed = mockClaimChallengeSettlement.mock.invocationCallOrder[0];
+    expect(mockCreateChallengeWinner.mock.invocationCallOrder.at(-1)!).toBeLessThan(claimed);
+    expect(claimed).toBeLessThan(mockCreatePrizes.mock.invocationCallOrder[0]);
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('pays nothing when the completion job settled the challenge first', async () => {
+    twoWinners();
+    // The cron took the claim over (or recorded a refund) while the moderator's request ran.
+    mockClaimChallengeSettlement.mockResolvedValue(false);
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+      /already being completed/
+    );
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
+  });
+
+  it('refuses, writing nothing, when a completion run already recorded a refund', async () => {
+    const helpers = await import('~/server/games/daily-challenge/challenge-helpers');
+    twoWinners();
+    mockDbWrite.challenge.findUnique.mockResolvedValueOnce({ metadata: { settlement: 'refund' } });
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringMatching(/being refunded/),
+    });
+    expect(vi.mocked(helpers.claimChallengeForCompletion)).not.toHaveBeenCalled();
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockDbWrite.challenge.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses, writing nothing, once refused closes reached the cap', async () => {
+    const helpers = await import('~/server/games/daily-challenge/challenge-helpers');
+    const { CLOSE_REFUSAL_CAP } = await import(
+      '~/server/games/daily-challenge/challenge-sendable-field'
+    );
+    twoWinners();
+    mockDbWrite.challenge.findUnique.mockResolvedValueOnce({
+      metadata: { closeRefusals: CLOSE_REFUSAL_CAP },
+    });
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringMatching(/complete with no winners/),
+    });
+    expect(vi.mocked(helpers.claimChallengeForCompletion)).not.toHaveBeenCalled();
+    expect(mockCreateChallengeWinners).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+  });
+
+  it('never places or pays a pick withheld after review; the next entrant moves up', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [2] });
+    twoWinners(); // bob (image 2) first, then alice
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    expect(mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.place])).toEqual([
+      [100, 1],
+      [300, 2],
+    ]);
+    expect(paidExternalIds().sort()).toEqual([
+      `challenge-winner-prize-${CHALLENGE_ID}-100-place-1`,
+      `challenge-winner-prize-${CHALLENGE_ID}-300-place-2`,
+    ]);
+  });
+
+  it("refills a withheld pick with that entrant's next sendable entry when it ranks next", async () => {
+    // alice's best (1) is withheld after review; her second entry (4) outranks carol.
+    mockGetJudgedEntries.mockResolvedValue([
+      { imageId: 1, userId: 100, username: 'alice', summary: 'a1', score: 10 },
+      { imageId: 4, userId: 100, username: 'alice', summary: 'a2', score: 9.5 },
+      { imageId: 2, userId: 200, username: 'bob', summary: 'b', score: 9 },
+      { imageId: 3, userId: 300, username: 'carol', summary: 'c', score: 8 },
+    ]);
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1] });
+    twoWinners(); // bob first, then alice
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    expect(
+      mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.imageId, row.place])
+    ).toEqual([
+      [200, 2, 1],
+      [100, 4, 2],
+    ]);
+    expect(paidExternalIds().sort()).toEqual([
+      `challenge-winner-prize-${CHALLENGE_ID}-100-place-2`,
+      `challenge-winner-prize-${CHALLENGE_ID}-200-place-1`,
+    ]);
+  });
+
+  it('refuses, placing nothing, when every pick and entry is withheld; the refusal is counted', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2, 3] });
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
+    const counted = mockDbWrite.$queryRaw.mock.calls.some(
+      ([query]: unknown[]) =>
+        Array.isArray(query) && (query as string[]).join('').includes('closeRefusals')
+    );
+    expect(counted).toBe(true);
+  });
+
+  it('places the next sendable entrant below the shortlist when the whole shortlist is withheld', async () => {
+    const utils = await import('~/server/games/daily-challenge/daily-challenge.utils');
+    const config = await utils.getChallengeConfig();
+    vi.mocked(utils.getChallengeConfig).mockResolvedValueOnce({ ...config, finalReviewAmount: 2 });
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2] });
+    mockGenerateWinners.mockResolvedValue({
+      process: 'recap',
+      outcome: 'carol wins',
+      model: 'test-model',
+      usage: {},
+      winners: [],
+    });
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    // Only the published recap ran; there was nobody to judge.
+    expect(mockGenerateWinners).toHaveBeenCalledTimes(1);
+    expect(mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.place])).toEqual([
+      [300, 1],
+    ]);
+    expect(paidExternalIds()).toEqual([`challenge-winner-prize-${CHALLENGE_ID}-300-place-1`]);
+  });
+
+  it('writes no winner rows once its claim was revoked', async () => {
+    const helpers = await import('~/server/games/daily-challenge/challenge-helpers');
+    vi.mocked(helpers.challengeClaimStillHeld).mockResolvedValueOnce(false);
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+      /already being completed/
+    );
+    expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
+  });
+
+  it('places the top sendable entrants when every judge pick names nobody', async () => {
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm',
+      model: 'test-model',
+      usage: {},
+      winners: [{ creatorId: 999, creator: 'ghost', reason: 'unknown' }],
+    });
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    expect(mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.place])).toEqual([
+      [100, 1],
+      [200, 2],
+      [300, 3],
+    ]);
+    expect(paidExternalIds().length).toBe(3);
+  });
+
+  it('ends a refused early End now, so the completion job takes it', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [1, 2, 3] });
+    mockGetChallengeById.mockResolvedValue({
+      ...challengeRow,
+      endsAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(mockDbWrite.challenge.update).toHaveBeenCalledWith({
+      where: { id: CHALLENGE_ID },
+      data: { endsAt: expect.any(Date) },
+    });
+  });
+
+  it('counts a refused ranking, ends it now and refuses, placing nothing', async () => {
+    const { CloseRefusedError } = await import(
+      '~/server/games/daily-challenge/challenge-sendable-field'
+    );
+    mockRankField.mockRejectedValueOnce(new CloseRefusedError('withheld entries decide it', 2));
+    mockGetChallengeById.mockResolvedValue({
+      ...challengeRow,
+      endsAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    twoWinners();
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringMatching(/withheld entries would decide the ranking/),
+    });
+    const counted = mockDbWrite.$queryRaw.mock.calls.some(
+      ([query]: unknown[]) =>
+        Array.isArray(query) && (query as string[]).join('').includes('closeRefusals')
+    );
+    expect(counted).toBe(true);
+    const [{ data }] = mockDbWrite.challenge.update.mock.calls.at(-1)!;
+    expect(data.endsAt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(mockCreateChallengeWinners).not.toHaveBeenCalled();
+    expect(mockCreatePrizes).not.toHaveBeenCalled();
+    expect(mockClaimChallengeSettlement).not.toHaveBeenCalled();
+  });
+
+  it('publishes a recap naming only the final placements when a pick is withheld', async () => {
+    answerSendableImages(mockDbWrite.$queryRaw, { withheld: [2] });
+    mockGenerateWinners.mockResolvedValueOnce({
+      process: 'llm',
+      outcome: 'bob wins',
+      model: 'test-model',
+      usage: {},
+      winners: [
+        { creatorId: 200, creator: 'bob', reason: 'best' },
+        { creatorId: 100, creator: 'alice', reason: 'second' },
+      ],
+    });
+    mockGenerateWinners.mockResolvedValueOnce({
+      process: 'llm',
+      outcome: 'alice wins',
+      model: 'test-model',
+      usage: {},
+      winners: [],
+    });
+
+    await endChallengeAndPickWinners(CHALLENGE_ID);
+
+    const completion = mockCompleteChallengeIfClaimHeld.mock.calls.at(-1)?.[0] as {
+      metadata: { completionSummary: { outcome?: string } };
+    };
+    expect(completion.metadata.completionSummary.outcome).toBe('alice wins');
+    const decided = mockGenerateWinners.mock.calls[1][0].decidedWinners as { creatorId: number }[];
+    expect(decided.map((winner) => winner.creatorId)).toEqual([100, 300]);
+    const pool = mockGenerateWinners.mock.calls[1][0].entries as { creator: string }[];
+    expect(pool.map((entry) => entry.creator)).not.toContain('bob');
+    // Nor did the judge picking the winners see it.
+    const judged = mockGenerateWinners.mock.calls[0][0].entries as { creator: string }[];
+    expect(judged.map((entry) => entry.creator)).not.toContain('bob');
+  });
+
+  it('writes Completed only under its own claim', async () => {
+    twoWinners();
+    mockCompleteChallengeIfClaimHeld.mockResolvedValue(false);
+
+    await expect(endChallengeAndPickWinners(CHALLENGE_ID)).rejects.toThrow(
+      /already being completed/
+    );
+    expect(mockDbWrite.challenge.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'Completed' }) })
+    );
   });
 });

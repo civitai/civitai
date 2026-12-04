@@ -7,7 +7,7 @@ import { withController } from '~/libs/form/hoc/withController';
 import { getDisplayName } from '~/utils/string-helpers';
 import type { ResourceSelectOptions, ResourceSelectSource } from './resource-select.types';
 import type { GenerationResource } from '~/shared/types/generation.types';
-import { ResourceSelectHandler } from '~/components/ImageGeneration/GenerationForm/generation.utils';
+import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
 import clsx from 'clsx';
 
 export type ResourceSelectMultipleProps = {
@@ -171,3 +171,72 @@ const InputResourceSelectMultiple = withController(ResourceSelectMultiple, ({ fi
   value: field.value,
 }));
 export default InputResourceSelectMultiple;
+
+// Not in generation.utils: the resource-select modal reaches generation.utils, and this opens that
+// modal (docs/dev/import-cycles.md).
+function ResourceSelectHandler(options?: ResourceSelectOptions) {
+  const types = [...(options?.resources ?? [])?.map((x) => x.type)];
+  const baseModels = [
+    ...new Set(
+      (options?.resources ?? [])?.flatMap((x) => [
+        ...(x.baseModels ?? []),
+        ...(x.partialSupport ?? []),
+      ])
+    ),
+  ];
+
+  async function select({
+    title,
+    selectSource = 'generation',
+    excludedIds = [],
+  }: {
+    title?: React.ReactNode;
+    selectSource?: ResourceSelectSource;
+    excludedIds?: number[];
+  }) {
+    return new Promise<GenerationResource | void>((res, rej) => {
+      openResourceSelectModal({
+        title,
+        options: { ...options, excludeIds: [...(options?.excludeIds ?? []), ...excludedIds] },
+        selectSource,
+        onClose: () => res(),
+        onSelect: (resource) => {
+          if (
+            selectSource === 'generation' &&
+            !resource.canGenerate &&
+            resource.substitute?.canGenerate
+          ) {
+            res({ ...resource, ...resource.substitute });
+          } else {
+            res(resource);
+          }
+        },
+      });
+    });
+  }
+
+  function hasMatch(data: GenerationResource) {
+    let match = true;
+    if (types.length && !types.includes(data.model.type)) match = false;
+    else if (baseModels.length && !baseModels.includes(data.baseModel)) match = false;
+    return match;
+  }
+
+  function getValues(data: GenerationResource[] | null) {
+    if (!data) return null;
+    return types ? data.filter(hasMatch) : data;
+  }
+
+  function getValue(data: GenerationResource | null) {
+    if (!data) return null;
+    return hasMatch(data) ? data : null;
+  }
+
+  return {
+    types,
+    baseModels,
+    select,
+    getValues,
+    getValue,
+  };
+}

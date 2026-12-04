@@ -21,7 +21,6 @@ import type { MigrationMutationOp } from '~/server/services/apps/storage-schema-
 import {
   applyMigrationOps,
   checkStorageMigrations,
-  isFieldDisallowed,
 } from '~/server/services/apps/storage-schema-migrations';
 import type {
   AppStorageCollectionSchema,
@@ -135,24 +134,29 @@ export function isAdditive(
  * those are translated, in their declared order:
  *   - `default` and `rename` mean the same in both: fill a missing field; move a present field to
  *     an absent one.
- *   - `remove`: the store removes only a value the new schema refuses, the proposal's step
- *     unconditionally. They agree where the new schema refuses the field outright (a removed
- *     property), and only there is it translated. A `remove` covering a narrowing of a field the
- *     schema still allows is left out: a body whose value fits is then kept whole, and one whose
- *     value does not fails `@v{n+1}` and is not migrated, which never drops a valid value.
+ *   - `remove` is the proposal's step: delete the field, whatever its value (unconditional, as
+ *     the registry migrations proposal defines it). Every `remove` of the plan is translated, a
+ *     `remove` covering a narrowing of a field the new schema still allows included, so the chain
+ *     the store serves through ({@link applyMajorChain}) and the `x-migrateFrom` the registry
+ *     adapter publishes are the same list, applied the same way.
+ *   - `erase` is a `remove` step: served, it hides the field exactly as `remove` does. The
+ *     proposal has no erase step; the purge of the stored values is the store's own
+ *     (`storage-erase-run.service.ts`), so a registry consumer sees a `remove`.
  *   - `acknowledge` changes nothing (the store refuses a violating document on its next write),
  *     so it has no step: a body that still violates the narrowing fails `@v{n+1}` after the
  *     steps, and the proposal says such a body is not migrated.
+ *
+ * (The in-place migration run does not use these steps: it applies the plan's ops through
+ * `applyMigrationOps`, whose `remove` keeps a value the new schema accepts, because it reaches a
+ * document hours after approve and must not undo a write made under the new schema. The chain
+ * needs no such guard: it is applied only to a body stamped with an older major.)
  */
-export function migrateSteps(
-  ops: readonly MigrationMutationOp[],
-  newSchema: AppStorageCollectionSchema | undefined
-): MigrateStep[] {
+export function migrateSteps(ops: readonly MigrationMutationOp[]): MigrateStep[] {
   const steps: MigrateStep[] = [];
   for (const op of ops) {
     if (op.op === 'default') steps.push({ op: 'default', path: op.path, value: op.value });
     else if (op.op === 'rename') steps.push({ op: 'rename', from: op.from, to: op.to });
-    else if (isFieldDisallowed(newSchema, op.path)) steps.push({ op: 'remove', path: op.path });
+    else steps.push({ op: 'remove', path: op.path });
   }
   return steps;
 }
@@ -239,7 +243,7 @@ export function deriveCollectionMajors(steps: readonly ManifestStep[]): MajorDer
         state.majors[state.majors.length - 1] = now.schema;
       } else {
         state.majors.push(now.schema);
-        state.migrations.push(migrateSteps(planFor(name), now.schema));
+        state.migrations.push(migrateSteps(planFor(name)));
       }
       state.declared = true;
       state.last = now;
@@ -283,6 +287,72 @@ export function manifestHistory(
   ];
 }
 
+/** An app's enforced manifest (`app_blocks.manifest`) and the revision of the row it came from. */
+export type EnforcedManifest = {
+  manifest: unknown;
+  /** `app_blocks.updated_at` as an ISO string; null when unknown, which disables the cut. */
+  revision: string | null;
+};
+
+/** `Date#toISOString`'s shape, what `enforcedManifestOf` writes. */
+const ISO_REVISION = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * A revision as epoch milliseconds; null when there is none or it is not an ISO timestamp. The
+ * shape is checked first: `Date.parse` accepts far more than ISO (it reads `'rev-1'` as a date).
+ */
+export function revisionTime(revision: string | null): number | null {
+  if (revision === null || !ISO_REVISION.test(revision)) return null;
+  const ms = Date.parse(revision);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * The approvals the enforced manifest at `revision` came after: those reviewed at or before it,
+ * and those with no `reviewedAt` (rows from before approve stamped it). An unknown revision keeps
+ * every approval.
+ *
+ * Why the cut is exact: approve writes a version's `reviewedAt` and then, in the same transaction,
+ * the `app_blocks` row (`finaliseOnsiteApprove`); the new manifest itself was written earlier,
+ * by `approveRequest`'s own `app_blocks` write. So every approval the enforced manifest came after has `reviewedAt <=
+ * updated_at`, and any later one has `reviewedAt` after it. Without the cut, a manifest read just
+ * before an approve and a history read just after it put the newer version BEFORE the enforced
+ * one, which then reads as a revert and mints a major that does not exist. The cut compares two
+ * clocks (each written by the approving process), so it assumes their skew is below the time
+ * between two approvals of one app.
+ */
+export function approvedAsOf(
+  approved: readonly ApprovedManifest[],
+  revision: string | null
+): ApprovedManifest[] {
+  const at = revisionTime(revision);
+  if (at === null) return [...approved];
+  return approved.filter((r) => r.reviewedAt === null || r.reviewedAt.getTime() <= at);
+}
+
+/**
+ * 🔴 THE approved history as of the enforced manifest's revision: the approvals that manifest came
+ * after ({@link approvedAsOf}), in review order, then the manifest itself ({@link
+ * manifestHistory}). Every derivation of the majors a SERVED read or a stamp depends on goes
+ * through here: the write stamp and the serve-time chain (`doc-store-schema-major.ts`), the erase
+ * purge's target (`storage-erase-run.service.ts`), the record export's schema claims
+ * (`doc-store-viewer-usage.service.ts`) and the registry adapter's schemas, releases and document
+ * streams (`registry-adapter/entities.ts`, `registry-adapter/doc-streams.ts`).
+ *
+ * The cut is half of what makes the derivation exact: it drops approvals newer than the head. The
+ * other half is the read, which must not MISS an approval the head came after; the cut cannot
+ * restore one. The site's callers read the history from the primary (`readApprovedHistory` in
+ * `doc-store-schema-major.ts`). The registry adapter has no primary connection: it reads the head
+ * first and the history after it, which is exact only while both reads see one replica's state
+ * (`registry-adapter/catalog-source.ts`).
+ */
+export function manifestHistoryAsOf(
+  approved: readonly ApprovedManifest[],
+  head: EnforcedManifest
+): ManifestStep[] {
+  return manifestHistory(approvedAsOf(approved, head.revision), head.manifest);
+}
+
 /**
  * Each collection the enforced manifest declares, with its current major: the major a document
  * written now is written under. A collection the enforced manifest does not declare (or one whose
@@ -297,11 +367,13 @@ export function currentCollectionMajors(derivation: MajorDerivation): ReadonlyMa
  * `collection`): each major's steps in turn, from `from + 1` through `to`, under that major's
  * schema. Returns a new body; `data` is not changed. `from === to` returns a copy unchanged.
  *
- * The steps are applied with the store's semantics (`applyMigrationOps`): `default` fills only a
- * missing field, `rename` moves only a present field to an absent one, and `remove` deletes only
- * a value the major's schema refuses, which for a translated `remove` (a property that schema no
- * longer allows, {@link migrateSteps}) is every value. So the chain is idempotent per major and
- * never touches a body already in the newer shape.
+ * The steps are the published ones ({@link migrateSteps}), applied as the registry proposal
+ * defines them (`applyMigrationOps` with `remove: 'present'`): `default` fills only a missing
+ * field, `rename` moves only a present field to an absent one, and `remove` deletes the field
+ * whenever it is present (unconditionally). So the chain is idempotent per major. It is NOT a no-op on a body
+ * already in the newer shape (a `remove` of a field the newer schema still allows drops it), so a
+ * caller must pass the major the body was WRITTEN under (the stamp a write of
+ * `DocCollection.schemaMajor` left on the document), never a guess.
  *
  * Forward only. A read path returns a migrated body only where it calls this; any other read
  * returns the stored body.
@@ -325,7 +397,7 @@ export function applyMajorChain(
   let body = structuredClone(data);
   for (let major = from + 1; major <= to; major++) {
     const steps = collection.migrations[major - 1] ?? [];
-    body = applyMigrationOps(body, steps, collection.majors[major - 1]) ?? body;
+    body = applyMigrationOps(body, steps, collection.majors[major - 1], 'present') ?? body;
   }
   return body;
 }

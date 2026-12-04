@@ -56,7 +56,7 @@ const SFW = 1 | 2;
 const ALL_SELECTABLE = 1 | 2 | 4 | 8 | 16;
 const nsfwUser = { id: 5, showNsfw: true, browsingLevel: ALL_SELECTABLE };
 
-const req = { headers: {} };
+const req = { headers: { host: 'example.test' } };
 const cache = { edgeTTL: 0 };
 
 function callerFor(user: typeof nsfwUser | undefined, canViewNsfw: boolean | undefined) {

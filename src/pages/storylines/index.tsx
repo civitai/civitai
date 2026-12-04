@@ -15,6 +15,8 @@ import {
 import { STORYLINES_URL } from '~/components/Storyline/storyline-routes';
 import { useIntroDismissed } from '~/hooks/useIntroDismissed';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { StorylineFeedFilters } from '~/components/Storyline/StorylineFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -61,4 +63,7 @@ function StorylinesPage() {
   );
 }
 
-export default Page(StorylinesPage, { InnerLayout: FeedLayout });
+export default Page(StorylinesPage, {
+  InnerLayout: FeedLayout,
+  subNav: <SubNav2 filters={<StorylineFeedFilters ml="auto" />} />,
+});

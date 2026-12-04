@@ -290,8 +290,10 @@ describe('getBountyEntryFilteredFiles', () => {
     ]);
     dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: ENTRY_ID, awardedUnitAmount: 0 }]);
   }
-  const urls = async (viewer: { userId?: number; isModerator?: boolean }) =>
-    (await getBountyEntryFilteredFiles({ id: ENTRY_ID, ...viewer })).map((f) => f.url);
+  const urls = async (viewer: { userId?: number; isModerator?: boolean; ownerView?: boolean }) =>
+    (await getBountyEntryFilteredFiles({ id: ENTRY_ID, ownerView: true, ...viewer })).map(
+      (f) => f.url
+    );
 
   it.each([
     ['the author', { userId: AUTHOR }],
@@ -320,6 +322,30 @@ describe('getBountyEntryFilteredFiles', () => {
       { id: 1, name: 'a', url: 'https://storage.example.com/u/1', sizeKB: 1, metadata: CLEARED },
     ]);
     expect(await urls({ userId: SUPPORTER })).toEqual(['https://storage.example.com/u/1']);
+  });
+
+  describe('a benefactors-only file', () => {
+    const PAID = 'https://storage.example.com/u/9';
+    beforeEach(() => {
+      entryFiles();
+      dbMock.dbRead.file.findMany.mockResolvedValue([
+        { id: 9, name: 'p', url: PAID, sizeKB: 1, metadata: { ...CLEAN, benefactorsOnly: true } },
+      ]);
+    });
+
+    it('reaches the entry author only with the owner view', async () => {
+      dbMock.dbRead.bountyBenefactor.findUnique.mockResolvedValue(null);
+      expect(await urls({ userId: AUTHOR })).toEqual([PAID]);
+      expect(await urls({ userId: AUTHOR, ownerView: false })).toEqual([null]);
+    });
+
+    it('still reaches a benefactor who paid for it on a scoped key', async () => {
+      dbMock.dbRead.bountyBenefactor.findUnique.mockResolvedValue({
+        awardedToId: ENTRY_ID,
+        currency: 'BUZZ',
+      } as never);
+      expect(await urls({ userId: SUPPORTER, ownerView: false })).toEqual([PAID]);
+    });
   });
 
   it('serves a blocked file while the check is off', async () => {

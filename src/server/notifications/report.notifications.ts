@@ -3,6 +3,7 @@ import { createNotificationProcessor } from '~/server/notifications/base.notific
 import { EntityType } from '~/shared/utils/prisma/enums';
 import type { OrphanedAppealOutcome } from '~/shared/utils/appeal';
 import { LOCK_REVIEW_KIND, lockReviewRulingMessage } from '@civitai/shared/lock-review';
+import { APPEAL_KEPT_FOR_REVIEW_NOTE } from '@civitai/shared/rule-hold-review';
 import {
   isSiteAppealCategory,
   siteAppealDecisionText,
@@ -109,17 +110,18 @@ export const reportNotifications = createNotificationProcessor({
         return {
           message: lockReviewRulingMessage(
             details.status === 'Approved',
-            Array.isArray(details.unlocked) ? details.unlocked : []
+            Array.isArray(details.unlocked) ? details.unlocked : [],
+            { reason: details.reason, resolvedAt: details.resolvedAt }
           ),
-          url: `/models/${details.entityId}`,
+          url: details.url ?? `/models/${details.entityId}`,
         };
       return {
         message: `Your appeal regarding your ${
           details.entityType
         } has been ${details.status.toLowerCase()}${
           details.resolvedMessage ? `: ${details.resolvedMessage}.` : '.'
-        }`,
-        url: `${entityUrlMap[details.entityType as EntityType]}/${details.entityId}`,
+        }${details.keptForReview ? ` ${APPEAL_KEPT_FOR_REVIEW_NOTE}` : ''}`,
+        url: details.url ?? `${entityUrlMap[details.entityType as EntityType]}/${details.entityId}`,
       };
     },
   },

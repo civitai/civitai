@@ -15,7 +15,8 @@ const ALLOWED = [
   'src/components/CommentsV3/CommentItem.tsx',
   'src/components/CreatorCard/CreatorCard.tsx',
   'src/components/CreatorCard/CreatorCardSimple.tsx',
-  'src/components/Profile/ProfileSidebar.tsx',
+  // The profile sidebar's avatar (also drawn by its previews in profile edit and the shop).
+  'src/components/Profile/ProfileSidebarHead.tsx',
 ].sort();
 
 describe('showcase hat call sites', () => {
@@ -24,7 +25,7 @@ describe('showcase hat call sites', () => {
       .filter((d) => d.isFile() && d.name.endsWith('.tsx') && !d.name.includes('.test.'))
       .map((d) => join(d.parentPath, d.name).split('\\').join('/'))
       .filter((f) => /\bwithShowcaseHat\b/.test(readFileSync(f, 'utf8')))
-      .filter((f) => f !== 'src/components/UserAvatar/UserAvatar.tsx')
+      .filter((f) => f !== 'src/components/UserAvatar/UserAvatarBase.tsx')
       .sort();
     expect(files).toEqual(ALLOWED);
   });

@@ -1,17 +1,21 @@
 import { createHash } from 'node:crypto';
+import { modelNotTakenDownWhere } from '~/server/utils/model-withheld';
+import { TRAINING_DATA_MAX_RATED_ENTRIES } from '~/server/services/training-data-rating';
 import type { WorkflowStepTemplate } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import type { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { blobAir, uploadConsumerBlob } from '~/server/services/orchestrator/consumer-blob-scan';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker';
-import { ModelModifier, ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
+import { ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
 
 /**
  * The virus scan for a Training Data zip. The zip is copied to the orchestrator as a consumer blob
@@ -42,7 +46,7 @@ export class TrainingDataSourceUnreadable extends Error {
 }
 
 /** The zip's download url. A lookup that does not answer in time is a transient failure. */
-async function resolveSource(fileId: number, url: string) {
+export async function resolveTrainingDataSource(fileId: number, url: string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const { url: sourceUrl } = await Promise.race([
@@ -80,14 +84,21 @@ export async function submitTrainingDataScan(
   { fileId, modelVersionId, url }: TrainingDataScanTarget,
   op?: string
 ) {
-  if (!isProd && !env.ORCHESTRATOR_ACCESS_TOKEN) return false;
+  if (!isProd && !isSystemOrchestratorConfigured()) return false;
 
-  await dbWrite.modelFile.update({
+  const stamped = await dbWrite.modelFile.update({
     where: { id: fileId },
     data: { scanRequestedAt: new Date() },
+    select: { metadata: true },
   });
+  // A Studio dataset's rating is the archive's; any other zip is rated from its entries.
+  const rate = !(
+    stamped?.metadata &&
+    typeof stamped.metadata === 'object' &&
+    'datasetArchive' in stamped.metadata
+  );
 
-  const sourceUrl = await resolveSource(fileId, url);
+  const sourceUrl = await resolveTrainingDataSource(fileId, url);
   const answered = new AbortController();
   const noAnswer = setTimeout(() => answered.abort(), SOURCE_RESPONSE_TIMEOUT_MS);
   const source = await fetch(sourceUrl, {
@@ -133,6 +144,15 @@ export async function submitTrainingDataScan(
           metadata,
           input: { model: air },
         } as WorkflowStepTemplate,
+        ...(rate
+          ? [
+              {
+                $type: 'archiveExtraction',
+                name: 'extract',
+                input: { sourceUrl: air, maxEntries: TRAINING_DATA_MAX_RATED_ENTRIES },
+              } as WorkflowStepTemplate,
+            ]
+          : []),
       ],
       callbacks: [
         {
@@ -163,7 +183,7 @@ export async function trainingDataObjectUnchanged({
 }): Promise<boolean> {
   if (typeof etag !== 'string' || !etag || typeof size !== 'number' || !(size > 0)) return false;
   try {
-    const sourceUrl = await resolveSource(fileId, url);
+    const sourceUrl = await resolveTrainingDataSource(fileId, url);
     const res = await fetch(sourceUrl, {
       headers: { Range: 'bytes=0-0' },
       signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
@@ -207,7 +227,7 @@ async function submitTrainingDataScanOutcome(
       op,
       fileId: target.fileId,
       modelVersionId: target.modelVersionId,
-    }).catch(() => undefined);
+    });
     return unreadable ? 'unreadable' : 'failed';
   }
 }
@@ -231,8 +251,7 @@ const pendingTrainingDataWhere: Prisma.ModelFileWhereInput = {
       deletedAt: null,
       tosViolation: false,
       status: { notIn: [ModelStatus.Deleted, ModelStatus.UnpublishedViolation] },
-      // `mode` is nullable, and `not` alone would skip every model without one.
-      OR: [{ mode: null }, { mode: { not: ModelModifier.TakenDown } }],
+      ...modelNotTakenDownWhere,
     },
   },
 };
@@ -354,9 +373,9 @@ const HEAL_MAX_UNREADABLE = 24;
 const zipKey = <Prefix extends string>(prefix: Prefix, file: PendingZip) =>
   `${prefix}:${file.id}:${createHash('sha1').update(file.url).digest('hex').slice(0, 16)}` as const;
 const healAttemptsKey = (file: PendingZip) =>
-  zipKey(REDIS_SYS_KEYS.TRAINING_DATA_SCAN.HEAL_ATTEMPTS, file);
+  zipKey(REDIS_KEYS.TRAINING_DATA_SCAN.HEAL_ATTEMPTS, file);
 const healUnreadableKey = (file: PendingZip) =>
-  zipKey(REDIS_SYS_KEYS.TRAINING_DATA_SCAN.HEAL_UNREADABLE, file);
+  zipKey(REDIS_KEYS.TRAINING_DATA_SCAN.HEAL_UNREADABLE, file);
 
 export const HEAL_OP = 'self-heal';
 
@@ -375,15 +394,17 @@ export async function uncountUnconfirmedResubmit({
   workflowId: string;
 }) {
   const zip = { id: fileId, url, modelVersionId: 0 };
-  const once = `${REDIS_SYS_KEYS.TRAINING_DATA_SCAN.HEAL_TAKEN_BACK}:${workflowId}` as const;
+  const once = `${REDIS_KEYS.TRAINING_DATA_SCAN.HEAL_TAKEN_BACK}:${workflowId}` as const;
   try {
-    if ((await sysRedis.incrBy(once, 1)) !== 1) return;
-    await sysRedis.expire(once, HEAL_ATTEMPTS_TTL_SECONDS);
+    if ((await redis.incrBy(once, 1)) !== 1) return;
+    await redis.expire(once, HEAL_ATTEMPTS_TTL_SECONDS);
     const accepted = healAttemptsKey(zip);
-    if ((await sysRedis.decrBy(accepted, 1)) < 0) await sysRedis.incrBy(accepted, 1);
+    if ((await redis.decrBy(accepted, 1)) < 0) await redis.incrBy(accepted, 1);
+    // A DECRBY on a missing key creates it with no TTL, so the count would never expire.
+    await redis.expire(accepted, HEAL_ATTEMPTS_TTL_SECONDS);
     const unreadable = healUnreadableKey(zip);
-    await sysRedis.incrBy(unreadable, 1);
-    await sysRedis.expire(unreadable, HEAL_ATTEMPTS_TTL_SECONDS);
+    await redis.incrBy(unreadable, 1);
+    await redis.expire(unreadable, HEAL_ATTEMPTS_TTL_SECONDS);
   } catch {
     // An uncounted take-back only brings the give-up one resubmit nearer.
   }
@@ -417,8 +438,8 @@ export async function healStalledTrainingDataScans() {
       let accepted: number;
       let unreadable: number;
       try {
-        accepted = Number((await sysRedis.get(healAttemptsKey(file))) ?? 0);
-        unreadable = Number((await sysRedis.get(healUnreadableKey(file))) ?? 0);
+        accepted = Number((await redis.get(healAttemptsKey(file))) ?? 0);
+        unreadable = Number((await redis.get(healUnreadableKey(file))) ?? 0);
       } catch {
         // Without a count the cap can't be kept; it is tried again once its claim is an hour old.
         return false;
@@ -450,7 +471,7 @@ export async function healStalledTrainingDataScans() {
         name: 'training-data-scan-gave-up',
         fileId: file.id,
         reason,
-      }).catch(() => undefined);
+      });
       return false;
     },
     onSubmitted: async (file, outcome) => {
@@ -463,8 +484,7 @@ export async function healStalledTrainingDataScans() {
       if (!key) return;
       if (outcome === 'unreadable') unreadableRuns++;
       try {
-        await sysRedis.incrBy(key, 1);
-        await sysRedis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS);
+        await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
       } catch {
         // An uncounted resubmit only allows one more.
       }
@@ -476,6 +496,6 @@ export async function healStalledTrainingDataScans() {
       type: 'warning',
       name: 'training-data-scan-heal-submit-failed',
       count: failed.length - unreadableRuns,
-    }).catch(() => undefined);
+    });
   return { picked: claimed.length, submitted, failed, gaveUp };
 }

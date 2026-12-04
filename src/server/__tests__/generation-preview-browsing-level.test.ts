@@ -51,21 +51,24 @@ describe('getRequestBrowsingLevel', () => {
       getRequestBrowsingLevel({
         features: { canViewNsfw } as Parameters<typeof getRequestBrowsingLevel>[0]['features'],
         user: user ?? undefined,
+        req: { headers: { host: 'example.test' } },
       } as Parameters<typeof getRequestBrowsingLevel>[0])
     ).toBe(expected);
   });
 
   it('an unresolved flag (sparse undefined) is treated as the SFW domain', () => {
     expect(
-      getRequestBrowsingLevel({ features: {}, user: nsfwUser } as unknown as Parameters<
-        typeof getRequestBrowsingLevel
-      >[0])
+      getRequestBrowsingLevel({
+        features: {},
+        user: nsfwUser,
+        req: { headers: { host: 'example.test' } },
+      } as unknown as Parameters<typeof getRequestBrowsingLevel>[0])
     ).toBe(SFW);
   });
 });
 
 function makeReq(query: Record<string, string>) {
-  return { method: 'GET', headers: {}, query } as unknown as NextApiRequest;
+  return { method: 'GET', headers: { host: 'example.test' }, query } as unknown as NextApiRequest;
 }
 function makeRes() {
   const res = {
@@ -122,13 +125,13 @@ describe.each(routes)(
 );
 
 describe('/api/generation/data media viewer', () => {
-  it('passes the caller and flags, and never a crawler header the client sent', async () => {
+  it('passes the caller, flags and host, and never a crawler header the client sent', async () => {
     const flags = { canViewNsfw: true };
     mockSession.mockResolvedValue({ user: nsfwUser });
     mockFeatureFlagsLazy.mockReturnValue(flags);
     const req = {
       ...makeReq({ type: 'image', id: '1' }),
-      headers: { 'x-civitai-verified-bot': 'googlebot' },
+      headers: { host: 'civitai.red', 'x-civitai-verified-bot': 'googlebot' },
     } as unknown as NextApiRequest;
 
     await (generationDataHandler as unknown as Handler)(req, makeRes());
@@ -136,6 +139,28 @@ describe('/api/generation/data media viewer', () => {
     const { mediaViewer } = mockGetGenerationData.mock.calls[0][0];
     expect(mediaViewer.user).toBe(nsfwUser);
     expect(mediaViewer.features).toBe(flags);
-    expect(mediaViewer.req.headers).toEqual({});
+    expect(mediaViewer.req.headers).toStrictEqual({ host: 'civitai.red' });
+  });
+
+  it("forwards the request's credential, so a token is judged as a token", async () => {
+    const credential = {
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      tokenScope: 2n,
+    };
+    mockSession.mockImplementation(async ({ req }: { req: { context?: unknown } }) => {
+      req.context = credential;
+      return { user: nsfwUser };
+    });
+    mockFeatureFlagsLazy.mockReturnValue({ canViewNsfw: false });
+
+    await (generationDataHandler as unknown as Handler)(
+      makeReq({ type: 'image', id: '1' }),
+      makeRes()
+    );
+
+    const { mediaViewer } = mockGetGenerationData.mock.calls[0][0];
+    expect(mediaViewer).toMatchObject(credential);
   });
 });

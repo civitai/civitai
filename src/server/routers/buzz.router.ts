@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   claimDailyBoostRewardHandler,
   completeStripeBuzzPurchaseHandler,
@@ -54,7 +55,7 @@ export const buzzRouter = router({
     .use(
       // Each page is a multi-second ClickHouse scan, so paging is far cheaper to
       // abuse than the export it shares a data source with.
-      rateLimit({ limit: 120, period: 3600 })
+      rateLimit(usageLimits('account.buzz-transaction-reads'))
     )
     .input(getUserBuzzTransactionsMultiSchema)
     .query(getUserTransactionsMultiHandler),

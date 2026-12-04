@@ -109,11 +109,13 @@ describe('addSimpleImagePostHandler', () => {
     mocks.validateContestCollectionEntry.mockRejectedValue(
       new TRPCError({
         code: 'BAD_REQUEST',
-        message: 'You are banned from participating in contests',
+        message: "You can't take part in contests or events on this account.",
       })
     );
 
-    await expect(addSimpleImagePostHandler({ input, ctx })).rejects.toThrow(/banned/);
+    await expect(addSimpleImagePostHandler({ input, ctx })).rejects.toThrow(
+      /take part in contests/
+    );
 
     expect(mocks.createPost).not.toHaveBeenCalled();
     expect(mocks.addPostImage).not.toHaveBeenCalled();
@@ -160,7 +162,11 @@ describe('addSimpleImagePostHandler', () => {
     );
     expect(mocks.bulkSaveItems).not.toHaveBeenCalled();
     expect(mocks.deletePost).toHaveBeenCalledTimes(1);
-    expect(mocks.deletePost).toHaveBeenCalledWith({ id: NEW_POST_ID, isModerator: false });
+    expect(mocks.deletePost).toHaveBeenCalledWith({
+      id: NEW_POST_ID,
+      isModerator: false,
+      actor: { system: 'add-simple-image-post-rollback' },
+    });
   });
 
   it('deletes with moderator context when a moderator is refused', async () => {
@@ -172,7 +178,11 @@ describe('addSimpleImagePostHandler', () => {
 
     await expect(addSimpleImagePostHandler({ input, ctx: modCtx })).rejects.toThrow('no');
 
-    expect(mocks.deletePost).toHaveBeenCalledWith({ id: NEW_POST_ID, isModerator: true });
+    expect(mocks.deletePost).toHaveBeenCalledWith({
+      id: NEW_POST_ID,
+      isModerator: true,
+      actor: { system: 'add-simple-image-post-rollback' },
+    });
   });
 
   it('still surfaces the original refusal when the rollback fails', async () => {

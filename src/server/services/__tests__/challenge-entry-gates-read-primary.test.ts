@@ -34,6 +34,7 @@ vi.mock('@civitai/db', () => ({
   loadDbEnv: vi.fn(() => ({})),
 }));
 vi.mock('~/server/db/pgDb', () => ({ pgDbReadLong: {}, pgDbRead: {}, pgDbWrite: {} }));
+vi.mock('~/server/db/datapacketDb', () => ({ datapacketDbRead: {} }));
 vi.mock('~/server/db/db-lag-helpers', () => ({
   getDbWithoutLag: vi.fn(),
   preventReplicationLag: vi.fn(),
@@ -267,13 +268,15 @@ describe('contest ban', () => {
       meta: { contestBanDetails: { bannedAt: '2026-10-01T00:00:00.000Z' } },
     });
 
-    await expect(entry()).rejects.toThrow('You are banned from participating in contests');
+    await expect(entry()).rejects.toThrow(
+      "You can't take part in contests or events on this account."
+    );
     expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: USER_ID } })
     );
   });
 
   it('does not refuse an unbanned user for the ban', async () => {
-    await expect(entry()).rejects.not.toThrow('banned from participating');
+    await expect(entry()).rejects.not.toThrow("can't take part in contests");
   });
 });

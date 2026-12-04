@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as Constants from '~/server/common/constants';
 
 /**
  * App Store Listings (W13) — P2a unified store READ PATH tests.
@@ -35,7 +36,10 @@ vi.mock('~/server/db/client', () => ({ dbRead: mockDbRead, dbWrite: mockDbRead }
 // getEdgeUrl → identity so URL fields assert against the stored key.
 vi.mock('~/client-utils/edge-url', () => ({ getEdgeUrl: (src: string) => src }));
 vi.mock('~/env/server', () => ({ env: { APPS_DOMAIN: 'civit.ai' } }));
-vi.mock('~/server/common/constants', () => ({ CacheTTL: { hour: 3600, sm: 180 } }));
+vi.mock('~/server/common/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof Constants>()),
+  CacheTTL: { hour: 3600, sm: 180 },
+}));
 // queryCache → passthrough to the mocked $queryRaw (no Redis in unit tests).
 vi.mock('~/server/utils/cache-helpers', () => ({
   // 🔴 BOTH EXPORTS. `app-listing.service` now imports `bustCacheTag` as well as
@@ -296,7 +300,7 @@ describe('cursor encode/decode', () => {
   });
 
   it('a current cursor carries the version and round-trips', () => {
-    const c = encodeListingCursor('0000000005', 'apl_9');
+    const c = encodeListingCursor('0000000005', 'apl_9') ?? '';
     expect(Buffer.from(c, 'base64url').toString('utf8').startsWith(VER)).toBe(true);
     expect(decodeListingCursor(c).cursorSortKey).toBe('0000000005');
   });
@@ -310,6 +314,8 @@ describe('projectListingCard — public allowlist (no internal leaks)', () => {
         'category',
         'contentRating',
         'coverUrl',
+        // A video cover's playable rendition; null for an image cover (the still is `coverUrl`).
+        'coverVideoUrl',
         'creator',
         'iconUrl',
         'id',
@@ -532,6 +538,9 @@ describe('projectListingDetail — public allowlist + gallery', () => {
     const detail = projectListingDetail(hydratedRow() as never);
     expect(Object.keys(detail).sort()).toEqual(
       [
+        // The submitting GitHub Actions run, public repositories only. `null` from the
+        // projection; `getListingDetail` fills it from the no-type columns.
+        'actionsRunSource',
         'category',
         // App Listing COLLABORATORS: the PUBLIC BYLINE (accepted + displayed seats),
         // projected through the SAME {id, username, image} allowlist as `creator`.
@@ -547,6 +556,7 @@ describe('projectListingDetail — public allowlist + gallery', () => {
         'connectScopes',
         'contentRating',
         'coverUrl',
+        'coverVideoUrl',
         'creator',
         'description',
         // Fork opt-in + provenance. `forkOf` is viewer-scoped: the parent's name/slug are
@@ -887,18 +897,27 @@ describe('listAvailableListings — query building + pagination', () => {
     expect(capturedValues()).toContain('games');
   });
 
-  it('maturity gate hides r/x when not red-capable', async () => {
+  it('maturity gate hides r/x/xxx when not red-capable', async () => {
     await listAvailableListings({ kind: 'all', sort: 'newest', limit: 20 }, { redCapable: false });
-    expect(capturedSql()).toMatch(/content_rating.*NOT IN \('r', 'x'\)/i);
+    expect(capturedSql()).toMatch(/content_rating.*NOT IN \('r', 'x', 'xxx'\)/i);
   });
 
-  // R and X also need their own browsing-level bits now; PG|PG13|R|X (15) allows both.
-  it('maturity gate is a no-op (TRUE) on a red-capable host for a viewer with R and X', async () => {
+  // R, X and XXX each need their own browsing-level bit; PG|PG13|R|X (15) allows R and X only.
+  it('maturity gate hides only xxx on a red-capable host for a viewer with R and X', async () => {
     await listAvailableListings(
       { kind: 'all', sort: 'newest', limit: 20 },
       { redCapable: true, viewerBrowsingLevel: 15 }
     );
     expect(capturedSql()).not.toMatch(/content_rating.*NOT IN/i);
+    expect(capturedSql()).toMatch(/content_rating\), ''\) <> 'xxx'/i);
+  });
+
+  it('maturity gate is a no-op on a red-capable host for a viewer with R, X and XXX', async () => {
+    await listAvailableListings(
+      { kind: 'all', sort: 'newest', limit: 20 },
+      { redCapable: true, viewerBrowsingLevel: 31 }
+    );
+    expect(capturedSql()).not.toMatch(/al\.content_rating\), ''\) (<>|NOT IN)/i);
   });
 
   it('sort=popular orders by install count DESC (no Bayesian fragment)', async () => {

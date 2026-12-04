@@ -245,7 +245,7 @@ worth distinguishing whenever a load CTA appears on a model page.
 `Training Data`, format `Other`, scanned, with `usageControl = 'Generation'`.
 
 They are FLUX, Flux.1 Kontext, Flux.2, Grok Imagine, Google Imagen 4, Kling Video, Nano Banana,
-ChatGPT Images / GPT-image-1, Qwen Image (API), Seedance, Seedream, Sora 2, Vidu Video and
+ChatGPT Images / GPT-image-1, 1.5 and 2 (no longer offered in the generator since 2026-12-02), Qwen Image (API), Seedance, Seedream, Sora 2, Vidu Video and
 Wan 2.2 / 2.5 / 2.7 — several carrying "(API)" in the model name. **17 are ecosystem defaults.**
 
 All 36 are `Published`, none is POI, none is private, and **all 36 are covered and in use in the
@@ -504,7 +504,7 @@ read the new view) was dropped with it: the swap shipped without either.
 ### B — search
 
 [models.search-index.ts](../../src/server/search-index/models.search-index.ts) and
-[models-update.ts](../../src/pages/api/mod/search/models-update.ts) derive an indexed `canGenerate`
+[models-update.ts](../../src/server/api-routes/mod/search/models-update.ts) derive an indexed `canGenerate`
 from `covered`. After the swap, search advertises every one of them as generatable — with no
 indication that many need a paid load first. Load state in search was deliberately deferred, so
 this widens exactly the surface that has no way to express the difference.
@@ -522,8 +522,8 @@ re-checks the same rule through `versionGeneratableFor()`. Both fields collapse 
 
 ### C — display
 
-`model.controller`, `model-version.controller`, `model.selector`, `modelVersion.selector`,
-`generation.selector` and `AutocompleteSearch/renderItems/models.tsx` render a badge or a Generate
+`model.controller`, `model-version.controller`, `model.selector`, `modelVersion.selector` and
+`AutocompleteSearch/renderItems/models.tsx` render a badge or a Generate
 button — mostly correct after the change, since that is where the load CTA belongs.
 
 **`/api/v1/model-versions/mini/[id]`'s `covered` is flag-gated like everything else**

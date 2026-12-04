@@ -9,6 +9,7 @@ import type * as MediaPreprocessors from '~/utils/media-preprocessors';
 import type * as Notifications from '~/utils/notifications';
 import type * as DeviceHelpers from '~/utils/device-helpers';
 import type * as ApplicationError from '~/utils/application-error';
+import type { TrackedFile } from '~/components/FileUpload/FileUploadProvider';
 
 /**
  * The post editor offers the Files fallback for a dropped file whose read fails later on, but only
@@ -22,18 +23,29 @@ const mocks = vi.hoisted(() => ({
   uploadToS3: vi.fn(),
   showErrorNotification: vi.fn(),
   images: [] as unknown[],
+  post: { id: 1 } as { id: number } | null,
+  params: {} as Record<string, unknown>,
+  createPost: vi.fn(),
+  files: [] as TrackedFile[],
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof TrpcMod>()), trpc: makeTrpcProxy() };
+  return {
+    ...(await importOriginal<typeof TrpcMod>()),
+    trpc: makeTrpcProxy({
+      'post.create': {
+        useMutation: () => ({ isPending: false, mutate: mocks.createPost, reset: vi.fn() }),
+      },
+    }),
+  };
 });
 
 vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
   ...(await orig<typeof PostEditProviderMod>()),
   usePostEditStore: (selector: (state: unknown) => unknown) =>
-    selector({ post: { id: 1 }, images: mocks.images, setImages: vi.fn() }),
-  usePostEditParams: () => ({}),
+    selector({ post: mocks.post, images: mocks.images, setImages: vi.fn() }),
+  usePostEditParams: () => mocks.params,
 }));
 
 vi.mock('~/components/Post/showCreatePostError', async (orig) => ({
@@ -41,11 +53,9 @@ vi.mock('~/components/Post/showCreatePostError', async (orig) => ({
   useShowCreatePostError: () => vi.fn(),
 }));
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1, muted: false }) }));
-
 vi.mock('~/hooks/useS3Upload', () => ({
   useS3Upload: () => ({
-    files: [],
+    files: mocks.files,
     uploadToS3: mocks.uploadToS3,
     resetFiles: vi.fn(),
     removeFile: vi.fn(),
@@ -76,6 +86,8 @@ vi.mock('~/utils/application-error', async (orig) => ({
 import { PostImageDropzone } from '~/components/Post/EditV2/PostImageDropzone';
 // eslint-disable-next-line import/first
 import { POST_IMAGE_LIMIT } from '~/server/common/constants';
+// eslint-disable-next-line import/first
+import { orchestratorMediaTransmitter } from '~/store/post-image-transmitter.store';
 
 const PICK_MESSAGE =
   "Your phone's photo picker gave us a file we can't open. Choose it from Files instead.";
@@ -108,11 +120,12 @@ function dropzoneInput() {
   });
 }
 
-function renderDropzone() {
+function renderDropzone(props: { showProgress?: boolean } = {}) {
   renderWithProviders(
     <div data-testid="post-dropzone">
-      <PostImageDropzone />
-    </div>
+      <PostImageDropzone {...props} />
+    </div>,
+    { user: { id: 1, muted: false } }
   );
 }
 
@@ -182,6 +195,19 @@ describe('PostImageDropzone — a pick over the post limit', () => {
     expect(fullReads.map((read) => read.mock.calls.length)).toEqual([1, 1, 0]);
   });
 
+  test('counts uploads still in flight against the limit', async () => {
+    mocks.images = Array.from({ length: POST_IMAGE_LIMIT - 2 }, (_, i) => ({
+      type: 'added',
+      data: { id: i, url: `u${i}` },
+    }));
+    renderDropzone();
+    await chooseFiles(dropzoneInput(), [imageFile('first-0.jpg'), imageFile('first-1.jpg')]);
+    await vi.waitFor(() => expect(mocks.uploadToS3).toHaveBeenCalledTimes(2));
+    await expect
+      .element(page.getByText(`${POST_IMAGE_LIMIT} / ${POST_IMAGE_LIMIT} files`, { exact: true }))
+      .toBeVisible();
+  });
+
   test('shows how many of the post limit are used', async () => {
     mocks.images = Array.from({ length: POST_IMAGE_LIMIT - 2 }, (_, i) => ({
       type: 'added',
@@ -195,4 +221,144 @@ describe('PostImageDropzone — a pick over the post limit', () => {
       )
       .toBeVisible();
   });
+});
+
+// A 1x1 PNG: it loads, so the tile keeps it as an image.
+const SOURCE_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+describe('PostImageDropzone — items on their way to the post', () => {
+  beforeEach(() => {
+    mocks.images = [];
+    mocks.preprocessFile.mockReset().mockImplementation(async (file: File) => prepared(file));
+    mocks.uploadToS3.mockReset().mockImplementation(() => new Promise(() => undefined));
+    mocks.showErrorNotification.mockReset();
+    // Never answers: a batch with no post waits on its create.
+    mocks.createPost.mockReset();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    mocks.post = { id: 1 };
+    mocks.params = {};
+    mocks.files = [];
+  });
+
+  test('generator media shows from its source url, preparing, while it is still downloading', async () => {
+    // The download never finishes: the item has no File yet.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined));
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+    mocks.params = { src: 'generator' };
+    renderDropzone();
+
+    await vi.waitFor(() => {
+      const img = document.querySelector<HTMLImageElement>('[aria-label="Uploading"] img');
+      expect(img?.getAttribute('src')).toBe(SOURCE_URL);
+    });
+    expect(document.querySelector('[aria-label="Uploading"]')?.textContent).toContain('Preparing…');
+  });
+
+  test('a downloaded item stays preparing until it is queued for upload, then its tile goes', async () => {
+    const png = await (await fetch(SOURCE_URL)).blob();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png));
+    let preparingAtUpload: boolean | undefined;
+    mocks.uploadToS3.mockImplementation(() => {
+      preparingAtUpload = !!document.body.textContent?.includes('Preparing…');
+      return new Promise(() => undefined);
+    });
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+    mocks.params = { src: 'generator' };
+    renderDropzone();
+
+    await vi.waitFor(() => expect(mocks.uploadToS3).toHaveBeenCalledTimes(1));
+    expect(preparingAtUpload).toBe(true);
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain('Preparing…'));
+  });
+
+  test('an item whose download fails does not stay preparing', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+    mocks.params = { src: 'generator' };
+    renderDropzone();
+
+    await vi.waitFor(() => expect(mocks.showErrorNotification).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain('Preparing…'));
+    expect(mocks.uploadToS3).not.toHaveBeenCalled();
+  });
+
+  test('a batch whose post create a newer batch replaced does not stay preparing', async () => {
+    const png = await (await fetch(SOURCE_URL)).blob();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png));
+    // No post yet: each batch waits on its own create, which never answers.
+    mocks.post = null;
+    const first = `${SOURCE_URL}#first`;
+    const second = `${SOURCE_URL}#second`;
+    mocks.params = { src: 'generator' };
+    renderDropzone();
+    const preparingSrcs = () =>
+      [...document.querySelectorAll('[aria-label="Uploading"] img')].map((img) =>
+        img.getAttribute('src')
+      );
+
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: first }]);
+    await vi.waitFor(() => expect(preparingSrcs()).toEqual([first]));
+    await vi.waitFor(() => expect(mocks.createPost).toHaveBeenCalledTimes(1));
+
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: second }]);
+    await vi.waitFor(() => expect(preparingSrcs()).toEqual([second]));
+  });
+
+  test('a batch whose post could not be created does not stay preparing', async () => {
+    const png = await (await fetch(SOURCE_URL)).blob();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png));
+    mocks.post = null;
+    mocks.createPost.mockImplementation((_input, options: { onError: (e: Error) => void }) =>
+      options.onError(new Error('refused'))
+    );
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+    mocks.params = { src: 'generator' };
+    renderDropzone();
+
+    await vi.waitFor(() => expect(mocks.createPost).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain('Preparing…'));
+    expect(mocks.uploadToS3).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { showProgress: true, tiles: [expect.stringMatching(/^blob:/), SOURCE_URL] },
+    // Hidden upload progress hides the upload tile, not the preparing one.
+    { showProgress: false, tiles: [SOURCE_URL] },
+  ])(
+    'showProgress $showProgress: an uploading file and preparing generator media',
+    async ({ showProgress, tiles }) => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined));
+      const file = imageFile('photo.jpg');
+      mocks.files = [
+        {
+          file,
+          progress: 30,
+          uploaded: 1,
+          size: file.size,
+          speed: 0,
+          timeRemaining: 0,
+          status: 'uploading',
+          abort: () => undefined,
+          url: '',
+          name: file.name,
+        },
+      ];
+      orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+      mocks.params = { src: 'generator' };
+      renderDropzone({ showProgress });
+
+      const tileSrcs = () =>
+        [...document.querySelectorAll('[aria-label="Uploading"] img')].map((img) =>
+          img.getAttribute('src')
+        );
+      await vi.waitFor(() => expect(tileSrcs()).toEqual(tiles));
+      // An upload tile mounts its img a render later, once its local url is made; the true case
+      // shows it does within this wait.
+      await sleep(200);
+      expect(tileSrcs()).toEqual(tiles);
+    }
+  );
 });

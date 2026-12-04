@@ -303,7 +303,7 @@ describe('sweepAcceptedCrucibleEntries', () => {
     expect(sub.revoke).toHaveBeenCalledWith({ entryId: 1, crucibleId: 7, userId: 101 });
   });
 
-  it('accepts no entry of a crucible listed for an AI theme review', async () => {
+  it('accepts no entry of a theme-reviewed crucible the review has not finished with', async () => {
     reviewConfig = JSON.stringify({
       crucibles: { '8': { theme: 'Hats', judgeId: 1, mode: 'enforce' } },
     });
@@ -353,7 +353,9 @@ describe('the SQL the sweep runs', () => {
     await sweepAcceptedCrucibleEntries([subscriber()]);
     const query = sqlOf(dbMock.dbRead.$queryRaw.mock.calls[0] as unknown[]);
 
-    expect(squash(query.sql)).toMatch(/^SELECT c\.id, c\."eventTags" FROM "Crucible" c WHERE/);
+    expect(squash(query.sql)).toMatch(
+      /^SELECT c\.id, c\."eventTags", c\."startingImageMode" FROM "Crucible" c WHERE/
+    );
     expect(bound(query, 'c."eventTags" && ?::text[]')).toEqual([TAG]);
     expect(bound(query, 'c.status = ?::"CrucibleStatus"')).toBe('Active');
     expect(squash(query.sql)).toContain('AND c."endAt" > now()');

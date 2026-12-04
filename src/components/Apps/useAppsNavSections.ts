@@ -78,7 +78,7 @@ export function useAppsNavSections(): AppsSection[] {
   // would serve them and this gate hides the only route to it. That is the residual
   // narrowness recorded on the Activity row, and it is the SAFE direction (an
   // unreachable page, not a link into a 404) — but do not re-derive the retired claim as
-  // proof that no gap exists. Invites / Revenue / Review are still `appBlocks`-gated
+  // proof that no gap exists. Invites / Dashboard / Review are still `appBlocks`-gated
   // pages, so the sentence remains true for them. If the server proc ever moves to
   // `enforceAppListingsReadFlag` — or gains `appBlocksPages` — move this with it.
   const { data } = trpc.blocks.getNavSummary.useQuery(undefined, {
@@ -92,7 +92,7 @@ export function useAppsNavSections(): AppsSection[] {
   // bar. After the consolidation EVERY row in `appsSections` implies store access:
   //   • Build      — `canAccessAppsBuild` has `hasAppsStoreAccess` as a hard AND;
   //   • Marketplace— `c.canSeeStore` IS `hasAppsStoreAccess`;
-  //   • Activity / Invites / Revenue / Review — all driven by `getNavSummary`, whose
+  //   • Activity / Invites / Dashboard / Review — all driven by `getNavSummary`, whose
   //     `enabled` requires `features.appBlocks`, and `appBlocks` is one of the three
   //     disjuncts of `hasAppsStoreAccess`, so the summary is all-false without it.
   // So a viewer this gate would have admitted on the second term alone qualifies for ZERO

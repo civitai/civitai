@@ -244,6 +244,7 @@ describe('src/pages/api/trpc/[trpc].ts wiring', () => {
     'apps.storage.get',
     'apps.storage.getQuota',
     'apps.storage.list',
+    'blockImageUpload.generationSourceUsesScannedRows',
     'blocks.listMyWorkflows',
   ] as const;
 
@@ -305,114 +306,89 @@ describe('src/pages/api/trpc/[trpc].ts wiring', () => {
     expect(removeHeader).toHaveBeenCalledWith('Set-Cookie');
   });
 
-  /** The single `input` string the route handed `logToAxiom`. */
-  const loggedInput = () => {
+  /** The payload the route handed `logToAxiom` for one onError call. */
+  const loggedPayload = () => {
     expect(vi.mocked(logToAxiom)).toHaveBeenCalledTimes(1);
     const [payload] = vi.mocked(logToAxiom).mock.calls[0] as [Record<string, unknown>];
-    return payload.input as string | undefined;
+    return payload;
   };
 
-  it.each(['NOT_FOUND', 'BAD_REQUEST', 'INTERNAL_SERVER_ERROR'] as const)(
-    'onError: a %s on a token-bearing input logs blockToken redacted, key kept',
-    async (code) => {
-      await h.options?.onError?.({
-        error: new TRPCError({ code, message: 'boom' }),
-        type: 'query',
-        path: 'apps.storage.get',
-        input: { blockToken: TOKEN, key: 'k' },
-        ctx: {},
-        req: request(2),
+  const logError = (
+    input: unknown,
+    opts: { code?: TRPCError['code']; type?: string; headers?: Record<string, string> } = {}
+  ) =>
+    h.options?.onError?.({
+      error: new TRPCError({ code: opts.code ?? 'INTERNAL_SERVER_ERROR', message: 'boom' }),
+      type: opts.type ?? 'mutation',
+      path: 'orchestrator.generate',
+      input,
+      ctx: { user: { id: 4242 } },
+      req: { ...request(2), headers: opts.headers ?? {} } as unknown as NextApiRequest,
+    });
+
+  describe('onError: the logged input is a shape, never the values', () => {
+    const PROMPT = 'Zqxv Jkwy Pfrt Bnml Gdhc Wvsq';
+
+    it('logs the key names, each value type and the string length, and no part of the prompt', async () => {
+      await logError({
+        prompt: PROMPT,
+        quantity: 2,
+        nsfw: false,
+        tags: ['Zqxv', 'Jkwy', 'Pfrt'],
+        params: { seed: 7 },
+        sourceImage: null,
       });
-      const input = loggedInput();
-      expect(input).toBeDefined();
-      expect(input).not.toContain(TOKEN);
-      expect(JSON.parse(input as string)).toEqual({ blockToken: '[redacted]', key: 'k' });
-    }
-  );
-
-  it('onError: an article share token is redacted, key kept', async () => {
-    await h.options?.onError?.({
-      error: new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'boom' }),
-      type: 'query',
-      path: 'article.openShareLink',
-      input: { shareToken: TOKEN },
-      ctx: {},
-      req: request(2),
+      const payload = loggedPayload();
+      expect(JSON.parse(payload.input as string)).toEqual({
+        prompt: `string(${PROMPT.length})`,
+        quantity: 'number',
+        nsfw: 'boolean',
+        tags: 'array(3)',
+        params: 'object',
+        sourceImage: 'null',
+      });
+      // No 4-character window of the prompt survives anywhere in the line.
+      const line = JSON.stringify(payload);
+      for (let i = 0; i + 4 <= PROMPT.length; i++) {
+        expect(line).not.toContain(PROMPT.slice(i, i + 4));
+      }
+      // The user id is kept.
+      expect(payload.user).toBe(4242);
     });
-    const input = loggedInput();
-    expect(input).not.toContain(TOKEN);
-    expect(JSON.parse(input as string)).toEqual({ shareToken: '[redacted]' });
-  });
 
-  it('onError: redaction does not mutate the input object tRPC handed the procedure', async () => {
-    const original = { blockToken: TOKEN, nested: { blockToken: TOKEN } };
-    await h.options?.onError?.({
-      error: new TRPCError({ code: 'NOT_FOUND', message: 'none' }),
-      type: 'query',
-      path: 'apps.storage.get',
-      input: original,
-      ctx: {},
-      req: request(2),
-    });
-    expect(loggedInput()).not.toContain(TOKEN);
-    expect(original).toEqual({ blockToken: TOKEN, nested: { blockToken: TOKEN } });
-  });
+    it.each(['NOT_FOUND', 'BAD_REQUEST', 'INTERNAL_SERVER_ERROR'] as const)(
+      'a %s on a token-bearing input logs no token',
+      async (code) => {
+        await logError(
+          { blockToken: TOKEN, steps: [{ inner: { blockToken: TOKEN } }] },
+          { code, type: 'query' }
+        );
+        const payload = loggedPayload();
+        expect(JSON.stringify(payload)).not.toContain(TOKEN);
+        expect(JSON.parse(payload.input as string)).toEqual({
+          blockToken: `string(${TOKEN.length})`,
+          steps: 'array(1)',
+        });
+      }
+    );
 
-  it('onError: a token nested in a mutation input is redacted too', async () => {
-    await h.options?.onError?.({
-      error: new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'boom' }),
-      type: 'mutation',
-      path: 'blocks.submitWorkflow',
-      input: { blockToken: TOKEN, steps: [{ inner: { blockToken: TOKEN } }] },
-      ctx: {},
-      req: request(2),
-    });
-    const input = loggedInput();
-    expect(input).not.toContain(TOKEN);
-    expect(JSON.parse(input as string)).toEqual({
-      blockToken: '[redacted]',
-      steps: [{ inner: { blockToken: '[redacted]' } }],
-    });
-  });
-
-  describe('onError: an input over the logged length', () => {
-    const LIMIT = 256 * 1024;
-    const MARKER = `[input over ${LIMIT} characters or 16384 values, not logged]`;
-    const logged = async (input: unknown) => {
+    it('describes a non-object input by its type alone', async () => {
+      await logError(PROMPT);
+      expect(loggedPayload().input).toBe(`string(${PROMPT.length})`);
       vi.mocked(logToAxiom).mockClear();
-      await h.options?.onError?.({
-        error: new TRPCError({ code: 'BAD_REQUEST', message: 'too large' }),
-        type: 'mutation',
-        path: 'apps.shared.append',
-        input,
-        ctx: {},
-        req: request(2),
-      });
-      return loggedInput();
-    };
-    /** An input whose JSON is exactly `length` characters. */
-    const ofLength = (length: number) => ({ note: 'x'.repeat(length - '{"note":""}'.length) });
-
-    it('is logged as a marker; one at the limit is logged verbatim', async () => {
-      expect(JSON.stringify(ofLength(LIMIT)).length).toBe(LIMIT);
-      expect(await logged(ofLength(LIMIT))).toBe(JSON.stringify(ofLength(LIMIT)));
-      expect(await logged(ofLength(LIMIT + 1))).toBe(MARKER);
+      await logError([PROMPT, PROMPT]);
+      expect(loggedPayload().input).toBe('array(2)');
     });
 
-    it('is logged as a marker when it holds more values than the limit', async () => {
-      // The input object, its key and its items: 16,385 values here, 16,384 one item fewer.
-      const values = new Array(16_383).fill(0);
-      expect(JSON.stringify({ values }).length).toBeLessThan(LIMIT);
-      expect(await logged({ values })).toBe(MARKER);
-      const fewer = { values: values.slice(1) };
-      expect(await logged(fewer)).toBe(JSON.stringify(fewer));
+    it('logs no input field when there is no input', async () => {
+      await logError(undefined);
+      expect(loggedPayload().input).toBeUndefined();
     });
 
-    it('is not serialized when its JSON is far over the limit', async () => {
-      const chunk = { s: 'x'.repeat(4_096), blockToken: TOKEN };
-      const input = { items: new Array(20_000).fill(chunk) };
+    it('lists at most 50 keys and does not serialize the values of a huge input', async () => {
+      const input: Record<string, string> = {};
+      for (let i = 0; i < 20_000; i++) input[`k${i}`] = 'x'.repeat(4_096);
       const stringify = JSON.stringify;
-      // Every character JSON.stringify writes during the call, whatever it is called on.
       let stringified = 0;
       const spy = vi
         .spyOn(JSON, 'stringify')
@@ -422,25 +398,42 @@ describe('src/pages/api/trpc/[trpc].ts wiring', () => {
           return out;
         });
       try {
-        expect(await logged(input)).toBe(MARKER);
+        await logError(input);
       } finally {
         spy.mockRestore();
       }
+      const shape = JSON.parse(loggedPayload().input as string) as Record<string, string>;
+      expect(Object.keys(shape)).toHaveLength(51);
+      expect(shape.k0).toBe('string(4096)');
+      expect(shape.k49).toBe('string(4096)');
+      expect(shape.k50).toBeUndefined();
+      expect(shape['…']).toBe('more keys not listed');
       expect(stringified).toBeLessThan(10_000);
+    });
+
+    it('does not mutate the input object tRPC handed the procedure', async () => {
+      const original = { blockToken: TOKEN, nested: { blockToken: TOKEN } };
+      await logError(original);
+      expect(original).toEqual({ blockToken: TOKEN, nested: { blockToken: TOKEN } });
     });
   });
 
-  it('POSITIVE CONTROL: onError logs an input without a token verbatim', async () => {
-    await h.options?.onError?.({
-      error: new TRPCError({ code: 'NOT_FOUND', message: 'none' }),
-      type: 'query',
-      path: 'image.get',
-      input: { id: 1, note: TOKEN },
-      ctx: {},
-      req: request(2),
+  describe('onError: the logged browser is a family and major version', () => {
+    const CHROME_UA =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.130 Safari/537.36';
+
+    it('reduces a full user agent', async () => {
+      await logError({ id: 1 }, { headers: { 'user-agent': CHROME_UA } });
+      const payload = loggedPayload();
+      expect(payload.browser).toBe('chrome/120');
+      const line = JSON.stringify(payload);
+      expect(line).not.toContain('Windows NT');
+      expect(line).not.toContain('6099');
     });
-    // A field that merely CONTAINS token-like text is not a `blockToken` field: left as-is, so
-    // the redaction is keyed on the field, not on a pattern that could eat unrelated input.
-    expect(JSON.parse(loggedInput() as string)).toEqual({ id: 1, note: TOKEN });
+
+    it('logs no browser when the request has no user agent', async () => {
+      await logError({ id: 1 });
+      expect(loggedPayload().browser).toBeUndefined();
+    });
   });
 });

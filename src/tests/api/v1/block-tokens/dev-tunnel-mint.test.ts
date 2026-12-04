@@ -40,6 +40,9 @@ const {
       findFirst: vi.fn<(...args: any[]) => Promise<any>>(async () => null),
     },
     appUserScopeGrant: { findUnique: vi.fn<(...args: any[]) => Promise<any>>(async () => null) },
+    // The page mint's listing-level read (`readAppBlockListingVisibility`): no row ⇒ no level,
+    // so an approved app is admitted as before.
+    $queryRaw: vi.fn<(...args: any[]) => Promise<any>>(async () => []),
   };
   const redis = {
     incrBy: vi.fn(async () => 1),
@@ -63,6 +66,7 @@ const {
   const flags = {
     getFeatureFlags: vi.fn(({ user }: { user?: { isModerator?: boolean } }) => ({
       appBlocks: !!user?.isModerator,
+      appBlocksModelSlots: !!user?.isModerator,
       appBlocksPages: !!user?.isModerator,
     })),
   };
@@ -116,7 +120,11 @@ const { mockEnv, mockDevOauth } = vi.hoisted(() => ({
 vi.mock('~/env/server', () => ({ env: mockEnv }));
 vi.mock('~/server/services/blocks/dev-tunnel-oauth.service', () => mockDevOauth);
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (h: unknown) => h }));
-vi.mock('~/server/db/client', () => ({ dbWrite: mockDbWrite }));
+vi.mock('~/server/db/client', () => ({
+  dbWrite: mockDbWrite,
+  // The minter's own level narrows the dev token; an all-levels author leaves the ceiling as is.
+  dbRead: { user: { findUnique: async () => ({ showNsfw: true, browsingLevel: 31 }) } },
+}));
 vi.mock('~/server/auth/get-server-auth-session', () => ({
   getServerAuthSession: vi.fn(async () => mockSession.value),
 }));
@@ -213,8 +221,12 @@ async function invoke(body: unknown) {
 
 // A POST whose Origin header is `origin` (pass `null` to omit it entirely — a
 // `null`/absent Origin, e.g. a sandboxed-iframe or non-browser POST).
-function makeReqOrigin(body: unknown, origin: string | null): NextApiRequest {
-  const headers: Record<string, string> = {};
+function makeReqOrigin(
+  body: unknown,
+  origin: string | null,
+  extra: Record<string, string> = {}
+): NextApiRequest {
+  const headers: Record<string, string> = { ...extra };
   if (origin !== null) headers.origin = origin;
   return {
     method: 'POST',
@@ -225,10 +237,14 @@ function makeReqOrigin(body: unknown, origin: string | null): NextApiRequest {
   } as unknown as NextApiRequest;
 }
 
-async function invokeOrigin(body: unknown, origin: string | null) {
+async function invokeOrigin(
+  body: unknown,
+  origin: string | null,
+  extra: Record<string, string> = {}
+) {
   const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
   const res = makeRes();
-  await handler(makeReqOrigin(body, origin), res);
+  await handler(makeReqOrigin(body, origin, extra), res);
   return res;
 }
 
@@ -278,6 +294,33 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
     // No manifest on this path, so the budget is the platform default.
     expect(arg.buzzBudget).toBe(1000);
     expect(res._body.buzzBudget).toBe(1000);
+  });
+
+  // The App Assistant preview: the active session's declared page.buzzBudgetPerGen reaches
+  // the resolver, and the budget the resolver answers is the one signed. Before the fix the
+  // mint signed the flat 1000 whatever was declared. 3210 is no constant of the rule.
+  it('a session declaring 3210 mints a token whose buzzBudget claim is 3210', async () => {
+    mockDevTunnelService.getActiveDevTunnel.mockResolvedValue({
+      sessionId: 'bki_testsession',
+      grantedScopes: ['ai:write:budgeted', 'user:read:self'],
+      declaredBuzzBudget: 3210,
+    });
+    mockBlockRegistry.resolveDevPageBlockForAuthor.mockResolvedValue({
+      ...EPHEMERAL_RESOLUTION,
+      scopes: ['ai:write:budgeted', 'user:read:self'],
+      ephemeralSource: 'brand-new',
+      manifestBuzzBudget: 3210,
+    });
+    const res = await invoke(DEV_BODY());
+    expect(res._status).toBe(200);
+    expect(mockBlockRegistry.resolveDevPageBlockForAuthor).toHaveBeenCalledWith(
+      'my-app',
+      MOD.user.id,
+      expect.objectContaining({ sessionDeclaredBuzzBudget: 3210 })
+    );
+    const arg = mockTokenService.sign.mock.calls[0][0] as any;
+    expect(arg.buzzBudget).toBe(3210);
+    expect(res._body.buzzBudget).toBe(3210);
   });
 
   it('a restricted account mints without the spend scope or a budget', async () => {
@@ -454,6 +497,8 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
         sessionId: 'bki_testsession',
         scopes: ['ai:write:budgeted', 'user:read:self'],
         spendGranted: true,
+        // The resolution declares no budget, so the flat dev default.
+        buzzBudget: 1000,
         kind: 'block',
       });
       // DUAL-SINK RELATIONSHIP: the mirror is exactly the Axiom payload plus `event`.
@@ -505,6 +550,7 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
       userId: MOD.user.id,
       clientId: 'appdev-4242-my-app',
       scopes: ['ai:write:budgeted', 'user:read:self'],
+      impersonatedBy: null,
     });
   });
 
@@ -594,5 +640,41 @@ describe('POST /api/v1/block-tokens — Phase 2 dev-tunnel author-own mint', () 
     expect(res._body).toEqual({ error: 'cross-origin POST rejected' });
     expect(mockBlockRegistry.resolveDevPageBlockForAuthor).not.toHaveBeenCalled();
     expect(mockTokenService.sign).not.toHaveBeenCalled();
+  });
+
+  // A server-side agent sends no Origin; its mint must reach the bearer check, not the CSRF gate.
+  // A bearer with ':' resolves to no session without a lookup (getSessionFromBearerToken).
+  it.each([
+    ['delegate', { delegate: {} }, 401, { error: 'Unauthorized', reason: 'credential' }],
+    ['runner', { runner: {} }, 400, { error: 'Invalid request body', reason: 'body' }],
+  ])(
+    'a %s mint with a bearer and no Origin reaches its own handler',
+    async (_kind, body, status, expected) => {
+      const res = await invokeOrigin(body, null, { authorization: 'Bearer junk:token' });
+      expect(res._status).toBe(status);
+      expect(res._body).toEqual(expected);
+      expect(mockTokenService.sign).not.toHaveBeenCalled();
+    }
+  );
+
+  it('a junk bearer with a cookie from a foreign Origin never reaches the cookie session', async () => {
+    const { getServerAuthSession } = await import('~/server/auth/get-server-auth-session');
+    const res = await invokeOrigin({ delegate: {} }, 'https://evil.example', {
+      authorization: 'Bearer junk:token',
+      cookie: 'civ-token=victim',
+    });
+    expect(res._status).toBe(401);
+    expect(res._body).toEqual({ error: 'Unauthorized', reason: 'credential' });
+    expect(getServerAuthSession).not.toHaveBeenCalled();
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no Authorization header', { delegate: {} }, {}],
+    ['a text/plain body', JSON.stringify({ delegate: {} }), { authorization: 'Bearer x' }],
+  ])('a delegate-shaped POST with %s and no Origin is still 403', async (_c, body, extra) => {
+    const res = await invokeOrigin(body, null, extra);
+    expect(res._status).toBe(403);
+    expect(res._body).toEqual({ error: 'cross-origin POST rejected' });
   });
 });

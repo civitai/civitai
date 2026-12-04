@@ -17,6 +17,8 @@ import {
   getFliptGatedEligibility,
 } from '~/server/services/feature-flags.service';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { getRequestCredential } from '~/server/auth/request-credential';
 import {
   bootstrapSession,
   resolveSettingsBootstrapSeeds,
@@ -29,6 +31,7 @@ import {
   getServerProxySSGHelpers,
   resolveAdsGated,
 } from '~/server/utils/server-side-helpers';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 
 /**
  * `GET /api/page-data/images/[imageId]` — everything a server render of `/images/[imageId]`
@@ -94,6 +97,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       host: req.headers.host,
       context: sessionContext,
     });
+    // Dev-database previews: the gate decides on this same fixed-path request, so a `?token=` on
+    // the real URL is not what it resolves either.
+    if (await refusePreviewApiRequest(sessionRequest as unknown as NextApiRequest, res)) return;
     // JSON round-tripped exactly as a server render's bootstrap is
     // (`resolveSettingsBootstrapForRender`), so the session the procedures below see is the one
     // `_app` seeds a render's `req.session` with — dates as ISO strings, not `Date`s.
@@ -103,7 +109,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     // The same evaluation as both `_app` (which passes the request's own host) and
     // `createServerSideProps`. Decided before the rest of the bootstrap is read.
-    const flags = await getFeatureFlagsAsync({ user: session?.user, req });
+    const flags = await getFeatureFlagsAsync({
+      user: withModeratorRightsFor(session?.user, getRequestCredential(sessionRequest)),
+      req,
+    });
     // The route cookie follows the flag from here too: a viewer the flag went off for stops being
     // considered for the shell, and one it is on for keeps the cookie from expiring.
     if (!flags.shellImages) {
@@ -200,7 +209,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // After the flush the client sees a 200 with no body; this is the only place that says so.
       afterFlush: res.headersSent,
       message: e instanceof Error ? e.message : String(e),
-    }).catch(() => undefined);
+    });
     if (!res.headersSent) send(500, { error: 'Page data unavailable' });
     else if (!res.writableEnded) res.end();
   }

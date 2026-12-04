@@ -27,6 +27,7 @@ import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
 import { env } from '~/env/server';
 import { resolveDatabaseEnvironment } from '~/env/database-target';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import {
   createModelFileScanRequest,
   ModelFileScanSubmissionError,
@@ -112,8 +113,8 @@ function executeRefusals() {
   const refusals: string[] = [];
   const target = flag('target');
   const database = resolveDatabaseEnvironment();
-  // Outside production without a token, the scan request writes a fake Success instead of scanning.
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN) refusals.push('ORCHESTRATOR_ACCESS_TOKEN is not set');
+  // Outside production without a credential, the scan request writes a fake Success instead of scanning.
+  if (!isSystemOrchestratorConfigured()) refusals.push('no system orchestrator credential is set');
   if (target !== 'production' && target !== 'non-production')
     refusals.push('--target must be production or non-production');
   if (target !== database) refusals.push(`--target=${target} but the database is ${database}`);

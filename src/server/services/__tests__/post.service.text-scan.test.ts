@@ -100,7 +100,11 @@ const { scanEntityInBackground } = await import('~/server/services/text-scan/sub
 
 const POST_ID = 11;
 const USER = { id: 5, isModerator: false } as never;
-const tx = { post: { update: vi.fn() }, $queryRaw: vi.fn() };
+const tx = {
+  post: { update: vi.fn(), findUnique: vi.fn() },
+  $queryRaw: vi.fn(),
+  $executeRaw: vi.fn(),
+};
 
 const scanned = () => vi.mocked(scanEntityInBackground).mock.calls.length > 0;
 

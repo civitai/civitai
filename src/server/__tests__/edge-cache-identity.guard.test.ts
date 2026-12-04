@@ -42,7 +42,7 @@ import { describe, expect, it } from 'vitest';
  *   2. The second half of the relationship — "does caller identity reach the
  *      resolver" — is a question about the SOURCE of the handler and its callees.
  *      No runtime value can answer it.
- * Every router in `src/server/routers/index.ts` is also registered as a lazy
+ * Every router in `src/server/routers/loaders.ts` is also registered as a lazy
  * `() => import(…)` loader, so a runtime walk would have to await the whole server
  * graph (Prisma, Redis, Meilisearch, env) inside vitest to populate the map.
  *
@@ -555,7 +555,7 @@ export type Derived = {
 function routerKeyMap(): Record<string, string> {
   // Comment-aware for the same reason as the `edgeCacheIt(` scan: a commented-out
   // registration is not a registered router and must not mint a key.
-  const index = readSource(join(ROUTERS_DIR, 'index.ts'));
+  const index = readSource(join(ROUTERS_DIR, 'loaders.ts'));
   const map: Record<string, string> = {};
   const re = /(\w+):\s*\(\)\s*=>\s*import\(['"]([^'"]+)['"]\)/g;
   let m: RegExpExecArray | null;
@@ -691,6 +691,22 @@ const LEDGER: Record<string, LedgerEntry> = {
     skipWhen: '!visibleSignedOut',
     identity: ['ctx.user'],
     forwards: ['getImageResources|viewer|uses'],
+    directUses: 0,
+  },
+  'image.getStats': {
+    status: 'gate-refuses-then-skips',
+    why:
+      'getImageStatsHandler forwards `viewer: ctx.user` and `features: ctx.features` into getImageStats, ' +
+      'which reads them only in assertImageVisibleToViewer, BEFORE the metric read: the viewer ' +
+      'gets the same counts or not-found. An image a signed-out viewer may also open answers the ' +
+      'same for everyone and stays edge-cached; any other image answers 200 only to a viewer the ' +
+      'gate admits, so the handler sets ctx.cache.skip when the same read says it is not ' +
+      'visibleSignedOut (and when the answer is unknown).',
+    gate: 'assertImageVisibleToViewer(',
+    sharedRead: 'getImageMetricsObject(',
+    skipWhen: '!visibleSignedOut',
+    identity: ['ctx.features', 'ctx.user'],
+    forwards: ['getImageStats|features|uses', 'getImageStats|viewer|uses'],
     directUses: 0,
   },
   'homeBlock.getHomeBlock': {

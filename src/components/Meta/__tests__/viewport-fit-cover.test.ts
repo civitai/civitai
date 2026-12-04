@@ -97,6 +97,16 @@ const INSET_CONSUMERS = [
   // inset (the open form sheet starts below it) and its closed form bar by the home indicator's.
   'src/components/ImageGeneration/MobileGenerator.module.scss',
   'src/components/IterativeEditor/IterativeImageEditor.module.scss',
+  // The global music player's bar: the last in-flow row of `#__next` while it shows, under every
+  // page and in place of the ad bar, so it pays the home indicator's inset as the ad bar does.
+  'src/components/MusicPlayer/MusicPlayerBar.tsx',
+  // The up-next panel floats above that bar (fixed, bottom-anchored), so its offset and max height
+  // add the same bottom inset the bar pays beneath it.
+  'src/components/MusicPlayer/MusicUpNextPanel.tsx',
+  // The phone now-playing and Up next sheets are bottom drawers that reach the screen edge, so
+  // their last row pads the home indicator's inset.
+  'src/components/MusicPlayer/MusicNowPlayingSheet.tsx',
+  'src/components/MusicPlayer/MusicUpNextSheet.tsx',
   // The ONE node_modules viewport-edge surface paid at its call site rather
   // than at the `@layer mantine` seam: `@mantine/nprogress` renders a
   // `<Progress>`, so its static class is `mantine-Progress-root` — shared with
@@ -755,9 +765,12 @@ describe('the chokepoints that pay for whole populations', () => {
         'margin-block-start: var(--safe-area-inset-top); }',
     ],
     [
-      'each notification container pays only the edge its own data-position names (bottom block)',
+      // Pins the safe-area floor: the review bar's reserve may raise the margin, never lower it
+      // below the inset (the raised geometry itself is ReviewActionBar.geometry.test.tsx).
+      'each notification container pays only the edge its own data-position names (bottom block, ' +
+        'safe-area floor under the review-bar reserve)',
       ".mantine-Notifications-root[data-position^='bottom-'] { " +
-        'margin-block-end: var(--safe-area-inset-bottom); }',
+        'margin-block-end: max(var(--safe-area-inset-bottom), var(--review-action-bar-reserve, 0px)); }',
     ],
     [
       'each notification container pays only the edge its own data-position names (inline start)',
@@ -1263,6 +1276,31 @@ describe('the AppFooter / AdhesiveAd bottom-edge handover', () => {
   });
 });
 
+describe('the music player bar takes over the bottom edge', () => {
+  /**
+   * While it shows, the bar is the last row of `#__next` (rendered by `BaseLayout`, after the
+   * page) and the ad bar stands down. It pays the bottom inset itself, so it must settle both
+   * questions the ad bar settles, or the footer and chrome-less pages pay a second time above it.
+   */
+  it('marks itself, and globals.css stands the footer and the page down on that mark', () => {
+    const css = read(GLOBALS_CSS);
+    const bar = stripComments(
+      read(path.join(REPO_ROOT, 'src/components/MusicPlayer/MusicPlayerBar.tsx'))
+    );
+
+    expect(bar, 'the bar no longer carries `data-music-player-bar`').toContain(
+      'data-music-player-bar'
+    );
+    expect(bar.replace(/\s+/g, ' ')).toContain("paddingBottom: 'var(--safe-area-inset-bottom)'");
+    const selector = '#__next:has([data-music-player-bar])';
+    const at = css.indexOf(selector);
+    expect(at, `globals.css has no \`${selector}\` rule`).toBeGreaterThan(-1);
+    const body = braceMatched(css, css.indexOf('{', at));
+    expect(body).toContain('--safe-area-inset-bottom-unpaid: 0px;');
+    expect(body).toContain('--safe-area-inset-bottom-page: 0px;');
+  });
+});
+
 describe('the AppFooter slide-out handover', () => {
   const APP_FOOTER = path.join(REPO_ROOT, 'src/components/AppLayout/AppFooter.tsx');
   const BATCH_RAIL = path.join(REPO_ROOT, 'src/components/Post/Batch/BatchSummaryRail.tsx');
@@ -1296,5 +1334,37 @@ describe('the AppFooter slide-out handover', () => {
     expect(rail, '`BatchSummaryRail` no longer follows the footer.').toContain(
       'var(--app-footer-offset,0px)'
     );
+  });
+
+  /**
+   * The embedded Training Studio renders in this page's light DOM, so its mobile sticky bars share
+   * the ScrollArea with the footer. The host page and the SvelteKit app can't import one definition
+   * of the inset; a name drift falls back to `0px` silently on both sides.
+   */
+  it('the Training Studio embed and its sticky bars agree on the bottom inset', () => {
+    const host = stripComments(read(path.join(REPO_ROOT, 'src/pages/training-studio/index.tsx')));
+    const footer = stripComments(read(APP_FOOTER));
+    const bug = "the Studio's mobile Continue bar sits under the main app's footer";
+
+    expect(host, bug).toContain(
+      '[--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)]'
+    );
+    // 2.75rem is the floating cluster's 36px button plus its `mb-2`.
+    expect(footer, `${bug}: the floating cluster's margin changed; update 2.75rem`).toMatch(
+      /relative mb-2\s/
+    );
+    for (const file of [
+      'SelectStep.svelte',
+      'SelectStepElements.svelte',
+      'DataStep.svelte',
+      'DataStepElements.svelte',
+      'EditDataStep.svelte',
+      'EditDataStepElements.svelte',
+    ]) {
+      const step = read(path.join(REPO_ROOT, 'apps/training-studio/src/routes', file));
+      expect(step, `${bug} (${file})`).toContain(
+        'bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))]'
+      );
+    }
   });
 });

@@ -6,6 +6,7 @@ import {
   Input,
   NumberInput,
   Paper,
+  SegmentedControl,
   SimpleGrid,
   Slider,
   Stack,
@@ -39,12 +40,14 @@ import { ContentRatingSelect } from '~/components/Challenge/ContentRatingSelect'
 import { ModelVersionMultiSelect } from '~/components/Challenge/ModelVersionMultiSelect';
 import { CrucibleContentLevelBadges } from '~/components/Crucible/CrucibleContentLevelBadges';
 import { CrucibleImageUpload } from '~/components/Crucible/CrucibleImageUpload';
+import { CrucibleStartingImagesFields } from '~/components/Crucible/CrucibleStartingImagesFields';
 import {
   CRUCIBLE_CREATE_STEP_COUNT,
   crucibleCreateFormSchema,
   crucibleToFormValues,
   entryFeeRangeLabel,
   getCrucibleCostBreakdown,
+  getCrucibleBaseModelSelectData,
   getCrucibleEditableFields,
   getCrucibleUpdateChanges,
   getMaxCrucibleSeed,
@@ -54,22 +57,22 @@ import {
   restrictContentLevelsToBuzzType,
   type CrucibleBuzzType,
   type CrucibleCreateFormValues,
+  type CrucibleEditableField,
   type CrucibleUpdateChanges,
   type PlaceBuzz,
 } from '~/components/Crucible/crucible-create-form';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  Form,
-  InputDateTimePicker,
-  InputMultiSelect,
-  InputNumber,
-  InputSelect,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { Form } from '~/libs/form/components/Form';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { withController } from '~/libs/form/hoc/withController';
 import { useIsClient } from '~/providers/IsClientProvider';
 import { NsfwLevel } from '~/server/common/enums';
@@ -98,23 +101,21 @@ import {
   CRUCIBLE_PRIZE_CUSTOMIZATION_COST,
   CRUCIBLE_RESOURCE_REQUIREMENTS_COST,
   getMaxCrucibleStartAt,
+  crucibleHasEnded,
   getPrizeDistributionTotal,
   hasCrucibleStarted,
   isCustomPrizeDistribution,
   type CrucibleContentType,
 } from '~/shared/constants/crucible.constants';
-import { baseModelSelectData } from '~/shared/constants/basemodel.constants';
-import {
-  CHALLENGE_CREATE_DAILY_LIMIT,
-  describeActiveLimitsByTier,
-} from '~/shared/constants/challenge.constants';
+import { describeActiveLimitsByTier } from '~/shared/constants/challenge.constants';
 import { getBuzzCurrencyConfig } from '~/shared/constants/currency.constants';
 import { Flags } from '~/shared/utils/flags';
 import { CrucibleStatus, Currency, MediaType } from '~/shared/utils/prisma/enums';
 import type { RouterOutput } from '~/types/router';
 import {
-  baseModelMakesMediaType,
+  baseModelFitsCrucible,
   CRUCIBLE_PRIZE_BUZZ_TYPE,
+  getCrucibleModelMediaTypes,
   getCrucibleUrl,
   getFreeEntriesLabel,
   toCrucibleBuzzType,
@@ -125,10 +126,6 @@ import { trpc } from '~/utils/trpc';
 
 const InputContentRatingSelect = withController(ContentRatingSelect);
 
-const getCrucibleBaseModelSelectData = (contentType: CrucibleContentType) =>
-  baseModelSelectData.flatMap(({ items }) =>
-    items.filter(({ value }) => baseModelMakesMediaType(value, contentType))
-  );
 const InputModelVersionMultiSelect = withController(ModelVersionMultiSelect);
 const InputCrucibleImage = withController(CrucibleImageUpload);
 
@@ -196,14 +193,21 @@ export type CrucibleWizardForm = ReturnType<typeof useCrucibleWizardForm>;
 
 export type CrucibleEditTarget = NonNullable<RouterOutput['crucible']['getById']>;
 
-type Props = { form: CrucibleWizardForm; loading: boolean } & (
+/** The caller's create limits, from the create eligibility payload. */
+export type CrucibleCreateLimits = {
+  dailyLimit: number;
+  activeLimitsByTier?: Record<string, number>;
+};
+
+type Props = { form: CrucibleWizardForm; loading: boolean; createLimits?: CrucibleCreateLimits } & (
   | { crucible?: undefined; onSubmit: (values: CrucibleCreateFormValues) => void }
   | { crucible: CrucibleEditTarget; onSubmit: (changes: CrucibleUpdateChanges) => void }
 );
 
 export function CrucibleUpsertWizard(props: Props) {
-  const { form, crucible, loading } = props;
+  const { form, crucible, loading, createLimits } = props;
   const currentUser = useCurrentUser();
+  const features = useOptionalFeatureFlags();
   const isClient = useIsClient();
   const wizardTopRef = useRef<HTMLDivElement>(null);
   const [prizeEditMode, setPrizeEditMode] = useState(false);
@@ -220,7 +224,16 @@ export function CrucibleUpsertWizard(props: Props) {
   const canEditAll = !crucible || (crucible.userId === currentUser?.id && !hasStarted);
   const rulesLocked = !canEditAll;
   const canEditContentLevels = canEditAll || (isModerator && !hasStarted);
-  const editableFields = getCrucibleEditableFields({ canEditAll, canEditContentLevels });
+  const hasEnded = !!crucible && crucibleHasEnded(crucible);
+  // Keep in sync with isModeratorFixingRunning in updateCrucible.
+  const canFixRunning = isModerator && hasStarted && !hasEnded;
+  const editableFields = getCrucibleEditableFields({
+    canEditAll,
+    canEditContentLevels,
+    canFixRunning,
+  });
+  const isLocked = (field: CrucibleEditableField) =>
+    !(editableFields as readonly string[]).includes(field);
 
   useEffect(() => {
     if (!canEditContentLevels) return;
@@ -301,8 +314,9 @@ export function CrucibleUpsertWizard(props: Props) {
 
   const isStep2Valid = () =>
     !contentLevelError &&
-    (rulesLocked ||
-      (values.entryFee != null &&
+    (rulesLocked
+      ? !canFixRunning || (!entryLimitError && !entryWindowError)
+      : values.entryFee != null &&
         values.entryFee >= CRUCIBLE_MIN_ENTRY_FEE &&
         values.entryFee <= CRUCIBLE_MAX_ENTRY_FEE &&
         values.entryLimit >= 1 &&
@@ -311,7 +325,7 @@ export function CrucibleUpsertWizard(props: Props) {
         !freeEntriesError &&
         !entryWindowError &&
         !minViewRangeError &&
-        !videoSettingsError));
+        !videoSettingsError);
 
   const totalPrizePercentage = getPrizeDistributionTotal(values.prizePositions);
   const prizeDistributionError =
@@ -455,7 +469,9 @@ export function CrucibleUpsertWizard(props: Props) {
     <Group gap={6} wrap="nowrap" align="flex-start">
       <IconLock size={14} className="mt-0.5 shrink-0 text-gray-5" />
       <Text size="xs" c="dimmed">
-        {hasStarted
+        {canFixRunning
+          ? "While it's running, the entry fee, prizes, seed, duration and content can't change, so nobody who already paid is affected."
+          : hasStarted
           ? "These settings can't change once the crucible has started, so the outcome stays fair."
           : 'Only the creator can change these settings.'}
       </Text>
@@ -464,9 +480,17 @@ export function CrucibleUpsertWizard(props: Props) {
 
   const renderStep1 = () => (
     <Stack gap="xl">
-      {!crucible && (
+      {!crucible && createLimits && (
         <Text size="sm" c="dimmed">
-          {`How many crucibles you can have running or scheduled at once depends on membership (${describeActiveLimitsByTier()}). Anyone can create at most ${CHALLENGE_CREATE_DAILY_LIMIT} in any 24 hours.`}
+          {[
+            createLimits.activeLimitsByTier &&
+              `How many crucibles you can have running or scheduled at once depends on membership (${describeActiveLimitsByTier(
+                createLimits.activeLimitsByTier
+              )}).`,
+            `Anyone can create at most ${createLimits.dailyLimit} in any 24 hours.`,
+          ]
+            .filter(Boolean)
+            .join(' ')}
         </Text>
       )}
       <InputCrucibleImage
@@ -486,6 +510,21 @@ export function CrucibleUpsertWizard(props: Props) {
         onUploadingChange={(uploading) => setUploadingImage('heroImage', uploading)}
       />
 
+      <Input.Wrapper
+        label="Banner layout"
+        description="On wide screens, the info card can sit over the banner or below it so the whole image shows. Phones always show it above."
+      >
+        <SegmentedControl
+          mt={8}
+          value={values.bannerAbove ? 'above' : 'over'}
+          onChange={(value) => form.setValue('bannerAbove', value === 'above')}
+          data={[
+            { value: 'over', label: 'Card over banner' },
+            { value: 'above', label: 'Banner above card' },
+          ]}
+        />
+      </Input.Wrapper>
+
       <InputText
         name="name"
         label="Crucible Name"
@@ -498,7 +537,7 @@ export function CrucibleUpsertWizard(props: Props) {
       <InputTextArea
         name="description"
         label="Description"
-        description={`Describe the theme, rules, or inspiration. Maximum ${CRUCIBLE_DESCRIPTION_MAX_LENGTH} characters. (Optional)`}
+        description={`Describe the theme, rules, or inspiration. You can use **bold**, *italic* and [links](https://example.com). Maximum ${CRUCIBLE_DESCRIPTION_MAX_LENGTH} characters, link addresses included. (Optional)`}
         placeholder="e.g., Design an original anime character set in a neon-lit cyberpunk city. Show the full outfit, and keep it an original character — no fan art of existing ones."
         maxLength={CRUCIBLE_DESCRIPTION_MAX_LENGTH}
         autosize
@@ -593,7 +632,7 @@ export function CrucibleUpsertWizard(props: Props) {
                       form.setValue(
                         'allowedBaseModels',
                         (form.getValues('allowedBaseModels') ?? []).filter((baseModel) =>
-                          baseModelMakesMediaType(baseModel, value)
+                          baseModelFitsCrucible(baseModel, value)
                         )
                       );
                       if (value !== MediaType.video) {
@@ -643,7 +682,7 @@ export function CrucibleUpsertWizard(props: Props) {
         allowDecimal={false}
         clampBehavior="blur"
         error={entryLimitError}
-        disabled={rulesLocked}
+        disabled={isLocked('entryLimit')}
         withAsterisk
       />
 
@@ -673,7 +712,7 @@ export function CrucibleUpsertWizard(props: Props) {
           allowNegative={false}
           allowDecimal={false}
           clampBehavior="blur"
-          disabled={rulesLocked}
+          disabled={isLocked('maxTotalEntries')}
           clearable
           // Step errors are only re-checked on Next, so a corrected value would keep the old one.
           onChange={() => form.clearErrors('maxTotalEntries')}
@@ -712,7 +751,7 @@ export function CrucibleUpsertWizard(props: Props) {
             allowNegative={false}
             allowDecimal={false}
             clampBehavior="blur"
-            disabled={rulesLocked}
+            disabled={isLocked('entryWarningPercent')}
           />
           <InputNumber
             name="entryCutoffPercent"
@@ -733,7 +772,7 @@ export function CrucibleUpsertWizard(props: Props) {
             allowDecimal={false}
             clampBehavior="blur"
             error={entryWindowError}
-            disabled={rulesLocked}
+            disabled={isLocked('entryCutoffPercent')}
           />
         </Stack>
       </Input.Wrapper>
@@ -792,9 +831,9 @@ export function CrucibleUpsertWizard(props: Props) {
           </Group>
         }
         description="Entries must use at least one of the selected models. Leave empty to allow any model."
-        disabled={rulesLocked}
+        disabled={isLocked('allowedResources')}
         generatableOnly={false}
-        mediaType={values.contentType}
+        mediaTypes={getCrucibleModelMediaTypes(values.contentType)}
         error={contentLevelError}
       />
 
@@ -807,8 +846,19 @@ export function CrucibleUpsertWizard(props: Props) {
         maxValues={CRUCIBLE_MAX_ALLOWED_BASE_MODELS}
         searchable
         clearable
-        disabled={rulesLocked}
+        disabled={isLocked('allowedBaseModels')}
       />
+
+      {/* Existing crucibles change theirs from the crucible page, which knows what the server allows. */}
+      {!crucible && features?.crucibleStartingImages && (
+        <CrucibleStartingImagesFields
+          images={values.startingImages}
+          mode={values.startingImageMode}
+          onImagesChange={(images) => form.setValue('startingImages', images)}
+          onModeChange={(mode) => form.setValue('startingImageMode', mode)}
+          onUploadingChange={(uploading) => setUploadingImage('startingImages', uploading)}
+        />
+      )}
     </Stack>
   );
 
@@ -1085,6 +1135,10 @@ export function CrucibleUpsertWizard(props: Props) {
             <Text c="dimmed">Banner Image</Text>
             <Text fw={500}>{values.heroImage ? 'Custom' : 'Cover image'}</Text>
           </Group>
+          <Group justify="space-between">
+            <Text c="dimmed">Banner Layout</Text>
+            <Text fw={500}>{values.bannerAbove ? 'Banner above card' : 'Card over banner'}</Text>
+          </Group>
         </Stack>
       </Paper>
 
@@ -1270,6 +1324,19 @@ export function CrucibleUpsertWizard(props: Props) {
               </Text>
             </div>
           </Group>
+
+          {crucible && hasStarted && !hasEnded && (
+            <Paper p="md" mb="xl" className="border border-dark-4">
+              <Group gap="sm" wrap="nowrap" align="flex-start">
+                <IconLock size={18} className="mt-0.5 shrink-0 text-gray-5" />
+                <Text size="sm">
+                  {canFixRunning
+                    ? "This crucible is running. As a moderator you can change its name, description and images, raise or lower the entry caps (not below the entries already in), move the entry window, and add required models or base models. Everything else stays locked while it's running."
+                    : "This crucible is running, so its settings are locked: only its name, description and images can change while it's running."}
+                </Text>
+              </Group>
+            </Paper>
+          )}
 
           <Group ref={wizardTopRef} gap="xs" mb="xl" className="scroll-mt-20">
             {stepLabels.map((label, index) => (

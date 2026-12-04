@@ -116,7 +116,7 @@ describe('watchReadiness', () => {
   it(`reads a failed file at most ${READINESS_FAILED_READS} times, then asks to check again`, async () => {
     const { probed, last } = await drive(['a', 'f'], (id) => (id === 'f' ? 'failed' : 'ready'));
     expect(probed.filter((p) => p.includes('f'))).toHaveLength(READINESS_FAILED_READS);
-    expect(last).toEqual({ kind: 'slow' });
+    expect(last).toEqual({ kind: 'slow', blobIds: ['f'] });
   });
 
   it('stops reading a failed file while it waits on another', async () => {
@@ -129,9 +129,23 @@ describe('watchReadiness', () => {
 
   it('gives up waiting after the poll cap and asks to check again', async () => {
     const { last, clock, probed } = await drive(['a'], () => 'processing');
-    expect(last).toEqual({ kind: 'slow' });
+    expect(last).toEqual({ kind: 'slow', blobIds: ['a'] });
     expect(clock).toBeGreaterThanOrEqual(READINESS_MAX_MS);
     expect(probed.length).toBeLessThanOrEqual(READINESS_MAX_MS / READINESS_POLL_MS + 1);
+  });
+
+  it('names only the file that never finishes processing, so Review can offer to remove it', async () => {
+    const { last } = await drive(['a', 'b', 'stuck'], (id) =>
+      id === 'stuck' ? 'processing' : 'ready'
+    );
+    expect(last).toEqual({ kind: 'slow', blobIds: ['stuck'] });
+    expect(holdsStart(last)).toBe(true);
+  });
+
+  it('names no file when the orchestrator keeps refusing a dataset that reads ready', async () => {
+    const refused = { enabled: true as const, ready: false };
+    const { last } = await drive(['a'], () => 'ready', [refused, refused, refused]);
+    expect(last).toEqual({ kind: 'slow', blobIds: [] });
   });
 
   it('stops holding Start when the server switches the wait off', async () => {
@@ -168,11 +182,25 @@ describe('readinessMessage', () => {
   it('counts the pairs an edit dataset loses, not the files', () => {
     // Both files of one pair: Remove takes out one pair.
     const view: ReadinessView = { kind: 'unusable', blobIds: ['before-1', 'after-1'] };
-    expect(readinessMessage(view, { unusableCount: 1, noun: 'pair' })).toBe(
+    expect(readinessMessage(view, { removeCount: 1, noun: 'pair' })).toBe(
       "1 pair can't be used for training. Remove it to continue."
     );
     expect(readinessMessage({ kind: 'unusable', blobIds: ['a', 'b'] })).toBe(
       "2 files can't be used for training. Remove them to continue."
+    );
+  });
+
+  it('offers to remove the files still processing, or to check again when none is named', () => {
+    expect(readinessMessage({ kind: 'slow', blobIds: ['a'] })).toBe(
+      '1 file is taking longer than usual. Check again in a few minutes, or remove it to continue.'
+    );
+    expect(
+      readinessMessage({ kind: 'slow', blobIds: ['b-1', 'a-1'] }, { removeCount: 1, noun: 'pair' })
+    ).toBe(
+      '1 pair is taking longer than usual. Check again in a few minutes, or remove it to continue.'
+    );
+    expect(readinessMessage({ kind: 'slow', blobIds: [] })).toBe(
+      'Some files are taking longer than usual. Check again in a few minutes.'
     );
   });
 });

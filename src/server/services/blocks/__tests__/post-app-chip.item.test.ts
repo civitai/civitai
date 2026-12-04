@@ -27,6 +27,7 @@ const HOST = 'civitai.com';
 
 const appRow = (listingStatus = 'approved') => ({
   name: 'Game Frame Client',
+  connectListings: [],
   appBlocks: [
     {
       status: 'approved',
@@ -218,6 +219,12 @@ describe('the post chip names the sub-listing a post was shared from', () => {
     given({ subListingId: 'asl_FAKEFUL', rows: [subRow({ title: '\u202eFake\u200bful\n' })] });
     await expect(read()).resolves.toMatchObject({ item: { name: 'Fakeful' } });
     given({ subListingId: 'asl_FAKEFUL', rows: [subRow({ title: '\u200b\u202e' })] });
+    await expect(read()).resolves.toEqual(PARENT_CHIP);
+  });
+
+  it('shows no item whose title is an orchestrator media link', async () => {
+    const title = 'https://orchestration.civitai.com/v2/consumer/blobs/abc123.jpeg';
+    given({ subListingId: 'asl_FAKEFUL', rows: [subRow({ title })] });
     await expect(read()).resolves.toEqual(PARENT_CHIP);
   });
 

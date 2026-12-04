@@ -1,4 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 /**
  * `remove-blocked-images` keys purely off `JobQueue` and `Image.updatedAt` — it carries no owner
@@ -20,6 +27,8 @@ const { mockDisarm, mockUnblock, mockRecord, mockCount, mockCacheRefresh, mockQu
 
 vi.mock('~/server/services/account-deletion-images', () => ({
   disarmAccountDeletionImagePurge: mockDisarm,
+  lockAccountDeletionPendingDeletes: vi.fn(() => 'lock-statement'),
+  releaseAccountDeletionPendingDeletes: vi.fn(() => 'release-statement'),
   unblockAccountDeletionImages: mockUnblock,
   recordPendingImageRestore: mockRecord,
   countPendingAccountDeletionImageRestores: mockCount,
@@ -74,7 +83,11 @@ describe('restoreUser image recovery', () => {
     // Outside the batch, a crash between the two leaves a live account counting down to losing
     // every image it owns.
     expect(batch).toContain('disarm-statement');
-    expect(batch).toHaveLength(2);
+    // The drain's queued deletes are lifted with it, for the same reason.
+    expect(batch).toContain('release-statement');
+    // Locked first, so the release reads everything committed before it.
+    expect(batch.indexOf('lock-statement')).toBe(batch.indexOf('release-statement') - 1);
+    expect(batch).toHaveLength(4);
   });
 
   it('hands the gallery to the job instead of walking it inside the request', async () => {

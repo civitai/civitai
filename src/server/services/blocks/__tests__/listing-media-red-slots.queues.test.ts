@@ -131,7 +131,7 @@ describe('the on-site (app version) queue', () => {
         (c: { where?: { slug?: unknown } }[]) => c[0]?.where?.slug
       )?.[0] as { select: Record<string, unknown> }
     ).select;
-    expect(select.icon).toEqual({ select: { id: true, url: true, nsfwLevel: true } });
-    expect(select.cover).toEqual({ select: { id: true, url: true, nsfwLevel: true } });
+    expect(select.icon).toEqual({ select: { id: true, url: true, nsfwLevel: true, type: true } });
+    expect(select.cover).toEqual({ select: { id: true, url: true, nsfwLevel: true, type: true } });
   });
 });

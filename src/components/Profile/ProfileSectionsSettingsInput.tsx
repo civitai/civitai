@@ -1,16 +1,5 @@
 import type { InputWrapperProps } from '@mantine/core';
-import {
-  ActionIcon,
-  Button,
-  Group,
-  Input,
-  Paper,
-  Stack,
-  Switch,
-  Text,
-  useComputedColorScheme,
-  useMantineTheme,
-} from '@mantine/core';
+import { ActionIcon, Button, Chip, Group, Input, Stack, Switch, Text } from '@mantine/core';
 import React, { useState } from 'react';
 import { useDidUpdate } from '@mantine/hooks';
 import type {
@@ -34,7 +23,7 @@ import { rectIntersection, DndContext, PointerSensor, useSensor, useSensors } fr
 // Lock dragging to the vertical axis (sections only reorder up/down).
 const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableHandleRow } from '~/components/ImageUpload/SortableHandleRow';
 import { isEqual } from 'lodash-es';
 import { withController } from '~/libs/form/hoc/withController';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -53,9 +42,7 @@ export const ProfileSectionsSettingsInput = ({
   showcaseSections = noShowcaseSections,
   ...props
 }: ProfileSectionsSettingsInputProps) => {
-  const theme = useMantineTheme();
   const features = useFeatureFlags();
-  const colorScheme = useComputedColorScheme('dark');
   const [sections, setSections] = useState<ProfileSectionSchema[]>(
     getAllAvailableProfileSections(value || [], showcaseSections)
   );
@@ -87,6 +74,14 @@ export const ProfileSectionsSettingsInput = ({
   const onToggleSection = (key: string) => {
     setSections((current) =>
       current.map((s) => (s.key === key ? { ...s, enabled: !s.enabled } : s))
+    );
+  };
+
+  const onToggleHalfWidth = (key: string) => {
+    setSections((current) =>
+      current.map((s) =>
+        s.key === key ? { ...s, width: s.width === 'half' ? 'full' : 'half' } : s
+      )
     );
   };
 
@@ -122,6 +117,8 @@ export const ProfileSectionsSettingsInput = ({
               {sections.map((s) => {
                 // Kept in the saved list either way; only the toggle waits for the flag.
                 if (s.key === 'creatorJourney' && !features.creatorJourney) return null;
+                if (s.key === 'recent' && !features.profileRedesign) return null;
+                if (s.key === 'music' && !features.music) return null;
                 const showcase = getShowcaseSectionByKey(s.key, showcaseSections);
                 if (isCustomShowcaseKey(s.key) && (!features.profileShowcases || !showcase))
                   return null;
@@ -129,41 +126,46 @@ export const ProfileSectionsSettingsInput = ({
                   ? showcase.title
                   : profileSectionLabels[s.key as ProfileSectionType];
                 return (
-                  <SortableItem key={s.key} id={s.key}>
-                    <Paper
-                      style={{
-                        backgroundColor:
-                          colorScheme === 'dark' ? theme.colors.dark[6] : theme.colors.gray[1],
-                      }}
-                      withBorder
-                      key={s.key}
-                      p="xs"
-                      radius="md"
-                    >
-                      <Group wrap="nowrap">
-                        <IconArrowsMoveVertical />
-                        <Text size="sm" lineClamp={1}>
-                          {label}
-                        </Text>
-                        {showcase && (
-                          <ActionIcon
-                            variant="subtle"
-                            onClick={() => openShowcaseSection(showcase.id)}
-                            aria-label={`Edit ${showcase.title}`}
-                          >
-                            <IconPencil size={16} />
-                          </ActionIcon>
-                        )}
-                        <Switch
-                          checked={s.enabled}
-                          onChange={() => onToggleSection(s.key)}
-                          labelPosition="left"
-                          aria-label={label}
+                  <SortableHandleRow
+                    key={s.key}
+                    id={s.key}
+                    handle={<IconArrowsMoveVertical />}
+                    handleLabel={`Reorder ${label}`}
+                    className="rounded-md border border-solid border-gray-3 bg-gray-1 p-2 dark:border-dark-4 dark:bg-dark-6"
+                  >
+                    <Group wrap="nowrap">
+                      <Text size="sm" lineClamp={1}>
+                        {label}
+                      </Text>
+                      {showcase && (
+                        <ActionIcon
+                          variant="subtle"
+                          onClick={() => openShowcaseSection(showcase.id)}
+                          aria-label={`Edit ${showcase.title}`}
+                        >
+                          <IconPencil size={16} />
+                        </ActionIcon>
+                      )}
+                      {features.profileRedesign && (
+                        <Chip
+                          size="xs"
                           ml="auto"
-                        />
-                      </Group>
-                    </Paper>
-                  </SortableItem>
+                          checked={s.width === 'half'}
+                          onChange={() => onToggleHalfWidth(s.key)}
+                          aria-label={`Show ${label} at half width`}
+                        >
+                          Half width
+                        </Chip>
+                      )}
+                      <Switch
+                        checked={s.enabled}
+                        onChange={() => onToggleSection(s.key)}
+                        labelPosition="left"
+                        aria-label={label}
+                        ml={features.profileRedesign ? undefined : 'auto'}
+                      />
+                    </Group>
+                  </SortableHandleRow>
                 );
               })}
             </Stack>

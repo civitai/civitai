@@ -22,7 +22,11 @@ vi.mock('~/server/auth/session-client', () => ({
 }));
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsService>()),
-  getFeatureFlags: vi.fn(() => ({ appBlocks: true, canViewNsfw: false })),
+  getFeatureFlags: vi.fn(() => ({
+    appBlocks: true,
+    appBlocksModelSlots: true,
+    canViewNsfw: false,
+  })),
 }));
 // The per-(subject, instance) limiter is the first step after the auth checks; refusing there
 // ends the request with a status no auth check produces, so reaching it proves the caller passed.
@@ -37,7 +41,7 @@ const handler = (await import('~/pages/api/v1/block-tokens')).default as unknown
 
 const USER = { id: 4242, username: 'someone', bannedAt: null, isModerator: true };
 
-const nonOauthKey = (apiKeyType: 'User' | 'System', tokenScope: number) => ({
+const nonOauthKey = (apiKeyType: 'User' | 'System', tokenScope: bigint) => ({
   user: USER,
   apiKeyId: 11,
   apiKeyType,
@@ -45,8 +49,8 @@ const nonOauthKey = (apiKeyType: 'User' | 'System', tokenScope: number) => ({
   tokenScope,
   buzzLimit: null,
 });
-const personalKey = (tokenScope: number) => nonOauthKey('User', tokenScope);
-const oauthToken = (tokenScope: number) => ({
+const personalKey = (tokenScope: bigint) => nonOauthKey('User', tokenScope);
+const oauthToken = (tokenScope: bigint) => ({
   user: USER,
   apiKeyId: 12,
   apiKeyType: 'Access',

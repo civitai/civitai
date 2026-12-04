@@ -57,6 +57,7 @@ import {
   renderAtViewport,
   type Viewport,
 } from '../../../test/geometry-setup';
+import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import type * as TrpcMod from '~/utils/trpc';
 
 // 🔴 THE VIEWER MUST BE ONE THE RAIL RENDERS FOR. `AppsPageLayout` drops the rail
@@ -82,7 +83,7 @@ vi.mock('~/hooks/useCurrentUser', () => ({
 // failure.
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
-  trpc: { blocks: { getNavSummary: { useQuery: () => ({ data: undefined }) } } },
+  trpc: makeTrpcProxy({ 'blocks.getNavSummary': { useQuery: () => ({ data: undefined }) } }),
 }));
 
 const { AppsPageLayout } = await import('./AppsPageLayout');
@@ -95,7 +96,7 @@ const { appsSectionGroups } = await import('./apps-sections');
 const DESKTOP = { width: 1440, height: 900 } as const;
 /**
  * A tablet/phone width, comfortably BELOW 1300 — where the rail is `display: none` and
- * the `Drawer` is the only route between apps pages.
+ * the section switcher's popover (`AppsSectionsMenu`) is the only route between apps pages.
  */
 const NARROW = { width: 900, height: 800 } as const;
 
@@ -334,46 +335,41 @@ describe('the rail is COLLAPSED at 1440', () => {
   });
 });
 
-describe('⚠️ the mobile DRAWER renders the same nav and NO collapse toggle', () => {
-  test('⚠️ INVARIANT GUARD — the drawer has no toggle, while the desktop rail does', async () => {
-    // 🔴 THE SEAM THIS CHANGE CREATES. `AppsRailNavView` is rendered TWICE by
-    // `AppsPageLayout` — desktop rail and mobile `Drawer` — so moving the toggle INTO that
-    // component put it one careless prop away from appearing in a panel that is always
-    // full width and has nothing to collapse. The guard is a RELATIONSHIP (one surface has
-    // it, the other does not), because either half alone passes on a component that
-    // renders no toggle anywhere.
-    //
-    // ⚠️ GREEN ON PRE-CHANGE CODE — the toggle lived in the layout's rail wrapper, so the
-    // drawer never had one. Mutation-tested by passing a `headerAction` to the `Drawer`'s
-    // `AppsRailNavView`: this test alone goes red, on its own message ("the mobile drawer
-    // rendered a collapse toggle"), while the five rail-side arms stay green.
+describe('⚠️ the section switcher renders the same nav and NO collapse toggle', () => {
+  test('⚠️ INVARIANT GUARD — the switcher has no toggle, while the desktop rail does', async () => {
+    // 🔴 THE SEAM. `AppsRailNavView` is rendered TWICE — desktop rail and the section
+    // switcher's popover (`AppsSectionsMenu`) — so the
+    // toggle living INSIDE that component is one careless prop away from appearing in a panel
+    // that has nothing to collapse. The guard is a RELATIONSHIP (one surface has it, the other
+    // does not), because either half alone passes on a component that renders no toggle
+    // anywhere.
     const { observed } = await renderRail(false, NARROW);
     expect(observed).toEqual({ width: 900, height: 800 });
     expectCascade();
 
-    // Below the threshold the rail is `display: none` and the trigger stands in for it.
+    // Below the threshold the rail is `display: none` and the switcher stands in for it.
     const railEl = required('[data-apps-chrome="rail"]');
     expect(
       getComputedStyle(railEl).display,
       'the rail is still displayed at 900px, so this is not the narrow form'
     ).toBe('none');
 
-    await userEvent.click(page.getByRole('button', { name: 'App sections' }).element());
+    await userEvent.click(page.getByRole('button', { name: /App sections$/ }).element());
 
-    // Mantine portals the Drawer, so scope every read to its own content element rather
-    // than to the document — the hidden rail's nav and toggle are still in the DOM.
-    const drawerContent = await vi.waitFor(() => required('.mantine-Drawer-content'));
-    const drawerNav = required('nav[aria-label="App sections"]', drawerContent);
-    // POSITIVE CONTROL for the zero below: the drawer really did render the nav, with real
+    // Mantine portals the dropdown, so scope every read to it rather than to the document —
+    // the hidden rail's nav and toggle are still in the DOM.
+    const menuContent = await vi.waitFor(() => required('.mantine-Popover-dropdown'));
+    const menuNav = required('nav[aria-label="App sections"]', menuContent);
+    // POSITIVE CONTROL for the zero below: the menu really did render the nav, with real
     // entries, so "no toggle in here" is a reading rather than a silence.
-    expect(drawerNav.querySelectorAll('a').length).toBeGreaterThan(0);
+    expect(menuNav.querySelectorAll('a').length).toBeGreaterThan(0);
     expect(
-      drawerContent.querySelectorAll('button[aria-label$="navigation"]').length,
-      'the mobile drawer rendered a collapse toggle — it is always full width'
+      menuContent.querySelectorAll('button[aria-label$="navigation"]').length,
+      'the section switcher rendered a collapse toggle — it has nothing to collapse'
     ).toBe(0);
     expect(
-      drawerContent.querySelectorAll('[data-apps-chrome="rail-group-header"]').length,
-      'the drawer rendered an action row, which only the rail should have'
+      menuContent.querySelectorAll('[data-apps-chrome="rail-group-header"]').length,
+      'the switcher rendered an action row, which only the rail should have'
     ).toBe(0);
 
     // THE OTHER HALF, in the same run: at a desktop width the rail DOES carry one.

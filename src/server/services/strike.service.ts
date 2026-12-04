@@ -26,6 +26,7 @@ import { getPagination, getPagingData } from '~/server/utils/pagination-helpers'
 import { STRIKE_MUTE_REASON, tosReacceptanceOffer } from '~/server/common/tos-reacceptance';
 import { getStaticContent, resolveTosHash } from '~/server/services/content.service';
 import { setUserSetting } from '~/server/services/user.service';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import type { Context } from '~/server/createContext';
 import { REVIEW_MUTE_POINTS, MUTE_POINTS } from '~/shared/constants/strike.constants';
 
@@ -33,9 +34,13 @@ import { REVIEW_MUTE_POINTS, MUTE_POINTS } from '~/shared/constants/strike.const
 // Rate Limiting
 // ============================================================================
 
-// Uncapped: a moderator's own decision, and a scam case's strike, which the case's dedupe already
-// limits to one per case.
-const RATE_LIMIT_EXEMPT_REASONS: StrikeReason[] = [StrikeReason.ManualModAction, StrikeReason.Scam];
+// Uncapped: a moderator's own decision (including a repeat-infringer Copyright strike), and a scam
+// case's strike, which the case's dedupe already limits to one per case.
+const RATE_LIMIT_EXEMPT_REASONS: StrikeReason[] = [
+  StrikeReason.ManualModAction,
+  StrikeReason.Copyright,
+  StrikeReason.Scam,
+];
 
 /**
  * Check if an auto-strike should be skipped due to rate limiting.
@@ -47,7 +52,7 @@ export async function shouldRateLimitStrike(userId: number): Promise<boolean> {
     FROM "UserStrike"
     WHERE "userId" = ${userId}
       AND "createdAt" >= CURRENT_DATE
-      AND "reason" != ALL(${RATE_LIMIT_EXEMPT_REASONS}::"StrikeReason"[])
+      AND "reason"::text != ALL(${RATE_LIMIT_EXEMPT_REASONS}::text[]) -- text, not the enum: this code deploys before the hand-applied migration adds 'Copyright'
       AND "status" != ${StrikeStatus.Voided}::"StrikeStatus"
   `;
   return Number(result.count) >= 1;
@@ -58,10 +63,14 @@ export async function shouldRateLimitStrike(userId: number): Promise<boolean> {
 // ============================================================================
 
 /**
- * Get the sum of active strike points for a user.
+ * Get the sum of active strike points for a user. Pass `dbWrite` where a strike issued moments ago
+ * must count.
  */
-export async function getActiveStrikePoints(userId: number): Promise<number> {
-  const [result] = await dbRead.$queryRaw<[{ sum: bigint | null }]>`
+export async function getActiveStrikePoints(
+  userId: number,
+  db: Pick<typeof dbRead, '$queryRaw'> = dbRead
+): Promise<number> {
+  const [result] = await db.$queryRaw<[{ sum: bigint | null }]>`
     SELECT SUM(points) as sum
     FROM "UserStrike"
     WHERE "userId" = ${userId}
@@ -367,6 +376,9 @@ export async function evaluateStrikeEscalation(
   // Notifications and session invalidation stay outside: no I/O in a transaction.
   const { totalPoints, action, notify } = await dbWrite.$transaction(
     async (tx): Promise<{ totalPoints: number; action: EscalationAction; notify: boolean }> => {
+      // The branches that spread `currentMeta` back need it read under the account row lock. It is
+      // taken before the strike rows, the order the restriction overturn and the unmute lock in.
+      await lockUserRow(tx, userId);
       // The lock has to sit at a different query level from the aggregate: Postgres rejects
       // `FOR UPDATE` on an aggregate query outright (0A000), so `SUM(points) ... FOR UPDATE` throws
       // on every call. `MATERIALIZED` is load-bearing — inlining the CTE would collapse the two
@@ -493,7 +505,7 @@ export async function evaluateStrikeEscalation(
           message: `Kept moderator mute on user ${userId} — strike de-escalation does not lift it`,
           userId,
           totalPoints,
-          muteExpiresAt: user.muteExpiresAt?.toISOString() ?? null,
+          payload: { muteExpiresAt: user.muteExpiresAt?.toISOString() ?? null },
         });
       }
 

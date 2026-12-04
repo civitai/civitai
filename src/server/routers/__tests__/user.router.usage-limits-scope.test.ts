@@ -18,7 +18,7 @@ const REQ = { headers: {}, socket: {} };
 const USER = { id: 42, tier: 'free', username: 'u', muted: false, onboarding: 0xff };
 const MODERATOR = { ...USER, isModerator: true, createdAt: new Date(2020, 0, 1) };
 
-const caller = (tokenScope: number, user: object = USER) =>
+const caller = (tokenScope: bigint, user: object = USER) =>
   userRouter.createCaller({
     acceptableOrigin: true,
     user,
@@ -63,14 +63,22 @@ describe('user.getUsageLimits token scope', () => {
 
   it("shows a moderator's exemption to a session but regular rows to a MediaWrite-only token", async () => {
     const session = await caller(TokenScope.Full, MODERATOR).getUsageLimits();
-    expect(session.limits.map((l) => [l.id, l.limit])).toEqual([
+    const allowances = <T extends { id: string }>(limits: T[]) =>
+      limits.filter((l) => /^(posts|comments)\.(hourly|daily)$/.test(l.id));
+    expect(session.limits.every((l) => l.limit === null)).toBe(true);
+    expect(allowances(session.limits).map((l) => [l.id, l.limit])).toEqual([
       ['posts.daily', null],
       ['comments.hourly', null],
       ['comments.daily', null],
     ]);
 
     const media = await caller(TokenScope.MediaWrite, MODERATOR).getUsageLimits();
-    expect(media.limits[0]).toMatchObject({ id: 'posts.daily', limit: 20, used: 0, remaining: 20 });
+    expect(allowances(media.limits)[0]).toMatchObject({
+      id: 'posts.daily',
+      limit: 20,
+      used: 0,
+      remaining: 20,
+    });
     expect(media.limits.every((l) => l.limit !== null)).toBe(true);
   });
 });

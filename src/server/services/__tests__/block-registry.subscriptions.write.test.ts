@@ -122,6 +122,10 @@ describe('BlockRegistry.listUserSubscriptions', () => {
   });
 });
 
+// An installable app: it targets a model slot, so `listForModel` can render a
+// blanket subscription row for it.
+const MODEL_SLOT_MANIFEST = { targets: [{ slotId: 'model.sidebar_top' }] };
+
 describe('BlockRegistry.upsertSubscription', () => {
   beforeEach(() => {
     mockDbWrite.appBlock.findUnique.mockReset();
@@ -176,7 +180,7 @@ describe('BlockRegistry.upsertSubscription', () => {
       blockId: 'generate-from-model',
       appId: 'a',
       status: 'approved',
-      manifest: {},
+      manifest: MODEL_SLOT_MANIFEST,
       version: '0.1.0',
     });
     mockDbWrite.blockUserSubscription.findFirst.mockResolvedValue(null);
@@ -237,7 +241,7 @@ describe('BlockRegistry.upsertSubscription', () => {
       blockId: 'g',
       appId: 'a',
       status: 'approved',
-      manifest: {},
+      manifest: MODEL_SLOT_MANIFEST,
       version: '0.1.0',
     });
     mockDbWrite.blockUserSubscription.findFirst.mockResolvedValue({ id: 'bus_existing' });
@@ -272,6 +276,101 @@ describe('BlockRegistry.upsertSubscription', () => {
     expect(mockDbWrite.blockUserSubscription.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'bus_existing' } })
     );
+  });
+
+  /**
+   * INSTALL-SLOT GATE. A blanket row is read back only by `listForModel`, through
+   * `manifest @> {"targets":[{"slotId": <model slot>}]}`, so a row for an app with
+   * no model/in-context target is invisible. Before the gate, the service wrote
+   * one for any approved app.
+   */
+  describe('install-slot gate', () => {
+    const PAGE_ONLY_MANIFESTS = [
+      { name: 'page declared, no targets', manifest: { page: { path: '/' } } },
+      {
+        name: 'only an app.page target',
+        manifest: { page: { path: '/play' }, targets: [{ slotId: 'app.page' }] },
+      },
+      { name: 'empty-string slot id', manifest: { targets: [{ slotId: '' }] } },
+      { name: 'null manifest', manifest: null },
+    ];
+
+    it.each(PAGE_ONLY_MANIFESTS)(
+      'refuses an app with no install slot ($name) and writes nothing',
+      async ({ manifest }) => {
+        mockDbWrite.appBlock.findUnique.mockResolvedValue({
+          id: 'ab_page',
+          blockId: 'page-app',
+          appId: 'app_page',
+          status: 'approved',
+          manifest,
+          version: '1.4.2',
+        });
+        // Even with an existing row present, the update branch must not run.
+        mockDbWrite.blockUserSubscription.findFirst.mockResolvedValue({ id: 'bus_stale' });
+        const { BlockRegistry } = await import('../block-registry.service');
+        await expect(
+          BlockRegistry.upsertSubscription({
+            userId: 31,
+            appBlockId: 'ab_page',
+            scope: 'viewer_personal',
+            targetModelTypes: null,
+            targetBaseModels: null,
+            settings: {},
+            enabled: true,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'This app has no install slot to subscribe to',
+        });
+        expect(mockDbWrite.blockUserSubscription.findFirst).not.toHaveBeenCalled();
+        expect(mockDbWrite.blockUserSubscription.create).not.toHaveBeenCalled();
+        expect(mockDbWrite.blockUserSubscription.update).not.toHaveBeenCalled();
+      }
+    );
+
+    it('writes for a multi-target app whose model slot is not first', async () => {
+      mockDbWrite.appBlock.findUnique.mockResolvedValue({
+        id: 'ab_mixed',
+        blockId: 'mixed-app',
+        appId: 'app_mixed',
+        status: 'approved',
+        manifest: {
+          page: { path: '/' },
+          targets: [{ slotId: 'app.page' }, { slotId: 'model.below_images' }],
+        },
+        version: '2.0.1',
+      });
+      mockDbWrite.blockUserSubscription.findFirst.mockResolvedValue(null);
+      const now = new Date();
+      mockDbWrite.blockUserSubscription.create.mockResolvedValue({
+        id: 'bus_mixed',
+        scope: 'viewer_personal',
+        appBlockId: 'ab_mixed',
+        targetModelTypes: [],
+        targetBaseModels: [],
+        targetModelIds: [],
+        slotId: null,
+        pinnedVersion: null,
+        blockInstanceId: null,
+        settings: {},
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const { BlockRegistry } = await import('../block-registry.service');
+      const out = await BlockRegistry.upsertSubscription({
+        userId: 31,
+        appBlockId: 'ab_mixed',
+        scope: 'viewer_personal',
+        targetModelTypes: null,
+        targetBaseModels: null,
+        settings: {},
+        enabled: true,
+      });
+      expect(out.id).toBe('bus_mixed');
+      expect(mockDbWrite.blockUserSubscription.create).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

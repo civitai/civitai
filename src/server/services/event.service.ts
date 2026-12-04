@@ -1,3 +1,4 @@
+import { getHatPlacementViews } from '~/server/events/points/placement-stats';
 import { getTurfEvent } from '~/server/events/turf/turf.service';
 import { Prisma } from '@prisma/client';
 import { getTRPCErrorFromUnknown } from '@trpc/server';
@@ -80,6 +81,8 @@ import {
   SHOWCASE_SETTING,
 } from '~/server/events/showcase-hat';
 import { bustUserCreator } from '~/server/services/user-creator.service';
+import { ornamentCosmeticSql } from '~/server/events/tree-farm/ornament-row';
+import { SHOWCASE_ORNAMENT_EVENT } from '~/shared/constants/showcase-hat.constants';
 import { isDefined } from '~/utils/type-guards';
 
 // Every event read is gated on what the viewer may see (event-access.ts); a closed event reads as an
@@ -309,6 +312,26 @@ export async function getEventRewards({ event, viewer }: EventInput & Viewer) {
   }
 }
 
+/** Users as event boards show them: basic profile, profile picture (with its review state) and cosmetics. */
+export async function getEventUserMap(userIds: number[]) {
+  const [users, profilePictures, userCosmetics] = await Promise.all([
+    userBasicCache.fetch(userIds),
+    profilePictureCache.fetch(userIds),
+    getCosmeticsForUsers(userIds),
+  ]);
+
+  return new Map(
+    Object.values(users).map((user) => [
+      user.id,
+      {
+        ...user,
+        profilePicture: profilePictures[user.id],
+        cosmetics: userCosmetics[user.id] ?? [],
+      },
+    ])
+  );
+}
+
 export async function getEventContributors({ event, viewer }: EventInput & Viewer) {
   try {
     await eventEngine.assertReadable(event, viewer);
@@ -320,21 +343,7 @@ export async function getEventContributors({ event, viewer }: EventInput & Viewe
     for (const user of contributors.allTime) userIdSet.add(user.userId);
     for (const user of contributors.day) userIdSet.add(user.userId);
 
-    const userIds = Array.from(userIdSet);
-    const users = await userBasicCache.fetch(userIds);
-    const profilePictures = await profilePictureCache.fetch(userIds);
-    const userCosmetics = await getCosmeticsForUsers(userIds);
-
-    const userMap = new Map(
-      Object.values(users).map((user) => [
-        user.id,
-        {
-          ...user,
-          profilePicture: profilePictures[user.id],
-          cosmetics: userCosmetics[user.id] ?? [],
-        },
-      ])
-    );
+    const userMap = await getEventUserMap(Array.from(userIdSet));
 
     return {
       allTime: contributors.allTime.map((user) => ({
@@ -583,7 +592,8 @@ type MyHatRow = {
 export async function getMyEventHats({
   event,
   user,
-}: EventInput & { user: { id: number; isModerator?: boolean } }) {
+  asOwner = false,
+}: EventInput & { user: { id: number; isModerator?: boolean } } & CoverViews) {
   try {
     const scored = await eventEngine.getReadableScoredEvent(event, user);
     const definition = getEventDecorationDefinition(event);
@@ -612,7 +622,7 @@ export async function getMyEventHats({
     }));
     const [scores, entities, live] = await Promise.all([
       getCosmeticScores(scored, keys),
-      getPlaceableEntities(placed, user),
+      getPlaceableEntities(placed, asOwner ? user : undefined),
       liveHatTotals(scored, hats),
     ]);
 
@@ -650,7 +660,21 @@ export async function getMyEventHats({
   }
 }
 
+export async function getMyEventHatPlacementStats({
+  event,
+  user,
+}: EventInput & { user: { id: number; isModerator?: boolean } }) {
+  try {
+    await eventEngine.getReadableScoredEvent(event, user);
+    return await getHatPlacementViews(event, user.id);
+  } catch (error) {
+    throw getTRPCErrorFromUnknown(error);
+  }
+}
+
 type PlaceableUser = { id: number; isModerator?: boolean };
+/** Set by the router from the credential; false shows covers as a stranger sees them. */
+type CoverViews = { asOwner?: boolean };
 const PLACEABLE_TYPES: CosmeticEntity[] = [
   CosmeticEntity.Image,
   CosmeticEntity.Model,
@@ -662,7 +686,8 @@ const PLACEABLE_TYPES: CosmeticEntity[] = [
 export async function getPlaceableEventContent({
   event,
   user,
-}: EventInput & { user: PlaceableUser }) {
+  asOwner = false,
+}: EventInput & { user: PlaceableUser } & CoverViews) {
   try {
     await eventEngine.assertReadable(event, user);
     const types = getEventDecorationDefinition(event)?.entityTypes ?? [];
@@ -673,7 +698,7 @@ export async function getPlaceableEventContent({
     );
     return getPlaceableEntities(
       ids.flatMap((x) => x.entities),
-      user
+      asOwner ? user : undefined
     );
   } catch (error) {
     throw getTRPCErrorFromUnknown(error);
@@ -686,7 +711,8 @@ export async function getPlaceableEventContentPage({
   entityType,
   cursor,
   user,
-}: PlaceableContentPageInput & { user: PlaceableUser }) {
+  asOwner = false,
+}: PlaceableContentPageInput & { user: PlaceableUser } & CoverViews) {
   try {
     await eventEngine.assertReadable(event, user);
     const types = getEventDecorationDefinition(event)?.entityTypes ?? [];
@@ -698,7 +724,10 @@ export async function getPlaceableEventContentPage({
       cursor,
       PLACEABLE_PER_TYPE
     );
-    return { items: await getPlaceableEntities(entities, user), nextCursor };
+    return {
+      items: await getPlaceableEntities(entities, asOwner ? user : undefined),
+      nextCursor,
+    };
   } catch (error) {
     throw getTRPCErrorFromUnknown(error);
   }
@@ -788,7 +817,7 @@ async function placeableImageIds(userId: number, cursor: number | undefined, lim
 // scanning, or removed) is kept with a null image, so a worn hat never disappears from the list.
 async function getPlaceableEntities(
   entities: { entityType: CosmeticEntity; entityId: number }[],
-  viewer: PlaceableUser
+  viewer: PlaceableUser | undefined
 ) {
   if (!entities.length) return [];
   const modelIds = entities.filter((e) => e.entityType === 'Model').map((e) => e.entityId);
@@ -876,9 +905,10 @@ const UNSCORED_HAT = {
   remixes: 0,
 };
 
-// The hat of this event worn on one piece of content, who wears it and what it has earned there, for
-// the popover a click on a card's hat opens. Null when no hat of the event is on it, or when the
-// content is not public: the answer is the same for every viewer and is edge-cached as such.
+// The hat of this event worn on one piece of content, who wears it and what the hat has earned
+// everywhere it has been worn (totals are per hatField, with no entity), for the popover a click on
+// a card's hat opens. Null when no hat of the event is on it, or when the content is not public: the
+// answer is the same for every viewer and is edge-cached as such.
 // Hats stay on content after the event, so the hat comes from the content's decoration, not the
 // hat map the event stops keeping.
 export async function getWornEventHat({
@@ -1052,13 +1082,38 @@ export async function setRosterOptIn({
   }
 }
 
+async function ownsShowcaseCosmetic(userId: number, event: string, cosmeticId: number) {
+  const kind =
+    event === SHOWCASE_ORNAMENT_EVENT
+      ? Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`
+      : Prisma.sql`c.type = 'ContentDecoration'::"CosmeticType" AND c.data ->> 'event' = ${event}`;
+  const rows = await dbWrite.$queryRaw<{ ok: number }[]>`
+    SELECT 1 AS ok
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ${userId} AND uc."cosmeticId" = ${cosmeticId} AND ${kind}
+    LIMIT 1
+  `;
+  return rows.length > 0;
+}
+
 // The caller's showcase pick and the hat their avatar shows, from the primary: read right after they
-// pick. `pick` is null when they never picked, cleared it or turned the hat off.
+// pick. `pick` is null when they never picked, cleared it, turned it off, or (ornament event) no longer
+// hold it.
 export async function getMyShowcaseHat({
   event,
   user,
 }: EventInput & { user: { id: number; isModerator?: boolean } }) {
   try {
+    if (event === SHOWCASE_ORNAMENT_EVENT) {
+      await eventEngine.assertReadable(event, user);
+      const stored = (await getUserSettings(user.id))[SHOWCASE_SETTING]?.[event] ?? null;
+      const off = stored === SHOWCASE_OFF;
+      const pick = typeof stored === 'number' ? stored : null;
+      // A revoked ornament leaves its pick in settings; it only shows while still held.
+      const held = pick !== null && (await ownsShowcaseCosmetic(user.id, event, pick));
+      return { pick: held ? pick : null, showing: held ? pick : null, off };
+    }
     const scored = await eventEngine.getReadableScoredEvent(event, user);
     const [settings, resolved] = await Promise.all([
       getUserSettings(user.id),
@@ -1083,8 +1138,9 @@ export async function getMyShowcaseHatArt({ event, user }: EventInput & { user: 
   return getShowcaseHatForUser(user.id);
 }
 
-// Picks (or, with null, clears) the hat the caller's avatar shows during the event, or turns it off.
-// Only a hat of this event they hold now; it is a pointer, so nothing is copied, moved or scored.
+// Picks (or, with null, clears) the hat the caller's avatar shows during the event, or turns it off;
+// in the ornament event the pick is an ornament, not drawn on the avatar. Only one of this event they
+// hold now; it is a pointer, so nothing is copied, moved or scored.
 export async function setShowcaseHat({
   event,
   cosmeticId,
@@ -1092,27 +1148,25 @@ export async function setShowcaseHat({
   user,
 }: ShowcaseHatInput & { user: { id: number; isModerator?: boolean } }) {
   try {
-    if (event !== SHOWCASE_EVENT.name) throw throwBadRequestError('This event has no showcase hat');
+    const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
+    if (event !== SHOWCASE_EVENT.name && !isOrnament)
+      throw throwBadRequestError('This event has no showcase hat');
     await eventEngine.assertPlayable(event, user);
     if (typeof cosmeticId === 'number') {
-      const owned = await dbWrite.$queryRaw<{ ok: number }[]>`
-        SELECT 1 AS ok
-        FROM "UserCosmetic" uc
-        JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-        WHERE uc."userId" = ${user.id} AND uc."cosmeticId" = ${cosmeticId}
-          AND c.type = 'ContentDecoration' AND c.data ->> 'event' = ${event}
-        LIMIT 1
-      `;
-      if (!owned.length) throw throwBadRequestError("You don't have that hat");
+      const owned = await ownsShowcaseCosmetic(user.id, event, cosmeticId);
+      if (!owned)
+        throw throwBadRequestError(`You don't have that ${isOrnament ? 'ornament' : 'hat'}`);
     }
     await patchUserSettings(user.id, {
       mergeInto: { [SHOWCASE_SETTING]: { [event]: off ? SHOWCASE_OFF : cosmeticId ?? null } },
       location: 'event.service:setShowcaseHat',
     });
-    await refreshShowcaseHats([user.id]);
-    // The creator card and profile header carry it; a listed member's roster card leads with it.
-    await bustUserCreator(user.id);
-    void syncEventRosterMember(user.id, { event, onlyIfListed: true });
+    if (!isOrnament) {
+      await refreshShowcaseHats([user.id]);
+      // The creator card and profile header carry it; a listed member's roster card leads with it.
+      await bustUserCreator(user.id);
+      void syncEventRosterMember(user.id, { event, onlyIfListed: true });
+    }
     return getMyShowcaseHat({ event, user });
   } catch (error) {
     throw getTRPCErrorFromUnknown(error);

@@ -5,8 +5,6 @@ import type * as AppProviderModule from '~/providers/AppProvider';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 
-// Everything around the entry chip needs the app's providers; the count does not.
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', () => ({
   useBrowsingLevelDebounced: () => 1,
 }));
@@ -54,6 +52,7 @@ const crucible = (rawEntries: number): CrucibleHeaderData => ({
   user: { id: 1, username: 'host', deletedAt: null, image: null } as never,
   image: null,
   heroImage: null,
+  bannerAbove: false,
   _count: { entries: rawEntries },
   paidEntryCount: 0,
   entrantCount: 0,
@@ -222,5 +221,112 @@ describe('CrucibleHeader description links to our own site', () => {
   ])('does not link: %s', async (text) => {
     expect(await hrefsIn(text)).toEqual([]);
     expect(document.querySelector('[data-testid="crucible-description"]')?.textContent).toBe(text);
+  });
+});
+
+describe('CrucibleHeader description Markdown', () => {
+  const render = async (description: string) => {
+    renderWithProviders(
+      <CrucibleHeader crucible={{ ...crucible(0), description }} entryCount={0} />
+    );
+    await drawn();
+    return document.querySelector<HTMLElement>('[data-testid="crucible-description"]')!;
+  };
+
+  test('renders a named link, bold and italics', async () => {
+    const el = await render(
+      'Read [the rules](https://example.com/rules), **no AI upscales**, _one_ entry *each*.'
+    );
+    const link = el.querySelector('a')!;
+    expect(link.textContent).toBe('the rules');
+    expect(link.getAttribute('href')).toBe('https://example.com/rules');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('nofollow ugc noopener noreferrer');
+    expect(el.querySelector('strong')?.textContent).toBe('no AI upscales');
+    expect(Array.from(el.querySelectorAll('em')).map((e) => e.textContent)).toEqual([
+      'one',
+      'each',
+    ]);
+    expect(el.textContent).toBe('Read the rules, no AI upscales, one entry each.');
+  });
+
+  test('a named link to our own site stays on this site', async () => {
+    const el = await render('[last week](https://civitai.com/crucibles/1) and [this](/models/2)');
+    expect(Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([
+      '/crucibles/1',
+      '/models/2',
+    ]);
+    expect(el.querySelector('a')?.getAttribute('target')).toBeNull();
+    expect(el.textContent).toBe('last week and this');
+  });
+
+  test.each([
+    '[click](javascript:alert(1))',
+    '[click](JaVaScRiPt:alert(1))',
+    '[click](data:text/html,<script>alert(1)</script>)',
+    '[click](mailto:a@b.co)',
+    '[click](https://user:pw@example.com/)',
+    '[click](//evil.com/x)',
+  ])('renders an unsafe named link as its text: %s', async (text) => {
+    const el = await render(text);
+    expect(el.querySelector('a')).toBeNull();
+    expect(el.textContent).toBe('click');
+  });
+
+  test.each([
+    '[https://example.com/a](https://example.com/b)',
+    '[<https://example.com/a>](https://example.com/b)',
+  ])('never nests a link inside a named link: %s', async (text) => {
+    const el = await render(text);
+    expect(Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/b',
+    ]);
+  });
+
+  test('a link inside bold is still a link', async () => {
+    const el = await render('**see [the rules](/articles/1)**');
+    expect(el.querySelector('strong a')?.getAttribute('href')).toBe('/articles/1');
+  });
+
+  // Image syntax is off, so the "!" stays and the rest is an ordinary named link.
+  test('renders image syntax as text and a link, never an image', async () => {
+    const el = await render('![cover](https://example.com/x.png)');
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.textContent).toBe('!cover');
+  });
+
+  test('starts a new paragraph at a blank line', async () => {
+    const el = await render('first\n\nsecond');
+    expect(Array.from(el.querySelectorAll('span.block')).map((p) => p.textContent)).toEqual([
+      'first',
+      'second',
+    ]);
+  });
+
+  // A line ending in two spaces is a Markdown line break; it reads as the space it was.
+  test('reads a two-space line end as a space', async () => {
+    const el = await render('one  \ntwo');
+    expect(el.querySelector('br')).toBeNull();
+    expect(el.innerText).toBe('one two');
+  });
+
+  // Live descriptions were written as plain text: they must read exactly as they did.
+  test.each([
+    'Theme: neon cities.\n- one image each\n- no upscales\n# Rules & prizes &amp; more',
+    '> quoted\n1. first\n---\n`code` <b>bold</b>',
+    'Paths like /models/12 and https://example.com/x in the text',
+    'Title\n===\n```\nfence\n```\n[a]: https://example.com/x\n<div>x</div> and <https://example.com/y>',
+    'escaped line end \\\nnext',
+  ])('reads a description with no Markdown as before: %s', async (text) => {
+    const el = await render(text);
+    expect(el.textContent).toBe(text);
+  });
+
+  test('still links bare paths and URLs in Markdown text', async () => {
+    const el = await render('**see /models/12** and _https://example.com/x_');
+    expect(Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([
+      '/models/12',
+      'https://example.com/x',
+    ]);
   });
 });

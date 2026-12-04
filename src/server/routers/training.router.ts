@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { getServerProfanityFilter } from '~/server/services/profanity-list.service';
+import { auditTrainingTriggerWord } from '~/utils/metadata/training-trigger-word';
 import { CacheTTL } from '~/server/common/constants';
 import { getModelData } from '~/server/controllers/training.controller';
 import { dbKV } from '~/server/db/db-helpers';
@@ -98,6 +100,27 @@ export const trainingRouter = router({
     .use(isFlagProtected('imageTraining'))
     .query(({ input }) => createTrainingRequestDryRun({ ...input })),
 
+  /**
+   * The trainer's trigger-word warning, against the server's profanity list so the browser needs
+   * no copy of it. Advisory only: the submit check (training-trigger-word-check.ts) is what enforces.
+   */
+  auditTriggerWord: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(z.object({ triggerWord: z.string().max(200) }))
+    // Each answer tests a word against the list, so a person typing needs few and a script gets few.
+    .use(
+      rateLimit(
+        usageLimits('training.trigger-word-audits-minute', 'training.trigger-word-audits-daily')
+      )
+    )
+    .query(async ({ input, ctx }) => {
+      const profanity = ctx.features.isGreen
+        ? (await getServerProfanityFilter()).filter
+        : undefined;
+      // Severity only: naming the matched words would let one call test many against the list.
+      return { severity: auditTrainingTriggerWord(input.triggerWord, profanity).severity };
+    }),
+
   moveAsset: protectedProcedure
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(moveAssetInput)
@@ -111,7 +134,7 @@ export const trainingRouter = router({
   getEpochArchive: protectedProcedure
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getTrainingEpochArchiveSchema)
-    .use(rateLimit({ limit: 30, period: 60 }))
+    .use(rateLimit(usageLimits('training.epoch-archive-reads')))
     .mutation(({ input, ctx }) =>
       getTrainingEpochArchive({
         ...input,
@@ -127,7 +150,7 @@ export const trainingRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getTrainingRunStateSchema)
     .use(isFlagProtected('imageTraining'))
-    .use(rateLimit({ limit: 300, period: 60 }))
+    .use(rateLimit(usageLimits('training.run-state-reads')))
     .query(({ input, ctx }) =>
       getTrainingRunState({
         ...input,

@@ -77,6 +77,8 @@ const CLAIMS = {
   exp: 0,
   jti: 'jti',
   maxBrowsingLevel: 31,
+  // The viewer at every level, so a case about the domain ceiling reads the domain alone.
+  viewerBrowsingLevel: 31,
 };
 
 const VALID_BODY = { prompt: 'a photorealistic portrait of a knight', baseModel: 'SDXL 1.0' };
@@ -189,6 +191,19 @@ describe('the auth/clamp mirror with generation-resources.ts', () => {
     expect(input).toEqual(VALID_BODY);
     // 3 = PG|PG13: the SFW intersection of any ceiling below 4.
     expect(ctx.browsingLevel).toBe(3);
+  });
+
+  it('a PG-only viewer on a mature domain: the service is handed PG and the echo says SFW-only', async () => {
+    const { res } = await call({
+      __claims: { ...CLAIMS, maxBrowsingLevel: 31, viewerBrowsingLevel: 1 },
+    });
+    const [, ctx] = mockGetResourceIntent.mock.calls[0] as unknown as [
+      unknown,
+      { browsingLevel: number }
+    ];
+    expect(ctx.browsingLevel).toBe(1);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({ maturity: { browsingLevel: 1, sfwOnly: true } });
   });
 
   it('resourceIntentPoolMerge picks the POOL_MERGE arm; absent, the service gets false', async () => {
@@ -390,7 +405,7 @@ describe('needs → hostedModels', () => {
       body: { ...VALID_BODY, needs: ['legible_text', 'design_layout'] },
     });
     const hosted = (res.body as { hostedModels: { key: string }[] }).hostedModels;
-    expect(hosted.map((h) => h.key)).toEqual(['Reve', 'Ideogram', 'Ming']);
+    expect(hosted.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage27']);
   });
 
   it('🔴 the browsing ceiling does not change hostedModels: same list for SFW, mature and region-clamped', async () => {
@@ -410,7 +425,7 @@ describe('needs → hostedModels', () => {
     expect(read(mature).hostedModels).toEqual(read(sfw).hostedModels);
     expect(read(clamped).hostedModels).toEqual(read(sfw).hostedModels);
     // Ideogram and Nano Banana included on a mature ceiling too.
-    expect(read(mature).hostedModels.map((h) => h.key)).toEqual(['Reve', 'Ideogram', 'Ming']);
+    expect(read(mature).hostedModels.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage27']);
     const nano = await call({ body: { ...VALID_BODY, needs: ['character_consistency'] } });
     expect(read(nano).hostedModels.map((h) => h.key)).toEqual(['NanoBanana', 'HiDream-O1']);
   });

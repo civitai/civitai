@@ -482,7 +482,11 @@ describe('assertBlockWorkflowMintedForViewer reaches the wire', () => {
     // to the SAME token the middleware admitted — a stripped-wrong or hardcoded
     // value would still reach a mocked verifier, and every other assertion here
     // would stay green.
-    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam');
+    // Poll admits a delegate agent's token (it watches its own submits); cancel does not.
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam', {
+      admitRunner: false,
+      admitDelegate: url.includes('/poll'),
+    });
   });
 });
 
@@ -536,7 +540,19 @@ describe('the rate-limit postures reach the wire unchanged', () => {
     mockCheckBlockPollRateLimit.mockResolvedValue({ allowed: false });
     const out = await call(pollHandler, { workflowId: OWN_ID }, '/api/v1/blocks/workflows/poll');
     expect(out.status).toBe(200);
-    expect(out.json).toEqual({ snapshot: { workflowId: OWN_ID, status: 'processing' } });
+    expect(out.json).toStrictEqual({
+      snapshot: {
+        workflowId: OWN_ID,
+        status: 'processing',
+        throttled: true,
+        // The limiter stub names no delay, so the meta carries the 1 s floor.
+        rateLimit: expect.objectContaining({
+          retryAfterSeconds: 1,
+          id: 'apps.poll',
+          kind: 'abuse',
+        }),
+      },
+    });
     expect(mockGetWorkflow).not.toHaveBeenCalled();
   });
 
@@ -548,7 +564,19 @@ describe('the rate-limit postures reach the wire unchanged', () => {
       '/api/v1/blocks/workflows/cancel'
     );
     expect(out.status).toBe(200);
-    expect(out.json).toEqual({ snapshot: { workflowId: OWN_ID, status: 'processing' } });
+    expect(out.json).toStrictEqual({
+      snapshot: {
+        workflowId: OWN_ID,
+        status: 'processing',
+        throttled: true,
+        // The limiter stub names no delay, so the meta carries the 1 s floor.
+        rateLimit: expect.objectContaining({
+          retryAfterSeconds: 1,
+          id: 'apps.catalog',
+          kind: 'abuse',
+        }),
+      },
+    });
     expect(mockCancelWorkflow).not.toHaveBeenCalled();
   });
 

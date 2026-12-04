@@ -1,6 +1,8 @@
 import type { IncomingMessage } from 'http';
+import { siteCookieHeader, siteCookieJar } from '@civitai/auth';
 import { getUserContentSettings } from '~/server/services/user.service';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { pageRenderAuthContext } from '~/server/auth/page-render-auth-context';
 import { getTosMeta } from '~/server/services/content.service';
 import { getCurrentAnnouncements } from '~/server/services/announcement.service';
 import { getNavBanners } from '~/server/services/nav-banner.service';
@@ -15,6 +17,8 @@ import { env } from '~/env/server';
 import { env as clientEnv } from '~/env/client';
 import { logToAxiom } from '~/server/logging/client';
 import { eventViewerOf } from '~/server/events/event-viewer';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { getRequestCredential } from '~/server/auth/request-credential';
 
 /**
  * The per-user settings bootstrap: the session plus every ambient seed a page needs on its
@@ -37,6 +41,43 @@ type SessionCredential = Omit<Parameters<typeof eventViewerOf>[0], 'user'>;
 /** What the route answers with, and what a server render is seeded from. */
 export const SETTINGS_BOOTSTRAP_PATH = '/api/user/settings';
 
+const LOG_WINDOW_MS = 60_000;
+
+// globalThis-pinned: the bundler emits this module several times per build, and per-copy maps
+// would multiply the bound.
+const LOG_THROTTLE = Symbol.for('civitai.settingsBootstrapLogThrottle');
+type LogThrottle = Map<string, { at: number; suppressed: number }>;
+
+/**
+ * At most one event per key per process per minute, so a hung dependency logs once a minute rather
+ * than once per render. `suppressed` counts the events dropped since the previous one sent.
+ */
+function logBootstrapWarning(
+  key: string,
+  data: { type: 'warning'; name: string; message: string; member?: string; timeoutMs?: number }
+) {
+  const g = globalThis as typeof globalThis & { [LOG_THROTTLE]?: LogThrottle };
+  const throttle = (g[LOG_THROTTLE] ??= new Map());
+  const now = Date.now();
+  const last = throttle.get(key);
+  // A clock that moved backwards opens a new window rather than suppressing until it catches up.
+  if (last && now >= last.at && now - last.at < LOG_WINDOW_MS) {
+    last.suppressed++;
+    return;
+  }
+  throttle.set(key, { at: now, suppressed: 0 });
+  // Extra keys ride under `payload`: the default dataset is at its field limit and drops new top-level ones.
+  const { type, name, message, member, timeoutMs } = data;
+  logToAxiom({
+    type,
+    name,
+    message,
+    payload: last?.suppressed
+      ? { member, timeoutMs, suppressed: last.suppressed }
+      : { member, timeoutMs },
+  });
+}
+
 /**
  * A member that never replies would pin every page on it, and a `.catch` cannot answer a
  * parked read — only a deadline can. Timing out is reported, not swallowed: the incident this
@@ -45,16 +86,13 @@ export const SETTINGS_BOOTSTRAP_PATH = '/api/user/settings';
 function settle<T, F>(promise: Promise<T>, fallback: F, member: string): Promise<T | F> {
   const timeoutMs = env.SETTINGS_READ_DEADLINE_MS;
   return withTimeoutFallback<T | F>(promise, timeoutMs, fallback, () => {
-    logToAxiom(
-      {
-        type: 'warning',
-        name: 'settings bootstrap deadline',
-        message: `${member} exceeded ${timeoutMs}ms`,
-        member,
-        timeoutMs,
-      },
-      'settings'
-    ).catch();
+    logBootstrapWarning(`deadline:${member}`, {
+      type: 'warning',
+      name: 'settings bootstrap deadline',
+      message: `${member} exceeded ${timeoutMs}ms`,
+      member,
+      timeoutMs,
+    });
   }).catch(() => fallback);
 }
 
@@ -97,6 +135,16 @@ export async function resolveSettingsBootstrapSeeds(
   // The nav banners and the event seeds both read the viewer's event cosmetic: one read each
   // per request, not one per member (event-cosmetic-reads.ts).
   const eventCosmeticReads: EventCosmeticReads = new Map();
+  // The session as this credential may use it: a moderator on a reduced key is not one here.
+  const viewerSession = session?.user
+    ? {
+        ...session,
+        user: withModeratorRightsFor(
+          session.user,
+          getRequestCredential({ context: credential ?? undefined })
+        )!,
+      }
+    : session;
   const eventUser = session?.user && {
     ...session.user,
     isModerator: !!credential && eventViewerOf({ ...credential, user: session.user }).isModerator,
@@ -192,7 +240,7 @@ export async function resolveSettingsBootstrapSeeds(
     navBanners,
     siteAlerts,
     eventSeeds,
-    session: bootstrapSession(session),
+    session: bootstrapSession(viewerSession),
   };
 }
 
@@ -260,7 +308,8 @@ function viewerHost(req: AuthArgs['req']): string | undefined {
  *   - URL: always `SETTINGS_BOOTSTRAP_PATH`, never the caller's. `getServerAuthSession` treats a
  *     `?token=` query parameter as an API credential, and a page URL may carry an unrelated one —
  *     it must never replace the cookie viewer.
- *   - Headers and cookies: the caller's, so the session is the caller's.
+ *   - Headers and cookies: the caller's, so the session is the caller's, as the caller's own site reads
+ *     them (the session lookup sees the bootstrap host, not the viewer's).
  *   - Host: the internal bootstrap host by default (`bootstrapHost`), which is what the seeds were
  *     built against. `host` overrides it for a session lookup whose cookie writes reach the browser:
  *     the rolled cookie's Domain is derived from it, so it must be the viewer's own host.
@@ -273,13 +322,29 @@ export function settingsBootstrapRequest(
   { host, context }: { host?: string; context?: Record<string, unknown> } = {}
 ): AuthArgs['req'] {
   // The bootstrap reads only `authorization` and `host` from the headers (plus the parsed cookies).
+  const viewer = request.headers?.host;
+  const cookie = request.headers?.cookie;
   return {
-    headers: { ...request.headers, host: host ?? bootstrapHost() },
-    cookies: request.cookies,
+    headers: {
+      ...request.headers,
+      ...(cookie !== undefined && { cookie: siteCookieHeader(cookie, viewer) }),
+      host: host ?? bootstrapHost(),
+    },
+    cookies: siteCookieJar(request.cookies, viewer),
     url: SETTINGS_BOOTSTRAP_PATH,
     [VIEWER_HOST]: request.headers?.host,
     ...(context ? { context } : {}),
   } as unknown as AuthArgs['req'];
+}
+
+/**
+ * The bootstrap request for a page render: `settingsBootstrapRequest` with the page-render context, so
+ * the API half of the preview gate does not judge the render by the bootstrap's `/api/` URL
+ * (`pageRenderAuthContext`). The page-data endpoints are real API requests and keep
+ * `settingsBootstrapRequest`.
+ */
+function settingsBootstrapRenderRequest(request: BootstrapSourceRequest): AuthArgs['req'] {
+  return settingsBootstrapRequest(request, { context: pageRenderAuthContext() });
 }
 
 /**
@@ -310,7 +375,7 @@ export async function resolveSettingsBootstrapForRender(
 ): Promise<unknown> {
   // Every other request field the bootstrap reads is the page's own, unchanged: `fetch`
   // forwarded `authorization` and `cookie` as-is.
-  const req = settingsBootstrapRequest(request);
+  const req = settingsBootstrapRenderRequest(request);
   const res = {
     getHeader: () => undefined,
     setHeader: () => undefined,
@@ -319,19 +384,16 @@ export async function resolveSettingsBootstrapForRender(
   // `_app` interpolates the rejection's message into its `console.warn` marker line. Over HTTP the
   // route's own catch swallowed these, so a raw message never reached that line; database clients
   // put connection details in theirs, so only the name and code travel there. The full message
-  // goes through the structured logger instead — the sink the deadline warning above and the
-  // central error handlers use (it writes its own JSON line too) — so the reason is recoverable.
+  // goes to the structured log instead, at most once a minute per process (the rest are counted
+  // in `suppressed`).
   const bootstrap = resolveSettingsBootstrap({ req, res }).catch((e: unknown) => {
     const code = (e as { code?: unknown } | null)?.code;
     const name = e instanceof Error ? e.name : 'unknown';
-    logToAxiom(
-      {
-        type: 'warning',
-        name: 'settings bootstrap failed',
-        message: e instanceof Error ? e.message : String(e),
-      },
-      'settings'
-    ).catch();
+    logBootstrapWarning('failed', {
+      type: 'warning',
+      name: 'settings bootstrap failed',
+      message: e instanceof Error ? e.message : String(e),
+    });
     throw new Error(
       `settings bootstrap failed: ${[name, typeof code === 'string' ? code : undefined]
         .filter(Boolean)

@@ -3,17 +3,37 @@ import path from 'path';
 import { ImageResponse } from 'next/og';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
+import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
+import {
+  bountyImageNsfwLevel,
+  getTextRatedBountyLevels,
+  mayBeTextRated,
+} from '~/server/services/bounty-rated-level';
 import { getImageMetricsObject } from '~/server/services/image.service';
-import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import {
+  getIsSafeBrowsingLevel,
+  publicBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 import { ArticleIngestionStatus, ArticleStatus, Availability } from '~/shared/utils/prisma/enums';
 import { getChallengeDetail } from '~/server/services/challenge.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
-import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import {
+  assertImageVisibleToViewer,
+  entityImageVisibilityConditions,
+} from '~/server/services/image-visibility.service';
 import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
-import type { MediaType } from '~/shared/utils/prisma/enums';
+import {
+  getReportListedHiddenImageIds,
+  SIGNED_OUT_REPORT_LISTED,
+} from '~/server/services/report-listed-visibility';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
-import { removeTags } from '~/utils/string-helpers';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { hasPurgeZone } from '~/server/cloudflare/client';
+import { modelFaceSite, servedModelFace, servedModelText } from '~/shared/utils/model-sfw-face';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { buildOgCoverEdgeUrl, fetchImageAsDataUri } from '~/server/utils/og-image-helpers';
 import { hasValidCreatorMembershipCached } from '~/server/services/creator-program.service';
@@ -23,9 +43,21 @@ import {
   getUserMetricPrivacyDefaults,
   resolveModelHiddenMetrics,
 } from '~/server/utils/model-metric-privacy';
+import {
+  getShowcaseCommunityCovers,
+  isShowcaseCoverImage,
+} from '~/server/services/version-showcase.service';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { siteForCoverId } from '~/shared/constants/version-showcase.constants';
+import {
+  getShowcaseHeldLevels,
+  withinHeldLevel as withinHeldLevelFilter,
+} from '~/server/services/model.service';
+import { Flags } from '~/shared/utils/flags';
 import { isDefined } from '~/utils/type-guards';
 import { getHubCardData } from '~/server/services/user-hub.service';
+import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
+import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { decodeHubId } from '~/server/utils/hub-id';
 import {
   BADGE_SIZE,
@@ -34,6 +66,12 @@ import {
 import { parseMilestoneShareId } from '~/shared/constants/creator-journey.constants';
 import { decorationFrameBox } from '~/components/UserAvatar/decoration-frame.util';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
+import {
+  imageNotFlaggedWhere,
+  isImageNotFlagged,
+  minorMatureHidden,
+} from '~/server/common/image-visibility';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 // --- Schema & Types ---
 
@@ -59,6 +97,13 @@ type OgImage = {
   type: MediaType;
   width: number | null;
   height: number | null;
+};
+
+type BountyOgImage = OgImage & {
+  userId: number;
+  poi: boolean;
+  minor: boolean;
+  tags: number[];
 };
 
 type EntityData = {
@@ -95,6 +140,17 @@ const ogImageSelect = {
   type: true,
   width: true,
   height: true,
+} as const;
+
+const ogArticleImageSelect = {
+  ...ogImageSelect,
+  id: true,
+  ingestion: true,
+  needsReview: true,
+  blockedFor: true,
+  modelRestricted: true,
+  acceptableMinor: true,
+  minor: true,
 } as const;
 
 // --- Static app assets (inlined) ---
@@ -140,6 +196,14 @@ function getAspectRatio(img: { width?: number | null; height?: number | null }):
   return 1;
 }
 
+// Link previews have no viewer, so they pick images as getEntityCoverImage does for a signed-out one.
+// No card image is a song: songs show only to viewers with the music flag, and a card is anonymous.
+const ogImageNotFlagged = { ...imageNotFlaggedWhere(), type: { not: MediaType.audio } };
+
+function notFlagged<T extends Parameters<typeof isImageNotFlagged>[0]>(image: T | null): T | null {
+  return image && isImageNotFlagged(image) ? image : null;
+}
+
 function getSafeImage(image: OgImage | null | undefined): OgImage | null {
   if (!image || !getIsSafeBrowsingLevel(image.nsfwLevel)) return null;
   return image;
@@ -168,8 +232,10 @@ function sumReactions(metric: {
 
 // --- Data fetchers ---
 
-async function fetchModelData(id: number): Promise<EntityData | null> {
-  const model = await dbRead.model.findFirst({
+async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityData | null> {
+  // The primary while a just-written minor or sfwOnly hold may not have reached the replica.
+  const db = await getDbWithoutLag('model', id);
+  const model = await db.model.findFirst({
     where: { id, status: 'Published' },
     select: {
       name: true,
@@ -178,9 +244,14 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       sfwDescription: true,
       coverImageId: true,
       sfwCoverImageId: true,
+      nsfw: true,
+      nsfwLevel: true,
+      type: true,
       meta: true,
       mode: true,
       userId: true,
+      minor: true,
+      sfwOnly: true,
       user: { select: { username: true, settings: true } },
       modelVersions: {
         where: { status: 'Published' },
@@ -213,8 +284,10 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
   });
 
   // Run metric + image queries in parallel
-  // Link previews have no signed-in viewer, so they get the .com cover whenever the face is on.
-  const coverId = (model.sfwName != null ? model.sfwCoverImageId : null) ?? model.coverImageId;
+  // Link previews have no signed-in viewer, so they get the .com cover whenever the face is on, or
+  // whenever the model isn't mature (its .com showcase sets that cover).
+  const coverId =
+    (model.sfwName != null || !model.nsfw ? model.sfwCoverImageId : null) ?? model.coverImageId;
   // A taken-down model's card is drawn without any of its images.
   const withheld = isModelWithheld(model);
   const ownPosts = model.userId === -1 ? {} : { userId: model.userId };
@@ -222,7 +295,13 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
     tosViolation: false,
     needsReview: null,
     ingestion: 'Scanned' as const,
+    ...ogImageNotFlagged,
   };
+  const heldLevel = (
+    await getShowcaseHeldLevels([{ modelId: id, minor: model.minor, sfwOnly: model.sfwOnly }])
+  ).get(id);
+  const withinHeldLevel =
+    heldLevel !== undefined ? { nsfwLevel: { in: Flags.instanceToArray(heldLevel) } } : {};
   const [metric, defaultImage, coverImage] = await Promise.all([
     dbRead.modelMetric
       .findUnique({
@@ -247,9 +326,8 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
               availability: Availability.Public,
               ...(model.userId !== -1 ? { userId: model.userId } : {}),
             },
-            tosViolation: false,
-            needsReview: null,
-            ingestion: 'Scanned',
+            ...previewableImage,
+            ...withinHeldLevel,
           },
           select: ogImageSelect,
           orderBy: [{ postId: 'asc' }, { index: 'asc' }, { id: 'asc' }],
@@ -265,11 +343,27 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
               ...ownPosts,
             },
             ...previewableImage,
+            ...withinHeldLevel,
           },
           select: ogImageSelect,
         })
       : null,
   ]);
+  const featuredCover =
+    !coverImage && coverId && !withheld
+      ? isShowcaseCoverImage(
+          await getShowcaseCommunityCovers([{ modelId: id, imageId: coverId }]),
+          {
+            modelId: id,
+            imageId: coverId,
+            site: siteForCoverId(model, coverId),
+          }
+        )
+      : undefined;
+  const communityCover =
+    featuredCover && withinHeldLevelFilter([featuredCover], heldLevel).length
+      ? featuredCover
+      : undefined;
 
   const stats: StatItem[] = metric
     ? [
@@ -282,18 +376,28 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       ].filter(isDefined)
     : [];
 
-  // Link previews have no signed-in viewer, so they always get the .com face when one is set.
-  const { sfwName } = model;
+  const served = servedModelFace(model, modelFaceSite(getRequestBoardDomainColor(req)), {
+    kind: 'linkPreview',
+  });
   const description =
-    sfwName != null
+    served === 'face'
       ? model.sfwDescription ?? ''
-      : publishedVersion.description || model.description || '';
+      : served === 'own'
+      ? publishedVersion.description || model.description || ''
+      : '';
+  const { name: title } = servedModelText(model, served, getDisplayName(model.type));
 
   return {
-    title: sfwName ?? model.name,
-    description: cleanDescription(description),
+    title,
+    description: cleanDescription(
+      communityCover?.authorUsername
+        ? `Cover image by @${communityCover.authorUsername}. ${description}`
+        : description
+    ),
     creator: model.user.username ?? 'Unknown',
-    ...buildEntityImage(getSafeImage(coverImage) ?? getSafeImage(defaultImage)),
+    ...buildEntityImage(
+      getSafeImage(coverImage) ?? getSafeImage(communityCover) ?? getSafeImage(defaultImage)
+    ),
     stats,
   };
 }
@@ -307,13 +411,18 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
         status: ArticleStatus.Published,
         tosViolation: false,
         ingestion: ArticleIngestionStatus.Scanned,
+        availability: { not: Availability.Private },
       },
       select: {
         title: true,
         content: true,
         user: { select: { username: true } },
-        coverImage: { select: { ...ogImageSelect, ingestion: true, needsReview: true } },
-        bannerImage: { select: { ...ogImageSelect, ingestion: true, needsReview: true } },
+        coverImage: {
+          select: ogArticleImageSelect,
+        },
+        bannerImage: {
+          select: ogArticleImageSelect,
+        },
       },
     }),
     dbRead.articleMetric
@@ -329,6 +438,12 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
       .catch(() => null),
   ]);
   if (!article) return null;
+  const listed = await getReportListedHiddenImageIds(
+    [article.coverImage?.id, article.bannerImage?.id].filter(isDefined),
+    SIGNED_OUT_REPORT_LISTED
+  );
+  const shown = (image: typeof article.coverImage) =>
+    image && !listed.has(image.id) ? notFlagged(servableArticleImage(image)) : null;
   // Cover-image NSFW handling is done downstream via getSafeImage() +
   // buildEntityImage(null) — when the cover is NSFW the template renders the
   // LogoPlaceholder instead, while still showing title/content/stats.
@@ -346,11 +461,7 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
     title: article.title,
     description: cleanDescription(removeSpoilers(article.content ?? '')),
     creator: article.user.username ?? 'Unknown',
-    ...buildEntityImage(
-      getSafeImage(
-        servableArticleImage(article.coverImage) ?? servableArticleImage(article.bannerImage)
-      )
-    ),
+    ...buildEntityImage(getSafeImage(shown(article.coverImage) ?? shown(article.bannerImage))),
     stats,
   };
 }
@@ -367,7 +478,7 @@ async function fetchPostData(id: number): Promise<EntityData | null> {
       title: true,
       detail: true,
       user: { select: { username: true } },
-      _count: { select: { images: true } },
+      _count: { select: { images: { where: { type: { not: MediaType.audio } } } } },
     },
   });
   if (!post) return null;
@@ -393,6 +504,7 @@ async function fetchPostData(id: number): Promise<EntityData | null> {
         tosViolation: false,
         needsReview: null,
         ingestion: 'Scanned',
+        ...ogImageNotFlagged,
       },
       select: ogImageSelect,
       orderBy: [{ index: 'asc' }, { id: 'asc' }],
@@ -479,13 +591,16 @@ async function fetchImageData(id: number): Promise<EntityData | null> {
   };
 }
 
-async function fetchBountyData(id: number): Promise<EntityData | null> {
-  const [bounty, metric, connection] = await Promise.all([
+async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityData | null> {
+  const [bounty, metric, images, features] = await Promise.all([
     dbRead.bounty.findFirst({
       where: { id, availability: { not: 'Private' } },
       select: {
         name: true,
         description: true,
+        nsfw: true,
+        nsfwLevel: true,
+        moderatorNsfwLevel: true,
         user: { select: { username: true } },
       },
     }),
@@ -500,16 +615,46 @@ async function fetchBountyData(id: number): Promise<EntityData | null> {
         },
       })
       .catch(() => null),
-    dbRead.imageConnection.findFirst({
-      where: {
-        entityType: 'Bounty',
-        entityId: id,
-        image: { tosViolation: false, needsReview: null, ingestion: 'Scanned' },
-      },
-      select: { image: { select: ogImageSelect } },
-    }),
+    // The images a signed-out visitor is served on the bounty page, in the page's order.
+    dbRead.$queryRaw<BountyOgImage[]>`
+      SELECT i.url, i."nsfwLevel", i.type, i.width, i.height, i."userId", i.poi, i.minor,
+        ARRAY(
+          SELECT t."tagId" FROM "TagsOnImageDetails" t WHERE t."imageId" = i.id AND NOT t.disabled
+        ) AS tags
+      FROM "ImageConnection" ic
+      JOIN "Image" i ON i.id = ic."imageId"
+      WHERE ic."entityType" = 'Bounty' AND ic."entityId" = ${id}
+        AND ${Prisma.join(entityImageVisibilityConditions({ seesReportListed: false }), ' AND ')}
+      ORDER BY ic."imageId"
+    `,
+    getFeatureFlagsAsync({ req }),
   ]);
-  if (!bounty) return null;
+  if (!bounty || !features.bounties) return null;
+  const showsImage = await getRequestImageFilter({ user: undefined, features, req });
+
+  // A flagged bounty's images are raised to its flag level, as the bounty list does (an unrated
+  // flag counts as XXX).
+  const textRated = mayBeTextRated(bounty)
+    ? await getTextRatedBountyLevels([id])
+    : new Map<number, number>();
+  // The bounty page's filters for a signed-out visitor (getBountyHandler), in the same order. The
+  // card is cached publicly, so it takes the signed-out cap even for a crawler, which the page lets
+  // past it on a mature domain.
+  const [shown] = images
+    .filter(showsImage)
+    .map((image) => ({
+      ...image,
+      nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), image.nsfwLevel),
+    }))
+    .filter((image) => !minorMatureHidden(image))
+    .filter((image) => isRatingWithinCap(image.nsfwLevel, publicBrowsingLevelsFlag));
+  const image = shown && {
+    url: shown.url,
+    type: shown.type,
+    width: shown.width,
+    height: shown.height,
+    nsfwLevel: shown.nsfwLevel,
+  };
 
   const stats: StatItem[] = metric
     ? [
@@ -526,7 +671,7 @@ async function fetchBountyData(id: number): Promise<EntityData | null> {
     title: bounty.name,
     description: cleanDescription(bounty.description ?? ''),
     creator: bounty.user?.username ?? 'Unknown',
-    ...buildEntityImage(getSafeImage(connection?.image)),
+    ...buildEntityImage(getSafeImage(image)),
     stats,
   };
 }
@@ -1070,7 +1215,7 @@ async function getMilestoneCardElement(raw: string) {
 
 // --- Main handler ---
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -1139,7 +1284,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const buffer = Buffer.from(await imageResponse.arrayBuffer());
 
     res.setHeader('Content-Type', 'image/png');
-    if (data && !coverFetchFailed && REVOCABLE_TYPES.has(type)) {
+    // A takedown purges a card only on hosts with a Cloudflare zone; elsewhere it must expire.
+    const purgeable = hasPurgeZone(req.headers.host);
+    if (data && !coverFetchFailed && (REVOCABLE_TYPES.has(type) || !purgeable)) {
       // A hub's sharing can be switched back off, and the share dialog tells the
       // owner every link they handed out stops working. The long branch below would
       // keep serving that hub's name, description and owner from the CDN edge for a
@@ -1183,3 +1330,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
   }
 }
+
+export default withPreviewApiGate(handler);

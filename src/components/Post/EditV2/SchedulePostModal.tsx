@@ -5,7 +5,8 @@ import { IconCalendar, IconClock } from '@tabler/icons-react';
 import { useRef, useState } from 'react';
 import { useController } from 'react-hook-form';
 import * as z from 'zod';
-import { Form, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { useForm } from '~/libs/form/hooks/useForm';
 import {
   POST_MAXIMUM_SCHEDULE_MONTHS,
   POST_MINIMUM_SCHEDULE_MINUTES,
@@ -14,6 +15,7 @@ import { increaseDate } from '~/utils/date-helpers';
 import {
   formatScheduleTime,
   getDefaultScheduleDate,
+  scheduleDescription,
   withScheduleDay,
   withScheduleTime,
 } from './schedule-post.utils';
@@ -48,11 +50,13 @@ export function SchedulePostModal({
   publishedAt,
   publishingModel,
   entity = 'post',
+  songCount = 0,
 }: {
   onSubmit: (date: Date) => void;
   publishedAt?: Date | null;
   publishingModel?: boolean;
   entity?: 'post' | 'article';
+  songCount?: number;
 }) {
   const noun = publishingModel ? 'model' : entity;
   const dialog = useDialogContext();
@@ -79,7 +83,7 @@ export function SchedulePostModal({
     >
       <Stack gap="md">
         <Text size="sm" c="dimmed">
-          Select the date and time you want to publish this {noun}.
+          {scheduleDescription(noun, publishingModel ? 0 : songCount)}
         </Text>
         <Form form={form} onSubmit={handleSubmit}>
           <Stack gap="xl">

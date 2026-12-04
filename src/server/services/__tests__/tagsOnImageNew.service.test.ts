@@ -7,8 +7,11 @@ import {
 } from '../tagsOnImageNew.service';
 import * as systemCache from '../system-cache';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { refreshThumbnailCache } from '~/server/redis/caches';
+import { pgDbWrite } from '~/server/db/pgDb';
+import { imageTagsCache, refreshThumbnailCache, tagIdsForImagesCache } from '~/server/redis/caches';
+import { queueImageSearchIndexUpdate } from '~/server/services/image.service';
 import { refreshProfilePicturesForImages } from '~/server/services/user.service';
+import { queueDocumentsForImageMinorChanges } from '~/server/services/image-models-reindex.service';
 
 vi.mock('~/server/db/pgDb', () => ({
   pgDbRead: {},
@@ -27,6 +30,10 @@ vi.mock('~/server/services/image.service', () => ({
 // this file exercises only the tag write.
 vi.mock('~/server/services/user.service', () => ({
   refreshProfilePicturesForImages: vi.fn(async () => undefined),
+}));
+
+vi.mock('~/server/services/image-models-reindex.service', () => ({
+  queueDocumentsForImageMinorChanges: vi.fn(async () => undefined),
 }));
 
 vi.mock('../system-cache', () => ({
@@ -208,6 +215,20 @@ describe('blocked-level tags written after the scan', () => {
     expect(reviewInserts()).toEqual([expect.stringContaining(`(7, ${URINE})`)]);
   });
 
+  it('refreshes the home blocks of the images it held for review', async () => {
+    vi.mocked(dbMock.dbWrite.$queryRaw).mockResolvedValue([{ imageId: 7, tagId: URINE }]);
+
+    await insertTagsOnImageNew([{ imageId: 7, tagId: URINE, source: 'User' }]);
+
+    // The refresh's collection lookup, seen at the database: the image ids bound as one array.
+    const lookedUp = vi
+      .mocked(dbMock.dbRead.$queryRaw)
+      .mock.calls.map(([query]) => query as unknown as { sql?: string; values?: unknown[] })
+      .filter((query) => !!query?.sql?.includes('"CollectionItem"'))
+      .flatMap((query) => (query.values ?? []).filter(Array.isArray));
+    expect(lookedUp).toEqual([[7]]);
+  });
+
   it('refreshes the thumbnail cache, parent videos included, for re-rated images', async () => {
     await upsertTagsOnImageNew([
       { imageId: 7, tagId: XXX },
@@ -302,4 +323,107 @@ describe('profile pictures re-rated by a tag write', () => {
 
     expect(refreshProfilePicturesForImages).not.toHaveBeenCalled();
   });
+});
+
+describe('models-index queue on a tag write', () => {
+  const R_TAG = 301;
+  const PLAIN_TAG = 302;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(systemCache.getTagRules).mockResolvedValue([]);
+    vi.mocked(systemCache.getModeratedTags).mockResolvedValue([
+      { id: R_TAG, name: 'r-tag', nsfwLevel: 4 },
+    ]);
+  });
+
+  const written = [
+    { imageId: 71, tagId: R_TAG },
+    { imageId: 72, tagId: PLAIN_TAG },
+  ];
+
+  it.each([
+    ['insert', insertTagsOnImageNew],
+    ['upsert', upsertTagsOnImageNew],
+    ['delete', deleteTagsOnImageNew],
+  ] as const)('%s hands over only the re-rated images, not the written tags', async (_, write) => {
+    await write(written);
+
+    expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledTimes(1);
+    expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ levelImageIds: [71] });
+  });
+
+  it('hands over no re-rated images when no written tag can change a rating', async () => {
+    await upsertTagsOnImageNew([{ imageId: 72, tagId: PLAIN_TAG }]);
+
+    expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith(
+      expect.objectContaining({ levelImageIds: [] })
+    );
+  });
+});
+
+/**
+ * A song's genre change writes its tag rows inside the caller's transaction (setSongGenre): the rows
+ * go on the caller's connection, and nothing that reads or announces them runs before the commit.
+ * Every other caller passes no transaction and gets the writer as it always was.
+ */
+describe("tag writes in a caller's transaction", () => {
+  const R_TAG = 401;
+  const rows = [{ imageId: 81, tagId: R_TAG }];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(systemCache.getTagRules).mockResolvedValue([]);
+    vi.mocked(systemCache.getModeratedTags).mockResolvedValue([
+      { id: R_TAG, name: 'r-tag', nsfwLevel: 4 },
+    ]);
+  });
+
+  /** Everything a tag write does besides the row write itself. */
+  const followUps = () => [
+    vi.mocked(tagIdsForImagesCache.bust).mock.calls.length,
+    vi.mocked(imageTagsCache.bust).mock.calls.length,
+    vi.mocked(dbMock.dbWrite.$executeRawUnsafe).mock.calls.length,
+    vi.mocked(queueDocumentsForImageMinorChanges).mock.calls.length,
+    vi.mocked(queueImageSearchIndexUpdate).mock.calls.length,
+  ];
+
+  it.each([
+    ['insert', insertTagsOnImageNew],
+    ['delete', deleteTagsOnImageNew],
+  ] as const)(
+    '%s without one writes on the pool and runs everything after it',
+    async (_, write) => {
+      await write(rows);
+
+      expect(pgDbWrite.query).toHaveBeenCalledTimes(1);
+      expect(followUps()).toEqual([1, 1, 1, 1, 1]);
+      expect(queueImageSearchIndexUpdate).toHaveBeenCalledWith({ ids: [81], action: 'Update' });
+    }
+  );
+
+  it.each([
+    ['insert', insertTagsOnImageNew],
+    ['delete', deleteTagsOnImageNew],
+  ] as const)(
+    '%s in one writes on its client and defers the rest to the commit',
+    async (_, write) => {
+      const tx = {
+        client: { query: vi.fn() },
+        tagRules: [],
+        afterCommit: [] as (() => Promise<void>)[],
+      };
+
+      await write(rows, tx as never);
+
+      expect(tx.client.query).toHaveBeenCalledTimes(1);
+      expect(pgDbWrite.query).not.toHaveBeenCalled();
+      // The rules came with the transaction: nothing reads a cache while it is open.
+      expect(systemCache.getTagRules).not.toHaveBeenCalled();
+      expect(followUps()).toEqual([0, 0, 0, 0, 0]);
+
+      for (const run of tx.afterCommit) await run();
+      expect(followUps()).toEqual([1, 1, 1, 1, 1]);
+    }
+  );
 });

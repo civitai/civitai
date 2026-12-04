@@ -25,7 +25,12 @@ import { page, userEvent } from 'vitest/browser';
 import { cleanup } from 'vitest-browser-react';
 import { MantineProvider } from '@mantine/core';
 import type { Viewport } from '../../../../test/geometry-setup';
-import { cascadeEvidence, nextLayout, renderAtViewport } from '../../../../test/geometry-setup';
+import {
+  cascadeEvidence,
+  nextLayout,
+  renderAtViewport,
+  withReducedMotion,
+} from '../../../../test/geometry-setup';
 import type * as TrpcModule from '~/utils/trpc';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as BrowsingAddonsModule from '~/providers/BrowsingSettingsAddonsProvider';
@@ -36,6 +41,8 @@ const state = vi.hoisted(() => ({
   ds: false,
   live: false,
   user: null as null | { id: number; username: string },
+  // The newest bug update's time; the footer dots "Known Issues" while it is newer than the last seen.
+  latestBug: undefined as number | undefined,
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -79,12 +86,17 @@ vi.mock('~/components/Consent/consent.context', async (importOriginal) => ({
 }));
 vi.mock('~/components/Consent/privacy-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof PrivacyUiModule>();
-  actual.usePrivacyUiStore.setState({ visible: true });
+  actual.usePrivacyUiStore.setState({ gdpr: true, usStates: false });
   return actual;
 });
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof TrpcModule>()), trpc: makeTrpcProxy() };
+  return {
+    ...(await importOriginal<typeof TrpcModule>()),
+    trpc: makeTrpcProxy({
+      'bug.getLatest': { useQuery: () => ({ data: state.latestBug, isLoading: false }) },
+    }),
+  };
 });
 
 // The shell's interactive / portal children stay on Mantine in BOTH arms and are not under test,
@@ -117,7 +129,7 @@ vi.mock('~/components/ResourceLoad/resource-load.utils', () => ({
   ResourceLoadDrain: stub('drain'),
 }));
 vi.mock('~/components/Resource/UploadTracker', () => ({ UploadTracker: stub('upload') }));
-vi.mock('~/components/AppLayout/AppHeader/UserMenu', () => ({ UserMenu: stub('user-menu') }));
+vi.mock('~/components/AppLayout/AppHeader/UserMenuSwitch', () => ({ UserMenu: stub('user-menu') }));
 vi.mock('~/components/AppLayout/AppHeader/CreateMenu', () => ({ CreateMenu: stub('create') }));
 vi.mock('~/components/Alerts/YellowBuzzMigrationNotice', () => ({
   YellowBuzzMigrationNotice: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -420,6 +432,7 @@ beforeEach(() => {
   state.ds = false;
   state.live = false;
   state.user = null;
+  state.latestBug = undefined;
 });
 
 afterEach(() => {
@@ -550,6 +563,7 @@ describe('shell design-system markup: the literal contract', () => {
     const expected: Array<[string, string, string | null, string | null]> = [
       ['Terms of Service', '/content/tos', null, null],
       ['Privacy', '/content/privacy', null, null],
+      ['Remove Intimate Images', '/content/take-it-down', null, null],
       ['Safety', '/safety', null, null],
       ['API', 'https://developer.civitai.com/', '_blank', 'nofollow noreferrer'],
       ['Status', 'https://status.civitai.com', '_blank', 'nofollow noreferrer'],
@@ -678,4 +692,33 @@ describe('shell design-system markup: the literal contract', () => {
     expect(signIn.classList.contains('mantine-Button-root')).toBe(true);
     expect(shellRoot().querySelector('header .mantine-Grid-root')).not.toBeNull();
   });
+});
+
+// An idle page repaints the whole footer for as long as the dot's ring pulses.
+describe('the Known Issues dot', () => {
+  async function dot(ds: boolean) {
+    state.latestBug = Date.now();
+    await renderShell({ ds, scheme: 'light', viewport: DESKTOP });
+    const indicator = shellRoot().querySelector('footer .mantine-Indicator-indicator');
+    expect(indicator, 'the footer shows the Known Issues dot').not.toBeNull();
+    return indicator!;
+  }
+  const iterations = (el: Element) =>
+    el.getAnimations({ subtree: true }).map((a) => a.effect?.getTiming().iterations);
+
+  test.each([false, true])('pulses, then stops (design-system markup: %s)', async (ds) => {
+    const pulse = iterations(await dot(ds));
+
+    expect(pulse.length, 'the ring pulses').toBeGreaterThan(0);
+    expect(pulse).not.toContain(Infinity);
+  });
+
+  test.each([false, true])(
+    'does not pulse with reduced motion (design-system markup: %s)',
+    async (ds) => {
+      await withReducedMotion(async () => {
+        expect(iterations(await dot(ds))).toEqual([]);
+      });
+    }
+  );
 });

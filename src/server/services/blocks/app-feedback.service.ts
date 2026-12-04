@@ -1,3 +1,4 @@
+import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 
@@ -46,9 +47,11 @@ import {
 } from '~/server/services/blocks/app-feedback-visibility';
 import { isFeedbackAreaEnabled } from '~/server/services/feedback.service';
 import { trackModActivity } from '~/server/services/moderator.service';
-import { throwRateLimitError } from '~/server/utils/errorHandling';
 import type { FeedbackOwnerStatus } from '~/shared/constants/feedback.constants';
-import { APP_BLOCK_FEEDBACK_AREA } from '~/shared/constants/feedback.constants';
+import {
+  APP_BLOCK_FEEDBACK_AREA,
+  FEEDBACK_SYNC_HOLD_KEY,
+} from '~/shared/constants/feedback.constants';
 import type { StoreListingKind } from '~/shared/utils/store-visibility-scope';
 import { narrowStoreScope, scopeAdmitsListingKind } from '~/shared/utils/store-visibility-scope';
 import type { SessionUser } from '~/types/session';
@@ -338,15 +341,25 @@ export async function createAppFeedback({
 
   // Primary: the counted rows are this user's own, written moments ago. Count-then-insert is not
   // atomic; the procedure's per-user rateLimit bounds the overshoot (moderators skip it).
-  const recent = await dbWrite.feedback.count({
-    where: {
-      userId: user.id,
-      area: APP_BLOCK_FEEDBACK_AREA,
-      appListingId,
-      createdAt: { gt: new Date(Date.now() - DAY_MS) },
-    },
-  });
-  if (recent >= APP_FEEDBACK_PER_LISTING_DAILY_CAP) throwRateLimitError(APP_FEEDBACK_CAP_MESSAGE);
+  const inWindow = {
+    userId: user.id,
+    area: APP_BLOCK_FEEDBACK_AREA,
+    appListingId,
+    createdAt: { gt: new Date(Date.now() - DAY_MS) },
+  };
+  const recent = await dbWrite.feedback.count({ where: inWindow });
+  if (recent >= APP_FEEDBACK_PER_LISTING_DAILY_CAP) {
+    // primary: the same just-written rows as the count above.
+    const oldest = await dbWrite.feedback.findFirst({
+      where: inWindow,
+      orderBy: { createdAt: 'asc' },
+      select: { createdAt: true },
+    });
+    throwRateLimited(
+      rateLimitMetaUntil((oldest?.createdAt.getTime() ?? Date.now()) + DAY_MS),
+      APP_FEEDBACK_CAP_MESSAGE
+    );
+  }
 
   // Stamped now: the live submission changes on the next approve, so it cannot be recovered later.
   const source = await resolveLiveSourceCommit(resolved.target);
@@ -726,7 +739,7 @@ async function notifyReporterOfOwnerStatus(
       name: 'app-feedback-status-notify-failed',
       details: { feedbackId, ownerStatus },
       message: error.message,
-    }).catch(() => undefined);
+    });
   }
 }
 
@@ -979,8 +992,10 @@ export async function modResolveAppFeedbackWithRefund({
   resolve: boolean;
 }): Promise<boolean> {
   return dbWrite.$transaction(async (tx) => {
+    // A move forward also removes the HQ sync hold, as the moderator queue's own writes do.
     const close = resolve
-      ? Prisma.sql`"status" = 'actioned', "handledById" = ${moderatorId}, "handledAt" = now(),`
+      ? Prisma.sql`"status" = 'actioned', "handledById" = ${moderatorId}, "handledAt" = now(),
+          "context" = "context" - ${FEEDBACK_SYNC_HOLD_KEY}::text,`
       : Prisma.empty;
     const count = await tx.$executeRaw`
       UPDATE "Feedback"

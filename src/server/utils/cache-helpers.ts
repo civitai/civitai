@@ -279,7 +279,7 @@ const { createCachedArray, createCachedObject } = createCacheBuilders({
     void logToAxiom(
       { type: 'error', name: 'cache-refresh-failed', cacheKey, ids, error },
       'civitai-prod'
-    ).catch(() => undefined),
+    ),
   log,
   clearByPattern: (pattern) => clearCacheByPattern(pattern),
 });
@@ -513,9 +513,9 @@ async function writeFetchThroughEntry<T>(
   data: T,
   { ttl, compress, cacheName }: { ttl: number; compress: boolean; cacheName?: string },
   caller: string
-) {
+): Promise<boolean> {
   const toCache: FetchThroughCacheEntity<T> = { data, cachedAt: Date.now() };
-  await clusterCacheGuard.writeBestEffort(
+  return clusterCacheGuard.writeBestEffort(
     `${caller} set (cache cluster)`,
     () => redis.packed.set(key, toCache, { EX: ttl * 2 }, { compress, cacheName }),
     { logExtra: { key } }
@@ -546,6 +546,52 @@ export async function setFetchThroughCache<T>(
     },
     'setFetchThroughCache'
   );
+}
+
+/** What `refillFetchThroughCache` did. */
+export type FetchThroughRefillOutcome = 'wrote' | 'lock_held' | 'lock_failed' | 'write_failed';
+
+/**
+ * Rebuilds a `fetchThroughCache` entry now, whatever its age: exactly the refill `fetchThroughCache`
+ * runs on an expired entry (the same refresh lock `cache-lock:<key>` taken SET NX for `lockTTL`, the
+ * same origin fetch, the same `{ data, cachedAt }` entry for `ttl * 2`, the lock released after), so a
+ * scheduled writer writes nothing a reader's refill would not. A lock held elsewhere is `lock_held`
+ * and writes nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused is `write_failed`. A failing `fetchFn` throws.
+ *
+ * `ttl`, `lockTTL`, `compress` and `cacheName` MUST match what the key's `fetchThroughCache()` passes.
+ */
+export async function refillFetchThroughCache<T>(
+  key: RedisKeyTemplateCache,
+  fetchFn: () => Promise<T>,
+  options: Pick<FetchThroughCacheOptions, 'ttl' | 'lockTTL' | 'compress' | 'cacheName'> = {}
+): Promise<FetchThroughRefillOutcome> {
+  const ttl = options.ttl ?? CacheTTL.sm;
+  const lockTTL = options.lockTTL ?? 10;
+  const lockKey = `${REDIS_KEYS.CACHE_LOCKS}:${key}` as const;
+  const gotLock = await clusterCacheGuard
+    .call('refillFetchThroughCache lock (cache cluster)', () =>
+      redis.setNxKeepTtlWithEx(lockKey, '1', lockTTL)
+    )
+    .catch(() => 'failed' as const);
+  // The lock command itself failing (the cluster, its guard's deadline or breaker) is not contention.
+  if (gotLock === 'failed') return 'lock_failed';
+  if (!gotLock) return 'lock_held';
+  try {
+    const data = await fetchFn();
+    const wrote = await writeFetchThroughEntry(
+      key,
+      data,
+      { ttl, compress: options.compress ?? false, cacheName: options.cacheName },
+      'refillFetchThroughCache'
+    );
+    return wrote ? 'wrote' : 'write_failed';
+  } finally {
+    await clusterCacheGuard.writeBestEffort(
+      'refillFetchThroughCache del-lock (cache cluster)',
+      () => redis.del(lockKey),
+      { logExtra: { key } }
+    );
+  }
 }
 
 export async function bustFetchThroughCache(

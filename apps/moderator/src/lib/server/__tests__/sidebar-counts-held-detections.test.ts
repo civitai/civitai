@@ -8,8 +8,10 @@ const {
   countSiteAppeals,
   getRestrictedVerdictCount,
   countTrainingDataReview,
+  countRepeatInfringerReview,
 } = vi.hoisted(() => ({
   countTrainingDataReview: vi.fn(),
+  countRepeatInfringerReview: vi.fn(),
   getRestrictedVerdictCount: vi.fn(),
   getFlaggedCount: vi.fn(),
   getHeldDetectionModelCount: vi.fn(),
@@ -26,10 +28,21 @@ const redis = vi.hoisted(() => {
   return {
     store,
     get: vi.fn(async (key: string) => store.get(key) ?? null),
-    set: vi.fn(async (key: string, value: string) => void store.set(key, value)),
+    set: vi.fn(async (key: string, value: string, opts?: { NX?: boolean }) => {
+      if (opts?.NX && store.has(key)) return null;
+      store.set(key, value);
+      return 'OK';
+    }),
+    eval: vi.fn(async (_script: string, opts: { keys: string[]; arguments: string[] }) =>
+      store.get(opts.keys[0]) === opts.arguments[0] ? Number(store.delete(opts.keys[0])) : 0
+    ),
   };
 });
 
+vi.mock('../image-tags-count', () => ({
+  countImageTagsNeedingReview: async () => 0,
+  IMAGE_TAGS_COUNT_TIMEOUT_MS: 120_000,
+}));
 vi.mock('../redis', () => ({ getRedis: () => redis }));
 vi.mock('../db', () => ({
   dbRead: {
@@ -67,6 +80,7 @@ vi.mock('../minor-hash.service', () => ({
 
 vi.mock('../training-moderation.service', () => ({ countTrainingDataReview }));
 vi.mock('../strike-review.service', () => ({ countStrikeReview }));
+vi.mock('../repeat-infringer.service', () => ({ countRepeatInfringerReview }));
 vi.mock('../restricted-nsfw-verdicts', () => ({ getRestrictedVerdictCount }));
 vi.mock('../site-appeals.service', () => ({ countSiteAppeals }));
 
@@ -79,6 +93,7 @@ beforeEach(() => {
   getHeldDetectionModelCount.mockResolvedValue(3);
   getRestrictedVerdictCount.mockResolvedValue(0);
   countTrainingDataReview.mockResolvedValue(0);
+  countRepeatInfringerReview.mockResolvedValue(0);
   getMinorQueueCounts.mockResolvedValue({ pending: 10, pendingWithDetection: 1 });
 });
 
@@ -154,6 +169,18 @@ describe('sidebar count strikeReview', () => {
     const counts = (await getSidebarCounts()).counts;
     expect(counts).not.toHaveProperty('strikeReview');
     expect(counts).toMatchObject({ modelFlagsAppeals: 4 });
+  });
+
+  it('adds the repeat-infringer queue to the muted-account queue', async () => {
+    countStrikeReview.mockResolvedValue(2);
+    countRepeatInfringerReview.mockResolvedValue(3);
+    expect((await getSidebarCounts()).counts).toMatchObject({ strikeReview: 5 });
+  });
+
+  it('keeps the muted-account count when the repeat-infringer count fails', async () => {
+    countStrikeReview.mockResolvedValue(2);
+    countRepeatInfringerReview.mockRejectedValue(new Error('db down'));
+    expect((await getSidebarCounts()).counts).toMatchObject({ strikeReview: 2 });
   });
 });
 
@@ -262,8 +289,8 @@ describe('Needs review badge when a part does not answer', () => {
   });
 
   it('still answers when Redis does not', async () => {
-    // One per last-good part: minor queue, held detections, training data review.
-    for (let i = 0; i < 3; i++) redis.set.mockRejectedValueOnce(new Error('redis down'));
+    // One per last-good part: image tags, minor queue, held detections, training data review.
+    for (let part = 0; part < 4; part++) redis.set.mockRejectedValueOnce(new Error('redis down'));
     expect((await getSidebarCounts()).counts).toMatchObject({ modelFlagsNeedsReview: 12 });
     redis.get.mockRejectedValueOnce(new Error('redis down'));
     getHeldDetectionModelCount.mockReturnValue(hang());

@@ -34,6 +34,7 @@
     gamma,
     optimized,
     skip,
+    cacheBust,
     /**
      * Whether the video plays by itself, as the main app's `EdgeVideo` reads `options.anim`.
      *
@@ -64,7 +65,21 @@
   const urls = $derived(
     getVideoUrls(
       src,
-      { name, width, height, fit, blur, quality, gravity, metadata, background, gamma, optimized, skip },
+      {
+        name,
+        width,
+        height,
+        fit,
+        blur,
+        quality,
+        gravity,
+        metadata,
+        background,
+        gamma,
+        optimized,
+        skip,
+        cacheBust,
+      },
       thumbnailUrl
     )
   );

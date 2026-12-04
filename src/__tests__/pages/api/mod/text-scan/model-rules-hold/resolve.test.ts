@@ -37,9 +37,6 @@ vi.mock('~/server/services/moderator-grants', () => ({
 }));
 // Hand-listed: the real services pull search-index and cache graphs that build clients at load.
 vi.mock('~/server/services/model.service', () => ({ unpublishModelById: vi.fn() }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
 vi.mock('~/server/services/strike.service', () => ({ createStrike: vi.fn() }));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: vi.fn() } }));
 vi.mock('~/server/services/text-scan/profiles/model.profile', () => ({
@@ -51,7 +48,7 @@ vi.mock('~/server/services/text-scan/model-rules-hold-decision', async (importOr
   decideModelRulesHoldBatch: mocks.decideBatch,
 }));
 
-import handler from '~/pages/api/mod/text-scan/model-rules-hold/resolve';
+import handler from '~/server/api-routes/mod/text-scan/model-rules-hold/resolve';
 
 function call(body: Record<string, unknown>) {
   const req = { method: 'POST', headers: {}, body, query: {} } as Parameters<typeof handler>[0];

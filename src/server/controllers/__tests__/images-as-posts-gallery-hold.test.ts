@@ -22,6 +22,9 @@ vi.mock('~/server/services/model.service', () => ({
   getGallerySettingsByModelId: async () => ({ pinnedPosts: { 10: [100] }, hiddenImages: {} }),
   getHeldGalleryLevel: heldLevel,
   isModelGalleryWithheld: async () => false,
+  getGalleryPostIds: async (selector: { postIds?: number[] | null }) => ({
+    postIds: selector.postIds,
+  }),
 }));
 vi.mock('~/server/services/promotion.service', () => ({
   getSponsoredGalleryPost: async () => ({

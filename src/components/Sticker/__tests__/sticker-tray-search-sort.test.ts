@@ -78,7 +78,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
    * shape — though it only NAMES the `cosmetic.*` ones; a query under another
    * router still reds, as an opaque undefined-property error.
    */
+  // eslint-disable-next-line local-rules/no-hand-enumerated-trpc-mock -- pre-existing enumerated list; this file only adds the tray's inert treeFarm.getMine
   trpc: {
+    treeFarm: { getMine: { useQuery: () => ({ data: undefined }) } },
     cosmetic: new Proxy(
       {
         getStickerBalances: { useQuery: () => ({ data: [] }) },

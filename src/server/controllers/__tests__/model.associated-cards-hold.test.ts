@@ -135,6 +135,14 @@ describe('associated-resource card images', () => {
     ]);
   });
 
+  it.each([
+    ['a session', {}, true],
+    ['a scoped key', scopedKey, false],
+  ])("reads the cards with the owner's view only on %s", async (_n, credential, ownerView) => {
+    await cardImages({ user: { id: OWNER }, ...credential });
+    expect(getModelsRaw.mock.calls.at(-1)?.[0]).toMatchObject({ ownerView });
+  });
+
   it('keeps an unheld model whole when no setting hides anything', async () => {
     expect(await cardImages({ user: { id: 99 } })).toEqual([1, 2, 3, 4, 5]);
   });

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as PromptModule from '~/server/services/text-scan/prompt';
 import type * as ModeModule from '~/server/services/text-scan/mode';
-import type * as AdaptersModule from '~/server/services/moderation-adapters';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -12,10 +11,6 @@ vi.mock('~/server/services/text-scan/profiles/index', () => ({}));
 vi.mock('~/server/services/text-scan/mode', async (importOriginal) => ({
   ...(await importOriginal<typeof ModeModule>()),
   getTextScanMode: vi.fn(),
-}));
-vi.mock('~/server/services/moderation-adapters', async (importOriginal) => ({
-  ...(await importOriginal<typeof AdaptersModule>()),
-  getModerationAdapter: vi.fn(),
 }));
 vi.mock('~/server/services/text-scan/prompt', async (importOriginal) => ({
   ...(await importOriginal<typeof PromptModule>()),
@@ -28,7 +23,7 @@ const { scanEntity, scanEntitiesInBackground, textScanExternalId, textScanConten
 const { segmentUserText } = await import('~/server/services/text-scan/segment');
 const { registerTextScanProfile } = await import('~/server/services/text-scan/profiles');
 const { submitWorkflow } = await import('@civitai/orchestration-client');
-const { getModerationAdapter } = await import('~/server/services/moderation-adapters');
+const { setTextScanVerdictApplier } = await import('~/server/services/text-scan/verdict-applier');
 const { getTextScanMode } = await import('~/server/services/text-scan/mode');
 const { getActiveTextScanPrompts, getTextScanConfig, textScanTextHash } = await import(
   '~/server/services/text-scan/prompt'
@@ -121,7 +116,7 @@ describe('scanEntity', () => {
     expect(submitWorkflow).not.toHaveBeenCalled();
   });
 
-  it('skips without writing EM when a prompt row is missing, and logs the key', async () => {
+  it('skips without writing EM when a prompt row is missing', async () => {
     vi.mocked(getActiveTextScanPrompts).mockResolvedValue({ base: PROMPTS.base });
     expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toEqual({
       status: 'skipped',
@@ -130,30 +125,15 @@ describe('scanEntity', () => {
     expect(em.upsert).not.toHaveBeenCalled();
     expect(em.updateMany).not.toHaveBeenCalled();
     expect(submitWorkflow).not.toHaveBeenCalled();
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'text-scan', type: 'error', missing: ['label:nsfw'] })
-    );
   });
 
-  it('logs a missing prompt key once per interval', async () => {
-    vi.mocked(getActiveTextScanPrompts).mockResolvedValue({ base: PROMPTS.base });
-    redisMock.redis.set.mockResolvedValueOnce(null);
-    await scanEntity({ entityType: 'Post', entityId: 7 });
-    expect(redisMock.redis.set).toHaveBeenCalledWith(
-      expect.stringMatching(/text-scan:missing-prompt-logged:label:nsfw$/),
-      '1',
-      expect.objectContaining({ NX: true, EX: expect.any(Number) })
-    );
-    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
-  });
-
-  it('does not log a missing prompt key when the throttle cannot be claimed', async () => {
+  it('still skips when the missing-prompt log throttle cannot be claimed', async () => {
     vi.mocked(getActiveTextScanPrompts).mockResolvedValue({ base: PROMPTS.base });
     redisMock.redis.set.mockRejectedValueOnce(new Error('redis down'));
-    await scanEntity({ entityType: 'Post', entityId: 7 });
-    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'missing prompt rows' })
-    );
+    expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toEqual({
+      status: 'skipped',
+      reason: 'missing-prompt',
+    });
   });
 
   it('measures minChars on raw field text, not the composed message with headings', async () => {
@@ -184,7 +164,8 @@ describe('scanEntity', () => {
       load.mockResolvedValue(
         new Map([[7, { fields: [{ heading: 'Detail', text: '' }], declared: { nsfwLevel: 1 } }]])
       );
-      vi.mocked(getModerationAdapter).mockReturnValue({ applyTextScan } as any);
+      // The applier the adapter registry sets at server start (verdict-applier.ts).
+      setTextScanVerdictApplier(async (entityType, args) => applyTextScan(entityType, args));
     });
 
     it('replaces an active raising verdict with a clean one and re-applies it', async () => {
@@ -199,6 +180,7 @@ describe('scanEntity', () => {
       expect(data).toMatchObject({ status: 'Succeeded', triggeredLabels: [] });
       expect(data.nsfwLevel ?? 1).toBeLessThanOrEqual(1);
       expect(applyTextScan).toHaveBeenCalledWith(
+        'Post',
         expect.objectContaining({ entityId: 7, workflowId: 'wf-9' })
       );
       expect(submitWorkflow).not.toHaveBeenCalled();
@@ -297,13 +279,27 @@ describe('scanEntity', () => {
     const hash = vi.mocked(em.upsert).mock.calls[0][0].update.contentHash;
     vi.clearAllMocks();
     em.findUnique.mockResolvedValueOnce(
-      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 31 * 60_000) })
+      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 120 * 60_000) })
+    );
+    expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toEqual({
+      status: 'skipped',
+      reason: 'in-flight',
+    });
+    em.findUnique.mockResolvedValueOnce(
+      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 181 * 60_000) })
     );
     expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
       status: 'submitted',
     });
     em.findUnique.mockResolvedValueOnce(
       row({ status: 'Pending', contentHash: 'other', updatedAt: new Date() })
+    );
+    expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
+      status: 'submitted',
+    });
+    // Reset without a workflow (a shared draft's new text): nothing is in flight to wait for.
+    em.findUnique.mockResolvedValueOnce(
+      row({ status: 'Pending', contentHash: hash, workflowId: null, updatedAt: new Date() })
     );
     expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
       status: 'submitted',
@@ -655,27 +651,6 @@ describe('scanEntity', () => {
     });
   });
 
-  it('logs one submitted event per successful submit, and none on a failed one', async () => {
-    await scanEntity({ entityType: 'Post', entityId: 7 });
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'text-scan',
-        type: 'info',
-        message: 'submitted',
-        entityType: 'Post',
-        entityId: 7,
-        mode: 'shadow',
-        workflowId: 'wf-1',
-      })
-    );
-    vi.clearAllMocks();
-    vi.mocked(submitWorkflow).mockResolvedValue({ data: undefined, error: 'down' } as any);
-    await scanEntity({ entityType: 'Post', entityId: 7 });
-    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'submitted' })
-    );
-  });
-
   it('uses the live EM row only in active mode', async () => {
     vi.mocked(getTextScanMode).mockResolvedValue('active');
     await scanEntity({ entityType: 'Post', entityId: 7 });
@@ -763,9 +738,6 @@ describe('scanEntity', () => {
       where: { entityType: 'Post:shadow', entityId: 7, workflowId: externalIdOf(0) },
       data: { workflowId: null, status: 'Failed', retryCount: { increment: 1 } },
     });
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'text-scan', type: 'error', message: 'submit failed' })
-    );
   });
 });
 

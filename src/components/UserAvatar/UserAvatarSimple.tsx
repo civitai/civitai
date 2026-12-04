@@ -24,7 +24,6 @@ import { getInitials } from '~/utils/string-helpers';
 import classes from './UserAvatarSimple.module.scss';
 import { decorationFrameStyle } from '~/components/UserAvatar/decoration-frame.util';
 import { UserHoverCard } from '~/components/UserAvatar/UserHoverCard';
-import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 
 export function UserAvatarSimple({
@@ -48,7 +47,7 @@ export function UserAvatarSimple({
    * `avatar` goes on the avatar wrapper; `namePill` wraps the name in a backing element, and
    * `namePillPlate` is added to it when the user wears a nameplate.
    */
-  classNames?: { avatar?: string; namePill?: string; namePillPlate?: string };
+  classNames?: { avatar?: string; namePill?: string; namePillPlate?: string; badge?: string };
 }) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
@@ -62,7 +61,6 @@ export function UserAvatarSimple({
   const displayProfilePicture =
     !deletedAt && profilePicture && profilePicture.ingestion !== 'Blocked';
   const router = useRouter();
-  const autoplayGifs = useBrowsingSettings((x) => x.autoplayGifs);
 
   if (id === -1) return null;
 
@@ -90,7 +88,7 @@ export function UserAvatarSimple({
     </NamePlateText>
   );
 
-  const anim = !autoplayGifs || autoplayAnimations === false ? false : undefined;
+  const anim = autoplayAnimations === false ? false : undefined;
 
   return (
     <UserHoverCard user={{ id, deletedAt }} disabled={!withHoverCard}>
@@ -149,7 +147,10 @@ export function UserAvatarSimple({
             )}
             {badge?.data.url && (
               <Tooltip label={badge.name} withArrow withinPortal>
-                <div className="shrink-0" style={{ display: 'flex', width: 28 }}>
+                <div
+                  className={clsx('shrink-0', classNames?.badge)}
+                  style={{ display: 'flex', width: 28 }}
+                >
                   <EdgeMedia
                     src={badge.data.url}
                     anim={badge.data.animated && anim}

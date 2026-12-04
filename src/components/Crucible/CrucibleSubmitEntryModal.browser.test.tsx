@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 import { CRUCIBLE_ENTRIES_CLOSED_MESSAGE } from '~/shared/constants/crucible.constants';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
@@ -25,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   createEntryPost: vi.fn(),
   upload: vi.fn(),
   downloadGeneratorImages: vi.fn(),
+  notifyGeneratorImportFailures: vi.fn(),
   submitEntry: vi.fn(),
   uploadOnComplete: undefined as undefined | ((props: unknown, context: unknown) => void),
   addImageOnSuccess: undefined as undefined | ((image: { id: number }) => void),
@@ -131,11 +134,10 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => ({
 
 vi.mock('~/utils/generator-import', () => ({
   downloadGeneratorImages: mocks.downloadGeneratorImages,
+  notifyGeneratorImportFailures: mocks.notifyGeneratorImportFailures,
 }));
 
-const { useGeneratorSelectionStore } = await import(
-  '~/components/EntrySubmit/GeneratorMediaPicker'
-);
+const { generatorSelectionStore } = await import('~/components/EntrySubmit/GeneratorMediaPicker');
 const { default: CrucibleSubmitEntryModal } = await import(
   '~/components/Crucible/CrucibleSubmitEntryModal'
 );
@@ -207,15 +209,21 @@ beforeEach(() => {
   mocks.submitEntry.mockReset().mockResolvedValue({ id: 1 });
   let postId = 300;
   mocks.createEntryPost.mockReset().mockImplementation(async () => ({ id: postId++ }));
-  mocks.downloadGeneratorImages
-    .mockReset()
-    .mockImplementation(async (selected: unknown[]) =>
-      selected.map((_, i) => ({ file: new File(['x'], `gen-${i}.png`) }))
-    );
-  useGeneratorSelectionStore.setState({ selected: [] });
+  mocks.downloadGeneratorImages.mockReset().mockImplementation(async (selected: unknown[]) => ({
+    files: selected.map((_, i) => ({ file: new File(['x'], `gen-${i}.png`) })),
+    failedCount: 0,
+  }));
+  generatorSelectionStore.actions.clear();
   mocks.reasonsById = {};
   mocks.minVotes = 0;
   mocks.user = { id: 42, muted: false };
+});
+
+// Each submit carries the entry's idempotency key (a uuid), so a retry cannot charge its fee twice.
+const entryOf = (imageId: number) => ({
+  crucibleId: 1,
+  imageId,
+  idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
 });
 
 describe('CrucibleSubmitEntryModal — free entries', () => {
@@ -325,13 +333,13 @@ describe('CrucibleSubmitEntryModal — contest ban', () => {
     await select(1);
 
     await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('You are banned from participating in contests')
+      expect(document.body.textContent).toContain(PARTICIPATION_BANNED_MESSAGE)
     );
-    expect(document.body.textContent?.split('banned from participating').length).toBe(2);
+    expect(document.body.textContent?.split(PARTICIPATION_BANNED_MESSAGE).length).toBe(2);
     expect(plainSubmit()?.disabled).toBe(true);
   });
 
-  const BANNED_NOTICE = 'You are banned from participating in contests';
+  const BANNED_NOTICE = PARTICIPATION_BANNED_MESSAGE;
 
   test("shows the notice and will not submit on the session's ban alone, before any image is checked", async () => {
     mocks.user = { id: 42, muted: false, meta: { contestBanDetails: { bannedAt: 'x' } } };
@@ -374,6 +382,49 @@ describe('CrucibleSubmitEntryModal — base model requirement', () => {
   });
 });
 
+describe('CrucibleSubmitEntryModal — a draft post holding other media', () => {
+  test('marks the image and says why, rather than letting the server refuse it', async () => {
+    mocks.reasonsById = { 2: ['shares-draft-post'] };
+    renderWithProviders(
+      <CrucibleSubmitEntryModal
+        crucibleId={1}
+        crucibleName="Blind"
+        entryFee={50}
+        entryLimit={3}
+        nsfwLevel={1}
+        contentType={MediaType.image}
+        currentEntryCount={0}
+      />
+    );
+    await select(1, 2);
+
+    await vi.waitFor(() => expect(buzzButton()?.textContent).toContain('Submit 1 Entry'));
+    await userEvent.hover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-2"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'Its post holds other media, which entering would publish too'
+      )
+    );
+    await userEvent.unhover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-2"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await userEvent.hover(
+      document
+        .querySelector<HTMLElement>('[data-testid="entry-media"][data-src="image-1"]')!
+        .closest<HTMLElement>('.group')!
+    );
+    await vi.waitFor(() =>
+      expect(document.body.textContent).not.toContain('Its post holds other media')
+    );
+  });
+});
+
 describe('CrucibleSubmitEntryModal — from the generator', () => {
   const generated = (n: number) =>
     Array.from({ length: n }, (_, i) => ({ url: `gen-${i}`, type: MediaType.image })) as never[];
@@ -389,7 +440,7 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
   };
 
   test('submits straight to the crucible, never offering to add to a library', async () => {
-    useGeneratorSelectionStore.setState({ selected: generated(1) });
+    generatorSelectionStore.actions.setSelected(generated(1));
     renderModal();
     await openGeneratorTab();
 
@@ -398,7 +449,7 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
   });
 
   test('puts each generated image in its own unpublished post', async () => {
-    useGeneratorSelectionStore.setState({ selected: generated(2) });
+    generatorSelectionStore.actions.setSelected(generated(2));
     renderModal({ freeEntriesPerUser: 3 });
     await openGeneratorTab();
     await vi.waitFor(() => expect(plainSubmit()?.textContent).toContain('Submit 2 Entries'));
@@ -410,6 +461,24 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
       { postId: 300 },
       { postId: 301 },
     ]);
+  });
+
+  test('tells the user how many generator files failed to download and enters the rest', async () => {
+    mocks.notifyGeneratorImportFailures.mockClear();
+    generatorSelectionStore.actions.setSelected(generated(2));
+    mocks.downloadGeneratorImages.mockResolvedValue({
+      files: [{ file: new File(['x'], 'gen-0.png') }],
+      failedCount: 1,
+    });
+    renderModal({ freeEntriesPerUser: 3 });
+    await openGeneratorTab();
+    await vi.waitFor(() => expect(plainSubmit()?.textContent).toContain('Submit 2 Entries'));
+
+    plainSubmit()!.click();
+
+    await vi.waitFor(() => expect(mocks.notifyGeneratorImportFailures).toHaveBeenCalledWith(1));
+    expect(mocks.notifyGeneratorImportFailures).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
   });
 
   // Uploads that were never entered stay unpublished; they must still be pickable after the modal
@@ -427,9 +496,9 @@ describe('CrucibleSubmitEntryModal — from the generator', () => {
 
 describe('CrucibleSubmitEntryModal — generator picks enter once scanned', () => {
   test('enters each picked image as soon as its scan settles, with no second click', async () => {
-    useGeneratorSelectionStore.setState({
-      selected: [{ url: 'gen-0', type: MediaType.image }] as never[],
-    });
+    generatorSelectionStore.actions.setSelected([
+      { url: 'gen-0', type: MediaType.image },
+    ] as never[]);
     mocks.images = [];
     const view = await renderModal();
     const tab = await vi.waitFor(() => {
@@ -478,9 +547,7 @@ describe('CrucibleSubmitEntryModal — generator picks enter once scanned', () =
       />
     );
 
-    await vi.waitFor(() =>
-      expect(mocks.submitEntry).toHaveBeenCalledWith({ crucibleId: 1, imageId: 77 })
-    );
+    await vi.waitFor(() => expect(mocks.submitEntry).toHaveBeenCalledWith(entryOf(77)));
     expect(mocks.submitEntry).toHaveBeenCalledTimes(1);
   });
 });
@@ -497,12 +564,10 @@ describe('CrucibleSubmitEntryModal — a batch from the generator', () => {
     currentEntryCount: 0,
   };
   const startBatch = async () => {
-    useGeneratorSelectionStore.setState({
-      selected: [
-        { url: 'gen-0', type: MediaType.image },
-        { url: 'gen-1', type: MediaType.image },
-      ] as never[],
-    });
+    generatorSelectionStore.actions.setSelected([
+      { url: 'gen-0', type: MediaType.image },
+      { url: 'gen-1', type: MediaType.image },
+    ] as never[]);
     mocks.images = [];
     const view = await renderWithProviders(<CrucibleSubmitEntryModal {...props} />);
     const tab = await vi.waitFor(() => {
@@ -548,7 +613,7 @@ describe('CrucibleSubmitEntryModal — a batch from the generator', () => {
       )
     );
     await vi.waitFor(() => expect(mocks.submitEntry).toHaveBeenCalledTimes(1));
-    expect(mocks.submitEntry).toHaveBeenCalledWith({ crucibleId: 1, imageId: 77 });
+    expect(mocks.submitEntry).toHaveBeenCalledWith(entryOf(77));
     expect(mocks.showErrorNotification).not.toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Processing failed' })
     );
@@ -568,9 +633,7 @@ describe('CrucibleSubmitEntryModal — a batch from the generator', () => {
     mocks.images = [image(77)];
     await rerender();
 
-    await vi.waitFor(() =>
-      expect(mocks.submitEntry).toHaveBeenCalledWith({ crucibleId: 1, imageId: 77 })
-    );
+    await vi.waitFor(() => expect(mocks.submitEntry).toHaveBeenCalledWith(entryOf(77)));
     expect(mocks.submitEntry).toHaveBeenCalledTimes(1);
     await vi.waitFor(() =>
       expect(mocks.showErrorNotification).toHaveBeenCalledWith(
@@ -602,9 +665,7 @@ describe('CrucibleSubmitEntryModal — a batch from the generator', () => {
     mocks.images = [image(77)];
     await rerender();
 
-    await vi.waitFor(() =>
-      expect(mocks.submitEntry).toHaveBeenCalledWith({ crucibleId: 1, imageId: 77 })
-    );
+    await vi.waitFor(() => expect(mocks.submitEntry).toHaveBeenCalledWith(entryOf(77)));
     expect(mocks.submitEntry).toHaveBeenCalledTimes(1);
     await vi.waitFor(() =>
       expect(mocks.showErrorNotification).toHaveBeenCalledWith(
@@ -663,6 +724,42 @@ describe('CrucibleSubmitEntryModal — an upload whose scan fails', () => {
     await vi.waitFor(() => expect(plainSubmit()!.textContent).toMatch(/Submit [1-9]/));
     expect(plainSubmit()!.textContent).toContain('Submit 1 Entry');
     expect(mocks.showErrorNotification).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CrucibleSubmitEntryModal — the entry key across a retry', () => {
+  // A failure that may have charged the fee (a 5xx, as "may have gone through" is) holds the key.
+  const possiblyCharged = () =>
+    Object.assign(new Error('may have gone through'), { data: { httpStatus: 500 } });
+  // A 4xx says nothing was charged, so the next attempt is a new entry.
+  const declined = () => Object.assign(new Error('declined'), { data: { httpStatus: 400 } });
+
+  const submitTwice = async (firstError: Error) => {
+    mocks.submitEntry.mockRejectedValueOnce(firstError);
+    renderModal();
+    await select(1);
+    await vi.waitFor(() => expect(plainSubmit()?.disabled).toBe(false));
+    plainSubmit()!.click();
+    await vi.waitFor(() => expect(mocks.showErrorNotification).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(plainSubmit()?.disabled).toBe(false));
+    plainSubmit()!.click();
+    await vi.waitFor(() => expect(mocks.submitEntry).toHaveBeenCalledTimes(2));
+    return mocks.submitEntry.mock.calls.map(([input]) => input.idempotencyKey as string);
+  };
+
+  test('a retry after a failure that may have charged sends the same key', async () => {
+    const [first, retry] = await submitTwice(possiblyCharged());
+
+    expect(first).toMatch(/^[0-9a-f-]{36}$/);
+    expect(retry).toBe(first);
+  });
+
+  // Control: the comparison above can see a different key.
+  test('a retry after a declined submit sends a new key', async () => {
+    const [first, retry] = await submitTwice(declined());
+
+    expect(retry).toMatch(/^[0-9a-f-]{36}$/);
+    expect(retry).not.toBe(first);
   });
 });
 

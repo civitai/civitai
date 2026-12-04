@@ -1,4 +1,8 @@
 import { deriveOauthBitmaskFromBlockScopes } from '~/shared/constants/block-scope.constants';
+import {
+  parseManifestStorage,
+  type StorageExtendsProblem,
+} from '~/shared/constants/block-storage.constants';
 
 /**
  * The deep manifest validation a submitted version must pass at SUBMIT, against the same context
@@ -8,14 +12,17 @@ import { deriveOauthBitmaskFromBlockScopes } from '~/shared/constants/block-scop
 
 /**
  * A submitted manifest the approve-time validator would refuse. `errors` is the validator's full
- * list, returned to the submitter by the submit routes.
+ * list, returned to the submitter by the submit routes; `storageExtendsErrors` is the structured
+ * list of the `extends` refusals among them (`[{ collection, reason }]`), returned beside it.
  */
 export class ManifestValidationRefusal extends Error {
   readonly errors: string[];
-  constructor(errors: string[]) {
+  readonly storageExtendsErrors: StorageExtendsProblem[];
+  constructor(errors: string[], storageExtendsErrors: StorageExtendsProblem[] = []) {
     super(`Invalid manifest: ${errors.slice(0, 5).join('; ')}`);
     this.name = 'ManifestValidationRefusal';
     this.errors = errors;
+    this.storageExtendsErrors = storageExtendsErrors;
   }
 }
 
@@ -37,7 +44,7 @@ export function manifestValidationContext(args: {
   manifest: Record<string, unknown>;
   existingAllowedOrigins: string[] | null;
   appsDomain: string;
-}): { allowedScopes: number; allowedOrigins: string[] } {
+}): { allowedScopes: bigint; allowedOrigins: string[] } {
   const scopes = Array.isArray(args.manifest.scopes) ? (args.manifest.scopes as string[]) : [];
   return {
     allowedScopes: deriveOauthBitmaskFromBlockScopes(scopes),
@@ -67,5 +74,10 @@ export async function assertManifestValidAtSubmit(args: {
     { ...args.manifest, trustTier: args.trustTier ?? 'unverified' },
     manifestValidationContext(args)
   );
-  if (!validation.valid) throw new ManifestValidationRefusal(validation.errors);
+  if (!validation.valid) {
+    throw new ManifestValidationRefusal(
+      validation.errors,
+      parseManifestStorage(args.manifest).extendsProblems
+    );
+  }
 }

@@ -44,6 +44,7 @@ export interface PreviewToolDeps {
     sshPublicKey: string;
     declaredScopes?: string[];
     declaredAuth?: 'block-token' | 'oauth';
+    declaredBuzzBudget?: number;
   }) => Promise<StartedDevTunnel>;
   stopDevTunnel: (input: { sessionId: string }) => Promise<unknown>;
   getSession: () => PreviewSession | null;
@@ -126,6 +127,11 @@ export function createPreviewTools(deps: PreviewToolDeps): Record<string, ChatTo
           enum: ['block-token', 'oauth'],
           description: "The manifest's auth, if it declares one.",
         },
+        declared_buzz_budget: {
+          type: 'integer',
+          description:
+            "The manifest's page.buzzBudgetPerGen, if it declares one: the preview's per-generation Buzz budget (at most 5000). Without it the preview's budget is 1000.",
+        },
       },
       required: ['public_key'],
     },
@@ -150,6 +156,9 @@ export function createPreviewTools(deps: PreviewToolDeps): Record<string, ChatTo
         input.declared_auth === 'oauth' || input.declared_auth === 'block-token'
           ? input.declared_auth
           : undefined;
+      const budget = input.declared_buzz_budget;
+      const declaredBuzzBudget =
+        typeof budget === 'number' && Number.isInteger(budget) && budget > 0 ? budget : undefined;
 
       const sandbox = deps.currentSandbox();
       let started: StartedDevTunnel;
@@ -159,6 +168,7 @@ export function createPreviewTools(deps: PreviewToolDeps): Record<string, ChatTo
           sshPublicKey: publicKey.trim(),
           ...(declaredScopes ? { declaredScopes } : {}),
           ...(declaredAuth ? { declaredAuth } : {}),
+          ...(declaredBuzzBudget !== undefined ? { declaredBuzzBudget } : {}),
         });
       } catch (error) {
         throw new Error(previewErrorMessage(error));

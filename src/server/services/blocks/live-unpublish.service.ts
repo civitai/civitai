@@ -33,7 +33,9 @@
  *
  * Every Job failure is reported as an `app-blocks-live-pointer` warning, not only logged: the
  * moderator's response returns before the Job ends. A failed step is not retried within a run;
- * the next takedown, relist or deploy of the app reconciles it again from the app's state.
+ * the next takedown, relist or deploy of the app reconciles it again from the app's state, and so
+ * does the scheduled sweep ({@link reconcileSuspendedLiveApps}), which also covers apps taken
+ * down before the flag was on.
  *
  * Callers: takedown from the moderator delist, the moderator reset to pending and the owner
  * unpublish, restore from the moderator relist and the owner republish (offsite-moderation.service)
@@ -41,6 +43,7 @@
  * (offsite-listing.service); the after-deploy check from build-callback.
  */
 import { liveAppImageRef } from '~/server/services/blocks/app-block-image';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 
 type JobOutcome = 'succeeded' | 'failed' | 'timeout';
 type PointerJob =
@@ -77,6 +80,8 @@ export type LiveUnpublishDeps = {
   readReadinessProbeSlugs: () => Promise<string[]>;
   /** The app's block, read on the primary. */
   readBlockBySlug: (slug: string) => Promise<{ id: string; status: string } | null>;
+  /** The slugs of every suspended block, oldest change first. Used by the scheduled sweep. */
+  listSuspendedSlugs: () => Promise<string[]>;
   /** The block's approved sha and when it last deployed (null when it never did). */
   readLiveBuild: (
     appBlockId: string
@@ -96,16 +101,27 @@ const LOCK_TTL_S = 10 * 60;
 const MAX_STEPS = 6;
 
 const redisKeys = async () => {
-  const { REDIS_SYS_KEYS } = await import('~/server/redis/client');
+  const { REDIS_KEYS, REDIS_SYS_KEYS } = await import('~/server/redis/client');
   return {
     takedown: (slug: string) => `${REDIS_SYS_KEYS.BLOCKS.LIVE_POINTER_TAKEDOWN}:${slug}` as const,
-    lock: (slug: string) => `${REDIS_SYS_KEYS.BLOCKS.LIVE_POINTER_LOCK}:${slug}` as const,
-    dirty: (slug: string) => `${REDIS_SYS_KEYS.BLOCKS.LIVE_POINTER_DIRTY}:${slug}` as const,
+    lock: (slug: string) => `${REDIS_KEYS.BLOCKS.LIVE_POINTER_LOCK}:${slug}` as const,
+    dirty: (slug: string) => `${REDIS_KEYS.BLOCKS.LIVE_POINTER_DIRTY}:${slug}` as const,
   };
 };
 const sys = async () => (await import('~/server/redis/client')).sysRedis;
 const read = async <T>(p: Promise<T>) =>
   (await import('~/server/redis/client')).withSysReadDeadline(p);
+// The lock and the dirty mark are on the cache cluster, each command bounded like a sys read.
+const cluster = async <T>(
+  fn: string,
+  op: (client: typeof import('~/server/redis/client')['redis']) => Promise<T>
+) => {
+  const [{ redis }, { boundedClusterCall }] = await Promise.all([
+    import('~/server/redis/client'),
+    import('~/server/utils/cluster-window-count'),
+  ]);
+  return boundedClusterCall(fn, () => op(redis));
+};
 
 // The takedown key holds 'attempted' or 'confirmed'; any other value present reads as attempted.
 const redisStore: LivePointerStore = {
@@ -123,20 +139,28 @@ const redisStore: LivePointerStore = {
   clearTakedown: async (slug) => {
     await (await sys()).del((await redisKeys()).takedown(slug));
   },
-  acquire: async (slug) =>
-    !!(await read(
-      (await sys()).set((await redisKeys()).lock(slug), '1', { NX: true, EX: LOCK_TTL_S })
-    )),
+  acquire: async (slug) => {
+    const key = (await redisKeys()).lock(slug);
+    return !!(await cluster('livePointer.acquire', (r) =>
+      r.set(key, '1', { NX: true, EX: LOCK_TTL_S })
+    ));
+  },
   refresh: async (slug) => {
-    await (await sys()).set((await redisKeys()).lock(slug), '1', { XX: true, EX: LOCK_TTL_S });
+    const key = (await redisKeys()).lock(slug);
+    await cluster('livePointer.refresh', (r) => r.set(key, '1', { XX: true, EX: LOCK_TTL_S }));
   },
   release: async (slug) => {
-    await (await sys()).del((await redisKeys()).lock(slug));
+    const key = (await redisKeys()).lock(slug);
+    await cluster('livePointer.release', (r) => r.del(key));
   },
   markDirty: async (slug) => {
-    await (await sys()).set((await redisKeys()).dirty(slug), '1', { EX: LOCK_TTL_S });
+    const key = (await redisKeys()).dirty(slug);
+    await cluster('livePointer.markDirty', (r) => r.set(key, '1', { EX: LOCK_TTL_S }));
   },
-  takeDirty: async (slug) => (await (await sys()).del((await redisKeys()).dirty(slug))) > 0,
+  takeDirty: async (slug) => {
+    const key = (await redisKeys()).dirty(slug);
+    return (await cluster('livePointer.takeDirty', (r) => r.del(key))) > 0;
+  },
 };
 
 const defaultDeps: LiveUnpublishDeps = {
@@ -150,6 +174,17 @@ const defaultDeps: LiveUnpublishDeps = {
       where: { blockId: slug },
       select: { id: true, status: true },
     });
+  },
+  // The replica is enough: this only picks candidates, and the reconciler re-reads each block on
+  // the primary before it decides anything.
+  listSuspendedSlugs: async () => {
+    const { dbRead } = await import('~/server/db/client');
+    const rows = await dbRead.appBlock.findMany({
+      where: { status: 'suspended' },
+      select: { blockId: true },
+      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map((r) => r.blockId);
   },
   readLiveBuild: async (appBlockId) => {
     const { dbWrite } = await import('~/server/db/client');
@@ -213,13 +248,50 @@ export async function isReadinessProbeApp(
 }
 
 /**
- * After a takedown COMMITS: start reconciling the app's pointer (not awaited) and return the note
- * for the moderator, if any. For the readiness app nothing is started and the note says the app
- * keeps serving. With the flag off, nothing. Never throws; the takedown already happened.
+ * Whether an unpublish of the app SUCCEEDED and nothing has written its pointer since: the
+ * takedown marker is `confirmed` (a deploy or a restore clears it). The private run reads it to
+ * show a notice instead of framing a subdomain that 404s. False on anything else, including a
+ * marker that cannot be read: the private run then frames the app as before.
+ */
+export async function isLiveAppUnpublished(
+  slug: string,
+  deps: Partial<LiveUnpublishDeps> = {}
+): Promise<boolean> {
+  const d = { ...defaultDeps, ...deps };
+  try {
+    return (await d.store.readTakedown(slug)) === 'confirmed';
+  } catch (err) {
+    warn(`takedown marker of ${slug} unreadable; private run frames the app`, err);
+    return false;
+  }
+}
+
+/** How long the approve that a late hold re-suspends waits on the takedown before it answers. */
+export const LATE_HOLD_TAKEDOWN_WAIT_MS = 20_000;
+
+/** The line the moderator gets back when the app's subdomain may still serve it. */
+export function unconfirmedTakedownNote(slug: string, why: string): string {
+  return `${slug} may still be served on its subdomain: ${why}`;
+}
+
+const UNSETTLED_WHY: Record<Exclude<SyncOutcome, 'settled'> | 'waiting', string> = {
+  failed: 'its live takedown failed. It is reported, and the next takedown or deploy retries it',
+  unsettled: 'its live takedown did not settle. It is reported, and the next takedown retries it',
+  queued: 'its live takedown is queued behind another run of the app and is not confirmed yet',
+  waiting: 'its live takedown is still running and is not confirmed yet',
+};
+
+/**
+ * After a takedown COMMITS: reconcile the app's pointer and return the note for the moderator, if
+ * any. Not awaited by default. With `awaitMs`, waits up to that long and notes any outcome short of
+ * settled. For the readiness app nothing is started and the note says the app keeps serving. With
+ * the flag off, nothing; a flag read that fails is noted, never read as "off". An unreadable
+ * readiness list does not stop the takedown (the unpublish script enforces the list). Never
+ * throws; the takedown already happened.
  */
 export async function takeDownLiveApp(
   slug: string,
-  opts: Opts = {}
+  opts: Opts & { awaitMs?: number } = {}
 ): Promise<{ liveNote?: string }> {
   const d = { ...defaultDeps, ...opts.deps };
   try {
@@ -230,10 +302,16 @@ export async function takeDownLiveApp(
     }
   } catch (err) {
     warn(`live takedown of ${slug} not started`, err);
-    return {};
+    return {
+      liveNote: unconfirmedTakedownNote(slug, 'its live takedown could not be started'),
+    };
   }
-  void syncLivePointer(slug, opts).catch(() => undefined);
-  return {};
+  const sync = syncLivePointer(slug, opts).catch((): SyncOutcome => 'failed');
+  if (!opts.awaitMs || opts.awaitMs <= 0) return {};
+  const outcome = await withTimeoutFallback<SyncOutcome | 'waiting'>(sync, opts.awaitMs, 'waiting');
+  return outcome === 'settled'
+    ? {}
+    : { liveNote: unconfirmedTakedownNote(slug, UNSETTLED_WHY[outcome]) };
 }
 
 /**
@@ -288,6 +366,134 @@ export async function afterLiveDeploy(
 
 type Step = { action: 'unpublish' } | { action: 'restore'; appBlockId: string };
 export type SyncOutcome = 'settled' | 'queued' | 'unsettled' | 'failed';
+
+/** Apps one sweep reconciles at most; the rest are left for the next run. */
+export const RECONCILE_BATCH = 25;
+/** Apps one sweep reconciles at the same time (each may hold a Job of its own). */
+const RECONCILE_CONCURRENCY = 4;
+
+export type ReconcileSummary = {
+  flag: 'on' | 'off';
+  /** Suspended blocks found. */
+  suspended: number;
+  /** Skipped: an unpublish of the app already succeeded. */
+  confirmed: number;
+  /** Skipped: the shared static server's readiness app, never unpublished. */
+  readiness: number;
+  /** Skipped: the takedown marker could not be read. */
+  unreadable: number;
+  /** Reconciled by this run. */
+  selected: number;
+  /** Over the batch, or not started because the run was cancelled: the next run picks them up. */
+  deferred: number;
+  outcomes: Partial<Record<SyncOutcome, number>>;
+};
+
+/**
+ * The scheduled sweep: reconcile every SUSPENDED app whose takedown is not confirmed, through the
+ * same {@link syncLivePointer} the takedown paths use (lock, markers, current-state decision).
+ * It is how an app taken down before the flag was on gets unpublished, and how a takedown whose
+ * Job failed gets retried without waiting for the next takedown, relist or deploy of that app.
+ *
+ * Does nothing with the flag off. Approved apps are never listed, so a restore is never started
+ * here; a relist restores the app through its own path. At most `batch` apps per run: apps never
+ * attempted first (oldest change first), then the retries, rotated each hour so apps that fail
+ * every time cannot hold the batch; `RECONCILE_CONCURRENCY` at a time. `shouldStop` is checked
+ * before each app is started, so a cancelled run starts nothing new; an app already started runs
+ * to its end under its own lock. Never throws for one app; a failed flag read or listing throws
+ * (the job reports it).
+ */
+export async function reconcileSuspendedLiveApps(
+  opts: Opts & { batch?: number; shouldStop?: () => boolean; now?: () => number } = {}
+): Promise<ReconcileSummary> {
+  const d = { ...defaultDeps, ...opts.deps };
+  const summary: ReconcileSummary = {
+    flag: 'off',
+    suspended: 0,
+    confirmed: 0,
+    readiness: 0,
+    unreadable: 0,
+    selected: 0,
+    deferred: 0,
+    outcomes: {},
+  };
+  if (!(await d.flagOn())) {
+    info(`sweep: flag off, nothing reconciled`);
+    return summary;
+  }
+  summary.flag = 'on';
+
+  const slugs = await d.listSuspendedSlugs();
+  summary.suspended = slugs.length;
+  let readinessSlugs: string[] = [];
+  try {
+    readinessSlugs = await d.readReadinessProbeSlugs();
+  } catch (err) {
+    // Not fatal: syncLivePointer reads the list again, and the unpublish script enforces it.
+    warn('sweep: readiness list unreadable', err);
+  }
+
+  // Never attempted first (the backfill), then the ones whose earlier unpublish did not confirm.
+  const fresh: string[] = [];
+  const retries: string[] = [];
+  for (const slug of slugs) {
+    if (readinessSlugs.includes(slug)) {
+      summary.readiness++;
+      continue;
+    }
+    let takedown: TakedownState;
+    try {
+      takedown = await d.store.readTakedown(slug);
+    } catch (err) {
+      warn(`sweep: takedown marker of ${slug} unreadable; skipped`, err);
+      summary.unreadable++;
+      continue;
+    }
+    if (takedown === 'confirmed') {
+      summary.confirmed++;
+      continue;
+    }
+    (takedown === 'none' ? fresh : retries).push(slug);
+  }
+  // An app whose unpublish fails every time stays `attempted` and keeps its place in the listing,
+  // so the retries ROTATE by the hour of the run: a fixed order would let enough repeat failures
+  // take the whole batch every run and starve every app behind them.
+  const shift = retries.length
+    ? Math.floor((opts.now ?? Date.now)() / 3_600_000) % retries.length
+    : 0;
+  const candidates = [...fresh, ...retries.slice(shift), ...retries.slice(0, shift)];
+
+  const batch = candidates.slice(0, Math.max(0, opts.batch ?? RECONCILE_BATCH));
+  summary.deferred = candidates.length - batch.length;
+
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      if (next >= batch.length) return;
+      if (opts.shouldStop?.()) {
+        summary.deferred += batch.length - next;
+        next = batch.length;
+        return;
+      }
+      const slug = batch[next++];
+      summary.selected++;
+      const outcome = await syncLivePointer(slug, opts).catch((): SyncOutcome => 'failed');
+      summary.outcomes[outcome] = (summary.outcomes[outcome] ?? 0) + 1;
+      info(`sweep: ${slug} ${outcome}`);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(RECONCILE_CONCURRENCY, batch.length) }, () => worker())
+  );
+
+  info(
+    `sweep: suspended=${summary.suspended} confirmed=${summary.confirmed} ` +
+      `readiness=${summary.readiness} unreadable=${summary.unreadable} ` +
+      `selected=${summary.selected} deferred=${summary.deferred} ` +
+      `outcomes=${JSON.stringify(summary.outcomes)}`
+  );
+  return summary;
+}
 
 /** What the app needs now, from its CURRENT state. Null: nothing. */
 async function nextStep(slug: string, d: LiveUnpublishDeps): Promise<Step | null> {
@@ -416,6 +622,11 @@ const COMMIT_SHA = /^[0-9a-f]{40}$/;
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function info(what: string): void {
+  // eslint-disable-next-line no-console
+  console.log(`[live-unpublish] ${what}`);
 }
 
 function warn(what: string, err: unknown): void {

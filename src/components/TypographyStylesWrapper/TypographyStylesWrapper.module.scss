@@ -58,12 +58,13 @@
     font-weight: var(--mantine-h6-font-weight);
   }
 
-  & :where(img) {
+  // A Civitai embed's cards lay out their own media and text, as in a feed.
+  & :where(img:not([data-type='civitaiEmbed'] *)) {
     max-width: 100%;
     margin-bottom: var(--mantine-spacing-xs);
   }
 
-  & :where(p) {
+  & :where(p:not([data-type='civitaiEmbed'] *)) {
     margin-top: 0;
     margin-bottom: var(--mantine-spacing-lg);
   }
@@ -182,6 +183,14 @@
     list-style-position: outside;
   }
 
+  & [data-type='markdown-table'] {
+    overflow-x: auto;
+
+    p {
+      word-break: normal;
+    }
+  }
+
   & :where(table) {
     width: 100%;
     border-collapse: collapse;
@@ -246,4 +255,10 @@
       background-color: var(--mantine-color-dark-8);
     }
   }
+}
+
+// Mantine's own typography rules (layer mantine) space p and img too. This layer beats them; zero
+// specificity lets a card's own rules and utilities still win.
+:where(.root [data-type='civitaiEmbed']) :where(p, img) {
+  margin: 0;
 }

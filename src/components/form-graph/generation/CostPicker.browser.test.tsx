@@ -120,6 +120,18 @@ describe('CostPicker', () => {
     await expect.element(page.getByText(/Balance after|Not enough/)).not.toBeInTheDocument();
   });
 
+  test('a variable cost reads as a cap, on the button and in the sheet', async () => {
+    renderWithProviders(
+      <CostPicker {...props} workflowCost={{ ...props.workflowCost, variable: true }} />
+    );
+    const button = page.getByRole('button', { name: 'Cost and Buzz type' });
+    await expect.element(button).toHaveTextContent('Up to12,345');
+    await button.click();
+    const sheet = page.getByRole('dialog', { name: 'Cost for this run' });
+    await expect.element(sheet.getByText('Up to', { exact: true })).toBeInTheDocument();
+    await expect.element(sheet.getByText(/refunded when it finishes/)).toBeInTheDocument();
+  });
+
   test('a failed estimate offers a retry instead of a cost', async () => {
     const onRetry = vi.fn();
     renderWithProviders(<CostPicker {...props} error onRetry={onRetry} />);

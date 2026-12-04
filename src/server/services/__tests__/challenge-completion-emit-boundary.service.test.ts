@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as PrizeService from '~/server/services/prize.service';
+import type * as FliptClient from '~/server/flipt/client';
+import type * as ChallengeMetrics from '~/server/prom/challenge.metrics';
 import client from 'prom-client';
 import type { PersistedChallengeWinner } from '~/server/games/daily-challenge/challenge-winner-reconcile';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -62,13 +64,13 @@ vi.mock('~/server/events', () => ({
 }));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/flipt/client')>();
+  const actual = await importOriginal<typeof FliptClient>();
   return { ...actual, isFlipt: vi.fn().mockResolvedValue(false) };
 });
 
 // Spy THROUGH to the real record helpers so assertions read the real registry series.
 vi.mock('~/server/prom/challenge.metrics', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/prom/challenge.metrics')>();
+  const actual = await importOriginal<typeof ChallengeMetrics>();
   return {
     ...actual,
     recordChallengeCompleted: vi.fn(actual.recordChallengeCompleted),
@@ -104,6 +106,7 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   buildChallengeModerationText: vi.fn(),
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
@@ -115,18 +118,24 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   // cannot reference module-scope bindings. `1` used to sit here, which is truthy but has no
   // `.created` / `.place`, so every caller's `reconcileWinnerToPersisted` degraded to a no-op —
   // see persisted-winner.fixture. The `satisfies` is the guard that keeps this copy honest.
-  createChallengeWinner: vi.fn().mockResolvedValue({
-    id: 1,
-    place: 1,
-    buzzAwarded: 500, // = WINNER_PRIZE_BUZZ, declared below
-    pointsAwarded: 0,
-    created: true,
-  } satisfies PersistedChallengeWinner),
+  createChallengeWinners: vi.fn().mockResolvedValue({
+    written: true,
+    persisted: [
+      {
+        id: 1,
+        place: 1,
+        buzzAwarded: 500, // = WINNER_PRIZE_BUZZ, declared below
+        pointsAwarded: 0,
+        created: true,
+      } satisfies PersistedChallengeWinner,
+    ],
+  }),
   distributePrizes: vi.fn(),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getChallengeWinners: vi.fn().mockResolvedValue([]),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
+  readCompletionAttempt: vi.fn().mockResolvedValue(1),
   incrementOperationSpent: vi.fn().mockResolvedValue(undefined),
   resolveEventContext: vi.fn().mockResolvedValue(undefined),
   setChallengeActive: vi.fn(),
@@ -397,7 +406,7 @@ describe('mod -> job completion boundary — prize Buzz is counted exactly once'
     // The winner payout DID happen...
     expect(mockCreatePrizes).toHaveBeenCalled();
     // ...the Completed write did NOT (challenge is left in Completing for recovery)...
-    expect(mockDbWriteChallengeUpdate).not.toHaveBeenCalled();
+    expect(mockCompleteChallengeIfClaimHeld).not.toHaveBeenCalled();
     // ...so nothing may have been counted yet. This is the assertion the old emit placement broke.
     expect(recordChallengePrizePaidBuzz).not.toHaveBeenCalled();
     expect(recordChallengeCompleted).not.toHaveBeenCalled();
@@ -451,7 +460,7 @@ describe('mod -> job completion boundary — prize Buzz is counted exactly once'
 
     await expect(endChallengeAndPickWinners(1)).resolves.toMatchObject({ success: true });
 
-    expect(mockDbWriteChallengeUpdate).toHaveBeenCalledTimes(1);
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
     expect(recordChallengeCompleted).toHaveBeenCalledTimes(1);
     expect(recordChallengePrizePaidBuzz).toHaveBeenCalledTimes(1);
 
@@ -470,7 +479,7 @@ describe('mod -> job completion boundary — prize Buzz is counted exactly once'
 
     await expect(endChallengeAndPickWinners(1)).rejects.toThrow('winner notification failed');
 
-    expect(mockDbWriteChallengeUpdate).toHaveBeenCalledTimes(1);
+    expect(mockCompleteChallengeIfClaimHeld).toHaveBeenCalledTimes(1);
     expect(recordChallengeCompleted).toHaveBeenCalledTimes(1);
     expect(recordChallengePrizePaidBuzz).toHaveBeenCalledTimes(1);
 

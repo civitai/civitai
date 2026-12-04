@@ -78,18 +78,29 @@ import {
   scanCounterKey,
   scanSharedData,
   scheduleSharedDataShadow,
+  describeSharedRefusalField,
+  sharedRefusalField,
   type SharedDataModerationMode,
   type SharedDataSurface,
   type SharedTextHit,
   type SharedTextScan,
 } from '~/server/services/apps/shared-data-moderation';
 import {
+  containsPrivateMediaUrl,
+  mayOrderNearPrivateMediaUrl,
+  privateMediaRedactor,
+  type PrivateMediaRedactor,
+  valueContainsPrivateMediaUrl,
+} from '~/server/services/apps/shared-private-media-urls';
+import { noteSharedMediaRedaction } from '~/server/prom/shared-media-redaction.metrics';
+import { openToken, sealToken } from '~/server/utils/sealed-token';
+import {
   checkSharedVoteRateLimit,
   checkSharedReportRateLimit,
   checkSharedWithdrawRateLimit,
   reserveSharedWrite,
 } from '~/server/utils/shared-storage-rate-limit';
-import { throwSharedRateLimited } from '~/server/utils/rate-limit-error';
+import { throwAppRateLimited } from '~/server/utils/app-rate-limit';
 import {
   tagSharedStorageOutcome,
   withSharedStorageMetrics,
@@ -257,6 +268,7 @@ const TOKEN_REFUSAL_OUTCOME: Record<BlockTokenRefusal, SharedStorageOutcome> = {
   not_approved: 'unauthorized',
   invalid_slug: 'error',
   consent_unavailable: 'error',
+  delegate_refused: 'unauthorized',
 };
 
 const SHARED_READ_SCOPE = 'apps:storage:shared:read';
@@ -286,6 +298,8 @@ export async function resolveSharedContext(
   op: SharedOp
 ): Promise<SharedContext> {
   const resolved = await resolveBlockToken(blockToken, {
+    admitRunner: false,
+    admitDelegate: false,
     // 🔴 APPROVAL FIRST, then revocation — the reverse of the bridge and per-user storage.
     // For an instance that is both revoked and not approved this path answers
     // `app block is not approved` where those two answer `block instance revoked`, and it
@@ -374,17 +388,6 @@ export async function resolveSharedContext(
   // them. Do not re-enumerate that set here — it is four ops today and adding a
   // fifth must not silently make this comment wrong. Mechanism + the measurement
   // against the real wasm engine: GLOBAL-EVAL SEMANTICS in `app-blocks-flag.ts`.
-  //
-  // 🔴 WATCHLISTED as `shared-storage-subject-refusal` in
-  // `scripts/compiled-branch-watchlist.mjs`. Unlike a type-level guard, this is a pure
-  // runtime branch, so a bundler that drops it re-opens the exposure with the source
-  // still correct — which is precisely what shipped in release 5.1.18 (civitai#3983).
-  // MOVING this branch is fine — the gate resolves its anchor from source at run time,
-  // so line numbers do not matter, and the message text is free to change because the
-  // anchor here is the CONDITION on the next line, not the message. DELETING the branch,
-  // or rewriting that condition, fails the production Docker build at
-  // `assert-compiled-branches.mjs` — in the second case update the watchlist entry in the
-  // same commit.
   if (userId != null && !subjectUser) {
     throw tagSharedStorageOutcome(
       new TRPCError({ code: 'FORBIDDEN', message: 'token subject could not be resolved' }),
@@ -446,7 +449,9 @@ const blockTokenInput = z.object({ blockToken: z.string().min(1) });
 // a fuzzer would ever find.
 export const SHARED_KEY_MAX = 64;
 export const SHARED_PREFIX_MAX = 64;
-export const SHARED_CURSOR_MAX = 200;
+// Room for a sealed cursor (`encodeSharedListCursor`): a 64-unit key of 3-byte characters seals
+// to about 300 characters.
+export const SHARED_CURSOR_MAX = 400;
 export const SHARED_LIST_LIMIT_MAX = 100;
 export const SHARED_LIST_LIMIT_DEFAULT = 50;
 export const SHARED_COUNTS_KEYS_MAX = 100;
@@ -496,10 +501,13 @@ export function measureSharedValue(
 //
 // `data` is an OPTIONAL, app-owned structured payload stored alongside the moderated
 // text. It is NOT run through the title/body content-safety belt: it is app-structured
-// state (e.g. an app's own saved-config JSON), rendered ONLY inside the app's
-// opaque-origin iframe sandbox — the SAME trust boundary as the rest of shared storage
-// (all approved apps are `unverified` tier → no `allow-same-origin`, so even hostile
-// bytes in `data` run in an origin that can't touch civitai). Apps can and do render
+// state (e.g. an app's own saved-config JSON), rendered ONLY inside the app's iframe
+// sandbox — the SAME trust boundary as the rest of shared storage. At the `unverified`
+// tier an app declaring a shared scope never gets `allow-same-origin`, flag or not
+// (`mayGrantSameOrigin` in src/components/AppBlocks/sandbox.ts), so hostile bytes in
+// `data` run in an opaque origin and persist nothing. A `verified`/`internal` app DOES
+// run at a real origin, which is why GATE-2 (`shared-content-safety.ts`) forbids
+// granting those tiers a shared scope. Apps can and do render
 // strings from it to other users, so its string values and object keys get the LOCAL
 // leaf moderation in `shared-data-moderation.ts` — default OFF, ramped per app by two
 // flags (shadow, then enforce). 🔴 Apps should still place user-VISIBLE TEXT in
@@ -561,11 +569,32 @@ interface SharedKvRow {
   viewer_voted: boolean;
 }
 
-function toSharedKvItem(r: SharedKvRow): SharedKvItem {
+/**
+ * A row as `viewer` may read it: orchestrator media links are taken out of its value unless the
+ * viewer wrote it (`redactPrivateMediaUrls`), and a row whose KEY names one is not served to
+ * anyone else at all. Null when the row is withheld.
+ */
+function toSharedKvItemFor(
+  r: SharedKvRow,
+  viewer: number | null,
+  appBlockId: string,
+  redact: PrivateMediaRedactor = privateMediaRedactor()
+): SharedKvItem | null {
+  if (viewer !== null && r.author_user_id === viewer) return toSharedKvItem(r, r.value);
+  if (containsPrivateMediaUrl(r.key)) {
+    noteSharedMediaRedaction(appBlockId);
+    return null;
+  }
+  const out = redact(r.value);
+  if (out.redacted) noteSharedMediaRedaction(appBlockId);
+  return toSharedKvItem(r, out.value);
+}
+
+function toSharedKvItem(r: SharedKvRow, value: unknown): SharedKvItem {
   return {
     key: r.key,
     authorUserId: r.author_user_id,
-    value: r.value,
+    value,
     count: Number(r.count),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -618,10 +647,14 @@ async function listSharedRowsUnmetered(
   // `userId` is the RESOLVED token subject (null for anon) — used ONLY to
   // hydrate the per-viewer `viewerVoted` flag below, and (when `mine`) to be the
   // author filtered on. It is never client input.
-  const { schema, userId } = await resolveSharedContext(blockToken, 'list');
+  const { schema, userId, appBlockId } = await resolveSharedContext(blockToken, 'list');
   const pool = requireAppsDb();
 
-  const afterKey = cursor ? Buffer.from(cursor, 'base64').toString('utf8') : null;
+  // A bound or prefix that could name orchestrator media is never issued in the clear, so it
+  // reads as an empty page.
+  const afterKey = cursor ? decodeSharedListCursor(cursor, appBlockId) : null;
+  if (afterKey === null && cursor) return { items: [] };
+  if (prefix && mayOrderNearPrivateMediaUrl(prefix)) return { items: [] };
   const escapedPrefix = (prefix ?? '').replace(/([\\%_])/g, '\\$1');
   const prefixPattern = `${escapedPrefix}%`;
 
@@ -698,10 +731,45 @@ async function listSharedRowsUnmetered(
 
   const nextCursor =
     rows.length === limit
-      ? Buffer.from(rows[rows.length - 1].key, 'utf8').toString('base64')
+      ? encodeSharedListCursor(rows[rows.length - 1].key, appBlockId)
       : undefined;
 
-  return { items: rows.map(toSharedKvItem), nextCursor };
+  const redact = privateMediaRedactor();
+  return {
+    items: rows
+      .map((r) => toSharedKvItemFor(r, userId, appBlockId, redact))
+      .filter((item): item is SharedKvItem => item !== null),
+    nextCursor,
+  };
+}
+
+const SHARED_LIST_CURSOR_SEAL = { domain: 'apps-shared-list-cursor', prefix: 'slc' } as const;
+
+/**
+ * The list cursor: base64 of the last key, or, when that key could name orchestrator media
+ * (`mayOrderNearPrivateMediaUrl`), the key
+ * sealed to this app (`sealToken`, `slc.` — base64 never holds a `.`) so the cursor does not carry
+ * it. No sealing secret ends the listing there.
+ */
+function encodeSharedListCursor(lastKey: string, appBlockId: string): string | undefined {
+  if (!mayOrderNearPrivateMediaUrl(lastKey)) {
+    return Buffer.from(lastKey, 'utf8').toString('base64');
+  }
+  return sealToken(lastKey, { ...SHARED_LIST_CURSOR_SEAL, aad: appBlockId });
+}
+
+/**
+ * The key a cursor resumes after. A plain cursor that does not decode matches nothing, as a
+ * malformed one always has; null for one that could name orchestrator media in the clear, or a sealed one
+ * that does not open for this app.
+ */
+function decodeSharedListCursor(cursor: string, appBlockId: string): string | null {
+  if (!cursor.startsWith(`${SHARED_LIST_CURSOR_SEAL.prefix}.`)) {
+    const key = Buffer.from(cursor, 'base64').toString('utf8');
+    return mayOrderNearPrivateMediaUrl(key) ? null : key;
+  }
+  const key = openToken(cursor, { ...SHARED_LIST_CURSOR_SEAL, aad: appBlockId });
+  return typeof key === 'string' ? key : null;
 }
 
 /**
@@ -720,7 +788,7 @@ async function getSharedRowUnmetered(
   blockToken: string,
   key: string
 ): Promise<{ item: SharedKvItem | null }> {
-  const { schema, userId } = await resolveSharedContext(blockToken, 'get');
+  const { schema, userId, appBlockId } = await resolveSharedContext(blockToken, 'get');
   const pool = requireAppsDb();
   const row = (
     await pool.query<SharedKvRow>(
@@ -734,7 +802,7 @@ async function getSharedRowUnmetered(
       [key, userId]
     )
   ).rows[0];
-  return { item: row ? toSharedKvItem(row) : null };
+  return { item: row ? toSharedKvItemFor(row, userId, appBlockId) : null };
 }
 
 /**
@@ -826,7 +894,11 @@ async function withSharedWriteBudget<T>(
 ): Promise<T> {
   const budget = await reserveSharedWrite(ctx.uid, ctx.appBlockId);
   if (!budget.allowed)
-    throwSharedRateLimited(budget, `Too many submissions — retry in ${budget.retryAfterSeconds}s`);
+    throwAppRateLimited(
+      'apps.shared-storage',
+      budget.retryAfterSeconds,
+      `Too many submissions — retry in ${budget.retryAfterSeconds}s`
+    );
   let landed = false;
   try {
     return await write(() => {
@@ -1245,7 +1317,12 @@ async function voteSharedRowUnmetered(blockToken: string, key: string): Promise<
   const uid = userId as number;
 
   const rl = await checkSharedVoteRateLimit(uid, appBlockId);
-  if (!rl.allowed) throwSharedRateLimited(rl, `Too many votes — retry in ${rl.retryAfterSeconds}s`);
+  if (!rl.allowed)
+    throwAppRateLimited(
+      'apps.shared-storage',
+      rl.retryAfterSeconds,
+      `Too many votes — retry in ${rl.retryAfterSeconds}s`
+    );
 
   const pool = requireAppsDb();
   // Visibility/existence pre-check → NOT_FOUND for hidden OR missing (H2). The
@@ -1302,7 +1379,12 @@ async function unvoteSharedRowUnmetered(
   const uid = userId as number;
 
   const rl = await checkSharedVoteRateLimit(uid, appBlockId);
-  if (!rl.allowed) throwSharedRateLimited(rl, `Too many votes — retry in ${rl.retryAfterSeconds}s`);
+  if (!rl.allowed)
+    throwAppRateLimited(
+      'apps.shared-storage',
+      rl.retryAfterSeconds,
+      `Too many votes — retry in ${rl.retryAfterSeconds}s`
+    );
 
   const pool = requireAppsDb();
   const rows = (
@@ -1341,7 +1423,11 @@ async function withdrawSharedRowUnmetered(
   // bucket lives beside the constants in shared-storage-rate-limit.ts.
   const rl = await checkSharedWithdrawRateLimit(uid, appBlockId);
   if (!rl.allowed)
-    throwSharedRateLimited(rl, `Too many withdrawals — retry in ${rl.retryAfterSeconds}s`);
+    throwAppRateLimited(
+      'apps.shared-storage',
+      rl.retryAfterSeconds,
+      `Too many withdrawals — retry in ${rl.retryAfterSeconds}s`
+    );
 
   const pool = requireAppsDb();
   const client = await pool.connect();
@@ -1394,7 +1480,11 @@ async function reportSharedRowUnmetered(
   // other buckets — the containment is defence-in-depth, not the auth boundary).
   const rl = await checkSharedReportRateLimit(uid, appBlockId);
   if (!rl.allowed)
-    throwSharedRateLimited(rl, `Too many reports — retry in ${rl.retryAfterSeconds}s`);
+    throwAppRateLimited(
+      'apps.shared-storage',
+      rl.retryAfterSeconds,
+      `Too many reports — retry in ${rl.retryAfterSeconds}s`
+    );
 
   const pool = requireAppsDb();
   const exists = (await pool.query(`SELECT 1 FROM ${schema}.shared_kv WHERE key = $1`, [key]))
@@ -1439,7 +1529,7 @@ async function reportSharedRowUnmetered(
       key,
     },
     'block-audit'
-  ).catch(() => {});
+  );
 
   return { ok: true as const };
 }
@@ -1596,7 +1686,11 @@ async function incrementSharedCounterUnmetered(
 
   const rl = await checkSharedVoteRateLimit(uid, appBlockId);
   if (!rl.allowed)
-    throwSharedRateLimited(rl, `Too many increments — retry in ${rl.retryAfterSeconds}s`);
+    throwAppRateLimited(
+      'apps.shared-storage',
+      rl.retryAfterSeconds,
+      `Too many increments — retry in ${rl.retryAfterSeconds}s`
+    );
 
   // The key is app-chosen text that `getTop` hands to every reader, so it is moderated as one
   // leaf, under the same two flags as `data` (see `shared-data-moderation.ts`).
@@ -1658,6 +1752,15 @@ async function incrementSharedCounterUnmetered(
     }
   };
 
+  if (moderationMode !== 'enforce' && containsPrivateMediaUrl(key)) {
+    throw tagSharedStorageOutcome(
+      new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Content contains a blocked link (counterKey)',
+      }),
+      'moderation_blocked'
+    );
+  }
   let outcome = await runIncrement(moderationMode === 'enforce');
   if (!outcome) {
     // Enforce, and this increment would create the key: scan it now, with no transaction open.
@@ -1706,7 +1809,7 @@ async function getTopSharedCountersUnmetered(
   prefix: string,
   limit: number
 ): Promise<Array<{ key: string; count: number }>> {
-  const { schema } = await resolveSharedContext(blockToken, 'getTop');
+  const { schema, appBlockId } = await resolveSharedContext(blockToken, 'getTop');
   const pool = requireAppsDb();
   // Escape LIKE metacharacters in the app-supplied prefix (same escape as list).
   const escapedPrefix = (prefix ?? '').replace(/([\\%_])/g, '\\$1');
@@ -1722,7 +1825,10 @@ async function getTopSharedCountersUnmetered(
       [`${escapedPrefix}%`, limit]
     )
   ).rows;
-  return rows.map((r) => ({ key: r.key, count: Number(r.count) }));
+  // Counter keys are app-global, so a key naming orchestrator media is withheld from every reader.
+  const served = rows.filter((r) => !containsPrivateMediaUrl(r.key));
+  if (served.length < rows.length) noteSharedMediaRedaction(appBlockId);
+  return served.map((r) => ({ key: r.key, count: Number(r.count) }));
 }
 
 /**
@@ -1910,7 +2016,9 @@ async function assertSharedValueSafeAndSerialize(params: {
         { schema, slug, appBlockId, uid },
         { policy: e.category, category: e.category, reason: `auto:${e.category}` }
       );
-      const refusal = new TRPCError({ code: 'BAD_REQUEST', message: e.message, cause: e });
+      // The field the belt refused (never the term or the text), when it could be placed.
+      const message = e.field ? `${e.message} (field: ${e.field})` : e.message;
+      const refusal = new TRPCError({ code: 'BAD_REQUEST', message, cause: e });
       // `unchecked`, not escalation, picks the outcome: a scan that threw is unchecked but charged.
       const outcome = e.unchecked ? 'moderation_unavailable' : 'moderation_blocked';
       // An outage the belt refused on (its blocklist read failing, or its prompt audit unable to
@@ -1951,6 +2059,13 @@ async function assertSharedValueSafeAndSerialize(params: {
   // A thunk, so shadow mode parses off the request path too (inside the deferred scan).
   const readStoredData = () =>
     value.data === undefined ? undefined : (JSON.parse(serialized) as { data?: unknown }).data;
+  // Refused in every mode; under `enforce` the scan below records it.
+  if (mode !== 'enforce' && valueContainsPrivateMediaUrl(JSON.parse(serialized))) {
+    throw tagSharedStorageOutcome(
+      new TRPCError({ code: 'BAD_REQUEST', message: 'Content contains a blocked link (data)' }),
+      'moderation_blocked'
+    );
+  }
   if (mode === 'enforce') {
     const scan = await enforceScan(
       () => scanSharedData(readStoredData(), { isModerator: subjectUser?.isModerator }),
@@ -2040,7 +2155,7 @@ async function enforceScan(
         error: error instanceof Error ? error.name : typeof error,
       },
       'block-audit'
-    ).catch(() => undefined);
+    );
     throw tagSharedStorageOutcome(
       escalateToServerFault(
         new TRPCError({
@@ -2057,7 +2172,8 @@ async function enforceScan(
  * ENFORCE half of shared-text moderation for `data` leaves and counter keys: record the scan, then,
  * when `hit` is set, reject it with the SAME consequences a title/body hit has
  * (`fileSharedBlockConsequences`, attributed to the caller — the writer of the text) and a
- * BAD_REQUEST carrying only a generic message (never the matched term). An overflow (a blob too
+ * BAD_REQUEST carrying a generic message plus the field the hit sits in (`sharedRefusalField`,
+ * e.g. `(field: data.actions[2].text)`) — never the matched term or text. An overflow (a blob too
  * deep, too wide or too long to read in full) is rejected too: an unread leaf must not pass by being
  * past a cap. With `hit` null it only records.
  *
@@ -2094,12 +2210,16 @@ async function refuseSharedTextHit(
     field,
   });
 
-  const message =
+  const reason =
     hit.category === 'link'
       ? 'Content contains a blocked link'
       : hit.category === 'overflow'
       ? 'Data is too large or too deeply nested to review'
       : 'Content flagged for review';
+  const named = describeSharedRefusalField(
+    sharedRefusalField(scan, hit, ctx.surface === 'counter' ? 'key' : 'data')
+  );
+  const message = `${reason} (${named})`;
   throw tagSharedStorageOutcome(
     new TRPCError({ code: 'BAD_REQUEST', message }),
     'moderation_blocked'

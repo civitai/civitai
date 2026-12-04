@@ -1,6 +1,9 @@
 import type { NsfwLevel } from '~/server/common/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TagSource } from '~/shared/utils/prisma/enums';
+import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
+import { IMAGE_TAGGER_SOURCES, normalizeScanTagName } from '@civitai/shared/scan-tag-names';
+import { styleTags, tagsNeedingReview } from '~/libs/tags';
 
 const tagCombos: ComputedTagCombo[] = [
   {
@@ -334,4 +337,49 @@ export function getConditionalTagsForReview<T extends { name: string; confidence
     if (match) toReview.push(...tags.filter((tag) => match.tags.includes(tag.name)));
   }
   return toReview;
+}
+
+type ScanTag = { name: string; source: TagSource };
+const imageTaggerSources: readonly TagSource[] = IMAGE_TAGGER_SOURCES;
+
+export const isMinorTagName = (name: string) => tagsNeedingReview.includes(name.toLowerCase());
+/** An unrated scan (level 0) is not counted as minor-restricted here. */
+export const isMinorRestrictedScanLevel = (level: number) =>
+  level !== 0 && isMinorRestrictedLevel(level);
+
+/**
+ * Whether a scan's tags send the image to minor review. An adult tag never does; rated R and
+ * above, a minor tag does.
+ * Below R, the image tagger's tags are matched against `signalTags`. The earlier style rule decides
+ * instead when the list is empty or unreadable, the scan is unrated or has no image tagger output,
+ * or the prompt adds a minor tag the image tagger did not produce.
+ */
+export function scanTagsNeedMinorReview({
+  imageTags,
+  promptTags,
+  checkedLevel,
+  signalTags,
+}: {
+  /** The scan's stored automated tags. */
+  imageTags: ScanTag[];
+  /** Tags derived from the prompt that the image's own tags lack. */
+  promptTags: ScanTag[];
+  checkedLevel: number;
+  /** `null` when the list could not be read. */
+  signalTags: string[] | null;
+}): boolean {
+  const tags = [...imageTags, ...promptTags];
+  const isMinorTag = (tag: ScanTag) => isMinorTagName(tag.name);
+  if (!tags.some(isMinorTag) || tags.some((tag) => tag.name === 'adult')) return false;
+  if (isMinorRestrictedScanLevel(checkedLevel)) return true;
+
+  const signalsRead =
+    checkedLevel !== 0 &&
+    !!signalTags?.length &&
+    imageTags.some((tag) => imageTaggerSources.includes(tag.source)) &&
+    !promptTags.some(isMinorTag);
+  if (!signalsRead) return !tags.some((tag) => styleTags.includes(tag.name));
+
+  const signals = new Set(signalTags.map(normalizeScanTagName));
+  return imageTags.some((tag) => signals.has(normalizeScanTagName(tag.name)));
 }

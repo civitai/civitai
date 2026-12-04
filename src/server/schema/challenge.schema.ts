@@ -29,6 +29,15 @@ import type { ProfileImage } from '~/server/selectors/image.selector';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import type { JudgeScore } from '~/server/games/daily-challenge/daily-challenge.utils';
 
+/**
+ * A challenge or event cover. The edit views send a cover the editor may not see back with only
+ * its id (and an empty url); resolveCoverImageId keeps the stored cover for it.
+ */
+export const challengeCoverInputSchema = z.union([
+  imageReferenceInputSchema,
+  imageReferenceInputSchema.extend({ id: z.number().int().positive(), url: z.literal('') }),
+]);
+
 // Lives here rather than in the service util that derives it: the util and the client-side card
 // helpers both need it, and services depend on schema, never the reverse.
 export type MyChallengeResult = 'won' | 'placed' | 'judging' | 'entered' | 'hosting';
@@ -42,6 +51,8 @@ export type ChallengeCoverImage = {
   width: number | null;
   height: number | null;
   type: MediaType;
+  /** Set by the edit reads (moderator, and the creator's own), which keep a cover restricted by its base model. */
+  restricted?: boolean;
 };
 
 // Sort options for challenges
@@ -166,9 +177,31 @@ export const challengeMetadataSchema = z.object({
   // still reachable via a stale full-column metadata replace that was never carrying the stamp to
   // begin with. See the note on the completing-stuck gauge in challenge.metrics.ts.
   completingClaimedAt: z.string().optional(),
+  // The completion's refused-close count and its settlement (claimChallengeSettlement). Declared so
+  // a parse-then-write-back keeps them: losing the settlement lets a later run settle the other way,
+  // and losing the count restarts the refusal cap.
+  closeRefusals: z.number().optional(),
+  settlement: z.enum(['payout', 'refund']).optional(),
+  // Written by claimChallengeForCompletion on every claim; read by the backoff reset and the
+  // health check. `.catch` so a malformed value drops this key instead of failing the whole parse,
+  // which would make the Completed write replace the column with `{}`.
+  completion: z
+    .object({ attempts: z.number(), lastAttemptAt: z.string() })
+    .optional()
+    .catch(undefined),
   // Written once by the admin/temp challenge migration endpoint. No reader today, so losing it is
   // cosmetic — declared because the rule above is only worth anything if it is applied uniformly.
   migratedAt: z.string().optional(),
+  // The daily's plan (daily-plan.ts), written at creation and by the reschedule route; compared by
+  // planIsCurrent (daily-reschedule.ts) to skip rows already on their date's plan.
+  dailyPlan: z
+    .object({
+      setKey: z.string(),
+      source: z.enum(['schedule', 'rotation']),
+      judgeName: z.string(),
+      occasion: z.string().optional(),
+    })
+    .optional(),
   reconciliation: z
     .object({
       paidUserIds: z.array(z.number()).optional(),
@@ -376,6 +409,7 @@ export const getInfiniteChallengesSchema = z.object({
 export type GetChallengeWinnersInput = z.infer<typeof getChallengeWinnersSchema>;
 export const getChallengeWinnersSchema = z.object({
   challengeId: z.number(),
+  browsingLevel: z.number().optional(),
 });
 
 // Query schema for user entry count
@@ -464,6 +498,13 @@ export const upsertChallengeCategorySchema = z.object({
   active: z.boolean().default(true),
 });
 
+/**
+ * The allowed-level mask the edit form loads for a stored one: only the browsable levels for an
+ * Active challenge, whose save keeps the stored mask; as stored otherwise.
+ */
+export const formAllowedNsfwLevel = (stored: number, status: ChallengeStatus) =>
+  status === ChallengeStatus.Active ? stored & allBrowsingLevelsFlag : stored;
+
 // Moderator: Create/Update challenge
 // Base schema is a ZodObject so the form can use .omit().extend()
 export const upsertChallengeBaseSchema = z.object({
@@ -473,9 +514,9 @@ export const upsertChallengeBaseSchema = z.object({
   theme: z.string().min(1),
   themeElements: z.array(z.string()).optional(),
   invitation: z.string().optional(),
-  coverImage: imageReferenceInputSchema,
+  coverImage: challengeCoverInputSchema,
   nsfwLevel: z.number().min(1).max(32).default(1),
-  allowedNsfwLevel: z.number().min(1).max(63).default(sfwBrowsingLevelsFlag),
+  allowedNsfwLevel: z.number().min(1).max(allBrowsingLevelsFlag).default(sfwBrowsingLevelsFlag),
   modelVersionIds: z.array(z.number()).default([]),
   judgeId: z.number().optional().nullable(),
   judgingPrompt: z.string().optional().nullable(),
@@ -522,7 +563,7 @@ export const userChallengeUpsertBaseSchema = z.object({
   theme: z.string().trim().min(1).max(100),
   themeElements: z.array(z.string().max(100)).max(20).optional(),
   invitation: z.string().max(300).optional(),
-  coverImage: imageReferenceInputSchema,
+  coverImage: challengeCoverInputSchema,
   // Capped at the browsable-levels flag (31): 32 is NsfwLevel.Blocked, and accepting it would
   // let a user create a Blocked-level challenge whose collection admits Blocked images.
   allowedNsfwLevel: z.number().min(1).max(allBrowsingLevelsFlag).default(sfwBrowsingLevelsFlag),
@@ -723,7 +764,7 @@ export const upsertChallengeEventBaseSchema = z.object({
   endDate: z.date(),
   active: z.boolean().default(true),
   winnerCooldownDays: z.number().int().min(0).max(365).nullable().optional(),
-  coverImage: imageReferenceInputSchema.nullable().optional(),
+  coverImage: challengeCoverInputSchema.nullable().optional(),
 });
 
 export const upsertChallengeEventSchema = upsertChallengeEventBaseSchema.refine(

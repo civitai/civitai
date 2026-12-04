@@ -1,5 +1,3 @@
-import { env } from '~/env/server';
-
 /**
  * Civitai → orchestrator helpers for per-subject buzz spend tracking.
  *
@@ -29,16 +27,15 @@ import { env } from '~/env/server';
  * Subject `type` is sent lowercase (`apiKey` / `oauth`); orchestrator echoes
  * back PascalCase in response bodies (`ApiKey` / `Oauth`). We normalize back
  * to our lowercase canonical form on parse so callers don't have to care.
- *
- * Auth: bearer with `ORCHESTRATOR_ACCESS_TOKEN` (the same Civitai system key
- * used by other `/v1/manager/*` integrations like flagged-consumers).
  */
 
+import { env } from '~/env/server';
+import {
+  isSystemOrchestratorConfigured,
+  systemOrchestratorFetch,
+} from '~/server/services/orchestrator/system-token';
 import type { Subject, SubjectType } from '~/server/schema/api-key.schema';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 export type { Subject, SubjectType };
-
-const baseUrl = () => env.ORCHESTRATOR_ENDPOINT ?? '';
 
 function subjectPath(userId: number, subject: Subject) {
   return `/v1/manager/users/${userId}/auth/${subject.type}/${encodeURIComponent(
@@ -50,20 +47,11 @@ function limitsPath(userId: number, subject: Subject) {
   return `${subjectPath(userId, subject)}/limits`;
 }
 
-async function orchestratorFetch(path: string, init?: RequestInit) {
-  if (!env.ORCHESTRATOR_ENDPOINT || !env.ORCHESTRATOR_ACCESS_TOKEN) {
-    throw new Error('Orchestrator endpoint or access token not configured');
+async function orchestratorFetch(path: string, init?: { method?: string }) {
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) {
+    throw new Error('Orchestrator endpoint or system credential not configured');
   }
-  const url = `${baseUrl()}${path}`;
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
-    ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-  };
-  return outboundFetch(url, {
-    timeoutMs: 30_000,
-    ...init,
-    headers: { ...headers, ...init?.headers },
-  });
+  return systemOrchestratorFetch(path, init);
 }
 
 /**

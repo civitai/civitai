@@ -8,12 +8,11 @@
  */
 
 import type {
-  Hunyuan3dImageTo3dComfyPolyGenInput,
   MeshyImageTo3dFalPolyGenInput,
   MeshyTextTo3dFalPolyGenInput,
   MeshyV7ImageTo3dFalPolyGenInput,
   MeshyV7MultiImageTo3dFalPolyGenInput,
-  PolyGenStepTemplate,
+  PolyGenStepTemplateWritable,
   Trellis2ImageTo3dComfyPolyGenInput,
   TripoFalPolyGenInput,
   TripoH31ImageTo3dFalPolyGenInput,
@@ -38,10 +37,6 @@ import {
   type TripoGenerationSchema,
 } from '~/server/orchestrator/tripo/tripo.schema';
 import {
-  toHunyuan3dPolyGenInput,
-  type Hunyuan3dGenerationSchema,
-} from '~/server/orchestrator/hunyuan3d/hunyuan3d.schema';
-import {
   toPixal3dPolyGenInput,
   type Pixal3dGenerationSchema,
 } from '~/server/orchestrator/pixal3d/pixal3d.schema';
@@ -55,11 +50,10 @@ import { buildModel3DPreviewStep } from '../handlers/model3d-preview';
 import type { StepInput } from '../handlers';
 import type { EcosystemData } from './types';
 
-// The shared `StepInput` union lists neither `PolyGenStepTemplate` nor the
-// (client-untyped) `model3DPreview` step, but the orchestrator queue accepts
-// both natively.
-const withPreview = (step: PolyGenStepTemplate, baseStepIndex: number): StepInput[] =>
-  [step, buildModel3DPreviewStep(baseStepIndex)] as unknown as StepInput[];
+const withPreview = (step: PolyGenStepTemplateWritable, baseStepIndex: number): StepInput[] => [
+  step,
+  buildModel3DPreviewStep(baseStepIndex),
+];
 
 export const createPolyGenInput = defineHandler<EcosystemData<'PolyGen'>, StepInput[]>(
   (data, ctx) => {
@@ -103,7 +97,7 @@ export const createPolyGenInput = defineHandler<EcosystemData<'PolyGen'>, StepIn
 export const createTripoInput = defineHandler<EcosystemData<'Tripo'>, StepInput[]>((data, ctx) => {
   const input = data.version === 'h3.1' ? toTripoH31Input(data) : toTripoV25Input(data);
   // Quad topology is FBX-only: there is no GLB for the preview renderer to load.
-  if (input.quad) return [{ $type: 'polyGen', input }] as unknown as StepInput[];
+  if (input.quad) return [{ $type: 'polyGen', input }];
   return withPreview({ $type: 'polyGen', input }, ctx.baseStepIndex);
 });
 
@@ -167,22 +161,6 @@ function toTripoH31Input(data: TripoData): TripoH31Input {
     imageUrl: imageUrls[0],
   });
 }
-
-export const createHunyuan3dInput = defineHandler<EcosystemData<'Hunyuan3D'>, StepInput[]>(
-  (data, ctx) => {
-    const { images, prompt, version, ...rest } = data;
-
-    const input = toHunyuan3dPolyGenInput({
-      ...rest,
-      ...(images?.[0] ? { sourceImage: images[0] } : {}),
-      // empty prompt ⇒ omit (Hunyuan3D treats the prompt as an optional hint)
-      prompt: prompt ? prompt : undefined,
-      modelVersion: version,
-    } as unknown as Hunyuan3dGenerationSchema) as Hunyuan3dImageTo3dComfyPolyGenInput;
-
-    return withPreview({ $type: 'polyGen', input }, ctx.baseStepIndex);
-  }
-);
 
 export const createPixal3dInput = defineHandler<EcosystemData<'Pixal3D'>, StepInput[]>(
   (data, ctx) => {

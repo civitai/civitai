@@ -29,6 +29,7 @@ import {
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import type { SessionUser } from '~/types/session';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 /**
  * Loading a model is a member benefit. Same derivation the generation form uses
@@ -41,7 +42,7 @@ import type { SessionUser } from '~/types/session';
  */
 export function assertCanRequestLoad(user: SessionUser) {
   if (user.isModerator) return;
-  if (!user.tier || user.tier === 'free')
+  if (!isMemberSessionTier(user.tier))
     throw throwAuthorizationError('Loading models is a member benefit.');
 }
 
@@ -65,17 +66,11 @@ export const resourceLoadRouter = router({
       getResourceLoadState(input.modelVersionIds, await coverageAudience(ctx.user ?? undefined))
     ),
   getResidency: protectedProcedure
-    .use(
-      rateLimit([{ limit: 120, period: 60 }], undefined, { sharedKey: 'resource-load:residency' })
-    )
+    .use(rateLimit(usageLimits('generation.model-residency-reads')))
     .input(getResourceResidencySchema)
     .query(({ input }) => getResourceResidency(input.modelVersionIds)),
   getDownloadStatus: protectedProcedure
-    .use(
-      rateLimit([{ limit: 60, period: 60 }], undefined, {
-        sharedKey: 'resource-load:download-status',
-      })
-    )
+    .use(rateLimit(usageLimits('generation.model-download-status-reads')))
     .input(getDownloadStatusSchema)
     .query(({ input }) => getLiveResourceResidency(input.modelVersionIds)),
   getQueue: publicProcedure

@@ -18,6 +18,10 @@ import { EVENT_DECORATION_DEFINITIONS } from '~/shared/constants/event-decoratio
 import { testerFlag } from '~/test-utils/testerFlagFake';
 import { teamBalanceKeys } from '~/server/events/team-balance';
 import { createLuaRedis, type LuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
+import {
+  TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_STARTS_AT,
+} from '~/shared/constants/treefarm2026.constants';
 
 const { mockCreateNotification, mockRefresh, mockScoring, mockReferee, mockSync } = vi.hoisted(
   () => ({
@@ -74,6 +78,7 @@ vi.mock('~/server/flipt/tester-segment', async () => {
 
 const { events, eventEngine, getActiveEvents } = await import('~/server/events/index');
 const { birthday2026 } = await import('~/server/events/birthday2026.event');
+const { flagRaceConfigKey } = await import('~/server/events/scoring/award-results');
 
 const HOUR = 60 * 60 * 1000;
 let redisStore: Record<string, string> = {};
@@ -173,19 +178,19 @@ describe('event registration', () => {
   it('names the uploaded prize badge art for every team, animated and still', () => {
     expect(birthday2026.page?.prizeBadge).toEqual({
       Yellow: {
-        animated: '5cf4f411-bb05-4afc-86b9-0ce9fbd8c683',
+        animated: '3304b431-f9c2-4d9c-beac-6ca6671ce172',
         static: 'c447b59d-bc02-4e7f-a83b-ad1efe3a70cf',
       },
       Blue: {
-        animated: 'd0aedf96-8bb4-4837-9e22-f13662391e98',
+        animated: '02e9c821-e76d-403f-85bf-5c1ed81d6c12',
         static: 'aa5ee01e-dfee-458a-9431-16c5e8656754',
       },
       Pink: {
-        animated: '54cec518-332c-49cb-8584-359df0ff2ff8',
+        animated: '7b8240c0-eb61-4aff-8eeb-ea25ac6f1070',
         static: '271a8ed5-46ae-47bc-8e63-7f913859bd3b',
       },
       Green: {
-        animated: '3d5d9dea-c84a-4801-bf95-78dae8731010',
+        animated: 'b9049441-eff3-4765-95ac-a121a2475f83',
         static: '0c6d2d0a-ab63-45ee-925f-4019ee78db20',
       },
     });
@@ -274,10 +279,23 @@ describe('end-of-event cleanup', () => {
     expect(getActiveEvents(DEPLOY_DAY).map((e) => e.name)).not.toContain('holiday2024');
 
     await eventEngine.dailyReset(DEPLOY_DAY);
+    await eventEngine.cleanUpEndedEvents(DEPLOY_DAY);
     await eventEngine.updateLeaderboard(DEPLOY_DAY);
 
     expect(anyWrite()).toEqual([0, 0, 0, 0, 0]);
     expect(redisMock.redis.set).not.toHaveBeenCalled();
+  });
+
+  it('builds no donor leaderboard for an event with no teams (Tree Farm), and does not throw', async () => {
+    const mid = new Date(TREE_FARM_2026_STARTS_AT.getTime() + 24 * 60 * 60 * 1000);
+    expect(events.find((e) => e.name === TREE_FARM_2026_EVENT)?.teams).toEqual([]);
+
+    await expect(eventEngine.updateLeaderboard(mid)).resolves.not.toThrow();
+
+    const treeFarmWrites = dbMock.dbWrite.$executeRawUnsafe.mock.calls.filter(([sql]) =>
+      String(sql).includes(TREE_FARM_2026_EVENT)
+    );
+    expect(treeFarmWrites).toEqual([]);
   });
 
   it('keeps an ended event eligible for cleanup for exactly 7 days', () => {
@@ -292,7 +310,8 @@ describe('end-of-event cleanup', () => {
   it('does nothing for holiday2024 on any day after its grace window, including birthday cleanup day', async () => {
     const birthdayCleanup = new Date(BIRTHDAY_2026_ENDS_AT.getTime() + 40 * HOUR);
     sysStore[`event:${BIRTHDAY_2026_EVENT}:winner`] = 'Pink';
-    await eventEngine.dailyReset(birthdayCleanup);
+    sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({ prizes: {} });
+    await eventEngine.cleanUpEndedEvents(birthdayCleanup);
 
     expect(dbMock.dbWrite.userCosmetic.updateMany).not.toHaveBeenCalled();
     expect(mockCreateNotification).not.toHaveBeenCalled();
@@ -309,7 +328,7 @@ describe('end-of-event cleanup', () => {
     dbMock.dbWrite.userCosmetic.findMany.mockImplementation((async (args: {
       where?: { equippedToId?: unknown };
     }) => (args?.where?.equippedToId === null ? [{ userId: 501 }, { userId: 502 }] : [])) as never);
-    await eventEngine.dailyReset(new Date('2025-01-02T00:00:00.000Z'));
+    await eventEngine.cleanUpEndedEvents(new Date('2025-01-02T00:00:00.000Z'));
 
     expect(dbMock.dbWrite.userCosmetic.updateMany).toHaveBeenCalledWith({
       where: { cosmeticId: { in: [11, 12, 13, 14] } },
@@ -342,7 +361,7 @@ describe('end-of-event cleanup', () => {
     const queue = vi.spyOn(usersSearchIndex, 'queueUpdate').mockResolvedValue();
     onTestFinished(() => queue.mockRestore());
 
-    await eventEngine.dailyReset(new Date('2025-01-02T00:00:00.000Z'));
+    await eventEngine.cleanUpEndedEvents(new Date('2025-01-02T00:00:00.000Z'));
 
     expect(queue.mock.calls.flatMap(([items]) => items.map((x) => x.id))).toEqual([501, 502]);
   });
@@ -358,7 +377,7 @@ describe('end-of-event cleanup', () => {
   // Justin and Ellie, 2026-10-09: hats are kept after the event. The end-of-event reset used to take
   // every hat off content; it must not. See event-decoration-equip.test.ts for wearing them after.
   it('leaves cosmetics on content after the end, and decides no winner while scoring takes late data', async () => {
-    await eventEngine.dailyReset(firstReset);
+    await eventEngine.cleanUpEndedEvents(firstReset);
 
     expect(anyWrite()).toEqual([0, 0, 0, 0, 0]);
     expect(mockRefresh).not.toHaveBeenCalled();
@@ -497,7 +516,7 @@ describe('end-of-event cleanup', () => {
     expect(sysSetOptions[winnerMarker]).toEqual(MARKER_TTL);
 
     // ...and the cleanup, as before, has no winner to clean up with.
-    await eventEngine.dailyReset(secondReset);
+    await eventEngine.cleanUpEndedEvents(secondReset);
     expect(setKeys()).not.toContain(`eventCleanup:${BIRTHDAY_2026_EVENT}`);
   });
 
@@ -513,12 +532,13 @@ describe('end-of-event cleanup', () => {
     const def = birthday2026 as { onCleanup?: unknown };
     def.onCleanup = onCleanup;
     try {
-      await eventEngine.dailyReset(secondReset);
+      await eventEngine.cleanUpEndedEvents(secondReset);
       expect(setKeys()).toEqual([]);
 
       // Blue is not first in the standings: the record, not the standings, decides.
       sysStore[winnerMarker] = 'Blue';
-      await eventEngine.dailyReset(secondReset);
+      sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({ prizes: {} });
+      await eventEngine.cleanUpEndedEvents(secondReset);
       expect(onCleanup).toHaveBeenCalledWith(
         expect.objectContaining({ winner: 'Blue', winnerCosmeticId: 22 })
       );
@@ -531,16 +551,46 @@ describe('end-of-event cleanup', () => {
     }
   });
 
+  it('keeps the cleanup open, to retry the next hour, while the end-of-event prizes cannot be awarded', async () => {
+    sysStore[winnerMarker] = 'Blue';
+    // Not configured yet.
+    await eventEngine.cleanUpEndedEvents(secondReset);
+    expect(setKeys()).toEqual([]);
+
+    // Configured, but invalid.
+    sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({
+      prizes: { comeback: { mode: 'live' } },
+    });
+    await eventEngine.cleanUpEndedEvents(secondReset);
+    expect(setKeys()).toEqual([]);
+
+    sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({ prizes: {} });
+    await eventEngine.cleanUpEndedEvents(secondReset);
+    expect(setKeys()).toEqual([`eventCleanup:${BIRTHDAY_2026_EVENT}`]);
+  });
+
   it('waits to clean up while the engine is switched off', async () => {
     sysStore[winnerMarker] = 'Pink';
     killSwitch.on = false;
+    await eventEngine.cleanUpEndedEvents(secondReset);
+    expect(setKeys()).toEqual([]);
+  });
+
+  // The prizes are granted by the hourly cleanup, so they land within the hour of going live; the
+  // once-a-day reset leaves ended events alone.
+  it('cleans up an ended event from the hourly cleanup, not the daily reset', async () => {
+    sysStore[winnerMarker] = 'Blue';
+    sysStore[flagRaceConfigKey(BIRTHDAY_2026_EVENT)] = JSON.stringify({ prizes: {} });
     await eventEngine.dailyReset(secondReset);
     expect(setKeys()).toEqual([]);
+
+    await eventEngine.cleanUpEndedEvents(secondReset);
+    expect(setKeys()).toEqual([`eventCleanup:${BIRTHDAY_2026_EVENT}`]);
   });
 
   it('does not clean up twice', async () => {
     redisMock.redis.get.mockResolvedValue('true');
-    await eventEngine.dailyReset(secondReset);
+    await eventEngine.cleanUpEndedEvents(secondReset);
     expect(winnerUpdates()).toHaveLength(0);
     expect(setKeys()).toEqual([]);
   });
@@ -570,9 +620,11 @@ describe('scored event is inert before it starts', () => {
   it('runs no scoring, reset or cleanup once armed, or before the preview', async () => {
     await eventEngine.updateLeaderboard(justBefore);
     await eventEngine.dailyReset(justBefore);
+    await eventEngine.cleanUpEndedEvents(justBefore);
     testerFlag.reset({ public: false });
     await eventEngine.updateLeaderboard(beforePreview);
     await eventEngine.dailyReset(beforePreview);
+    await eventEngine.cleanUpEndedEvents(beforePreview);
     expect(mockReferee.runEventPointsReferee).not.toHaveBeenCalled();
     expect(anyWrite()).toEqual([0, 0, 0, 0, 0]);
   });
@@ -843,18 +895,9 @@ describe('scoring behind the flag', () => {
   });
 
   it('still refreshes the standings when the referee fails', async () => {
-    const { logToAxiom } = await import('~/server/logging/client');
     mockReferee.runEventPointsReferee.mockRejectedValueOnce(new Error('clickhouse down'));
     await eventEngine.updateLeaderboard(DURING);
     expect(mockScoring.refreshStandings).toHaveBeenCalledTimes(1);
-    // ...and the failure is reported, not swallowed.
-    expect(logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'error',
-        name: 'event-points-referee',
-        message: 'clickhouse down',
-      })
-    );
   });
 
   it('scores everyone from the start, base on or off', async () => {

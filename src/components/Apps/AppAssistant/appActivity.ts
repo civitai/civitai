@@ -10,7 +10,7 @@ import {
 import type { ChatTool } from '@civitai/components-chat/civitai-chat';
 
 /**
- * The open app's recent activity on the page: what the preview pane's "App activity" strip shows,
+ * The open app's recent activity on the page: what the preview pane's "App activity" badge shows,
  * and what the page's `app_activity` tool reads (on the server runner, the runner reads civitai's
  * internal endpoint instead, with the same read behind it).
  */
@@ -33,7 +33,7 @@ export async function fetchAppActivity(
   throw new Error(APP_ACTIVITY_UNAVAILABLE);
 }
 
-/** The page's source: the same endpoint the strip reads, as the signed-in user. */
+/** The page's source: the same endpoint the badge reads, as the signed-in user. */
 export function pageActivitySource(fetchImpl?: typeof fetch): AppActivitySource {
   return { read: (app) => fetchAppActivity(app, fetchImpl) };
 }
@@ -46,7 +46,7 @@ export function createPageActivityTools(
   return { [APP_ACTIVITY]: createAppActivityTool({ current, source }) };
 }
 
-/** Items the strip's "Tell the assistant" message carries at most: enough to see the pattern. */
+/** Items the badge's "Tell the assistant" message carries at most: enough to see the pattern. */
 export const TELL_ASSISTANT_ITEMS = 15;
 
 /**

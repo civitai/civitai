@@ -7,7 +7,7 @@ import type * as IsMobileMod from '~/hooks/useIsMobile';
 import type * as BrowsingLevelMod from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useRouter } from 'next/router';
 import StorylinesPage from '~/pages/storylines';
-import { SubNav2 } from '~/components/AppLayout/SubNav';
+import type { CustomNextPage } from '~/components/AppLayout/Page';
 import { StorylineFeedFilters } from '~/components/Storyline/StorylineFeedFilters';
 import { STORYLINES_INTRO_DISMISSED_KEY } from '~/components/Storyline/StorylinesIntro';
 
@@ -17,7 +17,6 @@ import { STORYLINES_INTRO_DISMISSED_KEY } from '~/components/Storyline/Storyline
  */
 
 const mocks = vi.hoisted(() => ({ feedInput: vi.fn() }));
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/components/LoginRedirect/LoginRedirect', () => ({
   LoginRedirect: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
@@ -167,7 +166,8 @@ describe('the /storylines landing', () => {
     const router = useRouter();
     router.pathname = '/storylines';
     try {
-      renderWithProviders(<SubNav2 />);
+      // The page passes its filter bar to the sub-nav through its `subNav` page option.
+      renderWithProviders(<>{(StorylinesPage as CustomNextPage).subNav}</>);
       await expect.element(page.getByRole('button', { name: 'Newest' })).toBeVisible();
       await expect.element(page.getByRole('button', { name: 'Filters' })).toBeVisible();
     } finally {

@@ -1,13 +1,26 @@
 import type { Prisma } from '@prisma/client';
+import { csamHoldLockKey } from '@civitai/shared/held-url';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import type { ApplyTextScanArgs } from '~/server/services/text-scan/actions/types';
 import { composeUserText } from '~/server/services/text-scan/segment';
-import type { TextScanEntityType } from '~/server/services/text-scan/types';
+import type { TextScanEntityType, TextScanSubject } from '~/server/services/text-scan/types';
 import { isPrismaUniqueViolation } from '~/server/utils/errorHandling';
 import { sanitizeForPostgres } from '~/utils/string-helpers';
 
 export const CSAM_HOLD_TEXT_CHARS = 50_000;
+
+/**
+ * The author and text a pending csam hold stores for this subject. Every writer of one goes through it
+ * (the scan's `applyCsamHold`, a moderator's `holdPostTextForCsam`), so the rows cannot drift apart.
+ */
+export function pendingCsamHoldFields(subject: TextScanSubject) {
+  return {
+    userId: subject.userId && subject.userId > 0 ? subject.userId : null,
+    // Cut before well-forming, so a pair split by the cap is replaced rather than kept half.
+    text: sanitizeForPostgres(composeUserText(subject).slice(0, CSAM_HOLD_TEXT_CHARS)),
+  };
+}
 
 function storable(value: unknown): unknown {
   if (typeof value === 'string') return sanitizeForPostgres(value);
@@ -25,6 +38,12 @@ function contentAtOf(meta: Record<string, unknown> | undefined) {
 }
 
 type PendingHoldWrite = 'created' | 'updated' | 'unchanged' | 'skipped';
+
+/** Runs inside the transaction that leaves `holdId` the entity's pending hold; a throw rolls it back. */
+export type OnPendingHold = (
+  tx: Prisma.TransactionClient,
+  hold: { entityId: number; holdId: number }
+) => Promise<unknown>;
 
 /**
  * Thrown when new csam text cannot replace a pending hold because a moderator is mid-decision on it. The
@@ -44,7 +63,9 @@ export const lockCsamHold = (
   entityType: string,
   entityId: number
 ) =>
-  tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`csam-hold:${entityType}`}), ${entityId}::int)`;
+  tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${csamHoldLockKey(
+    entityType
+  )}), ${entityId}::int)`;
 
 const PREVIOUS_TEXTS_KEPT = 5;
 
@@ -65,19 +86,24 @@ type PendingRow = {
  * again unless a different text is pending, which it replaces; changed text after a ruling is held once
  * more and marked as re-detected.
  */
-async function writePendingHold(hold: {
-  entityType: string;
-  entityId: number;
-  textHash: string;
-  userId: number | null;
-  text: string;
-  reason: string;
-  workflowId: string | undefined;
-  promptId: number | null;
-  contentAt: Date | null;
-  meta: Record<string, unknown>;
-}): Promise<{ holdId: number | null; write: PendingHoldWrite; priorHoldId: number | null }> {
+async function writePendingHold(
+  hold: {
+    entityType: string;
+    entityId: number;
+    textHash: string;
+    userId: number | null;
+    text: string;
+    reason: string;
+    workflowId: string | undefined;
+    promptId: number | null;
+    contentAt: Date | null;
+    meta: Record<string, unknown>;
+  },
+  onPendingHold?: OnPendingHold
+): Promise<{ holdId: number | null; write: PendingHoldWrite; priorHoldId: number | null }> {
   return dbWrite.$transaction(async (tx) => {
+    const pendingHold = (holdId: number) =>
+      onPendingHold?.(tx, { entityId: hold.entityId, holdId });
     await lockCsamHold(tx, hold.entityType, hold.entityId);
     // A hold the migration superseded was never ruled on, so it neither blocks nor marks a re-detection.
     const decided = await tx.$queryRaw<{ id: number; textHash: string; status: string }[]>`
@@ -113,11 +139,14 @@ async function writePendingHold(hold: {
           ${meta}::jsonb, now())
         RETURNING "id"
       `;
+      await pendingHold(row.id);
       return { holdId: row.id, write: 'created', priorHoldId };
     }
 
-    if (pending.textHash === hold.textHash)
+    if (pending.textHash === hold.textHash) {
+      await pendingHold(pending.id);
       return { holdId: null, write: 'unchanged', priorHoldId };
+    }
     // Leave a hold mid-decision alone: swapping the text would apply the ruling to text the moderator never saw. A claim is live for 30 min, well past the 5 a decision waits.
     if (pending.claimed) throw new CsamHoldBusyError();
 
@@ -157,6 +186,7 @@ async function writePendingHold(hold: {
           OR coalesce(("meta"->'decisionClaim'->>'at')::timestamptz < now() - interval '30 minutes', false))
     `;
     if (!updated) throw new CsamHoldBusyError();
+    await pendingHold(pending.id);
     return { holdId: pending.id, write: 'updated', priorHoldId };
   });
 }
@@ -198,12 +228,11 @@ export async function applyCsamHold({
   workflowId,
   textHash,
   promptIds,
-}: ApplyTextScanArgs & { entityType: TextScanEntityType }) {
+  onPendingHold,
+}: ApplyTextScanArgs & { entityType: TextScanEntityType; onPendingHold?: OnPendingHold }) {
   if (!outcome.csam?.detected) return;
 
-  const userId = subject.userId && subject.userId > 0 ? subject.userId : null;
-  // Cut before well-forming, so a pair split by the cap is replaced rather than kept half.
-  const text = sanitizeForPostgres(composeUserText(subject).slice(0, CSAM_HOLD_TEXT_CHARS));
+  const { userId, text } = pendingCsamHoldFields(subject);
   const reason = sanitizeForPostgres(outcome.csam.reason);
   const promptId = promptIds?.csam ?? null;
   const contentAt = contentAtOf(subject.meta);
@@ -244,18 +273,21 @@ export async function applyCsamHold({
       }
     }
   } else {
-    ({ holdId, write, priorHoldId } = await writePendingHold({
-      entityType,
-      entityId,
-      textHash,
-      userId,
-      text,
-      reason,
-      workflowId,
-      promptId,
-      contentAt,
-      meta: (meta ?? {}) as Record<string, unknown>,
-    }));
+    ({ holdId, write, priorHoldId } = await writePendingHold(
+      {
+        entityType,
+        entityId,
+        textHash,
+        userId,
+        text,
+        reason,
+        workflowId,
+        promptId,
+        contentAt,
+        meta: (meta ?? {}) as Record<string, unknown>,
+      },
+      onPendingHold
+    ));
   }
 
   logToAxiom({
@@ -270,17 +302,22 @@ export async function applyCsamHold({
     created: write === 'created',
     ...(coveredBy !== null ? { coveredBy } : {}),
     ...(priorHoldId !== null ? { priorHoldId } : {}),
-  }).catch(() => null);
+  });
 }
 
-/** Hold first: a failed write throws before the entity action, so the retry cron's rescan redoes both. */
+/**
+ * Hold first: a failed write throws before the entity action, so the retry cron's rescan redoes both.
+ * `onPendingHold` runs in the hold's transaction whenever it leaves a pending hold (not for text a
+ * moderator already ruled on), and its failure fails the hold.
+ */
 export function withCsamHold(
   entityType: TextScanEntityType,
-  apply: (args: ApplyTextScanArgs) => Promise<unknown>
+  apply: (args: ApplyTextScanArgs) => Promise<unknown>,
+  { onPendingHold }: { onPendingHold?: OnPendingHold } = {}
 ) {
   return async (args: ApplyTextScanArgs) => {
     try {
-      await applyCsamHold({ entityType, ...args });
+      await applyCsamHold({ entityType, ...args, onPendingHold });
     } catch (error) {
       // Code and name only: a Prisma message can echo the arguments, which here are the held text.
       logToAxiom({
@@ -292,7 +329,7 @@ export function withCsamHold(
         workflowId: args.workflowId,
         errorName: error instanceof Error ? error.name : typeof error,
         errorCode: (error as { code?: unknown } | null | undefined)?.code,
-      }).catch(() => null);
+      });
       throw error;
     }
     await apply(args);

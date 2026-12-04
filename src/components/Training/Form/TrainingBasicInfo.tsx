@@ -22,7 +22,11 @@ import {
   showStudioAudioNotice,
 } from '~/components/Training/Form/studioAudioNotice';
 import { useTrainingStudioSwitch } from '~/components/Training/TrainingStudioSwitch';
-import { Form, InputRadioGroup, InputSegmentedControl, InputText, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { InputSegmentedControl } from '~/libs/form/inputs/InputSegmentedControl';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { isDatasetEditable } from '~/shared/constants/training.constants';

@@ -40,7 +40,11 @@ vi.mock('~/server/utils/cache-helpers', () => ({
 }));
 
 import type { PromptTrigger } from '~/utils/metadata/audit';
-import { auditPromptServer } from '~/server/services/orchestrator/promptAuditing';
+import {
+  auditPromptServer,
+  classifyPromptServer,
+  type PromptClassification,
+} from '~/server/services/orchestrator/promptAuditing';
 import { PromptCheckUnavailableError } from '~/server/services/orchestrator/prompt-check-unavailable';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -168,5 +172,52 @@ describe('auditPromptServer — external classifier unavailable', () => {
     await expect(
       auditPromptServer({ ...options, acknowledgedSoftBlock: true })
     ).resolves.toBeUndefined();
+  });
+});
+
+/**
+ * A caller that already judged the exact prompt (a remix run of another creator's app) hands its
+ * verdict to the audit, so a classifier that answers differently the second time cannot record the
+ * viewer for a prompt the caller's check let through.
+ */
+describe("auditPromptServer — the caller's verdict", () => {
+  let passed: PromptClassification;
+
+  beforeEach(async () => {
+    // The caller's own check, on a classifier that passed the prompt.
+    passed = await classifyPromptServer({ prompt: options.prompt, isGreen: false });
+    expect(passed.outcome).toBe('pass');
+    // From here on the classifier blocks the same text.
+    mockAuditPromptEnriched.mockReturnValue({
+      blockedFor: [HARD.message],
+      triggers: [HARD],
+      success: false,
+    });
+  });
+
+  it('a pass on the exact prompt and domain stands: the classifier is not asked again, and nothing is counted', async () => {
+    mockAuditPromptEnriched.mockClear();
+    await expect(
+      auditPromptServer({
+        ...options,
+        classified: { prompt: options.prompt, isGreen: false, verdict: passed },
+      })
+    ).resolves.toBeUndefined();
+    expect(mockAuditPromptEnriched).not.toHaveBeenCalled();
+    expectNotCounted();
+  });
+
+  it.each([
+    ['another prompt', { prompt: 'a lighthouse at noon', isGreen: false }, {}],
+    ['another domain', { prompt: options.prompt, isGreen: true }, {}],
+    [
+      'a negative prompt beside it',
+      { prompt: options.prompt, isGreen: false },
+      { negativePrompt: 'fog' },
+    ],
+  ])('is ignored for %s: the audit judges the prompt itself', async (_, given, extra) => {
+    await expect(
+      auditPromptServer({ ...options, ...extra, classified: { ...given, verdict: passed } })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });

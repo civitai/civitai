@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Readable } from 'node:stream';
 import type * as BuildAttemptsService from '~/server/services/blocks/build-attempts.service';
+import type * as FliptClient from '~/server/flipt/client';
 import client from 'prom-client';
 import { APP_BLOCK_BUILDS_METRIC } from '~/server/prom/app-block-build.metrics';
 
@@ -14,7 +15,7 @@ import { APP_BLOCK_BUILDS_METRIC } from '~/server/prom/app-block-build.metrics';
  *   - mode must be 'review'
  *   - review imageRef binding (expectedReviewImageRef helper, pure)
  *   - on success → triggerApplyReview + preview-deploying state
- *   - on failure → preview-failed state, no apply
+ *   - on failure → classified (review-build-failure): build failed / retrying / failed, no apply
  */
 
 const {
@@ -37,7 +38,8 @@ const {
   return {
     SECRET,
     mockEnvStore: { BLOCK_BUILD_CALLBACK_SECRET: SECRET } as Record<string, unknown>,
-    mockFlag: { enabled: true, sharedServer: false },
+    // `bootCheck`: the `app-blocks-review-boot-check` variant (null = absent → off).
+    mockFlag: { enabled: true, sharedServer: false, bootCheck: null as string | null },
     mockRelease: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
     mockReviewUnpublish: vi.fn(async (..._a: unknown[]) => ({ name: 'review-unpub-1' })),
     mockTriggerApplyReview: vi.fn(async () => ({ name: 'review-apply-1' })),
@@ -83,13 +85,17 @@ vi.mock('~/env/server', () => ({
     },
   }),
 }));
-vi.mock('~/server/flipt/client', () => ({
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
   isFlipt: vi.fn(async (flag: string) =>
     flag === 'app-blocks-pipeline-enabled'
       ? mockFlag.enabled
       : flag === 'app-blocks-review-shared-server'
       ? mockFlag.sharedServer
       : false
+  ),
+  getFliptVariant: vi.fn(async (flag: string) =>
+    flag === 'app-blocks-review-boot-check' ? mockFlag.bootCheck : null
   ),
 }));
 vi.mock('~/server/db/client', () => ({
@@ -105,6 +111,8 @@ vi.mock('~/server/services/blocks/apps-pipeline.service', () => ({
   waitForApplyJob: mockWaitApply,
   waitForReviewHostReachable: mockWaitReachable,
   triggerReviewUnpublish: (...a: unknown[]) => mockReviewUnpublish(...a),
+  // The system user the probe's (and the boot check's) entry token is bound to.
+  SHARED_REVIEW_PROBE_MOD_USER_ID: -1,
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   markReviewPreviewState: mockMarkPreview,
@@ -296,7 +304,9 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
     expect(mockTriggerApplyReview).not.toHaveBeenCalled();
   });
 
-  it('on build failure → marks failed, no apply', async () => {
+  // THE BUILD GATE: a failure with no step and no evidence is not the app's (unknown → treated as
+  // platform), so an automatic build is retried, not failed (review-build-failure).
+  it('on build failure → an automatic retry is scheduled, no apply', async () => {
     const body = JSON.stringify({
       mode: 'review',
       slug: SLUG,
@@ -308,9 +318,9 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
     const { req, res } = makeReqRes(body);
     await handler(req, res);
     expect(res.statusCode).toBe(200);
-    expect(res.body).toMatchObject({ applied: false });
+    expect(res.body).toMatchObject({ applied: false, outcome: 'preview-retrying' });
     expect(mockTriggerApplyReview).not.toHaveBeenCalled();
-    expect(mockMarkPreview).toHaveBeenCalledWith(PUBREQ, 'preview-failed', expect.anything(), {
+    expect(mockMarkPreview).toHaveBeenCalledWith(PUBREQ, 'preview-retrying', expect.anything(), {
       requireActivePreview: true,
     });
   });
@@ -399,6 +409,37 @@ describe('POST /api/internal/blocks/review-build-callback', () => {
       } finally {
         mockFlag.sharedServer = false;
       }
+    }
+  );
+
+  // RESUBMIT REPLACES: a version its author replaced with a newer submission is `withdrawn` (with
+  // the replaced marker) while its review build may still be running. Neither outcome of that
+  // build may touch it: no apply, no preview write, no retry, no build-failed verdict.
+  // An invariant guard (this abort predates the replace): it pins that a replaced row reads as
+  // no longer active, whatever the build reports.
+  it.each(['Succeeded', 'Failed'])(
+    'a %s build of a version its author replaced → aborts: no apply, no state write',
+    async (status) => {
+      mockFindUnique.mockResolvedValueOnce({
+        deployDetail: JSON.stringify({ sha: SHA }),
+        status: 'withdrawn',
+        deployState: 'preview-building',
+      });
+      const { req, res } = makeReqRes(
+        JSON.stringify({
+          mode: 'review',
+          slug: SLUG,
+          sha: SHA,
+          publishRequestId: PUBREQ,
+          imageRef: expectedReviewImageRef(SLUG, SHA),
+          status,
+        })
+      );
+      await handler(req, res);
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toMatchObject({ applied: false });
+      expect(mockTriggerApplyReview).not.toHaveBeenCalled();
+      expect(mockMarkPreview).not.toHaveBeenCalled();
     }
   );
 
@@ -708,11 +749,18 @@ describe('review-build-callback — structured signals', () => {
   const errorWritten = () =>
     (mockMarkPreview.mock.calls.at(-1) as unknown as [string, string, { error?: string }])[2].error;
 
-  it('ABSENT signals: the moderator error is byte-identical to before', async () => {
+  it("ABSENT signals: not the app's fault, so the automatic build is retried", async () => {
     const { req, res } = makeReqRes(failBody());
     await handler(req, res);
-    expect(res.body).toEqual({ ok: true, applied: false, reason: 'review build failed' });
-    expect(errorWritten()).toBe('review build None');
+    expect(res.body).toEqual({
+      ok: true,
+      applied: false,
+      reason: 'review build failed',
+      outcome: 'preview-retrying',
+    });
+    expect(errorWritten()).toBe(
+      "Review build failed (not the app's fault); retrying automatically (attempt 2 of 3)."
+    );
     expect(mockRecordAttempt).toHaveBeenCalledWith(
       expect.objectContaining({
         mode: 'review',
@@ -736,7 +784,11 @@ describe('review-build-callback — structured signals', () => {
     const { req, res } = makeReqRes(failBody({ failedStep: 'scan', runId: RUN }));
     await handler(req, res);
     expect(res.statusCode).toBe(200);
-    expect(errorWritten()).toBe('review build failed at security scan (unknown)');
+    // A scan finding is not retried (the same image scans the same way): moderators see it.
+    expect((mockMarkPreview.mock.calls.at(-1) as unknown[])[1]).toBe('preview-failed');
+    expect(errorWritten()).toBe(
+      'Review build failed at security scan and could not be checked (unknown cause, attempt 1). Rebuild the preview.'
+    );
     expect(mockRecordAttempt).toHaveBeenCalledWith(
       expect.objectContaining({ runId: RUN, failedStep: 'scan', failureClass: 'unknown' })
     );
@@ -747,7 +799,9 @@ describe('review-build-callback — structured signals', () => {
     const { req, res } = makeReqRes(failBody({ failedStep: 'deploy' }));
     await handler(req, res);
     expect(res.statusCode).toBe(200);
-    expect(errorWritten()).toBe('review build None');
+    expect(errorWritten()).toBe(
+      "Review build failed (not the app's fault); retrying automatically (attempt 2 of 3)."
+    );
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('dropped invalid optional field(s) failedStep')
     );
@@ -775,7 +829,149 @@ describe('review-build-callback — structured signals', () => {
     const { req, res } = makeReqRes(failBody({ failedStep: 'build', runId: RUN }));
     await handler(req, res);
     expect(res.statusCode).toBe(200);
-    expect(errorWritten()).toBe('review build failed at build (unknown)');
+    expect(errorWritten()).toBe(
+      "Review build failed at build (not the app's fault); retrying automatically (attempt 2 of 3)."
+    );
+  });
+});
+
+describe('review-build-callback — the build gate', () => {
+  const RUN = 'app-blocks-review-my-app-aaaaaaaa-222222';
+  const LOCKFILE_EXCERPT = [
+    'npm error code EUSAGE',
+    'npm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.',
+    'npm error Missing: left-pad@1.3.0 from lock file',
+    // A synthetic, credential-SHAPED query value: the redaction must remove it.
+    'npm error fetched from http://pkg-cache.example-ns.svc.cluster.local:3000/x?token=zqSYNTHETICzq', // gitleaks:allow synthetic test value
+  ].join('\n');
+  const failBody = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      mode: 'review',
+      slug: SLUG,
+      sha: SHA,
+      publishRequestId: PUBREQ,
+      imageRef: expectedReviewImageRef(SLUG, SHA),
+      status: 'None',
+      runId: RUN,
+      ...over,
+    });
+  const row = (detail: Record<string, unknown>) => ({
+    deployDetail: JSON.stringify({ sha: SHA, url: 'https://x/y', ...detail }),
+    status: 'pending',
+    deployState: 'preview-building',
+  });
+  type Written = {
+    attempt?: number;
+    retryAt: string;
+    verifiedSha?: string;
+    verifiedAt?: string;
+    buildFailure: { excerpt: string } & Record<string, unknown>;
+  } & Record<string, unknown>;
+  const lastWrite = () => mockMarkPreview.mock.calls.at(-1) as unknown as [string, string, Written];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFlag.enabled = true;
+    mockSuperseded.mockResolvedValue(false);
+    mockSetNx.mockResolvedValue(true);
+  });
+  afterEach(() => {
+    mockFindUnique.mockReset();
+    mockFindUnique.mockResolvedValue({
+      deployDetail: JSON.stringify({ url: 'https://x/y' }),
+      status: 'pending',
+      deployState: 'preview-building',
+    });
+  });
+
+  it("the app's own build failure (an npm lockfile error) → build failed, excerpt stored redacted, no agent review", async () => {
+    mockFindUnique.mockResolvedValue(row({ actor: 'system' }));
+    const { req, res } = makeReqRes(
+      failBody({ failedStep: 'build', failedReason: 'Failed', failureReason: LOCKFILE_EXCERPT })
+    );
+    await handler(req, res);
+    expect(res.body).toMatchObject({ outcome: 'preview-build-failed' });
+    const [, state, detail] = lastWrite();
+    expect(state).toBe('preview-build-failed');
+    expect(detail.buildFailure).toMatchObject({
+      cause: 'app',
+      rule: 'build-app-pattern',
+      failedStep: 'build',
+      attempt: 1,
+    });
+    expect(detail.buildFailure.excerpt).toContain(
+      'npm error Missing: left-pad@1.3.0 from lock file'
+    );
+    // Scrubbed: the cluster-internal host and the credential-shaped query value.
+    expect(detail.buildFailure.excerpt).not.toContain('svc.cluster.local');
+    expect(detail.buildFailure.excerpt).not.toContain('zqSYNTHETICzq');
+    expect(detail.buildFailure.excerpt).toContain('[internal-host]');
+    expect(detail.buildFailure.excerpt).toContain('token=[redacted]');
+    expect(detail.verifiedSha).toBeUndefined();
+  });
+
+  it("a network error in the same npm output is the platform's, so it is retried", async () => {
+    mockFindUnique.mockResolvedValue(row({ actor: 'system' }));
+    const { req, res } = makeReqRes(
+      failBody({
+        failedStep: 'build',
+        failedReason: 'Failed',
+        failureReason: 'npm error code ECONNRESET\nnpm error network aborted',
+      })
+    );
+    await handler(req, res);
+    const [, state, detail] = lastWrite();
+    expect(state).toBe('preview-retrying');
+    expect(detail).toMatchObject({ attempt: 2 });
+    expect(Date.parse(detail.retryAt)).toBeGreaterThan(Date.now());
+    expect(detail.buildFailure).toMatchObject({ cause: 'platform', attempt: 1 });
+  });
+
+  it('the last automatic attempt goes to moderators (preview-failed), not to the author', async () => {
+    mockFindUnique.mockResolvedValue(row({ actor: 'system', attempt: 3 }));
+    const { req, res } = makeReqRes(failBody({ failedStep: 'clone' }));
+    await handler(req, res);
+    const [, state, detail] = lastWrite();
+    expect(state).toBe('preview-failed');
+    expect(detail.buildFailure).toMatchObject({ cause: 'platform', attempt: 3 });
+  });
+
+  it("a moderator's own build is not retried: a platform failure shows to the moderator", async () => {
+    mockFindUnique.mockResolvedValue(row({ actor: 'moderator', modUserId: 7 }));
+    const { req, res } = makeReqRes(failBody({ failedStep: 'push' }));
+    await handler(req, res);
+    expect(lastWrite()[1]).toBe('preview-failed');
+  });
+
+  it('a passed build is recorded as verified (verifiedSha) on the deploying write', async () => {
+    mockFindUnique.mockResolvedValue(row({ actor: 'system' }));
+    const { req, res } = makeReqRes(
+      JSON.stringify({
+        mode: 'review',
+        slug: SLUG,
+        sha: SHA,
+        publishRequestId: PUBREQ,
+        imageRef: expectedReviewImageRef(SLUG, SHA),
+        status: 'Succeeded',
+      })
+    );
+    await handler(req, res);
+    const deploying = (mockMarkPreview.mock.calls as unknown as unknown[][]).find(
+      (c) => c[1] === 'preview-deploying'
+    ) as [string, string, Record<string, unknown>];
+    expect(deploying[2]).toMatchObject({ verifiedSha: SHA });
+    expect(typeof deploying[2].verifiedAt).toBe('string');
+  });
+
+  it('a later rebuild of a verified request keeps its first pass', async () => {
+    const OLD = '2026-11-01T00:00:00.000Z';
+    mockFindUnique.mockResolvedValue(row({ verifiedSha: SHA, verifiedAt: OLD }));
+    const { req, res } = makeReqRes(
+      failBody({ failedStep: 'build', failureReason: LOCKFILE_EXCERPT })
+    );
+    await handler(req, res);
+    const [, , detail] = lastWrite();
+    expect(detail).toMatchObject({ verifiedSha: SHA, verifiedAt: OLD });
   });
 });
 
@@ -857,12 +1053,12 @@ describe('review-build-callback with directPublish: true', () => {
     expect(mockWaitApply).not.toHaveBeenCalled();
   });
 
-  it('failure: marks the preview failed like any failed build, no apply', async () => {
+  it('failure: settled like any failed build (here: an automatic retry), no apply', async () => {
     const { req, res } = makeReqRes(directBody({ status: 'Failed' }));
     await handler(req, res);
     expect(res.body).toMatchObject({ applied: false, reason: 'review build failed' });
     expect(mockTriggerApplyReview).not.toHaveBeenCalled();
-    expect(mockMarkPreview).toHaveBeenCalledWith(PUBREQ, 'preview-failed', expect.anything(), {
+    expect(mockMarkPreview).toHaveBeenCalledWith(PUBREQ, 'preview-retrying', expect.anything(), {
       requireActivePreview: true,
     });
   });
@@ -885,7 +1081,7 @@ describe('review-build-callback with directPublish: true', () => {
         [{ slug: SLUG, sha: SHA, publishRequestId: PUBREQ }],
       ]);
       const states = (mockMarkPreview.mock.calls as unknown as unknown[][]).map((c) => c[1]);
-      expect(states).toEqual(['preview-failed']);
+      expect(states).toEqual(['preview-retrying']);
     } finally {
       finish({ name: 'review-unpub-1' });
       await done;
@@ -954,7 +1150,7 @@ describe('review-build-callback with directPublish: true', () => {
     await handler(req, res);
     expect(res.body).toMatchObject({ applied: false, reason: 'review build failed' });
     const failedWrites = (mockMarkPreview.mock.calls as unknown as unknown[][]).filter(
-      (c) => c[1] === 'preview-failed'
+      (c) => c[1] === 'preview-retrying'
     );
     expect(failedWrites).toHaveLength(1);
     // What the row will hold, read back the way the rebuild reads it (a JSON round trip).
@@ -970,7 +1166,7 @@ describe('review-build-callback with directPublish: true', () => {
     const { req, res } = makeReqRes(directBody({ status: 'Failed', directPublish: undefined }));
     await handler(req, res);
     const failedWrites = (mockMarkPreview.mock.calls as unknown as unknown[][]).filter(
-      (c) => c[1] === 'preview-failed'
+      (c) => c[1] === 'preview-retrying'
     );
     expect(failedWrites).toHaveLength(1);
     expect((failedWrites[0][2] as { sharedServer?: unknown }).sharedServer).toBeUndefined();
@@ -1165,5 +1361,302 @@ describe('watchDirectPublishedReview', () => {
       sha: SHA,
       publishRequestId: PUBREQ,
     });
+  });
+});
+
+/**
+ * BUILD-ONLY environments (APPS_REVIEW_BUILD_ONLY, PR previews): a passed review build is
+ * recorded, and nothing is deployed — no apply Job (it would land in the production apps
+ * namespace) and no slot held in `preview-deploying`. The row ends `preview-failed` with
+ * `buildOnly: true` and the reason, so nothing reads it as a live preview.
+ */
+describe('POST review-build-callback — build-only environment', () => {
+  beforeEach(() => {
+    mockFlag.enabled = true;
+    mockSetNx.mockResolvedValue(true);
+    mockEnvStore.APPS_REVIEW_BUILD_ONLY = true;
+  });
+  afterEach(() => {
+    delete mockEnvStore.APPS_REVIEW_BUILD_ONLY;
+    vi.clearAllMocks();
+  });
+
+  const body = () =>
+    JSON.stringify({
+      mode: 'review',
+      slug: SLUG,
+      sha: SHA,
+      publishRequestId: PUBREQ,
+      imageRef: expectedReviewImageRef(SLUG, SHA),
+      status: 'Succeeded',
+    });
+
+  it('success: records the passed build, starts no apply Job and never marks deploying', async () => {
+    const { req, res } = makeReqRes(body());
+    await handler(req, res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ ok: true, applied: false, buildOnly: true });
+    expect(mockTriggerApplyReview).not.toHaveBeenCalled();
+    expect(mockReviewUnpublish).not.toHaveBeenCalled();
+    const states = (mockMarkPreview.mock.calls as unknown[][]).map((c) => c[1]);
+    expect(states).toEqual(['preview-failed']);
+    expect(mockMarkPreview).toHaveBeenCalledWith(
+      PUBREQ,
+      'preview-failed',
+      expect.objectContaining({
+        buildOnly: true,
+        error:
+          'review build passed; this environment builds review previews but does not serve them',
+      }),
+      { requireActivePreview: true }
+    );
+    expect(mockRecordAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'succeeded' })
+    );
+    // Nothing was published, and no apply Job exists for the replay mark to protect.
+    expect((mockMarkPreview.mock.calls[0] as unknown[])[2]).toMatchObject({ sharedServer: false });
+    expect(mockRedisDel).toHaveBeenCalledTimes(1);
+  });
+
+  it('failure: settled like anywhere else (an automatic retry), without buildOnly', async () => {
+    const failed = JSON.stringify({ ...JSON.parse(body()), status: 'Failed' });
+    const { req, res } = makeReqRes(failed);
+    await handler(req, res);
+    expect(res.statusCode).toBe(200);
+    const detail = (mockMarkPreview.mock.calls[0] as unknown[])[2] as Record<string, unknown>;
+    expect((mockMarkPreview.mock.calls[0] as unknown[])[1]).toBe('preview-retrying');
+    expect(detail.buildOnly).toBeUndefined();
+  });
+
+  it('off (unset): a success still applies (control for the cases above)', async () => {
+    delete mockEnvStore.APPS_REVIEW_BUILD_ONLY;
+    const { req, res } = makeReqRes(body());
+    await handler(req, res);
+    expect(mockTriggerApplyReview).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * 🔴 THE REVIEW BOOT CHECK (flag `app-blocks-review-boot-check`). An HTTP 200 from the preview
+ * proves its files are served, not that the app starts: the trigger case answered 200, was marked
+ * `preview-live`, and never sent BLOCK_READY because its `.mjs` modules were served as
+ * `application/octet-stream`. With the flag on, the watcher asks the checker before it writes
+ * `preview-live`; only an ENFORCED `failed` fails the preview.
+ *
+ * Driven through the real watcher + the real boot-check service: only the checker's HTTP
+ * endpoint (fetch) and the flag value are faked.
+ */
+describe('settlePublishedReview: the review boot check', () => {
+  const HOST = 'review-abc123def4567890.civit.ai';
+  const baseDetail = { sha: SHA, host: HOST, url: `https://${HOST}/${SLUG}` };
+  const CHECKER = 'http://boot-checker.test';
+  const MIME_ERROR =
+    'Failed to load module script: Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "application/octet-stream".';
+  const FAILED_BODY = {
+    result: 'failed',
+    ms: 10012,
+    messagesSeen: ['BLOCK_HELLO'],
+    consoleErrors: [MIME_ERROR],
+    failedRequests: [],
+    nonJsModuleResponses: 1,
+    blockedScripts: [],
+  };
+  const PASSED_BODY = {
+    result: 'passed',
+    ms: 812,
+    messagesSeen: ['BLOCK_HELLO', 'BLOCK_READY'],
+    consoleErrors: [],
+    failedRequests: [],
+    nonJsModuleResponses: 0,
+    blockedScripts: [],
+  };
+  // The moderator-facing summary of an enforced failure: no app output in it.
+  const ENFORCED_FAILURE_SUMMARY =
+    'Review build failed at the boot check (the app never finished loading): a problem in the app. The developer is shown the error.';
+  // The author's excerpt: what the check saw.
+  const ENFORCED_FAILURE_EXCERPT = [
+    'The app loaded but never sent BLOCK_READY within 10s.',
+    `First error: ${MIME_ERROR}`,
+    'Messages the app sent: BLOCK_HELLO',
+  ].join('\n');
+
+  const fetchMock = vi.fn();
+  const respond = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  beforeEach(async () => {
+    mockEnvStore.APP_BLOCK_BOOT_CHECK_URL = CHECKER;
+    // review-session reads the signing secret from process.env.
+    vi.stubEnv('NEXTAUTH_SECRET', 'test-nextauth-secret');
+    vi.stubGlobal('fetch', fetchMock);
+    mockWaitReachable.mockResolvedValue(true);
+    mockMarkPreview.mockImplementation((async () => 1) as never);
+  });
+  afterEach(() => {
+    mockFlag.bootCheck = null;
+    delete mockEnvStore.APP_BLOCK_BOOT_CHECK_URL;
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    fetchMock.mockReset();
+    vi.clearAllMocks();
+    mockMarkPreview.mockImplementation((async () => undefined) as never);
+  });
+
+  const run = (onSettled = vi.fn()) =>
+    watchDirectPublishedReview({
+      publishRequestId: PUBREQ,
+      slug: SLUG,
+      sha: SHA,
+      baseDetail,
+      onSettled,
+    }).then(() => onSettled);
+
+  /** The states the watcher wrote, in order. */
+  const writtenStates = () => mockMarkPreview.mock.calls.map((c) => (c as unknown[])[1]);
+  const writtenDetail = (state: string) =>
+    (mockMarkPreview.mock.calls.find((c) => (c as unknown[])[1] === state) as unknown[])[2];
+
+  it("🔴 enforce + failed: the app's own build failure (preview-build-failed), never preview-live", async () => {
+    mockFlag.bootCheck = 'enforce';
+    fetchMock.mockResolvedValue(respond(200, FAILED_BODY));
+    const onSettled = await run();
+
+    expect(writtenStates()).toEqual(['preview-build-failed']);
+    expect(writtenDetail('preview-build-failed')).toEqual({
+      ...baseDetail,
+      sharedServer: undefined,
+      bootCheck: {
+        result: 'failed',
+        ms: 10012,
+        messagesSeen: ['BLOCK_HELLO'],
+        firstError: MIME_ERROR,
+        checkedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        mode: 'enforce',
+      },
+      buildFailure: {
+        cause: 'app',
+        rule: 'boot-check',
+        excerpt: ENFORCED_FAILURE_EXCERPT,
+        attempt: 1,
+        at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      },
+      error: ENFORCED_FAILURE_SUMMARY,
+      retryAt: undefined,
+    });
+    // No agent review is spent on a request moderators will not see.
+    expect(onSettled.mock.calls).toEqual([[PUBREQ, false, { startAgentReview: false }]]);
+    // A clean `failed` is a verdict and is never retried.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('the checker is asked with the preview URL + a system entry token, the instance id and the review sandbox', async () => {
+    mockFlag.bootCheck = 'enforce';
+    fetchMock.mockResolvedValue(respond(200, PASSED_BODY));
+    await run();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://boot-checker.test/v1/boot-check');
+    expect(init.method).toBe('POST');
+    const body = JSON.parse(String(init.body));
+    expect(Object.keys(body).sort()).toEqual(
+      ['blockId', 'blockInstanceId', 'sandbox', 'timeoutMs', 'url'].sort()
+    );
+    expect(body.blockId).toBe('my-app');
+    expect(body.blockInstanceId).toBe('page_pubreq_0123456789ABCDEFGHJKMNPQRS');
+    expect(body.sandbox).toBe('allow-scripts');
+    expect(body.timeoutMs).toBe(10000);
+    expect(body.url.startsWith(`https://${HOST}/${SLUG}?mr=`)).toBe(true);
+    // The token is the system user's entry token for THIS host.
+    const { verifyReviewAccessToken } = await import('~/server/services/blocks/review-session');
+    const token = decodeURIComponent(body.url.split('?mr=')[1]);
+    expect(verifyReviewAccessToken(token, HOST, { secret: 'test-nextauth-secret' })).toEqual({
+      ok: true,
+      modUserId: -1,
+    });
+  });
+
+  it('🔴 shadow + failed: still preview-live, the failure only recorded (mode shadow)', async () => {
+    mockFlag.bootCheck = 'shadow';
+    fetchMock.mockResolvedValue(respond(200, FAILED_BODY));
+    const onSettled = await run();
+
+    expect(writtenStates()).toEqual(['preview-live']);
+    expect(writtenDetail('preview-live')).toEqual({
+      ...baseDetail,
+      sharedServer: undefined,
+      bootCheck: {
+        result: 'failed',
+        ms: 10012,
+        messagesSeen: ['BLOCK_HELLO'],
+        firstError: MIME_ERROR,
+        checkedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        mode: 'shadow',
+      },
+    });
+    expect(onSettled.mock.calls).toEqual([[PUBREQ, true]]);
+  });
+
+  it('enforce + passed: preview-live with the passed result', async () => {
+    mockFlag.bootCheck = 'enforce';
+    fetchMock.mockResolvedValue(respond(200, PASSED_BODY));
+    await run();
+    expect(writtenStates()).toEqual(['preview-live']);
+    expect((writtenDetail('preview-live') as { bootCheck: unknown }).bootCheck).toEqual({
+      result: 'passed',
+      ms: 812,
+      messagesSeen: ['BLOCK_HELLO', 'BLOCK_READY'],
+      firstError: null,
+      checkedAt: expect.any(String),
+      mode: 'enforce',
+    });
+  });
+
+  it('🔴 enforce + checker down (5xx twice): retried once, then preview-live marked unavailable', async () => {
+    mockFlag.bootCheck = 'enforce';
+    fetchMock.mockResolvedValue(respond(503, { error: 'down' }));
+    const onSettled = await run();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(writtenStates()).toEqual(['preview-live']);
+    expect((writtenDetail('preview-live') as { bootCheck: unknown }).bootCheck).toEqual({
+      result: 'unavailable',
+      ms: null,
+      messagesSeen: [],
+      firstError: null,
+      checkedAt: expect.any(String),
+      mode: 'enforce',
+    });
+    expect(onSettled.mock.calls).toEqual([[PUBREQ, true]]);
+  }, 15_000);
+
+  it('enforce + no checker URL configured: no call, preview-live marked unavailable', async () => {
+    mockFlag.bootCheck = 'enforce';
+    delete mockEnvStore.APP_BLOCK_BOOT_CHECK_URL;
+    await run();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(writtenStates()).toEqual(['preview-live']);
+    expect(
+      (writtenDetail('preview-live') as { bootCheck: { result: string } }).bootCheck.result
+    ).toBe('unavailable');
+  });
+
+  it('flag off (absent): no checker call and the live write is exactly the pre-check detail', async () => {
+    mockFlag.bootCheck = null;
+    await run();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(writtenStates()).toEqual(['preview-live']);
+    expect(writtenDetail('preview-live')).toEqual(baseDetail);
+    expect('bootCheck' in (writtenDetail('preview-live') as object)).toBe(false);
+  });
+
+  it('host never answered: no boot check runs (the existing unreachable failure stands)', async () => {
+    mockFlag.bootCheck = 'enforce';
+    mockWaitReachable.mockResolvedValueOnce(false);
+    await run();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(writtenStates()).toEqual(['preview-failed']);
+    expect((writtenDetail('preview-failed') as { error: string }).error).toBe(
+      DIRECT_UNREACHABLE_ERROR
+    );
   });
 });

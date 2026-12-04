@@ -1,8 +1,75 @@
 import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
-import { imageReviewedSql, pendingOthersImageConditions } from '~/server/common/image-visibility';
-import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import {
+  imageNotRestrictedSql,
+  imageReviewedSql,
+  pendingOthersImageConditions,
+} from '~/server/common/image-visibility';
+import { resolveImageFeedAddonExclusions } from '~/server/services/blocked-browsing-tags.service';
+import { minorContentRestrictedSql } from '~/server/utils/minor-content-gate.sql';
 import { ArticleStatus, ModelModifier, ModelStatus } from '~/shared/utils/prisma/enums';
+
+/** The viewer-dependent image drops of the review listing, from `resolveReviewQueueExclusions`. */
+export type ReviewQueueExclusions = {
+  /** The reviewer, when the listing reads as them (`asOwner`): their own images are exempt. */
+  viewerId?: number;
+  /** A moderator view: the listing applies none of these drops. */
+  isModerator: boolean;
+  disableMinor: boolean;
+  disablePoi: boolean;
+  excludedTagIds: number[];
+};
+
+/**
+ * The exclusions `getAllImages` applies to the review listing for this viewer at `levels`, resolved
+ * by the same code the listing's `enforceBlockedBrowsingTags` runs.
+ */
+export async function resolveReviewQueueExclusions({
+  levels,
+  viewerId,
+  isModerator,
+}: {
+  levels: number;
+  viewerId?: number;
+  isModerator: boolean;
+}): Promise<ReviewQueueExclusions> {
+  const { disableMinor, disablePoi, excludedTagIds } = await resolveImageFeedAddonExclusions({
+    browsingLevel: levels,
+    viewer: { id: viewerId, isModerator },
+  });
+  return { viewerId, isModerator, disableMinor, disablePoi, excludedTagIds };
+}
+
+// Over `Image` rv_i joined to its `Post` rv_ip: the clauses `getAllImages` builds from the same
+// values, each exempting the viewer's own image as the listing does.
+const reviewImageExclusionsSql = ({
+  viewerId,
+  isModerator,
+  disableMinor,
+  disablePoi,
+  excludedTagIds,
+}: ReviewQueueExclusions) => {
+  if (isModerator) return Prisma.sql`TRUE`;
+  const own = (owner: Prisma.Sql) =>
+    viewerId ? Prisma.sql` OR ${owner} = ${viewerId}` : Prisma.empty;
+  const clauses = [
+    Prisma.sql`(NOT ${minorContentRestrictedSql({
+      minor: Prisma.sql`COALESCE(rv_i."minor", FALSE)`,
+      nsfwLevel: Prisma.sql`rv_i."nsfwLevel"`,
+    })}${own(Prisma.sql`rv_i."userId"`)})`,
+  ];
+  if (disableMinor)
+    clauses.push(Prisma.sql`(rv_i."minor" != TRUE${own(Prisma.sql`rv_i."userId"`)})`);
+  if (disablePoi) clauses.push(Prisma.sql`(rv_i."poi" != TRUE${own(Prisma.sql`rv_ip."userId"`)})`);
+  if (excludedTagIds.length)
+    clauses.push(Prisma.sql`(NOT EXISTS (
+      SELECT 1 FROM "TagsOnImageDetails" rv_toi
+      WHERE rv_toi."imageId" = rv_i.id
+        AND rv_toi."tagId" IN (${Prisma.join([...new Set(excludedTagIds)])})
+        AND rv_toi."disabled" = FALSE
+    )${own(Prisma.sql`rv_i."userId"`)})`);
+  return Prisma.join(clauses, ' AND ');
+};
 
 /**
  * Whether a collection item's target would survive the review queue's hydration, as SQL over a
@@ -14,7 +81,8 @@ import { ArticleStatus, ModelModifier, ModelStatus } from '~/shared/utils/prisma
  * page asks for every level, which the domain cap holds to PG/PG-13 on the SFW site, so `levels` is
  * that ceiling: a badge on civitai.com must not count mature items only civitai.red can show. Each branch mirrors the clauses that decide that:
  * - Model: `getModelsRaw` reads `ModelMetric`'s denormalized status/mode/nsfwLevel (Published, not
- *   Archived) and leaves out Private models; `getModelsWithImagesAndModelVersions` drops TakenDown.
+ *   Archived) and leaves out Private models; it also leaves out TakenDown for all but the owner and
+ *   moderators, which this count drops for everyone.
  * - Image: `getAllImages` with `pending` and `reviewCollectionId` keeps the collection's unrated
  *   and `acceptableMinor` images only when their uploader submitted them, with the same image and
  *   post filters as any read of the image.
@@ -28,12 +96,21 @@ import { ArticleStatus, ModelModifier, ModelStatus } from '~/shared/utils/prisma
  * stays out of the queue.
  * The CASE order is hydration's: a row with two target columns is judged by the first one only.
  *
+ * The image branch also applies `exclusions`, the viewer-dependent drops `getAllImages` makes: the
+ * minor content rule and the browsing-settings addons `enforceBlockedBrowsingTags` resolves for the
+ * request level. Resolve them with `resolveReviewQueueExclusions`, which runs the listing's own
+ * resolution. `collection-review-count-parity.pglite.test.ts` runs the counts and the real listing
+ * over the same rows and fails when they disagree.
+ *
  * NOT mirrored: drops made after the SQL in hydration (a model with no published version or no
- * images, a post with no images), the browsing-settings tag exclusions, which come from config per
- * level, and the exceptions every read makes for the viewer's own content. Those cost a join per row and are rare states; the queue can
- * still show slightly fewer items than the count for them.
+ * images, a post with no images), the browsing-settings exclusions for models, posts and
+ * articles, the song gate for a viewer without music access, and the hidden-content filters the
+ * client sends. The queue can show fewer items than the count for these.
  */
-export const reviewQueueVisibleTargetSql = (levels: number) => Prisma.sql`(CASE
+export const reviewQueueVisibleTargetSql = (
+  levels: number,
+  exclusions: ReviewQueueExclusions
+) => Prisma.sql`(CASE
   WHEN ci."modelId" IS NOT NULL THEN EXISTS (
     SELECT 1 FROM "ModelMetric" rv_mm
     WHERE rv_mm."modelId" = ci."modelId"
@@ -56,7 +133,7 @@ export const reviewQueueVisibleTargetSql = (levels: number) => Prisma.sql`(CASE
     JOIN "Post" rv_ip ON rv_ip.id = rv_i."postId"
     WHERE rv_i.id = ci."imageId"
       AND ((rv_i."nsfwLevel" & ${levels}) != 0 OR rv_i."nsfwLevel" = 0)
-      AND ((rv_i."nsfwLevel" & ${nsfwBrowsingLevelsFlag}) = 0 OR NOT rv_i."modelRestricted")
+      AND ${imageNotRestrictedSql({ alias: 'rv_i' })}
       AND (rv_i."nsfwLevel" = 0 OR ${imageReviewedSql('rv_i')})
       AND rv_i."needsReview" IS NULL
       AND ((rv_i."nsfwLevel" != 0 AND NOT rv_i."acceptableMinor") OR ci."addedById" = rv_i."userId")
@@ -65,6 +142,7 @@ export const reviewQueueVisibleTargetSql = (levels: number) => Prisma.sql`(CASE
       AND rv_ip."availability" != 'Private'::"Availability"
       AND rv_ip."publishedAt" <= now()
       AND rv_ip."metadata"->>'unpublishedAt' IS NULL
+      AND ${reviewImageExclusionsSql(exclusions)}
   )
   WHEN ci."articleId" IS NOT NULL THEN EXISTS (
     SELECT 1 FROM "Article" rv_a
@@ -72,6 +150,7 @@ export const reviewQueueVisibleTargetSql = (levels: number) => Prisma.sql`(CASE
       AND rv_a."status" = ${ArticleStatus.Published}::"ArticleStatus"
       AND rv_a."publishedAt" IS NOT NULL
       AND rv_a."ingestion" = 'Scanned'::"ArticleIngestionStatus"
+      AND rv_a."availability" != 'Private'::"Availability"
       AND (rv_a."nsfwLevel" & ${levels}) != 0
   )
   ELSE false
@@ -127,8 +206,10 @@ export const pendingViewerImageSql = ({
 }) => {
   const own = Prisma.sql`i."userId" = ${userId}`;
   const review = reviewCollectionId ? { collectionId: reviewCollectionId, userId } : undefined;
+  // `userId` must be the id of a request that carries the owner's view: their held images show.
   const others = pendingOthersImageConditions(userId, {
     acceptableMinorAlso: review ? reviewSubmissionSql(review) : undefined,
+    ownerSeesHeld: true,
   });
   return Prisma.sql`(${Prisma.join(others, ' AND ')}
     AND ((i."nsfwLevel" & ${browsingLevel}) != 0 OR (i."nsfwLevel" = 0 AND ${own}) OR (p."collectionId" IS NOT NULL AND i."nsfwLevel" NOT IN (0, ${

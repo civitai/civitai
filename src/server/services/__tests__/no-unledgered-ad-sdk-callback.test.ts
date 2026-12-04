@@ -21,16 +21,11 @@ import { describe, expect, it } from 'vitest';
  * report outside the stream people watch is still a bug report nobody reads.)
  *
  * 🔴 THE CHAIN IS LONGER THAN IT LOOKS, which is the main reason this is a guard and not a
- * comment. `AdsProvider`'s GPT `impressionViewable` callback calls `dispatchEvent(new
- * CustomEvent('civitai-ad-impression'))`, and `dispatchEvent` is SYNCHRONOUS — so every listener
- * of that event also runs with a GPT frame outermost, in a file that never mentions an ad SDK.
- * Both current listeners are safe, each for a DIFFERENT and non-obvious reason (one defers through
- * `setTimeout`, one hands off to a SharedWorker), so neither is safe by construction.
+ * comment. `dispatchEvent` is SYNCHRONOUS, so a CustomEvent dispatched from an ad-SDK callback
+ * runs every listener with the SDK's frame outermost, in a file that never mentions an ad SDK.
  *
- * 🔴 THE FILE SET IS DERIVED, NOT LISTED. An earlier version hardcoded three files, which made its
- * own "fails when the set grows" promise false for a NEW file — and it was already missing one
- * (`src/pages/testing/ads.tsx`). The docstring was wider than the implementation, which is the
- * failure mode this guard exists to prevent. It now walks `src/` for the entry patterns.
+ * 🔴 THE FILE SET IS DERIVED, NOT LISTED: the guard walks `src/` for the entry patterns, so a new
+ * file with an ad-SDK callback fails it rather than slipping past a hand-kept list.
  *
  * WHAT TO DO WHEN THIS FAILS.
  *   - ADDED an ad-SDK callback, a synchronous dispatch out of one, or a listener of a dispatched
@@ -56,7 +51,6 @@ const srcRoot = path.join(repoRoot, 'src');
 /** How an ad SDK receives one of our functions, or a synchronous hop out of such a callback. */
 const ENTRY_PATTERNS = [
   /window\.googletag\.cmd\.push\(/g,
-  /window\.adngin\.queue\.push\(/g,
   /window\.__tcfapi\(\s*'addEventListener'/g,
   /\.addEventListener\(\s*'impressionViewable'/g,
   /dispatchEvent\(\s*new CustomEvent\(\s*'civitai-(?:custom-)?ad-impression'/g,
@@ -106,76 +100,23 @@ const AD_SEAM_FILES = ALL_SOURCES.filter(
  */
 const AD_SDK_ENTRY_POINTS: ReadonlyArray<{ file: string; marker: string; safeBecause: string }> = [
   {
-    file: 'src/components/Ads/AdsProvider.tsx',
-    marker: "window.__tcfapi('addEventListener', 2, function (tcData: any, success: boolean) {",
-    safeBecause: 'CMP consent callback — sets zustand state only.',
-  },
-  {
-    file: 'src/components/Ads/AdsProvider.tsx',
-    marker: 'window.googletag.cmd.push(function () {',
-    safeBecause: 'GPT queue callback — only registers the impression listener below.',
-  },
-  {
-    file: 'src/components/Ads/AdsProvider.tsx',
-    marker: "addEventListener('impressionViewable'",
-    safeBecause: 'GPT impression callback — dispatches a CustomEvent; see the dispatch hop below.',
-  },
-  {
-    file: 'src/components/Ads/AdsProvider.tsx',
-    marker: "dispatchEvent(new CustomEvent('civitai-ad-impression'",
-    safeBecause:
-      'SYNCHRONOUS hop out of the GPT callback — every listener of this event inherits the ad frame.',
-  },
-  {
-    file: 'src/components/Ads/AdsProvider.tsx',
-    marker: "window.addEventListener('civitai-ad-impression', listener)",
-    safeBecause: 'Listener posts to a SharedWorker (`worker.send`); the fetch happens off-stack.',
-  },
-  {
-    file: 'src/components/Ads/AdUnitFactory.tsx',
-    marker: 'window.adngin.queue.push(',
-    safeBecause:
-      'Snigel queue callback — calls startAuction through the SDK; no first-party fetch.',
-  },
-  {
-    file: 'src/components/Ads/AdUnitFactory.tsx',
-    marker: 'window.googletag.cmd.push(function () {',
-    safeBecause: 'GPT queue callback on unmount — destroys the slot; no network call.',
-  },
-  {
     file: 'src/components/Ads/AdUnitFactory.tsx',
     marker: "new CustomEvent('civitai-custom-ad-impression'",
     safeBecause:
-      'Dispatched from a fetch `.then` — microtask-rooted, so no ad frame, but it feeds the same ' +
-      'listeners as the GPT-rooted dispatch and is ledgered for that reason.',
-  },
-  {
-    file: 'src/components/Ads/useAdUnitImpressionTracked.ts',
-    marker: "window.addEventListener('civitai-ad-impression', listener)",
-    safeBecause:
-      'Listener DEFERS through setTimeout (asserted below), so its work runs on a fresh stack.',
+      'Dispatched from a fetch `.then` — microtask-rooted, so no ad frame; ledgered because the ' +
+      'dispatch pattern matches it.',
   },
   {
     file: 'src/components/Ads/useAdUnitImpressionTracked.ts',
     marker: "window.addEventListener('civitai-custom-ad-impression', listener)",
-    safeBecause: 'Same listener as above; the custom event is dispatched off a promise callback.',
-  },
-  {
-    file: 'src/pages/testing/ads.tsx',
-    marker: "window.__tcfapi('addEventListener', 2, (data: any, success: boolean) => {",
     safeBecause:
-      'CMP consent callback on the ads testing page — calls setTcData (React state) only. ' +
-      'Ledgered rather than exempted: the page is a normal route, so its stack shape is real.',
+      'Listener DEFERS through setTimeout (asserted below); the event is dispatched off a promise ' +
+      'callback.',
   },
 ];
 
 /** First-party `fetch` call sites in the ledgered files, each with what roots its stack. */
 const FETCH_SITES: ReadonlyArray<{ file: string; marker: string; rootedIn: string }> = [
-  {
-    file: 'src/components/Ads/AdsProvider.tsx',
-    marker: '/api/v1/serve?placement=probe',
-    rootedIn: 'useEffect — React-rooted, no ad frame on the stack.',
-  },
   {
     file: 'src/components/Ads/AdUnitFactory.tsx',
     marker: '/api/v1/serve?${searchParams.toString()}',
@@ -195,7 +136,7 @@ describe('no unledgered ad-SDK callback — rule 6b mis-tag precondition', () =>
   // empty match set — a walk that found no files, or patterns that match nothing, would read green.
   it('the walk, the entry patterns and the fetch pattern all actually match', () => {
     expect(ALL_SOURCES.length).toBeGreaterThan(1000);
-    expect(AD_SEAM_FILES.length).toBeGreaterThanOrEqual(4);
+    expect(AD_SEAM_FILES.length).toBeGreaterThanOrEqual(2);
     const entries = AD_SEAM_FILES.reduce((n, f) => n + countIn(read(f), ENTRY_PATTERNS), 0);
     expect(entries).toBeGreaterThanOrEqual(AD_SDK_ENTRY_POINTS.length);
     const fetches = FETCH_SITES.reduce((n, s) => n + countIn(read(s.file), [FETCH_RE]), 0);
@@ -255,7 +196,7 @@ describe('no unledgered ad-SDK callback — rule 6b mis-tag precondition', () =>
 
   // 🔴 The one entry point whose safety is a CODE PROPERTY rather than an absence, asserted
   // directly: the impression listener's work must stay behind a deferral. Delete the `setTimeout`
-  // and this listener runs its body synchronously beneath the GPT frame.
+  // and this listener runs its body synchronously beneath whatever frame dispatched the event.
   it('the impression listener still defers its work off the ad-SDK stack', () => {
     expect(read('src/components/Ads/useAdUnitImpressionTracked.ts')).toContain(
       'setTimeout(() => setTracked(true), 1000)'

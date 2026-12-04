@@ -142,7 +142,7 @@ const approvedBlock = {
   status: 'approved',
   version: '1.0.0',
   manifest: { blockId: 'my-app', version: '1.0.0', name: 'My App', scopes: ['models:read:self'] },
-  app: { userId: ownerUser.id, allowedScopes: 1, allowedOrigins: ['https://my-app.civit.ai'] },
+  app: { userId: ownerUser.id, allowedScopes: 1n, allowedOrigins: ['https://my-app.civit.ai'] },
 };
 
 const validPatch = {
@@ -278,7 +278,7 @@ describe('blocks.updateManifest — Phase 1 web manifest editor', () => {
     // allowedScopes bitmask + allowedOrigins), i.e. the subset check actually ran.
     expect(mockValidate).toHaveBeenCalledWith(
       expect.any(Object),
-      expect.objectContaining({ allowedScopes: 1, allowedOrigins: ['https://my-app.civit.ai'] }),
+      expect.objectContaining({ allowedScopes: 1n, allowedOrigins: ['https://my-app.civit.ai'] }),
       // The in-app editor re-validates an EXISTING manifest: `bugs` is lenient there.
       { strictIssueTrackerLink: false }
     );
@@ -316,6 +316,20 @@ describe('blocks.updateManifest — Phase 1 web manifest editor', () => {
         version: '1.0.1',
       })
     );
+  });
+
+  it('an earlier push the review gate refuses (an unaccepted collaborator): FORBIDDEN with its reason', async () => {
+    const { AppDeveloperTermsNotAcceptedError } = await import(
+      '~/shared/constants/app-developer-terms.constants'
+    );
+    findUnique.mockResolvedValue(approvedBlock);
+    mockRecordPending.mockRejectedValueOnce(
+      new AppDeveloperTermsNotAcceptedError('ledger-refusal')
+    );
+    const caller = blocksRouter.createCaller(fakeCtx(ownerUser) as never);
+    await expect(
+      caller.updateManifest({ appBlockId: 'ab_1', patch: validPatch })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'ledger-refusal' });
   });
 
   it('banned owner: FORBIDDEN, nothing committed', async () => {

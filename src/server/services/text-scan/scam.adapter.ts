@@ -68,11 +68,51 @@ export async function applyScamVerdict(
   });
 }
 
+type ApplyArgs = Parameters<typeof applyScamVerdict>[1];
+const holdThenScam = (entityType: ScamEntityType) =>
+  withCsamHold(entityType, (args) => applyScamVerdict(entityType, args));
+
+/**
+ * CommentV3 also hides a flagged Feature Pages comment (other comments keep the site's rules). The
+ * hide runs whether the csam hold write or the scam action fails; the scam action still waits on
+ * the hold write, and any failure still fails the apply so it is retried.
+ */
+async function applyCommentV3TextScan(args: ApplyArgs) {
+  const steps = [() => holdThenScam('CommentV3')(args)];
+  if (args.outcome.scam?.detected || args.outcome.csam?.detected)
+    steps.unshift(async () => {
+      const { hideFlaggedFpComment } = await import(
+        '~/server/services/commentv3/moderation.service'
+      );
+      await hideFlaggedFpComment(args.entityId, { textHash: args.textHash });
+    });
+  if (args.outcome.triggeredLabels.length) steps.push(() => unclearFpComment(args.entityId));
+  const failed = (await Promise.allSettled(steps.map((step) => step()))).find(
+    (r): r is PromiseRejectedResult => r.status === 'rejected'
+  );
+  if (failed) throw failed.reason;
+  if (args.outcome.triggeredLabels.length) return;
+  const { clearFpScanAfterVerdict } = await import(
+    '~/server/services/feature-pages/mirror.service'
+  );
+  await clearFpScanAfterVerdict(args.entityId);
+}
+
+async function unclearFpComment(commentId: number) {
+  const { unclearFpScanAfterVerdict } = await import(
+    '~/server/services/feature-pages/mirror.service'
+  );
+  await unclearFpScanAfterVerdict(commentId);
+}
+
 export const scamModerationAdapters = Object.fromEntries(
   SCAM_ENTITY_TYPES.map((entityType) => [
     entityType,
     createTextScanAdapter(entityType, {
-      applyTextScan: withCsamHold(entityType, (args) => applyScamVerdict(entityType, args)),
+      applyTextScan: entityType === 'CommentV3' ? applyCommentV3TextScan : holdThenScam(entityType),
+      ...(entityType === 'CommentV3' && {
+        applyFailure: ({ entityId }) => unclearFpComment(entityId),
+      }),
     }),
   ])
 ) as Record<ScamEntityType, ModerationAdapter>;

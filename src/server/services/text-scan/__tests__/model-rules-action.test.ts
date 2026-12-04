@@ -3,17 +3,14 @@ import { Prisma } from '@prisma/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/logging.mock';
 
-const { unpublishModelById, refreshModelData, bustPublicModelResponseCache, syncModelRulesHold } =
-  vi.hoisted(() => ({
-    unpublishModelById: vi.fn(),
-    refreshModelData: vi.fn(),
-    bustPublicModelResponseCache: vi.fn(),
-    syncModelRulesHold: vi.fn(),
-  }));
+const { unpublishModelById, refreshModelData, syncModelRulesHold } = vi.hoisted(() => ({
+  unpublishModelById: vi.fn(),
+  refreshModelData: vi.fn(),
+  syncModelRulesHold: vi.fn(),
+}));
 
 // Hand-listed: the real modules build clients at load.
 vi.mock('~/server/services/model.service', () => ({ unpublishModelById }));
-vi.mock('~/server/services/model-version.service', () => ({ bustPublicModelResponseCache }));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: refreshModelData } }));
 vi.mock('~/server/services/text-scan/actions/model-rules-hold', () => ({ syncModelRulesHold }));
 
@@ -73,7 +70,6 @@ describe('holdModelForLiteralRules', () => {
       metaUnset: [],
     });
     expect(refreshModelData).toHaveBeenCalledWith(7);
-    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(7);
   });
 
   it('records the hold as applied', async () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AgentBadge from '$lib/components/AgentBadge.svelte';
   import { enhance } from '$app/forms';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { untrack } from 'svelte';
@@ -9,19 +10,28 @@
   import * as Popover from '@civitai/ui/components/ui/popover/index.js';
   import ImageQueueGrid from '$lib/components/ImageQueueGrid.svelte';
   import AgeBadge from '$lib/components/AgeBadge.svelte';
+  import MatureRestrictedBadge from '$lib/components/MatureRestrictedBadge.svelte';
   import QueueHeader from './QueueHeader.svelte';
   import QueueSelectionBar from './QueueSelectionBar.svelte';
   import ReviewActions from './ReviewActions.svelte';
   import AppealActions from './AppealActions.svelte';
+  import { WITHHELD_REFUSED, withheldAppealsNote } from '$lib/held-media';
   import type { RulingDraft } from '$lib/components/RulingForm.svelte';
   import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
   import PromptHighlight from '$lib/components/PromptHighlight.svelte';
   import { page } from '$app/state';
   import { clearPaging } from '$lib/paging';
-  import { csamCaptureReportUrl, csamReportUrl, userLookupUrl } from '$lib/entity-url';
+  import {
+    csamCaptureReportUrl,
+    csamReportUrl,
+    imageLookupUrl,
+    modelLookupUrl,
+    userLookupUrl,
+  } from '$lib/entity-url';
+  import { coverOfSongLabel } from '$lib/music/song-tos';
   import type { FeedbackCaptureStamp } from '$lib/server/image-review.service';
-  import CsamQueueTabs from './CsamQueueTabs.svelte';
-  import { isFlagOnlyRemaining } from '$lib/image-review';
+  import QueueGroupTabs from './QueueGroupTabs.svelte';
+  import { isFlagOnlyRemaining, removedTitle } from '$lib/image-review';
   import { ReportEntity, reportDetailEntries, reportedPlacementId } from '$lib/reports';
   import LastWorked from '$lib/components/report-queue/LastWorked.svelte';
   import StickerPlacementRemove from '$lib/components/report-queue/StickerPlacementRemove.svelte';
@@ -43,6 +53,11 @@
       held?: string;
       imageId?: number;
       heldImageIds?: number[];
+      alreadyRemoved?: string;
+      closedReportIds?: number[];
+      notMoved?: string;
+      /** A refusal one card shows itself (a song's rating), so the page does not repeat it. */
+      ratedImageId?: number;
     } | null;
   } = $props();
 
@@ -69,6 +84,10 @@
     for (const item of untrack(() => data.items))
       if (held.has(item.id)) acted.set(keyOfItem(item), 'Held for confirmation');
   });
+  // A report on an image a moderator already removed is closed, not ruled on: its card says so.
+  $effect(() => {
+    for (const id of form?.closedReportIds ?? []) acted.set(id, 'Closed: already removed');
+  });
   // imageId → appeal resolution message (bound to each appeal card's textarea).
   const messages = new SvelteMap<number, string>();
   const drafts = new SvelteMap<number, RulingDraft<ResolutionVerdict<'appeal'>>>();
@@ -82,10 +101,11 @@
     selected.clear();
   });
 
-  const itemKeys = $derived(data.items.map((i) => ('report' in i ? i.report.id : i.id)));
+  const selectable = $derived(data.items.filter((i) => !('restricted' in i && i.restricted)));
+  const itemKeys = $derived(selectable.map((i) => ('report' in i ? i.report.id : i.id)));
 
   const selectedItems = $derived(
-    data.items.filter((i) => selected.has('report' in i ? i.report.id : i.id))
+    selectable.filter((i) => selected.has('report' in i ? i.report.id : i.id))
   );
   // Deduped: two selected reports on one image are two cards but one image, and the action would
   // otherwise be posted `5,5` and report twice the work it did.
@@ -99,6 +119,15 @@
           .map((i) => i.id)
       ),
     ].join(',')
+  );
+  const verdictFlags = $derived(
+    JSON.stringify(
+      Object.fromEntries(
+        selectedItems
+          .filter((i) => !('ingestion' in i && 'needsReview' in i && isFlagOnlyRemaining(i)))
+          .flatMap((i) => ('needsReview' in i ? [[i.id, i.needsReview ?? null]] : []))
+      )
+    )
   );
   const selectedReportIds = $derived(
     selectedItems
@@ -136,13 +165,15 @@
     const a = action.search;
     const verdict = a.includes('dismissFlag')
       ? 'Dismissed'
-      : a.includes('accept')
-        ? acceptedVerdict
-        : a.includes('block')
-          ? 'Removed'
-          : formData.get('status') === 'Approved'
-            ? 'Approved'
-            : 'Rejected';
+      : a.includes('dismissFromQueue')
+        ? 'Dismissed, flag kept'
+        : a.includes('accept')
+          ? acceptedVerdict
+          : a.includes('block')
+            ? 'Removed'
+            : formData.get('status') === 'Approved'
+              ? 'Approved'
+              : 'Rejected';
     acted.set(key, verdict);
     return () => acted.delete(key);
   });
@@ -190,7 +221,16 @@
   </div>
 {/if}
 
-{#if form?.error}
+{#if form?.alreadyRemoved || form?.notMoved}
+  <div
+    class="mb-3 rounded-md border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-sm text-sky-200"
+    role="status"
+  >
+    {[form.alreadyRemoved, form.notMoved].filter(Boolean).join(' ')}
+  </div>
+{/if}
+
+{#if form?.error && form.ratedImageId == null}
   <div
     class="mb-3 rounded-md border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-200"
     role="alert"
@@ -207,6 +247,7 @@
   tagOptions={data.tagOptions}
   {itemKeys}
   {selected}
+  agentFilter={data.kind === 'reported' ? data.agentFilter : null}
 >
   {#snippet meta()}
     {#if reported}<LastWorked entity={ReportEntity.Image} />{/if}
@@ -216,12 +257,30 @@
 {#if data.view === 'csam'}
   {@const filteredUserId = data.kind === 'review' ? data.userId : null}
   <div class="mb-3 flex flex-wrap items-center gap-3 text-sm">
-    <CsamQueueTabs active="all" level={data.level} />
+    <QueueGroupTabs view="csam" active="all" level={data.level} />
     {#if filteredUserId}
       <span class="text-dark-2">
         One user's images (#{filteredUserId}).
         <a href={csamReportUrl(data.civitaiUrl, filteredUserId)} target="_blank" rel="noreferrer" class="link">Report page</a>
         · <a href={`/images/csam?by=user&level=${data.level}`} class="link">Back to users</a>
+      </span>
+    {/if}
+  </div>
+{/if}
+
+{#if data.view === 'poi'}
+  {@const filteredModel = data.kind === 'review' ? data.model : null}
+  <div class="mb-3 flex flex-wrap items-center gap-3 text-sm">
+    <QueueGroupTabs view="poi" active="all" level={data.level} />
+    {#if filteredModel}
+      <span class="text-dark-2">
+        {#if filteredModel.id === 'none'}
+          Images with no linked model.
+        {:else}
+          Images made with
+          <a href={modelLookupUrl(filteredModel.id)} class="link">{filteredModel.name ?? `model #${filteredModel.id}`}</a>.
+        {/if}
+        <a href={`/images/poi?by=model&level=${data.level}`} class="link">Back to models</a>
       </span>
     {/if}
   </div>
@@ -249,8 +308,15 @@
   userId: number;
   username: string | null;
   profilePicture?: boolean | null;
+  ownerAskedReview?: boolean;
   capture?: FeedbackCaptureStamp | null;
+  modelRestricted: boolean;
+  coverOf?: { songId: number; title: string | null } | null;
 })}
+  {#if item.coverOf}
+    <!-- A song's cover reviewed on its own: the song it belongs to is one click away. -->
+    <a href={imageLookupUrl(item.coverOf.songId)} class="link w-fit text-xs">{coverOfSongLabel(item.coverOf)}</a>
+  {/if}
   {#if item.capture}
     <!-- A capture's owner is a system account and its reporter is not its subject: never a profile. -->
     <div class="truncate text-xs text-muted-foreground">
@@ -278,13 +344,18 @@
     {#if item.profilePicture}
       <Badge class="shrink-0 bg-indigo-500/15 text-indigo-400">Avatar</Badge>
     {/if}
+    {#if item.ownerAskedReview}
+      <Badge class="shrink-0 bg-amber-500/15 text-amber-400">Owner asked for review</Badge>
+    {/if}
   </div>
   {/if}
+  <MatureRestrictedBadge restricted={item.modelRestricted} />
 {/snippet}
 
 <!-- Accept / Remove for the review queues, Unaction / Remove for the reported one. A `reportId`
      couples the report status (accept → Unactioned, block → Actioned). `minor` adds the "Accept +
-     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side). -->
+     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
+     except on an R+ image its owner flagged, where only "Accept + clear minor" is offered. -->
 <!-- When the image is a Model3D's @unique thumbnail: link the parent + one-click unpublish it. -->
 {#snippet model3dAffordance(item: { model3d: { id: number; name: string; status: string } | null })}
   {#if item.model3d}
@@ -350,27 +421,31 @@
       {@render userHeader(item)}
       {#if data.view === 'minor'}
         <div class="flex flex-col gap-1.5">
-          <div class="flex flex-wrap gap-1">
-            <Badge
-              class={item.minor
-                ? 'bg-rose-500/15 text-rose-500'
-                : 'bg-emerald-500/15 text-emerald-500'}
-            >
-              {item.minor ? 'Minor' : 'Not minor'}
-            </Badge>
-            {#if item.acceptableMinor}
-              <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>
+          {#if !item.restricted}
+            <div class="flex flex-wrap gap-1">
+              <Badge
+                class={item.minor
+                  ? 'bg-rose-500/15 text-rose-500'
+                  : 'bg-emerald-500/15 text-emerald-500'}
+              >
+                {item.minor ? 'Minor' : 'Not minor'}
+              </Badge>
+              {#if item.acceptableMinor}
+                <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>
+              {/if}
+            </div>
+            {#if item.promptHighlight.hasHighlights}
+              <PromptHighlight result={item.promptHighlight} />
             {/if}
-          </div>
-          {#if item.promptHighlight.hasHighlights}
-            <PromptHighlight result={item.promptHighlight} />
           {/if}
           <ReviewActions {item} minorQueue verdict={verdictOf(item)} {selected} {submit} />
         </div>
       {:else}
         <div class="flex flex-col gap-1.5">
-          <Badge class="w-fit bg-fuchsia-500/15 text-fuchsia-400">Remix source — prompt flagged</Badge>
-          <PromptHighlight result={item.promptHighlight} />
+          {#if !item.restricted}
+            <Badge class="w-fit bg-fuchsia-500/15 text-fuchsia-400">Remix source — prompt flagged</Badge>
+            <PromptHighlight result={item.promptHighlight} />
+          {/if}
           <ReviewActions {item} verdict={verdictOf(item)} {selected} {submit} />
         </div>
       {/if}
@@ -392,7 +467,16 @@
       {@render userHeader(item)}
       <div class="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <span class="font-semibold text-amber-400">{item.report.reason}</span>
+          {#if !item.restricted}<span class="font-semibold text-amber-400">{item.report.reason}</span>{/if}
+          {#if item.removed}
+            <Badge
+              class="bg-muted"
+              title={removedTitle(item)}>Removed</Badge
+            >
+          {/if}
+          {#if item.deleteRequested}
+            <Badge class="shrink-0 bg-red-500/15 text-red-400" title="Its owner deleted it; it is kept until its child-safety review is complete">Deletion requested</Badge>
+          {/if}
           {#if item.report.count > 0}
             <span class="shrink-0 text-muted-foreground">+{item.report.count} others</span>
           {/if}
@@ -405,14 +489,17 @@
           >
             {item.report.username ?? `[deleted] #${item.report.userId}`}
           </a>
+          {#if item.report.agentFiled}<AgentBadge />{/if}
           · {new Date(item.report.createdAt).toLocaleDateString()}
         </div>
-        {#each reportDetailEntries(item.report.details) as [k, v] (k)}
-          <p class="mt-1 text-muted-foreground/90">
-            <span class="font-semibold">{formatEnum(k)}:</span>
-            {v}
-          </p>
-        {/each}
+        {#if !item.restricted}
+          {#each reportDetailEntries(item.report.details) as [k, v] (k)}
+            <p class="mt-1 text-muted-foreground/90">
+              <span class="font-semibold">{formatEnum(k)}:</span>
+              {v}
+            </p>
+          {/each}
+        {/if}
       </div>
       {@const placementId = reportedPlacementId(item.report.details, item.report.reason)}
       {#if canAct}
@@ -426,6 +513,11 @@
     {/snippet}
   </ImageQueueGrid>
 {:else if data.kind === 'appeal'}
+  {#if data.withheldCount > 0}
+    <p class="mb-3 text-sm text-dark-2" data-testid="appeals-withheld-count">
+      {withheldAppealsNote(data.withheldCount)}
+    </p>
+  {/if}
   <ImageQueueGrid
     items={data.items}
     civitaiUrl={data.civitaiUrl}
@@ -439,17 +531,19 @@
       <div class="flex flex-col gap-1.5 rounded-md border border-sky-500/30 bg-sky-500/5 p-2 text-xs">
         <div>
           <span class="font-semibold text-rose-400">Removed:</span>
-          {formatEnum(item.tosReason ?? item.blockedFor ?? 'TOS violation')}
+          {#if !item.restricted}{formatEnum(item.tosReason ?? item.blockedFor ?? 'TOS violation')}{/if}
           {#if item.removedAt}
             <span class="text-muted-foreground">
               · by {item.moderatorUsername ?? 'moderator'} · {fmt(item.removedAt)}
             </span>
           {/if}
         </div>
-        <div>
-          <span class="font-semibold text-sky-400">Appeal:</span>
-          <span class="text-muted-foreground/90">{item.appeal.message}</span>
-        </div>
+        {#if !item.restricted}
+          <div>
+            <span class="font-semibold text-sky-400">Appeal:</span>
+            <span class="text-muted-foreground/90">{item.appeal.message}</span>
+          </div>
+        {/if}
         <div class="text-muted-foreground">
           by
           <a
@@ -478,7 +572,11 @@
           </div>
         {/if}
       </div>
-      <AppealActions {item} verdict={verdictOf(item)} {selected} {messages} {drafts} {submit} />
+      {#if item.restricted}
+        <p class="text-xs text-dark-2">{WITHHELD_REFUSED}</p>
+      {:else}
+        <AppealActions {item} verdict={verdictOf(item)} {selected} {messages} {drafts} {submit} />
+      {/if}
       {@render model3dAffordance(item)}
       {@render appealHistory(item)}
     {/snippet}
@@ -495,7 +593,9 @@
   >
     {#snippet card(item)}
       {@render userHeader(item)}
-      {#if data.view === 'poi'}
+      {#if item.restricted}
+        <!-- Withheld: nothing that says why. -->
+      {:else if data.view === 'poi'}
         <div class="flex flex-wrap gap-1">
           <Badge class="bg-orange-500/15 text-orange-400">POI</Badge>
           {#each item.reviewTags as reviewTag (reviewTag.id)}
@@ -561,6 +661,7 @@
       <ReviewActions
         {item}
         dismissFlag={isFlagOnlyRemaining(item)}
+        dismissFromQueue={data.view === 'poi'}
         verdict={verdictOf(item)}
         {selected}
         {submit}
@@ -576,6 +677,7 @@
   {selected}
   imageIds={selectedImageIds}
   {verdictImageIds}
+  {verdictFlags}
   reportIds={selectedReportIds}
   submit={bulkSubmit}
   appeal={data.kind === 'appeal'}

@@ -72,7 +72,6 @@ vi.mock('~/server/services/model-com-face-recheck.service', async (importOrigina
 }));
 vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelVersionService>()),
-  bustPublicModelResponseCache: vi.fn(async () => undefined),
   bustMvCache: vi.fn(async () => undefined),
 }));
 vi.mock('~/server/redis/caches', async (importOriginal) => {
@@ -428,6 +427,8 @@ describe('applyModelContentChange — the auto-NSFW gate', () => {
       description: EXPANDED_HTML,
       alreadyNsfw: false,
       lockedProperties: [],
+      // Flag off in this file: the shipped list.
+      profanity: expect.objectContaining({ source: 'shipped', filter: expect.anything() }),
     });
   });
 

@@ -6,17 +6,18 @@ import type { CSSProperties, ReactNode } from 'react';
 import { memo, useEffect } from 'react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { RankChip } from '~/components/Events/Leaderboard/EventLeaderboard';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import type { RosterModalHat } from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
 import RosterHatsModal from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
 import type { RosterSort } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 import {
+  avatarHat,
   daysOnTeam,
   GOLD_TIER,
   hatTier,
   isNewMember,
   podiumHero,
-  showcaseHat,
   slotPlan,
 } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
@@ -48,12 +49,6 @@ export type RosterCardContext = {
 const SHELF_SLOTS = { narrow: 8, wide: 10 };
 // Podium mini row: 6 slots on a card 220px or wider, 4 below.
 const MINI_SLOTS = { narrow: 4, wide: 6 };
-
-const MEDALS: Record<number, { background: string; color: string }> = {
-  1: { background: 'linear-gradient(135deg, #ffe066, #f59f00)', color: '#2b1d00' },
-  2: { background: 'linear-gradient(135deg, #f1f3f5, #adb5bd)', color: '#212529' },
-  3: { background: 'linear-gradient(135deg, #f4a261, #b5651d)', color: '#2a1300' },
-};
 
 // The podium hero: wider than tall, so the three cards stay a card's height, not a poster's.
 const HERO = '!aspect-[5/4]';
@@ -91,24 +86,6 @@ function useLiveWhileVisible(topicId: string, onVisible: RosterCardContext['onVi
     return () => onVisible(topicId, false);
   }, [topicId, inView, onVisible]);
   return { ref, inView };
-}
-
-export function RankChip({ rank, className }: { rank: number; className?: string }) {
-  const medal = MEDALS[rank];
-  return (
-    <span
-      className={clsx(
-        'inline-flex h-[30px] min-w-[38px] items-center justify-center rounded-full px-2 text-sm font-extrabold tabular-nums',
-        !medal && 'border border-solid border-dark-4 bg-dark-5 text-white',
-        className
-      )}
-      style={medal}
-      data-testid="roster-rank"
-    >
-      <span className="opacity-55">#</span>
-      {rank}
-    </span>
-  );
 }
 
 export function NewBadge({ className }: { className?: string }) {
@@ -366,8 +343,7 @@ export const RosterShelfCard = memo(function RosterShelfCard({
 }) {
   const { ref, inView } = useLiveWhileVisible(item.topicId, ctx.onVisible);
   const hats = cardHats(item);
-  // During the showcase the avatar wears the member's showcase hat; otherwise the one they placed.
-  const avatarHat = isShowcaseLive(ctx.now) ? showcaseHat(hats) : hats.find((h) => h.worn);
+  const hat = avatarHat(hats, isShowcaseLive(ctx.now));
   const isNew = isNewMember(item.joinedAt, ctx.now, ctx.startDate);
 
   return (
@@ -389,7 +365,7 @@ export const RosterShelfCard = memo(function RosterShelfCard({
       <RankChip rank={rank} className="absolute right-3 top-3" />
       <div className="-mt-7 flex flex-col gap-3 px-3 pb-3">
         <div className="flex items-end gap-3">
-          <WearingAvatar item={item} size={56} hatUrl={avatarHat?.url} />
+          <WearingAvatar item={item} size={56} hatUrl={hat?.url} />
           <Username item={item} ctx={ctx} extra={isNew && <NewBadge />} />
         </div>
         {/* The score sits at the same height on every card; the shelf below varies. */}
@@ -440,7 +416,7 @@ export const RosterPodiumCard = memo(function RosterPodiumCard({
   className?: string;
 }) {
   const { ref, inView } = useLiveWhileVisible(item.topicId, ctx.onVisible);
-  const { hero, label, rest } = podiumHero(cardHats(item), isShowcaseLive(ctx.now));
+  const { hero, label, rest } = podiumHero(cardHats(item));
   const isNew = isNewMember(item.joinedAt, ctx.now, ctx.startDate);
 
   return (

@@ -196,6 +196,7 @@ const {
   getStickerPlacementCounts,
   getStickerPlacementsAndCounts,
   getStickerPlacementTracks,
+  sendHungOrnament,
 } = await import('~/server/services/sticker-placement.service');
 
 /**
@@ -327,6 +328,24 @@ describe('every guard refuses the mutation rather than filtering a listing', () 
 
     await expect(createStickerPlacement(placeInput)).rejects.toThrow(/do not own that sticker/);
     expect(holdPlacementEscrow).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Tree Farm ornament on an ordinary image', async () => {
+    // Ornaments hang on trees only (docs/features/holiday-tree-farm.md); they carry unlimited uses,
+    // so without this refusal an owned one goes on any image.
+    queryRaw
+      .mockResolvedValueOnce([
+        {
+          id: COSMETIC,
+          createdById: SELLER,
+          owned: true,
+          data: { event: 'treefarm2026', ornament: true },
+        },
+      ])
+      .mockResolvedValueOnce([{ spendable: null, unlimited: true }]);
+
+    await expect(createStickerPlacement(placeInput)).rejects.toThrow(/ornaments go on trees/);
+    expect(placementCreate).not.toHaveBeenCalled();
   });
 
   it('refuses when no uses are left, before charging anything', async () => {
@@ -921,6 +940,20 @@ describe("a placement counts toward the image's Buzz counter", () => {
 
     expect(updateEntityMetricDetached).not.toHaveBeenCalled();
   });
+
+  // The owner is waiting on the button; a slow Buzz call must not hold it.
+  it.each(['approve', 'decline'] as const)(
+    'hands the payout to the background on %s',
+    async (action) => {
+      givenApprovable();
+
+      await actOnStickerPlacement({ placementId: PLACEMENT, action, userId: OWNER });
+
+      expect(settlePlacement).toHaveBeenCalledWith(
+        expect.objectContaining({ placementId: PLACEMENT, payout: 'background' })
+      );
+    }
+  );
 });
 
 /**
@@ -1395,6 +1428,64 @@ describe('getPendingStickerPlacements paging', () => {
     expect(where.OR).toEqual([{ createdAt: { gt: createdAt } }, { createdAt, id: { gt: 2 } }]);
     expect(orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
     expect(take).toBe(3);
+  });
+});
+
+describe('sticker queues mark moving placements', () => {
+  const LEVELS = { domainLevels: allBrowsingLevelsFlag, viewerLevels: allBrowsingLevelsFlag };
+  const good = { cosmeticId: COSMETIC, x: 0.5, y: 0.5, scale: 0.2, rotation: 0 };
+  const moving = {
+    v: 2,
+    keys: [
+      { t: 0, x: 0.5, y: 0.5, s: 0.2, r: 0, o: 1, ease: 'linear' },
+      { t: 1000, x: 0.7, y: 0.5, s: 0.2, r: 0, o: 1, ease: 'linear' },
+    ],
+  };
+  const rows = [
+    { id: 1, track: moving },
+    { id: 2, track: null },
+    // Fails the track rules, so the player would never draw it.
+    { id: 3, track: { v: 2, keys: [] } },
+  ].map(({ id, track }) => ({
+    id,
+    targetId: IMAGE,
+    placerId: PLACER,
+    ownerId: OWNER,
+    status: 'pending',
+    amount: PRICE,
+    data: good,
+    track,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    expiresAt: null,
+    placer: { id: PLACER, username: 'someone', image: null },
+    owner: { id: OWNER, username: 'owner', image: null },
+  }));
+
+  beforeEach(() => {
+    placementFindMany.mockResolvedValue(rows);
+    imageFindMany.mockResolvedValue([]);
+  });
+
+  it('flags only a playable track, in the review queue', async () => {
+    const { items } = await getPendingStickerPlacements({ ownerId: OWNER, limit: 10, ...LEVELS });
+
+    expect(items.map(({ id, moving }) => [id, moving])).toEqual([
+      [1, true],
+      [2, false],
+      [3, false],
+    ]);
+    expect(items[0]).not.toHaveProperty('track');
+  });
+
+  it('flags only a playable track, in the placed list', async () => {
+    const items = await getMyStickerPlacements({ placerId: PLACER, ...LEVELS });
+
+    expect(items.map(({ id, moving }) => [id, moving])).toEqual([
+      [1, true],
+      [2, false],
+      [3, false],
+    ]);
+    expect(items[0]).not.toHaveProperty('track');
   });
 });
 
@@ -1912,6 +2003,10 @@ describe('getMyStickerPlacements', () => {
       poi: false,
       needsReview: null,
       acceptableMinor: false,
+      OR: [
+        { nsfwLevel: { notIn: [NsfwLevel.R, NsfwLevel.X, NsfwLevel.XXX, NsfwLevel.Blocked] } },
+        { modelRestricted: false },
+      ],
     });
   });
 
@@ -2788,5 +2883,47 @@ describe('a moving sticker is sized by its track, not by the pose it was sent wi
     });
 
     expect(placementCreate).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A hung ornament goes to everyone on the Tree Farm line: as the listing shows it to a non-party.
+describe('the live push of a hung ornament', () => {
+  it('sends the placement once, saying there is a note but never its text', () => {
+    const sent: unknown[] = [];
+    sendHungOrnament(
+      {
+        row: {
+          id: 41,
+          targetId: 4,
+          placerId: 7,
+          ownerId: 1,
+          status: 'approved',
+          amount: 0,
+          free: true,
+          createdAt: new Date('2026-12-10T00:00:00.000Z'),
+          data: {
+            cosmeticId: 9,
+            x: 0.5,
+            y: 0.5,
+            scale: 0.1,
+            rotation: 0,
+            comment: 'merry and bright',
+            waiver: 'event',
+          },
+        },
+        treeId: 3,
+        ornaments: 5,
+        full: false,
+        shipsAt: null,
+      },
+      (push) => void sent.push(push)
+    );
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toContain('merry and bright');
+    expect(sent[0]).toMatchObject({
+      treeId: 3,
+      ornaments: 5,
+      placement: { id: 41, imageId: 4, placerId: 7, status: 'approved', hasComment: true },
+    });
   });
 });

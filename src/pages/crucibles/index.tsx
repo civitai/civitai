@@ -1,6 +1,7 @@
 import { Button, Group, Stack, Text, Title } from '@mantine/core';
 import { IconPlus } from '@tabler/icons-react';
 import Link from 'next/link';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { CrucibleFiltersDropdown } from '~/components/Crucible/CrucibleFiltersDropdown';
@@ -8,18 +9,22 @@ import { CrucibleJudgeNextButton } from '~/components/Crucible/CrucibleJudgeNext
 import { CruciblesInfinite } from '~/components/Crucible/CruciblesInfinite';
 import { UserCrucibleWelcome } from '~/components/Crucible/UserCrucibleWelcome';
 import { FeaturedCrucibleHero } from '~/components/Crucible/FeaturedCrucibleHero';
+import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
 import { SortFilter } from '~/components/Filters/SortFilter';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
 import { env } from '~/env/client';
 import { useCrucibleFilters } from '~/components/Crucible/crucible.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 
 function CruciblesPage() {
   const filters = useCrucibleFilters();
   const currentUser = useCurrentUser();
+  const { semanticCrucibleSearch } = useFeatureFlags();
+  const query = useFeedSearchQuery();
 
   return (
     <>
@@ -62,12 +67,13 @@ function CruciblesPage() {
               Discover Crucibles
             </Text>
             <Group gap={8} wrap="nowrap">
-              <SortFilter type="crucibles" />
+              {/* Search results come in rank order, so a sort would do nothing. */}
+              {!(semanticCrucibleSearch && query) && <SortFilter type="crucibles" />}
               <CrucibleFiltersDropdown />
             </Group>
           </Group>
 
-          <CruciblesInfinite filters={filters} />
+          <CruciblesInfinite filters={{ ...filters, query }} />
         </Stack>
       </MasonryContainer>
     </>
@@ -80,4 +86,7 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-export default Page(CruciblesPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(CruciblesPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+});

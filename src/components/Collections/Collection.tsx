@@ -27,7 +27,6 @@ import {
   IconPhoto,
 } from '@tabler/icons-react';
 import { capitalize, truncate } from 'lodash-es';
-import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import type { CSSProperties } from 'react';
@@ -68,7 +67,7 @@ import { CollectionCollaboratorsSummary } from '~/components/Collections/Collect
 import { CollectionCategorySelect } from '~/components/Collections/components/CollectionCategorySelect';
 import { CollectionContextMenu } from '~/components/Collections/components/CollectionContextMenu';
 import { CollectionFollowAction } from '~/components/Collections/components/CollectionFollow';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { SortFilter } from '~/components/Filters';
 import { AdaptiveFiltersDropdown } from '~/components/Filters/AdaptiveFiltersDropdown';
@@ -94,9 +93,17 @@ import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingContro
 import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
 import { ToolMultiSelect } from '~/components/Tool/ToolMultiSelect';
 import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
+import { collectionFeedSpansLandscape } from '~/components/Collections/collection-feed.utils';
+import { FlagRaceHeader } from '~/components/HatTurf/FlagRace/FlagCountdown';
+import { FlagEnterButton } from '~/components/HatTurf/FlagRace/FlagEnterButton';
+import {
+  FlagRowProviders,
+  useCollectionFlagRace,
+  useFlagRow,
+} from '~/components/HatTurf/FlagRace/FlagRowProviders';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useIsContestBanned } from '~/hooks/useIsContestBanned';
+import { useIsParticipationBanned } from '~/hooks/useIsParticipationBanned';
 import { constants } from '~/server/common/constants';
 import type { ImageSort } from '~/server/common/enums';
 import { ArticleSort, ModelSort, PostSort } from '~/server/common/enums';
@@ -120,10 +127,6 @@ import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddo
 import { LegacyActionIcon } from '../LegacyActionIcon/LegacyActionIcon';
 import classes from './Collection.module.scss';
 import { isViewer } from '~/utils/is-viewer';
-
-const AddUserContentModal = dynamic(() =>
-  import('~/components/Collections/AddUserContentModal').then((x) => x.AddUserContentModal)
-);
 
 const ModelCollection = ({
   collection,
@@ -189,7 +192,11 @@ const ModelCollection = ({
           items.push({
             key: 'remove-from-collection',
             component: (
-              <RemoveFromCollectionMenuItem collectionId={collection.id} itemId={data.id} />
+              <RemoveFromCollectionMenuItem
+                collectionId={collection.id}
+                itemId={data.id}
+                type={CollectionType.Model}
+              />
             ),
           });
         }
@@ -251,6 +258,7 @@ const ImageCollection = ({
   const period = query.period ?? MetricTimeframe.AllTime;
   const updateCollectionCoverImage = useUpdateCollectionCoverImage();
   const currentUser = useCurrentUser();
+  const flagRow = useFlagRow(useCollectionFlagRace(collection.id), { past: true });
 
   const [toolSearchOpened, setToolSearchOpened] = useState(false);
 
@@ -321,7 +329,11 @@ const ImageCollection = ({
         return (
           <>
             {canRemove && (
-              <RemoveFromCollectionMenuItem collectionId={collection.id} itemId={image.id} />
+              <RemoveFromCollectionMenuItem
+                collectionId={collection.id}
+                itemId={image.id}
+                type={CollectionType.Image}
+              />
             )}
           </>
         );
@@ -329,6 +341,12 @@ const ImageCollection = ({
     >
       <Stack gap="xs">
         <IsClient>
+          {flagRow && (
+            <Group justify="space-between" gap="xs">
+              <FlagRaceHeader summary={flagRow.summary} />
+              <FlagEnterButton event={flagRow.event} />
+            </Group>
+          )}
           {!isContestCollection && (
             <>
               <Group justify="flex-end" gap={4}>
@@ -390,12 +408,22 @@ const ImageCollection = ({
               hideReactions: contestCollectionReactionsHidden(collection),
             }}
           >
-            <ImagesInfinite
-              filters={filters}
-              disableStoreFilters
-              collectionId={collection.id}
-              hideHatTurf={collectionHidesHatTurf(collection)}
-            />
+            <FlagRowProviders row={flagRow}>
+              <ImagesInfinite
+                filters={filters}
+                disableStoreFilters
+                collectionId={collection.id}
+                landscapeSpan={collectionFeedSpansLandscape(collection)}
+                songListName={collection.name}
+                hideHatTurf={collectionHidesHatTurf(collection)}
+                emptyMessage={
+                  collection.type === CollectionType.Music &&
+                  collection.mode === CollectionMode.Bookmark
+                    ? 'Songs you like will appear here. Tap the heart on a song to add it.'
+                    : undefined
+                }
+              />
+            </FlagRowProviders>
           </ReactionSettingsProvider>
         </IsClient>
       </Stack>
@@ -550,7 +578,7 @@ export function Collection({
   const router = useRouter();
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
-  const isContestBanned = useIsContestBanned();
+  const isParticipationBanned = useIsParticipationBanned();
   const { userBrowsingLevel } = useBrowsingLevelContext();
   const { collection, permissions, collaborators, pendingReviewCount, isLoading } =
     useCollection(collectionId);
@@ -829,16 +857,21 @@ export function Collection({
                         [CollectionType.Image, CollectionType.Post].some(
                           (x) => x === collection.type
                         ) ? (
-                          <HoverCard width={300} disabled={!isContestBanned} withArrow withinPortal>
+                          <HoverCard
+                            width={300}
+                            disabled={!isParticipationBanned}
+                            withArrow
+                            withinPortal
+                          >
                             <HoverCard.Target>
                               {/* Required div to display hovercard even when button is disabled */}
                               <div>
                                 <Button
                                   color="blue"
                                   radius="xl"
-                                  disabled={isContestBanned}
+                                  disabled={isParticipationBanned}
                                   onClick={() => {
-                                    if (isContestBanned) {
+                                    if (isParticipationBanned) {
                                       return;
                                     }
 
@@ -848,12 +881,14 @@ export function Collection({
                                     ) {
                                       router.push(`/posts/create?collectionId=${collection.id}`);
                                     } else {
-                                      dialogStore.trigger({
-                                        component: AddUserContentModal,
-                                        props: {
+                                      openDialog(
+                                        () =>
+                                          import('~/components/Collections/AddUserContentModal'),
+                                        'AddUserContentModal',
+                                        {
                                           collectionId: collection.id,
-                                        },
-                                      });
+                                        }
+                                      );
                                     }
                                   }}
                                 >
@@ -862,7 +897,7 @@ export function Collection({
                               </div>
                             </HoverCard.Target>
                             <HoverCard.Dropdown px="md" py={8}>
-                              {isContestBanned && (
+                              {isParticipationBanned && (
                                 <Text>
                                   Due to breaking the rules in the past, you are ineligible for
                                   participation in this event.
@@ -883,10 +918,11 @@ export function Collection({
                                   ) {
                                     router.push(`/posts/create?collectionId=${collection.id}`);
                                   } else {
-                                    dialogStore.trigger({
-                                      component: AddUserContentModal,
-                                      props: { collectionId: collection.id },
-                                    });
+                                    openDialog(
+                                      () => import('~/components/Collections/AddUserContentModal'),
+                                      'AddUserContentModal',
+                                      { collectionId: collection.id }
+                                    );
                                   }
                                 }}
                               >
@@ -907,12 +943,14 @@ export function Collection({
                                     if (!!metadata.existingEntriesDisabled) {
                                       router.push(`/posts/create?collectionId=${collection.id}`);
                                     } else {
-                                      dialogStore.trigger({
-                                        component: AddUserContentModal,
-                                        props: {
+                                      openDialog(
+                                        () =>
+                                          import('~/components/Collections/AddUserContentModal'),
+                                        'AddUserContentModal',
+                                        {
                                           collectionId: collection.id,
-                                        },
-                                      });
+                                        }
+                                      );
                                     }
                                   }}
                                 >
@@ -1057,9 +1095,12 @@ export function Collection({
                     {collection && collectionType === CollectionType.Model && (
                       <ModelCollection collection={collection} permissions={permissions} />
                     )}
-                    {collection && collectionType === CollectionType.Image && (
-                      <ImageCollection collection={collection} permissions={permissions} />
-                    )}
+                    {/* A playlist's songs are images: the same feed, which plays them as a list. */}
+                    {collection &&
+                      (collectionType === CollectionType.Image ||
+                        collectionType === CollectionType.Music) && (
+                        <ImageCollection collection={collection} permissions={permissions} />
+                      )}
                     {collection && collectionType === CollectionType.Post && (
                       <PostCollection collection={collection} />
                     )}

@@ -1,8 +1,10 @@
 import { sql } from '@civitai/db/kysely';
+import { isAgentReporter, type AgentReportWhere } from './agent-reporters';
 import { dbRead } from './db';
+import { listWithheldIds, withheldRow } from './retracted-media';
 import { getClickhouse } from './clickhouse';
 import { takePage } from './keyset-page';
-import { getFlagClearHolds, holdMarkerState, type FlagClearHoldLeg } from './csam-flag-clear';
+import { getFlagClearHolds, type FlagClearHoldLeg } from './csam-flag-clear';
 import {
   imagesVersion,
   imageVersion,
@@ -12,9 +14,18 @@ import {
   type SetAsideState,
 } from './csam-queue-set-aside';
 import { outOfCsamQueuePending as outOfPending } from '@civitai/db-queries/csam-queue';
+import { pendingDeleteQueued } from '@civitai/db-queries/pending-deletes';
+import {
+  minorRuledSql,
+  OWNER_ACTOR,
+  OWNER_MINOR_FLAG_ACTIVITY,
+  OWNER_MINOR_REVIEW_ACTIVITY,
+  ownerSelfFlagUnruledSql,
+} from '@civitai/shared/minor-review-activity';
 import type { MediaType } from '$lib/media/edge-url';
 import { FLAG_KEPT_THROUGH_BLOCK, type ImageReviewType } from '$lib/image-review';
 import { DEFAULT_REPORT_REASONS } from '$lib/reports';
+import { onHeldTabText, songAppealImages } from './audio-review-count';
 import {
   FEEDBACK_CAPTURE_METADATA_KEY,
   FEEDBACK_CAPTURE_OWNER_ID,
@@ -35,16 +46,20 @@ export type ImageReviewItem = {
   ingestion: string;
   minor: boolean;
   poi: boolean;
+  modelRestricted: boolean;
   acceptableMinor: boolean;
   ruleReason: string | null;
   ruleId: number | null;
   profilePicture: boolean | null;
+  /** The owner asked for a review of the minor flag, or set it themselves, since a moderator last ruled on it. */
+  ownerAskedReview: boolean;
+  /** Plain accept is refused: see `ownerSelfFlagUnruledSql`. */
+  ownerSelfFlagged: boolean;
   prompt: string | null;
   negativePrompt: string | null;
   createdAt: Date;
   userId: number;
   username: string | null;
-  userImage: string | null;
   postId: number | null;
   postTitle: string | null;
   entityType: string | null;
@@ -79,6 +94,7 @@ export async function getImageReviewQueue({
   excludedTagIds,
   browsingLevel,
   userId,
+  modelId,
   capturesOnly,
   cursor,
   limit,
@@ -89,6 +105,8 @@ export async function getImageReviewQueue({
   browsingLevel: number;
   /** One owner's images only. */
   userId?: number;
+  /** Images made with any version of this model only; `'none'`, images with no model resource. */
+  modelId?: number | 'none';
   /** Feedback page captures only. */
   capturesOnly?: boolean;
   cursor?: number;
@@ -127,16 +145,37 @@ export async function getImageReviewQueue({
       'i.ingestion',
       'i.minor',
       'i.poi',
+      'i.modelRestricted',
       'i.acceptableMinor',
       sql<string | null>`i.metadata ->> 'ruleReason'`.as('ruleReason'),
       sql<number | null>`(i.metadata ->> 'ruleId')::int`.as('ruleId'),
       sql<boolean | null>`(i.metadata ->> 'profilePicture')::boolean`.as('profilePicture'),
+      // A minor-queue accept always logs a ruling, so an owner's request or own flag newer than every
+      // ruling is one no moderator has ruled on yet. Only the minor queue takes these.
+      (needsReview === 'minor'
+        ? sql<boolean>`EXISTS (
+        SELECT 1 FROM "ModActivity" req
+        WHERE req."entityType" = 'image' AND req."entityId" = i.id
+          AND (req.activity = ${OWNER_MINOR_REVIEW_ACTIVITY}
+            OR (req.activity = ${OWNER_MINOR_FLAG_ACTIVITY} AND req.details->>'by' = ${OWNER_ACTOR}))
+          AND NOT EXISTS (
+            SELECT 1 FROM "ModActivity" ruled
+            WHERE ruled."entityType" = 'image' AND ruled."entityId" = i.id
+              AND ${sql.raw(minorRuledSql('ruled'))}
+              AND ruled."createdAt" >= req."createdAt"
+          )
+      )`
+        : sql<boolean>`false`
+      ).as('ownerAskedReview'),
+      (needsReview === 'minor'
+        ? sql<boolean>`${sql.raw(ownerSelfFlagUnruledSql('i'))}`
+        : sql<boolean>`false`
+      ).as('ownerSelfFlagged'),
       sql<string | null>`i.meta ->> 'prompt'`.as('prompt'),
       sql<string | null>`i.meta ->> 'negativePrompt'`.as('negativePrompt'),
       'i.createdAt',
       'i.userId',
       'u.username',
-      'u.image as userImage',
       'i.postId',
       'p.title as postTitle',
       'ic.entityType',
@@ -149,11 +188,7 @@ export async function getImageReviewQueue({
       captureStampInt('reporterId').as('captureReporterId'),
       'cr.username as captureReporterUsername',
     ])
-    // needsReview + ingestion equality drives the Image_needsReview_index partial index. The bit-op
-    // browsing-level test and the correlated tag EXISTS/NOT EXISTS subqueries stay as sql fragments.
-    .where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
-    .where('i.needsReview', '=', needsReview)
-    .where('i.ingestion', 'in', reviewQueueIngestion(needsReview))
+    .where(inReviewQueue(needsReview, browsingLevel))
     .$if(!!tagIds?.length, (qb) =>
       qb.where(
         sql<boolean>`EXISTS (SELECT 1 FROM "TagsOnImageDetails" toi WHERE toi."imageId" = i.id AND toi."tagId" IN (${sql.join(
@@ -169,6 +204,9 @@ export async function getImageReviewQueue({
       )
     )
     .$if(userId != null, (qb) => qb.where('i.userId', '=', userId!))
+    .$if(modelId != null, (qb) =>
+      qb.where(modelId === 'none' ? NO_MODEL_RESOURCE : madeWithModel(modelId!))
+    )
     .$if(!!capturesOnly, (qb) => qb.where('i.userId', '=', FEEDBACK_CAPTURE_OWNER_ID))
     .$if(setAside != null, (qb) => qb.where(sql<boolean>`not ${setAsideCounts('i', setAside!)}`))
     .$if(cursor != null, (qb) => qb.where('i.id', '<', cursor!))
@@ -210,6 +248,90 @@ export async function getImageReviewQueue({
   };
 }
 
+/** Which images a review queue lists, for an `Image as i`: one fragment, so the by-model counts
+ *  cannot drift from the grid they link to. needsReview + ingestion drive `Image_needsReview_index`. */
+function inReviewQueue(needsReview: ImageReviewType, browsingLevel: number) {
+  return sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)
+    AND i."needsReview" = ${needsReview}
+    AND i.ingestion IN (${sql.join(reviewQueueIngestion(needsReview))})
+    ${
+      // Audio review's Held tab decides these; the CSAM flag is not one it decides.
+      needsReview === FLAG_KEPT_THROUGH_BLOCK ? sql`` : sql`AND NOT ${sql.raw(onHeldTabText('i'))}`
+    }`;
+}
+
+const madeWithModel = (modelId: number) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "ImageResourceNew" ir JOIN "ModelVersion" mv ON mv.id = ir."modelVersionId"
+    WHERE ir."imageId" = i.id AND mv."modelId" = ${modelId})`;
+const NO_MODEL_RESOURCE = sql<boolean>`NOT EXISTS (SELECT 1 FROM "ImageResourceNew" ir WHERE ir."imageId" = i.id)`;
+
+export const REVIEW_QUEUE_MODEL_LIMIT = 500;
+
+export type ReviewQueueModel = {
+  modelId: number;
+  name: string;
+  type: string;
+  /** The model itself is flagged as depicting a real person. */
+  poi: boolean;
+  images: number;
+  latestImageId: number;
+};
+
+/**
+ * One review queue as one row per model its images were made with, PoI-flagged models first. An image
+ * made with several models counts under each. `unlinked` is the images with no model resource at all
+ * (flagged by their prompt, tags or a bounty). The filters are `getImageReviewQueue`'s, so a row's
+ * count is what its `modelId` view lists.
+ */
+export async function getReviewQueueByModel({
+  needsReview,
+  browsingLevel,
+}: {
+  needsReview: ImageReviewType;
+  browsingLevel: number;
+}): Promise<{ models: ReviewQueueModel[]; unlinked: number; truncated: boolean }> {
+  const inQueue = dbRead.selectFrom('Image as i').where(inReviewQueue(needsReview, browsingLevel));
+  const [rows, unlinked] = await Promise.all([
+    inQueue
+      .innerJoin('ImageResourceNew as ir', 'ir.imageId', 'i.id')
+      .innerJoin('ModelVersion as mv', 'mv.id', 'ir.modelVersionId')
+      .innerJoin('Model as m', 'm.id', 'mv.modelId')
+      .select([
+        'm.id as modelId',
+        'm.name',
+        'm.type',
+        'm.poi',
+        sql<number>`count(DISTINCT i.id)::int`.as('images'),
+        sql<number>`max(i.id)`.as('latestImageId'),
+      ])
+      .groupBy('m.id')
+      .orderBy('m.poi', 'desc')
+      .orderBy('images', 'desc')
+      .orderBy('m.id')
+      .limit(REVIEW_QUEUE_MODEL_LIMIT + 1)
+      .execute(),
+    inQueue
+      .where(NO_MODEL_RESOURCE)
+      .select(sql<number>`count(*)::int`.as('count'))
+      .executeTakeFirstOrThrow(),
+  ]);
+  return {
+    models: rows.slice(0, REVIEW_QUEUE_MODEL_LIMIT),
+    unlinked: unlinked.count,
+    truncated: rows.length > REVIEW_QUEUE_MODEL_LIMIT,
+  };
+}
+
+/** The name of the model a `modelId` view is filtered to; null when there is no such model. */
+export async function getModelName(modelId: number): Promise<string | null> {
+  const row = await dbRead
+    .selectFrom('Model')
+    .select('name')
+    .where('id', '=', modelId)
+    .executeTakeFirst();
+  return row?.name ?? null;
+}
+
 export async function getModerationRuleDefinitions(
   ruleIds: number[]
 ): Promise<Record<number, unknown>> {
@@ -246,9 +368,7 @@ function reviewQueueIngestion(needsReview: ImageReviewType): ('Scanned' | 'Block
 
 export const CSAM_QUEUE_USER_LIMIT = 500;
 
-/** A hold leg, except that `evidenceHold` read without the marker view holds EVERY user, so it says
- *  the status is unknown rather than that this user is on a hold. */
-export type CsamQueueHoldReason = FlagClearHoldLeg | 'evidenceHoldUnknown';
+export type CsamQueueHoldReason = FlagClearHoldLeg;
 
 export type CsamQueueUser = {
   userId: number;
@@ -338,7 +458,7 @@ export async function getCsamQueueByUser({
       : null;
 
   const none = userIds.length === 0;
-  const [users, reports, removed, holds, marker] = await Promise.all([
+  const [users, reports, removed, holds] = await Promise.all([
     none
       ? []
       : dbRead.selectFrom('User').select(['id', 'username']).where('id', 'in', userIds).execute(),
@@ -368,12 +488,7 @@ export async function getCsamQueueByUser({
           .groupBy('i.userId')
           .execute(),
     getFlagClearHolds(userIds),
-    holdMarkerState(dbRead),
   ]);
-  const reasons = (legs: FlagClearHoldLeg[] = []): CsamQueueHoldReason[] =>
-    marker === 'view'
-      ? legs
-      : legs.map((leg) => (leg === 'evidenceHold' ? 'evidenceHoldUnknown' : leg));
   const removedByUser = new Map(removed.map((r) => [r.userId, r]));
   const usernames = new Map(users.map((u) => [u.id, u.username]));
   const reportsByUser = new Map(reports.map((r) => [r.userId, r]));
@@ -392,7 +507,7 @@ export async function getCsamQueueByUser({
         : reportsByUser.get(g.userId)?.reportSentAt ?? null,
       latestSentImageReportId: reportsByUser.get(g.userId)?.latestSentImageReportId ?? null,
       reported: isFeedbackCaptureOwner(g.userId) ? g.captureReported : reportsByUser.has(g.userId),
-      heldBy: reasons(holds.get(g.userId)),
+      heldBy: holds.get(g.userId) ?? [],
       capture: capture(g),
     })),
     truncated,
@@ -413,6 +528,12 @@ export async function getImageReviewCounts(): Promise<Record<string, number>> {
     )
     .where('needsReview', 'is not', null)
     .where('needsReview', '!=', 'appeal')
+    // Counted as their queues list them: songs and own covers are Audio review's Held tab's.
+    .where(
+      sql<boolean>`("needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} OR NOT ${sql.raw(
+        onHeldTabText('"Image"')
+      )})`
+    )
     .where((eb) =>
       eb.or([
         eb('ingestion', '=', 'Scanned'),
@@ -434,8 +555,17 @@ export type ReportedImageItem = {
   needsReview: string | null;
   minor: boolean;
   poi: boolean;
+  modelRestricted: boolean;
+  /** Removed already (`ingestion` Blocked): its report can only be closed, not acted on again. Not
+   *  `ingestion` itself, which the queue page reads as a review-queue card's. */
+  removed: boolean;
+  blockedFor: string | null;
+  /** Blocked by an automated moderation rule, which a report verdict may still lift. */
+  ruleBlocked: boolean;
   userId: number;
   username: string | null;
+  /** Its owner deleted it while a child-safety case held it; it goes once every such case closes. */
+  deleteRequested: boolean;
   report: {
     id: number;
     reason: string;
@@ -445,8 +575,20 @@ export type ReportedImageItem = {
     createdAt: Date;
     username: string | null;
     userId: number;
+    agentFiled: boolean;
   };
 };
+
+/** Image `alias` was blocked by an automated moderation rule (one that blocks, or is gone), which a
+ *  report verdict may still lift. Not for a row the account deletion parked. */
+export const ruleBlockedSql = (alias: string) =>
+  sql<boolean>`(${sql.ref(
+    `${alias}.metadata`
+  )} -> 'ruleId') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "ModerationRule" mr WHERE mr.id::text = ${sql.ref(
+    `${alias}.metadata`
+  )}->>'ruleId' AND mr.action <> 'Block' AND NOT EXISTS (SELECT 1 FROM "ModerationRuleVersion" v WHERE v."ruleId" = mr.id AND v.action = 'Block')) AND (${sql.ref(
+    `${alias}.metadata`
+  )} -> 'accountDeletionPriorIngestion') IS NULL`;
 
 // One row PER report (an image with N pending reports appears N times). Ordered by report.id ASC needs the
 // `Report_pending_id_idx` partial index, or it seq-scans ~400k pending rows.
@@ -455,56 +597,81 @@ export async function getReportedImageQueue({
   cursor,
   limit,
   reportId,
+  agents,
 }: {
   browsingLevel: number;
   cursor?: number;
   limit: number;
+  /** Only, or all but, the reports agent accounts filed. Applied before the limit, so the cursor holds. */
+  agents?: AgentReportWhere;
   /** One report, whatever its status or rating — what `reportActionPath` links to from User Lookup and
    *  the hand-off panels. Without it a link to a ruled report landed on an unrelated Pending list. */
   reportId?: number;
 }): Promise<{ items: ReportedImageItem[]; nextCursor?: number }> {
-  const fetched = await dbRead
-    .selectFrom('Image as i')
-    .innerJoin('User as u', 'u.id', 'i.userId')
-    .innerJoin('ImageReport as imgr', 'imgr.imageId', 'i.id')
-    .innerJoin('Report as r', 'r.id', 'imgr.reportId')
-    .innerJoin('User as ru', 'ru.id', 'r.userId')
-    .select([
-      'i.id',
-      'i.url',
-      'i.nsfwLevel',
-      'i.width',
-      'i.height',
-      'i.type',
-      'i.needsReview',
-      'i.minor',
-      'i.poi',
-      'i.userId',
-      'u.username',
-      'r.id as reportId',
-      'r.reason as reportReason',
-      'r.status as reportStatus',
-      'r.details as reportDetails',
-      'r.createdAt as reportCreatedAt',
-      sql<number>`coalesce(array_length(r."alsoReportedBy", 1), 0)`.as('reportCount'),
-      'ru.username as reportUsername',
-      'ru.id as reportUserId',
-    ])
-    .$if(reportId != null, (qb) => qb.where('r.id', '=', reportId!))
-    .$if(reportId == null, (qb) =>
-      qb
-        .where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
-        .where('r.status', '=', 'Pending')
-        // The reasons the Reports badge counts (`report:image`), so the badge and this grid are one
-        // number. Today it removes nothing: Automated reports are filed for other entity types.
-        .where('r.reason', 'in', DEFAULT_REPORT_REASONS)
-    )
+  const deleteRequested = pendingDeleteQueued('Image', sql.ref('i.id'), { ownerAsked: true });
+  const base = () =>
+    dbRead
+      .selectFrom('Image as i')
+      .innerJoin('User as u', 'u.id', 'i.userId')
+      .innerJoin('ImageReport as imgr', 'imgr.imageId', 'i.id')
+      .innerJoin('Report as r', 'r.id', 'imgr.reportId')
+      .innerJoin('User as ru', 'ru.id', 'r.userId')
+      .select([
+        'i.id',
+        'i.url',
+        'i.nsfwLevel',
+        'i.width',
+        'i.height',
+        'i.type',
+        'i.needsReview',
+        'i.minor',
+        'i.poi',
+        'i.modelRestricted',
+        'i.ingestion',
+        'i.blockedFor',
+        ruleBlockedSql('i').as('ruleBlocked'),
+        'i.userId',
+        'u.username',
+        'r.id as reportId',
+        'r.reason as reportReason',
+        'r.status as reportStatus',
+        'r.details as reportDetails',
+        'r.createdAt as reportCreatedAt',
+        sql<number>`coalesce(array_length(r."alsoReportedBy", 1), 0)`.as('reportCount'),
+        'ru.username as reportUsername',
+        'ru.id as reportUserId',
+        deleteRequested.as('deleteRequested'),
+      ])
+      .$if(reportId != null, (qb) => qb.where('r.id', '=', reportId!))
+      .$if(reportId == null, (qb) =>
+        qb
+          .where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
+          .where('r.status', '=', 'Pending')
+          // The reasons the Reports badge counts (`report:image`), so the badge and this grid are one
+          // number. Today it removes nothing: Automated reports are filed for other entity types.
+          .where('r.reason', 'in', DEFAULT_REPORT_REASONS)
+          // Songs are judged in Audio review (`/audio-review`). Before the limit, so the cursor holds.
+          // A `?report=` deep link is not narrowed: it opens the one report it names, a song's too.
+          .where('i.type', '<>', 'audio')
+      )
+      .$if(agents != null, (qb) =>
+        qb.where('r.userId', agents!.mode === 'only' ? 'in' : 'not in', agents!.ids)
+      )
+      .orderBy('r.id', 'asc');
+
+  // Reports on an image its owner deleted come first: it is kept only until its review is done. Up
+  // to `limit` of them head page one and are left out of every page, so the cursor still runs on
+  // report id alone and any beyond them stay in report order.
+  const first = reportId == null ? await base().where(deleteRequested).limit(limit).execute() : [];
+  const firstIds = first.map((r) => r.reportId);
+  const fetched = await base()
+    .$if(firstIds.length > 0, (qb) => qb.where('r.id', 'not in', firstIds))
     .$if(cursor != null, (qb) => qb.where('r.id', '>', cursor!))
-    .orderBy('r.id', 'asc')
     .limit(limit + 1)
     .execute();
 
-  const { items: rows, nextCursor } = takePage(fetched, limit, (r) => r.reportId);
+  const { items: page, nextCursor } = takePage(fetched, limit, (r) => r.reportId);
+  const rows = cursor == null ? [...first, ...page] : page;
 
   const items: ReportedImageItem[] = rows.map((r) => ({
     id: r.id,
@@ -516,8 +683,13 @@ export async function getReportedImageQueue({
     needsReview: r.needsReview,
     minor: r.minor,
     poi: r.poi,
+    modelRestricted: r.modelRestricted,
+    removed: r.ingestion === 'Blocked',
+    blockedFor: r.blockedFor,
+    ruleBlocked: !!r.ruleBlocked,
     userId: r.userId,
     username: r.username,
+    deleteRequested: r.deleteRequested,
     report: {
       id: r.reportId,
       reason: String(r.reportReason),
@@ -527,6 +699,7 @@ export async function getReportedImageQueue({
       createdAt: r.reportCreatedAt,
       username: r.reportUsername,
       userId: r.reportUserId,
+      agentFiled: isAgentReporter(r.reportUserId),
     },
   }));
   return { items, nextCursor };
@@ -548,10 +721,14 @@ export type AppealImageItem = {
   nsfwLevel: number;
   width: number | null;
   height: number | null;
-  type: MediaType;
+  type: MediaType | null;
+  /** Withheld from this moderator by the media access rule (`restrictedImageIds`): served with
+   *  `withheldRow` in place of its fields. */
+  restricted: boolean;
   needsReview: string | null;
   minor: boolean;
   poi: boolean;
+  modelRestricted: boolean;
   blockedFor: string | null;
   userId: number;
   username: string | null;
@@ -567,11 +744,19 @@ export async function getAppealImageQueue({
   browsingLevel,
   cursor,
   limit,
+  csamReview,
+  songs,
 }: {
   browsingLevel: number;
   cursor?: number;
   limit: number;
-}): Promise<{ items: AppealImageItem[]; nextCursor?: number }> {
+  csamReview: boolean;
+  /** Pending appeals of songs and their own covers (`songAppealImages`) are decided on Audio
+   *  review's Appeals tab: `exclude` leaves them out (the image Appeals queue), `only` lists just
+   *  those. A song or cover left flagged with no Pending appeal stays in the image queue, whose
+   *  resolve clears the flag. */
+  songs?: 'only' | 'exclude';
+}): Promise<{ items: AppealImageItem[]; withheldCount: number; nextCursor?: number }> {
   const fetched = await dbRead
     .selectFrom('Image as i')
     .innerJoin('User as u', 'u.id', 'i.userId')
@@ -621,6 +806,7 @@ export async function getAppealImageQueue({
       'i.needsReview',
       'i.minor',
       'i.poi',
+      'i.modelRestricted',
       'i.blockedFor',
       'i.userId',
       'u.username',
@@ -634,6 +820,8 @@ export async function getAppealImageQueue({
     ])
     .where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
     .where('i.needsReview', '=', 'appeal')
+    .$if(songs === 'exclude', (qb) => qb.where('i.id', 'not in', songAppealImages().select('i.id')))
+    .$if(songs === 'only', (qb) => qb.where('i.id', 'in', songAppealImages().select('i.id')))
     // Oldest appeal first, by appeal id: ordering by image id served the newest uploads first whatever
     // the appeal's age. Appeal ids follow `createdAt` (1 inversion of 1ms in 21,864 on 2026-10-07).
     .$if(cursor != null, (qb) => qb.where('appeal.id', '>', cursor!))
@@ -644,6 +832,7 @@ export async function getAppealImageQueue({
   const { items: rows, nextCursor } = takePage(fetched, limit, (r) => r.appealId);
 
   const ids = rows.map((r) => r.id);
+  const restricted = await listWithheldIds(ids, { csamReview }, 'appeals');
   const tosByImage = new Map<number, string>();
   const reportsByImage = new Map<number, AppealReportRow[]>();
   if (ids.length) {
@@ -692,30 +881,38 @@ export async function getAppealImageQueue({
     }
   }
 
-  const items: AppealImageItem[] = rows.map((r) => ({
-    id: r.id,
-    url: r.url,
-    nsfwLevel: r.nsfwLevel,
-    width: r.width,
-    height: r.height,
-    type: r.type,
-    needsReview: r.needsReview,
-    minor: r.minor,
-    poi: r.poi,
-    blockedFor: r.blockedFor,
-    userId: r.userId,
-    username: r.username,
-    appeal: {
-      id: r.appealId,
-      message: r.appealMessage,
-      createdAt: r.appealCreatedAt,
-      username: r.appealUsername,
-      userId: r.appealUserId,
-    },
-    moderatorUsername: r.moderatorUsername,
-    removedAt: r.removedAt,
-    tosReason: tosByImage.get(r.id) ?? null,
-    reports: reportsByImage.get(r.id) ?? [],
-  }));
-  return { items, nextCursor };
+  const items: AppealImageItem[] = rows.map((r) => {
+    const item = {
+      id: r.id,
+      url: r.url,
+      width: r.width,
+      height: r.height,
+      type: r.type,
+      restricted: false,
+      nsfwLevel: r.nsfwLevel,
+      needsReview: r.needsReview,
+      minor: r.minor,
+      poi: r.poi,
+      modelRestricted: r.modelRestricted,
+      blockedFor: r.blockedFor,
+      userId: r.userId,
+      username: r.username,
+      appeal: {
+        id: r.appealId,
+        message: r.appealMessage,
+        createdAt: r.appealCreatedAt,
+        username: r.appealUsername,
+        userId: r.appealUserId,
+      },
+      moderatorUsername: r.moderatorUsername,
+      removedAt: r.removedAt,
+      tosReason: tosByImage.get(r.id) ?? null,
+      reports: reportsByImage.get(r.id) ?? [],
+    };
+    return restricted.has(r.id) ? withheldRow(item) : item;
+  });
+  // Cards a moderator can rule on first, so withheld ones never crowd them off the top of the page.
+  const decidable = items.filter((item) => !item.restricted);
+  const withheld = items.filter((item) => item.restricted);
+  return { items: [...decidable, ...withheld], withheldCount: withheld.length, nextCursor };
 }

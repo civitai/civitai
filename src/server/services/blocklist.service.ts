@@ -12,7 +12,7 @@ import { createLruCache } from '~/server/utils/lru-cache';
 import { logToAxiom } from '~/server/logging/client';
 import { buildBenignPhraseRegex, stripBenignPhrasesWith } from '~/shared/utils/benign-phrases';
 import { removeTags, removeTagsCompact } from '~/utils/string-helpers';
-import { foldConfusables } from '~/server/utils/confusable-fold';
+import { foldConfusables } from '@civitai/shared/confusable-fold';
 import { FLIPT_FEATURE_FLAGS, getFliptBoolean } from '~/server/flipt/client';
 import { domainAcceptsMail } from '~/server/utils/email-domain';
 
@@ -43,9 +43,10 @@ const BLOCKLIST_CACHE_TTL = 5 * 60;
 // No in-process cache on the normal path: pod-local copies can't be invalidated cross-pod on upsert.
 // (`lastKnown` below is read only while this cache is unreadable.) Best-effort and bounded: the
 // value is already read from the database, so a cache that cannot take it must not fail the read.
+// Resolves true when the write landed (the on-demand populate ignores it; the refresh job counts it).
 async function setCache({ type, data }: { type: string; data: BlocklistDTO }) {
   const value = JSON.stringify(data);
-  await clusterCacheGuard.writeBestEffort('blocklist.setCache', () =>
+  return clusterCacheGuard.writeBestEffort('blocklist.setCache', () =>
     redis.set(getBlocklistKey(type), value, { EX: BLOCKLIST_CACHE_TTL })
   );
 }
@@ -78,12 +79,17 @@ function remember(type: string, dto: BlocklistDTO) {
   lastKnown.set(type, { dto, at: Date.now() });
 }
 
-async function readBlocklistCacheUnavailable(type: BlocklistType): Promise<BlocklistDTO> {
+/** Where a read was answered from: the database row, or a cached copy (Redis or last-known). */
+export type BlocklistReadSource = 'db' | 'cache';
+type SourcedBlocklist = { dto: BlocklistDTO; source: BlocklistReadSource };
+
+async function readBlocklistCacheUnavailable(type: BlocklistType): Promise<SourcedBlocklist> {
   const known = lastKnown.get(type);
-  if (known && Date.now() - known.at < BLOCKLIST_CACHE_TTL * 1000) return known.dto;
+  if (known && Date.now() - known.at < BLOCKLIST_CACHE_TTL * 1000)
+    return { dto: known.dto, source: 'cache' };
   const row = await readBlocklistRow(type);
   remember(type, row);
-  return row;
+  return { dto: row, source: 'db' };
 }
 
 /**
@@ -122,7 +128,7 @@ async function bustCache(type: string) {
         blocklistType: type,
         error: error instanceof Error ? error.message : String(error),
       },
-    }).catch(() => undefined);
+    });
   }
 }
 
@@ -255,7 +261,7 @@ async function readBlocklistRow(type: BlocklistType): Promise<BlocklistDTO> {
         ignoredIds: rows.slice(1).map((row) => row.id),
         ignoredEntryCounts: rows.slice(1).map((row) => row.data.length),
       },
-    }).catch(() => undefined);
+    });
   }
 
   // The absent-row fallback deliberately carries NO `id`: `getClientBenignLists` reads that as
@@ -265,6 +271,10 @@ async function readBlocklistRow(type: BlocklistType): Promise<BlocklistDTO> {
 }
 
 export async function getBlocklistDTO({ type }: { type: BlocklistType }) {
+  return (await readBlocklistWithSource(type)).dto;
+}
+
+export async function readBlocklistWithSource(type: BlocklistType): Promise<SourcedBlocklist> {
   let cached: string | null;
   try {
     cached = await clusterCacheGuard.call('blocklist.getBlocklistDTO', () =>
@@ -283,14 +293,33 @@ export async function getBlocklistDTO({ type }: { type: BlocklistType }) {
     const parsed = JSON.parse(cached) as BlocklistDTO;
     const dto = { ...parsed, data: parsed.data ?? [] };
     remember(type, dto);
-    return dto;
+    return { dto, source: 'cache' };
   }
 
   const result = await readBlocklistRow(type);
   remember(type, result);
 
   await setCache({ type: result.type, data: result });
-  return result;
+  return { dto: result, source: 'db' };
+}
+
+/**
+ * Rewrite one type's cache key from the database row, as the on-demand populate in
+ * `readBlocklistWithSource` writes it on a miss: the same `readBlocklistRow` read (lowest id; no `id`
+ * when the type has no row) and the same `setCache` write (`system:blocklist:<type>`, the JSON
+ * BlocklistDTO, `EX` BLOCKLIST_CACHE_TTL). Like that populate it takes no lock: the write is a plain
+ * best-effort `SET`. `write_failed` when the cache cluster refused it; a database read that throws
+ * propagates.
+ *
+ * Written unconditionally, not only on a miss, so the key never lapses between reads. It is the same
+ * read-then-write the populate is, with the same race against an edit's delete (a pre-commit read
+ * landing after the bust); the next run's write replaces such a snapshot.
+ */
+export async function refreshBlocklistCache(
+  type: BlocklistType
+): Promise<'wrote' | 'write_failed'> {
+  const row = await readBlocklistRow(type);
+  return (await setCache({ type: row.type, data: row })) ? 'wrote' : 'write_failed';
 }
 
 export async function getBlocklistData(type: BlocklistType) {
@@ -382,17 +411,15 @@ export async function stripBenignPhrases(text = '', type: BlocklistType) {
   return stripBenignPhrasesWith(text, pattern);
 }
 /**
- * The benign lists the BROWSER needs. The search gates (`AutocompleteSearch`,
- * `SearchLayout`) run their POI / minor / profanity checks client-side against Meili
- * directly, so there is no server hop to strip on — the lists have to be shipped down.
- * Public and edge-cached; these are phrases moderators have declared SAFE, so the list
- * says nothing about what we block.
+ * The benign lists the BROWSER needs: its POI / minor checks, and its profanity check where the
+ * server does not run one (`browserChecksProfanity`), must strip them before checking.
+ * Public and edge-cached. Never carries a managed blocked word.
  */
 export type ClientBenignLists = {
   prompt: string[];
   /** `null` means "no moderator row", which is NOT the same as an empty one — see the filter. */
   profanityWords: string[] | null;
-  /** False when the lists could not be read. The caller MUST NOT let the edge cache this. */
+  /** False when any list could not be read. The caller MUST NOT let the edge cache this. */
   available: boolean;
 };
 
@@ -410,7 +437,7 @@ export async function getClientBenignLists(): Promise<ClientBenignLists> {
   } catch (error) {
     // Fails OPEN, and empty is the safe direction: nothing is stripped, so the gates flag
     // more rather than less. `available: false` exists because the caller must then skip the
-    // edge cache — a 200 carrying empty lists would otherwise be held for an hour, and every
+    // edge cache — a 200 carrying empty lists would otherwise be held for the edge TTL, and every
     // session started in that window pins it for its whole life, reinstating globally the
     // false positives this work removes. The throw it replaced was never cached.
     logToAxiom({
@@ -418,7 +445,7 @@ export async function getClientBenignLists(): Promise<ClientBenignLists> {
       type: 'warning',
       message: 'Serving empty benign lists to the client; search gates will not strip',
       details: { error: error instanceof Error ? error.message : String(error) },
-    }).catch(() => undefined);
+    });
     return { prompt: [], profanityWords: null, available: false };
   }
 }
@@ -818,7 +845,7 @@ export async function throwOnBlockedUserContent(
           ? 'Blocked pattern found in user content; write rejected'
           : 'Blocked pattern found in user content; not enforced on this surface yet',
         details: { surface, entityType, entityId, userId, patternId, enforced: enforce },
-      }).catch(() => undefined);
+      });
 
       if (enforce) {
         reject('pattern', 'Content blocked by content filter');
@@ -954,7 +981,7 @@ export async function assertEmailAllowed(input: string) {
         blocklistType,
         error: result.reason instanceof Error ? result.reason.message : String(result.reason),
       },
-    }).catch(() => undefined);
+    });
     return [] as string[];
   };
 

@@ -1,11 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { imageDetailDialog } from '~/components/Dialog/routed-dialog/image-detail.dialog';
 
-vi.mock('next/dynamic', () => ({ default: () => () => null }));
-
-import { routedDialogDictionary } from '~/components/Dialog/routed-dialog/utils';
-import '~/components/Dialog/routed-dialog/image-detail.dialog';
-
-const { resolve } = routedDialogDictionary.getItems().imageDetail;
+const { resolve } = imageDetailDialog;
 
 describe('imageDetail route', () => {
   it('puts the storyline chapter in the URL, where storyline mode reads it, not in dialog state', () => {
@@ -49,6 +45,19 @@ describe('imageDetail route', () => {
 
   it('leaves a plain image link unchanged', () => {
     const result = resolve({}, { imageId: 3 });
+    expect(result.query).toEqual({ imageId: 3 });
+    expect(result.asPath).toBe('/images/3');
+  });
+
+  it('names a comment to highlight in the URL, where the comment section reads it', () => {
+    const result = resolve({ dialog: 'imageDetail', imageId: 5 }, { imageId: 3, highlight: 777 });
+    expect(result.query).toEqual({ dialog: 'imageDetail', imageId: 3, highlight: 777 });
+    expect(result.asPath).toBe('/images/3?highlight=777');
+    expect(result.state).toEqual({});
+  });
+
+  it("drops the opener's highlighted comment when the new image names none", () => {
+    const result = resolve({ imageId: 5, highlight: '12' }, { imageId: 3 });
     expect(result.query).toEqual({ imageId: 3 });
     expect(result.asPath).toBe('/images/3');
   });

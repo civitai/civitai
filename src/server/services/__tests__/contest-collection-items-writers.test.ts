@@ -34,13 +34,14 @@ const BUST_PATTERN = /\bbustContestCollectionItemsCache(ForItems)?\s*\(/g;
 const TTL = 'bounded by the cache TTL (CONTEST_COLLECTION_ITEMS_TTL)';
 const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
   'src/server/services/collection.service.ts': {
-    writes: 12,
-    busts: 9,
+    writes: 14,
+    busts: 10,
     why:
       'every write busts: saveItemInCollections (insert, auto-feature tombstone, delete: one bust ' +
       'for the image after the transaction), upsertCollection (nested initial item), ' +
       'updateCollectionItemsStatus (by item id), bulkSaveItems (insert, and the unpaid-entry ' +
-      'rollback delete), removeCollectionItem (tombstone + delete, image collections), setItemScore, ' +
+      'rollback delete), removeCollectionItem and removeCollectionItems (tombstone + delete, image ' +
+      'collections), setItemScore, ' +
       'removeEntityFromAllCollections (images), setCollectionItemsTag',
   },
   'src/server/services/challenge.service.ts': {
@@ -82,19 +83,26 @@ const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
     busts: 0,
     why: 'updatedAt only, which is not cached',
   },
+  'src/server/events/tree-farm/line.service.ts': {
+    writes: 1,
+    busts: 0,
+    why: 'adds a shipped tree to the Tree Farm "Fresh Trees" Collection, plain mode, not a contest',
+  },
   'src/server/events/turf/flag-day.ts': {
-    writes: 2,
+    writes: 3,
     busts: 0,
     why:
-      "the Flag Race swap replaces the home block's Collection, which is plain mode, not a contest, " +
-      'so its rows are not in the cached value; it busts the home block cache instead',
+      "the Flag Race swap replaces the home block's Collection and adds to the all-time flags " +
+      'Collection, both plain mode, not contests, so their rows are not in the cached value; it ' +
+      'busts the home block cache instead',
   },
   'src/server/games/daily-challenge/challenge-rewards.ts': {
-    writes: 2,
-    busts: 1,
+    writes: 3,
+    busts: 2,
     why:
       `collection-wide REVIEW -> ACCEPTED/REJECTED at challenge end, by predicate: ${TTL}; ` +
-      'refundBannedEntrantReviews clears the tag of the entries it refunded and busts them',
+      'refundBannedEntrantReviews and its flat-rate pass clear the tag of the entries they ' +
+      'refunded and bust them',
   },
   'src/server/jobs/daily-challenge-processing.ts': {
     writes: 3,
@@ -106,6 +114,11 @@ const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
     busts: 0,
     why: `collection-wide deletes on one board collection, by predicate: ${TTL}`,
   },
+  'src/server/services/profile-folder-showcase.service.ts': {
+    writes: 2,
+    busts: 0,
+    why: 'showcasedAt on profile-folder items only; folders are never contests, so no cached entry changes',
+  },
   'src/server/services/user.service.ts': {
     writes: 2,
     busts: 0,
@@ -116,12 +129,17 @@ const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
     busts: 0,
     why: 'model rows only; the cache holds image entries',
   },
-  'src/pages/api/admin/migrate-likes.ts': {
+  'src/server/api-routes/admin/migrate-likes.ts': {
     writes: 1,
     busts: 0,
     why: 'one-off migration of model likes; model rows only',
   },
-  'src/pages/api/admin/migrate-likes-models.ts': {
+  'scripts/oneoffs/backfill-liked-models.ts': {
+    writes: 1,
+    busts: 0,
+    why: 'one-off backfill of model likes into Model bookmark collections; model rows only',
+  },
+  'src/server/api-routes/admin/migrate-likes-models.ts': {
     writes: 1,
     busts: 0,
     why: 'one-off migration of model likes; model rows only',

@@ -1,3 +1,4 @@
+import { PGlite } from '@electric-sql/pglite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as PromClient from '~/server/prom/client';
 import type * as FliptClient from '~/server/flipt/client';
@@ -36,8 +37,10 @@ vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 
 // Hydration queries here. It returns no rows unless a test makes it fail.
 const { pg, emptyPool } = vi.hoisted(() => {
-  const pg = { fail: false };
-  const query = async () => {
+  const pg = { fail: false, statements: [] as { text: string; values: unknown[] }[] };
+  const query = async (text: string | { text: string; values?: unknown[] }, values?: unknown[]) => {
+    if (typeof text === 'string') pg.statements.push({ text, values: values ?? [] });
+    else pg.statements.push({ text: text.text, values: text.values ?? [] });
     if (pg.fail) throw new Error('hydrate query failed');
     return { rows: [] };
   };
@@ -71,9 +74,11 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
   };
 });
 const resolveHubSources = vi.fn();
+const holdHubPage = vi.fn(async (rows: unknown[]) => rows);
 vi.mock('~/server/services/user-hub.service', async (importOriginal) => ({
   ...(await importOriginal<typeof UserHubService>()),
   resolveHubSources: (...args: unknown[]) => resolveHubSources(...args),
+  holdHubPage: (...args: [unknown[]]) => holdHubPage(...args),
 }));
 const hubSources = (over: Partial<ResolvedHubSources> = {}): ResolvedHubSources => ({
   userIds: [],
@@ -82,17 +87,28 @@ const hubSources = (over: Partial<ResolvedHubSources> = {}): ResolvedHubSources 
   tagGroups: [],
   truncated: false,
   forcedBrowsingLevel: 0,
+  heldVersionLevels: [],
   excluded: { userIds: [], modelVersionIds: [], tagGroups: [] },
   ...over,
 });
 const fetchFeedPrimary = vi.fn();
+// The deps the image service hands the feed, so a test can run its hold on rows it chooses.
+const servedWith: { hold?: (rows: never[]) => Promise<unknown> }[] = [];
 vi.mock('~/server/services/feed-primary.service', async (importOriginal) => {
   const actual = await importOriginal<typeof FeedPrimary>();
-  return { ...actual, fetchFeedPrimary: (...args: unknown[]) => fetchFeedPrimary(...args) };
+  return {
+    ...actual,
+    fetchFeedPrimary: (...args: unknown[]) => fetchFeedPrimary(...args),
+    serveFromFeed: ((input, deps) => {
+      servedWith.push(deps);
+      return actual.serveFromFeed(input, deps);
+    }) as typeof actual.serveFromFeed,
+  };
 });
 
 import { getAllImagesIndex } from '../image.service';
 import { getNewCreatorUserIds } from '~/server/services/new-creators.service';
+import { restrictedMinorClause } from '~/__tests__/minor-clause';
 
 const request = () =>
   ({
@@ -108,6 +124,7 @@ describe('getAllImagesIndex on the feed service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     pg.fail = false;
+    pg.statements = [];
   });
 
   it('answers a feed timeout with a retryable SERVICE_UNAVAILABLE', async () => {
@@ -199,7 +216,7 @@ describe('getAllImagesIndex on the feed service', () => {
       });
     });
 
-    it('asks the feed for the hub as resolved for this viewer', async () => {
+    it('asks the feed for the hub as resolved for this viewer, on the owner view', async () => {
       resolveHubSources.mockResolvedValue(
         hubSources({
           userIds: [7],
@@ -210,6 +227,7 @@ describe('getAllImagesIndex on the feed service', () => {
       );
       const r = await getAllImagesIndex({
         ...hub(),
+        asOwner: true,
         hubExcludedSources: [{ type: 'User', targetId: 9 }],
       } as Parameters<typeof getAllImagesIndex>[0]);
 
@@ -229,10 +247,52 @@ describe('getAllImagesIndex on the feed service', () => {
       expect(q.get('excludedTagGroups')).toBe('66');
     });
 
+    it("resolves a scoped key's hub as Public only: no owner id reaches the hub lookup", async () => {
+      resolveHubSources.mockResolvedValue(hubSources({ userIds: [7] }));
+      await getAllImagesIndex({ ...hub(), asOwner: false } as Parameters<
+        typeof getAllImagesIndex
+      >[0]);
+      expect(resolveHubSources).toHaveBeenCalledWith(
+        expect.objectContaining({ hubId: 12, userId: undefined, isModerator: false })
+      );
+    });
+
     it('asks only for the held level of a held model the hub serves', async () => {
       resolveHubSources.mockResolvedValue(hubSources({ userIds: [7], heldBrowsingLevel: 1 }));
       await getAllImagesIndex({ ...hub(), browsingLevel: 31 });
       expect(sentQuery().get('levels')).toBe('1');
+    });
+
+    // #317: a mixed hub is served at its own level and its held images dropped once loaded.
+    describe('with a held model beside other sources', () => {
+      const heldVersionLevels: [number, number][] = [[10, 1]];
+      beforeEach(() => {
+        servedWith.length = 0;
+      });
+
+      it('holds the loaded page to the held versions, not the whole feed', async () => {
+        resolveHubSources.mockResolvedValue(
+          hubSources({ userIds: [7], modelVersionIds: [10], heldVersionLevels })
+        );
+        await getAllImagesIndex({ ...hub(), browsingLevel: 31, asOwner: true } as Parameters<
+          typeof getAllImagesIndex
+        >[0]);
+        expect(sentQuery().get('levels')).toBe('1,2,4,8,16');
+        const loaded = [{ id: 9, nsfwLevel: 4 }];
+        await servedWith.at(-1)?.hold?.(loaded as never[]);
+        // The owner view's viewer, as the hydrate's own filter takes it.
+        expect(holdHubPage).toHaveBeenCalledTimes(1);
+        expect(holdHubPage).toHaveBeenCalledWith(loaded, heldVersionLevels, 42);
+      });
+
+      it('holds nothing on a hub with no held model', async () => {
+        resolveHubSources.mockResolvedValue(hubSources({ userIds: [7], modelVersionIds: [10] }));
+        await getAllImagesIndex({ ...hub(), browsingLevel: 31 } as Parameters<
+          typeof getAllImagesIndex
+        >[0]);
+        expect(servedWith.at(-1)).toBeDefined();
+        expect(servedWith.at(-1)?.hold).toBeUndefined();
+      });
     });
 
     it('asks only for the levels the hub allows', async () => {
@@ -260,5 +320,61 @@ describe('getAllImagesIndex on the feed service', () => {
       expect(r).toMatchObject({ items: [], source: 'feed' });
       expect(fetchFeedPrimary).not.toHaveBeenCalled();
     });
+  });
+});
+
+// `minorMatureImageVisibleSql`; what it keeps and drops is run against rows in
+// minor-mature-image-visibility.behavior.test.ts.
+const RESTRICTED_MINOR = restrictedMinorClause('g');
+
+describe("the feed service's page hydrate, for restricted minor images", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    pg.fail = false;
+    pg.statements = [];
+  });
+
+  /** The hydrate statement for a served page of ids 1-5, as `user` sees it. */
+  async function hydrateStatement(user: { id: number; isModerator: boolean }) {
+    fetchFeedPrimary.mockResolvedValue({ status: 200, ms: 3, ids: [1, 2, 3, 4, 5] });
+    // A session's views (credentialViews); the feed reads neither without them.
+    await getAllImagesIndex({
+      ...request(),
+      browsingLevel: 31,
+      user,
+      asModerator: true,
+      asOwner: true,
+    }).catch(() => undefined);
+    const hydrate = pg.statements.find((s) => s.text.includes('"Image" i'));
+    expect(hydrate, 'the page is no longer hydrated through the pg pool').toBeDefined();
+    return hydrate as { text: string; values: unknown[] };
+  }
+
+  it('drops a restricted minor image for a stranger and keeps an unflagged R image (control)', async () => {
+    const stmt = await hydrateStatement({ id: 42, isModerator: false });
+    const clauses = [...stmt.text.matchAll(RESTRICTED_MINOR)];
+    expect(clauses).toHaveLength(1);
+    const inlined = clauses[0][0].replace(/\$(\d+)/g, (_, n) => String(stmt.values[Number(n) - 1]));
+    const db = new PGlite();
+    await db.exec(`
+      CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, minor boolean, "nsfwLevel" int);
+      INSERT INTO "Image" VALUES
+        (1, 7, true, 4), (2, 7, false, 4), (3, 7, NULL, 8), (4, 7, true, 2), (5, 42, true, 4);
+    `);
+    const { rows } = await db.query<{ id: number }>(
+      `SELECT id FROM "Image" i WHERE ${inlined} ORDER BY id`
+    );
+    // 1: another user's restricted minor image, hidden; 5: the viewer's own, kept.
+    expect(rows.map((r) => r.id)).toEqual([2, 3, 4, 5]);
+    await db.close();
+  });
+
+  it('applies no such clause for a moderator', async () => {
+    // The same hydrate for a stranger carries it, so the pattern still finds the clause.
+    const stranger = await hydrateStatement({ id: 42, isModerator: false });
+    expect([...stranger.text.matchAll(RESTRICTED_MINOR)]).toHaveLength(1);
+    pg.statements = [];
+    const stmt = await hydrateStatement({ id: 42, isModerator: true });
+    expect([...stmt.text.matchAll(RESTRICTED_MINOR)]).toHaveLength(0);
   });
 });

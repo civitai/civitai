@@ -144,7 +144,7 @@ async function awaitCommit() {
 /**
  * 🔴 EVERY RENDER SETS A DESKTOP VIEWPORT FIRST, AND IT IS NOT OPTIONAL HERE.
  * `AppsPageLayout.module.scss` hides the rail with `display: none` below
- * `APPS_RAIL_MIN_VIEWPORT` (1300) and shows the drawer trigger instead — that is the
+ * `APPS_RAIL_MIN_VIEWPORT` (1300) and shows the section switcher instead — that is the
  * whole responsive mechanism, and it is CSS rather than a hook precisely so the server
  * and the first client paint agree. A browser-mode iframe defaults NARROWER than 1300,
  * so without this every `getByRole('link', …)` below resolves nothing: the anchors are in
@@ -323,10 +323,10 @@ describe('the rail renders the conditional section set', () => {
     expect(renderedSections()).toEqual(['My apps', 'Activity', 'Marketplace']);
   });
 
-  test('Revenue shows ONLY when hasApprovedApps', async () => {
+  test('Dashboard shows ONLY when hasApprovedApps', async () => {
     await renderNav({ ...NONE, hasApprovedApps: true }, AUTHOR, '/apps');
-    await expect.element(link('Revenue')).toBeInTheDocument();
-    expect(renderedSections()).toEqual(['My apps', 'Revenue', 'Marketplace', 'Build']);
+    await expect.element(link('Dashboard')).toBeInTheDocument();
+    expect(renderedSections()).toEqual(['My apps', 'Dashboard', 'Marketplace', 'Build']);
   });
 
   test('Review shows ONLY when isReviewer', async () => {
@@ -350,7 +350,7 @@ describe('the rail renders the conditional section set', () => {
       'My apps',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -372,7 +372,13 @@ describe('the rail renders the conditional section set', () => {
   test('the three summary-driven entries are independent of isAuthor/canBuild', async () => {
     await renderNav(ALL, NOT_AUTHOR, '/apps');
     await expect.element(link('Review')).toBeInTheDocument();
-    expect(renderedSections()).toEqual(['My apps', 'Activity', 'Revenue', 'Marketplace', 'Review']);
+    expect(renderedSections()).toEqual([
+      'My apps',
+      'Activity',
+      'Dashboard',
+      'Marketplace',
+      'Review',
+    ]);
   });
 });
 
@@ -455,7 +461,7 @@ describe('the App Assistant has no row of its own — it lives on Build', () => 
       'My apps',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -550,7 +556,8 @@ describe('the collapse, and what clears it', () => {
     await renderNav({ ...NONE, hasInstalls: true }, NO_STORE, '/apps/activity');
     await awaitCommit();
     expect(document.querySelector('[data-apps-chrome="rail"]')).toBeNull();
-    expect(document.querySelector('[data-apps-chrome="drawer-trigger"]')).toBeNull();
+    expect(document.querySelector('[data-apps-chrome="sections-fallback"]')).toBeNull();
+    expect(document.querySelector('[data-apps-chrome="sections-trigger"]')).toBeNull();
   });
 
   test('POSITIVE CONTROL: a second summary row brings the rail back for that same viewer', async () => {
@@ -604,7 +611,7 @@ describe('the collapse, and what clears it', () => {
     expect(renderedSections()).toEqual([
       'My apps',
       'Activity',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -717,7 +724,7 @@ describe('the active entry reflects the current route', () => {
       'Marketplace',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Review',
     ]) {
       expect(current(name), `${name} is current`).toBeNull();
@@ -732,7 +739,7 @@ describe('the active entry reflects the current route', () => {
     await expect.element(link('Activity')).toBeInTheDocument();
     expect(renderedSections()).not.toContain('Build');
     expect(current('Activity')).toBe('page');
-    for (const name of ['My apps', 'Marketplace', 'Revenue', 'Review']) {
+    for (const name of ['My apps', 'Marketplace', 'Dashboard', 'Review']) {
       expect(current(name)).toBeNull();
     }
   });
@@ -761,7 +768,7 @@ describe('every visible entry navigates to its route', () => {
       // The collaborator inbox: `appCollaborators.listMyPendingInvites`. Owner-INDEPENDENT
       // — an invitee who owns nothing reaches every other entry's page empty.
       ['Invites', '/apps/invites'],
-      ['Revenue', '/apps/revenue'],
+      ['Dashboard', '/apps/revenue'],
       ['Review', '/apps/review'],
     ];
     for (const [name, href] of cases) {
@@ -885,23 +892,27 @@ describe('Invites is gated on the author capability', () => {
 });
 
 /**
- * 🔴 THE NARROW FORM — below `APPS_RAIL_MIN_VIEWPORT` the rail is replaced by a DRAWER,
- * and the swap is a CSS media query rather than a hook.
+ * 🔴 THE NARROW FORM — below `APPS_RAIL_MIN_VIEWPORT` the rail is hidden and the section
+ * SWITCHER (`AppsSectionsMenu`) is the route between apps pages; the swap is a CSS media query
+ * rather than a hook.
  *
- * That choice is the whole hydration argument for this surface (`window.matchMedia` has
- * no server answer, and a differing tree between the SSR render and the first client
- * paint is the mismatch that once left every `/apps` page inert), so BOTH shapes are
- * always in the DOM and exactly one is displayed. This block is what makes "exactly one"
- * an observation rather than a claim: a stylesheet that forgot to hide one of them would
- * render two navigations at once, and nothing in TypeScript could see it.
+ * A titled page's switcher is its TITLE, at every width; a title-less page (this fixture) gets a
+ * compact one named after the current section, displayed only where the rail is not.
+ *
+ * The CSS swap is the whole hydration argument for this surface (`window.matchMedia` has no
+ * server answer, and a differing tree between the SSR render and the first client paint is the
+ * mismatch that once left every `/apps` page inert), so BOTH shapes are always in the DOM and
+ * exactly one is displayed. This block is what makes "exactly one" an observation rather than a
+ * claim: a stylesheet that forgot to hide one of them would render two navigations at once, and
+ * nothing in TypeScript could see it.
  */
-describe('the narrow-viewport drawer', () => {
-  async function renderAt(width: number) {
+describe('the narrow-viewport section switcher', () => {
+  async function renderAt(width: number, title?: string) {
     await page.viewport(width, 900);
     state.sections = visibleAppsSections(ALL, AUTHOR);
     (Router as unknown as { pathname: string }).pathname = '/apps';
     renderWithProviders(
-      <AppsPageLayout>
+      <AppsPageLayout title={title}>
         <div data-testid={RENDER_BARRIER} />
       </AppsPageLayout>
     );
@@ -916,6 +927,13 @@ describe('the narrow-viewport drawer', () => {
     return getComputedStyle(el).display;
   };
 
+  /** The section labels in the nav at `index` (0 is the rail's, in DOM order), and their hrefs. */
+  const navLinks = (nav: Element) =>
+    Array.from(nav.querySelectorAll('a')).map((a) => [
+      (a.textContent ?? '').trim(),
+      a.getAttribute('href'),
+    ]);
+
   test('🔴 both shapes are always RENDERED — the swap is CSS, not a conditional', async () => {
     // If either shape were mounted conditionally on a media-query hook, one of these
     // lookups would be null at one of the two widths, and the SSR HTML could not match
@@ -924,7 +942,7 @@ describe('the narrow-viewport drawer', () => {
       await renderAt(width);
       expect(document.querySelector('[data-apps-chrome="rail"]'), `@${width}`).not.toBeNull();
       expect(
-        document.querySelector('[data-apps-chrome="drawer-trigger"]'),
+        document.querySelector('[data-apps-chrome="sections-fallback"]'),
         `@${width}`
       ).not.toBeNull();
     }
@@ -933,27 +951,147 @@ describe('the narrow-viewport drawer', () => {
   test('🔴 exactly ONE of them is displayed, at each side of the threshold', async () => {
     await renderAt(1440);
     expect(shown('[data-apps-chrome="rail"]'), 'rail @1440').toBe('block');
-    expect(shown('[data-apps-chrome="drawer-trigger"]'), 'trigger @1440').toBe('none');
+    expect(shown('[data-apps-chrome="sections-fallback"]'), 'switcher @1440').toBe('none');
 
     await renderAt(1024);
     expect(shown('[data-apps-chrome="rail"]'), 'rail @1024').toBe('none');
-    expect(shown('[data-apps-chrome="drawer-trigger"]'), 'trigger @1024').toBe('flex');
+    expect(shown('[data-apps-chrome="sections-fallback"]'), 'switcher @1024').toBe('flex');
   });
 
-  test('the drawer opens the SAME section list the rail renders', async () => {
+  test('a title-less page’s switcher is named after the current section, and opens the SAME list the rail renders', async () => {
     await renderAt(1024);
     // The rail's own `<nav>` is display:none at this width, so the landmark the viewer
-    // can reach is the drawer's — and it must not exist before the drawer is opened,
-    // or there would be two.
+    // can reach is the menu's — and it must not exist before the menu is opened, or
+    // there would be two.
     expect(document.querySelectorAll('nav[aria-label="App sections"]')).toHaveLength(1);
 
-    await page.getByRole('button', { name: 'App sections' }).click();
+    const trigger = page.getByRole('button', { name: 'My apps – App sections' });
+    await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+    await trigger.click();
+    await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
     const navs = document.querySelectorAll('nav[aria-label="App sections"]');
-    expect(navs, 'the drawer did not render a nav').toHaveLength(2);
-    // The drawer's list is the one that is actually visible, and it carries every entry.
-    const drawerNav = navs[1] as HTMLElement;
-    expect(
-      Array.from(drawerNav.querySelectorAll('a')).map((a) => (a.textContent ?? '').trim())
-    ).toEqual(['My apps', 'Activity', 'Invites', 'Revenue', 'Marketplace', 'Build', 'Review']);
+    expect(navs, 'the menu did not render a nav').toHaveLength(2);
+    expect(navLinks(navs[1])).toEqual(navLinks(navs[0]));
+    expect(navLinks(navs[1]).map(([label]) => label)).toEqual([
+      'My apps',
+      'Activity',
+      'Invites',
+      'Dashboard',
+      'Marketplace',
+      'Build',
+      'Review',
+    ]);
+  });
+
+  test('🔴 an open title-less switcher closes when the window widens past the rail breakpoint', async () => {
+    await renderAt(1024);
+    await page.getByRole('button', { name: 'My apps – App sections' }).click();
+    // Positive control: the popover's nav is open beside the (hidden) rail's.
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll('nav[aria-label="App sections"]')).toHaveLength(2)
+    );
+    expect(document.querySelector('.mantine-Popover-dropdown')).not.toBeNull();
+
+    // A rotated tablet / a dragged window: the rail takes over and the trigger is hidden.
+    await page.viewport(1440, 900);
+    await vi.waitFor(() => expect(document.querySelector('.mantine-Popover-dropdown')).toBeNull());
+    expect(document.querySelectorAll('nav[aria-label="App sections"]')).toHaveLength(1);
+    expect(shown('[data-apps-chrome="rail"]')).toBe('block');
+  });
+
+  /**
+   * 🔴 THE TITLE IS THE SWITCHER, with no separate trigger. At a phone width the title opens a
+   * menu whose items are real LINKS to every section the viewer may see, gated as the rail is — so
+   * a non-moderator gets no Review, and a moderator does.
+   */
+  test.each([
+    {
+      who: 'a moderator',
+      summary: ALL,
+      expected: [
+        ['My apps', '/apps'],
+        ['Activity', '/apps/activity'],
+        ['Invites', '/apps/invites'],
+        ['Dashboard', '/apps/revenue'],
+        ['Marketplace', '/apps/store'],
+        ['Build', '/apps/build'],
+        ['Review', '/apps/review'],
+      ],
+    },
+    {
+      who: 'a non-moderator',
+      summary: { ...ALL, isReviewer: false },
+      expected: [
+        ['My apps', '/apps'],
+        ['Activity', '/apps/activity'],
+        ['Invites', '/apps/invites'],
+        ['Dashboard', '/apps/revenue'],
+        ['Marketplace', '/apps/store'],
+        ['Build', '/apps/build'],
+      ],
+    },
+  ])(
+    '🔴 at 390px the page TITLE opens the sections as links, gated for $who',
+    async ({ summary, expected }) => {
+      await page.viewport(390, 844);
+      state.sections = visibleAppsSections(summary, AUTHOR);
+      (Router as unknown as { pathname: string }).pathname = '/apps/build';
+      renderWithProviders(
+        <AppsPageLayout title="Build">
+          <div data-testid={RENDER_BARRIER} />
+        </AppsPageLayout>
+      );
+      await awaitCommit();
+
+      // No separate trigger: the title-less fallback is not rendered on a titled page.
+      expect(document.querySelector('[data-apps-chrome="sections-fallback"]')).toBeNull();
+      expect(page.getByRole('button', { name: /^App sections$/ }).elements()).toHaveLength(0);
+
+      const title = page.getByRole('heading', { level: 2, name: /^Build/ });
+      await expect.element(title).toBeInTheDocument();
+      const trigger = page.getByRole('button', { name: 'Build – App sections' });
+      // The trigger is INSIDE the heading: the title is the control, not a button beside it.
+      expect(title.element().contains(trigger.element())).toBe(true);
+      await trigger.click();
+
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll('nav[aria-label="App sections"]')).toHaveLength(2)
+      );
+      const menuNav = document.querySelectorAll('nav[aria-label="App sections"]')[1];
+      // The menu's nav is the one a viewer at this width can see; the rail's is display:none.
+      expect(getComputedStyle(document.querySelector('[data-apps-chrome="rail"]')!).display).toBe(
+        'none'
+      );
+      expect(navLinks(menuNav)).toEqual(expected);
+      // Real anchors, so they are crawlable and middle-clickable — and the current page is marked.
+      const build = Array.from(menuNav.querySelectorAll('a')).find(
+        (a) => a.textContent?.trim() === 'Build'
+      )!;
+      expect(build.getAttribute('aria-current')).toBe('page');
+
+      // Following an entry closes the menu.
+      build.addEventListener('click', (e) => e.preventDefault(), { once: true });
+      build.click();
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll('nav[aria-label="App sections"]')).toHaveLength(1)
+      );
+    }
+  );
+
+  test('a page with fewer than two sections renders its title plain, with no switcher', async () => {
+    await page.viewport(390, 844);
+    state.sections = visibleAppsSections({ ...NONE, hasInstalls: true }, NO_STORE);
+    (Router as unknown as { pathname: string }).pathname = '/apps/activity';
+    renderWithProviders(
+      <AppsPageLayout title="Your app activity">
+        <div data-testid={RENDER_BARRIER} />
+      </AppsPageLayout>
+    );
+    await awaitCommit();
+    // Positive control: the title rendered.
+    await expect
+      .element(page.getByRole('heading', { level: 2, name: 'Your app activity' }))
+      .toBeInTheDocument();
+    expect(document.querySelector('[data-apps-chrome="sections-trigger"]')).toBeNull();
   });
 });

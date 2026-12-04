@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
@@ -78,6 +79,11 @@ beforeAll(async () => {
       "resolvedReason" text
     );
     CREATE TABLE "CsamReport" ("id" serial PRIMARY KEY, "userId" integer, "images" jsonb NOT NULL DEFAULT '[]');
+    CREATE TABLE "User" ("id" integer PRIMARY KEY, "deletedAt" timestamp(3), "meta" jsonb);
+    CREATE TABLE "ModActivity" (
+      "id" serial PRIMARY KEY, "userId" integer, "activity" text NOT NULL, "entityType" text,
+      "entityId" integer, "createdAt" timestamp(3) NOT NULL DEFAULT now()
+    );
     CREATE TABLE "Model" ("id" integer PRIMARY KEY, "userId" integer NOT NULL, "deletedAt" timestamp(3));
     -- Stand-in with the production columns; the table is not in the Prisma schema.
     CREATE TABLE training_labels (
@@ -107,7 +113,7 @@ beforeEach(async () => {
   holder.ch = null;
   await holder.db.exec(
     `TRUNCATE "AppealDecisionRecord", "Image", "CsamReport", training_labels, label_store.subject,
-       label_store.change RESTART IDENTITY CASCADE`
+       label_store.change, "ModActivity", "User" RESTART IDENTITY CASCADE`
   );
 });
 
@@ -210,6 +216,27 @@ describe('sweepExcludedRecords', () => {
     expect(await recordIds()).toEqual([2]);
   });
 
+  it.each([
+    ['a bare id', [7, 101]],
+    ['a bare string id', ['101']],
+    ['a string id', [{ id: '101' }]],
+  ])('deletes a record whose image a report later lists as %s', async (_, images) => {
+    await holder.db.query(`INSERT INTO "CsamReport" ("images") VALUES ($1)`, [
+      JSON.stringify(images),
+    ]);
+
+    expect((await sweepExcludedRecords()).swept).toBe(1);
+    expect(await recordIds()).toEqual([2]);
+  });
+
+  it('deletes a record whose file another image shares, listed as a bare id', async () => {
+    await holder.db.exec(`INSERT INTO "Image" ("id", "userId", "url") VALUES (103, 9, 'u-101')`);
+    await holder.db.query(`INSERT INTO "CsamReport" ("images") VALUES ('[103]')`);
+
+    expect((await sweepExcludedRecords()).swept).toBe(1);
+    expect(await recordIds()).toEqual([2]);
+  });
+
   it('deletes every record of an owner later named in a report', async () => {
     await holder.db.query(`INSERT INTO "CsamReport" ("userId") VALUES (8)`);
 
@@ -224,23 +251,37 @@ describe('sweepExcludedRecords', () => {
     expect(await recordIds()).toEqual([1]);
   });
 
-  it('deletes a record whose image later carries the block marker', async () => {
-    await holder.db.exec(`UPDATE "Image" SET "blockedFor" = 'CSAM' WHERE id = 102`);
+  // "blockedFor" is a comma list of block reasons; CSAM anywhere in it is a CSAM block.
+  it.each(['CSAM', 'tos,CSAM'])(
+    'deletes a record whose image is later blocked for %s',
+    async (blockedFor) => {
+      await holder.db.query(`UPDATE "Image" SET "blockedFor" = $1 WHERE id = 102`, [blockedFor]);
 
-    expect((await sweepExcludedRecords()).swept).toBe(1);
-    expect(await recordIds()).toEqual([1]);
-  });
+      expect((await sweepExcludedRecords()).swept).toBe(1);
+      expect(await recordIds()).toEqual([1]);
+    }
+  );
 
-  it('deletes a record that snapshotted the block marker, after its image is gone', async () => {
-    await record({ appealId: 3, imageId: 103, blockedFor: 'CSAM' });
+  it.each(['CSAM', 'moderated, csam'])(
+    'deletes a record that snapshotted a block for %s, after its image is gone',
+    async (blockedFor) => {
+      await record({ appealId: 3, imageId: 103, blockedFor });
 
-    expect((await sweepExcludedRecords()).swept).toBe(1);
-    expect(await recordIds()).toEqual([1, 2]);
+      expect((await sweepExcludedRecords()).swept).toBe(1);
+      expect(await recordIds()).toEqual([1, 2]);
+    }
+  );
+
+  it('control: keeps a record that snapshotted a block for other reasons', async () => {
+    await record({ appealId: 3, imageId: 103, blockedFor: 'tos,moderated' });
+
+    expect((await sweepExcludedRecords()).swept).toBe(0);
+    expect(await recordIds()).toEqual([1, 2, 3]);
   });
 
   it('keeps everything when nothing is excluded', async () => {
     await holder.db.exec(
-      `UPDATE "Image" SET "needsReview" = 'poi', "blockedFor" = 'tos' WHERE id = 102`
+      `UPDATE "Image" SET "needsReview" = 'poi', "blockedFor" = 'tos,moderated' WHERE id = 102`
     );
 
     expect(await sweepExcludedRecords()).toEqual({ swept: 0, labels: 0, expired: 0, objects: 0 });
@@ -288,7 +329,8 @@ describe('sweepExcludedRecords', () => {
 
   it.each([
     ['an element without an id', [{ noid: 1 }]],
-    ['a string id', [{ id: '101' }]],
+    ['a bare id of another image', [1010]],
+    ['an object with a non-numeric id', [{ id: '101abc' }]],
     ['an object, not an array', { id: 101 }],
     ['a json null', null],
     ['a fractional id', [{ id: 101.5 }]],
@@ -611,6 +653,16 @@ describe('sweepLabelStore', () => {
       true,
     ],
     ['is blocked', `UPDATE "Image" SET "blockedFor" = 'CSAM' WHERE id = 90`, true],
+    [
+      'is blocked for a list naming CSAM',
+      `UPDATE "Image" SET "blockedFor" = 'tos,CSAM' WHERE id = 90`,
+      true,
+    ],
+    [
+      'is blocked for other reasons',
+      `UPDATE "Image" SET "blockedFor" = 'tos,moderated' WHERE id = 90`,
+      false,
+    ],
     ['has a reported owner', `INSERT INTO "CsamReport" ("userId") VALUES (9)`, true],
     ['is named by a report', `INSERT INTO "CsamReport" ("images") VALUES ('[{"id": 90}]')`, true],
     [
@@ -631,6 +683,18 @@ describe('sweepLabelStore', () => {
       expect(await excludedIds()).toEqual(excluded ? [116] : []);
     }
   );
+
+  it.each([
+    ['a bare id', '[7, 118]'],
+    ['a bare string id', '["118"]'],
+  ])('excludes the subject of a gone image a report lists as %s', async (_, images) => {
+    await judged(118);
+    await judged(119);
+    await holder.db.query(`INSERT INTO "CsamReport" ("images") VALUES ($1::jsonb)`, [images]);
+
+    expect(await sweepLabelStore()).toBe(1);
+    expect(await excludedIds()).toEqual([118]);
+  });
 
   it('excludes the subject of a gone image a report names by a string id', async () => {
     await judged(117);
@@ -799,5 +863,29 @@ describe('the store sweep, absent or failing', () => {
     } finally {
       await holder.db.exec(`ALTER TABLE label_store.subject DROP CONSTRAINT forced_failure`);
     }
+  });
+});
+
+// A listing in any form CSAM_REPORT_LISTED_IMAGE_IDS_SQL reads excludes, as the gate reads it (civitai/civitai#11128).
+describe('the scrub reads one definition of a report listing', () => {
+  const migration = (dir: string) =>
+    readFileSync(
+      path.resolve(
+        __dirname,
+        `../../../../packages/civitai-db-schema/prisma/migrations/${dir}/migration.sql`
+      ),
+      'utf8'
+    );
+
+  it('the appeal record trigger carries CSAM_REPORT_LISTED_IMAGE_IDS_SQL', () => {
+    expect(migration('20271231210300_csam_scalar_listing_appeal_record')).toContain(
+      CSAM_REPORT_LISTED_IMAGE_IDS_SQL
+    );
+  });
+
+  it('label_store.image_row_excluded carries it, schema-qualified', () => {
+    expect(migration('20271231210400_csam_scalar_listing_label_store')).toContain(
+      CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace('FROM "CsamReport"', 'FROM public."CsamReport"')
+    );
   });
 });

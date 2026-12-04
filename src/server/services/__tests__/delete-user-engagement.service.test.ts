@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { userFollowsCache } from '~/server/redis/caches';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
 
-// No hold covers the account here; the hold itself is `account-legal-hold.behavior.test.ts`.
-vi.mock('~/server/services/legal-hold.service', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  assertAccountNotUnderLegalHold: async () => ({ markerView: false }),
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
 }));
 
 /**

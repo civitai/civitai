@@ -12,7 +12,7 @@ export type HatTurfFeedArm = ExperimentVariant<'hatTurfFeedCard'>;
  */
 export function useHatTurfFeed(): { event: string; arm: HatTurfFeedArm } | null {
   const features = useFeatureFlags();
-  const definition = usePlayableEventDecoration('Image', features.hatTurfFeedCard);
+  const definition = usePlayableEventDecoration('Image', features.hatTurfFeedCard, 'play');
   const live = !!features.hatTurfFeedCard && !!definition;
   const experiment = useExperiment('hatTurfFeedCard', { enabled: live });
   return live && definition && experiment.ready

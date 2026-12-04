@@ -155,7 +155,7 @@ one) and **Net-new** (moderation the moderator app doesn't cover — new domains
 
 ### 7. user moderation / enforcement (`services/user.service.ts`, `jobs/confirm-mutes.ts`)
 
-- [ ] `toggleBan`, `toggleContestBan`, `setUserMuted`, `setUserModerator`, `updateUserById`
+- [ ] `toggleBan`, `setParticipationBan` (participation-ban.service), `setUserMuted`, `setUserModerator`, `updateUserById`
 - [ ] `softDeleteUser` (CSAM), `deleteUser`, `removeAllContent` (~15-table wipe)
 - [ ] `bulkUnpublishModelsForBannedUser`, `setLeaderboardEligibility`
 - [ ] `getUsers` (mod lookup w/ banned/muted/deleted status; raw prefix search) — vs package `searchUsers` (verify Meili vs SQL)

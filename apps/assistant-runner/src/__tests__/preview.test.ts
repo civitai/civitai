@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { promisify } from 'node:util';
+
 import { PREVIEW_NOT_ENABLED, REMOTE_PREVIEW } from '@civitai/app-assistant';
 import type { ChatToolResult } from '@civitai/components-chat/runner-protocol';
 import type { ToolSet } from 'ai';
@@ -7,10 +12,17 @@ import {
   CivitaiDevTunnels,
   DEV_TUNNEL_PATH,
   DevTunnelError,
+  OPEN_ATTEMPTS,
+  OPEN_RETRY_MS,
+  PREVIEW_OPEN_PATH,
+  REQUEST_TIMEOUT_MS,
   type DevTunnels,
   type DevTunnelStartInput,
+  type PreviewOpenAnswer,
+  type PreviewOpenInput,
 } from '../app-assistant/dev-tunnel';
-import { PREVIEW_KEEPALIVE_MS, publicKeyOf } from '../app-assistant/preview';
+import { PREVIEW_KEEPALIVE_MS, devServerWarmUp, publicKeyOf } from '../app-assistant/preview';
+import { AppSandbox } from '../app-assistant/sandbox';
 import {
   AUTO_PREVIEW_SHOWN,
   AppAssistantTools,
@@ -31,14 +43,35 @@ const CONNECTED = { host: HOST };
 /** Another host, as the page's Restart preview (no run) may have connected the sandbox to. */
 const RESTARTED_HOST = 'dev-fedcba9876543210.civit.ai';
 
-/** civitai's dev-tunnel endpoints as one run sees them, recording what it was asked. */
+/** A direct preview session's host, as civitai mints one (TEST-ONLY: not a real label or zone). */
+const directHost = (n: number) => `s${String(n).padStart(61, '0')}.preview.example`;
+
+/**
+ * civitai's dev-tunnel endpoints as one run sees them, recording what it was asked. Its
+ * `preview/open` answers `tunnel` (direct preview off) unless `direct` is set; then it answers as
+ * civitai's does: an open session for that preview id is reused as it is (its scopes kept), an id
+ * never used gets a new session, and a used id whose session ended gets `fresh`.
+ */
 class FakeTunnels implements DevTunnels {
   readonly started: DevTunnelStartInput[] = [];
-  readonly kept: { host: string }[] = [];
+  readonly kept: ({ host: string } | { blockId: string })[] = [];
   readonly stopped: string[] = [];
+  readonly opens: PreviewOpenInput[] = [];
+  readonly blockStops: string[] = [];
   startError: unknown = null;
   keepaliveError: unknown = null;
   sessions = [SESSION];
+  direct = false;
+  /** civitai's direct sessions, by block id (one per user and block), and the ids ever used. */
+  readonly directSessions = new Map<
+    string,
+    { previewId: string; sessionId: string; declaredScopes: string[] }
+  >();
+  /** Every session civitai wrote (each counts as one start), with the scopes it was written with. */
+  readonly writes: { blockId: string; declaredScopes: string[] }[] = [];
+  readonly usedIds = new Set<string>();
+  /** Every `preview/open` answers `fresh`, whatever the id: a broken civitai. */
+  alwaysFresh = false;
 
   async start(input: DevTunnelStartInput) {
     this.started.push(input);
@@ -47,13 +80,54 @@ class FakeTunnels implements DevTunnels {
     return { sessionId, host: HOST, sshHostPublicKey: HOST_KEY };
   }
 
-  async keepalive(target: { host: string }) {
+  /** What `preview/open` throws instead of answering, when set (asked per open). */
+  openError: (() => unknown) | null = null;
+
+  async open(input: PreviewOpenInput): Promise<PreviewOpenAnswer> {
+    this.opens.push(input);
+    const error = this.openError?.();
+    if (error) throw error;
+    if (!this.direct) return { mode: 'tunnel' };
+    if (this.alwaysFresh) return { mode: 'direct', fresh: true };
+    const open = this.directSessions.get(input.blockId);
+    if (open?.previewId === input.previewId) return { mode: 'direct', sessionId: open.sessionId };
+    if (this.usedIds.has(input.previewId)) return { mode: 'direct', fresh: true };
+    this.usedIds.add(input.previewId);
+    const n = this.opens.length;
+    const written = {
+      previewId: input.previewId,
+      sessionId: `bki_TEST_ONLY_direct_${n}`,
+      declaredScopes: input.declaredScopes ?? [],
+    };
+    this.directSessions.set(input.blockId, written);
+    this.writes.push({ blockId: input.blockId, declaredScopes: written.declaredScopes });
+    return { mode: 'direct', sessionId: written.sessionId };
+  }
+
+  /** By-block keepalives civitai answered 404 (no direct session for the block), by block id. */
+  readonly blockMisses: string[] = [];
+
+  async keepalive(target: { host: string } | { blockId: string }) {
+    if ('blockId' in target && !this.directSessions.has(target.blockId)) {
+      this.blockMisses.push(target.blockId);
+      throw new DevTunnelError('No such dev tunnel', 404, 'NOT_FOUND');
+    }
     this.kept.push(target);
     if (this.keepaliveError) throw this.keepaliveError;
   }
 
   async stop(sessionId: string) {
     this.stopped.push(sessionId);
+  }
+
+  /** What a by-block stop throws instead of answering (a 5xx, a timeout): asked per stop; none when it returns nothing. */
+  stopBlockError: (() => unknown) | null = null;
+
+  async stopBlock(blockId: string) {
+    this.blockStops.push(blockId);
+    const error = this.stopBlockError?.();
+    if (error) throw error;
+    return this.directSessions.delete(blockId);
   }
 }
 
@@ -386,7 +460,7 @@ describe('keeping the preview alive', () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     expect(tunnels.kept).toHaveLength(keptBefore);
-    expect(tunnels.kept.every((kept) => kept.host === HOST)).toBe(true);
+    expect(tunnels.kept.every((kept) => 'host' in kept && kept.host === HOST)).toBe(true);
   });
 
   it('keeps nothing alive after stop_preview, until the next start', async () => {
@@ -404,6 +478,50 @@ describe('keeping the preview alive', () => {
     await call(tools.tools, 'start_preview');
     await ticks(1);
     await keptToBe([CONNECTED]);
+  });
+
+  // Version skew: the runner is released apart from civitai, and a civitai from before the
+  // by-block keepalive refuses its body with a codeless 400. That must not end the keep-alive.
+  it('a civitai without the by-block keepalive does not stop it: a tunnel opened later is kept', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fake.add('my-app');
+    const sent: Record<string, unknown>[] = [];
+    const civitai = new CivitaiDevTunnels({
+      civitaiUrl: 'https://civitai.example',
+      secret: 'test-only-runner-secret',
+      log: quiet,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(String(init!.body)) as Record<string, unknown>;
+        sent.push(body);
+        return 'blockId' in body
+          ? Response.json(
+              { error: 'Expected { grant, sessionId } or { grant, host }' },
+              { status: 400 }
+            )
+          : Response.json({ host: body.host, idleExpiresAt: 1, expiresAt: 2 });
+      },
+    }).forRun(async () => 'test-only-grant');
+    const tools = await new AppAssistantTools({
+      sandboxUrl: fake.url,
+      tokens: () => async (purpose) => `test-token-${purpose}`,
+      devTunnels: () => civitai,
+      log: quiet,
+      previewKeepaliveMs: KEEPALIVE_MS,
+    }).open({
+      userId: 'u-1',
+      runId: 'run-1',
+      conversationId: 'conv-1',
+      page: { app: 'my-app' },
+      signal: new AbortController().signal,
+    });
+    opened.push(tools);
+    // No tunnel runs yet: the tick asks by block, and this civitai refuses that body.
+    await ticks(2);
+    await vi.waitFor(() => expect(sent.filter((b) => 'blockId' in b)).toHaveLength(2));
+    // A tunnel opens later in the run (the page's Restart preview): it is kept alive.
+    fake.tunnelHosts.set(sandboxOf('my-app'), RESTARTED_HOST);
+    await ticks(1);
+    await vi.waitFor(() => expect(sent.filter((b) => b.host === RESTARTED_HOST)).toHaveLength(1));
   });
 
   it('is every 5 minutes, well inside civitai’s 30-minute idle window', () => {
@@ -866,6 +984,55 @@ describe('the preview opens by itself once the dev server starts', () => {
     ]);
   });
 
+  // The preview's per-generation budget is the app's own declaration: civitai has no manifest for
+  // an app the assistant has not submitted, so without this every preview ran at civitai's flat
+  // default and refused a job the app declared a budget for. 3210 is no constant of either side.
+  it('passes the manifest’s page.buzzBudgetPerGen as declaredBuzzBudget', async () => {
+    fake.add('my-app');
+    fake.tools.set('read_file', (args) =>
+      args.path === 'my-app/block.manifest.json'
+        ? JSON.stringify({
+            path: args.path,
+            size: 90,
+            truncated: false,
+            content: JSON.stringify({
+              blockId: 'my-app',
+              scopes: ['ai:write:budgeted'],
+              page: { buzzBudgetPerGen: 3210 },
+            }),
+          })
+        : 'export {}'
+    );
+    const { tools } = await open();
+    await startDevServer(tools.tools);
+    expect(tunnels.started).toEqual([
+      {
+        blockId: 'my-app',
+        sshPublicKey: FAKE_TUNNEL_PUBLIC_KEY,
+        declaredScopes: ['ai:write:budgeted'],
+        declaredBuzzBudget: 3210,
+      },
+    ]);
+  });
+
+  it.each([
+    [3210, 3210],
+    [12.5, undefined],
+    [0, undefined],
+    ['3210', undefined],
+  ])('start_preview sends declared_buzz_budget %j as %j', async (given, sent) => {
+    fake.add('my-app');
+    const { tools } = await open();
+    await call(tools.tools, 'start_preview', { declared_buzz_budget: given });
+    expect(tunnels.started).toEqual([
+      {
+        blockId: 'my-app',
+        sshPublicKey: FAKE_TUNNEL_PUBLIC_KEY,
+        ...(sent === undefined ? {} : { declaredBuzzBudget: sent }),
+      },
+    ]);
+  });
+
   it('a manifest answered as bare text (not read_file’s envelope) is not read: the app’s own key', async () => {
     fake.add('my-app');
     fake.tools.set('read_file', () =>
@@ -1000,6 +1167,95 @@ describe('the preview opens by itself once the dev server starts', () => {
     expect(tunnels.kept).toHaveLength(2);
   });
 
+  describe('the warm-up: the new dev server is asked for its first page before the frame loads', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    const WARM_UP = `run_command: ${devServerWarmUp()}`;
+    /** Every sandbox call, as `tool` or `run_command: <command>`, in order. */
+    const steps = () =>
+      fake.calls.map((c) =>
+        c.tool === 'run_command' ? `run_command: ${String(c.args.command)}` : c.tool
+      );
+
+    it('asks once, after the dev server started and before the preview opens', async () => {
+      fake.add('my-app');
+      const { tools } = await open();
+      await startDevServer(tools.tools);
+      const order = steps();
+      expect(order.filter((step) => step === WARM_UP)).toHaveLength(1);
+      expect(order.indexOf(WARM_UP)).toBeGreaterThan(order.indexOf('dev_server_start'));
+      expect(order.indexOf(WARM_UP)).toBeLessThan(order.indexOf('tunnel_key'));
+    });
+
+    it('is bounded: 47 s in the sandbox (45 s of its own, 2 s to exit), 57 s for the answer', async () => {
+      const spy = vi.spyOn(AppSandbox.prototype, 'call');
+      fake.add('my-app');
+      const { tools } = await open();
+      await startDevServer(tools.tools);
+      const warmUps = spy.mock.calls.filter(
+        (args) => args[0] === 'run_command' && args[1]?.command === devServerWarmUp()
+      );
+      expect(warmUps).toHaveLength(1);
+      expect(warmUps[0]![1]).toEqual({ command: devServerWarmUp(), timeout_ms: 47_000 });
+      expect(warmUps[0]![3]).toEqual({ timeoutMs: 57_000 });
+      // The script's own bounds, as passed to it: 45 s in all, 20 s of it waiting for the port.
+      // …and 400 modules at most, 6 at a time.
+      expect(devServerWarmUp()).toMatch(/' 5173 45000 20000 400 6$/);
+    });
+
+    it.each([
+      ['exits non-zero (out of time)', () => 'exit_code: 4\ntimed_out: false\n---\nout of time'],
+      ['is killed at its bound', () => 'exit_code: -1\ntimed_out: true\n---\n'],
+      [
+        'answers a tool error',
+        () => {
+          throw new Error('the warm-up failed');
+        },
+      ],
+    ])('opens the preview all the same when the warm-up %s', async (_, warmUp) => {
+      const fallback = fake.tools.get('run_command')!;
+      fake.tools.set('run_command', (args, signal, sandbox) =>
+        args.command === devServerWarmUp() ? warmUp() : fallback(args, signal, sandbox)
+      );
+      fake.add('my-app');
+      const { tools, reported } = await open();
+      const result = await startDevServer(tools.tools);
+      expect(fake.calls.filter((c) => c.args.command === devServerWarmUp())).toHaveLength(1);
+      expect(result).toBe(`${RUNNING}\n\n${AUTO_PREVIEW_SHOWN}`);
+      expect(tunnels.started).toHaveLength(1);
+      expect(shownReports(reported)).toHaveLength(1);
+    });
+
+    // The call itself throws (its answer did not come within its timeout): the
+    // sandbox's own tool error above comes back as an answer, never as a throw.
+    it('opens the preview all the same when the warm-up call gets no answer (throws)', async () => {
+      const real = AppSandbox.prototype.call;
+      vi.spyOn(AppSandbox.prototype, 'call').mockImplementation(function (
+        this: AppSandbox,
+        ...args: Parameters<AppSandbox['call']>
+      ) {
+        if (args[0] === 'run_command' && args[1]?.command === devServerWarmUp())
+          return Promise.reject(new Error('no answer within 57000 ms'));
+        return real.apply(this, args);
+      });
+      fake.add('my-app');
+      const { tools, reported } = await open();
+      const result = await startDevServer(tools.tools);
+      expect(result).toBe(`${RUNNING}\n\n${AUTO_PREVIEW_SHOWN}`);
+      expect(tunnels.started).toHaveLength(1);
+      expect(shownReports(reported)).toHaveLength(1);
+    });
+
+    it('asks nothing when the preview was already opened by itself this run', async () => {
+      fake.add('my-app');
+      const { tools } = await open();
+      await startDevServer(tools.tools);
+      await startDevServer(tools.tools);
+      expect(steps().filter((step) => step === WARM_UP)).toHaveLength(1);
+    });
+  });
+
   it('opens nothing by itself where the preview is not set up', async () => {
     fake.add('my-app');
     const tools = await new AppAssistantTools({
@@ -1017,5 +1273,806 @@ describe('the preview opens by itself once the dev server starts', () => {
     opened.push(tools);
     expect(await startDevServer(tools.tools)).toBe(RUNNING);
     expect(tunnelCalls()).toEqual([]);
+  });
+});
+
+describe('direct preview (civitai serves it with no tunnel)', () => {
+  const OLD_ID = 'a'.repeat(32);
+  const ID = 'b'.repeat(32);
+  /** The app's sandbox, with the preview id the service reports for it. */
+  function directApp(previewId = ID) {
+    const record = fake.add('my-app');
+    record.previewId = previewId;
+    tunnels.direct = true;
+    return record;
+  }
+  /** The project runs in `web/`, whose manifest names another block id than the app's key. */
+  function manifestBlock(blockId: string, scopes?: string[]) {
+    fake.tools.set('dev_server_status', () =>
+      JSON.stringify({ running: true, pid: 41, command: 'cd web && npm run dev' })
+    );
+    fake.tools.set('read_file', (args) =>
+      args.path === 'web/block.manifest.json'
+        ? JSON.stringify({
+            path: args.path,
+            content: JSON.stringify({ blockId, ...(scopes ? { scopes } : {}) }),
+          })
+        : 'no such file'
+    );
+  }
+  /** Runs keep-alive ticks until `n` more were kept (a direct tick asks the sandbox nothing). */
+  async function keptMore(n: number) {
+    const target = tunnels.kept.length + n;
+    for (let tries = 0; tunnels.kept.length < target; tries++) {
+      if (tries > 200) throw new Error('no keep-alive tick kept anything');
+      await vi.advanceTimersByTimeAsync(KEEPALIVE_MS);
+      if (tunnels.kept.length < target) await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  // A session already open for the preview id keeps the budget it was opened with, so a start that
+  // declares one ends it first, as one declaring scopes does, and the open writes it anew.
+  it('a start declaring a budget ends the app’s session first and opens with it', async () => {
+    directApp();
+    const { tools } = await open();
+    await call(tools.tools, 'start_preview', { declared_buzz_budget: 3210 });
+    expect(tunnels.blockStops).toEqual(['my-app']);
+    expect(tunnels.opens).toEqual([{ blockId: 'my-app', previewId: ID, declaredBuzzBudget: 3210 }]);
+  });
+
+  it('opens through preview/open with the sandbox’s preview id, and takes no tunnel step', async () => {
+    directApp();
+    const { tools, reported } = await open();
+    const result = await call(tools.tools, 'start_preview', { declared_scopes: ['models:read'] });
+    expect(tunnels.opens).toEqual([
+      { blockId: 'my-app', previewId: ID, declaredScopes: ['models:read'] },
+    ]);
+    // No host: the session host is the preview's credential.
+    expect(result).toEqual({
+      shown: true,
+      blockId: 'my-app',
+      next_step: expect.stringContaining('sandbox__preview_check'),
+    });
+    expect(tunnelCalls()).toEqual([]);
+    expect(tunnels.started).toEqual([]);
+    // It declares scopes: the app's direct session was ended first (there was none), so this open
+    // wrote the session with them.
+    expect(tunnels.blockStops).toEqual(['my-app']);
+    expect(tunnels.writes).toEqual([{ blockId: 'my-app', declaredScopes: ['models:read'] }]);
+    // Control: civitai did hand the runner a session id; it reaches nothing the page, the journal
+    // or the saved conversation see.
+    expect(tunnels.directSessions.get('my-app')?.sessionId).toBe('bki_TEST_ONLY_direct_1');
+    expect(reported.find((r) => r.name === 'start_preview')).toMatchObject({
+      isError: false,
+      output: { shown: true, blockId: 'my-app' },
+    });
+    expect(JSON.stringify(reported)).not.toContain('bki_TEST_ONLY_direct_1');
+  });
+
+  it('civitai answering `tunnel` (the flag off) is the dev tunnel exactly as before', async () => {
+    directApp();
+    tunnels.direct = false;
+    const { tools } = await open();
+    const result = await call(tools.tools, 'start_preview');
+    expect(tunnels.opens).toHaveLength(1);
+    expect(tunnelCalls()).toEqual(['tunnel_key', 'tunnel_connect']);
+    expect(tunnels.started).toHaveLength(1);
+    expect(result).toMatchObject({ shown: true, host: HOST });
+  });
+
+  it('a resumed app whose old id is used opens a new session in exactly two preview/open calls', async () => {
+    const record = directApp(OLD_ID);
+    // The app's earlier session on that id ended (it paused, and was resumed).
+    tunnels.usedIds.add(OLD_ID);
+    const { tools } = await open();
+    const result = await call(tools.tools, 'start_preview');
+    expect(fake.rotations).toEqual([{ sandbox: record.name, previewId: record.previewId }]);
+    const rotated = fake.rotations[0]!.previewId;
+    expect(rotated).not.toBe(OLD_ID);
+    expect(tunnels.opens.map((o) => o.previewId)).toEqual([OLD_ID, rotated]);
+    expect(result).toEqual({ shown: true, blockId: 'my-app', next_step: expect.any(String) });
+    expect(tunnels.directSessions.get('my-app')?.previewId).toBe(rotated);
+    expect(tunnelCalls()).toEqual([]);
+  });
+
+  it('a second `fresh` is an error, not a loop: one rotation, two opens', async () => {
+    directApp(OLD_ID);
+    tunnels.alwaysFresh = true;
+    const { tools, reported } = await open();
+    const result = await call(tools.tools, 'start_preview');
+    expect(String(result.error)).toMatch(/^The preview could not start just now/);
+    expect(tunnels.opens).toHaveLength(2);
+    expect(fake.rotations).toHaveLength(1);
+    expect(tunnelCalls()).toEqual([]);
+    expect(reported.find((r) => r.name === 'start_preview')).toMatchObject({ isError: true });
+  });
+
+  it('a later run’s stop_preview ends the earlier run’s session', async () => {
+    directApp();
+    const first = await open();
+    await call(first.tools.tools, 'start_preview');
+    expect(tunnels.directSessions.has('my-app')).toBe(true);
+    await first.tools.close();
+
+    // A later reply: it opened nothing, and no tunnel runs in the sandbox.
+    const later = await open();
+    expect(await call(later.tools.tools, 'stop_preview')).toEqual({ stopped: true });
+    expect(tunnels.blockStops).toEqual(['my-app']);
+    expect(tunnels.directSessions.has('my-app')).toBe(false);
+  });
+
+  // Invariant guard: with a tunnel running in the sandbox, a later
+  // run's stop_preview stays the tunnel's own disconnect and asks civitai nothing by block.
+  it('a later run’s stop_preview of a running tunnel only disconnects it, as before', async () => {
+    fake.add('my-app');
+    fake.tunnelHosts.set(sandboxOf('my-app'), RESTARTED_HOST);
+    const { tools } = await open();
+    expect(await call(tools.tools, 'stop_preview')).toEqual({ stopped: true });
+    expect(tunnelCalls()).toEqual(['tunnel_disconnect']);
+    expect(tunnels.blockStops).toEqual([]);
+  });
+
+  it('an app whose block id differs from its key is kept alive and stopped under the block id', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    directApp();
+    manifestBlock('my-app-block');
+    const command = 'cd web && npm run dev';
+    fake.tools.set('dev_server_start', () => JSON.stringify({ running: true, command }));
+    const { tools } = await open();
+    // The preview opens by itself, for the block id the manifest names.
+    await call(tools.tools, 'sandbox__dev_server_start', { command });
+    expect(tunnels.opens.map((o) => o.blockId)).toEqual(['my-app-block']);
+
+    await keptMore(2);
+    expect(tunnels.kept).toEqual([{ blockId: 'my-app-block' }, { blockId: 'my-app-block' }]);
+    // A direct preview has no tunnel to ask about.
+    expect(fake.callsTo('tunnel_status')).toBe(0);
+
+    expect(await call(tools.tools, 'stop_preview')).toEqual({ stopped: true });
+    expect(tunnels.blockStops).toEqual(['my-app-block']);
+    // Stopped: nothing is kept alive any more.
+    await vi.advanceTimersByTimeAsync(KEEPALIVE_MS * 3);
+    expect(tunnels.kept).toHaveLength(2);
+  });
+
+  it('a later run keeps the app’s direct preview alive, by the block id it runs under', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    directApp();
+    manifestBlock('my-app-block');
+    const first = await open();
+    await call(first.tools.tools, 'start_preview', { block_id: 'my-app-block' });
+    await first.tools.close();
+    // A later reply: it opens nothing, and no tunnel runs in the sandbox.
+    await open();
+    await keptMore(2);
+    expect(tunnels.kept).toEqual([{ blockId: 'my-app-block' }, { blockId: 'my-app-block' }]);
+    expect(tunnels.opens).toHaveLength(1);
+  });
+
+  // Through the real client, against a civitai that models its by-block stop: with
+  // `transport: "direct"` it leaves a tunnel record alone; without it, it closes whatever the
+  // (user, block) pair holds.
+  it('flag off: a later run’s stop_preview with no tunnel running leaves the tunnel record alone', async () => {
+    fake.add('my-app');
+    const tunnelRecords = new Set(['my-app']);
+    const stops: Record<string, unknown>[] = [];
+    const civitai = new CivitaiDevTunnels({
+      civitaiUrl: 'https://civitai.example',
+      secret: 'test-only-runner-secret',
+      log: quiet,
+      fetch: async (input, init) => {
+        const body = JSON.parse(String(init!.body)) as Record<string, unknown>;
+        if (!String(input).endsWith('/stop')) return Response.json({});
+        stops.push(body);
+        const blockId = String(body.blockId);
+        const stopped = body.transport === 'direct' ? false : tunnelRecords.delete(blockId);
+        return Response.json({ stopped });
+      },
+    }).forRun(async () => 'test-only-grant');
+    const tools = await new AppAssistantTools({
+      sandboxUrl: fake.url,
+      tokens: () => async (purpose) => `test-token-${purpose}`,
+      devTunnels: () => civitai,
+      log: quiet,
+      previewKeepaliveMs: KEEPALIVE_MS,
+    }).open({
+      userId: 'u-1',
+      runId: 'run-1',
+      conversationId: 'conv-1',
+      page: { app: 'my-app' },
+      signal: new AbortController().signal,
+    });
+    opened.push(tools);
+    expect(await call(tools.tools, 'stop_preview')).toEqual({ stopped: true });
+    expect(tunnelCalls()).toEqual(['tunnel_disconnect']);
+    expect(stops).toEqual([{ grant: 'test-only-grant', blockId: 'my-app', transport: 'direct' }]);
+    expect(tunnelRecords.has('my-app')).toBe(true);
+  });
+
+  it('a later run stops it under the block id its manifest names, not the app’s key', async () => {
+    directApp();
+    manifestBlock('my-app-block');
+    const first = await open();
+    await call(first.tools.tools, 'start_preview', { block_id: 'my-app-block' });
+    await first.tools.close();
+    const later = await open();
+    await call(later.tools.tools, 'stop_preview');
+    expect(tunnels.blockStops).toEqual(['my-app-block']);
+    expect(tunnels.directSessions.size).toBe(0);
+  });
+
+  it('a later run whose manifest declares a new scope gets a session written with it: one start per run', async () => {
+    directApp();
+    const command = 'cd web && npm run dev';
+    fake.tools.set('dev_server_start', () => JSON.stringify({ running: true, command }));
+    manifestBlock('my-app', ['models:read']);
+    const first = await open();
+    await call(first.tools.tools, 'sandbox__dev_server_start', { command });
+    await first.tools.close();
+    expect(tunnels.writes).toEqual([{ blockId: 'my-app', declaredScopes: ['models:read'] }]);
+
+    // Between the replies the assistant adds a scope to the manifest. The next reply's automatic
+    // open must not get the old session back (civitai would answer it with its old scopes).
+    manifestBlock('my-app', ['models:read', 'ai:write:budgeted']);
+    const later = await open();
+    await call(later.tools.tools, 'sandbox__dev_server_start', { command });
+    expect(tunnels.writes).toEqual([
+      { blockId: 'my-app', declaredScopes: ['models:read'] },
+      { blockId: 'my-app', declaredScopes: ['models:read', 'ai:write:budgeted'] },
+    ]);
+    expect(tunnels.directSessions.get('my-app')?.declaredScopes).toEqual([
+      'models:read',
+      'ai:write:budgeted',
+    ]);
+    // The earlier session was ended (and the open after it went through a fresh preview id).
+    expect(tunnels.blockStops).toEqual(['my-app', 'my-app']);
+    expect(fake.rotations).toHaveLength(1);
+  });
+
+  it('a second start in the same run with the same scopes opens nothing again', async () => {
+    directApp();
+    const { tools } = await open();
+    const first = await call(tools.tools, 'start_preview', { declared_scopes: ['models:read'] });
+    const opens = tunnels.opens.length;
+    const again = await call(tools.tools, 'start_preview', { declared_scopes: ['models:read'] });
+    expect(again).toEqual(first);
+    expect(tunnels.opens).toHaveLength(opens);
+    expect(tunnels.writes).toHaveLength(1);
+    expect(tunnels.blockStops).toEqual(['my-app']);
+    // Other scopes in the same run: ended, and written again with them.
+    await call(tools.tools, 'start_preview', { declared_scopes: ['ai:write:budgeted'] });
+    expect(tunnels.writes.map((w) => w.declaredScopes)).toEqual([
+      ['models:read'],
+      ['ai:write:budgeted'],
+    ]);
+  });
+
+  describe('preview/open failing without refusing falls back to the dev tunnel', () => {
+    it('civitai out of reach (a network error): the tunnel start proceeds', async () => {
+      directApp();
+      tunnels.openError = () => new TypeError('fetch failed');
+      const { tools } = await open();
+      const result = await call(tools.tools, 'start_preview');
+      expect(result).toMatchObject({ shown: true, blockId: 'my-app', host: HOST });
+      expect(tunnels.opens).toHaveLength(1);
+      expect(tunnelCalls()).toEqual(['tunnel_key', 'tunnel_connect']);
+      expect(tunnels.started).toHaveLength(1);
+    });
+
+    it('`unavailable` after all its asks: the tunnel start proceeds', async () => {
+      directApp();
+      tunnels.openError = () => new DevTunnelError('later', 503, 'unavailable');
+      const { tools } = await open();
+      const result = await call(tools.tools, 'start_preview', { declared_scopes: ['models:read'] });
+      expect(result).toMatchObject({ shown: true, host: HOST });
+      expect(tunnels.started).toEqual([
+        expect.objectContaining({ blockId: 'my-app', declaredScopes: ['models:read'] }),
+      ]);
+    });
+
+    // Invariant guard: a refusal from civitai's gates is still the start's answer.
+    it('a refusal (403 refused) fails the start with it, and no tunnel is started', async () => {
+      directApp();
+      tunnels.openError = () => new DevTunnelError('banned', 403, 'refused');
+      const { tools } = await open();
+      const result = await call(tools.tools, 'start_preview');
+      expect(String(result.error)).toMatch(/^The preview was refused for this account/);
+      expect(tunnels.started).toEqual([]);
+      expect(tunnelCalls()).toEqual([]);
+    });
+
+    // Invariant guard: an abort during the open still ends the start, and no tunnel is started.
+    it('an abort during the open is not taken for a hiccup', async () => {
+      directApp();
+      const stop = new AbortController();
+      tunnels.openError = () => {
+        stop.abort();
+        return stop.signal.reason;
+      };
+      const warned: unknown[] = [];
+      const tools = await new AppAssistantTools({
+        sandboxUrl: fake.url,
+        tokens: () => async (purpose) => `test-token-${purpose}`,
+        devTunnels: () => tunnels,
+        log: { ...quiet, warn: (_o: object, m?: string) => void warned.push(m) },
+        previewKeepaliveMs: KEEPALIVE_MS,
+      }).open({
+        userId: 'u-1',
+        runId: 'run-1',
+        conversationId: 'conv-1',
+        page: { app: 'my-app' },
+        signal: new AbortController().signal,
+      });
+      opened.push(tools);
+      const tool = tools.tools['start_preview']!;
+      const result = (await Promise.resolve(
+        tool.execute!(
+          {} as never,
+          {
+            toolCallId: 'p-abort-open',
+            messages: [],
+            abortSignal: stop.signal,
+          } as never
+        )
+      ).catch((error: unknown) => ({ thrown: error }))) as Record<string, unknown>;
+      expect(result.shown).toBeUndefined();
+      expect(tunnels.opens).toHaveLength(1);
+      // Never taken for a hiccup: no fall back to the tunnel was even tried.
+      expect(warned).not.toContain(
+        'asking civitai how to open the preview failed; opening a tunnel'
+      );
+      expect(tunnels.started).toEqual([]);
+      expect(tunnelCalls()).toEqual([]);
+    });
+  });
+
+  describe('the stop before an open is best-effort', () => {
+    const failing = () => new DevTunnelError('later', 503, 'unavailable');
+
+    it('flag off: a failing stop never fails a tunnel start that declares scopes', async () => {
+      directApp();
+      tunnels.direct = false;
+      tunnels.stopBlockError = failing;
+      const { tools } = await open();
+      const result = await call(tools.tools, 'start_preview', { declared_scopes: ['models:read'] });
+      expect(result).toMatchObject({ shown: true, blockId: 'my-app', host: HOST });
+      expect(tunnels.blockStops).toEqual(['my-app']);
+      expect(tunnelCalls()).toEqual(['tunnel_key', 'tunnel_connect']);
+      expect(tunnels.started).toHaveLength(1);
+    });
+
+    it('direct: a failing stop fails the start, rather than show a session with old scopes', async () => {
+      directApp();
+      // An earlier reply opened the app's preview with no scopes.
+      const first = await open();
+      await call(first.tools.tools, 'start_preview');
+      await first.tools.close();
+
+      const later = await open();
+      tunnels.stopBlockError = failing;
+      const failed = await call(later.tools.tools, 'start_preview', {
+        declared_scopes: ['models:read'],
+      });
+      expect(String(failed.error)).toMatch(/^The preview could not start just now/);
+      // civitai answered the old session (no scopes): it was not shown as the current preview.
+      expect(tunnels.directSessions.get('my-app')?.declaredScopes).toEqual([]);
+      // The next start tries the stop again; once it works, the session is written with the scope.
+      tunnels.stopBlockError = null;
+      const shown = await call(later.tools.tools, 'start_preview', {
+        declared_scopes: ['models:read'],
+      });
+      expect(shown).toMatchObject({ shown: true, blockId: 'my-app' });
+      expect(tunnels.blockStops).toEqual(['my-app', 'my-app']);
+      expect(tunnels.directSessions.get('my-app')?.declaredScopes).toEqual(['models:read']);
+      // Now known to hold it: the same start again opens nothing.
+      const opens = tunnels.opens.length;
+      await call(later.tools.tools, 'start_preview', { declared_scopes: ['models:read'] });
+      expect(tunnels.opens).toHaveLength(opens);
+    });
+
+    it('the flag off mid-run: a direct preview whose stop failed is closed before the tunnel', async () => {
+      directApp();
+      const { tools } = await open();
+      await call(tools.tools, 'start_preview');
+      expect(tunnels.directSessions.has('my-app')).toBe(true);
+      // civitai now answers `tunnel`, and the first stop fails.
+      tunnels.direct = false;
+      let stops = 0;
+      tunnels.stopBlockError = () => (++stops === 1 ? failing() : null);
+      const result = await call(tools.tools, 'start_preview', { declared_scopes: ['models:read'] });
+      expect(result).toMatchObject({ shown: true, host: HOST });
+      expect(tunnels.started).toHaveLength(1);
+      expect(tunnels.blockStops).toEqual(['my-app', 'my-app']);
+      expect(tunnels.directSessions.has('my-app')).toBe(false);
+    });
+
+    // Invariant guard: an abort during the stop still ends the start, and nothing is opened.
+    it('an abort during the stop is not swallowed', async () => {
+      directApp();
+      const stop = new AbortController();
+      tunnels.stopBlockError = () => {
+        stop.abort();
+        return stop.signal.reason;
+      };
+      const { tools } = await open();
+      const tool = tools.tools['start_preview']!;
+      const result = (await Promise.resolve(
+        tool.execute!(
+          { declared_scopes: ['models:read'] } as never,
+          {
+            toolCallId: 'p-abort',
+            messages: [],
+            abortSignal: stop.signal,
+          } as never
+        )
+      ).catch((error: unknown) => ({ thrown: error }))) as Record<string, unknown>;
+      expect(result.shown).toBeUndefined();
+      expect(tunnels.opens).toEqual([]);
+    });
+  });
+
+  // Invariant guard: with no declared scopes or auth, reuse stays.
+  it('a start that declares no scopes or auth reuses the open session: no stop, no new start', async () => {
+    directApp();
+    const first = await open();
+    await call(first.tools.tools, 'start_preview');
+    await first.tools.close();
+    const later = await open();
+    await call(later.tools.tools, 'start_preview');
+    expect(tunnels.blockStops).toEqual([]);
+    expect(tunnels.opens).toHaveLength(2);
+    expect(tunnels.writes).toHaveLength(1);
+  });
+
+  it('when the app changes while it opens, the session just written is closed', async () => {
+    directApp();
+    const { tools } = await open();
+    // The assistant opens another app (create_app) while civitai answers the open.
+    const realOpen = tunnels.open.bind(tunnels);
+    tunnels.open = async (input) => {
+      const answer = await realOpen(input);
+      await call(tools.tools, 'create_app', { name: 'Tip calculator' });
+      return answer;
+    };
+    const result = await call(tools.tools, 'start_preview');
+    expect(String(result.error)).toMatch(/^Your app changed while the preview was starting/);
+    expect(tunnels.writes).toHaveLength(1);
+    expect(tunnels.blockStops).toEqual(['my-app']);
+    expect(tunnels.directSessions.size).toBe(0);
+  });
+
+  it('a keep-alive answered NOT_FOUND forgets the session, so the next start opens again', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    directApp();
+    const { tools } = await open();
+    await call(tools.tools, 'start_preview');
+    tunnels.keepaliveError = new DevTunnelError('gone', 404, 'NOT_FOUND');
+    await keptMore(1);
+    tunnels.keepaliveError = null;
+    await vi.waitFor(async () => {
+      await call(tools.tools, 'start_preview');
+      expect(tunnels.opens).toHaveLength(2);
+    });
+  });
+});
+
+describe('CivitaiDevTunnels: direct preview calls', () => {
+  const SECRET = 'test-only-runner-secret-0123456789abcdef';
+  const GRANT = 'test-only-grant';
+  const ID = 'c'.repeat(32);
+  function client(answer: (url: string) => Response | Promise<Response>) {
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    const tunnels = new CivitaiDevTunnels({
+      civitaiUrl: 'https://civitai.example',
+      secret: SECRET,
+      log: quiet,
+      fetch: async (input, init) => {
+        sent.push({ url: String(input), body: JSON.parse(String(init!.body)) });
+        return answer(String(input));
+      },
+    });
+    return { sent, run: tunnels.forRun(async () => GRANT) };
+  }
+  const busy = () => Response.json({ error: 'busy', code: 'unavailable' }, { status: 503 });
+
+  it('opens at preview/open, keeps and stops by block id, with the run’s grant', async () => {
+    const { sent, run } = client((url) =>
+      url.endsWith('/open')
+        ? Response.json({ mode: 'direct', sessionId: 'bki_x', host: directHost(7) })
+        : Response.json({ stopped: true })
+    );
+    // The session host civitai names is the preview's credential: not kept, not even in memory.
+    expect(await run.open({ blockId: 'my-app', previewId: ID })).toEqual({
+      mode: 'direct',
+      sessionId: 'bki_x',
+    });
+    await run.keepalive({ blockId: 'my-app' });
+    expect(await run.stopBlock('my-app')).toBe(true);
+    expect(sent).toEqual([
+      {
+        url: `https://civitai.example/${PREVIEW_OPEN_PATH}`,
+        body: { grant: GRANT, blockId: 'my-app', previewId: ID },
+      },
+      // By block, always for a direct session only: civitai never keeps or ends a tunnel this way.
+      {
+        url: `https://civitai.example/${DEV_TUNNEL_PATH}/keepalive`,
+        body: { grant: GRANT, blockId: 'my-app', transport: 'direct' },
+      },
+      {
+        url: `https://civitai.example/${DEV_TUNNEL_PATH}/stop`,
+        body: { grant: GRANT, blockId: 'my-app', transport: 'direct' },
+      },
+    ]);
+  });
+
+  it('a civitai without the by-block route (a codeless 400) is answered as none, not as a refusal', async () => {
+    const { run } = client(() =>
+      Response.json({ error: 'Expected { grant, sessionId } or { grant, host }' }, { status: 400 })
+    );
+    await expect(run.keepalive({ blockId: 'my-app' })).rejects.toMatchObject({
+      status: 404,
+      code: 'no_route',
+    });
+    expect(await run.stopBlock('my-app')).toBe(false);
+    // A refusal with a code is still one.
+    const refused = client(() =>
+      Response.json({ error: 'no', code: 'FORBIDDEN' }, { status: 403 })
+    );
+    await expect(refused.run.keepalive({ blockId: 'my-app' })).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(refused.run.stopBlock('my-app')).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('reads `tunnel` and `fresh`; an odd answer is `unavailable`', async () => {
+    for (const [body, expected] of [
+      [{ mode: 'tunnel' }, { mode: 'tunnel' }],
+      [
+        { mode: 'direct', fresh: true },
+        { mode: 'direct', fresh: true },
+      ],
+    ] as const) {
+      const { run } = client(() => Response.json(body));
+      expect(await run.open({ blockId: 'my-app', previewId: ID })).toEqual(expected);
+    }
+    const { run } = client(() => Response.json({ mode: 'direct' }));
+    await expect(run.open({ blockId: 'my-app', previewId: ID })).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+  });
+
+  describe('a 503 (another open of the app holds its lock)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+
+    it('is asked again, and the open that follows is answered', async () => {
+      let n = 0;
+      const { sent, run } = client(() =>
+        ++n < 3
+          ? busy()
+          : Response.json({ mode: 'direct', sessionId: 'bki_y', host: directHost(8) })
+      );
+      const opened = run.open({ blockId: 'my-app', previewId: ID });
+      await vi.runAllTimersAsync();
+      expect(await opened).toMatchObject({ mode: 'direct', sessionId: 'bki_y' });
+      expect(sent).toHaveLength(3);
+    });
+
+    it(`gives up after ${OPEN_ATTEMPTS} asks, as unavailable; a refusal is never asked again`, async () => {
+      const { sent, run } = client(busy);
+      const opened = run.open({ blockId: 'my-app', previewId: ID }).catch((e: unknown) => e);
+      await vi.runAllTimersAsync();
+      expect(await opened).toMatchObject({ status: 503, code: 'unavailable' });
+      expect(sent).toHaveLength(OPEN_ATTEMPTS);
+      // The worst case: every ask runs to its own timeout, with the gaps between them.
+      expect(
+        OPEN_ATTEMPTS * REQUEST_TIMEOUT_MS + (OPEN_ATTEMPTS - 1) * OPEN_RETRY_MS
+      ).toBeLessThanOrEqual(70_000);
+
+      const refused = client(() =>
+        Response.json({ error: 'Too many', code: 'TOO_MANY_REQUESTS' }, { status: 429 })
+      );
+      await expect(refused.run.open({ blockId: 'my-app', previewId: ID })).rejects.toMatchObject({
+        status: 429,
+      });
+      expect(refused.sent).toHaveLength(1);
+    });
+  });
+
+  it('a civitai without the endpoint (a bare 404) means the tunnel; its own 404 is a refusal', async () => {
+    const bare = client(() => new Response('<html>404</html>', { status: 404 }));
+    expect(await bare.run.open({ blockId: 'my-app', previewId: ID })).toEqual({ mode: 'tunnel' });
+    const owned = client(() =>
+      Response.json({ error: 'No such app', code: 'NOT_FOUND' }, { status: 404 })
+    );
+    await expect(owned.run.open({ blockId: 'my-app', previewId: ID })).rejects.toMatchObject({
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+  });
+});
+
+/**
+ * `devServerWarmUp` run for real (`sh -c`, as the sandbox runs a command) against a local server
+ * standing in for the dev server, on a port of its own.
+ */
+describe('devServerWarmUp, run', () => {
+  const run = promisify(execFile);
+  let server: Server | undefined;
+  afterEach(async () => {
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    server = undefined;
+  });
+
+  /** Serves `handler`; the port it listens on, and every path it was asked for. */
+  async function serve(handler: (path: string, res: ServerResponse) => void) {
+    const asked: string[] = [];
+    server = createServer((req, res) => {
+      asked.push(req.url ?? '');
+      handler(req.url ?? '', res);
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    return { port: (server.address() as AddressInfo).port, asked };
+  }
+
+  async function warmUp(
+    port: number,
+    budgetMs: number,
+    listenMs: number,
+    maxModules = 400,
+    concurrency = 6
+  ) {
+    const started = Date.now();
+    try {
+      const { stdout } = await run('sh', [
+        '-c',
+        devServerWarmUp(port, budgetMs, listenMs, maxModules, concurrency),
+      ]);
+      return { code: 0, stdout: stdout.trim(), ms: Date.now() - started };
+    } catch (error) {
+      const e = error as { code?: number; stdout?: string };
+      return {
+        code: e.code ?? null,
+        stdout: String(e.stdout ?? '').trim(),
+        ms: Date.now() - started,
+      };
+    }
+  }
+
+  /**
+   * A small module graph as Vite answers it: the page names its own client and the app's entry;
+   * modules import by absolute path (`/src/…`, `/node_modules/.vite/deps/…?v=…`, `/@fs/…`), a
+   * pre-bundled dependency imports its chunk relatively, one import is dynamic, one is CSS, and
+   * the HMR runtime is named but must never be asked for. `/src/util.js` is imported three times.
+   */
+  const GRAPH: Record<string, string> = {
+    '/':
+      '<!doctype html><html><head><script type="module" src="/@vite/client"></script>' +
+      '<script type="module">import RefreshRuntime from "/@react-refresh"</script></head>' +
+      '<body><script type="module" src="/src/main.js"></script></body></html>',
+    '/src/main.js':
+      'import RefreshRuntime from "/@react-refresh";\n' +
+      'import { createRoot } from "/node_modules/.vite/deps/react-dom_client.js?v=4c1e";\n' +
+      'import App from "/src/App.js";\n' +
+      'import "/src/index.css";\n' +
+      'import { u } from "./util.js";\n' +
+      'const Lazy = () => import("/src/Lazy.js");',
+    '/node_modules/.vite/deps/react-dom_client.js?v=4c1e':
+      'import{a as b}from"./chunk-Q7.js?v=4c1e";export{b as createRoot};',
+    '/node_modules/.vite/deps/chunk-Q7.js?v=4c1e': 'export const a = 1;',
+    '/src/App.js':
+      'import { u } from "/src/util.js";\nimport icon from "/@fs/opt/shared/icon.js";\nexport default 1;',
+    '/src/index.css': 'const __vite__css = "body{}";\nexport default __vite__css;',
+    '/src/util.js': 'export const u = 1;',
+    '/src/Lazy.js': 'import { u } from "../src/util.js";\nexport default 2;',
+    '/@fs/opt/shared/icon.js': 'export default "icon";',
+  };
+  const MODULES = Object.keys(GRAPH).filter((path) => path !== '/');
+
+  it('crawls the whole module graph from the page, asking for each module exactly once', async () => {
+    const { port, asked } = await serve((path, res) => {
+      const body = GRAPH[path];
+      res.statusCode = body === undefined ? 404 : 200;
+      res.end(body ?? 'not found');
+    });
+    const result = await warmUp(port, 10_000, 5_000);
+    expect(result).toMatchObject({ code: 0, stdout: `/ 200, ${MODULES.length} modules` });
+    expect(MODULES).toHaveLength(8);
+    // The page first, then every module of the graph once: no 404, no client, no HMR runtime.
+    expect(asked[0]).toBe('/');
+    expect([...asked.slice(1)].sort()).toEqual([...MODULES].sort());
+  });
+
+  it('asks for at most the cap of modules, and says it stopped there', async () => {
+    // A page whose entry imports 30 modules, each of which imports one more.
+    const fan = Array.from({ length: 30 }, (_, i) => `/src/m${i}.js`);
+    const { port, asked } = await serve((path, res) => {
+      if (path === '/') return res.end('<script type="module" src="/src/main.js"></script>');
+      if (path === '/src/main.js') return res.end(fan.map((m) => `import "${m}";`).join('\n'));
+      res.end(`import "${path.replace('.js', '-leaf.js')}";`);
+    });
+    const result = await warmUp(port, 10_000, 5_000, 12, 6);
+    expect(result).toMatchObject({ code: 0, stdout: '/ 200, 12 modules, capped' });
+    expect(asked).toHaveLength(1 + 12);
+    expect(new Set(asked).size).toBe(asked.length);
+  });
+
+  it('asks for no more modules at once than its concurrency', async () => {
+    const fan = Array.from({ length: 12 }, (_, i) => `/src/m${i}.js`);
+    let inFlight = 0;
+    let most = 0;
+    const { port } = await serve((path, res) => {
+      if (path === '/') return res.end('<script type="module" src="/src/main.js"></script>');
+      if (path === '/src/main.js') return res.end(fan.map((m) => `import "${m}";`).join('\n'));
+      inFlight++;
+      most = Math.max(most, inFlight);
+      setTimeout(() => {
+        inFlight--;
+        res.end('export {}');
+      }, 60);
+    });
+    expect(await warmUp(port, 10_000, 5_000, 400, 3)).toMatchObject({
+      code: 0,
+      stdout: '/ 200, 13 modules',
+    });
+    // Positive control: the fan really was asked for in parallel.
+    expect(most).toBe(3);
+  });
+
+  it('asks for the page only when it names no module entry of its own', async () => {
+    const { port, asked } = await serve((_path, res) => {
+      res.statusCode = 404;
+      res.end(
+        '<script type="module" src="/@vite/client"></script><script src="/plain.js"></script>'
+      );
+    });
+    expect(await warmUp(port, 10_000, 5_000)).toMatchObject({
+      code: 0,
+      stdout: '/ 404, 0 modules',
+    });
+    expect(asked).toEqual(['/']);
+  });
+
+  it('waits for a port that is not listening yet, then asks', async () => {
+    const free = await serve(() => undefined);
+    const { port } = free;
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    const asked: string[] = [];
+    const late = setTimeout(() => {
+      server = createServer((req, res) => {
+        asked.push(req.url ?? '');
+        res.end('<p>no scripts</p>');
+      });
+      server.listen(port, '127.0.0.1');
+    }, 700);
+    try {
+      expect(await warmUp(port, 10_000, 5_000)).toMatchObject({
+        code: 0,
+        stdout: '/ 200, 0 modules',
+      });
+      expect(asked).toEqual(['/']);
+    } finally {
+      clearTimeout(late);
+    }
+  });
+
+  it('gives up, exit 4, when nothing listens within its wait for the port', async () => {
+    const { port } = await serve(() => undefined);
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = undefined;
+    const result = await warmUp(port, 10_000, 600);
+    expect(result).toMatchObject({ code: 4, stdout: 'not listening' });
+    expect(result.ms).toBeLessThan(5_000);
+  });
+
+  it('is bounded: a dev server that never answers the page is given up on at the budget, exit 4', async () => {
+    // Accepts the request and never answers it, as a dev server stuck compiling would.
+    const { port, asked } = await serve(() => undefined);
+    const result = await warmUp(port, 1_500, 1_000);
+    expect(result).toMatchObject({ code: 4, stdout: 'out of time, 0 modules' });
+    expect(result.ms).toBeGreaterThanOrEqual(1_400);
+    expect(result.ms).toBeLessThan(6_000);
+    expect(asked).toEqual(['/']);
   });
 });

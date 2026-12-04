@@ -4,17 +4,18 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MantineProvider } from '@mantine/core';
 import { describe, expect, it, vi } from 'vitest';
 import type * as Trpc from '~/utils/trpc';
-import type * as UserAvatarModule from '~/components/UserAvatar/UserAvatar';
+import type * as UserAvatarModule from '~/components/UserAvatar/UserAvatarBase';
 import type * as UsernameModule from '~/components/User/Username';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
+import { Context, createContentSettingsStore } from '~/providers/BrowserSettingsProvider';
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
   return { ...(await importOriginal<typeof Trpc>()), trpc: makeTrpcProxy({}) };
 });
-vi.mock('~/components/UserAvatar/UserAvatar', async (importOriginal) => ({
+vi.mock('~/components/UserAvatar/UserAvatarBase', async (importOriginal) => ({
   ...(await importOriginal<typeof UserAvatarModule>()),
-  UserAvatar: () => null,
+  UserAvatarBase: () => null,
   UserProfileLink: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('~/components/User/Username', async (importOriginal) => ({
@@ -29,6 +30,18 @@ const { IntersectionObserverProvider } = await import(
 const { CreatorCardSimple } = await import('~/components/CreatorCard/CreatorCardSimple');
 const { default: classes } = await import('~/components/CreatorCard/CreatorCard.module.css');
 const { cardGlowOf } = await import('~/components/CreatorCard/card-glow');
+
+const settingsStore = createContentSettingsStore({
+  showNsfw: false,
+  blurNsfw: true,
+  browsingLevel: 1,
+  disableHidden: false,
+  allowAds: false,
+  autoplayGifs: true,
+  showEventCosmetics: true,
+  eventPointPops: 'all',
+  domain: 'green',
+} as never);
 
 const MYTHIC_GLOW = { glow: { color: '#22b8cf', intensity: 0.7, animated: true } };
 
@@ -48,12 +61,16 @@ function cardRoot(
       MantineProvider,
       null,
       createElement(
-        IntersectionObserverProvider,
-        null,
-        createElement(CreatorCardSimple, {
-          user: { id: 7, username: 'ellie', cosmetics },
-          ...props,
-        })
+        Context.Provider,
+        { value: settingsStore },
+        createElement(
+          IntersectionObserverProvider,
+          null,
+          createElement(CreatorCardSimple, {
+            user: { id: 7, username: 'ellie', cosmetics },
+            ...props,
+          })
+        )
       )
     )
   );

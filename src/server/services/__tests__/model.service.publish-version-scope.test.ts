@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 // Publishing a model only touches that model's own versions: a version id that belongs to a
 // different model is dropped before anything is written, and every version write is also scoped by
@@ -77,7 +79,6 @@ vi.mock('~/server/services/image.service', () => ({
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
 }));
@@ -240,5 +241,100 @@ describe('publishModelById and the reviews written from its posts', () => {
     expect(syncReviewsOfMovedPosts).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ change: 'publish', postIds: [5] })
     );
+  });
+});
+
+// Its posts may have been live while it was Private; the Knights publish sweep reads posts by
+// publishedAt and never reaches them, so the publish offers the version itself.
+describe('publishModelById offers versions that leave Private to the Knights', () => {
+  // The offer's config read fails, so queueLeftPrivateForKnights logs the version ids it was given:
+  // that log is what these read. It runs unawaited, so each read waits a tick for it.
+  beforeEach(() => {
+    redisMock.sysRedis.get.mockRejectedValue(new Error('config read failed'));
+  });
+  afterEach(() => {
+    redisMock.sysRedis.get.mockReset();
+  });
+  const offered = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return loggingMock.logToAxiom.mock.calls
+      .map(([entry]) => entry as { type?: string; ids?: number[] })
+      .filter((entry) => entry?.type === 'knights-v2-left-private-error')
+      .map((entry) => entry.ids);
+  };
+  const hiddenRead = (rows: { id: number; status: string; availability: string }[]) =>
+    mockTx.$queryRaw.mockImplementation((async (strings: string[]) =>
+      strings.join('?').includes("AND availability IN ('Private', 'Unsearchable')")
+        ? rows
+        : []) as never);
+  const privateRead = (ids: number[]) =>
+    hiddenRead(ids.map((id) => ({ id, status: 'Draft', availability: 'Private' })));
+  const restored = () =>
+    (
+      mockTx.modelVersion.updateMany.mock.calls as [
+        { where: { id?: { in: number[] } }; data: { availability?: string } }
+      ][]
+    )
+      .filter(([{ data }]) => data.availability)
+      .map(([{ where, data }]) => [where.id?.in, data.availability]);
+
+  // A moderator may have hidden a live version; publishing the model again keeps that, the rule
+  // versionAvailabilityOnSave applies to a save. A version not yet live takes the publish's Public.
+  it('keeps a live Private version Private, and offers nothing', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Private' }]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([[[OWN_VERSION_ID], 'Private']]);
+    expect(await offered()).toEqual([]);
+  });
+
+  it('keeps a live Unsearchable version Unsearchable', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Unsearchable' }]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([[[OWN_VERSION_ID], 'Unsearchable']]);
+  });
+
+  it('makes a live Unsearchable version Private when its model is Private', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Unsearchable' }]);
+    mockTx.model.update.mockResolvedValueOnce({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      nsfw: false,
+      modelVersions: [{ id: OWN_VERSION_ID, baseModel: 'Illustrious' }],
+      status: 'Published',
+      availability: 'Private',
+    });
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([[[OWN_VERSION_ID], 'Private']]);
+  });
+
+  it('neither restores nor offers an Unsearchable version it publishes now', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Draft', availability: 'Unsearchable' }]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([]);
+    expect(await offered()).toEqual([]);
+  });
+
+  it('offers a Private version it publishes now', async () => {
+    privateRead([OWN_VERSION_ID]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([]);
+    expect(await offered()).toEqual([[OWN_VERSION_ID]]);
+  });
+
+  it('offers nothing when none of its versions was Private', async () => {
+    privateRead([]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(await offered()).toEqual([]);
+  });
+
+  // A scheduled version keeps its availability until the go-live job, which offers it then.
+  it('offers nothing for a version it schedules', async () => {
+    privateRead([OWN_VERSION_ID]);
+    await publishModelById({
+      id: MODEL_ID,
+      versionIds: [OWN_VERSION_ID],
+      publishedAt: new Date(Date.now() + 86_400_000),
+    });
+    expect(await offered()).toEqual([]);
   });
 });

@@ -1,12 +1,20 @@
+import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
 import {
   onlySelectableLevels,
   publicBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import type { ResolvedBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
-import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
+import {
+  resolveBrowsingSettingsAddons,
+  resolveStrictestAddons,
+} from '~/shared/constants/browsing-settings-addons';
 import { getBlockedBrowsingTags, getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { isBlockedTagName, stripBlockedTagIds } from '~/server/utils/blocked-browsing-tags';
 import { isViewerUsername } from '~/utils/is-viewer';
+import type { Context } from '~/server/createContext';
+import { dbRead } from '~/server/db/client';
+import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
 
 type AddonTarget = {
   excludedTagIds?: number[];
@@ -45,9 +53,13 @@ function applyAddonExclusions(
 
   input.disableMinor = input.disableMinor || resolved.disableMinor;
 
-  const isOwnScoped =
-    !!(viewer.id && input.userId && viewer.id === input.userId) ||
-    isViewerUsername(viewer, input.username);
+  // Own-scoped on the identifier the feed FILTERS by: a `userId` whenever present (the feeds read
+  // `userId ?? <username lookup>`), so a `userId` naming another creator is their feed whatever
+  // `username` says, and the viewer's own `userId` is their feed even beside a username that does
+  // not match (the profile media page sends a slugified one). Without a `userId`, the `username`.
+  const isOwnScoped = input.userId
+    ? !!(viewer.id && viewer.id === input.userId)
+    : isViewerUsername(viewer, input.username);
   if (!isOwnScoped && resolved.excludedTagIds.length) {
     input.excludedTagIds = [
       ...new Set([...(input.excludedTagIds ?? []), ...resolved.excludedTagIds]),
@@ -55,22 +67,46 @@ function applyAddonExclusions(
   }
 }
 
-async function loadBlockedBrowsingContext(input: AddonTarget, viewer: Viewer) {
-  const [blocked, addons] = await Promise.all([
-    getBlockedBrowsingTags(),
-    getBrowsingSettingAddons(),
-  ]);
+async function resolveAddons(input: AddonTarget, viewer: Viewer) {
+  const addons = await getBrowsingSettingAddons();
   // `||` (not `??`): a client-sent browsingLevel of 0 would intersect no addon
   // entry and silently disable every exclusion. Same guard for a Blocked-only
   // level collapsing to 0 after onlySelectableLevels.
   const level =
     onlySelectableLevels(input.browsingLevel || publicBrowsingLevelsFlag) ||
     publicBrowsingLevelsFlag;
-  const resolved = resolveBrowsingSettingsAddons(addons, level, {
+  return resolveBrowsingSettingsAddons(addons, level, {
     isModerator: viewer.isModerator,
     scope: input.newCreators ? 'newCreators' : undefined,
   });
+}
+
+async function loadBlockedBrowsingContext(input: AddonTarget, viewer: Viewer) {
+  const [blocked, resolved] = await Promise.all([
+    getBlockedBrowsingTags(),
+    resolveAddons(input, viewer),
+  ]);
   return { blocked, resolved };
+}
+
+/**
+ * The addon exclusions `enforceBlockedBrowsingTags` adds to an image feed with no owner filter, at
+ * `browsingLevel`, for a reader that has no tag filter of its own to strip.
+ */
+export async function resolveImageFeedAddonExclusions({
+  browsingLevel,
+  viewer = {},
+}: {
+  browsingLevel?: number;
+  viewer?: Viewer;
+}) {
+  const target: AddonTarget = { browsingLevel };
+  applyAddonExclusions(target, await resolveAddons(target, viewer), viewer);
+  return {
+    excludedTagIds: target.excludedTagIds ?? [],
+    disablePoi: !!target.disablePoi,
+    disableMinor: !!target.disableMinor,
+  };
 }
 
 /**
@@ -81,7 +117,7 @@ async function loadBlockedBrowsingContext(input: AddonTarget, viewer: Viewer) {
  *  - W1: re-derives the browsing-settings addon exclusions server-side and
  *    unions them in. Moderators bypass (resolveBrowsingSettingsAddons); a
  *    viewer's own-content feed keeps its tag exclusions off (own POI stays
- *    visible), matching the client's `isOwnImages` behavior.
+ *    visible).
  */
 export async function enforceBlockedBrowsingTags(
   input: AddonTarget & { tags?: number[] },
@@ -172,4 +208,63 @@ export async function getShowcaseImageFilter({
     (!(rules.disablePoi && image.poi) &&
       !(rules.disableMinor && image.minor) &&
       (!excluded.size || (image.tags != null && !image.tags.some((tagId) => excluded.has(tagId)))));
+}
+
+/**
+ * `getShowcaseImageFilter`, except that the minor exclusion is judged by the image's own level:
+ * a mature or unrated image keeps it, but a rated SFW image is held to it only when an addon sets
+ * it for some SFW level. Tag and poi rules still apply at `browsingLevel`.
+ */
+export async function getShowcaseImageFilterByImageLevel(
+  args: Parameters<typeof getShowcaseImageFilter>[0]
+) {
+  const [shows, addonData] = await Promise.all([
+    getShowcaseImageFilter(args),
+    getBrowsingSettingAddons(),
+  ]);
+  const { disableMinor: minorExcludedWithinSfw } = resolveStrictestAddons(
+    addonData,
+    sfwBrowsingLevelsFlag
+  );
+  return (image: ShowcaseImage & { nsfwLevel: number }) =>
+    shows(
+      isMinorRestrictedLevel(image.nsfwLevel) || minorExcludedWithinSfw
+        ? image
+        : { ...image, minor: false }
+    );
+}
+
+/**
+ * `getShowcaseImageFilter` for a listing of other people's images: the request's viewer, at the
+ * level `relatedPostsBrowsingLevel` resolves. Takes tags as ids or as `{ id }` rows.
+ */
+export async function getRequestImageFilter(
+  ctx: Pick<Context, 'user' | 'features' | 'req'>,
+  requestedBrowsingLevel?: number
+) {
+  const showsImage = await getShowcaseImageFilter({
+    browsingLevel: relatedPostsBrowsingLevel(ctx, requestedBrowsingLevel),
+    viewer: { id: ctx.user?.id, username: ctx.user?.username, isModerator: ctx.user?.isModerator },
+  });
+  // Unread tags stay unread, so `getShowcaseImageFilter` hides the image while any tag is excluded.
+  return (image: Omit<ShowcaseImage, 'tags'> & { tags?: (number | { id: number })[] | null }) =>
+    showsImage({
+      ...image,
+      tags: image.tags?.map((tag) => (typeof tag === 'number' ? tag : tag.id)),
+    });
+}
+
+/** Whether the viewer's browsing-settings rules (tags, POI, minor) let them see this cover. */
+export async function isCoverShownByBrowsingRules(
+  image: { id: number; userId: number; tags: { tag: { id: number } }[] } | null,
+  ctx: Pick<Context, 'user' | 'features' | 'req'>
+) {
+  if (!image) return true;
+  const [showsImage, flags] = await Promise.all([
+    getRequestImageFilter(ctx),
+    dbRead.image.findUnique({ where: { id: image.id }, select: { poi: true, minor: true } }),
+  ]);
+  // No row means its flags are unread: hidden, as unread tags are.
+  if (!flags) return false;
+  return showsImage({ ...image, ...flags, tags: image.tags.map(({ tag }) => tag) });
 }

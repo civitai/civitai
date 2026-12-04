@@ -1,17 +1,22 @@
+import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { Upload } from '@aws-sdk/lib-storage';
-import { orchestratorNsfwLevelMap } from '~/shared/constants/browsingLevel.constants';
+import {
+  parseBlobVerdictHeaders,
+  type BlobVerdictHeaders,
+} from '~/shared/orchestrator/blob-verdict-headers';
+import { datasetRating, type RatedEntry } from '~/server/services/training-data-rating';
 import type { Prisma } from '@prisma/client';
 import type { Workflow } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
 import archiver from 'archiver';
-import { PassThrough, pipeline } from 'stream';
-import { env } from '~/env/server';
+import { PassThrough, pipeline, Readable } from 'stream';
+import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { UploadType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { deleteFilesForModelVersionCache } from '~/server/services/model-file.service';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import {
   createBoundedArchive,
@@ -20,20 +25,35 @@ import {
   MEDIA_ARCHIVE_COMPRESSION_LEVEL,
 } from '~/server/utils/archive-helpers';
 import { isTrainingModerationApproved } from '~/server/services/orchestrator/training/publish-from-workflow';
-import { studioDatasetVisibility } from '~/server/services/training-data-restricted.service';
-import { submitTrainingDataScanSafe } from '~/server/services/training-data-scan.service';
+import {
+  isStudioDatasetPlaceholder,
+  studioDatasetVisibility,
+  trainingDataShareRestricted,
+} from '~/server/services/training-data-restricted.service';
+import {
+  resolveTrainingDataSource,
+  submitTrainingDataScanSafe,
+} from '~/server/services/training-data-scan.service';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { bytesToKB } from '~/utils/number-helpers';
-import { getGetUrlByKey, getUploadBucket, getUploadS3Client } from '~/utils/s3-utils';
+import {
+  getGetUrlByKey,
+  getModelUploadBackend,
+  getUploadBucket,
+  getUploadS3Client,
+} from '~/utils/s3-utils';
 import { registerFileLocation } from '~/utils/storage-resolver';
 import { buildUploadKey } from '~/utils/upload-key';
 import { backoffDelay } from '~/utils/backoff';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
+import { studioRunOfVersion } from '~/server/services/orchestrator/training/studio-run-link';
 
 /**
- * A Training Studio run trains on orchestrator blobs, never a zip, so publishing it creates a
- * 0-byte `Training Data` row (see `createDraftModelFromWorkflow`). This turns that row into the
- * run's real dataset: every blob plus a same-named `.txt` caption — the layout the Studio's own
- * dataset download and "Import .zip" use — stored where the in-app trainer stores its zips.
+ * Publishing a run from the Studio creates a 0-byte `Training Data` row (see
+ * `createDraftModelFromWorkflow`). This turns that row into the run's real dataset: for a Studio run,
+ * every blob plus a same-named `.txt` caption — the layout the Studio's own dataset download and
+ * "Import .zip" use — and for an in-app trainer run, a copy of the zip it trained on. Either is stored
+ * where the in-app trainer stores its zips.
  *
  * The blobs live only as long as the workflow does, so this runs soon after publish; a row whose
  * workflow is already gone is marked `unavailable` and keeps its placeholder.
@@ -51,9 +71,13 @@ export type StudioDatasetArchive =
       status: 'archived';
       items: number;
       skipped: number;
+      /** Of `skipped`, the items the orchestrator withholds: left out of the zip, never rated. */
+      blocked?: number;
       /** Every item of an approved run is in the zip, each rated: the only zip that can be
        *  shared. */
       complete?: boolean;
+      /** Set when the run trained on an in-app trainer zip: the `Training Data` file copied. */
+      sourceFileId?: number;
       at: string;
     }
   | { status: 'unavailable'; reason: string; at: string };
@@ -68,9 +92,11 @@ type FileMetadata = Record<string, unknown> & {
 
 /**
  * Placeholders still waiting for their dataset, newest first: the newest workflows are the ones
- * whose blobs are surest to still exist. All but the last condition are the partial index
+ * whose blobs are surest to still exist. The first four conditions are the partial index
  * `ModelFile_studio_dataset_pending_idx` verbatim, so the query stays an index read once the
- * backlog is empty; the last skips rows backing off after a failed service-token read.
+ * backlog is empty. The url condition filters on top of it: a row holds the run's epoch as its url
+ * only while it is the placeholder (`isStudioDatasetPlaceholder`). The last condition skips rows
+ * backing off after a failed service-token read.
  */
 export async function getPendingStudioDatasetFileIds(limit: number): Promise<number[]> {
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`
@@ -79,6 +105,7 @@ export async function getPendingStudioDatasetFileIds(limit: number): Promise<num
       AND "sizeKB" = 0
       AND metadata ? 'selectedEpochUrl'
       AND NOT metadata ? 'datasetArchive'
+      AND url = metadata->>'selectedEpochUrl'
       AND (
         NOT metadata ? 'datasetArchiveRetryAfter'
         OR (metadata->>'datasetArchiveRetryAfter')::timestamptz < now()
@@ -134,12 +161,37 @@ const EXT_BY_MIME: Record<string, string> = {
   'audio/ogg': 'ogg',
 };
 
+const MEDIA_EXTENSIONS = new Set([...Object.values(EXT_BY_MIME), 'jpeg']);
+
+/**
+ * A blob's name in the zip: by its media type, else by a media extension on its key, else `bin`.
+ * Never `txt`: a blob named like a caption would be read back as one and never rated.
+ */
 function extensionFor(key: string, contentType: string | null): string {
-  const fromKey = key.includes('.') ? key.split('.').pop() : undefined;
-  if (fromKey && /^[a-z0-9]{1,5}$/i.test(fromKey)) return fromKey.toLowerCase();
   const mime = contentType?.split(';')[0].trim().toLowerCase();
-  return (mime && EXT_BY_MIME[mime]) || 'bin';
+  if (mime && EXT_BY_MIME[mime]) return EXT_BY_MIME[mime];
+  const fromKey = key.includes('.') ? key.split('.').pop()?.toLowerCase() : undefined;
+  return fromKey && MEDIA_EXTENSIONS.has(fromKey) ? fromKey : 'bin';
 }
+
+const BLOCKED_BLOB_PATH = '/v2/consumer/blobs/blocked/';
+const blockedReasonOf = (verdict: BlobVerdictHeaders) =>
+  verdict.status === 'rated' ? verdict.blockedReason : null;
+
+/** Whether `url` is the orchestrator's own blocked placeholder route. */
+const blockedPlaceholder = (url: string, baseUrl: string) => {
+  try {
+    const target = new URL(url);
+    return (
+      target.origin === new URL(baseUrl).origin && target.pathname.startsWith(BLOCKED_BLOB_PATH)
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** The orchestrator refused the credential: the run fails and retries rather than skipping the item. */
+class BlobCredentialRefusedError extends Error {}
 
 async function fetchBlob({
   baseUrl,
@@ -156,6 +208,8 @@ async function fetchBlob({
   key: string;
   contentType: string | null;
   nsfwLevel: string | null;
+  /** Set when the orchestrator withholds the blob: by header, or by resolving to its placeholder. */
+  blockedReason: string | null;
 } | null> {
   const key = blobKeyFromAir(air);
   try {
@@ -168,16 +222,51 @@ async function fetchBlob({
         signal: AbortSignal.timeout(BLOB_FETCH_TIMEOUT_MS),
       }
     );
+    if (response.status === 401) throw new BlobCredentialRefusedError('blob read refused: 401');
     if (!response.ok) return null;
     return {
       bytes: Buffer.from(await response.arrayBuffer()),
       key,
       contentType: response.headers.get('content-type'),
       nsfwLevel: response.headers.get('x-nsfw-level')?.toLowerCase() ?? null,
+      // fetch followed any redirect, so the placeholder shows as the final url, not a Location.
+      blockedReason:
+        blockedReasonOf(parseBlobVerdictHeaders(response.headers, response.status)) ??
+        (blockedPlaceholder(response.url, baseUrl) ? 'blocked' : null),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof BlobCredentialRefusedError) throw error;
     return null;
   }
+}
+
+/** An upload of `body` to `key` where the in-app trainer stores its zips, sized for about
+ *  `expectedBytes`, and the stored object's unsigned URL once it is done. */
+function createDatasetZipUpload({
+  key,
+  body,
+  expectedBytes,
+}: {
+  key: string;
+  body: Readable;
+  expectedBytes: number;
+}) {
+  const target = getModelUploadBackend();
+  const s3 = getUploadS3Client(target);
+  const bucket = getUploadBucket(target);
+  const { partSize, queueSize } = deriveUploadPartGeometry({ expectedBytes });
+  const upload = new Upload({
+    client: s3,
+    params: { Bucket: bucket, Key: key, Body: body, ContentType: 'application/zip' },
+    partSize,
+    queueSize: Math.min(queueSize, MAX_UPLOAD_QUEUE_SIZE),
+    leavePartsOnError: false,
+  });
+  return {
+    upload,
+    backend: target === 'b2' ? ('backblaze' as const) : ('cloudflare' as const),
+    storedUrl: async () => (await getGetUrlByKey(key, { s3, bucket })).url.split('?')[0],
+  };
 }
 
 /** Zips `items` straight into object storage. Throws when no blob could be fetched, so an empty
@@ -185,20 +274,17 @@ async function fetchBlob({
 async function uploadDatasetZip({
   items,
   baseUrl,
-  token,
+  getToken,
   workflowId,
   key,
 }: {
   items: DatasetItem[];
   baseUrl: string;
-  token: string;
+  /** Read per blob: the service token can expire partway through a long run. */
+  getToken: () => Promise<string>;
   workflowId: string;
   key: string;
 }) {
-  const useB2 = !!env.S3_UPLOAD_B2_ENDPOINT;
-  const s3 = getUploadS3Client(useB2 ? 'b2' : 'default');
-  const bucket = getUploadBucket(useB2 ? 'b2' : 'default');
-
   const archive = archiver('zip', { zlib: { level: MEDIA_ARCHIVE_COMPRESSION_LEVEL } });
   const body = new PassThrough();
   // `pipeline`, not `.pipe()`: a failed upload destroys `body`, and only `pipeline` carries that
@@ -210,15 +296,10 @@ async function uploadDatasetZip({
     maxPendingEntries: MAX_PENDING_ENTRIES,
   });
 
-  const { partSize, queueSize } = deriveUploadPartGeometry({
+  const { upload, backend, storedUrl } = createDatasetZipUpload({
+    key,
+    body,
     expectedBytes: items.length * ESTIMATED_BYTES_PER_ARCHIVED_IMAGE,
-  });
-  const upload = new Upload({
-    client: s3,
-    params: { Bucket: bucket, Key: key, Body: body, ContentType: 'application/zip' },
-    partSize,
-    queueSize: Math.min(queueSize, MAX_UPLOAD_QUEUE_SIZE),
-    leavePartsOnError: false,
   });
   // Started before the first append: nothing drains `body` otherwise, and the archiver stalls.
   let uploadError: unknown;
@@ -233,16 +314,21 @@ async function uploadDatasetZip({
 
   const pad = Math.max(2, String(items.length).length);
   let included = 0;
+  let blocked = 0;
   let captions = 0;
-  let nsfwLevel = 0;
-  let unrated = 0;
+  const rated: RatedEntry[] = [];
   try {
     for (const [index, item] of items.entries()) {
-      const blob = await fetchBlob({ baseUrl, token, air: item.air, workflowId });
+      const blob = await fetchBlob({ baseUrl, token: await getToken(), air: item.air, workflowId });
       if (!blob) continue;
-      const level = blob.nsfwLevel ? orchestratorNsfwLevelMap[blob.nsfwLevel] : undefined;
-      if (level) nsfwLevel |= level;
-      else unrated += 1;
+      // A blocked blob is left out, with its caption: what came back is the placeholder. It counts
+      // as unrated, so the zip is never fully rated.
+      if (blob.blockedReason) {
+        rated.push({ mediaType: 'image', nsfwLevel: null });
+        blocked += 1;
+        continue;
+      }
+      rated.push({ mediaType: 'image', nsfwLevel: blob.nsfwLevel });
       const base = String(index + 1).padStart(pad, '0');
       await bounded.append(blob.bytes, {
         name: `${base}.${extensionFor(blob.key, blob.contentType)}`,
@@ -261,20 +347,125 @@ async function uploadDatasetZip({
     await upload.abort().catch(() => undefined);
     body.destroy();
     await uploaded;
-    throw uploadError ?? e;
+    // The abort above sets uploadError, which would hide the refused credential behind it.
+    throw e instanceof BlobCredentialRefusedError ? e : uploadError ?? e;
   }
 
   if (!(await uploaded)) throw uploadError;
-  const { url } = await getGetUrlByKey(key, { s3, bucket });
   return {
-    url: url.split('?')[0],
+    url: await storedUrl(),
     bytes: archive.pointer(),
     included,
+    blocked,
     captions,
-    nsfwLevel: nsfwLevel || undefined,
-    fullyRated: unrated === 0,
+    ...datasetRating(rated),
     skipped: items.length - included,
-    backend: useB2 ? ('backblaze' as const) : ('cloudflare' as const),
+    backend,
+  };
+}
+
+type StoredDataset = Pick<
+  Awaited<ReturnType<typeof uploadDatasetZip>>,
+  'url' | 'bytes' | 'included' | 'captions' | 'nsfwLevel' | 'fullyRated' | 'backend'
+>;
+
+type ClassicDatasetFile = {
+  id: number;
+  url: string;
+  sizeKB: number;
+  /** The source's own version is restricted (`trainingDataShareRestricted`); the new version does
+   *  not carry those flags, so the copy must never be shareable. */
+  restricted: boolean;
+  metadata: {
+    numImages?: unknown;
+    numCaptions?: unknown;
+    nsfwLevel?: unknown;
+    fullyRated?: unknown;
+  };
+};
+
+/**
+ * The in-app trainer's `Training Data` file a run trained on, for a run published through the Studio:
+ * every in-app trainer step names it in `metadata.modelFileId`. Only the owner's own live zip, and
+ * only when it records this run.
+ */
+async function getClassicDatasetFile(
+  workflow: Workflow,
+  workflowId: string,
+  userId: number
+): Promise<ClassicDatasetFile | null> {
+  const steps = (workflow.steps ?? []) as { metadata?: { modelFileId?: unknown } | null }[];
+  const fileId = steps.map((step) => step.metadata?.modelFileId).find(Number.isInteger);
+  if (typeof fileId !== 'number') return null;
+
+  // primary: `metadata` is TOASTed jsonb, which the replica can return empty after an UPDATE.
+  const source = await dbWrite.modelFile.findUnique({
+    where: { id: fileId },
+    select: {
+      id: true,
+      url: true,
+      sizeKB: true,
+      type: true,
+      dataPurged: true,
+      metadata: true,
+      modelVersionId: true,
+      modelVersion: { select: { model: { select: { userId: true } } } },
+    },
+  });
+  const metadata = (source?.metadata ?? {}) as ClassicDatasetFile['metadata'] & {
+    trainingResults?: { workflowId?: unknown };
+  };
+  if (
+    !source ||
+    source.type !== 'Training Data' ||
+    source.sizeKB <= 0 ||
+    source.dataPurged ||
+    source.modelVersion.model.userId !== userId ||
+    metadata.trainingResults?.workflowId !== workflowId
+  )
+    return null;
+  const restricted = await trainingDataShareRestricted(dbWrite, source.modelVersionId);
+  return { id: source.id, url: source.url, sizeKB: source.sizeKB, restricted, metadata };
+}
+
+// Plus `WORK_BUDGET_MS`, must stay under `LOCK_EXPIRATION_SECONDS` (both in
+// src/server/jobs/archive-studio-training-datasets.ts).
+const SOURCE_ZIP_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * Copies the run's own zip to this version's key rather than pointing both rows at one object: the
+ * delete refcount (`deleteModelFileObject`) would then keep either row's purge from ever removing it.
+ */
+async function copyDatasetZip({
+  source,
+  key,
+}: {
+  source: ClassicDatasetFile;
+  key: string;
+}): Promise<StoredDataset> {
+  const sourceUrl = await resolveTrainingDataSource(source.id, source.url);
+  const response = await fetch(sourceUrl, { signal: fetchTimeoutSignal(SOURCE_ZIP_TIMEOUT_MS) });
+  if (!response.ok || !response.body)
+    throw new Error(`training data zip unreadable: ${response.status}`);
+  const bytes = Number(response.headers.get('content-length'));
+  if (!(bytes > 0)) throw new Error('training data zip has no length');
+
+  const { upload, backend, storedUrl } = createDatasetZipUpload({
+    key,
+    body: Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),
+    expectedBytes: bytes,
+  });
+  await upload.done();
+
+  const { numImages, numCaptions, nsfwLevel, fullyRated } = source.metadata;
+  return {
+    url: await storedUrl(),
+    bytes,
+    included: typeof numImages === 'number' ? numImages : 0,
+    captions: typeof numCaptions === 'number' ? numCaptions : 0,
+    nsfwLevel: typeof nsfwLevel === 'number' ? nsfwLevel : undefined,
+    fullyRated: fullyRated === true,
+    backend,
   };
 }
 
@@ -293,11 +484,13 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
     where: { id: fileId },
     select: {
       id: true,
+      url: true,
       sizeKB: true,
       metadata: true,
       modelVersionId: true,
       modelVersion: {
         select: {
+          meta: true,
           model: {
             select: {
               id: true,
@@ -313,7 +506,8 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
   const metadata = (file?.metadata ?? {}) as FileMetadata;
   // Claimed by nobody else in the meantime: the job's lock keeps runs from overlapping, and a row
   // the owner replaced with a real file is no longer a placeholder.
-  if (!file || file.sizeKB !== 0 || metadata.datasetArchive) return { fileId, outcome: 'skipped' };
+  if (!file || !isStudioDatasetPlaceholder(file) || metadata.datasetArchive)
+    return { fileId, outcome: 'skipped' };
 
   const { model } = file.modelVersion;
   const markUnavailable = async (reason: string): Promise<StudioDatasetArchiveResult> => {
@@ -324,15 +518,14 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
     return { fileId, outcome: 'unavailable', reason };
   };
 
-  const workflowId = (model.meta as { trainingStudioWorkflowId?: string } | null)
-    ?.trainingStudioWorkflowId;
+  const workflowId = studioRunOfVersion(file.modelVersion.meta, model.meta);
   if (!workflowId) return markUnavailable('not a Training Studio model');
 
   // A banned or deleted owner cannot be minted a token, so their run is read with the service token.
   const ownerClosed = !!(model.user.bannedAt || model.user.deletedAt);
   try {
     const token = ownerClosed
-      ? serviceToken()
+      ? await getSystemOrchestratorToken()
       : await getOrchestratorToken(model.userId, undefined, { allowRestricted: true });
     let workflow: Workflow;
     try {
@@ -343,41 +536,60 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
         return markUnavailable('workflow no longer exists');
       throw error;
     }
-    const dataset = getStudioDatasetItems(workflow);
-    if (!dataset?.items.length) {
-      if (ownerClosed) throw new Error('run read with the service token has no blob dataset');
-      return markUnavailable('run has no blob dataset');
-    }
-
-    const { baseUrl } = createOrchestratorClient(token).getConfig();
-    if (!baseUrl) throw new Error('orchestrator endpoint is not configured');
-
     const key = buildUploadKey(
       UploadType.TrainingImages,
       model.userId,
       `${file.modelVersionId}_training_data.zip`
     );
-    const { items, total } = dataset;
-    const stored = await uploadDatasetZip({ items, baseUrl, token, workflowId, key });
+    const dataset = getStudioDatasetItems(workflow);
+    let stored: StoredDataset;
+    let archived: StudioDatasetArchive;
+    if (dataset?.items.length) {
+      const { baseUrl } = createOrchestratorClient(token).getConfig();
+      if (!baseUrl) throw new Error('orchestrator endpoint is not configured');
+
+      const { items, total } = dataset;
+      const getToken = ownerClosed ? getSystemOrchestratorToken : async () => token;
+      const zipped = await uploadDatasetZip({ items, baseUrl, getToken, workflowId, key });
+      stored = zipped;
+      archived = {
+        status: 'archived',
+        items: zipped.included,
+        skipped: zipped.skipped,
+        ...(zipped.blocked > 0 && { blocked: zipped.blocked }),
+        complete:
+          zipped.skipped === 0 &&
+          zipped.included === total &&
+          zipped.fullyRated &&
+          isTrainingModerationApproved(workflow),
+        at: new Date().toISOString(),
+      };
+    } else {
+      const source = await getClassicDatasetFile(workflow, workflowId, model.userId);
+      if (!source) {
+        if (ownerClosed) throw new Error('run read with the service token has no blob dataset');
+        return markUnavailable('run has no blob dataset');
+      }
+      stored = await copyDatasetZip({ source, key });
+      archived = {
+        status: 'archived',
+        items: stored.included,
+        skipped: 0,
+        complete: stored.fullyRated && !source.restricted && isTrainingModerationApproved(workflow),
+        sourceFileId: source.id,
+        at: new Date().toISOString(),
+      };
+    }
     const sizeKB = bytesToKB(stored.bytes);
-    const archived: StudioDatasetArchive = {
-      status: 'archived',
-      items: stored.included,
-      skipped: stored.skipped,
-      complete:
-        stored.skipped === 0 &&
-        stored.included === total &&
-        stored.fullyRated &&
-        isTrainingModerationApproved(workflow),
-      at: new Date().toISOString(),
-    };
 
     const swapped = await dbWrite.$transaction(async (tx) => {
       // Locked and re-read: the owner's sharing choice can be written while this ran. Conditional on
       // the row still being the placeholder, so a file the owner swapped in meanwhile is not
       // overwritten; the zip it built is orphaned.
       const [row] = await tx.$queryRaw<{ metadata: FileMetadata | null }[]>`
-        SELECT metadata FROM "ModelFile" WHERE id = ${file.id} AND "sizeKB" = 0 FOR UPDATE`;
+        SELECT metadata FROM "ModelFile"
+        WHERE id = ${file.id} AND "sizeKB" = 0 AND url = metadata->>'selectedEpochUrl'
+        FOR UPDATE`;
       if (!row) return false;
       const current = row.metadata ?? {};
       await tx.modelFile.update({
@@ -434,7 +646,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       { fileId: file.id, modelVersionId: file.modelVersionId, url: stored.url },
       'studio-dataset-archive'
     );
-    return { fileId, outcome: 'archived', items: stored.included, skipped: stored.skipped };
+    return { fileId, outcome: 'archived', items: archived.items, skipped: archived.skipped };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (ownerClosed) {
@@ -473,12 +685,6 @@ const SERVICE_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
 /** 1h, 2h, 4h ... capped at a day: still retried, without crowding newer rows out of a run. */
 export function serviceRetryDelayMs(attempts: number) {
   return backoffDelay(attempts - 1, { baseMs: SERVICE_RETRY_BASE_MS, maxMs: SERVICE_RETRY_MAX_MS });
-}
-
-function serviceToken() {
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN)
-    throw new Error('no orchestrator service token is configured');
-  return env.ORCHESTRATOR_ACCESS_TOKEN;
 }
 
 async function writeMetadata(fileId: number, metadata: FileMetadata) {

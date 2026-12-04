@@ -15,7 +15,6 @@ import {
   restoreOwnerFlagOverride,
   setModelPoi,
 } from '~/server/services/model.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -205,7 +204,7 @@ export async function checkPoiHashOnScan({
         modelId,
       },
       'webhooks'
-    ).catch(() => null);
+    );
     return 'skipped';
   }
 }
@@ -293,7 +292,7 @@ export async function sweepPoiHashMatches({
   try {
     ({ rows: result } = await queryWithTimeout<SweepResultRow>(pgDbRead, SWEEP_TIMEOUT_MS, sweep));
   } catch (error) {
-    await logToAxiom(
+    logToAxiom(
       {
         type: 'error',
         name: 'poi-hash-sweep',
@@ -301,7 +300,7 @@ export async function sweepPoiHashMatches({
         since: since.toISOString(),
       },
       'webhooks'
-    ).catch(() => null);
+    );
     throw error;
   }
 
@@ -335,15 +334,13 @@ export async function sweepPoiHashMatches({
             modelId: row.modelId,
           },
           'webhooks'
-        ).catch(() => null);
+        );
       }
     }),
     5
   );
 
-  await logToAxiom({ type: 'info', name: 'poi-hash-sweep', ...report }, 'webhooks').catch(
-    () => null
-  );
+  logToAxiom({ type: 'info', name: 'poi-hash-sweep', ...report }, 'webhooks');
   return report;
 }
 
@@ -487,7 +484,6 @@ export async function revertPoiHashAutoFlag({
   `;
   await restoreOwnerFlagOverride(modelId, { revertedFlag: 'poi' });
   await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
   // The restore moves sfwOnly and the gallery level after setModelPoi's own cache bust.
   await bustModelGallerySettings([modelId]);
   return { reverted: 1 };

@@ -1,4 +1,5 @@
 import { SegmentedControl, Stack, Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { BountiesInfinite } from '~/components/Bounty/Infinite/BountiesInfinite';
@@ -9,6 +10,8 @@ import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import styles from './index.module.css';
 import type { BountyEngagementTypeQueryParam } from '~/components/Bounty/bounty.utils';
 import { useBountyQueryParams } from '~/components/Bounty/bounty.utils';
+import { BountyFeedFilters } from '~/components/Filters/FeedFilters/BountyFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   resolver: async ({ features }) => {
@@ -48,11 +51,19 @@ function BountiesPage() {
               />
             </Stack>
           )}
-          <BountiesInfinite filters={query.engagement ? { ...query, status: undefined } : query} />
+          {/* An engagement view lists the viewer's own bounties; the search covers the whole feed. */}
+          <BountiesInfinite
+            filters={query.engagement ? { ...query, status: undefined } : query}
+            searchable={!query.engagement}
+          />
         </Stack>
       </MasonryContainer>
     </>
   );
 }
 
-export default Page(BountiesPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(BountiesPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+  subNav: <SubNav2 filters={<BountyFeedFilters ml="auto" />} />,
+});

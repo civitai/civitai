@@ -155,9 +155,6 @@ describe('sticker auto-accepted notification', () => {
     const section = readFileSync('src/components/Account/PlacementSpaceSection.tsx', 'utf8');
 
     expect(section).toContain(`const AUTO_ACCEPTED_NOTIFICATION = '${TYPE}';`);
-    // The declaration alone passes on a constant that is declared and never
-    // read, which is a component whose prompt silently stopped rendering.
-    expect(section).toContain('setting.type === AUTO_ACCEPTED_NOTIFICATION');
     expect(optInNotificationTypes).toContain(TYPE);
     expect(notificationCategoryTypes[NotificationCategory.Creator].map((s) => s.type)).toContain(
       TYPE

@@ -240,8 +240,8 @@ vi.mock('~/server/clickhouse/client', () => ({
   },
 }));
 
-import muteHandler from '~/pages/api/mod/mute-user-pending-review';
-import overturnHandler from '~/pages/api/mod/overturn-user-mute';
+import muteHandler from '~/server/api-routes/mod/mute-user-pending-review';
+import overturnHandler from '~/server/api-routes/mod/overturn-user-mute';
 import { confirmMutes } from '~/server/jobs/confirm-mutes';
 import { constants } from '~/server/common/constants';
 import { env } from '~/env/server';
@@ -1438,7 +1438,8 @@ describe('resolveUserRestriction — scam rulings', () => {
         moderatorId: MOD_ID,
       });
 
-      expect(order).toEqual(['lock', 'void-strikes', 'open-case']);
+      // 'query': the case's account, looked up so its row is locked before the strikes.
+      expect(order).toEqual(['lock', 'query', 'void-strikes', 'open-case']);
     });
 
     it('voids the scam strike even when another case keeps the account muted', async () => {

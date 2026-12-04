@@ -329,14 +329,14 @@ describe('runImpersonationCheckForRequest', () => {
 });
 
 describe('the model call — metering and prompt framing', () => {
-  it('🔴 cost is computed from TOKEN usage when the client reports no cost (the SDK strips it)', () => {
+  it('🔴 cost is computed from TOKEN usage when the client reports no cost', () => {
     // gpt-4o-mini list price: $0.15 / M prompt tokens, $0.60 / M completion tokens.
     expect(impersonationCallCostUsd({ promptTokens: 2000, completionTokens: 500 })).toBeCloseTo(
       0.0006,
       10
     );
     expect(impersonationCallCostUsd({ promptTokens: 0, completionTokens: 0 })).toBe(0);
-    // A vendor-reported cost wins when one survives.
+    // A vendor-reported cost wins.
     expect(
       impersonationCallCostUsd({ promptTokens: 2000, completionTokens: 500, costUsd: 0.01 })
     ).toBe(0.01);

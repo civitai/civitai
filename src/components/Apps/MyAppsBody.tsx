@@ -1,5 +1,6 @@
 import {
   Alert,
+  Anchor,
   Badge,
   Button,
   Card,
@@ -29,6 +30,9 @@ import type { NewFeedbackBadge } from '~/components/Apps/appFeedbackInbox';
 import { newFeedbackBadge } from '~/components/Apps/appFeedbackInbox';
 import { ListingCoverThumb, ListingIconThumb } from '~/components/Apps/ListingMediaThumb';
 import { ListingProblemsIndicator } from '~/components/Apps/ListingProblemsIndicator';
+import { canOfferWork, workAssistantHref } from '~/components/Apps/workOnAppGate';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { WORK_ACTION_LABEL } from '~/shared/constants/app-work.constants';
 import { showModRemovedNotice } from '~/components/Apps/listingPublishingActions';
 import { AppListingScreenshotViewer } from '~/components/Apps/AppListingScreenshotViewer';
 import {
@@ -56,6 +60,8 @@ import { canOpenListingAuthoringPage } from '~/shared/constants/app-capabilities
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import { ReviewerByline, type DecisionReviewerView } from '~/components/Apps/ReviewerByline';
+import { reviewThreadDeveloperUrl } from '~/shared/utils/app-review-thread';
 
 /**
  * `/apps/mine` — THE author's single view of every app they can act on.
@@ -93,7 +99,11 @@ export type OrphanedSubmissionRow = {
   reviewedAt: string | Date | null;
   rejectionReason: string | null;
   approvalNotes: string | null;
+  /** Who decided it; `null` while undecided. */
+  reviewer?: DecisionReviewerView | null;
   canWithdraw?: boolean;
+  /** The server's verdict on whether the review conversation is open to the caller. */
+  canConverse?: boolean;
 };
 
 function formatWhen(value: string | Date | null | undefined): string {
@@ -183,6 +193,31 @@ function ListingName({ row }: { row: MyAppRow }) {
     <Text fw={600} c="dimmed" data-testid={`apps-mine-unlinked-${row.appListingId}`}>
       {row.name}
     </Text>
+  );
+}
+
+/**
+ * "Work on this app": opens the app's code in App Assistant (`/apps/build?work=<slug>`). Every
+ * row here is the viewer's own or an accepted seat, so the link needs no per-row query: it shows
+ * for an on-site listing with an app block, whose kind lets a version be submitted, to a viewer
+ * with App Assistant and the `app-blocks-work-on-app` flag. The page reads the server's target on
+ * arrival and says so when there is nothing to load yet.
+ */
+function WorkOnAppRowLink({ row }: { row: MyAppRow }) {
+  const offered = canOfferWork(useFeatureFlags(), !!useCurrentUser());
+  // No app block yet: nothing approved to load (a first version in review opens only for its
+  // submitter, from the store or the app menu), so no link that would end on "not available".
+  if (!offered || row.kind !== 'onsite' || !row.appBlockId || !row.capabilities.submitVersion)
+    return null;
+  return (
+    <Anchor
+      component={Link}
+      href={workAssistantHref(row.slug)}
+      size="xs"
+      data-testid={`apps-mine-work-${row.appListingId}`}
+    >
+      {WORK_ACTION_LABEL}
+    </Anchor>
   );
 }
 
@@ -365,6 +400,7 @@ function AppTableRow(props: RowRenderProps) {
               <Text size="xs" c="dimmed">
                 {row.slug}
               </Text>
+              <WorkOnAppRowLink row={row} />
             </Stack>
           </Group>
         </Table.Td>
@@ -408,6 +444,7 @@ function AppCardRow(props: RowRenderProps) {
             <Text size="xs" c="dimmed">
               {row.slug}
             </Text>
+            <WorkOnAppRowLink row={row} />
           </Stack>
           <ListingCover row={row} onOpenMedia={props.onOpenMedia} />
         </Group>
@@ -500,6 +537,8 @@ export type MyAppsBodyViewProps = {
   onWithdrawOrphan?: (row: OrphanedSubmissionRow) => void;
   /** `appFeedback.countNewForMyListings`: `{ [appListingId]: new-feedback count }`. */
   newFeedbackCounts?: Readonly<Record<string, number>>;
+  /** Offer the review conversation on decided orphan rows (`features.appReviewReplies`). */
+  conversationEnabled?: boolean;
 };
 
 export function MyAppsBodyView({
@@ -514,6 +553,7 @@ export function MyAppsBodyView({
   orphanedLoading = false,
   onWithdrawOrphan,
   newFeedbackCounts,
+  conversationEnabled = false,
 }: MyAppsBodyViewProps) {
   const [inactiveOpen, setInactiveOpen] = useState(false);
   const [inactivePage, setInactivePage] = useState(1);
@@ -741,6 +781,7 @@ export function MyAppsBodyView({
           onWithdraw={onWithdrawOrphan}
           withdrawing={withdrawing}
           withdrawEnabled={withdrawEnabled}
+          conversationEnabled={conversationEnabled}
         />
       )}
 
@@ -815,11 +856,13 @@ function OrphanedSubmissionsSection({
   onWithdraw,
   withdrawing,
   withdrawEnabled,
+  conversationEnabled,
 }: {
   rows: OrphanedSubmissionRow[];
   onWithdraw?: (row: OrphanedSubmissionRow) => void;
   withdrawing: boolean;
   withdrawEnabled: boolean;
+  conversationEnabled: boolean;
 }) {
   /**
    * Initial state ONLY — deliberately not re-derived on every `rows` change. Once the
@@ -906,6 +949,26 @@ function OrphanedSubmissionsSection({
                     {r.approvalNotes}
                   </Text>
                 ) : null}
+                {r.reviewer ? (
+                  <div style={{ marginTop: 4 }}>
+                    <ReviewerByline
+                      reviewer={r.reviewer}
+                      testId={`apps-mine-orphaned-reviewer-${r.id}`}
+                    />
+                  </div>
+                ) : null}
+                {conversationEnabled && r.canConverse ? (
+                  <Anchor
+                    component={Link}
+                    href={reviewThreadDeveloperUrl(r.id)}
+                    size="xs"
+                    mt={4}
+                    display="inline-block"
+                    data-testid={`apps-mine-orphaned-conversation-${r.id}`}
+                  >
+                    Conversation
+                  </Anchor>
+                ) : null}
               </Paper>
             ))}
           </Stack>
@@ -985,6 +1048,7 @@ export function MyAppsBody() {
       withdrawing={withdrawVersion.isPending}
       withdrawEnabled={!!features?.appBlocks}
       newFeedbackCounts={feedbackCountsQuery.data}
+      conversationEnabled={!!features?.appReviewReplies}
     />
   );
 }

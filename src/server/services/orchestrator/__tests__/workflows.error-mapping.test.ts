@@ -25,6 +25,7 @@ vi.mock('@civitai/orchestration-client', () => ({
 
 vi.mock('~/server/services/orchestrator/client', () => ({
   createOrchestratorClient: vi.fn(() => ({})),
+  orchestratorClientFor: vi.fn(() => ({})),
   internalOrchestratorClient: {},
 }));
 

@@ -1,7 +1,9 @@
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { int4Id, parseForm } from '../query';
-import { AppealRestoreRefusedError, APPEAL_RESTORE_REFUSED } from '../image-moderation.service';
+import { AppealRestoreRefusedError, AppealRuleBlockedError } from '../image-moderation.service';
+import { WITHHELD_REFUSED } from '$lib/held-media';
+import { holdsCsamReview } from '../held-media';
 import { classifyAppeal } from '$lib/tickets/appeals';
 import {
   NOT_PERMITTED,
@@ -25,8 +27,12 @@ export type AppealWriteDeps = TicketActionDeps & {
   /** The `/images/appeals` page grant: the queue this ruling would otherwise be made in. */
   canAct: (user: App.Locals['user']) => boolean;
   appealOf: (id: number) => Promise<AppealWriteRow | null>;
+  /** Whether `user` may not rule on this image's appeal (`withheldImageIds`). */
+  withheld: (user: App.Locals['user'], imageId: number) => Promise<boolean>;
   /** The image's `needsReview` flag, read from the database. */
   needsReviewOf: (imageId: number) => Promise<string | null>;
+  /** Whether the image is a song or a song's own cover, whose appeal Audio review decides. */
+  songImage: (imageId: number) => Promise<boolean>;
   /** The image queue's own reason rules, so a ruling from a ticket records what the queue would. */
   parseReason: (
     form: FormData,
@@ -39,6 +45,7 @@ export type AppealWriteDeps = TicketActionDeps & {
     resolvedReason: string;
     internalNotes: string | undefined;
     userId: number;
+    csamReview: boolean;
   }) => Promise<{ id: number } | undefined>;
 };
 
@@ -85,6 +92,11 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
       const owned = await loadOwnedAppeal(deps.appealOf, input.appealId, ok.userId);
       if (owned.refused) return owned.refused;
       const { appeal } = owned;
+      if (classifyAppeal(appeal) === 'image' && (await deps.songImage(appeal.entityId)))
+        return fail(409, {
+          error:
+            'That is a song or cover appeal; it is decided on Audio review — nothing was changed.',
+        });
       if (classifyAppeal(appeal) !== 'image')
         return fail(409, {
           error:
@@ -94,6 +106,8 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
         return fail(409, {
           error: 'That image is no longer in the appeals queue — nothing was changed.',
         });
+      if (await deps.withheld(event.locals.user, appeal.entityId))
+        return fail(403, { error: WITHHELD_REFUSED });
 
       const reason = deps.parseReason(ok.form, input.status);
       if (typeof reason === 'string') return fail(400, { error: reason });
@@ -105,10 +119,26 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
           status: input.status,
           ...reason,
           userId: event.locals.user.id,
+          csamReview: holdsCsamReview(event.locals.user),
         });
       } catch (e) {
-        if (e instanceof AppealRestoreRefusedError)
-          return fail(409, { error: APPEAL_RESTORE_REFUSED });
+        // The approval changed the image (it applied the rule's Block), so the ticket records it.
+        if (e instanceof AppealRuleBlockedError) {
+          const res = await addTicketNote(
+            deps.note,
+            event,
+            ok.ticketId,
+            `Approving appeal #${e.appealId} (image ${appeal.entityId}) of user ${
+              ok.userId
+            } applied the Block of moderation rule ${
+              e.ruleId ?? 'unknown'
+            }; the appeal is pending again`
+          );
+          return fail(409, {
+            error: 'warning' in res ? `${e.refusal} ${res.warning}` : e.refusal,
+          });
+        }
+        if (e instanceof AppealRestoreRefusedError) return fail(409, { error: e.refusal });
         throw e;
       }
       if (!closed) return fail(409, { error: DECIDED });

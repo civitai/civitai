@@ -11,26 +11,16 @@
  * These endpoints aren't part of the @civitai/orchestration-client SDK, so we hit them with
  * plain fetch + Bearer auth. Admin operations — failures throw.
  */
-import { env } from '~/env/server';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 export type XGuardMode = 'text' | 'prompt';
 export type XGuardOptions = unknown;
 export type XGuardExport = unknown;
 
 async function call<T>(method: 'GET' | 'PUT' | 'POST', path: string, body?: unknown): Promise<T> {
-  const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!endpoint) throw new Error('Missing ORCHESTRATOR_ENDPOINT env');
-  if (!token) throw new Error('Missing ORCHESTRATOR_ACCESS_TOKEN env');
-
-  const res = await outboundFetch(`${endpoint}${path}`, {
-    timeoutMs: 30_000,
+  if (!env.ORCHESTRATOR_ENDPOINT) throw new Error('Missing ORCHESTRATOR_ENDPOINT env');
+  const res = await systemOrchestratorFetch(path, {
     method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    },
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
@@ -58,3 +48,5 @@ export const exportXGuardOptions = () => call<XGuardExport>('GET', '/v1/manager/
 
 export const importXGuardOptions = (payload: XGuardExport) =>
   call<XGuardExport>('PUT', '/v1/manager/xguard/import', payload);
+import { env } from '~/env/server';
+import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';

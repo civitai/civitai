@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { creatorIsRestricted } from '~/server/services/creator-restriction';
 import {
   CREATOR_BOX_TIERS,
   creatorBoxContentProblem,
@@ -61,16 +62,10 @@ const MYSTERY_PACK_LOCK_CLASS = 0x434d0001;
 
 type Tx = Prisma.TransactionClient;
 
+export { creatorIsRestricted };
+
 export const lockCreator = (tx: Tx, userId: number) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(${MYSTERY_PACK_LOCK_CLASS}::int, ${userId}::int)`;
-
-/** Reads the primary, not the session: a mute or ban the session hasn't seen must still count. */
-export async function creatorIsRestricted(client: Tx, userId: number) {
-  const [user] = await client.$queryRaw<
-    { muted: boolean; bannedAt: Date | null; deletedAt: Date | null }[]
-  >`SELECT muted, "bannedAt", "deletedAt" FROM "User" WHERE id = ${userId}`;
-  return !user || user.muted || !!user.bannedAt || !!user.deletedAt;
-}
 
 export const hasPendingRevision = async (client: Tx, boxId: number) =>
   (
@@ -139,16 +134,11 @@ type ProposalInput = {
 };
 
 /**
- * Every check `checkProposal` makes, reported rather than thrown, so the review pane can show why an
- * approval would fail. Values and checks each content by the creator's own listing of it
- * (`addedById`) only. Bounds are null unless the layout and every content are valid.
+ * The creator's cosmetics with their own listing of each (`addedById` only), chosen by `where`.
+ * `readContentRows` is the one query behind both the pack checks and the composer's picker.
  */
-export async function evaluateProposal(
-  client: Tx,
-  { creatorId, steepness, tiers, price, stickersEnabled }: ProposalInput
-) {
-  const ids = tiers.flat();
-  const rows = await client.$queryRaw<ContentRow[]>`
+export function readContentRows(client: Tx, creatorId: number, where: Prisma.Sql) {
+  return client.$queryRaw<ContentRow[]>`
     SELECT c.id AS "cosmeticId", c.name, c.type::text AS type, c."createdById", c.data,
       l."addedById", l.status::text AS status, l."archivedAt", l."availableQuantity",
       l."availableFrom", l."availableTo", l.listed, l."unitAmount"
@@ -161,43 +151,62 @@ export async function evaluateProposal(
       ORDER BY (s.status = 'Published' AND s."archivedAt" IS NULL) DESC, s.id DESC
       LIMIT 1
     ) l ON true
-    WHERE c.id = ANY(${ids}::int[])`;
+    WHERE ${where}`;
+}
+
+/** The predicate submit, revise and approve all share. */
+export function evaluateContentRow(
+  row: ContentRow,
+  { creatorId, stickersEnabled, now }: { creatorId: number; stickersEnabled: boolean; now: Date }
+): EvaluatedContent {
+  const candidate: CreatorBoxCandidate = {
+    cosmeticId: row.cosmeticId,
+    type: row.type,
+    createdById: row.createdById,
+    data: row.data,
+    listing:
+      row.status === null
+        ? null
+        : {
+            addedById: row.addedById,
+            status: row.status,
+            archivedAt: row.archivedAt,
+            availableQuantity: row.availableQuantity,
+            availableFrom: row.availableFrom,
+            availableTo: row.availableTo,
+          },
+  };
+  const problem = creatorBoxContentProblem(candidate, {
+    creatorId,
+    types: creatorCosmeticTypes,
+    stickersEnabled,
+    now,
+  });
+  const value = problem
+    ? null
+    : creatorBoxContentValue(
+        { listed: row.listed!, unitAmount: row.unitAmount! },
+        cosmeticPriceFloor(row.type)
+      );
+  return { ...row, value, problem };
+}
+
+/**
+ * Every check `checkProposal` makes, reported rather than thrown, so the review pane can show why an
+ * approval would fail. Values and checks each content by the creator's own listing of it
+ * (`addedById`) only. Bounds are null unless the layout and every content are valid.
+ */
+export async function evaluateProposal(
+  client: Tx,
+  { creatorId, steepness, tiers, price, stickersEnabled }: ProposalInput
+) {
+  const ids = tiers.flat();
+  const rows = await readContentRows(client, creatorId, Prisma.sql`c.id = ANY(${ids}::int[])`);
   const byId = new Map(rows.map((row) => [row.cosmeticId, row]));
   const missing = ids.filter((id) => !byId.has(id));
 
   const now = new Date();
-  const contents: EvaluatedContent[] = rows.map((row) => {
-    const candidate: CreatorBoxCandidate = {
-      cosmeticId: row.cosmeticId,
-      type: row.type,
-      createdById: row.createdById,
-      data: row.data,
-      listing:
-        row.status === null
-          ? null
-          : {
-              addedById: row.addedById,
-              status: row.status,
-              archivedAt: row.archivedAt,
-              availableQuantity: row.availableQuantity,
-              availableFrom: row.availableFrom,
-              availableTo: row.availableTo,
-            },
-    };
-    const problem = creatorBoxContentProblem(candidate, {
-      creatorId,
-      types: creatorCosmeticTypes,
-      stickersEnabled,
-      now,
-    });
-    const value = problem
-      ? null
-      : creatorBoxContentValue(
-          { listed: row.listed!, unitAmount: row.unitAmount! },
-          cosmeticPriceFloor(row.type)
-        );
-    return { ...row, value, problem };
-  });
+  const contents = rows.map((row) => evaluateContentRow(row, { creatorId, stickersEnabled, now }));
 
   const layout = creatorBoxWeights(
     tiers.map((tier) => tier.length),
@@ -294,7 +303,12 @@ export async function submitMysteryPack({
   if (imageUrl && !rightsAffirmed)
     throw throwBadRequestError('You must confirm you have the rights to sell this artwork');
   if (imageUrl) {
-    await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {} });
+    await assertClientImageUrlsUsable({
+      urls: [imageUrl],
+      userId,
+      shopRow: {},
+      site: 'mystery-pack',
+    });
     await assertShopArtworkKeysIssued({ urls: [imageUrl], userId });
   }
   await assertCreatorMayBuild({ userId, countryCode });

@@ -8,8 +8,13 @@ import {
   PostgresIntrospector,
   PostgresQueryCompiler,
 } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { blockedWords } from '@civitai/mod-utils/profanity/lists';
+import { cleanWord, isUsableBlockedEntry } from '@civitai/mod-utils/profanity/word-rules';
+import { createProfanityFilter } from '~/libs/profanity-simple';
 import { ThreadSort } from '~/server/common/enums';
+import type * as FliptClient from '~/server/flipt/client';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
 import { FIXTURE, migration } from '~/server/services/__tests__/comment-v3-fixture';
 import {
   type CommentV3Db,
@@ -20,11 +25,31 @@ import {
   getCommentSection,
   countSectionComments,
   getCommentThread,
+  getTimedComments,
   resolveModelPageCommentId,
 } from '~/server/services/commentv3/read.service';
 
 // Against real Postgres, with CommentV3 rows as the mirror or the v3 write path stores them.
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 60_000 });
+// Reset even when a test fails part way, so its flag and list read never reach the next test.
+afterEach(() => {
+  profanityFlag.on = true;
+  setProfanityListReaderForTests();
+});
+
+// `profanity-managed-list` per test; every other flag as the real client answers it.
+const profanityFlag = vi.hoisted(() => ({ on: true }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const original = await importOriginal<typeof FliptClient>();
+  return {
+    ...original,
+    isFlipt: async (flag: string, ...rest: unknown[]) =>
+      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST
+        ? profanityFlag.on
+        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (original.isFlipt as any)(flag, ...rest),
+  };
+});
 
 const dialect = (pg: PGlite): Dialect => {
   const connection: DatabaseConnection = {
@@ -64,7 +89,11 @@ const dialect = (pg: PGlite): Dialect => {
 const at = (minute: number) =>
   `'2025-01-01 00:00:00+00'::timestamptz + interval '${minute} minutes'`;
 const SETUP = `
-ALTER TABLE "User" ADD COLUMN username text, ADD COLUMN "deletedAt" timestamp, ADD COLUMN image text;
+ALTER TABLE "User" ADD COLUMN username text, ADD COLUMN "deletedAt" timestamp, ADD COLUMN image text,
+  ADD COLUMN "profilePictureId" int;
+ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "needsReview" text,
+  ADD COLUMN IF NOT EXISTS ingestion text, ADD COLUMN IF NOT EXISTS "nsfwLevel" int,
+  ADD COLUMN IF NOT EXISTS "blockedFor" text, ADD COLUMN IF NOT EXISTS "userId" int;
 UPDATE "User" SET username = 'u' || id;
 INSERT INTO "Article" VALUES (10);
 INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 10);
@@ -118,6 +147,7 @@ beforeAll(async () => {
   pg = new PGlite({ extensions: { ltree } });
   await pg.exec(FIXTURE);
   await pg.exec(migration('20261110120000_comment_v3_schema'));
+  await pg.exec(migration('20271114120000_comment_v3_metadata'));
   await pg.exec(SETUP);
   db = new Kysely({ dialect: dialect(pg) }) as unknown as CommentV3Db;
 });
@@ -236,6 +266,52 @@ describe('getCommentSection', () => {
     expect(item(page, 100)).toMatchObject({ deleted: false, user: { id: 2 } });
   });
 
+  it('pairs each masked copy with its own comment, and gives a deleted one none', async () => {
+    // A shipped entry read at runtime, never written down: this repository is public. The list
+    // read is the shipped one.
+    profanityFlag.on = true;
+    setProfanityListReaderForTests({
+      read: async () => ({ blocked: null, allowed: null, source: 'fallback' }),
+    });
+    const word = blockedWords
+      .map(cleanWord)
+      .find(
+        (w) => isUsableBlockedEntry(w) && !w.includes('|') && createProfanityFilter().clean(w) !== w
+      )!;
+    await pg.query(`INSERT INTO "Article" VALUES (77)`);
+    await pg.query(`INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 77)`);
+    await pg.query(
+      `INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", "deletedAt") VALUES
+        (7700, 'article', 77, NULL, 4, 'a clean first comment', now() - interval '3 minutes', NULL),
+        (7701, 'article', 77, NULL, 4, $1, now() - interval '2 minutes', now()),
+        (7710, 'article', 77, 7701, 2, 'a reply that keeps the deleted one', now() - interval '90 seconds', NULL),
+        (7702, 'article', 77, NULL, 4, $2, now() - interval '1 minute', NULL)`,
+      [`<p>${word}</p>`, `<p>then ${word}</p>`]
+    );
+    const page = await getCommentSection(db, { entityType: 'article', entityId: 77 }, reader, {
+      sort: ThreadSort.Oldest,
+      replyDepth: 10,
+      budget: 100,
+      repliesPerRoot: 10,
+      repliesPerParent: 5,
+    });
+    expect(item(page, 7700).maskedContent).toBeNull();
+    expect(item(page, 7701)).toMatchObject({ deleted: true, content: '', maskedContent: null });
+    expect(item(page, 7702).maskedContent).toMatch(/^<p>then \*+<\/p>$/);
+
+    // Flag off: no masked copy at all, and the text exactly as stored.
+    profanityFlag.on = false;
+    const off = await getCommentSection(db, { entityType: 'article', entityId: 77 }, reader, {
+      sort: ThreadSort.Oldest,
+      replyDepth: 10,
+      budget: 100,
+      repliesPerRoot: 10,
+      repliesPerParent: 5,
+    });
+    expect([7700, 7702].map((id) => item(off, id).maskedContent)).toEqual([undefined, undefined]);
+    expect(item(off, 7702).content).toBe(`<p>then ${word}</p>`);
+  });
+
   it('never opens through a deleted comment what a ToS removal or an excluded author hid', async () => {
     const page = await section(reader, { budget: 100 });
     for (const id of [560, 553, 570, 571, 580, 581]) expect(ids(page)).not.toContain(id);
@@ -273,6 +349,99 @@ describe('getCommentSection', () => {
 
   it('refuses a malformed cursor', async () => {
     await expect(section(reader, { cursor: 'nonsense' })).rejects.toThrow('bad cursor');
+  });
+});
+
+// Stored createdAt carries microseconds; a JS Date holds milliseconds. Article 13, oldest first: 1301
+// and 1302 share one millisecond, 1303 carries two replies, 1304 sits on a whole second (.000000).
+describe('date cursors at microsecond precision', () => {
+  const ENTITY = { entityType: 'article', entityId: 13 };
+  beforeAll(async () => {
+    await pg.exec(`
+      INSERT INTO "Article" VALUES (13);
+      INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 13);
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt") VALUES
+        (1301, 'article', 13, NULL, 2, 'a', '2026-11-27 17:52:15.207500+00'),
+        (1302, 'article', 13, NULL, 3, 'b', '2026-11-27 17:52:15.207884+00'),
+        (1303, 'article', 13, NULL, 4, 'c', '2026-11-27 17:52:16.100001+00'),
+        (1304, 'article', 13, NULL, 5, 'd', '2026-11-27 17:52:17.000000+00'),
+        (1305, 'article', 13, NULL, 2, 'e', '2026-11-27 17:52:18.500000+00');
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt") VALUES
+        (1311, 'article', 13, 1303, 2, 'c1', '2026-11-27 17:53:00.123456+00'),
+        (1312, 'article', 13, 1303, 3, 'c2', '2026-11-27 17:53:01.654321+00');
+    `);
+  });
+  const page = (sort: ThreadSort, budget: number, cursor?: string) =>
+    getCommentSection(db, ENTITY, reader, {
+      sort,
+      replyDepth: 1,
+      budget,
+      repliesPerRoot: 10,
+      repliesPerParent: 5,
+      cursor,
+    });
+  const pageAll = async (sort: ThreadSort, budget: number) => {
+    const seen: number[] = [];
+    let cursor: string | undefined;
+    // Bounded: a cursor that repeats would otherwise loop forever.
+    for (let i = 0; i < 10; i++) {
+      const next = await page(sort, budget, cursor);
+      seen.push(...next.rootIds);
+      cursor = next.nextCursor ?? undefined;
+      if (!cursor) return seen;
+    }
+    throw new Error(`still paging after 10 pages: ${seen.join(',')}`);
+  };
+
+  // Budget 3: the first page breaks before 1303 (itself and two replies). Resuming from 1302 must not
+  // fetch 1302 again, or the page breaks after it once more and hands back the same cursor.
+  it('pages Oldest past a big thread that follows a page break', async () => {
+    expect(await pageAll(ThreadSort.Oldest, 3)).toEqual([1301, 1302, 1303, 1304, 1305]);
+  });
+
+  it('pages Newest without skipping a comment from the cursor row’s millisecond', async () => {
+    expect(await pageAll(ThreadSort.Newest, 1)).toEqual([1305, 1304, 1303, 1302, 1301]);
+  });
+
+  it('keys cursors to the microsecond, a whole second included, for top-level comments and replies', async () => {
+    const first = await page(ThreadSort.Newest, 1);
+    expect(first.rootIds).toEqual([1305]);
+    expect(first.nextCursor).toMatch(/^2026-11-27T17:52:18\.500000Z_1305$/);
+    const second = await page(ThreadSort.Newest, 1, first.nextCursor!);
+    expect(second.nextCursor).toBe('2026-11-27T17:52:17.000000Z_1304');
+    expect((await page(ThreadSort.Newest, 1, second.nextCursor!)).rootIds).toEqual([1303]);
+
+    const replies = await getCommentReplies(db, 1303, reader, {
+      sort: ThreadSort.Oldest,
+      limit: 1,
+    });
+    const rest = await getCommentReplies(db, 1303, reader, {
+      sort: ThreadSort.Oldest,
+      limit: 1,
+      cursor: replies.children[1303].nextCursor!,
+    });
+    expect(ids(rest)).toEqual([1312]);
+  });
+
+  // Cursors issued before microsecond keys compare at millisecond precision for their one page. That
+  // page can skip or repeat a comment sharing the cursor's millisecond; accepted for that page.
+  it('continues from a millisecond cursor a client already holds without repeating its row', async () => {
+    const next = await page(ThreadSort.Oldest, 3, '2026-11-27T17:52:15.207Z_1302');
+    expect(next.rootIds).toEqual([1303]);
+    expect(next.nextCursor).toBe('2026-11-27T17:52:16.100001Z_1303');
+    const newest = await page(ThreadSort.Newest, 1, '2026-11-27T17:52:16.100Z_1303');
+    expect(newest.rootIds).toEqual([1302]);
+  });
+
+  it.each([
+    '2026-11-27T17:52:15.2078849Z_1',
+    '2026-11-27 17:52:15Z_1',
+    '2026-02-30T00:00:00.000000Z_1',
+    '0000-01-01T00:00:00.000Z_1',
+    'tomorrow_1',
+    '_1',
+  ])('refuses the malformed date cursor %s', async (cursor) => {
+    await expect(page(ThreadSort.Oldest, 3, cursor)).rejects.toThrow('bad cursor');
   });
 });
 
@@ -430,6 +599,93 @@ describe('getCommentLock', () => {
       expect(await getCommentLock(db, ARTICLE)).toEqual({ locked: true });
     } finally {
       await pg.exec(`UPDATE "CommentTopic" SET locked = false WHERE "entityType" = 'article'`);
+    }
+  });
+});
+
+// Song 20's comments: 1000 at 0:30 and 1001 at 0:05 (timed), 1002 untimed, 1003 a reply carrying a
+// time, 1004 hidden, 1005 removed for ToS, 1006 deleted, 1007 by the excluded user 6.
+describe('timed comments on a song', () => {
+  const SONG = { entityType: 'image', entityId: 20 };
+  beforeAll(async () => {
+    await pg.exec(`
+      INSERT INTO "Image" VALUES (20) ON CONFLICT DO NOTHING;
+      INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('image', 20) ON CONFLICT DO NOTHING;
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, metadata, hidden, "tosViolation", "deletedAt") VALUES
+        (1000, 'image', 20, NULL, 2, '<p>the <b>drop</b></p>', '{"timestampSec": 30}', false, false, NULL),
+        (1001, 'image', 20, NULL, 3, '<p>intro</p>', '{"timestampSec": 5}', false, false, NULL),
+        (1002, 'image', 20, NULL, 4, '<p>untimed</p>', NULL, false, false, NULL),
+        (1003, 'image', 20, 1000, 4, '<p>reply</p>', '{"timestampSec": 40}', false, false, NULL),
+        (1004, 'image', 20, NULL, 4, '<p>hidden</p>', '{"timestampSec": 41}', true, false, NULL),
+        (1005, 'image', 20, NULL, 4, '<p>removed</p>', '{"timestampSec": 42}', false, true, NULL),
+        (1006, 'image', 20, NULL, 4, '', '{"timestampSec": 43}', false, false, now()),
+        (1007, 'image', 20, NULL, 6, '<p>excluded</p>', '{"timestampSec": 44}', false, false, NULL);
+    `);
+  });
+
+  it('lists the live top-level timed comments this viewer may see, by time', async () => {
+    const timed = await getTimedComments(db, SONG, reader);
+    expect(timed).toEqual([
+      {
+        id: 1001,
+        timestampSec: 5,
+        content: '<p>intro</p>',
+        user: { id: 3, username: 'u3', image: null },
+      },
+      {
+        id: 1000,
+        timestampSec: 30,
+        content: '<p>the <b>drop</b></p>',
+        user: { id: 2, username: 'u2', image: null },
+      },
+    ]);
+  });
+
+  it('stops at the cap', async () => {
+    expect((await getTimedComments(db, SONG, reader, { limit: 1 })).map((c) => c.id)).toEqual([
+      1001,
+    ]);
+  });
+
+  it('puts the time on the comment in the section, and none on an untimed one', async () => {
+    const page = await getCommentSection(db, SONG, reader, {
+      sort: ThreadSort.Oldest,
+      replyDepth: 0,
+    });
+    expect(item(page, 1000).timestampSec).toBe(30);
+    expect(item(page, 1002).timestampSec).toBeNull();
+  });
+});
+
+describe("a comment author's image", () => {
+  const authorImage = async () => {
+    const page = await getCommentSection(db, { entityType: 'article', entityId: 11 }, reader, {
+      sort: ThreadSort.Oldest,
+      replyDepth: 10,
+    });
+    return page.comments.find((comment) => comment.id === 900)?.user?.image;
+  };
+
+  it('is left out when it names the author’s held or blocked profile picture, and kept otherwise', async () => {
+    await pg.exec(`
+      INSERT INTO "Image" (id, url, "needsReview", "blockedFor") VALUES
+        (9001, 'key-held', 'minor', NULL), (9002, 'key-blocked', NULL, 'moderated'), (9003, 'key-ok', NULL, NULL);
+    `);
+    try {
+      for (const [pictureId, image, expected] of [
+        [9001, 'https://cdn.example/key-held/width=96', null],
+        [9002, 'key-blocked', null],
+        [9003, 'key-ok', 'key-ok'],
+        [9001, 'an-older-upload', 'an-older-upload'],
+      ] as const) {
+        await pg.query(`UPDATE "User" SET "profilePictureId" = $1, image = $2 WHERE id = 4`, [
+          pictureId,
+          image,
+        ]);
+        expect(await authorImage()).toBe(expected);
+      }
+    } finally {
+      await pg.exec(`UPDATE "User" SET "profilePictureId" = NULL, image = NULL WHERE id = 4`);
     }
   });
 });

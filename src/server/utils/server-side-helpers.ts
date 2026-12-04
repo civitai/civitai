@@ -23,6 +23,7 @@ import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { getRequestDomainColor } from '~/server/utils/server-domain';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import { trpcViewer } from '~/server/auth/api-auth-session';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { isFullScopeSession } from '~/server/utils/require-full-scope-session';
 import type { ShellRouteName } from '~/server/shell/shell-mode';
@@ -39,7 +40,14 @@ import {
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
+import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import { freezeRenderState, shouldFreezeRenderState } from '~/server/utils/freeze-render-state';
+import { traceSsrHelpers, withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
+import {
+  isSsrPrefetchCohort,
+  SSR_PREFETCH_COHORT_REQ_KEY,
+  SSR_PREFETCH_ROUTE_REQ_KEY,
+} from '~/shared/constants/ssr-prefetch-cohort.constants';
 
 /**
  * The page-props key the patched `withTRPC` (patches/@trpc__next@11.17.0.patch) reads the
@@ -48,14 +56,11 @@ import { freezeRenderState, shouldFreezeRenderState } from '~/server/utils/freez
  */
 export const SSR_DEHYDRATED_STATE = Symbol.for('civitai.trpc.ssrDehydratedState');
 
-/** Anonymous requests spread over this many entities, so a percentage rollout splits them too. */
-const ANONYMOUS_ROLLOUT_BUCKETS = 64;
-
 function skipsTrpcStateReparse(session: Session | null) {
-  const entityId = session?.user
-    ? String(session.user.id)
-    : `anonymous-${Math.floor(Math.random() * ANONYMOUS_ROLLOUT_BUCKETS)}`;
-  return isFliptSync(FLIPT_FEATURE_FLAGS.SSR_SKIP_TRPCSTATE_REPARSE, entityId) === true;
+  return (
+    isFliptSync(FLIPT_FEATURE_FLAGS.SSR_SKIP_TRPCSTATE_REPARSE, ssrRolloutEntityId(session)) ===
+    true
+  );
 }
 
 /** One request's slot for the value its helpers' dehydrate handed the transformer. */
@@ -103,7 +108,7 @@ export const getServerProxySSGHelpers = async (
   const ssg = createServerSideHelpers({
     router: appRouter,
     ctx: {
-      ...trpcViewer(session?.user),
+      ...trpcViewer(withModeratorRightsFor(session?.user, getRequestCredential(ctx.req))),
       acceptableOrigin: true,
       features,
       track: new Tracker(),
@@ -113,6 +118,7 @@ export const getServerProxySSGHelpers = async (
       req: ctx.req as any,
       domain,
       signal: new AbortController().signal,
+      ssr: true,
       ...getRequestCredential(ctx.req),
     },
     // Phase 2 of the superjson → devalue migration: SSR runs server-side, so its
@@ -132,7 +138,8 @@ export const getServerProxySSGHelpers = async (
     // superjson without protecting anyone.
     transformer: capture ? capturingTransformer(unionTransformer, capture) : unionTransformer,
   });
-  return ssg;
+  // A span per fetch/prefetch (`ssr.prefetch <procedure>`), so page-data time is named in traces.
+  return traceSsrHelpers(ssg);
 };
 
 type SsgHelpers = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
@@ -168,6 +175,41 @@ export function dehydrateSsgState(ssg: SsgHelpers, url: string | undefined) {
       shouldDehydrateQuery: (query) => query.state.status === 'success',
     })
   );
+}
+
+function cpuUsageNow(): NodeJS.CpuUsage | undefined {
+  try {
+    return process.cpuUsage();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The `ssrSignedInSkipPrefetch*` A/Bs' getServerSideProps CPU: process CPU since `start` (just before
+ * the resolver), for a request `resolveSsrPrefetchCohort` marked. The delta is taken now; the metric
+ * module is loaded lazily, so this file — imported by every page — never pulls prom-client into a
+ * page's client test graph. Never throws, never delays the response.
+ */
+function recordPrefetchCohortGsspCpu(req: object, start: NodeJS.CpuUsage | undefined) {
+  if (!start) return;
+  const marks = req as {
+    [SSR_PREFETCH_COHORT_REQ_KEY]?: unknown;
+    [SSR_PREFETCH_ROUTE_REQ_KEY]?: unknown;
+  };
+  const cohort = marks[SSR_PREFETCH_COHORT_REQ_KEY];
+  const route = marks[SSR_PREFETCH_ROUTE_REQ_KEY];
+  if (!isSsrPrefetchCohort(cohort) || typeof route !== 'string') return;
+  let seconds: number;
+  try {
+    const { user, system } = process.cpuUsage(start);
+    seconds = (user + system) / 1e6;
+  } catch {
+    return;
+  }
+  void import('~/server/prom/ssr-cpu.metrics')
+    .then((metrics) => metrics.recordSsrPrefetchGsspCpu(route, cohort, seconds))
+    .catch(() => undefined);
 }
 
 export function createServerSideProps<P>({
@@ -211,7 +253,7 @@ export function createServerSideProps<P>({
     const session =
       (presentsHeader ? null : ((context.req as any)['session'] as Session | null)) ??
       (useSession || requireModerator || !isClient || presentsHeader
-        ? await getServerAuthSession(context)
+        ? await withSsrServiceSpan('getServerAuthSession', () => getServerAuthSession(context))
         : null);
 
     // Page-level moderator gate. Anon with no token → login; any other refusal →
@@ -240,10 +282,13 @@ export function createServerSideProps<P>({
     const botCacheCandidate = !!(context.req as { [BOT_CACHE_REQ_KEY]?: string })[
       BOT_CACHE_REQ_KEY
     ];
-    const features = await getFeatureFlagsAsync(
-      botCacheCandidate
-        ? { user: session?.user, host: context.req.headers.host, req: undefined }
-        : { user: session?.user, req: context.req }
+    const viewer = withModeratorRightsFor(session?.user, getRequestCredential(context.req));
+    const features = await withSsrServiceSpan('getFeatureFlagsAsync', () =>
+      getFeatureFlagsAsync(
+        botCacheCandidate
+          ? { user: viewer, host: context.req.headers.host, req: undefined }
+          : { user: viewer, req: context.req }
+      )
     );
     // This response is private, so it is where the viewer's shell rollout is read: the route cookie
     // follows the flag, and only a request carrying it is ever considered for the shell.
@@ -260,11 +305,16 @@ export function createServerSideProps<P>({
         ? await getServerProxySSGHelpers(context, session, features, capture)
         : undefined;
 
+    // The trial's getServerSideProps CPU runs from here (its prefetches) through dehydrate.
+    const gsspCpuStart = cpuUsageNow();
+    // Resolvers see the viewer's effective rights: a moderator on a reduced key is not a moderator here.
+    const resolverSession =
+      session?.user && viewer !== session.user ? { ...session, user: viewer } : session;
     const result = ((await resolver?.({
       ctx: context,
       isClient,
       ssg,
-      session,
+      session: resolverSession,
       features,
     })) ?? { props: {} }) as GetPropsFnResult<NonNullable<P>>;
 
@@ -298,10 +348,17 @@ export function createServerSideProps<P>({
     const pageProps = {
       ...(props ?? {}),
       adsGated,
-      ...(ssg ? { trpcState: dehydrateSsgState(ssg, context.resolvedUrl) } : {}),
-      session: jsonSafeSession(session),
+      ...(ssg
+        ? {
+            trpcState: withSsrServiceSpan('dehydrateSsgState', () =>
+              dehydrateSsgState(ssg, context.resolvedUrl)
+            ),
+          }
+        : {}),
+      session: jsonSafeSession(resolverSession),
     } as NonNullable<P>;
     attachSsrDehydratedState(pageProps, capture);
+    recordPrefetchCohortGsspCpu(context.req, gsspCpuStart);
     return { props: pageProps };
   };
 }

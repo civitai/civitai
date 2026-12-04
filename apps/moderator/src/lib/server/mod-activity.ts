@@ -1,5 +1,12 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
+import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
 import type { DB } from '@civitai/db-schema/kysely';
+import type { ReviewTier } from '@civitai/shared/review-batch';
+import {
+  LIKENESS_REQUEST_ACTIVITY,
+  writeLikenessMark,
+} from '@civitai/db-queries/image-removal-confirmation';
+import { logToAxiom } from './axiom';
 import { dbRead, dbWrite } from './db';
 import { usersByIds } from './users.service';
 
@@ -18,17 +25,51 @@ export async function recordModActivity(input: ModActivityInsert): Promise<void>
   }
 }
 
+/**
+ * Marks an image removed for a likeness/DMCA request. The main app's appeal-decision-records sweep
+ * deletes the image's appeal training copies by this row. Retried like the main app's
+ * `trackLikenessRequests`; a mark that never lands is logged as `likeness-request-mark-failed`.
+ */
+export const recordLikenessRequest = (
+  userId: number,
+  imageId: number,
+  retry?: { tries?: number; backoffMs?: number }
+) =>
+  writeLikenessMark(
+    () =>
+      insertModActivityBatch(dbWrite, {
+        userId,
+        entityType: 'image',
+        entityIds: [imageId],
+        activity: LIKENESS_REQUEST_ACTIVITY,
+      }),
+    (e, tries) =>
+      logToAxiom({
+        type: 'error',
+        name: 'likeness-request-mark-failed',
+        message: `1 image after ${tries} tries: ${e instanceof Error ? e.message : String(e)}`,
+      }),
+    retry
+  );
+
 type ModActivityInsert = {
   userId: number;
   entityType: string | null;
   entityId: number | null;
   activity: string;
   credential?: 'sheet' | 'web';
+  /** The review batch a view was served from, by its hash: the id itself is the link's secret. */
+  review?: { batchHash: string; tier: ReviewTier; declared: boolean };
+  /** What the action decided (`ModActivity.details`): `setNsfwLevel` is `{ from, to }`. */
+  details?: Record<string, unknown>;
 };
 
 /** The same row, throwing when it is not written: for a caller that must not go on without it. */
-export async function insertModActivity(input: ModActivityInsert): Promise<void> {
-  const row = await dbWrite
+export async function insertModActivity(
+  input: ModActivityInsert,
+  db: Kysely<DB> = dbWrite
+): Promise<number> {
+  const row = await db
     .insertInto('ModActivity')
     .values({
       userId: input.userId,
@@ -37,11 +78,30 @@ export async function insertModActivity(input: ModActivityInsert): Promise<void>
       activity: input.activity,
       // Named only when set, so no other writer depends on the column.
       ...(input.credential ? { credential: input.credential } : {}),
+      ...(input.details ? { details: JSON.stringify(input.details) } : {}),
+      ...(input.review
+        ? {
+            reviewBatchId: input.review.batchHash,
+            reviewTier: input.review.tier,
+            declaredSuspect: input.review.declared,
+          }
+        : {}),
     })
     .onConflict((oc) => oc.doNothing())
     .returning('id')
     .executeTakeFirst();
   if (!row) throw new Error(`ModActivity ${input.activity} row was not written`);
+  return row.id;
+}
+
+/** Read from the primary, so a row just written is seen. */
+export async function modActivityRowExists(id: number): Promise<boolean> {
+  const row = await dbWrite
+    .selectFrom('ModActivity')
+    .select('id')
+    .where('id', '=', id)
+    .executeTakeFirst();
+  return !!row;
 }
 
 /**
@@ -105,6 +165,8 @@ export type ModActivityRow = {
   createdAt: Date;
   moderatorId: number | null;
   moderatorUsername: string | null;
+  /** The entity's owner wrote it (an owner's own minor flag or review request), not a moderator. */
+  byOwner: boolean;
 };
 
 /**
@@ -125,6 +187,7 @@ export async function getModActivityFor(
   const rows = await dbRead
     .selectFrom('ModActivity')
     .select(['id', 'activity', 'entityType', 'entityId', 'createdAt', 'userId'])
+    .select(sql<boolean>`NOT ${sql.raw(notOwnerWrittenSql('"ModActivity"'))}`.as('byOwner'))
     .where('entityType', '=', entityType)
     .where('entityId', 'in', entityIds)
     .orderBy('createdAt', 'desc')

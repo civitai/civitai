@@ -46,8 +46,15 @@ const {
   refreshStandings,
   teamHourlySeries,
 } = await import('~/server/events/scoring/cosmetic-placement.service');
-const { runEventPointsReferee } = await import('~/server/events/points/referee');
-const { eventPointsRefereeUsersSql } = await import('~/server/events/points/referee.sql');
+const { refereeStageEvents, runEventPointsReferee } = await import(
+  '~/server/events/points/referee'
+);
+const { eventPointsRefereeSql, eventPointsRefereeUsersSql } = await import(
+  '~/server/events/points/referee.sql'
+);
+const { REFEREE_FULL_PLAN } = await import('~/server/events/points/referee-shards');
+type RefereeFullPlan = typeof REFEREE_FULL_PLAN;
+const { logToAxiom } = await import('~/server/logging/client');
 const { isCrucibleTeamAwardRowsSql } = await import('~/server/events/scoring/crucible-team-awards');
 const { eventSeasonKeys, hatTopicId, LIVE_BUCKET_MS, previewTopicId } = await import(
   '~/server/events/points/keys'
@@ -68,7 +75,7 @@ const db = { pg: null as unknown as PGlite };
 const BANNED = 3;
 const DELETED = 4;
 const EXCLUDED = 5;
-// Registered first inside the new-account window, but deleted: the threshold skips it.
+// Registered first inside the new-account window, but deleted: the createdAt lookup skips it.
 const DELETED_NEWBIE = 6;
 const NEWBIE = 7;
 
@@ -97,14 +104,15 @@ beforeAll(async () => {
       "id" integer PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3),
       "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
       "flags" integer NOT NULL DEFAULT 0,
+      "meta" jsonb NOT NULL DEFAULT '{}',
       "createdAt" timestamp(3) NOT NULL DEFAULT '2020-01-01'
     );
     -- Ids in registration order. The new-account window opens 2026-10-25 00:00: user 2 registered a
     -- second before it, DELETED_NEWBIE on it, NEWBIE a second later, user 8 after.
     INSERT INTO "User" ("id", "bannedAt", "deletedAt", "excludeFromLeaderboards", "createdAt") VALUES
       (1, NULL, NULL, false, '2020-01-01'), (2, NULL, NULL, false, '2026-10-24 23:59:59'),
-      (${BANNED}, now(), NULL, false, '2026-10-24'), (${DELETED}, NULL, now(), false, '2026-10-24'),
-      (${EXCLUDED}, NULL, NULL, true, '2026-10-24'), (${DELETED_NEWBIE}, NULL, now(), false, '2026-10-25'),
+      (${BANNED}, now(), NULL, false, '2026-10-24'), (${DELETED}, NULL, '2026-11-02 12:00', false, '2026-10-24'),
+      (${EXCLUDED}, NULL, NULL, true, '2026-10-24'), (${DELETED_NEWBIE}, NULL, '2026-11-04 08:00', false, '2026-10-25'),
       (${NEWBIE}, NULL, NULL, false, '2026-10-25 00:00:01'), (8, NULL, NULL, false, '2026-10-30');
     UPDATE "User" SET flags = ${UserFlag.ExcludeFromEventPoints} WHERE id = ${EXCLUDED};
   `);
@@ -290,7 +298,7 @@ describe('standings', () => {
       day('2026-11-02', 1, 21, 'claimed', 'Yellow', 20),
       day('2026-11-02', 1, 21, 'txn-1', 'Yellow', 4),
       day('2026-11-02', 2, 22, 'claimed', 'Blue', 15),
-      // Hidden from every standing: banned, deleted, excluded from event points.
+      // Hidden from every standing: banned, excluded from event points, and deleted that day.
       day('2026-11-02', BANNED, 23, 'claimed', 'Pink', 100),
       day('2026-11-02', DELETED, 24, 'claimed', 'Green', 200),
       day('2026-11-02', EXCLUDED, 24, 'claimed', 'Green', 300),
@@ -321,6 +329,98 @@ describe('standings', () => {
         `UPDATE "User" SET flags = ${UserFlag.ExcludeFromEventPoints} WHERE id = ${EXCLUDED}`
       );
     }
+  });
+
+  describe('an exclusion start (meta.eventPointsExcludedFrom)', () => {
+    const excludeFrom = (value: string | null, id = EXCLUDED) =>
+      db.pg.exec(
+        value === null
+          ? `UPDATE "User" SET meta = '{}' WHERE id = ${id}`
+          : `UPDATE "User" SET meta = jsonb_build_object('eventPointsExcludedFrom', '${value}') WHERE id = ${id}`
+      );
+    beforeEach(() => insertDays([day('2026-11-03', EXCLUDED, 24, 'claimed', 'Green', 50)]));
+    afterEach(async () => {
+      await excludeFrom(null);
+      await excludeFrom(null, BANNED);
+    });
+    const green = async () => {
+      await settle();
+      const { teams, history, topUsers } = await getEventStandings(event);
+      return {
+        score: teams.find((t) => t.team === 'Green')?.score,
+        history: history
+          .find((h) => h.team === 'Green')
+          ?.scores.map((s) => [s.date.toISOString().slice(0, 10), s.score]),
+        topUsers: topUsers.Green ?? [],
+      };
+    };
+
+    it('keeps the days before it and hides the days from it', async () => {
+      await excludeFrom('2026-11-03T00:00:00.000Z');
+      expect(await green()).toEqual({
+        score: 300,
+        history: [['2026-11-02', 300]],
+        topUsers: [{ userId: EXCLUDED, points: 300 }],
+      });
+    });
+
+    it('reads a plain date the same way', async () => {
+      await excludeFrom('2026-11-03');
+      expect((await green()).score).toBe(300);
+    });
+
+    it('without it, hides the whole season', async () => {
+      expect((await green()).score).toBe(0);
+    });
+
+    it('with a value it cannot read (not UTC midnight), hides the whole season', async () => {
+      await excludeFrom('2026-11-03T05:00:00.000Z');
+      expect((await green()).score).toBe(0);
+    });
+
+    it('never applies to a banned user', async () => {
+      await excludeFrom('2026-11-03', BANNED);
+      await settle();
+      const { teams } = await getEventStandings(event);
+      expect(teams.find((t) => t.team === 'Pink')?.score).toBe(0);
+    });
+  });
+
+  // Deleted accounts are hidden from the UTC day of their delete (2026-11-02 for DELETED), not for
+  // the whole season; a ban still hides the whole season.
+  describe('a deleted account', () => {
+    const set = (assignments: string) =>
+      db.pg.exec(`UPDATE "User" SET ${assignments} WHERE id = ${DELETED}`);
+    beforeEach(() => insertDays([day('2026-11-01', DELETED, 24, 'claimed', 'Green', 40)]));
+    afterEach(() => set(`"bannedAt" = NULL, flags = 0, meta = '{}'`));
+    const green = async () => {
+      await settle();
+      const { teams, history } = await getEventStandings(event);
+      return {
+        score: teams.find((t) => t.team === 'Green')?.score,
+        history: history
+          .find((h) => h.team === 'Green')
+          ?.scores.map((s) => [s.date.toISOString().slice(0, 10), s.score]),
+      };
+    };
+
+    it('keeps the days before its delete and hides its delete day on', async () => {
+      expect(await green()).toEqual({ score: 40, history: [['2026-11-01', 40]] });
+    });
+
+    it('stays hidden the whole season when also banned', async () => {
+      await set('"bannedAt" = now()');
+      expect((await green()).score).toBe(0);
+    });
+
+    it('takes the earlier day when also excluded from event points', async () => {
+      const flag = `flags = ${UserFlag.ExcludeFromEventPoints}`;
+      await set(`${flag}, meta = '{"eventPointsExcludedFrom": "2026-11-01"}'`);
+      expect((await green()).score).toBe(0);
+      allowPostgres();
+      await set(`${flag}, meta = '{"eventPointsExcludedFrom": "2026-11-05"}'`);
+      expect((await green()).score).toBe(40);
+    });
   });
 
   it('ranks cosmetic instances, so two copies of one design score separately', async () => {
@@ -709,6 +809,10 @@ describe('referee snapshot', () => {
   const strings = new Map<string, string>();
   const hashes = new Map<string, Record<string, string>>();
   let involved: { actors: number[]; owners: number[] };
+  type QueryArg = { query: string; query_params?: { actorShard?: number } };
+  // The settle query runs once per actor shard; the fixture rows are all the first shard's.
+  const firstShard = <T>(params: QueryArg['query_params'], rows: T[]) =>
+    params?.actorShard ? [] : rows;
   const refereeRow = (date: string, points: number) => ({
     ...day(date, 1, 21, 'claimed', 'Yellow', points),
     views: points,
@@ -742,11 +846,11 @@ describe('referee snapshot', () => {
       };
       return tx;
     });
-    ch.query.mockImplementation(async ({ query }: { query: string }) => ({
+    ch.query.mockImplementation(async ({ query, query_params }: QueryArg) => ({
       json: async () =>
         query === eventPointsRefereeUsersSql
           ? [involved]
-          : [refereeRow('2026-11-04', 5), refereeRow('2026-11-05', 3)],
+          : firstShard(query_params, [refereeRow('2026-11-04', 5), refereeRow('2026-11-05', 3)]),
     }));
   });
 
@@ -757,7 +861,7 @@ describe('referee snapshot', () => {
     ]);
     const result = await runEventPointsReferee(scored, 'live', HOURLY);
 
-    expect(result.recomputeFrom).toBe('2026-11-04T00:00:00.000Z');
+    expect(result).toMatchObject({ recomputeFrom: '2026-11-04T00:00:00.000Z' });
     expect(await stored()).toEqual([
       ['2026-11-02', 1, 'claimed', 10],
       ['2026-11-04', 1, 'claimed', 5],
@@ -765,6 +869,375 @@ describe('referee snapshot', () => {
     ]);
     expect(hashes.get(keys.base('hat'))).toEqual({ '1:21:claimed': '18' });
     expect(hashes.get(keys.base('team'))).toEqual({ Yellow: '18' });
+  });
+
+  // The whole season in one run: the path a plan with perRun >= shards takes.
+  const ONE_RUN = { shards: 4, perRun: 4 };
+
+  // One failed night must not leave late removals and deletes unsettled for a day.
+  it('runs whole-season the hour after a nightly that did not land, and only until one lands', async () => {
+    redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+      strings.set(k, v);
+      return 'OK';
+    });
+    const seasonStart = scored.startDate.toISOString();
+    const settle = ch.query.getMockImplementation()!;
+    ch.query.mockImplementation(async (arg: QueryArg) =>
+      arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
+    );
+    await expect(
+      runEventPointsReferee(
+        scored,
+        'live',
+        new Date('2026-11-05T03:07:00.000Z'),
+        undefined,
+        ONE_RUN
+      )
+    ).rejects.toThrow('boom');
+    ch.query.mockImplementation(settle);
+    const retried = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-11-05T04:07:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
+    expect(retried).toMatchObject({ recomputeFrom: seasonStart });
+
+    // Landed now: a second run that hour is an hourly one.
+    const again = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-11-05T04:37:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
+    expect(again).toMatchObject({ recomputeFrom: '2026-11-04T00:00:00.000Z' });
+  });
+
+  // After the end every run is whole-season; one that cannot fit must not stop the season settling.
+  it('falls back to the hourly window after the end once a whole-season settle fails', async () => {
+    redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+      strings.set(k, v);
+      return 'OK';
+    });
+    const seasonStart = scored.startDate.toISOString();
+    const settle = ch.query.getMockImplementation()!;
+    ch.query.mockImplementation(async (arg: QueryArg) =>
+      arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
+    );
+    await expect(
+      runEventPointsReferee(
+        scored,
+        'live',
+        new Date('2026-12-01T00:10:00.000Z'),
+        undefined,
+        ONE_RUN
+      )
+    ).rejects.toThrow('boom');
+    ch.query.mockImplementation(settle);
+    const fallback = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T01:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
+    expect(fallback).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z' });
+
+    // The nightly hour still tries the whole season; once one lands, every run is whole-season again.
+    const nightly = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T03:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
+    expect(nightly).toMatchObject({ recomputeFrom: seasonStart });
+    const after = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T06:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
+    expect(after).toMatchObject({ recomputeFrom: seasonStart });
+  });
+
+  // The winner is named on the first final run: not on totals with removals left un-netted.
+  it('holds final while falling back, then gives it with an alert four hours past the close', async () => {
+    redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+      strings.set(k, v);
+      return 'OK';
+    });
+    const settle = ch.query.getMockImplementation()!;
+    ch.query.mockImplementation(async (arg: QueryArg) =>
+      arg.query === eventPointsRefereeUsersSql ? settle(arg) : Promise.reject(new Error('boom'))
+    );
+    await expect(
+      runEventPointsReferee(
+        scored,
+        'live',
+        new Date('2026-12-01T00:10:00.000Z'),
+        undefined,
+        ONE_RUN
+      )
+    ).rejects.toThrow('boom');
+    // The hourly window after the end recomputes from 2026-11-30, so the rows are on it.
+    ch.query.mockImplementation(async (arg: QueryArg) => ({
+      json: async () =>
+        arg.query === eventPointsRefereeUsersSql
+          ? [involved]
+          : firstShard(arg.query_params, [refereeRow('2026-11-30', 4)]),
+    }));
+    const alerts = () =>
+      vi
+        .mocked(logToAxiom)
+        .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-final-on-fallback');
+    vi.mocked(logToAxiom).mockClear();
+
+    const held = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T01:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
+    expect(held).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z', final: false });
+    expect(alerts()).toHaveLength(0);
+
+    const given = await runEventPointsReferee(
+      scored,
+      'live',
+      new Date('2026-12-01T05:10:00.000Z'),
+      undefined,
+      ONE_RUN
+    );
+    expect(given).toMatchObject({ recomputeFrom: '2026-11-30T00:00:00.000Z', final: true });
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0][0]).toMatchObject({ type: 'error', event: scored.name });
+  });
+
+  // A whole-season settle spread over runs must leave the snapshot exactly as one run would, and
+  // touch nothing of the event's until its last shard has landed.
+  describe('whole-season queue', () => {
+    const QUEUED = { shards: 4, perRun: 2 };
+    const NIGHTLY = new Date('2026-11-05T03:07:00.000Z');
+    const NEXT_HOUR = new Date('2026-11-05T04:07:00.000Z');
+    const OLD = day('2026-11-02', 1, 21, 'claimed', 'Yellow', 999);
+    const { stageEvent, landedEvent } = refereeStageEvents(scored, 'live');
+    type ShardArg = {
+      query: string;
+      query_params?: { actorShard?: number; recomputeFrom?: string };
+    };
+    // Every shard gives the shared hat a share, and a hat of its own on an older and a recent day;
+    // only the days the query recomputes, as ClickHouse would.
+    const shardRows = ({ query_params }: ShardArg) => {
+      const s = query_params?.actorShard ?? 0;
+      const from = String(query_params?.recomputeFrom ?? '').slice(0, 10);
+      return [
+        refereeRow('2026-11-02', 1 + s),
+        { ...refereeRow('2026-11-03', 2 + s), userId: 10 + s, cosmeticId: 30 + s },
+        { ...refereeRow('2026-11-04', 3), userId: 20 + s, cosmeticId: 40 + s },
+      ].filter((r) => r.day >= from);
+    };
+    const snapshot = async () =>
+      (
+        await db.pg.query<Record<string, unknown>>(
+          `SELECT event, to_char(day, 'YYYY-MM-DD') AS day, "userId", "cosmeticId", "claimKey", team,
+             impressions, "anonImpressions", reactions, comments, stickers, remixes, "modelLikes",
+             points
+           FROM "EventCosmeticScoreDaily"
+           ORDER BY event, day, "userId", "cosmeticId", "claimKey"`
+        )
+      ).rows;
+
+    beforeEach(() => {
+      redisMock.sysRedis.set.mockImplementation(async (k: string, v: string) => {
+        strings.set(k, v);
+        return 'OK';
+      });
+      redisMock.sysRedis.del.mockImplementation(async (k: string) =>
+        Number(strings.delete(k) || hashes.delete(k))
+      );
+      ch.query.mockImplementation(async (arg: ShardArg) => ({
+        json: async () => (arg.query === eventPointsRefereeUsersSql ? [involved] : shardRows(arg)),
+      }));
+    });
+
+    // The snapshot one whole-season run leaves, from the same start.
+    const whole = async () => {
+      await insertDays([OLD]);
+      await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, ONE_RUN);
+      await runEventPointsReferee(scored, 'live', NEXT_HOUR, undefined, ONE_RUN);
+      const rows = await snapshot();
+      await db.pg.exec(`TRUNCATE "EventCosmeticScoreDaily"`);
+      strings.clear();
+      hashes.clear();
+      return rows;
+    };
+
+    it('promotes, once its last shard lands, exactly the snapshot one run leaves', async () => {
+      const expected = await whole();
+      expect(expected.filter((r) => r.day === '2026-11-02' && r.userId === 1)).toMatchObject([
+        { points: 1 + 2 + 3 + 4 },
+      ]);
+
+      await insertDays([OLD]);
+      const first = await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, QUEUED);
+      expect(first).not.toHaveProperty('queueLanded');
+      // Half the shards staged: the event's own days before the hourly window are untouched.
+      const event1 = (await snapshot()).filter((r) => r.event === scored.name);
+      expect(event1.filter((r) => String(r.day) < '2026-11-04')).toMatchObject([{ points: 999 }]);
+      expect((await snapshot()).filter((r) => r.event === landedEvent)).toHaveLength(2);
+
+      const second = await runEventPointsReferee(scored, 'live', NEXT_HOUR, undefined, QUEUED);
+      expect(second).toMatchObject({ queueLanded: true });
+      expect(await snapshot()).toEqual(expected);
+      expect(strings.get(keys.fullAt)).toBe(String(NIGHTLY.getTime()));
+      expect(strings.has(keys.fullQueue)).toBe(false);
+    });
+
+    // The winner must be named on the queue's numbers, not on the fallback's at the hold's bound.
+    it('gives final on the run that promotes a queue opened at the close', async () => {
+      const plan = { shards: 16, perRun: 4 };
+      const alerts = () =>
+        vi
+          .mocked(logToAxiom)
+          .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-final-on-fallback');
+      vi.mocked(logToAxiom).mockClear();
+      const run = (time: string) =>
+        runEventPointsReferee(scored, 'live', new Date(time), undefined, plan);
+      for (const time of [
+        '2026-12-01T00:10:00.000Z',
+        '2026-12-01T01:10:00.000Z',
+        '2026-12-01T02:10:00.000Z',
+      ])
+        expect(await run(time), time).toMatchObject({ final: false });
+      expect(await run('2026-12-01T03:10:00.000Z')).toMatchObject({
+        final: true,
+        queueLanded: true,
+      });
+      expect(alerts()).toHaveLength(0);
+    });
+
+    // The plan's quiet window, without the pause between shards a unit test cannot wait out.
+    const NIGHT = { ...REFEREE_FULL_PLAN, gapMs: undefined };
+    type SettleArg = ShardArg & { query_params?: { actorShards?: number } };
+    // Each settle query a run sent, as shards:shard:recomputeFrom day.
+    const settles = async (time: string, plan: RefereeFullPlan) => {
+      ch.query.mockClear();
+      const result = await runEventPointsReferee(scored, 'live', new Date(time), undefined, plan);
+      const sent = (ch.query.mock.calls as [SettleArg][])
+        .map(([arg]) => arg)
+        .filter((arg) => arg.query === eventPointsRefereeSql)
+        .map(
+          ({ query_params: p }) =>
+            `${p?.actorShards}:${p?.actorShard}:${String(p?.recomputeFrom).slice(0, 10)}`
+        );
+      return { result, sent };
+    };
+    const shardsOf = (shards: number, from: number, count: number, day: string) =>
+      Array.from({ length: count }, (_, i) => `${shards}:${from + i}:${day}`);
+
+    // A queue step outside the window, or the one-run season beside a step, would put a whole
+    // season's query on the servers at the hours they are busiest, or two at once.
+    it('steps a queue only in quiet hours, each beside the hourly settle and nothing else', async () => {
+      const hourly = (day: string) => shardsOf(4, 0, 4, day);
+      const night1 = await settles('2026-11-05T03:07:00.000Z', NIGHT);
+      expect(night1.sent).toEqual([...shardsOf(16, 0, 4, '2026-11-01'), ...hourly('2026-11-04')]);
+      const step2 = await settles('2026-11-05T04:07:00.000Z', NIGHT);
+      expect(step2.sent).toEqual([...shardsOf(16, 4, 4, '2026-11-01'), ...hourly('2026-11-04')]);
+
+      for (const time of ['2026-11-05T07:07:00.000Z', '2026-11-06T02:07:00.000Z']) {
+        const { sent } = await settles(time, NIGHT);
+        expect(sent, time).toEqual(
+          hourly(time.startsWith('2026-11-05') ? '2026-11-04' : '2026-11-05')
+        );
+      }
+      expect(strings.has(keys.fullQueue)).toBe(true);
+
+      // The next window carries the same queue on, where it left off.
+      const night2 = await settles('2026-11-06T03:07:00.000Z', NIGHT);
+      expect(night2.sent).toEqual([...shardsOf(16, 8, 4, '2026-11-01'), ...hourly('2026-11-05')]);
+    });
+
+    // A queue cut before the finalize window closed misses the window's last removals: the winner
+    // must wait for one opened after the close, not be named on the old one's numbers.
+    it('replaces a queue cut before the close with one that nets the whole window', async () => {
+      const plan = { shards: 8, perRun: 2, quietHours: { from: 3, to: 6 } };
+      const alerts = () =>
+        vi
+          .mocked(logToAxiom)
+          .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-final-on-fallback');
+      vi.mocked(logToAxiom).mockClear();
+      // Six of the eight shards before the close.
+      for (const time of [
+        '2026-11-30T03:07:00.000Z',
+        '2026-11-30T04:07:00.000Z',
+        '2026-11-30T05:07:00.000Z',
+      ])
+        await settles(time, plan);
+      const reopened = await settles('2026-12-01T03:10:00.000Z', plan);
+      expect(reopened.sent.slice(0, 2)).toEqual(shardsOf(8, 0, 2, '2026-11-01'));
+      for (const time of ['2026-12-01T04:10:00.000Z', '2026-12-01T05:10:00.000Z'])
+        expect((await settles(time, plan)).result, time).toMatchObject({ final: false });
+      const landed = await settles('2026-12-02T03:10:00.000Z', plan);
+      expect(landed.result).toMatchObject({ final: true, queueLanded: true });
+      expect(strings.get(keys.fullAt)).toBe(String(Date.parse('2026-12-01T03:10:00.000Z')));
+      expect(alerts()).toHaveLength(0);
+    });
+
+    // A queue that cannot finish must leave players on the last good snapshot, run after run, and
+    // say so; only the hourly window moves.
+    it('keeps the last good snapshot while a queue step fails run after run, and alerts each time', async () => {
+      await insertDays([OLD]);
+      const steps = () =>
+        vi
+          .mocked(logToAxiom)
+          .mock.calls.filter(([entry]) => entry.name === 'event-points-referee-queue');
+      vi.mocked(logToAxiom).mockClear();
+      await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, QUEUED);
+      ch.query.mockImplementation(async (arg: ShardArg) => {
+        if (arg.query === eventPointsRefereeUsersSql) return { json: async () => [involved] };
+        const season = String(arg.query_params?.recomputeFrom ?? '').startsWith('2026-11-01');
+        if (season) throw new Error('boom');
+        return { json: async () => shardRows(arg) };
+      });
+      for (const time of ['2026-11-05T04:07:00.000Z', '2026-11-05T05:07:00.000Z']) {
+        const result = await runEventPointsReferee(
+          scored,
+          'live',
+          new Date(time),
+          undefined,
+          QUEUED
+        );
+        expect(result, time).not.toHaveProperty('queueLanded');
+        const own = (await snapshot()).filter((r) => r.event === scored.name);
+        expect(
+          own.filter((r) => String(r.day) < '2026-11-04'),
+          time
+        ).toMatchObject([{ points: 999 }]);
+      }
+      expect(steps()).toHaveLength(2);
+      expect(strings.has(keys.fullQueue)).toBe(true);
+      expect(strings.has(keys.fullAt)).toBe(false);
+    });
+
+    it('drops a dead queue’s leftovers rather than counting them into the next', async () => {
+      const expected = await whole();
+      await insertDays([OLD]);
+      await db.pg.query(
+        `INSERT INTO "EventCosmeticScoreDaily" (event, day, "userId", "cosmeticId", "claimKey", team, points)
+         VALUES ($1, '2026-11-02', 1, 21, 'claimed', 'Yellow', 50),
+                ($1, '2026-11-03', 99, 99, 'claimed', 'Yellow', 7),
+                ($2, '2026-11-01', -4, 0, '', '', 0)`,
+        [stageEvent, landedEvent]
+      );
+      await runEventPointsReferee(scored, 'live', NIGHTLY, undefined, QUEUED);
+      await runEventPointsReferee(scored, 'live', NEXT_HOUR, undefined, QUEUED);
+      expect(await snapshot()).toEqual(expected);
+    });
   });
 
   // finalDayTotals reads the final days' counts from the snapshot, in Postgres, beside the points.
@@ -798,7 +1271,8 @@ describe('referee snapshot', () => {
       ALTER TABLE "Image"
         ADD COLUMN "postId" int, ADD COLUMN ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
         ADD COLUMN "tosViolation" boolean DEFAULT false, ADD COLUMN "needsReview" text,
-        ADD COLUMN "nsfwLevel" int DEFAULT 1;
+        ADD COLUMN "nsfwLevel" int DEFAULT 1,
+        ADD COLUMN "modelRestricted" boolean NOT NULL DEFAULT false;
       CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz);
       CREATE TABLE "Crucible" (id int PRIMARY KEY, status "CrucibleStatus", "nsfwLevel" int);
       CREATE TABLE "CrucibleEntry" (id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int);
@@ -816,13 +1290,13 @@ describe('referee snapshot', () => {
       sourceId: 'crucibleEntry:1',
     };
     const answer = (awards: unknown[]) =>
-      ch.query.mockImplementation(async ({ query }: { query: string }) => ({
+      ch.query.mockImplementation(async ({ query, query_params }: QueryArg) => ({
         json: async () =>
           query === eventPointsRefereeUsersSql
             ? [involved]
             : isCrucibleTeamAwardRowsSql(query)
             ? awards
-            : [refereeRow('2026-11-04', 5), refereeRow('2026-11-05', 3)],
+            : firstShard(query_params, [refereeRow('2026-11-04', 5), refereeRow('2026-11-05', 3)]),
       }));
     const bases = () =>
       Object.fromEntries(
@@ -845,9 +1319,13 @@ describe('referee snapshot', () => {
 
   // The engine names the winner on the first final run, so final must reach the result.
   it('reports a run final only once it settles the whole finalize window', async () => {
-    expect((await runEventPointsReferee(scored, 'live', HOURLY)).final).toBe(false);
+    expect((await runEventPointsReferee(scored, 'live', HOURLY, undefined, ONE_RUN)).final).toBe(
+      false
+    );
     const settlesEnd = new Date(scored.endDate.getTime() + 10 * 60 * 1000);
-    expect((await runEventPointsReferee(scored, 'live', settlesEnd)).final).toBe(true);
+    expect(
+      (await runEventPointsReferee(scored, 'live', settlesEnd, undefined, ONE_RUN)).final
+    ).toBe(true);
   });
 
   describe('points per hour', () => {
@@ -867,8 +1345,9 @@ describe('referee snapshot', () => {
       hours,
     });
     const answer = (rows: ReturnType<typeof hourlyRow>[]) =>
-      ch.query.mockImplementation(async ({ query }: { query: string }) => ({
-        json: async () => (query === eventPointsRefereeUsersSql ? [involved] : rows),
+      ch.query.mockImplementation(async ({ query, query_params }: QueryArg) => ({
+        json: async () =>
+          query === eventPointsRefereeUsersSql ? [involved] : firstShard(query_params, rows),
       }));
     // Each team's [hour index, points] where it earned anything, and how many hours are charted.
     async function chartedHours() {
@@ -1097,6 +1576,32 @@ describe('referee snapshot', () => {
     expect(newAccountMinId).toBe(NEWBIE);
   });
 
+  it('restricts each person from their exclusion start, deleted ones from their delete day, banned ones from the start of time', async () => {
+    const from = () => {
+      const { restrictedUsers, restrictedFrom } = refereeParams();
+      return Object.fromEntries(
+        restrictedUsers.map((id: number, i: number) => [id, restrictedFrom[i]])
+      );
+    };
+    await runEventPointsReferee(scored, 'live', HOURLY);
+    expect(from()).toEqual({ [BANNED]: 0, [DELETED]: Date.UTC(2026, 10, 2), [EXCLUDED]: 0 });
+
+    await db.pg.exec(
+      `UPDATE "User" SET meta = '{"eventPointsExcludedFrom": "2026-11-03T00:00:00.000Z"}' WHERE id IN (${EXCLUDED}, ${BANNED})`
+    );
+    try {
+      ch.query.mockClear();
+      await runEventPointsReferee(scored, 'live', HOURLY);
+      expect(from()).toEqual({
+        [BANNED]: 0,
+        [DELETED]: Date.UTC(2026, 10, 2),
+        [EXCLUDED]: Date.UTC(2026, 10, 3),
+      });
+    } finally {
+      await db.pg.exec(`UPDATE "User" SET meta = '{}' WHERE id IN (${EXCLUDED}, ${BANNED})`);
+    }
+  });
+
   // Leaderboard exclusion alone must not stop event points; see sync.behavior.test.ts.
   it('does not restrict someone excluded from leaderboards but not from event points', async () => {
     await db.pg.exec(`UPDATE "User" SET flags = 0 WHERE id = ${EXCLUDED}`);
@@ -1108,6 +1613,16 @@ describe('referee snapshot', () => {
         `UPDATE "User" SET flags = ${UserFlag.ExcludeFromEventPoints} WHERE id = ${EXCLUDED}`
       );
     }
+  });
+
+  // The createdAt lookup skips deleted accounts, and a deleted account now gives until its delete
+  // day, so one registered inside the window must still lower the threshold.
+  it('treats a deleted account registered inside the window as new', async () => {
+    involved = { ...involved, actors: [...involved.actors, DELETED_NEWBIE] };
+    await runEventPointsReferee(scored, 'live', HOURLY);
+    const { restrictedUsers, restrictedFrom, newAccountMinId } = refereeParams();
+    expect(newAccountMinId).toBe(DELETED_NEWBIE);
+    expect(restrictedFrom[restrictedUsers.indexOf(DELETED_NEWBIE)]).toBe(Date.UTC(2026, 10, 4));
   });
 
   it('restricts no one as new when nobody registered inside the window', async () => {

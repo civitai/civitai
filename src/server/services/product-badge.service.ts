@@ -21,8 +21,40 @@ import {
 import { getImageUploadBackend } from '~/utils/s3-utils';
 import { CosmeticSource, CosmeticType, PaymentProvider } from '~/shared/utils/prisma/enums';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
+import { startOfDay } from '~/utils/date-helpers';
 
 const BADGE_TARGET_SIZE = 200;
+
+/**
+ * A monthly badge is live on a UTC day when that day lies within its window by date, the way the
+ * delivery jobs compare it (`::date` in deliverMonthlyCosmetics and deliver-purchased-cosmetics).
+ * Windows open at a time of day, so a timestamp compare misses the 1st until then.
+ */
+export function liveDay(now: Date) {
+  const today = startOfDay(now, { utc: true });
+  return { today, tomorrow: new Date(today.getTime() + 86_400_000) };
+}
+
+function liveBadgeWhere(now: Date) {
+  const { today, tomorrow } = liveDay(now);
+  return {
+    AND: [
+      { OR: [{ availableStart: null }, { availableStart: { lt: tomorrow } }] },
+      { OR: [{ availableEnd: null }, { availableEnd: { gte: today } }] },
+    ],
+  };
+}
+
+export function isBadgeLive(
+  badge: { availableStart: Date | null; availableEnd: Date | null },
+  now: Date
+) {
+  const { today, tomorrow } = liveDay(now);
+  return (
+    (!badge.availableStart || badge.availableStart < tomorrow) &&
+    (!badge.availableEnd || badge.availableEnd >= today)
+  );
+}
 
 export const getProductsWithBadges = async (input: GetProductsWithBadgesInput) => {
   const products = await dbRead.product.findMany({
@@ -40,7 +72,6 @@ export const getProductsWithBadges = async (input: GetProductsWithBadgesInput) =
     orderBy: [{ provider: 'asc' }, { name: 'asc' }],
   });
 
-  // For each product, find the latest badge cosmetic
   const productIds = products.map((p) => p.id);
   const latestBadges = productIds.length
     ? await dbRead.cosmetic.findMany({
@@ -60,12 +91,21 @@ export const getProductsWithBadges = async (input: GetProductsWithBadgesInput) =
       })
     : [];
 
-  // Group cosmetics by productId - take the most recent one per product
+  // The current badge is the one live today; next year's badges are loaded ahead and must not win
+  // on being newest. Between windows, the newest one already started.
+  const now = new Date();
   const badgeByProduct = new Map<string, (typeof latestBadges)[number]>();
   for (const badge of latestBadges) {
-    if (badge.productId && !badgeByProduct.has(badge.productId)) {
+    if (badge.productId && !badgeByProduct.has(badge.productId) && isBadgeLive(badge, now))
       badgeByProduct.set(badge.productId, badge);
-    }
+  }
+  for (const badge of latestBadges) {
+    if (
+      badge.productId &&
+      !badgeByProduct.has(badge.productId) &&
+      (!badge.availableStart || badge.availableStart <= now)
+    )
+      badgeByProduct.set(badge.productId, badge);
   }
 
   return products.map((product) => {
@@ -327,8 +367,8 @@ export const upsertProductBadge = async (input: UpsertProductBadgeInput) => {
 
   // Sync each affected product's metadata.badge to the currently-active badge
   // cosmetic. Future-dated badges do NOT overwrite the live badge — they're
-  // promoted on their availableStart by syncActiveBadgeMetadata via the daily
-  // cron (see prepaid-membership-jobs).
+  // promoted on the UTC day their window opens by syncActiveBadgeMetadata via the
+  // daily cron (see prepaid-membership-jobs).
   await syncActiveBadgeMetadata({ productIds });
 
   return results;
@@ -336,8 +376,8 @@ export const upsertProductBadge = async (input: UpsertProductBadgeInput) => {
 
 /**
  * For each given product (or all subscription products if omitted), set
- * Product.metadata.badge / badgeType to the badge cosmetic that is currently
- * within its availability window. Leaves metadata untouched when no badge is
+ * Product.metadata.badge / badgeType to the badge cosmetic live today (UTC
+ * date, as delivery grants it). Leaves metadata untouched when no badge is
  * active for a product so we don't blank out the live UI.
  */
 export const syncActiveBadgeMetadata = async ({
@@ -345,16 +385,11 @@ export const syncActiveBadgeMetadata = async ({
 }: {
   productIds?: string[];
 } = {}) => {
-  const now = new Date();
-
   const activeBadges = await dbRead.cosmetic.findMany({
     where: {
       type: CosmeticType.Badge,
       productId: productIds ? { in: productIds } : { not: null },
-      AND: [
-        { OR: [{ availableStart: null }, { availableStart: { lte: now } }] },
-        { OR: [{ availableEnd: null }, { availableEnd: { gte: now } }] },
-      ],
+      ...liveBadgeWhere(new Date()),
     },
     orderBy: { availableStart: 'desc' },
     select: { id: true, data: true, productId: true },

@@ -1,9 +1,5 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
-import {
-  LegalHoldError,
-  LegalHoldStoppedError,
-  legalHoldMessage,
-} from '~/server/services/legal-hold.service';
 import {
   checkUserNotificationsHandler,
   claimCosmeticHandler,
@@ -71,6 +67,7 @@ import {
   setUserSettingsInput,
   getBanContentPreviewSchema,
   toggleBanUserSchema,
+  toggleMuteSchema,
   toggleFavoriteInput,
   toggleFeatureInputSchema,
   toggleFollowUserSchema,
@@ -86,6 +83,7 @@ import {
   verifyEmailChangeSchema,
   validateEmailTokenSchema,
   getUserSearchHydrationSchema,
+  toggleBookmarkedSongSchema,
 } from '~/server/schema/user.schema';
 import {
   cosmeticStatus,
@@ -93,10 +91,12 @@ import {
   getUserArticleEngagements,
   getUserBookmarkedArticles,
   getUserBookmarkedModels,
+  getUserBookmarkedSongs,
   getUserBountyEngagements,
   removeAllContent,
   requestAdToken,
   toggleBookmarkedArticle,
+  toggleBookmarkedSong,
   updateContentSettings,
   updateUserById,
 } from '~/server/services/user.service';
@@ -131,6 +131,8 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { getUsageLimits, USAGE_LIMITS_SCOPES } from '~/server/services/usage-limits.service';
 import { getActiveLimits } from '~/server/utils/active-rate-limits';
 import { userCreatorEdgeTag } from '~/server/services/user-creator.service';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { credentialViews } from '~/server/auth/full-user-credential';
 
 export const userRouter = router({
   getCreator: publicProcedure
@@ -173,6 +175,10 @@ export const userRouter = router({
   getActiveLimits: protectedProcedure
     .meta({ anyOfScopes: USAGE_LIMITS_SCOPES })
     .query(({ ctx }) => getActiveLimits(ctx.user.id)),
+  getUsageLimitTiers: publicProcedure.query(async () => {
+    const { getUsageLimitTierTable } = await import('~/server/services/usage-limit-config.service');
+    return getUsageLimitTierTable();
+  }),
   /** Buzz spent through apps today against the per-user cap; `null` where apps are off. */
   getAppBuzzUsage: protectedProcedure.meta({ blockApiKeys: true }).query(async ({ ctx }) => {
     const { getMyAppBuzzToday } = await import('~/server/services/blocks/app-buzz-usage.service');
@@ -188,6 +194,15 @@ export const userRouter = router({
     const { optInAppBuzzToday } = await import('~/server/services/blocks/app-buzz-usage.service');
     return optInAppBuzzToday(ctx.user);
   }),
+  /** The user's free generation allowance per free-tier model, from the orchestrator. */
+  getOrchestrationFreeUsage: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .query(async ({ ctx }) => {
+      const { getMyOrchestrationFreeUsage } = await import(
+        '~/server/services/orchestrator/free-tier-usage.service'
+      );
+      return getMyOrchestrationFreeUsage(ctx.user, ctx);
+    }),
   getSearchHydration: publicProcedure
     .input(getUserSearchHydrationSchema)
     .query(getUserSearchHydrationHandler),
@@ -247,13 +262,7 @@ export const userRouter = router({
   requestEmailChange: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .input(requestEmailChangeSchema)
-    .use(
-      rateLimit({
-        limit: 2,
-        period: 24 * 60 * 60,
-        errorMessage: 'You can only request 2 email changes per day. Please try again tomorrow.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.email-changes')))
     .mutation(async ({ input, ctx }) => {
       return requestEmailChange(ctx.user.id, input.newEmail);
     }),
@@ -261,14 +270,7 @@ export const userRouter = router({
   // the ones `guardedProcedure` now refuses.
   resendEmailVerification: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .use(
-      rateLimit({
-        limit: 3,
-        period: 60 * 60,
-        errorMessage:
-          'You can only request 3 verification emails per hour. Please try again later.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.verification-emails')))
     .mutation(async ({ ctx }) => {
       return sendEmailVerification(ctx.user.id);
     }),
@@ -319,11 +321,7 @@ export const userRouter = router({
     // — or completing the other three steps — never meets it.
     .use(
       rateLimit(
-        {
-          limit: 10,
-          period: 60 * 60,
-          errorMessage: 'Too many attempts. Please wait a few minutes and try again.',
-        },
+        usageLimits('account.onboarding-profile'),
         (input: UserOnboardingSchema) => input.step === OnboardingSteps.Profile
       )
     )
@@ -332,7 +330,7 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.SocialWrite })
     .input(toggleFollowUserSchema)
     .mutation(toggleFollowUserHandler),
-  toggleMute: moderatorProcedure.input(getByIdSchema).mutation(toggleMuteHandler),
+  toggleMute: moderatorProcedure.input(toggleMuteSchema).mutation(toggleMuteHandler),
   toggleBan: moderatorProcedure.input(toggleBanUserSchema).mutation(toggleBanHandler),
   getBanContentPreview: moderatorProcedure
     .input(getBanContentPreviewSchema)
@@ -346,21 +344,9 @@ export const userRouter = router({
     // records WHO ordered the wipe. The other caller of `removeAllContent`
     // (`/api/mod/remove-all-content`, a secret-authed WebhookEndpoint) has no user
     // identity and correctly passes none.
-    const track = () =>
-      ctx.track.userActivity({
-        type: 'RemoveContent',
-        targetUserId: input.id,
-      });
-    const result = await removeAllContent({ ...input, actorUserId: ctx.user.id }).catch(
-      (e: unknown) => {
-        if (!(e instanceof LegalHoldError)) throw e;
-        // Part of the account was deleted, so it is recorded like a wipe that finished.
-        if (e instanceof LegalHoldStoppedError) track();
-        throw new TRPCError({ code: 'FORBIDDEN', message: legalHoldMessage(e) });
-      }
-    );
-    track();
-    return { incomplete: result.incomplete, keptModelIds: result.keptModelIds };
+    const result = await removeAllContent({ ...input, actorUserId: ctx.user.id });
+    ctx.track.userActivity({ type: 'RemoveContent', targetUserId: input.id });
+    return { incomplete: result.incomplete };
   }),
   getArticleEngagement: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
@@ -371,6 +357,15 @@ export const userRouter = router({
   getBookmarkedModels: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBookmarkedModels({ userId: ctx.user.id })),
+  getBookmarkedSongs: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .query(({ ctx }) =>
+      getUserBookmarkedSongs({
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+      })
+    ),
   getBountyEngagement: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBountyEngagements({ userId: ctx.user.id })),
@@ -382,7 +377,24 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.SocialWrite })
     .input(getByIdSchema)
     .mutation(({ ctx, input }) =>
-      toggleBookmarkedArticle({ articleId: input.id, userId: ctx.user.id })
+      toggleBookmarkedArticle({
+        articleId: input.id,
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+      })
+    ),
+  toggleBookmarkedSong: verifiedProcedure
+    .meta({ requiredScope: TokenScope.SocialWrite })
+    .input(toggleBookmarkedSongSchema)
+    .mutation(({ ctx, input }) =>
+      toggleBookmarkedSong({
+        songId: input.id,
+        setTo: input.setTo,
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+        ownerView: credentialViews(ctx).asOwner,
+      })
     ),
   toggleBountyEngagement: verifiedProcedure
     .meta({ requiredScope: TokenScope.SocialWrite })
@@ -450,7 +462,10 @@ export const userRouter = router({
     .mutation(setEventPointsExclusionHandler),
   requestAdToken: verifiedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .mutation(({ ctx }) => requestAdToken({ userId: ctx.user.id })),
+    .mutation(({ ctx }) => {
+      assertNotImpersonating(ctx, "Ad tokens can't be requested while impersonating");
+      return requestAdToken({ userId: ctx.user.id });
+    }),
   updateContentSettings: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(updateContentSettingsSchema)

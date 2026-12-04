@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as UserPreferences from '~/server/services/user-preferences.service';
+import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 // The image's visibility read (assertImageVisibleToViewer) runs through Kysely, not Prisma's
 // `$queryRaw`: answered by `kysely.read` (see arrangeCollection).
@@ -69,7 +70,7 @@ describe('updateCollectionCoverImage authorization', () => {
 
     await expect(
       updateCollectionCoverImage({
-        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OUTSIDER_ID },
+        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OUTSIDER_ID, ownerView: true },
       })
     ).rejects.toThrowError(/permission/i);
 
@@ -80,7 +81,7 @@ describe('updateCollectionCoverImage authorization', () => {
     arrangeCollection();
 
     const result = await updateCollectionCoverImage({
-      input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID },
+      input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID, ownerView: true },
     });
 
     expect(result).toMatchObject({ id: COLLECTION_ID });
@@ -90,6 +91,23 @@ describe('updateCollectionCoverImage authorization', () => {
         data: { image: { connect: { id: IMAGE_ID } } },
       })
     );
+  });
+
+  it("refuses the manager's own image when it is a deal file's scan copy", async () => {
+    arrangeCollection();
+    const prior = mockDbWrite.$queryRaw.getMockImplementation();
+    mockDbWrite.$queryRaw.mockImplementation(dealCopyCheckFor(IMAGE_ID, prior));
+    try {
+      await expect(
+        updateCollectionCoverImage({
+          input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID, ownerView: true },
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockDbWrite.collection.update).not.toHaveBeenCalled();
+    } finally {
+      if (prior) mockDbWrite.$queryRaw.mockImplementation(prior);
+      else mockDbWrite.$queryRaw.mockReset();
+    }
   });
 
   it('refuses an image whose owner has blocked the manager, even before the cache knows', async () => {
@@ -108,7 +126,7 @@ describe('updateCollectionCoverImage authorization', () => {
 
     await expect(
       updateCollectionCoverImage({
-        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID },
+        input: { id: COLLECTION_ID, imageId: IMAGE_ID, userId: OWNER_ID, ownerView: true },
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(mockDbWrite.collection.update).not.toHaveBeenCalled();

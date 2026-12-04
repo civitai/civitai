@@ -1,3 +1,4 @@
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { Home as PersonalizedHomepage } from '~/pages/home';
@@ -19,7 +20,7 @@ function Home() {
 }
 
 export default Page(Home, {
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   InnerLayout: FeedLayout,
   browsingLevel: publicBrowsingLevelsFlag,
 });

@@ -45,7 +45,9 @@ import { trpcMutation, trpcQuery } from './preview-trpc';
  *     (bounded) for that build to pass: `blocks.getReviewStatus` reaching
  *     `preview-deploying` or `preview-live`, which the platform sets only once
  *     the whole build, manifest check included, succeeded
- *     (preview-review-build.ts). A `preview-failed` fails the test with the
+ *     (preview-review-build.ts). A PR preview is build-only (APPS_REVIEW_BUILD_ONLY): it
+ *     records a passed build as `preview-failed` with `buildOnly: true` and deploys
+ *     nothing, which also passes. Any other `preview-failed` fails the test with the
  *     failed step. The withdraw below ends the preview.
  *   - The automatic build is charged to the submitter's daily automatic-build
  *     budget. The test reads it (`blocks.getMyAutoReviewBuildBudget`) BEFORE
@@ -78,7 +80,7 @@ import { trpcMutation, trpcQuery } from './preview-trpc';
  *    manifestDiffSummary }` (publish-request.service.ts SubmitVersionResult).
  *    isProd CSRF gate → stamp Origin/Referer (the trpc helper does the same).
  *  - blocks.listPendingRequests (moderatorProcedure + flag; input { limit?,
- *    cursor? }) → `{ items: [{ id, slug, manifest, ... }], nextCursor }`. The
+ *    cursor?, view?: 'reviewable' | 'unverified' }) → `{ items: [{ id, slug, manifest, ... }], nextCursor }`. The
  *    item spreads the row, so `item.manifest` is the stored JSONB manifest.
  *  - blocks.getMyPendingForSlug (moderatorProcedure + flag; input { slug }) →
  *    `{ pending: { id, ... } | null }` — scoped to the caller's own row.
@@ -160,23 +162,29 @@ async function submitBundle(
 
 // Find our just-submitted request by slug, paginating the oldest-first queue
 // (our row is the newest, so it can be on a later page on a busy clone).
+// The queue's default `reviewable` view hides a request whose review build is
+// still queued/building (or deferred/failed) — those are listed only under
+// `view: 'unverified'`. We read right after submit, while the build is queued,
+// so search both views.
 async function findPendingBySlug(
   request: APIRequestContext,
   slug: string
 ): Promise<PendingItem | null> {
-  let cursor: string | null = null;
-  for (let page = 0; page < 25; page++) {
-    const input: { limit: number; cursor?: string } = { limit: 100 };
-    if (cursor) input.cursor = cursor;
-    const list: PendingList = await trpcQuery<PendingList>(
-      request,
-      'blocks.listPendingRequests',
-      input
-    );
-    const hit = list.items.find((i) => i.slug === slug);
-    if (hit) return hit;
-    if (!list.nextCursor) break;
-    cursor = list.nextCursor;
+  for (const view of ['reviewable', 'unverified'] as const) {
+    let cursor: string | null = null;
+    for (let page = 0; page < 25; page++) {
+      const input: { limit: number; cursor?: string; view: typeof view } = { limit: 100, view };
+      if (cursor) input.cursor = cursor;
+      const list: PendingList = await trpcQuery<PendingList>(
+        request,
+        'blocks.listPendingRequests',
+        input
+      );
+      const hit = list.items.find((i) => i.slug === slug);
+      if (hit) return hit;
+      if (!list.nextCursor) break;
+      cursor = list.nextCursor;
+    }
   }
   return null;
 }

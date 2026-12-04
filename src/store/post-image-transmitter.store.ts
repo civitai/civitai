@@ -1,8 +1,15 @@
-import { faro } from '@grafana/faro-web-sdk';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { isOrchestratorUrl } from '~/server/common/constants';
-import { fetchBlob, fetchBlobAsFile, MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
+import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
+import { MEDIA_TYPE, getMimeTypeFromExt } from '~/shared/constants/mime-types';
+import { fetchBlobAsFile, MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
+import {
+  fetchMediaFiles,
+  ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE,
+  reportFetchFailure,
+} from '~/utils/fetch-media-files';
 import { isDefined } from '~/utils/type-guards';
 
 type DataProps = {
@@ -10,6 +17,10 @@ type DataProps = {
   meta?: Record<string, unknown>;
   /** The generation this output came from — lets the server verify its provenance. */
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
+  /** A song is posted as audio even when its blob is a video (an ACE song with a cover). */
+  mediaType?: 'audio';
+  audioMetadata?: SongDetails;
 };
 
 export const useOrchestratorUrlStore = create<{
@@ -33,32 +44,7 @@ export const useOrchestratorUrlStore = create<{
   }))
 );
 
-export const ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE = 'orchestrator_media_fetch_failed';
-
-function hostOf(url: string) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return 'invalid-url';
-  }
-}
-
-/** Error name and host only: the URL path and query can carry a signed token. */
-function reportFetchFailure(url: string, reason: unknown) {
-  // Duck-typed: a DOMException is not `instanceof Error` in every browser this targets.
-  const name = (reason as { name?: unknown } | null)?.name;
-  const errorName = typeof name === 'string' ? name : typeof reason;
-  try {
-    faro?.api?.pushError?.(new Error(`${ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE}: ${errorName}`), {
-      type: ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE,
-      context: { errorName, host: hostOf(url) },
-      // Same call site every time, so Faro's dedupe would collapse a batch into one report.
-      skipDedupe: true,
-    });
-  } catch {
-    // Reporting must never break the import.
-  }
-}
+export { ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE };
 
 function fileNameOf(url: string) {
   // Last path segment without query or fragment, cut to one extension.
@@ -74,28 +60,28 @@ export const orchestratorMediaTransmitter = {
   /** One failed fetch drops only that item; `failedCount` lets the caller say so. */
   getFiles: async (key: string) => {
     const data = useOrchestratorUrlStore.getState().getData(key) ?? [];
-    const results = await Promise.allSettled(
-      data.map(async ({ url, meta, generationWorkflowId }) => {
-        // requireOk: an expired or refused URL's error body is not an image.
-        const blob = await fetchBlob(url, undefined, {
-          requireOk: true,
-          idleTimeoutMs: MEDIA_IDLE_TIMEOUT_MS,
-        });
-        if (!blob) throw Object.assign(new Error('no blob'), { name: 'NoBlob' });
+    return fetchMediaFiles(data, {
+      getUrl: (item) => item.url,
+      toFile: (
+        { url, meta, generationWorkflowId, generatedOutput, mediaType, audioMetadata },
+        blob
+      ) => {
+        const name = fileNameOf(url);
+        // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
+        const type =
+          mediaType === 'audio' && !MEDIA_TYPE[blob.type]
+            ? getMimeTypeFromExt(name.split('.').pop() ?? '') ?? blob.type
+            : blob.type;
         return {
-          file: new File([blob], fileNameOf(url), { type: blob.type }),
+          file: new File([blob], name, { type }),
           meta,
           generationWorkflowId,
+          generatedOutput,
+          mediaType,
+          audioMetadata,
         };
-      })
-    );
-    const files: { file: File; meta?: Record<string, unknown>; generationWorkflowId?: string }[] =
-      [];
-    for (const [i, result] of results.entries()) {
-      if (result.status === 'fulfilled') files.push(result.value);
-      else reportFetchFailure(data[i].url, result.reason);
-    }
-    return { files, failedCount: results.length - files.length };
+      },
+    });
   },
 };
 
@@ -115,15 +101,24 @@ export const useExternalMetaStore = create<{
 
 function MediaDropzoneData() {
   const dictionary: Record<string, Record<string, unknown>> = {};
+  const outputs: Record<string, GeneratedOutputRef> = {};
 
-  function setData(url: string, data: Record<string, unknown>) {
+  function setData(
+    url: string,
+    data: Record<string, unknown>,
+    generatedOutput?: GeneratedOutputRef
+  ) {
     dictionary[url] = data;
+    if (generatedOutput) outputs[url] = generatedOutput;
+    else delete outputs[url];
   }
 
   async function getData(url: string, options?: { allowExternalUrl?: boolean }) {
     const { allowExternalUrl } = options ?? {};
     const data = dictionary[url] ?? {};
+    const generatedOutput = outputs[url];
     delete dictionary[url];
+    delete outputs[url];
     if (!allowExternalUrl && !isOrchestratorUrl(url)) return;
     const filename = url.substring(url.lastIndexOf('/')).split('?')[0];
     // Callers expect undefined on failure (drag-and-drop doesn't catch), so report and absorb it.
@@ -134,7 +129,7 @@ function MediaDropzoneData() {
       return null;
     });
     if (!file) return;
-    return { file, data };
+    return { file, data, generatedOutput };
   }
 
   async function getAllData(options?: { allowExternalUrl?: boolean }) {

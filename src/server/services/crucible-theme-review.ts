@@ -10,11 +10,13 @@ import {
   REVIEW_FALLBACK_MODEL,
 } from '~/server/games/daily-challenge/generative-content';
 import { logToAxiom } from '~/server/logging/client';
-import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { sysRedis } from '~/server/redis/client';
 import { acceptCrucibleEntry } from '~/server/services/crucible-entry-accepted';
 import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
 import {
   getCrucibleThemeReviews,
+  MAX_UNSCORED_ATTEMPTS,
+  themeVerdictKey,
   type CrucibleThemeReview,
   type ThemeReviewMode,
 } from '~/server/services/crucible-theme-review-config';
@@ -29,14 +31,9 @@ import { crucibleOwnerRemovalReasons } from '~/utils/crucible-helpers';
 // A review takes up to ~30s, so this keeps a run inside the job's 5-minute slot.
 const MAX_REVIEWS_PER_RUN = 40;
 const REVIEW_CONCURRENCY = 4;
-// An entry the judge could not score is tried this many times before a person decides.
-export const MAX_UNSCORED_ATTEMPTS = 3;
 const VERDICT_TTL_SECONDS = 60 * 24 * 60 * 60;
 
 const OFF_THEME_REASON = crucibleOwnerRemovalReasons['off-topic'];
-
-const verdictKey = (crucibleId: number) =>
-  `${REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW}:verdicts:${crucibleId}` as const;
 
 export type ThemeReviewEntry = {
   entryId: number;
@@ -47,13 +44,15 @@ export type ThemeReviewEntry = {
   imageId: number;
   url: string;
   username: string | null;
+  startingImageMode: string | null;
 };
 
 /** Image entries of the given running crucibles that judges can see now. */
 export const getThemeReviewEntries = (crucibleIds: number[]) =>
   dbRead.$queryRaw<ThemeReviewEntry[]>`
     SELECT ce.id AS "entryId", c.id AS "crucibleId", ce."userId", c.name AS "crucibleName",
-      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url, u.username
+      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url, u.username,
+      c."startingImageMode"
     FROM "Crucible" c
     JOIN "CrucibleEntry" ce ON ce."crucibleId" = c.id
     JOIN "Image" i ON i.id = ce."imageId"
@@ -117,7 +116,7 @@ async function pendingEntries(entries: ThemeReviewEntry[]) {
   }
   const pending: { entry: ThemeReviewEntry; previous?: StoredVerdict }[] = [];
   for (const [crucibleId, list] of byCrucible) {
-    const stored = await sysRedis.hGetAll(verdictKey(crucibleId));
+    const stored = await sysRedis.hGetAll(themeVerdictKey(crucibleId));
     for (const entry of list) {
       const raw = stored[String(entry.entryId)];
       const previous = raw ? (JSON.parse(raw) as StoredVerdict) : undefined;
@@ -159,6 +158,35 @@ async function review(
   }
 }
 
+/** A moderator report on a crucible entry a review flagged; the entry stays in until a moderator acts. */
+export const crucibleEntryReviewReport = ({
+  imageId,
+  entryId,
+  crucible,
+  heading,
+  context = '',
+  removeIf,
+  detail,
+}: {
+  imageId: number;
+  entryId: number;
+  crucible: { id: number; name: string };
+  heading: string;
+  context?: string;
+  removeIf: string;
+  detail: string;
+}) => ({
+  type: ReportEntity.Image,
+  id: imageId,
+  userId: constants.system.user.id,
+  isModerator: true,
+  reason: ReportReason.AdminAttention,
+  details: {
+    reason: heading,
+    comment: `Entry ${entryId} in crucible ${crucible.id} ("${crucible.name}")${context}. It stays in and counts; remove it from /crucibles/${crucible.id} if ${removeIf}, which also takes back what it earned. ${detail}`,
+  },
+});
+
 async function apply(
   action: ThemeAction,
   config: CrucibleThemeReview,
@@ -172,20 +200,22 @@ async function apply(
       reasonText: OFF_THEME_REASON,
     });
   } else if (action === 'reported') {
-    await createReport({
-      type: ReportEntity.Image,
-      id: entry.imageId,
-      userId: constants.system.user.id,
-      isModerator: true,
-      reason: ReportReason.AdminAttention,
-      details: {
-        reason: `Crucible theme review: ${
+    await createReport(
+      crucibleEntryReviewReport({
+        imageId: entry.imageId,
+        entryId: entry.entryId,
+        crucible: { id: entry.crucibleId, name: entry.crucibleName },
+        heading: `Crucible theme review: ${
           verdict.verdict === 'fail' ? 'off-theme' : 'could not score'
         }`,
-        comment: `Entry ${entry.entryId} in crucible ${entry.crucibleId} ("${entry.crucibleName}"), theme "${config.theme}". It stays in and counts; remove it from /crucibles/${entry.crucibleId} if it does not belong, which also takes back what it earned. Review: ${summary}`,
-      },
-    });
-  } else if (action === 'accepted') {
+        context: `, theme "${config.theme}"`,
+        removeIf: 'it does not belong',
+        detail: `Review: ${summary}`,
+      })
+    );
+  } else if (action === 'accepted' && entry.startingImageMode !== 'enforce') {
+    // An enforce starting-image check may still remove it: the accept sweep accepts it once both
+    // checks are done.
     await acceptCrucibleEntry({
       entryId: entry.entryId,
       crucibleId: entry.crucibleId,
@@ -229,11 +259,11 @@ export async function runCrucibleThemeReview(): Promise<ThemeReviewRunResult> {
 
   const save = async (entry: ThemeReviewEntry, record: StoredVerdict & Record<string, unknown>) => {
     await sysRedis.hSet(
-      verdictKey(entry.crucibleId),
+      themeVerdictKey(entry.crucibleId),
       String(entry.entryId),
       JSON.stringify(record)
     );
-    await sysRedis.expire(verdictKey(entry.crucibleId), VERDICT_TTL_SECONDS);
+    await sysRedis.expire(themeVerdictKey(entry.crucibleId), VERDICT_TTL_SECONDS);
   };
 
   const tasks = pending.map(({ entry, previous }) => async () => {

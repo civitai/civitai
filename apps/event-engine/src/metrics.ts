@@ -96,6 +96,14 @@ export const eventProcessorMetrics = {
   }),
 };
 
+export const jobsHandlerMetrics = {
+  invalidRemixOfId: new Counter({
+    name: 'mew_jobs_invalid_remix_of_id_total',
+    help: 'clickhouse.jobs records whose remixOfId is not a positive integer; their remix metrics are skipped.',
+    registers: [register],
+  }),
+};
+
 // Metric Event Batcher Metrics
 export const metricBatcherMetrics = {
   batchesFlushed: new Counter({
@@ -111,6 +119,12 @@ export const metricBatcherMetrics = {
   offsetCommitFailures: new Counter({
     name: 'mew_offset_commit_failures_total',
     help: 'Total number of Kafka offset commit failures after a successful ClickHouse flush. A spike means offsets are not advancing: events redeliver (CH dedupes; the cache apply is held until a commit lands).',
+    registers: [register],
+  }),
+  eventsRejected: new Counter({
+    name: 'mew_metric_events_rejected_total',
+    help: 'Metric events dropped because ClickHouse cannot insert them (an invalid field, or a row it refused to parse). Each one is logged with the event.',
+    labelNames: ['entityType', 'metricType'],
     registers: [register],
   }),
   eventsInBatches: new Counter({
@@ -131,36 +145,33 @@ export const metricBatcherMetrics = {
   }),
 };
 
-// Index Update Queue Metrics
-export const indexQueueMetrics = {
-  batchesFlushed: new Counter({
-    name: 'mew_index_batches_flushed_total',
-    help: 'Total number of index update batches flushed',
-    labelNames: ['entity_type'],
+// Optional secondary ClickHouse destination for metric events (off by default).
+export const secondaryTeeMetrics = {
+  rowsSent: new Counter({
+    name: 'mew_metric_secondary_rows_sent_total',
+    help: 'Metric event rows inserted into the secondary ClickHouse destination',
     registers: [register],
   }),
   batchesFailed: new Counter({
-    name: 'mew_index_batches_failed_total',
-    help: 'Total number of failed index update batches',
+    name: 'mew_metric_secondary_batches_failed_total',
+    help: 'Failed secondary insert attempts (each failed batch is retried with backoff until sent or dropped)',
     registers: [register],
   }),
-  updatesProcessed: new Counter({
-    name: 'mew_index_updates_processed_total',
-    help: 'Total number of index updates processed',
-    labelNames: ['entity_type'],
+  batchesDropped: new Counter({
+    name: 'mew_metric_secondary_batches_dropped_total',
+    help: 'Batches the secondary destination never received: overflow (queue bound hit, oldest dropped) or shutdown (unsent when the drain timed out)',
+    labelNames: ['reason'],
     registers: [register],
   }),
-  queueSize: new Gauge({
-    name: 'mew_index_queue_size',
-    help: 'Current number of entities in index update queue',
-    labelNames: ['entity_type'],
+  rowsDropped: new Counter({
+    name: 'mew_metric_secondary_rows_dropped_total',
+    help: 'Rows in the dropped secondary batches, by reason',
+    labelNames: ['reason'],
     registers: [register],
   }),
-  batchFlushDuration: new Histogram({
-    name: 'mew_index_batch_flush_duration_seconds',
-    help: 'Duration of index batch flush operations',
-    labelNames: ['entity_type'],
-    buckets: [0.1, 0.5, 1, 2, 5, 10],
+  queueRows: new Gauge({
+    name: 'mew_metric_secondary_queue_rows',
+    help: 'Rows held for the secondary destination: queued plus the chunk in flight',
     registers: [register],
   }),
 };
@@ -175,6 +186,16 @@ export const signalsMetrics = {
   signalsFailed: new Counter({
     name: 'mew_signals_failed_total',
     help: 'Total number of failed metric delta signals',
+    registers: [register],
+  }),
+  signalsTimedOut: new Counter({
+    name: 'mew_signals_timed_out_total',
+    help: 'Metric delta signals that failed because the signals endpoint did not answer in time',
+    registers: [register],
+  }),
+  signalsSkipped: new Counter({
+    name: 'mew_signals_skipped_total',
+    help: 'Metric delta signals not sent because SIGNALS_MAX_IN_FLIGHT sends were already in flight',
     registers: [register],
   }),
 };

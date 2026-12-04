@@ -3,7 +3,7 @@ import { IconCaretRightFilled } from '@tabler/icons-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import Image from 'next/image';
 import React, { useCallback, useMemo, useRef } from 'react';
-import { AdUnitIncontent_1 } from '~/components/Ads/AdUnit';
+import { AdFeed } from '~/components/Ads/AdPlacements';
 import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { useCreateAdFeed } from '~/components/Ads/ads.utils';
@@ -75,7 +75,7 @@ export function MasonryGridVirtual<TData>({
               {
                 width: 300,
                 height: 250,
-                AdUnit: AdUnitIncontent_1,
+                AdUnit: AdFeed,
               },
             ]
           : undefined,

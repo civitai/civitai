@@ -30,7 +30,7 @@
 // server but whose response was lost) is retried, delivery is AT-LEAST-ONCE — CH
 // rows can duplicate, so consumers must dedup (high-value events on
 // externalId/session; see the beacon route + PR notes).
-import { TRACK_BATCH_MAX, isImmediateFlushTrackEvent } from '~/server/schema/track.schema';
+import { TRACK_BATCH_MAX, isImmediateFlushTrackEvent } from '~/shared/constants/track.constants';
 import type { TrackBatchEvent } from '~/server/schema/track.schema';
 
 // Deliberately generic path (not "track"/"search"/"action") so ad/privacy blockers

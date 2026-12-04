@@ -40,6 +40,9 @@ import { getAnnouncementAllowance } from '~/server/services/announcement-allowan
 import { getByIdSchema } from '~/server/schema/base.schema';
 import { z } from 'zod';
 import { applyRequestDomainColor } from '~/server/middleware.trpc';
+import { requestServableLevels } from '~/server/utils/browsing-level';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const announcementRouter = router({
@@ -86,7 +89,15 @@ export const announcementRouter = router({
     .use(isFlagProtected('creatorAnnouncements'))
     .input(getCreatorAnnouncementsSchema)
     .use(applyRequestDomainColor)
-    .query(({ ctx, input }) => getCreatorAnnouncements({ ...input, viewerId: ctx.user?.id })),
+    .query(({ ctx, input }) =>
+      getCreatorAnnouncements({
+        ...input,
+        viewerId: ctx.user?.id,
+        servableLevels: requestServableLevels(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   getFollowedAnnouncements: protectedProcedure
     .use(isFlagProtected('creatorAnnouncements'))
     .input(
@@ -100,7 +111,15 @@ export const announcementRouter = router({
         .default({ limit: 20 })
     )
     .use(applyRequestDomainColor)
-    .query(({ ctx, input }) => getFollowedAnnouncements({ ...input, userId: ctx.user.id })),
+    .query(({ ctx, input }) =>
+      getFollowedAnnouncements({
+        ...input,
+        userId: ctx.user.id,
+        servableLevels: requestServableLevels(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   getMutedCreators: protectedProcedure
     .use(isFlagProtected('creatorAnnouncements'))
     .query(({ ctx }) => getMutedAnnouncementCreators(ctx.user.id)),
@@ -119,6 +138,8 @@ export const announcementRouter = router({
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
         isMember: mayAddAnnouncementActions(ctx.user),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   deleteCreatorAnnouncement: guardedProcedure.input(getByIdSchema).mutation(({ ctx, input }) =>

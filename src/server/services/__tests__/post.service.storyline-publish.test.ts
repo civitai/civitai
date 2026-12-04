@@ -110,7 +110,11 @@ const { userPostCountCache } = await import('~/server/redis/caches');
 
 const POST_ID = 11;
 const USER = { id: 5, isModerator: false } as never;
-const tx = { post: { update: vi.fn() }, $queryRaw: vi.fn() };
+const tx = {
+  post: { update: vi.fn(), findUnique: vi.fn() },
+  $queryRaw: vi.fn(),
+  $executeRaw: vi.fn(),
+};
 const w = dbMock.dbWrite;
 const NOW = new Date();
 const STORED = { id: POST_ID, userId: 5, publishedAt: null, title: 'Hello' };

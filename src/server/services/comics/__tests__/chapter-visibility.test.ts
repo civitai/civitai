@@ -13,9 +13,8 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   BlockedUsers: listOf([23]),
 }));
 
-const { isComicProjectHidden, isPanelTainted } = await import(
-  '~/server/services/comics/chapter-visibility'
-);
+const { isComicProjectHidden, isPanelTainted, withholdRestrictedPanelImages, withServableCover } =
+  await import('~/server/services/comics/chapter-visibility');
 
 const OWNER = 5;
 const project = (over: Record<string, unknown> = {}) => ({
@@ -80,5 +79,167 @@ describe('a panel', () => {
     ['with a clean image', clean, false],
   ])('%s holds its chapter back: %s', (_, image, tainted) => {
     expect(isPanelTainted({ image })).toBe(tainted);
+  });
+});
+
+describe('an image made with a base model that restricts mature images', () => {
+  const R = 4;
+  const PG = 1;
+  const image = (nsfwLevel: number, modelRestricted = true) => ({
+    id: 1,
+    url: 'u',
+    nsfwLevel,
+    modelRestricted,
+    userId: OWNER,
+    ingestion: 'Scanned',
+    blockedFor: null as string | null,
+    needsReview: null as string | null,
+  });
+  const servedPanel = (img: ReturnType<typeof image>, viewerId?: number) => {
+    const chapter = {
+      panels: [{ imageUrl: 'u' as string | null, image: img as typeof img | null }],
+    };
+    withholdRestrictedPanelImages([chapter], viewerId);
+    return chapter.panels[0];
+  };
+
+  it('is withheld as a panel from a stranger, a moderator and a signed-out reader', () => {
+    for (const viewerId of [reader.id, moderator.id, undefined])
+      expect(servedPanel(image(R), viewerId)).toEqual({ imageUrl: null, image: null });
+  });
+
+  it('is served to its uploader', () => {
+    expect(servedPanel(image(R), OWNER).imageUrl).toBe('u');
+  });
+
+  it.each([
+    ['SFW with the flag', image(PG)],
+    ['mature without the flag', image(R, false)],
+    ['XXX without the flag', image(16, false)],
+  ])('is served to anyone when %s', (_, img) => {
+    expect(servedPanel(img, undefined).imageUrl).toBe('u');
+  });
+
+  it('is withheld when rated Blocked, from anyone but its uploader', () => {
+    for (const viewerId of [reader.id, undefined])
+      expect(servedPanel(image(32, false), viewerId).imageUrl).toBeNull();
+    expect(servedPanel(image(32, false), OWNER).imageUrl).toBe('u');
+  });
+});
+
+// civitai/civitai#11411.
+describe('a panel whose image is under a review hold', () => {
+  const held = (needsReview: string) => ({
+    id: 1,
+    url: 'u',
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: OWNER,
+    ingestion: 'Scanned',
+    blockedFor: null as string | null,
+    needsReview: needsReview as string | null,
+  });
+  const servedUrl = (
+    img: ReturnType<typeof held>,
+    viewerId?: number,
+    asModerator = false,
+    ownerSeesHeld = false
+  ) => {
+    const chapter = {
+      panels: [{ imageUrl: 'u' as string | null, image: img as typeof img | null }],
+    };
+    withholdRestrictedPanelImages([chapter], viewerId, asModerator, ownerSeesHeld);
+    return chapter.panels[0].imageUrl;
+  };
+  const servedCover = (
+    img: ReturnType<typeof held>,
+    viewerId?: number,
+    asModerator = false,
+    ownerSeesHeld = false
+  ) => withServableCover({ cover: img }, 'cover', viewerId, asModerator, ownerSeesHeld).cover;
+
+  it.each(['csam', 'minor'])('is withheld from a stranger and a signed-out reader (%s)', (hold) => {
+    for (const viewerId of [reader.id, undefined])
+      expect(servedUrl(held(hold), viewerId)).toBeNull();
+  });
+
+  it.each(['csam', 'minor'])(
+    'is served to its uploader on a session or full key, not on a scoped key (%s)',
+    (hold) => {
+      expect(servedUrl(held(hold), OWNER, false, true)).toBe('u');
+      expect(servedUrl(held(hold), OWNER)).toBeNull();
+      expect(servedCover(held(hold), OWNER, false, true)).not.toBeNull();
+      expect(servedCover(held(hold), OWNER)).toBeNull();
+    }
+  );
+
+  it('keeps a minor hold, not a csam hold, for a moderator', () => {
+    expect(servedUrl(held('minor'), moderator.id, true)).toBe('u');
+    expect(servedUrl(held('csam'), moderator.id, true)).toBeNull();
+  });
+
+  it('keeps a minor hold as a cover for a moderator only', () => {
+    expect(servedCover(held('minor'), moderator.id, true)).not.toBeNull();
+    expect(servedCover(held('minor'), moderator.id)).toBeNull();
+    expect(servedCover(held('csam'), moderator.id, true)).toBeNull();
+  });
+
+  it('is served to anyone for a review that is not a hold (control)', () => {
+    expect(servedUrl(held('appeal'), reader.id)).toBe('u');
+  });
+
+  it('carries a review that is not a hold to its uploader and a moderator, and to no one else', () => {
+    const servedImage = (viewerId?: number, asModerator = false) => {
+      const chapter = {
+        panels: [{ imageUrl: 'u' as string | null, image: held('poi') as object | null }],
+      };
+      withholdRestrictedPanelImages(
+        [chapter as Parameters<typeof withholdRestrictedPanelImages>[0][number]],
+        viewerId,
+        asModerator
+      );
+      return chapter.panels[0].image;
+    };
+    for (const viewerId of [reader.id, undefined]) {
+      expect(servedImage(viewerId)).toMatchObject({ id: 1 });
+      expect(servedImage(viewerId)).not.toHaveProperty('needsReview');
+    }
+    expect(servedImage(OWNER)).toMatchObject({ needsReview: 'review' });
+    expect(servedImage(moderator.id, true)).toMatchObject({ needsReview: 'poi' });
+  });
+});
+
+describe('a panel whose image is blocked', () => {
+  const blocked = (blockedFor: string) => ({
+    id: 1,
+    url: 'u',
+    hash: 'blur-hash' as string | null,
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: OWNER,
+    ingestion: 'Blocked',
+    blockedFor: blockedFor as string | null,
+    needsReview: null as string | null,
+  });
+
+  it.each(['tos', 'moderated'])(
+    'keeps its row for its owner with no media or blur hash (%s)',
+    (blockedFor) => {
+      const panel = {
+        imageUrl: 'u' as string | null,
+        image: blocked(blockedFor) as ReturnType<typeof blocked> | null,
+      };
+      withholdRestrictedPanelImages([{ panels: [panel] }], OWNER);
+      expect(panel).toMatchObject({ imageUrl: null, image: { id: 1, blockedFor, hash: null } });
+    }
+  );
+
+  it('keeps the blur hash for a moderator on a session or full-access key', () => {
+    const panel = {
+      imageUrl: 'u' as string | null,
+      image: blocked('tos') as ReturnType<typeof blocked> | null,
+    };
+    withholdRestrictedPanelImages([{ panels: [panel] }], moderator.id, true);
+    expect(panel).toMatchObject({ imageUrl: 'u', image: { hash: 'blur-hash' } });
   });
 });

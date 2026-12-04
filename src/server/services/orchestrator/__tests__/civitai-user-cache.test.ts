@@ -6,7 +6,7 @@ const { deleteMock } = vi.hoisted(() => ({
     vi.fn<(args: { url: string }) => Promise<{ response: { ok: boolean; status: number } }>>(),
 }));
 vi.mock('~/server/services/orchestrator/client', () => ({
-  createOrchestratorClient: vi.fn(() => ({ delete: deleteMock })),
+  internalOrchestratorClient: { delete: deleteMock },
 }));
 
 const { invalidateCivitaiUser, revokeCivitaiUserTokens } = await import(

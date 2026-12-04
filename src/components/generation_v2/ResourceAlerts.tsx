@@ -4,6 +4,7 @@
  * Displays alerts related to selected resources including:
  * - Unstable resources (high failure rate)
  * - Content restricted resources (minor/SFW flagged)
+ * - Private generation (private, unpublished or epoch resources)
  * - Ready state alerts (resources need to be downloaded)
  *
  * Experimental state is not here — it lives in `Experimental.tsx`, marked by a
@@ -16,9 +17,11 @@ import { IconBolt } from '@tabler/icons-react';
 import { useRef } from 'react';
 
 import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm/generation.utils';
+import { useResourceDataContext } from '~/components/generation_v2/inputs/ResourceDataProvider';
 import { useGeneratorLayout } from '~/hooks/useMobileGenerator';
 import { useAppContext } from '~/providers/AppProvider';
 import { isWorkflowOrVariant } from '~/shared/generation/config/workflows';
+import { capsAsPrivateGeneration } from '~/shared/utils/resource.utils';
 import { formatBytes, numberWithCommas } from '~/utils/number-helpers';
 import { formatDownloadEta } from '~/components/ResourceLoad/download-eta';
 import {
@@ -37,6 +40,9 @@ import { useWhatIfContext } from '~/components/form-graph/generation/WhatIfProvi
 interface ResourceInfo {
   id: number;
   name: string;
+  air?: string;
+  isPrivate?: boolean;
+  epochDetails?: unknown;
   model: {
     name: string;
     minor?: boolean;
@@ -68,18 +74,17 @@ function isResourceInfo(value: unknown): value is ResourceInfo {
   );
 }
 
-function getSelectedResources(model: unknown, resources: unknown, vae: unknown): ResourceInfo[] {
-  const result: ResourceInfo[] = [];
-
-  if (isResourceInfo(model)) result.push(model);
-  if (Array.isArray(resources)) {
-    resources.forEach((r) => {
-      if (isResourceInfo(r)) result.push(r);
-    });
-  }
-  if (isResourceInfo(vae)) result.push(vae);
-
-  return result;
+/** A LoRA or VAE from model-page Create or remix stays as `toResourceData` left it, without `name`, `isPrivate` or `model.minor`/`sfwOnly`; ResourceDataProvider holds the full record. */
+function getSelectedResources(
+  values: unknown[],
+  getResourceData: (id: number) => ResourceInfo | undefined
+): ResourceInfo[] {
+  return values.flatMap((value) => {
+    if (isResourceInfo(value)) return [value];
+    const id = (value as { id?: unknown } | null | undefined)?.id;
+    const data = typeof id === 'number' ? getResourceData(id) : undefined;
+    return data ? [data] : [];
+  });
 }
 
 // =============================================================================
@@ -87,15 +92,18 @@ function getSelectedResources(model: unknown, resources: unknown, vae: unknown):
 // =============================================================================
 
 /**
- * Displays alerts for unstable and content-restricted resources.
+ * Displays alerts for unstable, content-restricted and private-generation resources.
  * Should be used inside a MultiController for 'model', 'resources', and 'vae'.
  */
 export function ResourceAlerts({ model, resources, vae }: ResourceAlertsProps) {
   const { unstableResources: allUnstableResources } = useGenerationConfig();
   const { domain } = useAppContext();
+  const { getResourceData } = useResourceDataContext();
 
-  // Extract resource-related values (may be undefined depending on active discriminator branch)
-  const selectedResources = getSelectedResources(model, resources, vae);
+  const selectedResources = getSelectedResources(
+    [model, ...(Array.isArray(resources) ? resources : []), vae],
+    getResourceData
+  );
 
   // Filter to get unstable resources from selected
   const unstableResources = selectedResources.filter((x) =>
@@ -106,9 +114,13 @@ export function ResourceAlerts({ model, resources, vae }: ResourceAlertsProps) {
   const restrictedResources = domain.green
     ? []
     : selectedResources.filter((x) => x.model?.minor || x.model?.sfwOnly);
+  const privateResources = domain.green ? [] : selectedResources.filter(capsAsPrivateGeneration);
 
-  // Early return if no alerts
-  if (unstableResources.length === 0 && restrictedResources.length === 0) {
+  if (
+    unstableResources.length === 0 &&
+    restrictedResources.length === 0 &&
+    privateResources.length === 0
+  ) {
     return null;
   }
 
@@ -124,6 +136,26 @@ export function ResourceAlerts({ model, resources, vae }: ResourceAlertsProps) {
           </Text>
           <List size="xs" mt="xs">
             {unstableResources.map((resource) => (
+              <List.Item key={resource.id}>
+                {resource.model.name} - {resource.name}
+              </List.Item>
+            ))}
+          </List>
+        </Alert>
+      )}
+
+      {privateResources.length > 0 && (
+        <Alert color="yellow" title="Limited to PG and PG-13" radius="md">
+          <Text size="xs">
+            Private and unpublished models, including training epochs, can only generate PG and
+            PG-13 content. Anything rated more mature is hidden and can&apos;t be unlocked, but you{' '}
+            <Text span italic inherit>
+              will
+            </Text>
+            {` be charged Buzz.`}
+          </Text>
+          <List size="xs" mt="xs">
+            {privateResources.map((resource) => (
               <List.Item key={resource.id}>
                 {resource.model.name} - {resource.name}
               </List.Item>

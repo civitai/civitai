@@ -39,7 +39,7 @@
     </div>
     <div>
       <dt class="text-dark-2">Majority, image already blocked or gone</dt>
-      <dd class="text-lg font-semibold text-dark-0">{num(data.actions.skipped)}</dd>
+      <dd class="text-lg font-semibold text-dark-0">{num(data.actions.alreadyBlockedOrGone)}</dd>
     </div>
     <div>
       <dt class="text-dark-2">Majority reached, not yet blocked</dt>
@@ -133,6 +133,10 @@
     <h2 class="mb-3 text-lg font-semibold text-white">
       Per moderator, last {data.windowDays} UTC days
     </h2>
+    <p class="mb-3 text-xs text-dark-2">
+      Skips are counted from the release that added them; earlier skips are not shown. "Media failed"
+      is the moderator's own report that the card's media did not load, not checked by the server.
+    </p>
     <Table>
       <TableHeader>
         <TableRow>
@@ -140,6 +144,9 @@
           <TableHead class="text-right">Votes</TableHead>
           <TableHead class="text-right">Agrees with outcome</TableHead>
           <TableHead class="text-right">Median time per vote</TableHead>
+          <TableHead class="text-right">Skips</TableHead>
+          <TableHead class="text-right">Media failed</TableHead>
+          <TableHead class="text-right">Skip rate</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -153,9 +160,14 @@
             <TableCell class="text-right tabular-nums">
               {m.medianMs === null ? '–' : `${(m.medianMs / 1000).toFixed(1)}s`}
             </TableCell>
+            <TableCell class="text-right tabular-nums">{num(m.skips)}</TableCell>
+            <TableCell class="text-right tabular-nums">{num(m.mediaErrorSkips)}</TableCell>
+            <TableCell class="text-right tabular-nums">{pct(m.skipRate)}</TableCell>
           </TableRow>
         {:else}
-          <TableRow><TableCell colspan={4} class="text-dark-2">No votes yet.</TableCell></TableRow>
+          <TableRow
+            ><TableCell colspan={7} class="text-dark-2">No votes or skips yet.</TableCell></TableRow
+          >
         {/each}
       </TableBody>
     </Table>

@@ -1,4 +1,5 @@
 import { ActionIcon, Alert, Button, Container, Group, Loader, Text, Title } from '@mantine/core';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 import { Menu, Popover, Tooltip } from '~/components/MantineOverlays';
 import { useReducedMotion } from '@mantine/hooks';
 import { keepPreviousData } from '@tanstack/react-query';
@@ -38,6 +39,7 @@ import { CrucibleJudgeStreak } from '~/components/Crucible/CrucibleJudgeStreak';
 import { CrucibleJudgingDoneState } from '~/components/Crucible/CrucibleJudgingDoneState';
 import { CrucibleJudgingUI } from '~/components/Crucible/CrucibleJudgingUI';
 import { useJudgeSkipList } from '~/components/Crucible/judge-skip-list';
+import { watchMemoryKey } from '~/components/Crucible/judge-watch-memory';
 import { CrucibleJudgingBriefing } from '~/components/Crucible/CrucibleJudgingBriefing';
 import { hasSeenBriefing, markBriefingSeen } from '~/components/Crucible/judging-briefing';
 import { getPairProgress } from '~/components/Crucible/judging-progress';
@@ -55,6 +57,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import { showErrorNotification, showInfoNotification } from '~/utils/notifications';
 import { removeTags } from '~/utils/string-helpers';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
+import { crucibleDescriptionToPlainText } from '~/components/Crucible/crucible-description-markdown';
 
 const querySchema = z.object({
   id: z.coerce.number(),
@@ -106,8 +109,6 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
   } | null>(null);
 
   const { skippedPairs, skip, recordVote } = useJudgeSkipList();
-  // One judging session per visit to this page: leaving and coming back means watching in full again.
-  const [judgingSessionId] = useState(() => crypto.randomUUID());
 
   // Read after mount: localStorage doesn't exist during server rendering.
   const [briefingOpen, setBriefingOpen] = useState(false);
@@ -162,7 +163,6 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
       crucibleId: id,
       browsingLevel,
       skippedPairs: skippedPairs.length > 0 ? skippedPairs : undefined,
-      judgingSessionId,
     },
     {
       enabled: canRequestPairs,
@@ -220,7 +220,8 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
         setVoteError(null);
         refetchPair();
       } else if (error.message.includes('Watch at least')) {
-        // The session idled out while this pair was open, so its shortened watch no longer holds.
+        // The repeat watch changed while this pair was open (the config moved, or the clip was voted
+        // from another tab or device); refetch it.
         showErrorNotification({ error: new Error(error.message) });
         refetchPair();
       } else {
@@ -236,26 +237,12 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
         left: {
           id: pairData.left.id,
           imageId: pairData.left.imageId,
-          userId: pairData.left.userId,
           image: pairData.left.image,
-          user: {
-            id: pairData.left.user.id,
-            username: pairData.left.user.username,
-            deletedAt: pairData.left.user.deletedAt,
-            image: pairData.left.user.image,
-          },
         },
         right: {
           id: pairData.right.id,
           imageId: pairData.right.imageId,
-          userId: pairData.right.userId,
           image: pairData.right.image,
-          user: {
-            id: pairData.right.user.id,
-            username: pairData.right.user.username,
-            deletedAt: pairData.right.user.deletedAt,
-            image: pairData.right.user.image,
-          },
         },
         watchSeconds: pairData.watchSeconds,
       }
@@ -274,7 +261,7 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
   const votingRef = useRef(false);
   const handleVote = useCallback(
     async (winnerId: number, loserId: number, watched: WatchedMs) => {
-      if (votingRef.current || !pair) return;
+      if (votingRef.current || dismissingRef.current || !pair) return;
 
       votingRef.current = true;
       setIsVoting(true);
@@ -287,7 +274,6 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
           winnerEntryId: winnerId,
           loserEntryId: loserId,
           ...watched,
-          judgingSessionId,
         });
 
         setSessionVotes((prev) => prev + 1);
@@ -310,7 +296,7 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
         setIsVoting(false);
       }
     },
-    [pair, id, submitVoteMutation, refetchPair, refetchProgress, recordVote, judgingSessionId]
+    [pair, id, submitVoteMutation, refetchPair, refetchProgress, recordVote]
   );
 
   // Retry last vote attempt
@@ -319,6 +305,35 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
       handleVote(lastVoteAttempt.winnerId, lastVoteAttempt.loserId, lastVoteAttempt.watched);
     }
   }, [lastVoteAttempt, isVoting, handleVote]);
+
+  const dismissPairMutation = trpc.crucible.dismissJudgingPair.useMutation({
+    onError: (error) => showErrorNotification({ error: new Error(error.message) }),
+  });
+  const isDismissing = dismissPairMutation.isPending;
+  // A ref, like votingRef: a second click lands before `isDismissing` re-renders.
+  const dismissingRef = useRef(false);
+  // The skip list doesn't change, so the query input doesn't either: the next pair is refetched.
+  const handleDismiss = useCallback(async () => {
+    if (votingRef.current || dismissingRef.current || isPairPending || !pair) return;
+    dismissingRef.current = true;
+    try {
+      await dismissPairMutation.mutateAsync({
+        crucibleId: id,
+        entryIds: [pair.left.id, pair.right.id],
+      });
+      refetchProgress();
+      const result = await refetchPair();
+      // Only an explicit null means no pairs are left; a failed refetch leaves `data` undefined.
+      if (result.data === null) {
+        await refetchProgress();
+        setAllPairsJudged(true);
+      }
+    } catch {
+      // Reported by the mutation's onError.
+    } finally {
+      dismissingRef.current = false;
+    }
+  }, [isPairPending, pair, dismissPairMutation, id, refetchProgress, refetchPair]);
 
   // Changing the excluded ids changes the query input, which fetches the next pair on its own.
   // Awaiting a `refetch()` here instead resolved with the NEW input's still-empty result, which
@@ -415,6 +430,25 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
   }
 
   if (
+    judgeEligibility?.participationBanned ||
+    pairError?.message === PARTICIPATION_BANNED_MESSAGE
+  ) {
+    return (
+      <Container size="lg" className="py-16 text-center">
+        <Title order={2} mb="md">
+          Judging Not Available
+        </Title>
+        <Text c="dimmed" mb="xl">
+          {PARTICIPATION_BANNED_MESSAGE}
+        </Text>
+        <Button component={Link} href={getCrucibleUrl(id, crucible.name)}>
+          Back to Crucible
+        </Button>
+      </Container>
+    );
+  }
+
+  if (
     judgeEligibility?.canJudge === false ||
     refusedForScore ||
     pairError?.message === CRUCIBLE_JUDGE_SCORE_REQUIRED_MESSAGE
@@ -452,7 +486,9 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
 
   const onlyOwnEntries = judgeableEntryCount < 2;
   const showDoneState = allPairsJudged || onlyOwnEntries;
-  const theme = crucible.description ? removeTags(crucible.description).trim() : '';
+  const theme = crucible.description
+    ? crucibleDescriptionToPlainText(removeTags(crucible.description))
+    : '';
 
   return (
     <>
@@ -598,11 +634,13 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
                   )}
                   pair={pair}
                   paused={briefingOpen}
-                  isLoading={isPairPending || isVoting}
-                  disabled={isVoting || isPairPlaceholder || !!voteError}
+                  isLoading={isPairPending || isVoting || isDismissing}
+                  disabled={isVoting || isDismissing || isPairPlaceholder || !!voteError}
                   minViewSeconds={crucible.minViewSeconds}
+                  watchMemoryKey={watchMemoryKey(currentUser.id, id)}
                   onVote={handleVote}
                   onSkip={handleSkip}
+                  onDismiss={handleDismiss}
                   footerStart={
                     <JudgingSessionStats
                       sessionVotes={sessionVotes}

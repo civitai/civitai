@@ -73,10 +73,6 @@ import {
  * comment on that test.
  */
 
-// AppBlockChrome calls useCurrentUser() for the platform-nav moderator gate; this
-// suite renders the real host without a CivitaiSessionProvider.
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-
 // PageBlockHost wires the money-path workflow bridge AND the storage bridge at
 // render, which need the tRPC Context the network-free scaffold doesn't provide.
 // Mirrors PageBlockHost.browser.test.tsx's stub — inert here.
@@ -116,6 +112,7 @@ vi.mock('~/utils/trpc', () => ({
       previewPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       createPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getImagesByIds: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      getWorkflowMedia: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     apps: {
       shared: {
@@ -890,8 +887,10 @@ describe('PageBlockHost auto-retry — manual Retry interaction + teardown', () 
  *   - a 30 s ready window, during which the host keeps the SAME frame and keeps
  *     re-sending BLOCK_INIT (the "wait" — no reload while the app may still be
  *     downloading);
- *   - no automatic reload after a `timeout` — the 30 s window IS the wait; it then
- *     settles on the fallback with the prominent manual Retry;
+ *   - ONE automatic reload after a `timeout` (`DEV_TUNNEL_TIMEOUT_AUTO_RETRIES`):
+ *     the 30 s window stays the main wait, but a new app's first boot can outlast
+ *     it while the dev server compiles, and that compile is cached for the reload.
+ *     A second `timeout` settles on the fallback with the prominent manual Retry;
  *   - copy that says the dev server is slow to reach rather than that the app broke.
  *
  * 🔴 Literal 30_000 / 10_000 and whole-string copy on purpose: these are the
@@ -1019,8 +1018,8 @@ describe('PageBlockHost dev-tunnel ready window — 30 s, wait in place, dev-ser
     posts.stop();
   });
 
-  test('dev-tunnel: no ready by 30 s → the dev-server fallback, settled, prominent Retry, no reload', async () => {
-    useVirtualClock();
+  /** Mount a dev-tunnel host and wait out its first 30 s window to the `timeout` terminal. */
+  async function firstDevTimeout() {
     renderWithProviders(
       <PageBlockHost
         {...baseProps}
@@ -1041,20 +1040,71 @@ describe('PageBlockHost dev-tunnel ready window — 30 s, wait in place, dev-ser
       await reaches(() => fallbackEl() !== null),
       'dev-tunnel must time out at the 30 s limit'
     ).toBe(true);
+    return frame;
+  }
+
+  test('dev-tunnel: the FIRST timeout retries automatically exactly once — attempt 1 of 1, on a fresh frame', async () => {
+    useVirtualClock();
+    const frame = await firstDevTimeout();
+    expect(timeoutCopy()).toEqual({
+      title: DEV_TUNNEL_TIMEOUT_TITLE,
+      hint: DEV_TUNNEL_TIMEOUT_HINT,
+    });
+    // One automatic reload is scheduled, and the line promises no second one.
+    expect(autoRetryLine()?.textContent).toBe('Retrying automatically… (attempt 1 of 1)');
+
+    // Not before the first backoff (armed when the timeout landed, up to ~0.3 s of
+    // polling ago) …
+    await advance(FIRST_BACKOFF_MS - 1_000);
+    expect(loadingEl()).toBeNull();
+    expect(fallbackEl()).not.toBeNull();
+    // … then the retry RUNS: a loading surface with a NEW frame element.
+    await advance(1_500);
+    await pollFor('retry loading surface', () => loadingEl() !== null);
+    await awaitIframeMount();
+    expect(iframeEl()).not.toBeNull();
+    expect(iframeEl()).not.toBe(frame);
+
+    // The reloaded frame works: the handshake completes on it.
+    await driveToReady();
+    expect(fallbackEl()).toBeNull();
+  });
+
+  test('dev-tunnel: the SECOND timeout settles on the dev-server copy, prominent Retry, no further reload', async () => {
+    useVirtualClock();
+    await firstDevTimeout();
+    await advance(FIRST_BACKOFF_MS + 100);
+    await pollFor('retry loading surface', () => loadingEl() !== null);
+    await awaitIframeMount();
+    const reloaded = iframeEl();
+
+    // The reloaded frame gets the 30 s window too (the margin covers the virtual
+    // time the polls above spent after the reload armed it).
+    await advance(DEV_TUNNEL_WINDOW_MS - 1_500);
+    expect(fallbackEl()).toBeNull();
+    expect(iframeEl()).toBe(reloaded);
+    await advance(2_000);
+    expect(
+      await reaches(() => fallbackEl() !== null),
+      'the reloaded dev-tunnel frame must time out at the 30 s limit'
+    ).toBe(true);
     expect(timeoutCopy()).toEqual({
       title: DEV_TUNNEL_TIMEOUT_TITLE,
       hint: DEV_TUNNEL_TIMEOUT_HINT,
     });
 
-    // The 30 s window WAS the wait: no automatic reload is scheduled, the host has
-    // settled, and Retry is the (prominent) way forward.
+    // Settled: no automatic reload is scheduled, and Retry is the (prominent) way forward.
     expect(autoRetryLine()).toBeNull();
     expect(retryButton()?.getAttribute('data-block-fallback-retry-prominent')).toBe('true');
+    expect(
+      document
+        .querySelector('[data-block-fallback-autoretry-spent]')
+        ?.getAttribute('data-block-fallback-autoretry-spent')
+    ).toBe('1');
     await advance(10 * LAST_BACKOFF_MS);
     expect(loadingEl()).toBeNull();
     expect(fallbackEl()).not.toBeNull();
-    expect(document.querySelector('[data-block-fallback-autoretry-spent]')).toBeNull();
-  });
+  }, 20_000);
 
   /**
    * 🔴 THE SURFACE CONDITION. Every non-dev surface keeps the 10 s limit, the

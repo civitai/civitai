@@ -100,4 +100,18 @@ export const COSMETIC_STANDARDS: Partial<Record<CosmeticType, CosmeticStandard>>
       downloadName: 'civitai-profile-background-template.png',
     },
   },
+  [CosmeticType.SidebarBackground]: {
+    requirements: [
+      {
+        key: 'top-weighted',
+        label:
+          'Put the art in the top half. It fades out toward the bottom, behind the avatar and stats.',
+      },
+      { key: 'no-text', label: 'Avoid text; it sits behind the username and profile details.' },
+      {
+        key: 'calm-center',
+        label: 'Keep the centre calm enough that the avatar stays easy to see.',
+      },
+    ],
+  },
 };

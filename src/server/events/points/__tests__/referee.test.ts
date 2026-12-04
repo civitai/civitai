@@ -10,6 +10,7 @@ const { eventPointsRefereeSql, eventPointsRefereeUsersSql } = await import(
   '~/server/events/points/referee.sql'
 );
 const { diffHats } = await import('~/server/events/points/sync');
+const { REFEREE_FULL_PLAN, inQuietHours } = await import('~/server/events/points/referee-shards');
 const { liveBucketRange } = await import('~/server/events/points/read');
 const { LIVE_BUCKET_MS, LIVE_BUCKET_TTL_S, liveBucket, hatTopicId, parseHatField, hatField } =
   await import('~/server/events/points/keys');
@@ -25,6 +26,7 @@ const EVENT = {
   previewFrom: new Date('2026-10-09T00:00:00.000Z'),
   startDate: new Date('2026-11-01T00:00:00.000Z'),
   endDate: new Date('2026-12-01T00:00:00.000Z'),
+  teams: [],
   scoring,
 };
 
@@ -55,7 +57,8 @@ describe('refereeWindow', () => {
       const { cut, removeCut, recomputeFrom } = refereeWindow(
         FINALIZING,
         'live',
-        new Date('2026-12-01T12:07:00.000Z')
+        new Date('2026-12-01T12:07:00.000Z'),
+        Date.parse('2026-12-01T11:07:00.000Z')
       );
       expect(cut.toISOString()).toBe('2026-12-01T00:00:00.000Z');
       expect(removeCut.toISOString()).toBe('2026-12-01T11:55:00.000Z');
@@ -72,10 +75,102 @@ describe('refereeWindow', () => {
       const close = new Date('2026-12-02T00:00:00.000Z').getTime();
       for (let minute = -60; minute <= 60; minute++) {
         const run = new Date(close + minute * 60 * 1000);
-        const { removeCut, final } = refereeWindow(FINALIZING, 'live', run);
+        // The whole-season settles since the end have landed, the last an hour back.
+        const landed = run.getTime() - 60 * 60 * 1000;
+        const { removeCut, final } = refereeWindow(FINALIZING, 'live', run, landed);
         expect(final, run.toISOString()).toBe(minute >= 10);
         if (final) expect(removeCut.getTime(), run.toISOString()).toBe(close);
       }
+    });
+
+    // A winner named on totals with takedowns not netted cannot be taken back.
+    describe('while the whole-season settle is falling back', () => {
+      const at = (time: string, landed?: string, failed = '2026-12-01T00:07:00.000Z') =>
+        refereeWindow(
+          FINALIZING,
+          'live',
+          new Date(time),
+          landed ? Date.parse(landed) : undefined,
+          Date.parse(failed),
+          false,
+          { shards: 4, perRun: 4 }
+        );
+
+      it('holds final past the close for a run plus two hours, then gives it flagged', () => {
+        expect(at('2026-12-02T00:10:00.000Z')).toMatchObject({ full: false, final: false });
+        expect(at('2026-12-02T02:59:00.000Z').final).toBe(false);
+        expect(at('2026-12-02T05:10:00.000Z')).toMatchObject({
+          full: false,
+          final: true,
+          finalOnFallback: true,
+        });
+      });
+
+      // Landed, and a later one failed: this run is on the hourly window.
+      it('gives final unflagged once a whole-season settle up to the close has landed', () => {
+        const failed = '2026-12-02T00:40:00.000Z';
+        expect(at('2026-12-02T01:10:00.000Z', '2026-12-02T00:10:00.000Z', failed)).toMatchObject({
+          full: false,
+          final: true,
+          finalOnFallback: false,
+        });
+        // One that settled to before the close missed the window's last removals.
+        expect(at('2026-12-02T01:10:00.000Z', '2026-12-02T00:09:00.000Z', failed)).toMatchObject({
+          full: false,
+          final: false,
+        });
+      });
+
+      // A whole-season queue opened at the close takes shards / perRun runs to land.
+      it('holds final for as many more hours as a queue takes to land', () => {
+        const hold = (time: string) =>
+          refereeWindow(
+            FINALIZING,
+            'live',
+            new Date(time),
+            undefined,
+            Date.parse('2026-12-01T00:07:00.000Z'),
+            true,
+            { shards: 16, perRun: 4 }
+          ).final;
+        expect(hold('2026-12-02T05:59:00.000Z')).toBe(false);
+        expect(hold('2026-12-02T06:00:00.000Z')).toBe(true);
+      });
+
+      // The plan's queue runs only in quiet hours, so the hold waits for the window before it
+      // counts the queue's runs, plus one spare to make up a failed step: 03:00 to 06:00 after a
+      // midnight close, then 03:00 the next night, then three hours.
+      it('holds final until a queue in quiet hours could land with one step made up, plus three hours', () => {
+        const hold = (time: string) =>
+          refereeWindow(
+            FINALIZING,
+            'live',
+            new Date(time),
+            undefined,
+            Date.parse('2026-12-01T00:07:00.000Z')
+          );
+        expect(hold('2026-12-03T05:59:00.000Z').final).toBe(false);
+        expect(hold('2026-12-03T06:00:00.000Z')).toMatchObject({
+          final: true,
+          finalOnFallback: true,
+        });
+      });
+
+      it('gives final on a run that is itself whole-season', () => {
+        expect(at('2026-12-02T03:10:00.000Z')).toMatchObject({
+          full: true,
+          final: true,
+          finalOnFallback: false,
+        });
+      });
+    });
+
+    it('runs whole-season shards from 03:00 to before 07:00 UTC only', () => {
+      const quiet = (time: string) => inQuietHours(REFEREE_FULL_PLAN, new Date(time));
+      expect(quiet('2026-11-30T02:59:59.999Z')).toBe(false);
+      expect(quiet('2026-11-30T03:00:00.000Z')).toBe(true);
+      expect(quiet('2026-11-30T06:59:59.999Z')).toBe(true);
+      expect(quiet('2026-11-30T07:00:00.000Z')).toBe(false);
     });
 
     it('is never final mid-season or in the preview', () => {
@@ -138,11 +233,82 @@ describe('refereeWindow', () => {
     expect(recomputeFrom.toISOString()).toBe('2026-11-03T00:00:00.000Z');
   });
 
-  it('recomputes the whole season on the 03:00 UTC run, and only then', () => {
-    const at = (time: string) => refereeWindow(EVENT, 'live', new Date(time)).recomputeFrom;
-    expect(at('2026-11-05T03:07:00.000Z').toISOString()).toBe('2026-11-01T00:00:00.000Z');
-    expect(at('2026-11-05T02:59:00.000Z').toISOString()).toBe('2026-11-04T00:00:00.000Z');
-    expect(at('2026-11-05T04:00:00.000Z').toISOString()).toBe('2026-11-04T00:00:00.000Z');
+  it('recomputes the whole season on the 03:00 UTC run, and only then once it has landed', () => {
+    const landed = Date.parse('2026-11-05T03:20:00.000Z');
+    const at = (time: string) =>
+      refereeWindow(EVENT, 'live', new Date(time), landed).recomputeFrom.toISOString();
+    expect(at('2026-11-05T03:07:00.000Z')).toBe('2026-11-01T00:00:00.000Z');
+    expect(at('2026-11-05T02:59:00.000Z')).toBe('2026-11-04T00:00:00.000Z');
+    expect(at('2026-11-05T04:00:00.000Z')).toBe('2026-11-04T00:00:00.000Z');
+  });
+
+  it('recomputes the whole season the hour after, when none has landed since 03:00 UTC', () => {
+    const at = (time: string, lastFullAt?: string) =>
+      refereeWindow(
+        EVENT,
+        'live',
+        new Date(time),
+        lastFullAt ? Date.parse(lastFullAt) : undefined
+      ).recomputeFrom.toISOString();
+    // The last one landed the night before: 03:00 today failed.
+    expect(at('2026-11-05T04:07:00.000Z', '2026-11-04T03:20:00.000Z')).toBe(
+      '2026-11-01T00:00:00.000Z'
+    );
+    expect(at('2026-11-05T04:07:00.000Z')).toBe('2026-11-01T00:00:00.000Z');
+    // Once only: the hour after that is hourly again.
+    expect(at('2026-11-05T05:07:00.000Z', '2026-11-04T03:20:00.000Z')).toBe(
+      '2026-11-04T00:00:00.000Z'
+    );
+  });
+
+  // A whole-season settle that cannot fit must not leave the ended season unsettled: the runs fall
+  // back to the hourly window, and the nightly hour keeps trying the whole season.
+  describe('after the season ends, when a whole-season settle fails or does not land', () => {
+    const SEASON_START = '2026-11-01T00:00:00.000Z';
+    const HOURLY_FROM = '2026-11-30T00:00:00.000Z';
+    const at = (time: string, landed?: string, failed?: string) =>
+      refereeWindow(
+        EVENT,
+        'live',
+        new Date(time),
+        landed ? Date.parse(landed) : undefined,
+        failed ? Date.parse(failed) : undefined
+      ).recomputeFrom.toISOString();
+
+    it('recomputes the whole season until three hours past the end, if none has landed', () => {
+      expect(at('2026-12-01T00:10:00.000Z')).toBe(SEASON_START);
+      expect(at('2026-12-01T02:59:00.000Z')).toBe(SEASON_START);
+      expect(at('2026-12-01T05:07:00.000Z')).toBe(HOURLY_FROM);
+    });
+
+    it('keeps recomputing the whole season while the last one since the end has landed', () => {
+      expect(at('2026-12-01T05:07:00.000Z', '2026-12-01T01:07:00.000Z')).toBe(SEASON_START);
+      // One that landed before the end is not one since.
+      expect(at('2026-12-01T05:07:00.000Z', '2026-11-30T03:20:00.000Z')).toBe(HOURLY_FROM);
+    });
+
+    it('falls back to the hourly window from the run after one fails', () => {
+      expect(at('2026-12-01T01:07:00.000Z', undefined, '2026-12-01T00:07:00.000Z')).toBe(
+        HOURLY_FROM
+      );
+      expect(
+        at('2026-12-01T06:07:00.000Z', '2026-12-01T01:07:00.000Z', '2026-12-01T02:07:00.000Z')
+      ).toBe(HOURLY_FROM);
+      // A failure before the end, or older than the last that landed, does not count.
+      expect(at('2026-12-01T01:07:00.000Z', undefined, '2026-11-30T03:07:00.000Z')).toBe(
+        SEASON_START
+      );
+      expect(
+        at('2026-12-01T06:07:00.000Z', '2026-12-01T02:07:00.000Z', '2026-12-01T01:07:00.000Z')
+      ).toBe(SEASON_START);
+    });
+
+    it('still tries the whole season at 03:00 UTC, and the hour after, while falling back', () => {
+      const failed = '2026-12-01T00:07:00.000Z';
+      expect(at('2026-12-02T03:07:00.000Z', undefined, failed)).toBe(SEASON_START);
+      expect(at('2026-12-02T04:07:00.000Z', undefined, failed)).toBe(SEASON_START);
+      expect(at('2026-12-02T05:07:00.000Z', undefined, failed)).toBe(HOURLY_FROM);
+    });
   });
 
   it('never recomputes from before the season start', () => {
@@ -163,7 +329,7 @@ describe('referee query params', () => {
     },
     refereeWindow(EVENT, 'live', new Date('2026-11-05T12:07:30.000Z')),
     undefined,
-    { hidden: [1], newAccountMinId: 2 }
+    { hidden: [{ id: 1, fromMs: 0 }], newAccountMinId: 2 }
   );
 
   it('supplies every placeholder in both queries, and nothing neither uses', () => {

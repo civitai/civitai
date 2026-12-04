@@ -73,6 +73,7 @@ beforeEach(() => {
   dbMock.dbRead.modelFile.findMany.mockResolvedValue([
     {
       id: LINKED_FILE,
+      modelVersionId: 20,
       name: 'vae.safetensors',
       sizeKB: 1,
       type: 'VAE',
@@ -102,5 +103,25 @@ describe('getModelVersionHandler linked components', () => {
       fp: 'fp16',
       quantType: 'Q4_K_M',
     });
+  });
+
+  it('reads nothing about a named file that is not on the linked version', async () => {
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([
+      {
+        id: LINKED_FILE,
+        modelVersionId: 99,
+        name: 'elsewhere.safetensors',
+        sizeKB: 1,
+        type: 'Model',
+        metadata: { format: 'SafeTensor' },
+      },
+    ] as never);
+
+    const version = await getModelVersionHandler({
+      input: { id: 10 } as never,
+      ctx: { user: undefined, features: {} } as never,
+    });
+
+    expect(JSON.stringify(version.linkedComponents)).not.toContain('elsewhere.safetensors');
   });
 });

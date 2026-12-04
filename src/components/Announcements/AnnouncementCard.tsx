@@ -61,6 +61,12 @@ type AnnouncementCardProps = {
    */
   onActionClick?: (action: AnnouncementCardAction, index: number) => void;
   /**
+   * Called when a button that navigates inside the site is pressed, so a host that floats over the
+   * page (the notifications drawer) can get out of the way. Off-site buttons open the
+   * leaving-Civitai warning in place and do not call it.
+   */
+  onNavigate?: () => void;
+  /**
    * Entities this card should record an impression for once it has been half visible for a
    * continuous second. Omitted by the sitewide surface, which is not instrumented — the hook
    * disables itself on an empty list, so "creator only" is a property of who passes this.
@@ -95,6 +101,7 @@ export function AnnouncementCard({
   cover,
   actions = [],
   onActionClick,
+  onNavigate,
   impressions,
   topBar,
   controls,
@@ -136,7 +143,11 @@ export function AnnouncementCard({
             <ImageGuard2 image={cover}>
               {(safe) =>
                 !safe ? (
-                  <MediaHash {...cover} style={{ width: '100%', height: '100%' }} />
+                  <>
+                    {/* Under the hash, so a cover without one still reads as blurred. */}
+                    <div className="absolute inset-0 bg-dark-6" />
+                    <MediaHash {...cover} style={{ width: '100%', height: '100%' }} />
+                  </>
                 ) : (
                   <EdgeMedia
                     src={cover.url}
@@ -195,7 +206,10 @@ export function AnnouncementCard({
                     key={index}
                     component={Link}
                     href={toCurrentDomain(action.link)}
-                    onClick={() => onActionClick?.(action, index)}
+                    onClick={() => {
+                      onActionClick?.(action, index);
+                      onNavigate?.();
+                    }}
                     {...shared}
                   />
                 );

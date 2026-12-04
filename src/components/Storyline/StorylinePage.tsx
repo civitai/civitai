@@ -222,7 +222,7 @@ export function StorylineHeader({
           {!startLink && storyline.chapterCount === 0 && storyline.viewerRole === 'owner' && (
             <Button
               component={Link}
-              href={storylineWriteChapterUrl(storyline.id)}
+              href={storylineWriteChapterUrl(storyline.id, storyline.firstChapterDraftPostId)}
               size="lg"
               className="grow basis-full sm:grow-0 sm:basis-auto"
               leftSection={<IconPlus size={18} />}

@@ -1,8 +1,9 @@
 import type { Kysely } from 'kysely';
-import { sql } from 'kysely';
+import { Prisma } from '@prisma/client';
+import { CompiledQuery, sql } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { getCsamSupplementalCandidates } from '@civitai/db-queries/csam-queue';
-import { SHOWN_RENDITIONS } from '@civitai/shared/held-media';
+import { csamReportListedImageIdsSql, SHOWN_RENDITIONS } from '@civitai/shared/held-media';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import type {
   CreateCsamReportSchema,
@@ -11,6 +12,7 @@ import type {
 import type { CsamSupplementalDetails } from '~/server/services/csam-supplemental-text';
 import { supplementalReportText } from '~/server/services/csam-supplemental-text';
 import { getViewedImageIds, shownActivities } from '~/server/services/csam.service-new';
+import { blockImagesAsCsamInTransaction, CSAM_IMAGE_BLOCK } from '~/server/services/image.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 
 const SHOWN_ACTIVITIES = SHOWN_RENDITIONS.flatMap(shownActivities);
@@ -60,13 +62,12 @@ async function resolveSupplemental(
   const notOwned = imageIds.filter((id) => !owned.some((image) => image.id === id));
   if (notOwned.length) throwBadRequestError(`Not this user's images: ${ids(notOwned)}`);
 
+  if (!Number.isSafeInteger(userId)) throwBadRequestError(`Bad user id: ${userId}`);
+  const onUser = (report: string) => `${report}."userId" = ${userId}`;
   const { rows: listed } = await sql<{ id: number }>`
-    SELECT DISTINCT (e ->> 'id')::int AS id
-    FROM "CsamReport" r
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(r.images) = 'array' THEN r.images ELSE '[]'::jsonb END
-    ) e
-    WHERE r."userId" = ${userId} AND e ->> 'id' = ANY(${imageIds.map(String)}::text[])
+    SELECT DISTINCT (listed.id)::int AS id
+    FROM (${sql.raw(csamReportListedImageIdsSql(onUser))}) listed
+    WHERE listed.id = ANY(${imageIds.map(String)}::text[])
     ORDER BY 1`.execute(db);
   if (listed.length) throwBadRequestError(`Already in a report: ${ids(listed.map((r) => r.id))}`);
 
@@ -122,7 +123,16 @@ export async function createSupplementalCsamReport({
   details,
   type,
   supplementalOf,
-}: CreateCsamReportSchema & { reportedById: number; supplementalOf: number }) {
+  blockListedImages = false,
+}: CreateCsamReportSchema & {
+  reportedById: number;
+  supplementalOf: number;
+  /**
+   * Blocks the listed images as CSAM in the report's own transaction, so a refused or failed filing
+   * blocks nothing.
+   */
+  blockListedImages?: boolean;
+}) {
   if (type !== 'Image' || userId === -1)
     throwBadRequestError('Only an image report on a user can be supplemental');
 
@@ -135,6 +145,20 @@ export async function createSupplementalCsamReport({
       supplementalOf,
       reportedById,
     });
+    if (blockListedImages)
+      await blockImagesAsCsamInTransaction(imageIds, {
+        $executeRaw: async (strings, ...values) => {
+          const statement = Prisma.sql(strings, ...values);
+          const result = await tx.executeQuery(CompiledQuery.raw(statement.text, statement.values));
+          return Number(result.numAffectedRows ?? 0);
+        },
+        writeBlock: (ids) =>
+          tx
+            .updateTable('Image')
+            .set({ ...CSAM_IMAGE_BLOCK })
+            .where('id', 'in', ids)
+            .execute(),
+      });
     return tx
       .insertInto('CsamReport')
       .values({

@@ -66,6 +66,16 @@ describe('HideModelButton owner check', () => {
     expect(renderButton({ id: 7, user: { id: VIEWER_ID } })).toBeNull();
   });
 
+  it('offers Unhide on the viewer’s own model when they hid it', async () => {
+    viewer.current = { id: VIEWER_ID };
+    prefs.hiddenModels = [{ id: 7, hidden: true }];
+    const button = renderButton({ id: 7, user: { id: VIEWER_ID } });
+    expect(button?.textContent).toBe('Unhide');
+
+    await act(async () => button?.click());
+    expect(prefs.mutateAsync).toHaveBeenCalledWith({ kind: 'model', data: [{ id: 7 }] });
+  });
+
   it('renders the button on a stranger’s model whose id equals the viewer’s user id', () => {
     viewer.current = { id: VIEWER_ID };
     expect(renderButton({ id: VIEWER_ID, user: { id: 99 } })?.textContent).toBe('Hide');

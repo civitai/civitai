@@ -4,6 +4,8 @@ import { isBetweenToday } from '~/utils/date-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { creatorScoreFromMeta } from '~/shared/utils/creator-score';
 import type { RateLimitKind } from '~/shared/utils/rate-limit-meta';
+import { appUsageLimitDefs } from '~/shared/constants/app-usage-limits';
+import { siteUsageLimitDefs } from '~/shared/constants/site-usage-limits';
 
 /**
  * Every tunable usage limit, keyed by the id clients see on a 429 and on `/api/v1/me/limits`.
@@ -28,6 +30,14 @@ const MEMBER_TIERS: readonly UsageLimitTier[] = ['bronze', 'silver', 'gold'];
 /** `limit` replaces the score-tier limit; `multiplier` scales it. */
 export type UsageLimitTierRule = { limit: number } | { multiplier: number };
 
+/**
+ * Where a listed limit appears on the Usage page: with the others (`shown`), under "More limits"
+ * (`more`), or not at all (`hidden`, also left out of `/api/v1/me/limits`). Display only: a hidden
+ * limit is still enforced.
+ */
+export const usageLimitDisplays = ['shown', 'more', 'hidden'] as const;
+export type UsageLimitDisplay = (typeof usageLimitDisplays)[number];
+
 /** The part of an entry the KeyValue row may override. */
 export type UsageLimitValues = {
   /** The limit at Creator Score 0 with no tier rule. */
@@ -38,6 +48,8 @@ export type UsageLimitValues = {
   byTier?: Partial<Record<UsageLimitTier | 'member', UsageLimitTierRule>>;
   /** Not enforced and not listed. */
   disabled?: boolean;
+  /** Unset: `shown`. */
+  display?: UsageLimitDisplay;
 };
 
 export type UsageLimitResolution = {
@@ -55,10 +67,35 @@ export type UsageLimitDef = UsageLimitValues & {
   kind: RateLimitKind;
   label: string;
   window: UsageLimitWindow;
-  /** Code-only: the limit applies only to accounts on the calendar day they signed up. */
-  appliesTo?: 'first-day';
+  /**
+   * Code-only: `first-day` applies only to accounts on the calendar day they signed up;
+   * `signed-out` only to a caller with no account.
+   */
+  appliesTo?: 'first-day' | 'signed-out';
+  /**
+   * Code-only: the one rate-limit bucket that counts this limit. `rateLimit()` counts every
+   * procedure that uses the entry there, so `/api/v1/me/limits` can list the entry as a row read
+   * from that bucket (with `usageLimitReportsCounts`). Unset: each procedure keeps its own bucket and
+   * the entry is not listed.
+   */
+  bucketKey?: string;
   /** A gate (a limit-0 block) that overrides may not change. */
   configurable?: false;
+  /**
+   * Code-only: an ABUSE limit whose refusal still reports its counts (`limit`, `used`,
+   * `remaining`, and the window's), as a product limit's does. `kind` alone still decides what an
+   * override may do (only a product limit can be disabled), so a cap can be shown to its user and
+   * stay impossible to switch off. Read through `usageLimitReportsCounts`.
+   */
+  reportsCounts?: true;
+  /**
+   * Code-only: the enforcing service keeps its own counter (a fixed window or a calendar day) and
+   * reads only the limit from here. `rateLimit()` cannot count it (`usageLimits` refuses it), and
+   * `/api/v1/me/limits` does not list it from a bucket.
+   */
+  countedBy?: 'owner';
+  /** Code-only: how far above its code values an override may go. Unset: `MAX_USAGE_LIMIT_SCALE`. */
+  maxScale?: number;
   message?: string | ((resolution: UsageLimitResolution) => string | undefined);
 };
 
@@ -102,9 +139,14 @@ export const REACTION_RATE_LIMIT_MIN_CREATOR_SCORE = 1000;
 const comments = COMMENT_RATE_LIMIT_MIN_CREATOR_SCORE;
 const reactions = REACTION_RATE_LIMIT_MIN_CREATOR_SCORE;
 
+/** The buckets the post and comment procedures share (`sharedKey`). */
+export const POSTS_BUCKET = 'post:create';
+export const COMMENTS_BUCKET = 'commentv3:write';
+
 export const usageLimitDefs = [
   {
     id: 'posts.hourly',
+    bucketKey: POSTS_BUCKET,
     area: 'posts',
     kind: 'product',
     label: 'Posts per hour',
@@ -115,6 +157,7 @@ export const usageLimitDefs = [
   },
   {
     id: 'posts.daily',
+    bucketKey: POSTS_BUCKET,
     area: 'posts',
     kind: 'product',
     label: 'Posts per day',
@@ -153,6 +196,7 @@ export const usageLimitDefs = [
   },
   {
     id: 'comments.hourly',
+    bucketKey: COMMENTS_BUCKET,
     area: 'comments',
     kind: 'product',
     label: 'Comments per hour',
@@ -162,6 +206,7 @@ export const usageLimitDefs = [
   },
   {
     id: 'comments.daily',
+    bucketKey: COMMENTS_BUCKET,
     area: 'comments',
     kind: 'product',
     label: 'Comments per day',
@@ -258,11 +303,63 @@ export const usageLimitDefs = [
     base: 1500,
   },
   {
-    // Counted by the gift claim itself (a calendar window), not by rateLimit().
+    // One per image the Training Studio rates on the system token.
+    id: 'dataset-rating.submit',
+    area: 'training-studio',
+    kind: 'abuse',
+    label: 'Training dataset images rated per minute',
+    window: rolling(60),
+    base: 60,
+  },
+  {
+    id: 'dataset-rating.daily',
+    area: 'training-studio',
+    kind: 'abuse',
+    label: 'Training dataset images rated per day',
+    window: rolling(DAY),
+    base: 5000,
+  },
+  {
+    // One per 3D result the post gate rates on the system token (all its preview angles at once).
+    id: 'model3d-rating.submit',
+    area: 'generation',
+    kind: 'abuse',
+    label: '3D results rated before posting, per minute',
+    window: rolling(60),
+    base: 10,
+  },
+  {
+    id: 'model3d-rating.daily',
+    area: 'generation',
+    kind: 'abuse',
+    label: '3D results rated before posting, per day',
+    window: rolling(DAY),
+    base: 200,
+  },
+  {
+    // One per four-angle render the post gate asks for on the system token.
+    id: 'model3d-preview.submit',
+    area: 'generation',
+    kind: 'abuse',
+    label: '3D preview renders before posting, per minute',
+    window: rolling(60),
+    base: 5,
+  },
+  {
+    id: 'model3d-preview.daily',
+    area: 'generation',
+    kind: 'abuse',
+    label: '3D preview renders before posting, per day',
+    window: rolling(DAY),
+    base: 40,
+  },
+  {
+    // Claims of the creator's gift links, counted by the gift claim itself (a calendar window), not
+    // by rateLimit(). It is the creator's limit: whoever claims is never limited.
     id: 'gifts.monthly',
     area: 'gifts',
     kind: 'product',
-    label: 'Gift claims per month',
+    label: 'Gift claims of your links per month',
     window: { type: 'utc-month' },
     base: 3,
     byTier: {
@@ -271,10 +368,22 @@ export const usageLimitDefs = [
       silver: { limit: 30 },
       gold: { limit: 60 },
     },
+    // Shown to the claimer, whose own count and limit are not what was reached.
+    message: "This creator's gift links have reached this month's limit.",
+  },
+  {
+    // Counted by sticker auto-track itself (a calendar window), not by rateLimit(). Each run is
+    // paid by the system account, so this is what bounds that spend.
+    id: 'stickers.auto-track-daily',
+    area: 'stickers',
+    kind: 'product',
+    label: 'Sticker auto-tracks per day',
+    window: { type: 'utc-day' },
+    base: 3,
     message: ({ limit }) =>
-      `You've claimed your ${numberWithCommas(limit)} ${
-        limit === 1 ? 'gift' : 'gifts'
-      } for this month. To get this one, reach out to the person who gave you the link.`,
+      `You've used your ${numberWithCommas(limit)} sticker ${
+        limit === 1 ? 'auto-track' : 'auto-tracks'
+      } for today. Try again tomorrow.`,
   },
   // ── Per-user App Platform caps, by membership tier. Read ONLY through `resolveUserAppCaps`
   // (`server/services/blocks/user-app-caps.service.ts`), which both enforcement and the
@@ -364,6 +473,10 @@ export const usageLimitDefs = [
       gold: { limit: 2 * 1024 * 1024 * 1024 },
     },
   },
+  // ── The App Platform's other per-user caps (`app-usage-limits.ts`).
+  ...appUsageLimitDefs,
+  // ── The site's other limits (`site-usage-limits.ts`).
+  ...siteUsageLimitDefs,
 ] as const satisfies readonly UsageLimitDef[];
 
 export type UsageLimitId = (typeof usageLimitDefs)[number]['id'];
@@ -379,7 +492,12 @@ export function getUsageLimitDef(id: string): UsageLimitDef {
 }
 
 /** The subset of a session user resolution reads. */
-export type UsageLimitSubject = { tier?: string | null; meta?: unknown; createdAt?: Date | null };
+export type UsageLimitSubject = {
+  id?: number | null;
+  tier?: string | null;
+  meta?: unknown;
+  createdAt?: Date | null;
+};
 
 function tierRuleFor(values: UsageLimitValues, tier: string | null | undefined) {
   const byTier = values.byTier;
@@ -420,28 +538,51 @@ export function usageLimitApplies(
   if (values.disabled) return false;
   if (def.appliesTo === 'first-day')
     return !!subject.createdAt && isBetweenToday(subject.createdAt);
+  if (def.appliesTo === 'signed-out') return subject.id == null;
   return true;
+}
+
+/**
+ * Whether a refusal by this limit carries its counts: every product limit, and an abuse limit
+ * marked `reportsCounts`. The one predicate the meta builders and the tRPC strip both read.
+ */
+export function usageLimitReportsCounts(def: Pick<UsageLimitDef, 'kind' | 'reportsCounts'>) {
+  return def.kind === 'product' || def.reportsCounts === true;
 }
 
 export function usageLimitMessage(def: UsageLimitDef, resolution: UsageLimitResolution) {
   return typeof def.message === 'function' ? def.message(resolution) : def.message;
 }
 
-/** A reference to registry entries, resolved per request by `rateLimit()`. */
-export type UsageLimitRef = { usageLimitIds: readonly UsageLimitId[] };
+/**
+ * A reference to registry entries, resolved per request by `rateLimit()`. `bucketKey` is the
+ * entries' own bucket, when they have one: `rateLimit()` counts there.
+ */
+export type UsageLimitRef = { usageLimitIds: readonly UsageLimitId[]; bucketKey?: string };
 
 /** Whether `rateLimit()` can count the window: its bucket keeps one day of attempts. */
 export function isBucketCountable(window: UsageLimitWindow) {
   return window.type === 'rolling' && window.seconds <= 24 * 60 * 60;
 }
 
-/** Registry entries for `rateLimit()`; throws for a window the bucket cannot count. */
+/**
+ * Registry entries for `rateLimit()`; throws for a window the bucket cannot count, and for entries
+ * that do not share one bucket (one with a `bucketKey`, all with the same one, or none with one).
+ */
 export function usageLimits(...ids: UsageLimitId[]): UsageLimitRef {
+  const bucketKeys = new Set<string | undefined>();
   for (const id of ids) {
-    if (!isBucketCountable(getUsageLimitDef(id).window))
+    const def = getUsageLimitDef(id);
+    if (!isBucketCountable(def.window))
       throw new Error(`rateLimit() cannot count ${id}: its window is not a rolling day or less`);
+    if (def.countedBy === 'owner')
+      throw new Error(`rateLimit() cannot count ${id}: its enforcing service counts it`);
+    bucketKeys.add(def.bucketKey);
   }
-  return { usageLimitIds: ids };
+  if (bucketKeys.size > 1)
+    throw new Error(`usageLimits(${ids.join(', ')}): the entries name different buckets`);
+  const [bucketKey] = bucketKeys;
+  return bucketKey ? { usageLimitIds: ids, bucketKey } : { usageLimitIds: ids };
 }
 
 export function isUsageLimitRef(value: unknown): value is UsageLimitRef {
@@ -467,6 +608,7 @@ const overrideEntrySchema = z.strictObject({
   byScore: z.array(z.strictObject({ minScore: z.number(), limit: z.number() })).optional(),
   byTier: z.partialRecord(z.enum([...usageLimitTiers, 'member']), tierRuleSchema).optional(),
   disabled: z.boolean().optional(),
+  display: z.enum(usageLimitDisplays).optional(),
 });
 export type UsageLimitOverride = z.infer<typeof overrideEntrySchema>;
 export const usageLimitOverridesSchema = z.object({
@@ -491,12 +633,12 @@ function largestLimit(values: UsageLimitValues) {
 
 /**
  * Why `merged` may not be served for `def`, or undefined when it may. Every limit is an integer, at
- * least 1 (0 only in an entry whose code base is 0); none, scaled by a tier multiplier, exceeds 100x
- * the most the code gives any caller. Only a product limit can be disabled: an abuse cap holds.
+ * least 1 (0 only in an entry whose code base is 0); none, scaled by a tier multiplier, exceeds
+ * `maxScale` (default 100) times the most the code gives any caller. Only a product limit can be disabled: an abuse cap holds.
  */
 function boundsProblem(def: UsageLimitDef, merged: UsageLimitValues): string | undefined {
   if (merged.disabled && def.kind !== 'product') return 'only a product limit can be disabled';
-  const max = MAX_USAGE_LIMIT_SCALE * largestLimit(def);
+  const max = (def.maxScale ?? MAX_USAGE_LIMIT_SCALE) * largestLimit(def);
   const min = def.base === 0 ? 0 : 1;
   const limits = [
     merged.base,
@@ -528,7 +670,13 @@ export type UsageLimitConfig = ReadonlyMap<string, UsageLimitValues>;
 export type UsageLimitFallback = { id: string; reason: string };
 
 function codeValues(def: UsageLimitDef): UsageLimitValues {
-  return { base: def.base, byScore: def.byScore, byTier: def.byTier, disabled: def.disabled };
+  return {
+    base: def.base,
+    byScore: def.byScore,
+    byTier: def.byTier,
+    disabled: def.disabled,
+    display: def.display,
+  };
 }
 
 export const defaultUsageLimitConfig: UsageLimitConfig = new Map(

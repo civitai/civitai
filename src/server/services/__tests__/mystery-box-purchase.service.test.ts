@@ -2,6 +2,7 @@ import type * as PromClient from '~/server/prom/client';
 import type * as RedisCaches from '~/server/redis/caches';
 import type * as CosmeticPackService from '~/server/services/cosmetic-pack.service';
 import type * as EventShopItem from '~/server/events/event-shop-item';
+import type * as UserPreferences from '~/server/services/user-preferences.service';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +13,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { mocks } = vi.hoisted(() => ({
   mocks: {
     createMultiTx: vi.fn(),
+    createTx: vi.fn(),
+    blockedPairIds: vi.fn(),
     refundMultiTx: vi.fn(),
     listMultiTx: vi.fn(),
     purchaseCosmeticPack: vi.fn(),
@@ -29,11 +32,15 @@ vi.mock('~/server/redis/caches', async (importOriginal) => ({
   refreshOwnedStickerCache: vi.fn(async () => undefined),
 }));
 vi.mock('~/server/services/buzz.service', () => ({
-  createBuzzTransaction: vi.fn(),
+  createBuzzTransaction: mocks.createTx,
   createMultiAccountBuzzTransaction: mocks.createMultiTx,
   refundMultiAccountTransaction: mocks.refundMultiTx,
   getMultiAccountTransactionsByPrefix: mocks.listMultiTx,
   refundTransaction: vi.fn(),
+}));
+vi.mock('~/server/services/user-preferences.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof UserPreferences>()),
+  getBlockedPairIds: mocks.blockedPairIds,
 }));
 vi.mock('~/server/services/image.service', () => ({
   createEntityImages: vi.fn(),
@@ -69,6 +76,7 @@ import {
 } from '~/test-utils/shopPurchaseClaimFake';
 
 const BUYER_ID = 1;
+const SELLER_ID = 10;
 const SHOP_ITEM_ID = 42;
 // Another listing selling the same box (a re-priced or event-page copy).
 const SECOND_LISTING_ID = 43;
@@ -96,7 +104,14 @@ const listing = {
   cosmetic: null,
   _count: { purchases: 0 },
 };
-const boxRow = { id: BOX_ID, type: 'box', status: 'published', version: VERSION, params: {} };
+const boxRow = {
+  id: BOX_ID,
+  type: 'box',
+  status: 'published',
+  version: VERSION,
+  params: {},
+  sellerId: null as number | null,
+};
 
 type Content = {
   id: number;
@@ -282,14 +297,31 @@ const makeTx = (onLock: () => Promise<void>) => ({
     count: async ({
       where,
     }: {
-      where: {
-        userId: number;
-        status: string;
-        shopItemId: { in: number[] };
-        transactionId: { not: string };
-        updatedAt: { gte: Date };
-      };
+      where:
+        | {
+            userId: number;
+            status: string;
+            shopItemId: { in: number[] };
+            transactionId: { not: string };
+            updatedAt: { gte: Date };
+          }
+        | {
+            status: { in: string[] };
+            createdAt: { gte: Date };
+            transactionId: { startsWith: string; not?: string };
+          };
     }) => {
+      if ('createdAt' in where) {
+        world.log.push('read:daily-blue');
+        return [...claims.rows.values()].filter(
+          (c) =>
+            where.status.in.includes(c.status) &&
+            c.transactionId.startsWith(where.transactionId.startsWith) &&
+            c.transactionId !== where.transactionId.not &&
+            // The fake stamps no createdAt on create; an unstamped claim was made just now.
+            ((c as { createdAt?: Date }).createdAt ?? new Date()) >= where.createdAt.gte
+        ).length;
+      }
       world.log.push('read:pending');
       return [...claims.rows.values()].filter(
         (c) =>
@@ -322,6 +354,8 @@ const buy = ({
   expectedUnitAmount = PRICE,
   payWith,
   mysteryBoxEnabled = true,
+  mysteryBoxesHidden,
+  creatorMysteryPacksEnabled = true,
   countryCode = 'US',
   isModerator,
 }: {
@@ -331,8 +365,11 @@ const buy = ({
   /** null: no confirmed price sent. */
   expectedUnitAmount?: number | null;
   isModerator?: boolean;
-  payWith?: 'default' | 'blue-first';
+  payWith?: 'default' | 'blue-first' | 'blue';
   mysteryBoxEnabled?: boolean;
+  /** The buyer turned "Show Mystery Boxes" off. */
+  mysteryBoxesHidden?: boolean;
+  creatorMysteryPacksEnabled?: boolean;
   countryCode?: string | null;
 } = {}) =>
   purchaseCosmeticShopItem({
@@ -346,6 +383,8 @@ const buy = ({
     buzzType: 'yellow',
     packsEnabled: true,
     mysteryBoxEnabled,
+    mysteryBoxesHidden,
+    creatorMysteryPacksEnabled,
     countryCode,
   });
 
@@ -408,6 +447,13 @@ beforeEach(() => {
   mocks.createMultiTx.mockResolvedValue(legs());
   mocks.refundMultiTx.mockResolvedValue({ totalRefunded: PRICE });
   mocks.listMultiTx.mockResolvedValue([]);
+  mocks.createTx.mockResolvedValue({ transactionId: 'payout-tx' });
+  mocks.blockedPairIds.mockResolvedValue([]);
+  dbMock.dbWrite.$executeRaw.mockReset();
+  dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
+  dbMock.dbWrite.$queryRaw.mockReset();
+  // creatorIsRestricted's read: an active seller.
+  dbMock.dbWrite.$queryRaw.mockResolvedValue([{ muted: false, bannedAt: null, deletedAt: null }]);
   mocks.assertEventPurchasable.mockResolvedValue(undefined);
   mocks.getEventBuyerTeam.mockResolvedValue(undefined);
 });
@@ -562,6 +608,52 @@ describe('buying a pack of boxes', () => {
     await expect(buyPack()).rejects.toThrow('not available');
     nothingClaimedOrCharged();
   });
+
+  // The charge is the listing row's unitAmount, once.
+  describe('the amount charged', () => {
+    const TREE_FARM_PACK = 4500;
+    const tenPack = {
+      ...packListing,
+      unitAmount: TREE_FARM_PACK,
+      title: 'Tree Farm 10-pack',
+      meta: { pack: { size: 10, guaranteedTierIds: [GUARANTEED_TIER] } },
+    };
+    const charged = () => mocks.createMultiTx.mock.calls.map(([arg]) => arg.amount);
+
+    it('charges the pack its listing price, once', async () => {
+      dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(tenPack);
+      world.listingMeta[SECOND_LISTING_ID] = tenPack.meta;
+      world.contents = [...Array.from({ length: 10 }, (_, i) => hat(i + 1)), rare(11)];
+      await purchaseCosmeticShopItem({
+        userId: BUYER_ID,
+        shopItemId: SECOND_LISTING_ID,
+        idempotencyKey: KEY_A,
+        expectedUnitAmount: TREE_FARM_PACK,
+        expectedVersion: VERSION,
+        buzzType: 'yellow',
+        packsEnabled: true,
+        mysteryBoxEnabled: true,
+        countryCode: 'US',
+      });
+      expect(charged()).toEqual([4500]);
+    });
+
+    it('charges a single box its listing price, once', async () => {
+      dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(listing);
+      await purchaseCosmeticShopItem({
+        userId: BUYER_ID,
+        shopItemId: SHOP_ITEM_ID,
+        idempotencyKey: KEY_A,
+        expectedUnitAmount: PRICE,
+        expectedVersion: VERSION,
+        buzzType: 'yellow',
+        packsEnabled: true,
+        mysteryBoxEnabled: true,
+        countryCode: 'US',
+      });
+      expect(charged()).toEqual([500]);
+    });
+  });
 });
 
 describe('buying a mystery box', () => {
@@ -665,6 +757,12 @@ describe('buying a mystery box', () => {
 
     it('while the flag is off', () => refused(buy({ mysteryBoxEnabled: false }), 'not available'));
 
+    it('from a buyer who turned Mystery Boxes off, saying so', () =>
+      refused(
+        buy({ mysteryBoxesHidden: true }),
+        "You've turned off Mystery Boxes in your settings"
+      ));
+
     it('a listing that is not published', async () => {
       dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue({ ...listing, status: 'Draft' });
       await refused(buy(), 'not available');
@@ -675,9 +773,25 @@ describe('buying a mystery box', () => {
       await refused(buy(), 'not available');
     });
 
-    // A creator's pack isn't sold until its sale pays the creator; approval alone doesn't open it.
-    it("a creator's mystery pack, even approved", async () => {
-      dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue({ ...boxRow, sellerId: 10 });
+    it("a creator's mystery pack while its flag is off", async () => {
+      dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue({
+        ...boxRow,
+        sellerId: SELLER_ID,
+      });
+      await refused(buy({ creatorMysteryPacksEnabled: false }), 'not available');
+    });
+
+    it("the creator's own mystery pack, saying so", async () => {
+      dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue({ ...boxRow, sellerId: BUYER_ID });
+      await refused(buy(), "You can't buy your own mystery pack");
+    });
+
+    it("a creator's mystery pack whose creator blocked the buyer", async () => {
+      dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue({
+        ...boxRow,
+        sellerId: SELLER_ID,
+      });
+      mocks.blockedPairIds.mockResolvedValue([SELLER_ID]);
       await refused(buy(), 'not available');
     });
 
@@ -978,6 +1092,16 @@ describe('buying a mystery box', () => {
       await buy();
       expect(world.items).toHaveLength(1);
       expect(mocks.refundMultiTx).not.toHaveBeenCalled();
+    });
+
+    // Refusing a charged retry would leave the buyer charged with no box.
+    it('grants a charged claim even after the buyer turned Mystery Boxes off', async () => {
+      seedOwnClaim();
+      mocks.listMultiTx.mockResolvedValue([{ amount: PRICE }]);
+      mocks.createMultiTx.mockResolvedValue(duplicateLegs());
+      await buy({ mysteryBoxesHidden: true });
+      expect(world.items).toHaveLength(1);
+      expect(claims.rows.get(txId(KEY_A))?.status).toBe('paid');
     });
 
     it('grants a charged claim after the listing sold out and changed price', async () => {
@@ -1409,5 +1533,245 @@ describe('the mystery box region block', () => {
   it('refuses everywhere on a malformed list rather than nowhere', async () => {
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue({ value: 'BE' });
     await expect(getMysteryBoxBlockedRegions()).rejects.toThrow('not available right now');
+  });
+});
+
+describe("buying a creator's mystery pack", () => {
+  const recordedMeta = () => {
+    const call = dbMock.dbWrite.$executeRaw.mock.calls.find((c) =>
+      (c[0] as TemplateStringsArray).join('?').includes('UserCosmeticShopPurchases')
+    );
+    const json = call?.slice(1).find((v) => typeof v === 'string' && v.startsWith('{'));
+    return json ? JSON.parse(json as string) : undefined;
+  };
+
+  beforeEach(() => {
+    dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue({ ...boxRow, sellerId: SELLER_ID });
+  });
+
+  it('pays the creator exactly their pool once the box is granted, and records it', async () => {
+    await buy();
+
+    expect(world.items).toHaveLength(1);
+    expect(mocks.createTx).toHaveBeenCalledTimes(1);
+    expect(mocks.createTx.mock.calls[0][0]).toMatchObject({
+      fromAccountId: 0,
+      toAccountId: SELLER_ID,
+      toAccountType: 'yellow',
+      // floor(500 * 0.7)
+      amount: 350,
+      externalTransactionId: `${txId(KEY_A)}:sell:${SELLER_ID}:yellow`,
+    });
+    expect(recordedMeta()).toEqual({
+      payouts: [{ userId: SELLER_ID, amount: 350, color: 'yellow', transactionId: 'payout-tx' }],
+      platformCut: 150,
+    });
+  });
+
+  // A resumed claim can be charged under another domain's colour than this request's.
+  it('pays in the colour the charge came from, not the request’s', async () => {
+    mocks.createMultiTx.mockResolvedValue({
+      ...legs(),
+      transactionIds: [{ transactionId: 'tx-0', accountType: 'green', amount: PRICE }],
+    });
+
+    await buy();
+
+    expect(mocks.createTx.mock.calls[0][0]).toMatchObject({
+      toAccountType: 'green',
+      externalTransactionId: `${txId(KEY_A)}:sell:${SELLER_ID}:green`,
+    });
+  });
+
+  it('keeps the sale when the payout fails: the buyer is not refunded and keeps the box', async () => {
+    mocks.createTx.mockRejectedValue(new Error('buzz down'));
+
+    const result = await buy();
+
+    expect(mocks.createTx).toHaveBeenCalled();
+    expect(result).toMatchObject({ kind: 'box', boxItemIds: [expect.any(String)] });
+    expect(mocks.refundMultiTx).not.toHaveBeenCalled();
+    expect(recordedMeta()).toBeUndefined();
+  }, 15_000);
+});
+
+describe('buying a platform mystery box', () => {
+  it('pays nobody: no payout and no payout record', async () => {
+    await buy();
+
+    expect(world.items).toHaveLength(1);
+    expect(mocks.createTx).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe('buying the daily Blue Buzz box', () => {
+  const blueTxId = (key: string) => `item-purchase-v1-blue-${BUYER_ID}-${SHOP_ITEM_ID}-${key}`;
+  const blueListing = { ...listing, meta: { acceptsBlueBuzz: true } };
+  const eventBox = { ...boxRow, params: { event: 'treefarm2026' } };
+  const buyBlue = (key = KEY_A, opts: Parameters<typeof buy>[0] = {}) =>
+    buy({ idempotencyKey: key, payWith: 'blue', ...opts });
+  const blueLegs = () => ({
+    ...legs(),
+    transactionIds: [{ transactionId: 'tx-0', accountType: 'blue', amount: PRICE }],
+  });
+  const seedBlueClaim = (key: string, fields: { status: string; createdAt?: Date }) =>
+    claims.rows.set(blueTxId(key), {
+      transactionId: blueTxId(key),
+      userId: BUYER_ID,
+      shopItemId: SHOP_ITEM_ID,
+      amount: PRICE,
+      attempts: 1,
+      ...fields,
+    });
+  const yesterday = () => new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+  beforeEach(() => {
+    dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(blueListing);
+    dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue(eventBox);
+    mocks.createMultiTx.mockResolvedValue(blueLegs());
+  });
+
+  it('charges the whole price to Blue alone, under the Blue claim prefix', async () => {
+    await buyBlue();
+
+    expect(world.items).toHaveLength(1);
+    expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
+    expect(mocks.createMultiTx.mock.calls[0][0]).toMatchObject({
+      fromAccountTypes: ['blue'],
+      amount: PRICE,
+      externalTransactionIdPrefix: blueTxId(KEY_A),
+    });
+    expect(claims.rows.get(blueTxId(KEY_A))?.status).toBe('paid');
+  });
+
+  describe('once a UTC day', () => {
+    it('refuses a second Blue box after one paid today', async () => {
+      seedBlueClaim(KEY_B, { status: 'paid' });
+      await expect(buyBlue()).rejects.toThrow('Come back tomorrow');
+      expect(claims.rows.has(blueTxId(KEY_A))).toBe(false);
+      expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    });
+
+    it('refuses while another Blue box bought today is still pending', async () => {
+      seedBlueClaim(KEY_B, { status: 'pending' });
+      await expect(buyBlue()).rejects.toThrow('Come back tomorrow');
+      expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    });
+
+    // Its refund's outcome is unknown: the box may still be paid for.
+    it('refuses while another Blue box bought today is being refunded', async () => {
+      seedBlueClaim(KEY_B, { status: 'refunding' });
+      await expect(buyBlue()).rejects.toThrow('Come back tomorrow');
+      expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    });
+
+    // Controls for the two above: the same claim, only from yesterday or refunded.
+    it('sells after a Blue box bought yesterday', async () => {
+      seedBlueClaim(KEY_B, { status: 'paid', createdAt: yesterday() });
+      await buyBlue();
+      expect(world.items).toHaveLength(1);
+    });
+
+    it('sells after a refunded Blue box today', async () => {
+      seedBlueClaim(KEY_B, { status: 'refunded' });
+      await buyBlue();
+      expect(world.items).toHaveLength(1);
+    });
+
+    it('does not count a box bought with paid Buzz today', async () => {
+      await buy({ idempotencyKey: KEY_B });
+      mocks.createMultiTx.mockResolvedValue(blueLegs());
+      await buyBlue();
+      expect(world.items).toHaveLength(2);
+    });
+
+    it('sells only one of two concurrent Blue presses', async () => {
+      const results = await Promise.allSettled([buyBlue(KEY_A), buyBlue(KEY_B)]);
+
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const refusal = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(String(refusal.reason)).toContain('Come back tomorrow');
+      expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
+      expect(world.items).toHaveLength(1);
+    });
+
+    // Control: the race above is decided by the Blue allowance, not by the box running out.
+    it('sells both of a concurrent Blue press and a paid-Buzz press', async () => {
+      const results = await Promise.allSettled([buyBlue(KEY_A), buy({ idempotencyKey: KEY_B })]);
+
+      expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(world.items).toHaveLength(2);
+    });
+
+    // Paid already, so the allowance is not asked again: refusing would strand the charge.
+    it('grants a retry of its own charged Blue claim', async () => {
+      seedBlueClaim(KEY_A, { status: 'pending' });
+      mocks.listMultiTx.mockResolvedValue([{ amount: PRICE }]);
+      mocks.createMultiTx.mockResolvedValue({
+        ...blueLegs(),
+        transactionIds: blueLegs().transactionIds.map((l) => ({ ...l, duplicate: true })),
+      });
+      await buyBlue();
+      expect(world.items).toHaveLength(1);
+      expect(claims.rows.get(blueTxId(KEY_A))?.status).toBe('paid');
+    });
+
+    it('sells on a retry of its own uncharged Blue claim', async () => {
+      seedBlueClaim(KEY_A, { status: 'pending' });
+      await buyBlue();
+      expect(world.items).toHaveLength(1);
+    });
+  });
+
+  describe('refuses before any claim or charge', () => {
+    const refused = async (p: Promise<unknown>, message: string) => {
+      await expect(p).rejects.toThrow(message);
+      nothingClaimedOrCharged();
+    };
+
+    it('a listing that does not opt in to Blue', () => {
+      dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(listing);
+      return refused(buyBlue(), "can't be bought with Blue Buzz");
+    });
+
+    it('a pack listing, even one that opts in to Blue', () => {
+      dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue({
+        ...listing,
+        meta: { acceptsBlueBuzz: true, pack: { size: 3, guaranteedTierIds: [2] } },
+      });
+      return refused(buyBlue(), "can't be bought with Blue Buzz");
+    });
+
+    it("a creator's box", () => {
+      dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue({
+        ...eventBox,
+        sellerId: SELLER_ID,
+      });
+      return refused(buyBlue(), "can't be bought with Blue Buzz");
+    });
+
+    it('a box outside an event', () => {
+      dbMock.dbWrite.itemDefinition.findUnique.mockResolvedValue(boxRow);
+      return refused(buyBlue(), "can't be bought with Blue Buzz");
+    });
+
+    it('Blue first, split with paid Buzz', () =>
+      refused(buy({ payWith: 'blue-first' }), "can't be bought with Blue Buzz"));
+
+    it('a buyer who turned Mystery Boxes off', () =>
+      refused(buyBlue(KEY_A, { mysteryBoxesHidden: true }), "You've turned off Mystery Boxes"));
+  });
+
+  it('refuses all-Blue for anything that is not a box', async () => {
+    dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue({
+      ...listing,
+      itemDefinitionId: null,
+      cosmeticId: 5,
+      meta: { acceptsBlueBuzz: true },
+      cosmetic: { type: 'Badge', createdById: null, data: {} },
+    });
+    await expect(buyBlue()).rejects.toThrow('does not accept Blue Buzz');
+    expect(mocks.createMultiTx).not.toHaveBeenCalled();
   });
 });

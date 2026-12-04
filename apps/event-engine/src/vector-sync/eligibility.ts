@@ -16,6 +16,7 @@ export type ImageRow = {
   blockedFor: string | null;
   needsReview: string | null;
   minor: boolean;
+  acceptableMinor: boolean;
   poi: boolean;
   sizeKB: number | null;
   width: number | null;
@@ -25,7 +26,11 @@ export type ImageRow = {
 
 type Rule =
   | { column: keyof ImageRow & string; equals: string | boolean }
-  | { column: keyof ImageRow & string; isNull: boolean };
+  | { column: keyof ImageRow & string; isNull: boolean }
+  | { column: keyof ImageRow & string; bitClear: number };
+
+/** NsfwLevel.Blocked. */
+const BLOCKED_LEVEL = 32;
 
 const RULES: Rule[] = [
   { column: 'ingestion', equals: 'Scanned' },
@@ -34,13 +39,16 @@ const RULES: Rule[] = [
   { column: 'postId', isNull: false },
   { column: 'needsReview', isNull: true },
   { column: 'minor', equals: false },
+  { column: 'acceptableMinor', equals: false },
   { column: 'poi', equals: false },
+  { column: 'nsfwLevel', bitClear: BLOCKED_LEVEL },
 ];
 
 export function isEligible(row: ImageRow): boolean {
   return RULES.every((rule) => {
     const value = row[rule.column];
     if ('isNull' in rule) return (value === null || value === undefined) === rule.isNull;
+    if ('bitClear' in rule) return typeof value === 'number' && (value & rule.bitClear) === 0;
     return value === rule.equals;
   });
 }
@@ -50,6 +58,7 @@ export function eligibleSql(alias = 'i'): string {
   return RULES.map((rule) => {
     const col = `${alias}."${rule.column}"`;
     if ('isNull' in rule) return `${col} IS ${rule.isNull ? '' : 'NOT '}NULL`;
+    if ('bitClear' in rule) return `(${col} & ${rule.bitClear}) = 0`;
     if (typeof rule.equals === 'boolean') return `${col} = ${rule.equals}`;
     return `${col} = '${rule.equals}'`;
   }).join(' AND ');
@@ -66,7 +75,7 @@ function metadataNumber(key: string, max: string, type: 'int' | 'float8') {
 }
 
 export const IMAGE_ROW_COLUMNS = `i.id, i.url, i.type, i."nsfwLevel", i."userId", i."postId", i."sortAt",
-  i.ingestion, i."tosViolation", i."blockedFor", i."needsReview", i.minor, i.poi, i."sizeKB",
+  i.ingestion, i."tosViolation", i."blockedFor", i."needsReview", i.minor, i."acceptableMinor", i.poi, i."sizeKB",
   COALESCE(i.width, ${metadataNumber('width', '2147483647', 'int')}) AS width,
   COALESCE(i.height, ${metadataNumber('height', '2147483647', 'int')}) AS height,
   ${metadataNumber('duration', '1e9', 'float8')} AS duration`;

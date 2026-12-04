@@ -3,6 +3,7 @@ import { dbRead } from '~/server/db/client';
 import { OnboardingSteps } from '~/server/common/enums';
 import type { SessionUser } from '~/types/session';
 import { Flags } from '~/shared/utils/flags';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 /**
  * THE min-trust gate for App Blocks surfaces where a block writes something OTHER
@@ -87,7 +88,7 @@ export function sharedWriteTrustRefusal(
   if (!Number.isFinite(createdAt) || Date.now() - createdAt < MIN_ACCOUNT_AGE_MS) {
     return deny('account_too_new', 'Your account is too new to contribute');
   }
-  if (REQUIRE_PAID_TIER && (!user.tier || user.tier === 'free')) {
+  if (REQUIRE_PAID_TIER && !isMemberSessionTier(user.tier)) {
     return deny('membership_required', 'A membership is required to contribute');
   }
   return null;

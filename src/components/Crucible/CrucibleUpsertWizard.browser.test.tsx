@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
+import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import type * as CurrentUserModule from '~/hooks/useCurrentUser';
 import type * as AvailableBuzzModule from '~/components/Buzz/useAvailableBuzz';
 import type * as UseBuzzModule from '~/components/Buzz/useBuzz';
@@ -9,6 +11,7 @@ import type * as ModelVersionMultiSelectModule from '~/components/Challenge/Mode
 import type * as CrucibleImageUploadModule from '~/components/Crucible/CrucibleImageUpload';
 import type * as CrucibleCardModule from '~/components/Cards/CrucibleCard';
 import type * as BuzzButtonModule from '~/components/Buzz/BuzzTransactionButton';
+import type { CrucibleCreateLimits } from '~/components/Crucible/CrucibleUpsertWizard';
 import {
   crucibleCreateDefaultValues,
   type CrucibleCreateFormValues,
@@ -24,16 +27,14 @@ const mocks = vi.hoisted(() => ({ versions: [] as Version[] }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
-  trpc: {
-    modelVersion: {
-      getVersionsByIds: {
-        useQuery: ({ ids }: { ids: number[] }) => ({
-          data: mocks.versions.filter(({ id }) => ids.includes(id)),
-          isLoading: false,
-        }),
-      },
+  trpc: makeTrpcProxy({
+    'modelVersion.getVersionsByIds': {
+      useQuery: ({ ids }: { ids: number[] }) => ({
+        data: mocks.versions.filter(({ id }) => ids.includes(id)),
+        isLoading: false,
+      }),
     },
-  },
+  }),
 }));
 
 vi.mock('~/hooks/useCurrentUser', async (importOriginal) => ({
@@ -93,11 +94,22 @@ const valuesOnStep = (
   ...overrides,
 });
 
-function Harness({ values }: { values: CrucibleCreateFormValues }) {
+function Harness({
+  values,
+  createLimits,
+}: {
+  values: CrucibleCreateFormValues;
+  createLimits?: CrucibleCreateLimits;
+}) {
   const form = useCrucibleWizardForm(values);
   return (
     <IsClientProvider>
-      <CrucibleUpsertWizard form={form} loading={false} onSubmit={vi.fn()} />
+      <CrucibleUpsertWizard
+        form={form}
+        loading={false}
+        createLimits={createLimits}
+        onSubmit={vi.fn()}
+      />
     </IsClientProvider>
   );
 }
@@ -176,7 +188,15 @@ describe('CrucibleUpsertWizard — required models held to PG and PG-13', () => 
 
 describe('CrucibleUpsertWizard — creation limits', () => {
   test('states the running-at-once ladder and the 24-hour create cap when creating', async () => {
-    renderWithProviders(<Harness values={valuesOnStep(1)} />);
+    renderWithProviders(
+      <Harness
+        values={valuesOnStep(1)}
+        createLimits={{
+          dailyLimit: 5,
+          activeLimitsByTier: { free: 1, founder: 2, bronze: 2, silver: 3, gold: 5 },
+        }}
+      />
+    );
 
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain('Free 1, Founder and Bronze 2, Silver 3, Gold 5')
@@ -236,5 +256,26 @@ describe('CrucibleUpsertWizard — minimum view time', () => {
         'Minimum view time cannot exceed the maximum clip length'
       )
     );
+  });
+});
+
+describe('CrucibleUpsertWizard — banner layout', () => {
+  function LayoutHarness() {
+    const form = useCrucibleWizardForm(valuesOnStep(1));
+    return (
+      <IsClientProvider>
+        <CrucibleUpsertWizard form={form} loading={false} onSubmit={vi.fn()} />
+        <output data-testid="banner-above">{String(form.watch('bannerAbove'))}</output>
+      </IsClientProvider>
+    );
+  }
+
+  test('defaults to the card over the banner and switches when the host picks above', async () => {
+    renderWithProviders(<LayoutHarness />);
+
+    const value = page.getByTestId('banner-above');
+    await expect.element(value).toHaveTextContent('false');
+    await page.getByText('Banner above card').click();
+    await expect.element(value).toHaveTextContent('true');
   });
 });

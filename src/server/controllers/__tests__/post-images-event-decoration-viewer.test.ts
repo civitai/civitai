@@ -21,6 +21,9 @@ const { getAllImages, getAllImagesIndex } = vi.hoisted(() => ({
 vi.mock('~/server/services/model.service', () => ({
   getHeldGalleryLevel: async () => undefined,
   isModelGalleryWithheld: async () => false,
+  getGalleryPostIds: async (selector: { postIds?: number[] | null }) => ({
+    postIds: selector.postIds,
+  }),
 }));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),

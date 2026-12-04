@@ -10,6 +10,7 @@
 import { maxOrchestratorImageFileSize } from '~/server/common/constants';
 import { ENGINE_INPUT_IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { CONSUMER_BLOB_MAX_UPLOAD_BYTES } from '~/utils/consumer-blob-upload';
+import { isMp3 } from '~/shared/utils/mp3-magic-bytes';
 import {
   admitSaveBytes,
   saveBytesWindowHasRoom,
@@ -80,6 +81,12 @@ export type BlockMediaUploadInfo = {
   width?: number;
   height?: number;
   durationMs?: number;
+  /**
+   * An image kept as a private scanned row (`app-block-source-scanned-rows` on): its `Image` id,
+   * and whether its scan had finished. Absent on a blob.
+   */
+  imageId?: number;
+  ready?: boolean;
 };
 
 export type MediaUploadRequest = {
@@ -148,14 +155,6 @@ function isWebm(u8: Uint8Array): boolean {
   );
 }
 
-function isMp3(u8: Uint8Array): boolean {
-  if (ascii(u8, 0, 'ID3')) return true;
-  if (u8.length < 2 || u8[0] !== 0xff || (u8[1] & 0xe0) !== 0xe0) return false;
-  const layer = (u8[1] >> 1) & 0x03;
-  const version = (u8[1] >> 3) & 0x03;
-  return layer !== 0 && version !== 1;
-}
-
 /**
  * The content type `bytes` holds, judged by magic bytes only and only among the types `kind`
  * allows; `null` otherwise. WebM carries no audio/video marker in its header, so `kind` decides.
@@ -195,6 +194,24 @@ export function checkMediaFile(
 }
 
 /**
+ * The per-file checks on supplied bytes, shared by the single bytes upload and every item of a
+ * batch: the content (after the size cap, in `checkMediaFile`), then a declared `mimeType` against
+ * it. The caller has already checked the size cap where its own ordering needs it.
+ */
+export function checkMediaUploadBytes(req: {
+  kind: MediaUploadKind;
+  bytes: ArrayBuffer;
+  mimeType?: string;
+}): { ok: true; contentType: string } | { ok: false; error: string } {
+  const checked = checkMediaFile(req.kind, req.bytes.byteLength, req.bytes);
+  if (!checked.ok) return checked;
+  if (req.mimeType !== undefined && normaliseMimeType(req.mimeType) !== checked.contentType) {
+    return { ok: false, error: MEDIA_UPLOAD_MIME_MISMATCH_ERROR };
+  }
+  return checked;
+}
+
+/**
  * The bytes-mode admission decision, in the order that keeps each refusal accurate:
  *   1. the size cap FIRST, so an over-cap file is always too large, never `busy`;
  *   2. the window, non-recording, so a full window refuses before any sniffing;
@@ -219,11 +236,8 @@ export function processMediaUploadBytes(
   if (!saveBytesWindowHasRoom(recent, now, size, MEDIA_UPLOAD_WINDOW_LIMITS)) {
     return refuse(MEDIA_UPLOAD_BUSY_ERROR);
   }
-  const checked = checkMediaFile(req.kind, size, req.bytes);
+  const checked = checkMediaUploadBytes(req);
   if (!checked.ok) return refuse(checked.error);
-  if (req.mimeType !== undefined && normaliseMimeType(req.mimeType) !== checked.contentType) {
-    return refuse(MEDIA_UPLOAD_MIME_MISMATCH_ERROR);
-  }
   const admitted = admitSaveBytes(recent, now, size, MEDIA_UPLOAD_WINDOW_LIMITS);
   if (!admitted.ok) {
     return { result: { ok: false, error: MEDIA_UPLOAD_BUSY_ERROR }, recent: admitted.recent };

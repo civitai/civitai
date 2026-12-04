@@ -22,9 +22,20 @@ type Row = {
   createdAt: Date;
   nsfwLevel: number;
   textNsfw: boolean;
+  startingImageNsfwLevel: number;
   ingestion: CrucibleIngestionStatus;
   userId: number;
-  image: { ingestion: ImageIngestionStatus; nsfwLevel: number };
+  image: {
+    ingestion: ImageIngestionStatus;
+    nsfwLevel: number;
+    needsReview?: string | null;
+    tosViolation?: boolean;
+    modelRestricted?: boolean;
+    blockedFor?: string | null;
+    minor?: boolean;
+    acceptableMinor?: boolean;
+    poi?: boolean;
+  };
   takenDownAt: Date | null;
 };
 
@@ -36,11 +47,21 @@ const row = (id: number, overrides: Partial<Row> = {}): Row => ({
   createdAt: new Date(2026, 9, id),
   nsfwLevel: NsfwLevel.PG,
   textNsfw: false,
+  startingImageNsfwLevel: 0,
   ingestion: CrucibleIngestionStatus.Scanned,
   userId: 1,
-  image: { ingestion: ImageIngestionStatus.Scanned, nsfwLevel: NsfwLevel.PG },
   takenDownAt: null,
   ...overrides,
+  image: {
+    needsReview: null,
+    tosViolation: false,
+    modelRestricted: false,
+    blockedFor: null,
+    minor: false,
+    acceptableMinor: false,
+    poi: false,
+    ...(overrides.image ?? { ingestion: ImageIngestionStatus.Scanned, nsfwLevel: NsfwLevel.PG }),
+  },
 });
 
 /**
@@ -58,6 +79,12 @@ const matches = (value: Record<string, unknown>, where: Record<string, unknown>)
       if ('in' in op) return (op.in as unknown[]).includes(actual);
       if ('notIn' in op) return !(op.notIn as unknown[]).includes(actual);
       if ('has' in op) return (actual as unknown[]).includes(op.has);
+      if ('not' in op) return actual !== op.not;
+      if ('gt' in op || 'lt' in op)
+        return (
+          (op.gt === undefined || (actual as number) > (op.gt as number)) &&
+          (op.lt === undefined || (actual as number) < (op.lt as number))
+        );
       return matches(actual as Record<string, unknown>, op);
     }
     return actual === cond;
@@ -162,6 +189,26 @@ describe('Feed home block, crucibles entity', () => {
       { image: { ingestion: ImageIngestionStatus.Scanned, nsfwLevel: NsfwLevel.PG13 } },
     ],
     ['an R cover', { image: { ingestion: ImageIngestionStatus.Scanned, nsfwLevel: NsfwLevel.R } }],
+    [
+      'a cover in review',
+      {
+        image: {
+          ingestion: ImageIngestionStatus.Scanned,
+          nsfwLevel: NsfwLevel.PG,
+          needsReview: 'minor',
+        },
+      },
+    ],
+    [
+      'a ToS-violating cover',
+      {
+        image: {
+          ingestion: ImageIngestionStatus.Scanned,
+          nsfwLevel: NsfwLevel.PG,
+          tosViolation: true,
+        },
+      },
+    ],
     ['an R-only crucible', { nsfwLevel: NsfwLevel.R }],
     ['adult text', { textNsfw: true }],
   ] as const)('leaves out %s', async (_, overrides) => {
@@ -178,6 +225,16 @@ describe('Feed home block, crucibles entity', () => {
     ]);
 
     expect(await listedIds({ eventTag: 'halloween', browsingLevel: 'sfw' })).toEqual([1]);
+  });
+
+  it('hides a crucible none of whose usable starting images fit the viewer, and keeps one with none', async () => {
+    serve([
+      row(1),
+      row(2, { startingImageNsfwLevel: NsfwLevel.R }),
+      row(3, { startingImageNsfwLevel: NsfwLevel.PG | NsfwLevel.R }),
+    ]);
+
+    expect(await listedIds({ eventTag: 'halloween' })).toEqual([3, 1]);
   });
 
   // On the green site the crucible list also hides crucibles open to adult entries, whatever their

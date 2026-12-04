@@ -1,9 +1,9 @@
 import { Worker } from 'node:worker_threads';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { QuickJSWASMModule } from 'quickjs-emscripten-core';
+import type { QuickJSHandle, QuickJSWASMModule } from 'quickjs-emscripten-core';
 import { BACKSTOP_MS } from '../limits.ts';
 import { BackstopError, HookPool, PoolOverloadedError, WorkerCrashedError } from '../pool.ts';
-import { compileQuickJS, evaluateHookOn, instantiate } from '../sandbox.ts';
+import { compileQuickJS, disposeAll, evaluateHookOn, instantiate } from '../sandbox.ts';
 import { hookInputJson, waitFor } from '../test-support/fixtures.ts';
 
 /**
@@ -43,20 +43,18 @@ describe('allow and deny', () => {
 
   it('passes the input fields through unchanged', async () => {
     const input = hookInputJson({
-      op: 'increment',
+      op: 'delete',
       after: null,
-      tally: { kind: 'counter', name: 'likes', by: 5 },
       from: 'importer-app',
     });
     const { result } = await run(
-      'export default function check(i) { return { allow: false, reason: JSON.stringify([i.op, i.key, i.after, i.tally, i.doc.counters, i.viewer.userId, i.app.blockId, i.from]) }; }',
+      'export default function check(i) { return { allow: false, reason: JSON.stringify([i.op, i.key, i.after, i.tally, i.doc.version, i.viewer.userId, i.app.blockId, i.from]) }; }',
       { input }
     );
     expect(result).toEqual({
       allow: false,
       cause: 'denied',
-      reason:
-        '["increment","key-7f3a",null,{"kind":"counter","name":"likes","by":5},{"likes":3},4242,"app-storage-demo","importer-app"]',
+      reason: '["delete","key-7f3a",null,null,4,4242,"app-storage-demo","importer-app"]',
     });
   });
 });
@@ -764,5 +762,31 @@ describe('worker replacement and liveness', () => {
     } finally {
       await p.close();
     }
+  });
+});
+
+describe('disposeAll', () => {
+  // A stand-in handle: records its dispose, optionally throws from it.
+  const fake = (name: string, log: string[], opts: { alive?: boolean; throws?: boolean } = {}) =>
+    ({
+      alive: opts.alive ?? true,
+      dispose() {
+        log.push(name);
+        if (opts.throws) throw new Error('dispose failed');
+      },
+    } as unknown as QuickJSHandle);
+
+  it('disposes every live handle newest first and returns true', () => {
+    const log: string[] = [];
+    const handles = [fake('a', log), fake('b', log, { alive: false }), fake('c', log)];
+    expect(disposeAll(handles)).toBe(true);
+    expect(log).toEqual(['c', 'a']);
+  });
+
+  it('returns false when one dispose throws, and still disposes the rest', () => {
+    const log: string[] = [];
+    const handles = [fake('a', log), fake('b', log, { throws: true }), fake('c', log)];
+    expect(disposeAll(handles)).toBe(false);
+    expect(log).toEqual(['c', 'b', 'a']);
   });
 });

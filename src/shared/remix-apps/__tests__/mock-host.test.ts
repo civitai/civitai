@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dryRunRemixApp, remixOptionEffects } from '~/shared/remix-apps/mock-host';
 import type { RemixAsk } from '~/shared/remix-apps/define';
 import { compileRemixApp } from '~/shared/remix-apps/compile';
+import { replayRemixApp, type RemixReplayer } from '~/shared/remix-apps/replay';
 import { SEED_REMIX_APPS } from '~/shared/remix-apps/seed';
 import { CODE_REMIX_APPS, pickOfFour } from '~/shared/remix-apps/system-apps';
 
@@ -37,6 +38,16 @@ describe('dryRunRemixApp', () => {
     expect(upscale.request).toEqual({ kind: 'upscale', image: takes.result.images[2], scale: 2 });
     expect(outputs).toEqual(upscale.result.images);
   });
+
+  it('stops an app that runs past its step cap', async () => {
+    // Pick of four takes four steps; a cap of three stops it before the upscale.
+    await expect(
+      dryRunRemixApp(pickOfFour, source, {
+        answer: (spec) => (spec.kind === 'pick' ? 2 : 'upscale'),
+        maxSteps: 3,
+      })
+    ).rejects.toThrow('pick-of-four ran more than 3 steps');
+  });
 });
 
 describe('remixOptionEffects', () => {
@@ -55,7 +66,8 @@ describe('remixOptionEffects', () => {
     if (choice.type !== 'ask' || choice.spec.kind !== 'choice') throw new Error('not a choice');
     const picked = trace[0].type === 'workflow' ? trace[0].result.images[1] : undefined;
 
-    expect(await remixOptionEffects(pickOfFour, source, log, choice.spec)).toEqual([
+    const replay: RemixReplayer = (s, l) => replayRemixApp(pickOfFour, s, l);
+    expect(await remixOptionEffects(replay, source, log, choice.spec)).toEqual([
       {
         value: 'upscale',
         next: { type: 'workflow', request: { kind: 'upscale', image: picked, scale: 2 } },

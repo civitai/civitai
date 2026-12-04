@@ -3,6 +3,7 @@ import { freshPglite } from '../../../test/pglite';
 import {
   DEFERRED_BLOCK_EFFECT_TABLE_SQL,
   SET_ASIDE_TABLE_SQL,
+  TEXT_SCAN_HOLD_TABLE_SQL,
 } from '../../../test/held-image-tables';
 import { Kysely } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -49,8 +50,12 @@ const { acceptImage, closedAppellants, resolveImageAppeal } = await import(
 
 // Stand-ins cut to the columns the two resolve paths touch.
 const SCHEMA = `
+CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "Image" (
-  "id" INTEGER PRIMARY KEY,
+  "id" INTEGER PRIMARY KEY, type text NOT NULL DEFAULT 'image',
+  "userId" INTEGER,
   "needsReview" TEXT,
   "blockedFor" TEXT,
   "ingestion" TEXT,
@@ -61,10 +66,12 @@ CREATE TABLE "Image" (
   "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE
 );
 ${SET_ASIDE_TABLE_SQL}
+${TEXT_SCAN_HOLD_TABLE_SQL}
 ${DEFERRED_BLOCK_EFFECT_TABLE_SQL}
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
-CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER);
-CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "email" TEXT, "username" TEXT);
+CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,
+  PRIMARY KEY ("entityType", "entityId", "type"));
+CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "email" TEXT, "username" TEXT, "deletedAt" TIMESTAMP(3));
 CREATE TABLE "Appeal" (
   "id" SERIAL PRIMARY KEY,
   "userId" INTEGER NOT NULL,
@@ -79,7 +86,11 @@ CREATE TABLE "Appeal" (
   "buzzTransactionId" TEXT,
   "entityRemovedAt" TIMESTAMP(3)
 );
-CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
+-- Rates a restored image as its tags would: an untagged one would go back to the scanner.
+CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$
+  UPDATE "Image" SET "nsfwLevel" = 1
+  WHERE id = ANY(ids) AND NOT "nsfwLevelLocked" AND "ingestion" = 'Scanned' AND "blockedFor" IS NULL;
+$$;
 `;
 
 const IMAGE_ID = 41;
@@ -131,6 +142,7 @@ const appealLabels = async () =>
 describe('the ruling reason', () => {
   it('is written to the appeal it closes, with the note', async () => {
     await resolveImageAppeal({
+      csamReview: true,
       imageId: IMAGE_ID,
       status: 'Rejected',
       resolvedReason: 'other',
@@ -147,6 +159,7 @@ describe('the ruling reason', () => {
     await db.query(`UPDATE "Appeal" SET "status" = 'Approved', "resolvedReason" = 'misclassified'`);
 
     await resolveImageAppeal({
+      csamReview: true,
       imageId: IMAGE_ID,
       status: 'Rejected',
       resolvedReason: 'violation-confirmed',
@@ -164,6 +177,7 @@ describe('resolving one appeal twice at once', () => {
   it('resolveImageAppeal refunds the fee once', async () => {
     const approve = () =>
       resolveImageAppeal({
+        csamReview: true,
         imageId: IMAGE_ID,
         status: 'Approved',
         resolvedReason: 'misclassified',
@@ -182,7 +196,7 @@ describe('resolving one appeal twice at once', () => {
   });
 
   it('acceptImage refunds the fee once', async () => {
-    const accept = () => acceptImage({ imageId: IMAGE_ID, userId: 2 });
+    const accept = () => acceptImage({ csamReview: true, imageId: IMAGE_ID, userId: 2 });
 
     const closed = await Promise.all([accept(), accept()]);
 
@@ -197,6 +211,7 @@ describe('resolving one appeal twice at once', () => {
     await db.query(`UPDATE "Appeal" SET "status" = 'Rejected'`);
 
     const closed = await resolveImageAppeal({
+      csamReview: true,
       imageId: IMAGE_ID,
       status: 'Approved',
       resolvedReason: 'misclassified',
@@ -219,6 +234,7 @@ describe('resolving one appeal twice at once', () => {
     await db.query(`UPDATE "Image" SET "needsReview" = 'minor'`);
 
     await resolveImageAppeal({
+      csamReview: true,
       imageId: IMAGE_ID,
       status: 'Approved',
       resolvedReason: 'misclassified',
@@ -237,6 +253,7 @@ describe('resolving one appeal twice at once', () => {
     await db.query(`UPDATE "Appeal" SET "entityRemovedAt" = now()`);
 
     const closed = await resolveImageAppeal({
+      csamReview: true,
       imageId: IMAGE_ID,
       status: 'Approved',
       resolvedReason: 'false-positive',

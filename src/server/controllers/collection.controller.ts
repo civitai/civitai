@@ -1,3 +1,7 @@
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
+import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
+import { readCollectionForViewer } from '~/server/services/collection-viewer';
+import { omit } from 'lodash-es';
 import { TRPCError } from '@trpc/server';
 import { coverageAudience } from '~/server/services/generation/coverage-source';
 import { constants } from '~/server/common/constants';
@@ -6,6 +10,9 @@ import { logToAxiom } from '~/server/logging/client';
 import { contentRestriction } from '~/server/common/content-restriction';
 import { OnboardingSteps } from '~/server/common/enums';
 import { isAccountMuted } from '~/server/services/account-standing.service';
+import type { FolderWriteAccess } from '~/server/services/profile-folder-guard';
+import { earnsCollectCredit } from '~/server/services/profile-folder-guard';
+import { saveItemCredit } from '~/server/services/collect-credit';
 import { Flags } from '~/shared/utils/flags';
 import { collectedContentReward, firstDailyPostReward } from '~/server/rewards';
 import type { GetByIdInput, UserPreferencesInput } from '~/server/schema/base.schema';
@@ -31,6 +38,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   addContributorToCollection,
@@ -53,6 +61,7 @@ import {
   getUserCollectionPermissionsByIds,
   getUserCollectionsWithPermissions,
   removeCollectionItem,
+  removeCollectionItems,
   removeContributorFromCollection,
   saveItemInCollections,
   setCollectionArchived,
@@ -65,20 +74,26 @@ import {
 } from '~/server/services/collection.service';
 import {
   getServableCoverCollectionIds,
+  isCoverWithinBrowsingLevel,
   withServableCovers,
 } from '~/server/services/collection-cover-visibility';
 import { enableCollectionYoutubeSupport } from '~/server/services/collection-youtube.service';
 import type { Collaborator } from '~/server/services/collection-collaborator.service';
 import { getCollectionRoster } from '~/server/services/collection-collaborator.service';
-import { setModelShowcaseCollection } from '~/server/services/model.service';
+import { clearModelShowcaseAfterRemoval } from '~/server/services/model.service';
 import { addPostImage, createPost, deletePost } from '~/server/services/post.service';
 import { createPostOwnerCheck } from '~/server/services/image.service';
 import {
   throwAuthorizationError,
+  throwBadRequestError,
   throwDbError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
-import { requestServableLevels } from '~/server/utils/browsing-level';
+import { relatedPostsBrowsingLevel, requestServableLevels } from '~/server/utils/browsing-level';
+import {
+  getRequestImageFilter,
+  isCoverShownByBrowsingRules,
+} from '~/server/services/blocked-browsing-tags.service';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { updateEntityMetric } from '~/server/utils/metric-helpers';
 import { DEFAULT_PAGE_SIZE } from '~/server/utils/pagination-helpers';
@@ -90,6 +105,7 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { isDefined } from '~/utils/type-guards';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbRead } from '../db/client';
 
 export const getAllCollectionsInfiniteHandler = async ({
@@ -113,15 +129,24 @@ export const getAllCollectionsInfiniteHandler = async ({
         userId: true,
         user: { select: userWithCosmeticsSelect },
         nsfwLevel: true,
-        image: { select: imageSelect },
+        image: { select: { ...imageSelect, tosViolation: true, poi: true, minor: true } },
         mode: true,
         createdAt: true,
         metadata: true,
       },
-      user: ctx.user,
+      user: ctx.user && { ...ctx.user, isModerator: credentialViews(ctx).asModerator },
     });
+    const browsingLevel = relatedPostsBrowsingLevel(ctx, input.browsingLevel);
+    const showsImage = await getRequestImageFilter(ctx, input.browsingLevel);
     // A cover the viewer may not see falls through to the item covers below.
-    const items = await withServableCovers(rows, ctx.user);
+    const coverViewer = credentialViews(ctx).asOwner ? ctx.user : undefined;
+    const items = (await withServableCovers(rows, coverViewer)).map((row) =>
+      row.image &&
+      (!isCoverWithinBrowsingLevel(row.image, browsingLevel) ||
+        !showsImage({ ...row.image, tags: row.image.tags.map((t) => t.tag) }))
+        ? { ...row, image: null }
+        : row
+    );
 
     let nextCursor: number | undefined;
     if (items.length > input.limit) {
@@ -134,6 +159,9 @@ export const getAllCollectionsInfiniteHandler = async ({
     const collectionImages = await getCollectionCoverImages({
       collectionIds: collectionRequiringImages,
       imagesPerCollection: 10, // Some fallbacks
+      browsingLevel,
+      showsImage,
+      viewer: ctx.user && { ...ctx.user, isModerator: credentialViews(ctx).asModerator },
     });
 
     // Get Item Counts
@@ -163,11 +191,14 @@ export const getAllCollectionsInfiniteHandler = async ({
             contributors: contributorCounts[item.id] ?? 0,
           },
           image: item.image
-            ? {
-                ...item.image,
-                meta: item.image.meta as ImageMetaProps | null,
-                tags: item.image.tags.map((t) => t.tag),
-              }
+            ? imageForViewer(
+                {
+                  ...omit(item.image, 'tosViolation'),
+                  meta: item.image.meta as ImageMetaProps | null,
+                  tags: item.image.tags.map((t) => t.tag),
+                },
+                false
+              )
             : null,
           images: collectionImageItems.map((ci) => ci.image).filter(isDefined) ?? [],
           srcs: collectionImageItems.map((ci) => ci.src).filter(isDefined) ?? [],
@@ -200,6 +231,7 @@ export const getAllUserCollectionsHandler = async ({
         ? getPendingCollectionReviewCounts({
             userId: user.id,
             levels: requestServableLevels(ctx),
+            views: credentialViews(ctx),
           }).catch(() => ({
             total: 0,
             byCollection: {} as Record<number, number>,
@@ -207,9 +239,15 @@ export const getAllUserCollectionsHandler = async ({
         : undefined,
     ]);
 
-    if (!counts) return collections;
+    // The cover carries only the fields its client uses; the blocks route reads the service.
+    const clientCollections = collections.map(({ image, ...collection }) => {
+      if (!image) return { ...collection, image };
+      const { poi, minor, acceptableMinor, tosViolation, ...cover } = image;
+      return { ...collection, image: imageForViewer(cover, false) };
+    });
+    if (!counts) return clientCollections;
 
-    return collections.map((collection) => ({
+    return clientCollections.map((collection) => ({
       ...collection,
       pendingReviewCount: counts.byCollection[collection.id] ?? 0,
     }));
@@ -225,20 +263,11 @@ export const getCollectionByIdHandler = async ({
   ctx: Context;
   input: GetByIdInput;
 }) => {
-  const { user } = ctx;
-
   try {
-    const permissions = await getUserCollectionPermissionsById({
-      ...input,
-      userId: user?.id,
-      isModerator: user?.isModerator,
-    });
+    const { permissions, collection } = await readCollectionForViewer(ctx, input.id);
 
-    // If the user has 0 permission over this collection, they have no business asking for it.
-    // Unlike item reads (`canReadCollectionItems`), write (not writeReview) counts here: this returns
-    // metadata, not items.
     // The flags go back empty, as for a missing id, so the answer does not describe the collection.
-    if (!permissions.read && !permissions.write && !permissions.manage) {
+    if (!collection) {
       return {
         collection: null,
         permissions: createEmptyPermissions(input.id),
@@ -248,7 +277,7 @@ export const getCollectionByIdHandler = async ({
       };
     }
 
-    const collection = await getCollectionById({ input, viewer: ctx.user });
+    const coverShown = await isCoverShownByBrowsingRules(collection.image, ctx);
 
     // The catch covers the roster read alone — the reads above must still surface — because
     // getById backs the whole detail page and every other useCollection consumer.
@@ -260,7 +289,7 @@ export const getCollectionByIdHandler = async ({
             message: error instanceof Error ? error.message : String(error),
             stack: error instanceof Error ? error.stack : undefined,
             collectionId: input.id,
-          }).catch(() => undefined);
+          });
           return [] as Collaborator[];
         })
       : [];
@@ -270,19 +299,31 @@ export const getCollectionByIdHandler = async ({
     // value is still right once the manager has cleared them. Not for a restricted region, where
     // civitai.red would hide the same items.
     const pointToRed = ctx.features.isGreen && !!ctx.req && !isRegionRestricted(getRegion(ctx.req));
-    const [pendingReviewCount, allLevelsPendingReviewCount] = permissions.manage
-      ? await Promise.all([
-          getPendingReviewCount(collection.id, requestServableLevels(ctx)),
-          pointToRed ? getPendingReviewCount(collection.id, allBrowsingLevelsFlag) : 0,
-        ])
-      : [0, 0];
+    const reviewViewer = ctx.user && { id: ctx.user.id, ...credentialViews(ctx) };
+    const [pendingReviewCount, allLevelsPendingReviewCount] =
+      permissions.manage && reviewViewer
+        ? await Promise.all([
+            getPendingReviewCount(collection.id, requestServableLevels(ctx), reviewViewer),
+            pointToRed
+              ? getPendingReviewCount(collection.id, allBrowsingLevelsFlag, reviewViewer)
+              : 0,
+          ])
+        : [0, 0];
     const redPendingReviewCount = pointToRed
       ? Math.max(0, allLevelsPendingReviewCount - pendingReviewCount)
       : 0;
 
     return {
       // Only an editor needs to know a cover is stored but hidden from them.
-      collection: { ...collection, coverHidden: permissions.manage && collection.coverHidden },
+      collection: {
+        ...collection,
+        // The header's review badge moderates from the raw state.
+        image:
+          coverShown && collection.image
+            ? imageForViewer(collection.image, credentialViews(ctx).asModerator)
+            : null,
+        coverHidden: permissions.manage && (collection.coverHidden || !coverShown),
+      },
       permissions,
       collaborators,
       pendingReviewCount,
@@ -293,6 +334,11 @@ export const getCollectionByIdHandler = async ({
     throw throwDbError(error);
   }
 };
+
+const folderAccessFrom = (ctx: ProtectedContext): FolderWriteAccess => ({
+  foldersEnabled: !!ctx.features.profileFolders,
+  session: { muted: ctx.user.muted, mutedAt: ctx.user.mutedAt },
+});
 
 export const saveItemHandler = async ({
   ctx,
@@ -308,42 +354,49 @@ export const saveItemHandler = async ({
         ...input,
         userId: user.id,
         isModerator: user.isModerator,
+        csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
+        folderAccess: folderAccessFrom(ctx),
+        ownerView: credentialViews(ctx).asOwner,
       },
     });
+    const credited = await earnsCollectCredit({
+      collectionIds: [
+        ...input.collections.map((c) => c.collectionId),
+        ...(input.removeFromCollectionIds ?? []),
+      ],
+      foldersEnabled: !!ctx.features.profileFolders,
+    });
 
-    if (status === 'added' && input.type) {
-      const entityId = [input.articleId, input.modelId, input.postId, input.imageId].find(
-        isDefined
+    const credit = saveItemCredit({
+      credited,
+      status,
+      type: input.type,
+      entityId: [input.articleId, input.modelId, input.postId, input.imageId].find(isDefined),
+      imageId: input.imageId,
+    });
+    if (credit.rewardEntityId && input.type)
+      await collectedContentReward.apply(
+        { collectorId: user.id, entityType: input.type, entityId: credit.rewardEntityId },
+        { ip }
       );
 
-      if (entityId) {
-        await collectedContentReward.apply(
-          { collectorId: user.id, entityType: input.type, entityId },
-          { ip }
-        );
-      }
-    }
-
     // nb: this will count in review / rejected additions
-    if (input.type === 'Image' && !!input.imageId) {
+    if (credit.imageMetric && input.imageId)
       await updateEntityMetric({
         ctx,
         entityType: 'Image',
         entityId: input.imageId,
         metricType: 'Collection',
-        amount: status === 'added' ? 1 : -1,
+        amount: credit.imageMetric,
       });
-    }
 
-    // Remove collection from model showcase if removed
-    if (input.type === 'Model' && status === 'removed' && input.modelId) {
+    if (input.type === 'Model' && input.modelId && input.removeFromCollectionIds?.length) {
       // letting this run in the background to avoid blocking the response
-      setModelShowcaseCollection({
-        id: input.modelId,
-        collectionId: null,
-        userId: user.id,
-        isModerator: user.isModerator,
+      clearModelShowcaseAfterRemoval({
+        modelId: input.modelId,
+        collectionIds: input.removeFromCollectionIds,
       }).catch((error) =>
         logToAxiom({
           name: 'remove-model-showcase-collection',
@@ -354,17 +407,10 @@ export const saveItemHandler = async ({
     }
 
     // Check ownership if only one collection is being modified
-    const [itemId] = [
-      input.articleId,
-      input.modelId,
-      input.postId,
-      input.imageId,
-      input.model3dId,
-    ].filter(isDefined);
     if (input.collections.length === 1) {
       const [collection] = input.collections;
       const isOwner = await checkUserOwnsCollectionAndItem({
-        itemId,
+        item: input,
         userId: user.id,
         collectionId: collection.collectionId,
       });
@@ -400,12 +446,20 @@ export const bulkSaveItemsHandler = async ({
         ...input,
         userId,
         isModerator,
+        csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
+        folderAccess: folderAccessFrom(ctx),
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });
 
-    for (const imgId of resp.imageIds) {
+    const credited = await earnsCollectCredit({
+      collectionIds: [input.collectionId],
+      foldersEnabled: !!ctx.features.profileFolders,
+    });
+    for (const imgId of credited ? resp.imageIds : []) {
       await updateEntityMetric({
         ctx,
         entityType: 'Image',
@@ -437,19 +491,17 @@ export const upsertCollectionHandler = async ({
         ...input,
         userId: user.id,
         isModerator: user.isModerator,
-        isMember: !!user.tier && user.tier !== 'free',
+        asModerator: actsAsModerator(ctx),
+        isMember: isMemberSessionTier(user.tier),
+        canUseMusic: ctx.features?.music,
+        ownerView: credentialViews(ctx).asOwner,
       },
+      // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
+      coverViewer: credentialViews(ctx).asOwner ? undefined : {},
     });
 
-    const [itemId] = [
-      input.articleId,
-      input.modelId,
-      input.postId,
-      input.imageId,
-      input.model3dId,
-    ].filter(isDefined);
     const isOwner = await checkUserOwnsCollectionAndItem({
-      itemId,
+      item: input,
       userId: user.id,
       collectionId: collection.id,
     });
@@ -489,7 +541,14 @@ export const updateCollectionCoverImageHandler = async ({
 
   try {
     const collection = await updateCollectionCoverImage({
-      input: { ...input, userId: user.id, isModerator: user.isModerator },
+      input: {
+        ...input,
+        userId: user.id,
+        isModerator: user.isModerator,
+        asModerator: actsAsModerator(ctx),
+        canUseMusic: ctx.features?.music,
+        ownerView: credentialViews(ctx).asOwner,
+      },
     });
 
     return collection;
@@ -609,6 +668,7 @@ export const collectionItemsInfiniteHandler = async ({
     user: ctx.user,
     coverage: await coverageAudience(ctx.user ?? undefined),
     requireRead: true,
+    ...credentialViews(ctx),
   });
 
   return {
@@ -642,6 +702,7 @@ export const updateCollectionItemsStatusHandler = async ({
       input,
       userId: ctx.user.id,
       isModerator: ctx.user.isModerator,
+      csamReview: !!ctx.features?.csamReports,
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -738,14 +799,18 @@ export const addSimpleImagePostHandler = async ({
       }
     } catch (error) {
       // The refusal is what the user needs to see; a failed cleanup must not replace it.
-      await deletePost({ id: post.id, isModerator }).catch((rollbackError) =>
+      await deletePost({
+        id: post.id,
+        isModerator,
+        actor: { system: 'add-simple-image-post-rollback' },
+      }).catch((rollbackError) =>
         logToAxiom({
           type: 'error',
           name: 'add-simple-image-post-rollback-failed',
           message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
           postId: post.id,
           collectionId,
-        }).catch(() => undefined)
+        })
       );
       throw error;
     }
@@ -756,7 +821,10 @@ export const addSimpleImagePostHandler = async ({
         imageIds,
         userId,
         isModerator,
+        csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });
@@ -773,7 +841,7 @@ export const addSimpleImagePostHandler = async ({
           message: error instanceof Error ? error.message : String(error),
           postId: post.id,
           collectionId,
-        }).catch(() => undefined)
+        })
       );
     }
 
@@ -846,12 +914,17 @@ export const removeCollectionItemHandler = async ({
   ctx: ProtectedContext;
 }) => {
   const { user } = ctx;
+  const { itemId, itemIds, ...others } = input;
+  const args = {
+    ...others,
+    userId: user.id,
+    isModerator: user.isModerator,
+    folderAccess: folderAccessFrom(ctx),
+  };
   try {
-    return await removeCollectionItem({
-      ...input,
-      userId: user.id,
-      isModerator: user.isModerator,
-    });
+    if (itemId != null) return await removeCollectionItem({ ...args, itemId });
+    if (!itemIds?.length) throw throwBadRequestError('Pass itemId or itemIds');
+    return await removeCollectionItems({ ...args, itemIds });
   } catch (error) {
     throw throwDbError(error);
   }
@@ -906,7 +979,12 @@ export const setCollectionItemNsfwLevelHandler = async ({
     if (!permissions.manage)
       throw throwAuthorizationError('You do not have permission to manage this collection.');
 
-    return await setCollectionItemNsfwLevel({ ...input, userId: user.id });
+    return await setCollectionItemNsfwLevel({
+      ...input,
+      userId: user.id,
+      isModerator: user.isModerator,
+      csamReview: !!ctx.features?.csamReports,
+    });
   } catch (error) {
     throw throwDbError(error);
   }

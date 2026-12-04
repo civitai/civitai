@@ -1,3 +1,4 @@
+import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import { IconInfoCircle } from '@tabler/icons-react';
 import { ImageBuzzTip, Reactions } from '~/components/Reaction/Reactions';
 import { useImagesContext } from '~/components/Image/Providers/ImagesProvider';
@@ -6,6 +7,7 @@ import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { ImageMetaPopover2 } from '~/components/Image/Meta/ImageMetaPopover';
 import { DurationBadge } from '~/components/DurationBadge/DurationBadge';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
+import type { AspectRatioImageCardProps } from '~/components/CardTemplates/AspectRatioImageCard';
 import { CardRemixButton } from '~/components/Image/Remix/CardRemixButton';
 import { MoreLikeThisButton } from '~/components/Image/MoreLikeThisButton';
 import { REMIX_FRAME } from '~/components/RemixGallery/remix-card-state';
@@ -15,7 +17,7 @@ import { CardStickerOverlay } from '~/components/Sticker/CardStickerOverlay';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { StickerPlacementCardBadge } from '~/components/Sticker/StickerPlacementCardBadge';
 import { HatTurfBadge } from '~/components/HatTurf/HatTurfBadge';
-import { HatTurfButton } from '~/components/HatTurf/HatTurfButton';
+import { HatButton } from '~/components/HatTurf/HatButton';
 import { HatTurfCardProvider } from '~/components/HatTurf/HatTurfCardProvider';
 import { HatTurfLayer } from '~/components/HatTurf/HatTurfLayer';
 import { useReactionNudgeClass } from '~/components/HatTurf/reaction-nudge';
@@ -32,7 +34,7 @@ export function ImageCard(props: Props) {
   );
 }
 
-function ImageCardContent({ data, hideCreator }: Props) {
+function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth, playInPlace }: Props) {
   const { getImages, ...context } = useImagesContext();
   const features = useFeatureFlags();
   // Called unconditionally: inside the `??` below it would sit after a
@@ -42,6 +44,9 @@ function ImageCardContent({ data, hideCreator }: Props) {
   return (
     <AspectRatioImageCard
       image={data}
+      aspectRatio={aspectRatio}
+      mediaWidth={mediaWidth}
+      playInPlace={playInPlace}
       // The owner's own cosmetic wins; the remix frame is only a fallback.
       cosmetic={data.cosmetic?.data ?? (remix.any ? REMIX_FRAME : undefined)}
       eventDecoration={data.eventDecoration?.data}
@@ -87,6 +92,7 @@ function ImageCardContent({ data, hideCreator }: Props) {
                 avatar: cardClasses.creatorAvatar,
                 namePill: cardClasses.creatorPill,
                 namePillPlate: cardClasses.creatorPillPlate,
+                badge: cardClasses.creatorBadge,
               }}
             />
           )}
@@ -115,13 +121,7 @@ function ImageCardActionRow({ data }: { data: ImagesInfiniteModel }) {
           entityType="image"
           reactions={data.reactions}
           metricsUnknown={data.stats?.statsUnknown}
-          metrics={{
-            likeCount: data.stats?.likeCountAllTime,
-            dislikeCount: data.stats?.dislikeCountAllTime,
-            heartCount: data.stats?.heartCountAllTime,
-            laughCount: data.stats?.laughCountAllTime,
-            cryCount: data.stats?.cryCountAllTime,
-          }}
+          metrics={imageStatsToReactionMetrics(data.stats)}
           targetUserId={data.user.id}
           abbreviate
           disableBuzzTip
@@ -139,7 +139,7 @@ function ImageCardActionRow({ data }: { data: ImagesInfiniteModel }) {
         )}
         <div className={cardClasses.tipEnd}>
           {features.stickerPlacement && <StickerPlacementCardBadge imageId={data.id} />}
-          <HatTurfButton imageId={data.id} />
+          <HatButton imageId={data.id} />
           {hasMetaButton && (
             <ImageMetaPopover2 imageId={data.id} type={data.type}>
               <ThemeIcon className={cardClasses.infoChip} variant="light">
@@ -157,4 +157,8 @@ type Props = {
   data: ImagesInfiniteModel;
   /** For a gallery of one creator's images (their own profile), where the name repeats on every card. */
   hideCreator?: boolean;
+  aspectRatio?: AspectRatioImageCardProps<'imageDetail'>['aspectRatio'];
+  mediaWidth?: number;
+  /** A video plays inside the card instead of opening the viewer: an article embed. */
+  playInPlace?: boolean;
 };

@@ -23,8 +23,9 @@ interface BlockHostProps {
  * without a structural refactor.
  *
  * Why the correction matters rather than being pedantry: `internal`/`verified`
- * tiers get `allow-same-origin` (`intersectSandbox`), so such a frame runs at a
- * REAL origin with cookies. Anyone reasoning about what a link, a popup or a
+ * tiers get `allow-same-origin` (`mayGrantSameOrigin`, on an app-frame host), so
+ * such a frame runs at a REAL origin with cookies; with the
+ * `appBlocksSameOriginFrames` flag on, so does an unverified one on its app host. Anyone reasoning about what a link, a popup or a
  * postMessage transport can do in a block frame gets the opposite answer for
  * those 3 rows, and the retracted sentence said there were none.
  */
@@ -47,6 +48,12 @@ export function BlockHost({ blockInstall, slotContext }: BlockHostProps) {
     needsConsent,
     domain,
     maxBrowsingLevel,
+    // The mint's per-viewer narrowing of `maxBrowsingLevel` — the same value the
+    // page host forwards. Without it BLOCK_INIT omits `effectiveBrowsingLevel` and
+    // the SDK falls back to the DOMAIN ceiling, so on a mature-capable domain a
+    // viewer with mature content off is described to the block as permitting it.
+    effectiveBrowsingLevel,
+    viewerImage,
     refresh,
   } = useBlockToken(blockInstall, slotContext);
 
@@ -114,6 +121,8 @@ export function BlockHost({ blockInstall, slotContext }: BlockHostProps) {
       needsConsent={needsConsent}
       domain={domain}
       maxBrowsingLevel={maxBrowsingLevel}
+      effectiveBrowsingLevel={effectiveBrowsingLevel}
+      viewerImage={viewerImage}
       onConsentGranted={() => {
         void refresh();
       }}

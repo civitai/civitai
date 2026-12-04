@@ -24,7 +24,6 @@ import { useContainerSmallerThan } from '~/components/ContainerProvider/useConta
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useDomainColor } from '~/hooks/useDomainColor';
 import type { ChatDmPolicy, UserSettingsChat } from '~/server/schema/chat.schema';
 import { DEFAULT_CHAT_SETTINGS } from '~/server/schema/chat.schema';
 import type { ChatLayoutSlug } from '~/shared/constants/chat-layout';
@@ -91,7 +90,6 @@ export function ChatSettings() {
   const currentUser = useCurrentUser();
   const queryUtils = trpc.useUtils();
   const isMobile = useContainerSmallerThan(700);
-  const domainColor = useDomainColor();
   const existingChatId = useChatStore((state) => state.existingChatId);
   const settingsScope = useChatStore((state) => state.settingsScope);
 
@@ -249,11 +247,7 @@ export function ChatSettings() {
               </SettingsGroup>
             </>
           ) : (
-            <GlobalChatSettings
-              settings={settings}
-              update={update}
-              showBadWords={domainColor !== 'green'}
-            />
+            <GlobalChatSettings settings={settings} update={update} />
           )}
         </Stack>
       </ScrollArea>
@@ -264,11 +258,9 @@ export function ChatSettings() {
 function GlobalChatSettings({
   settings,
   update,
-  showBadWords,
 }: {
   settings: UserSettingsChat;
   update: (input: UserSettingsChat) => void;
-  showBadWords: boolean;
 }) {
   return (
     <>
@@ -304,14 +296,12 @@ function GlobalChatSettings({
           checked={settings.holdNewAccounts ?? false}
           onChange={(checked) => update({ holdNewAccounts: checked })}
         />
-        {showBadWords && (
-          <SettingsSwitch
-            label="Hide offensive words"
-            description="Blurs flagged words in messages until you tap them."
-            checked={settings.replaceBadWords ?? false}
-            onChange={(checked) => update({ replaceBadWords: checked })}
-          />
-        )}
+        <SettingsSwitch
+          label="Hide offensive words"
+          description="Blurs flagged words in messages until you tap them."
+          checked={settings.replaceBadWords ?? false}
+          onChange={(checked) => update({ replaceBadWords: checked })}
+        />
       </SettingsGroup>
 
       <SettingsGroup title="Appearance">

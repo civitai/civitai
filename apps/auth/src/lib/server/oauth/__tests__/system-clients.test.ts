@@ -7,21 +7,40 @@ import { TokenScope } from '@civitai/auth/token-scope';
  */
 
 const h = vi.hoisted(() => ({
-  // Every write: the table, the values set, and each `.where` as [column, op, value].
+  // Every write: the table, the values set, and each `.where` as [column, op, value]; a text[] comparison
+  // (textArrayEquals) is recorded as [column, '= text[]', values].
   writes: [] as Array<{ table: string; values: unknown; wheres: unknown[][] }>,
   updateResult: { id: 'c1' } as unknown,
   // The row a select finds (moveClientToSystem reads the app first; updateSystemClient after a refusal).
   client: undefined as unknown,
 }));
 
-vi.mock('$lib/server/db/db', () => {
+vi.mock('$lib/server/db/db', async () => {
+  const { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } =
+    await import('kysely');
+  const compiler = new Kysely<never>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (k) => new PostgresIntrospector(k),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  });
+  const asWhere = (args: unknown[]): unknown[] => {
+    if (args.length !== 1) return args;
+    const { sql, parameters } = (
+      args[0] as { compile: (db: unknown) => { sql: string; parameters: unknown[] } }
+    ).compile(compiler);
+    const column = /^"(\w+)" = \$1::text\[\]$/.exec(sql)?.[1];
+    return column ? [column, '= text[]', parameters[0]] : [sql, parameters];
+  };
   const writer = (table: string) => {
     const w = { table, values: undefined as unknown, wheres: [] as unknown[][] };
     h.writes.push(w);
     const qb: Record<string, unknown> = {};
     qb.values = (v: unknown) => ((w.values = v), qb);
     qb.set = (v: unknown) => ((w.values = v), qb);
-    qb.where = (...args: unknown[]) => (w.wheres.push(args), qb);
+    qb.where = (...args: unknown[]) => (w.wheres.push(asWhere(args)), qb);
     qb.returning = () => qb;
     qb.execute = async () => [];
     qb.executeTakeFirst = async () => h.updateResult;
@@ -44,7 +63,9 @@ vi.mock('@civitai/auth/secret-hash', () => ({
 
 import {
   SYSTEM_USER_ID,
+  createServiceClient,
   createSystemClient,
+  rotateServiceSecret,
   moveClientToSystem,
   parseSystemClientInput,
   updateSystemClient,
@@ -134,6 +155,58 @@ describe('createSystemClient', () => {
   });
 });
 
+describe('service clients', () => {
+  it('registers a system-owned client holding only the service grant, storing only the secret hash', async () => {
+    const { clientId, clientSecret } = await createServiceClient('Image cacher', 1);
+    expect(clientSecret).toBe('the-secret');
+    expect(clientId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    expect(h.writes[0]).toEqual({
+      table: 'OauthClient',
+      wheres: [],
+      values: {
+        id: clientId,
+        secret: 'hash:the-secret',
+        name: 'Image cacher',
+        description: '',
+        redirectUris: [],
+        allowedOrigins: [],
+        grants: ['urn:civitai:grant:service'],
+        isConfidential: true,
+        // The bigint column, written as its decimal string.
+        allowedScopes: '1',
+        userId: SYSTEM_USER_ID,
+        isVerified: true,
+      },
+    });
+    expect(vi.mocked(logOAuthEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'client.created', userId: 1, clientId })
+    );
+  });
+
+  it('rotates the secret of a service client only, and logs it', async () => {
+    expect(await rotateServiceSecret('svc-1', 1)).toEqual({ clientSecret: 'the-secret' });
+    expect(h.writes[0].values).toEqual({ secret: 'hash:the-secret' });
+    expect(h.writes[0].wheres).toEqual(
+      expect.arrayContaining([
+        ['id', '=', 'svc-1'],
+        ['userId', '=', SYSTEM_USER_ID],
+        ['grants', '= text[]', ['urn:civitai:grant:service']],
+      ])
+    );
+    expect(vi.mocked(logOAuthEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'client.secret_rotated', userId: 1, clientId: 'svc-1' })
+    );
+  });
+
+  it('rotates nothing, and logs nothing, when no service client matches', async () => {
+    h.updateResult = undefined;
+    expect(await rotateServiceSecret('app-1', 1)).toBeNull();
+    expect(vi.mocked(logOAuthEvent)).not.toHaveBeenCalled();
+  });
+});
+
 describe('updateSystemClient', () => {
   const details = {
     name: 'Advertising',
@@ -143,8 +216,8 @@ describe('updateSystemClient', () => {
       'http://localhost:5174/auth/callback',
     ],
   };
-  const hasWhere = (column: string, value: unknown) =>
-    h.writes[0].wheres.some(([col, , v]) => col === column && v === value);
+  const hasWhere = (column: string, value: unknown, op = '=') =>
+    h.writes[0].wheres.some(([col, o, v]) => col === column && o === op && v === value);
   beforeEach(() => {
     h.client = {
       redirectUris: ['https://advertising.civitai.com/auth/callback', 'http://localhost:5173/cb'],
@@ -185,8 +258,8 @@ describe('updateSystemClient', () => {
   it('writes only onto the row it read, and reports a conflict when that row changed', async () => {
     const current = h.client as { redirectUris: string[]; allowedOrigins: string[] };
     await updateSystemClient('c1', details, 1);
-    expect(hasWhere('redirectUris', current.redirectUris)).toBe(true);
-    expect(hasWhere('allowedOrigins', current.allowedOrigins)).toBe(true);
+    expect(hasWhere('redirectUris', current.redirectUris, '= text[]')).toBe(true);
+    expect(hasWhere('allowedOrigins', current.allowedOrigins, '= text[]')).toBe(true);
     expect(hasWhere('skipConsent', false)).toBe(true);
     h.updateResult = undefined;
     vi.mocked(logOAuthEvent).mockClear();
@@ -318,10 +391,32 @@ describe('/admin/access actions', () => {
       }),
       locals: { user: { id: 1 } },
     });
-  const hasWhere = (column: string, value: unknown) =>
-    h.writes[0].wheres.some(([col, , v]) => col === column && v === value);
+  const hasWhere = (column: string, value: unknown, op = '=') =>
+    h.writes[0].wheres.some(([col, o, v]) => col === column && o === op && v === value);
   const systemOnly = () => hasWhere('userId', SYSTEM_USER_ID);
   const confidentialOnly = () => hasWhere('isConfidential', true);
+
+  it('registers a service client and shows its secret once', async () => {
+    const res = await run('createServiceClient', { name: 'Image cacher' });
+    expect(res).toMatchObject({
+      action: 'createServiceClient',
+      success: true,
+      clientSecret: 'the-secret',
+      name: 'Image cacher',
+    });
+    expect(await run('createServiceClient', { name: ' ' })).toMatchObject({ status: 400 });
+  });
+
+  it('answers 404 to rotating a client that is not a service client', async () => {
+    h.updateResult = undefined;
+    expect(await run('rotateServiceSecret', { id: 'app-1' })).toMatchObject({ status: 404 });
+    h.updateResult = { id: 'svc-1' };
+    expect(await run('rotateServiceSecret', { id: 'svc-1' })).toMatchObject({
+      action: 'rotateServiceSecret',
+      success: true,
+      clientSecret: 'the-secret',
+    });
+  });
 
   it('only turns on skip consent or a token limit for a confidential system app', async () => {
     await run('setSkipConsent', { id: 'c1', skipConsent: 'true' });
@@ -368,9 +463,8 @@ describe('/admin/access actions', () => {
 
   it('turns skip consent on only while the redirect URIs are the ones it checked', async () => {
     await run('setSkipConsent', { id: 'c1', skipConsent: 'true' });
-    expect(hasWhere('redirectUris', (h.client as { redirectUris: string[] }).redirectUris)).toBe(
-      true
-    );
+    const { redirectUris } = h.client as { redirectUris: string[] };
+    expect(hasWhere('redirectUris', redirectUris, '= text[]')).toBe(true);
   });
 
   it.each([

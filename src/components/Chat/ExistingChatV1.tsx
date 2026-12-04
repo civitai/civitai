@@ -86,7 +86,6 @@ import {
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { DismissibleAlert } from '~/components/DismissibleAlert/DismissibleAlert';
-import { useDomainColor } from '~/hooks/useDomainColor';
 
 type TypingStatus = {
   [key: string]: boolean;
@@ -909,7 +908,6 @@ function DisplayMessages({
   const currentUser = useCurrentUser();
   const existingChatId = useChatStore((state) => state.existingChatId);
   const { data: userSettings } = trpc.chat.getUserSettings.useQuery();
-  const domainColor = useDomainColor();
   const replaceBadWords = userSettings?.replaceBadWords ?? false;
 
   const { data: allChatData } = trpc.chat.getAllByUser.useQuery();
@@ -1025,7 +1023,8 @@ function DisplayMessages({
                         ) : (
                           <ChatMessageContent
                             content={tReplyData.data?.content ?? ''}
-                            blur={replaceBadWords || domainColor === 'green'}
+                            masked={tReplyData.data?.maskedContent}
+                            blur={replaceBadWords}
                             stickerSize={STICKER_SIZE.preview}
                             fallback={<em>Could not load message.</em>}
                           />
@@ -1074,7 +1073,8 @@ function DisplayMessages({
                       >
                         <ChatMessageContent
                           content={c.content}
-                          blur={replaceBadWords || domainColor === 'green'}
+                          masked={c.maskedContent}
+                          blur={replaceBadWords}
                         />
                       </div>
                     </Tooltip>
@@ -1098,14 +1098,22 @@ function ChatMessageContent({
   blur,
   stickerSize,
   fallback,
+  masked,
 }: {
   content: string;
   blur: boolean;
   stickerSize?: number;
   fallback?: React.ReactNode;
+  /** The server's masked copy (`maskedContent`); `undefined` leaves masking to the browser. */
+  masked?: string | null;
 }) {
+  const serverMasked = blur && masked !== undefined;
   const scannable = stripStickerTokens(content);
-  const cleaned = useCleanText(scannable, { enabled: blur, replacementStyle: 'asterisk' });
+  const browserCleaned = useCleanText(scannable, {
+    enabled: blur && !serverMasked,
+    replacementStyle: 'asterisk',
+  });
+  const cleaned = serverMasked ? masked ?? scannable : browserCleaned;
   const { ownHosts } = useCurrentDomainHosts();
 
   if (!content.length) return <>{fallback ?? null}</>;

@@ -1,3 +1,6 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
+import { eventViewerOf } from '~/server/events/event-viewer';
 import {
   actOnRemixGallerySubmissionSchema,
   declineOutOfBandRemixGallerySubmissionsSchema,
@@ -18,7 +21,9 @@ import {
   getRemixGalleryCardSummariesSchema,
   getStickerPlacementDetailSchema,
   getStickerPlacementsSchema,
+  getStickerAutoTrackSchema,
   getStickerTracksSchema,
+  startStickerAutoTrackSchema,
   placementPriceRangeSchema,
   placementSpaceSchema,
   placerSchema,
@@ -72,6 +77,10 @@ import {
   setStickerCommentHidden,
 } from '~/server/services/sticker-placement.service';
 import {
+  getStickerAutoTrack,
+  startStickerAutoTrack,
+} from '~/server/services/sticker-auto-track.service';
+import {
   actOnRemixGallerySubmission,
   declineOutOfBandRemixGallerySubmissions,
   createRemixGallerySubmission,
@@ -107,10 +116,7 @@ import {
   setStorylineSpace,
 } from '~/server/services/storyline-placement.service';
 import { rateLimit } from '~/server/middleware.trpc';
-import {
-  STORYLINE_REFUSALS,
-  STORYLINE_SUBMIT_RATE_LIMIT,
-} from '~/shared/utils/storyline-placement';
+import { STORYLINE_REFUSALS } from '~/shared/utils/storyline-placement';
 import { isPromotionSurface } from '~/shared/utils/promotion';
 import { assertPromotionsEnabled } from '~/server/utils/promotion-gate';
 import type { Context } from '~/server/createContext';
@@ -131,6 +137,12 @@ import type { Context } from '~/server/createContext';
 function assertPlacementEnabled(ctx: Context) {
   if (!ctx.features.stickers || !ctx.features.stickerPlacement)
     throw throwAuthorizationError('placement: sticker placement is not available yet');
+}
+
+function assertAutoTrackEnabled(ctx: Context) {
+  assertPlacementEnabled(ctx);
+  if (!ctx.features.stickerVideoTracks || !ctx.features.stickerAutoTrack)
+    throw throwAuthorizationError('placement: auto-track is not available yet');
 }
 
 /**
@@ -295,6 +307,20 @@ export const placementRouter = router({
       : []
   ),
 
+  startStickerAutoTrack: guardedProcedure
+    .input(startStickerAutoTrackSchema)
+    .mutation(({ input, ctx }) => {
+      assertAutoTrackEnabled(ctx);
+      return startStickerAutoTrack({ ...input, user: ctx.user });
+    }),
+
+  getStickerAutoTrack: protectedProcedure
+    .input(getStickerAutoTrackSchema)
+    .query(({ input, ctx }) => {
+      assertAutoTrackEnabled(ctx);
+      return getStickerAutoTrack({ ...input, userId: ctx.user.id });
+    }),
+
   // Derived from the ledger, never from `Placement.status` — that column says a
   // placement was processed, not that anyone was paid.
   getSettlementStates: protectedProcedure
@@ -319,6 +345,7 @@ export const placementRouter = router({
       // it. Read off the payload it would spend someone else's daily
       // allowance and place under their name with nothing raising.
       placerId: ctx.user.id,
+      placerIsModerator: eventViewerOf(ctx).isModerator,
       // From the request's own domain, never the input: `...input` spreads
       // first, so a client-sent `spendType` cannot survive this line.
       spendType: domainSpendType(ctx.features),
@@ -470,6 +497,7 @@ export const placementRouter = router({
       // preferences — a gallery is other people's content on someone else's
       // page, so it is exactly where a block should still bite.
       user: ctx.user ?? undefined,
+      ...credentialViews(ctx),
     })
   ),
 
@@ -676,17 +704,7 @@ export const placementRouter = router({
    * cap bounds one placer per creator, not one placer across many.
    */
   submitStorylineContinuation: guardedProcedure
-    .use(
-      rateLimit(
-        {
-          limit: STORYLINE_SUBMIT_RATE_LIMIT.limit,
-          period: STORYLINE_SUBMIT_RATE_LIMIT.period,
-          errorMessage: STORYLINE_SUBMIT_RATE_LIMIT.errorMessage,
-        },
-        undefined,
-        { sharedKey: STORYLINE_SUBMIT_RATE_LIMIT.rateLimitKey }
-      )
-    )
+    .use(rateLimit(usageLimits('storylines.continuations')))
     .input(submitStorylineContinuationSchema)
     .mutation(({ input, ctx }) => {
       assertStorylinesEnabled(ctx);

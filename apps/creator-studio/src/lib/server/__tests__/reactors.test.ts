@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OWNER_HIDDEN_REVIEWS } from '@civitai/shared/owner-hidden-reviews';
 import {
   assembleReactorPage,
   parseReactorQuery,
@@ -84,7 +85,9 @@ function database(
       return id === IMAGE && userId === OWNER ? [{ id: IMAGE }] : [];
     }
     if (q.text.includes('count(*)'))
-      return Object.entries(counts).map(([reaction, n]) => ({ reaction, n }));
+      return q.text.includes('GROUP BY')
+        ? Object.entries(counts).map(([reaction, n]) => ({ reaction, n }))
+        : [{ n: counts[q.params[1] as string] ?? 0 }];
     if (isFollowProbe(q)) {
       const [target, ids] = q.params as [number, number[]];
       return target === OWNER
@@ -165,6 +168,13 @@ describe('getReactors page', () => {
     const page = await getReactors({} as never, OWNER, 'image', IMAGE, firstPage);
     expect(page?.reactors[0]).toMatchObject({ deleted: true, username: null, image: null });
     expect(page?.reactors[1]).toMatchObject({ deleted: false, banned: true, username: 'u2' });
+  });
+
+  it('serves no avatar under any review hold, binding no review list', async () => {
+    await getReactors({} as never, OWNER, 'image', IMAGE, firstPage);
+    const q = pageQuery();
+    expect(q?.text).toContain('"needsReview" IS NULL THEN');
+    expect(q?.params).not.toContainEqual([...OWNER_HIDDEN_REVIEWS]);
   });
 
   it('pages older accounts with userId < cursor, descending', async () => {

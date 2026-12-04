@@ -37,6 +37,8 @@ function userWithCosmeticsQuery(db: Kysely<DB>) {
       'ProfilePicture.userId as profilePictureUserId',
       'ProfilePicture.ingestion as profilePictureIngestion',
       'ProfilePicture.needsReview as profilePictureNeedsReview',
+      'ProfilePicture.modelRestricted as profilePictureModelRestricted',
+      'ProfilePicture.blockedFor as profilePictureBlockedFor',
       'ProfilePicture.type as profilePictureType',
       'ProfilePicture.width as profilePictureWidth',
       'ProfilePicture.height as profilePictureHeight',
@@ -94,7 +96,8 @@ export type PostDetailViewer = { id: number; isModerator?: boolean } | undefined
  * (<civitai>/src/server/services/post-detail-visibility.ts):
  *   - a moderator sees every post;
  *   - anyone sees a post published before `now` whose `nsfwLevel` is not 0;
- *   - a signed-in viewer also sees their own posts, and the posts of a collection they MANAGE.
+ *   - a signed-in viewer also sees their own posts, and the posts of a collection they MANAGE;
+ *   - a post on a model restricted to its owner (`poi`) shows, outside the author's own, only to that owner.
  * `modelVersion` is the linked version only when it is published (a left join, so a post keeps its
  * row without one). The tags are those whose Tag row exists, unordered.
  */
@@ -133,28 +136,45 @@ export function getPostDetailRow(
 
   if (!viewer?.isModerator) {
     query = query.where((eb) => {
+      // A model restricted to its owner shows only to that owner (`canViewPoiModel`).
+      const modelVisible = eb.not(
+        eb.exists(
+          eb
+            .selectFrom('ModelVersion as pmv')
+            .innerJoin('Model as pm', 'pm.id', 'pmv.modelId')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('pmv.id', '=', 'Post.modelVersionId')
+            .where('pm.poi', '=', true)
+            .$if(!!viewer, (qb) => qb.where('pm.userId', '<>', viewer?.id ?? 0))
+        )
+      );
       const published = eb.and([eb('Post.publishedAt', '<', now), eb('Post.nsfwLevel', '<>', 0)]);
-      if (!viewer) return published;
+      if (!viewer) return eb.and([published, modelVisible]);
       return eb.or([
         eb('Post.userId', '=', viewer.id),
-        published,
         eb.and([
-          eb('Post.collectionId', 'is not', null),
-          eb.exists(
-            eb
-              .selectFrom('Collection')
-              .innerJoin(
-                'CollectionContributor',
-                'CollectionContributor.collectionId',
-                'Collection.id'
-              )
-              .select(sql<number>`1`.as('one'))
-              .whereRef('Collection.id', '=', 'Post.collectionId')
-              .where('CollectionContributor.userId', '=', viewer.id)
-              .where(
-                sql<boolean>`"CollectionContributor"."permissions"::text[] @> ARRAY['MANAGE']::text[]`
-              )
-          ),
+          modelVisible,
+          eb.or([
+            published,
+            eb.and([
+              eb('Post.collectionId', 'is not', null),
+              eb.exists(
+                eb
+                  .selectFrom('Collection')
+                  .innerJoin(
+                    'CollectionContributor',
+                    'CollectionContributor.collectionId',
+                    'Collection.id'
+                  )
+                  .select(sql<number>`1`.as('one'))
+                  .whereRef('Collection.id', '=', 'Post.collectionId')
+                  .where('CollectionContributor.userId', '=', viewer.id)
+                  .where(
+                    sql<boolean>`"CollectionContributor"."permissions"::text[] @> ARRAY['MANAGE']::text[]`
+                  )
+              ),
+            ]),
+          ]),
         ]),
       ]);
     });

@@ -110,11 +110,28 @@ async function measure(
     centre: a.centre - p.centre,
     digitWindow: getComputedStyle(pair.querySelector('[data-testid="cnf-digit"]')!).height,
     digitFontSize: getComputedStyle(pair.querySelector('[data-testid="cnf-digit"]')!).fontSize,
-    rowPitch: `${
-      pair.querySelector('[data-testid="cnf-digit"]')!.firstElementChild!.getBoundingClientRect()
-        .height / 10
-    }px`,
+    // A row's line, without the bleed padding around it.
+    rowPitch: `${stackRows(pair)[0].height - 2 * cssPx(pair, '--cnf-bleed')}px`,
+    rowStep: `${stackRows(pair)[1].top - stackRows(pair)[0].top}px`,
+    gap: cssPx(pair, '--cnf-gap'),
+    bleed: cssPx(pair, '--cnf-bleed'),
   };
+}
+
+/** A length custom property of the count, resolved to px. */
+function cssPx(pair: Element, name: string) {
+  const probe = document.createElement('span');
+  probe.style.height = `var(${name})`;
+  probe.style.position = 'absolute';
+  pair.querySelector('[data-testid="cnf-digit"]')!.parentElement!.appendChild(probe);
+  const px = parseFloat(getComputedStyle(probe).height);
+  probe.remove();
+  return px;
+}
+
+function stackRows(pair: Element) {
+  const stack = pair.querySelector('[data-testid="cnf-digit"]')!.firstElementChild!;
+  return [...stack.children].map((row) => row.getBoundingClientRect());
 }
 
 describe('AnimatedCount digit rows', () => {
@@ -137,19 +154,21 @@ describe('AnimatedCount digit rows', () => {
     test(`${structure}: default 16px root is unchanged`, async () => {
       // A badge at a half-pixel offset already differs from plain text at 16px, before this change.
       const m = await measure(structure, 280389, 16, structure === 'mantine badge' ? 0 : 0.5);
-      expect(m.digitWindow).toBe(m.digitFontSize);
-      expect(m.rowPitch).toBe(m.digitWindow);
-      if (structure !== 'mantine badge') expect(m.digitWindow).toBe('14px');
+      expect(m.rowPitch).toBe(m.digitFontSize);
+      expect(m.digitWindow).toBe(`${parseFloat(m.rowPitch) + 2 * m.bleed}px`);
+      if (structure !== 'mantine badge') expect(m.rowPitch).toBe('14px');
       expect(m.top).toBe(0);
       expect(m.bottom).toBe(0);
       expect(Math.abs(m.centre)).toBeLessThan(0.05);
     });
 
-    test(`${structure}: window and row pitch are the same whole px at an 18px root`, async () => {
+    test(`${structure}: row pitch is a whole px and the window is that plus the bleed at an 18px root`, async () => {
       const m = await measure(structure, 280389, 18, 0);
-      expect(Number.isInteger(parseFloat(m.digitWindow))).toBe(true);
-      expect(m.rowPitch).toBe(m.digitWindow);
-      if (structure !== 'mantine badge') expect(m.digitWindow).toBe('16px');
+      expect(Number.isInteger(parseFloat(m.rowPitch))).toBe(true);
+      expect(m.digitWindow).toBe(`${parseFloat(m.rowPitch) + 2 * m.bleed}px`);
+      expect(m.gap).toBeGreaterThan(0);
+      expect(m.rowStep).toBe(`${parseFloat(m.rowPitch) + m.gap}px`);
+      if (structure !== 'mantine badge') expect(m.rowPitch).toBe('16px');
     });
   }
 

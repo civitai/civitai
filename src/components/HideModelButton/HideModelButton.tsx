@@ -34,7 +34,8 @@ export function HideModelButton({ model, as = 'button', onToggleHide, ...props }
     onToggleHide?.();
   };
 
-  if (isViewer(currentUser, model.user.id)) return null;
+  // An owner can't hide their own model, but can unhide one they hid before that was blocked.
+  if (isViewer(currentUser, model.user.id) && !alreadyHiding) return null;
 
   return as === 'button' ? (
     <LoginRedirect reason="hide-content">

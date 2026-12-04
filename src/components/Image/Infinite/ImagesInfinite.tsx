@@ -1,12 +1,18 @@
+import { useRouter } from 'next/router';
 import { Button, Center, Group, Loader, LoadingOverlay, Text } from '@mantine/core';
+import { spellcheckFor, useSearchAsTyped } from '~/components/Search/useSearchAsTyped';
 import { getQueryKey } from '@trpc/react-query';
-import { MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { isEqual } from 'lodash-es';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
+import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type { GetInfiniteImagesInput } from '~/server/schema/image.schema';
 import { useDomainColor } from '~/hooks/useDomainColor';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
+import { useResizeObserver } from '~/hooks/useResizeObserver';
+import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
@@ -22,15 +28,28 @@ import { InViewLoader } from '~/components/InView/InViewLoader';
 import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
 import { getImagesSpanMaxHeight } from '~/components/Image/Infinite/images-span';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
+import { MASONRY_GAP } from '~/components/MasonryColumns/masonry.utils';
+import { VirtualList } from '~/components/MasonryColumns/VirtualList';
+import { SONG_CARD_TEXT_HEIGHT, SONG_COVER_RATIO } from '~/components/Music/song-card.constants';
+import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NoContent } from '~/components/NoContent/NoContent';
-import { toSemanticImageSearchInput } from '~/components/Image/Infinite/image-feed-search';
+import type { ImageFeedSearchSort } from '~/components/Image/Infinite/image-feed-search';
+import {
+  parseExcludeOwn,
+  parseModelVersionIds,
+  parsePrefer,
+  toSemanticImageSearchInput,
+} from '~/components/Image/Infinite/image-feed-search';
 import { SearchRefusalNotice } from '~/components/Search/SearchRefusalNotice';
 import { useSearchRefusal } from '~/components/Search/useSearchRefusal';
-import type { SearchRefusal } from '~/components/Search/search-refusal';
+import { shownRefusalOf, type SearchRefusal } from '~/components/Search/search-refusal';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
+import { MoreLikeThisPrefer } from '~/components/Image/Infinite/MoreLikeThisPrefer';
 import {
   useImageFeedSearchQuery,
+  useImageFeedSearchSort,
+  useImageFeedSimilarTo,
   useSearchPeriod,
   useSemanticImageFeed,
 } from '~/components/Image/Infinite/useImageFeedSearch';
@@ -39,6 +58,29 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { queryClient, trpc } from '~/utils/trpc';
 import { backoffDelay } from '~/utils/backoff';
 
+const SONG_CARD_COVER = { width: 1000, height: 1000 * SONG_COVER_RATIO };
+// `MasonryColumnsVirtual` draws a lone column up to `max-w-[450px]` but sizes its items at the
+// column width.
+const SINGLE_COLUMN_MAX_WIDTH = 450;
+
+/** At the drawn width when the feed has one column, so the cover keeps its ratio. */
+function songCardHeight(args: { width: number; height: number }, feedWidth: number) {
+  const singleColumn = feedWidth > 0 && feedWidth < args.width * 2 + MASONRY_GAP;
+  const coverHeight = singleColumn
+    ? Math.min(feedWidth, SINGLE_COLUMN_MAX_WIDTH) * SONG_COVER_RATIO
+    : args.height;
+  return coverHeight + SONG_CARD_TEXT_HEIGHT;
+}
+
+/** Renders `children` with the feed's width, 0 until it is measured (before paint on the client). */
+function FeedWidth({ children }: { children: (width: number) => ReactNode }) {
+  const [width, setWidth] = useState(0);
+  const ref = useResizeObserver<HTMLDivElement>((entry) => setWidth(entry.contentRect.width));
+  useIsomorphicLayoutEffect(() => setWidth(ref.current?.clientWidth ?? 0), []);
+  return <div ref={ref}>{children(width)}</div>;
+}
+// Stable, so a feed without the music flag reads no covers and re-renders nothing for them.
+const NO_IMAGES: ImageGetInfinite = [];
 const SEARCH_RETRY_MAX_ATTEMPTS = 10;
 const SEARCH_RETRY_MAX_DELAY_MS = 60_000;
 const SEARCH_RETRY_BASE_DELAY_MS = 2000;
@@ -60,7 +102,14 @@ type ImagesInfiniteProps = {
   filters?: ImagesQueryParamSchema & Partial<Pick<GetInfiniteImagesInput, 'hubExcludedSources'>>;
   showEof?: boolean;
   renderItem?: React.ComponentType<MasonryRenderItemProps<ImageGetInfinite[number]>>;
-  filterType?: 'images' | 'videos';
+  /** Draw the items as a virtualized list of fixed-height rows instead of the masonry grid. */
+  listItem?: {
+    render: React.ComponentType<{ data: ImageGetInfinite[number]; index: number }>;
+    height: number;
+  };
+  /** What Up next calls the list a song in this feed plays from. */
+  songListName?: string;
+  filterType?: 'images' | 'videos' | 'music';
   showAds?: boolean;
   showEmptyCta?: boolean;
   emptyMessage?: string;
@@ -87,16 +136,21 @@ export function ImagesInfiniteContent(props: ImagesInfiniteProps) {
 // Only a feed that can be searched pays for the flag lookup and the query checks.
 function SearchableImagesFeed(props: ImagesInfiniteProps) {
   const query = useImageFeedSearchQuery();
+  const similarTo = useImageFeedSimilarTo();
+  const { sort } = useImageFeedSearchSort();
   // A ?query= can arrive by link or redirect, past the search bar's own checks.
-  const { refusal, profanityMatches } = useSearchRefusal(query, 'images_semantic');
-  const period = useSearchPeriod(!!query);
-  return <ImagesFeed {...props} feedSearch={{ query, refusal, profanityMatches, period }} />;
+  const { refusal } = useSearchRefusal(query, 'images_semantic', 'semantic');
+  // A feed with its own filters (a profile tab) keeps its period: the saved one is the images feed's.
+  const period = useSearchPeriod(!props.disableStoreFilters && (!!query || !!similarTo));
+  return <ImagesFeed {...props} feedSearch={{ query, similarTo, sort, refusal, period }} />;
 }
 
 type FeedSearch = {
   query?: string;
+  /** "More like this": the image to match while no query is set. */
+  similarTo?: number;
+  sort?: ImageFeedSearchSort;
   refusal?: SearchRefusal;
-  profanityMatches: string[];
   /** The saved feed period while `useSearchPeriod` is still writing it. */
   period?: MetricTimeframe;
 };
@@ -106,6 +160,8 @@ function ImagesFeed({
   filters: filterOverrides = {},
   showEof = false,
   renderItem: MasonryItem,
+  listItem,
+  songListName,
   filterType = 'images',
   showAds,
   showEmptyCta,
@@ -117,8 +173,14 @@ function ImagesFeed({
   ...imageProviderProps
 }: ImagesInfiniteProps & { feedSearch?: FeedSearch }) {
   const features = useFeatureFlags();
+  const isSongCard = (data: ImageGetInfinite[number]) =>
+    !MasonryItem && !!features.music && data.type === MediaType.audio;
   const imageFilters = useImageFilters(filterType);
-  const { query: rawSearchQuery, ...computedFilters } = removeEmpty({
+  const {
+    query: rawSearchQuery,
+    similarTo: _similarTo,
+    ...computedFilters
+  } = removeEmpty({
     ...(disableStoreFilters
       ? filterOverrides
       : {
@@ -130,6 +192,7 @@ function ImagesFeed({
   });
   const refusal = rawSearchQuery ? feedSearch?.refusal : undefined;
   const searchQuery = rawSearchQuery && !refusal ? feedSearch?.query : undefined;
+  const similarTo = rawSearchQuery ? undefined : feedSearch?.similarTo;
   // Stabilize identity so effects/query keys only fire on real content change.
   const filtersRef = useRef(computedFilters);
   if (!isEqual(filtersRef.current, computedFilters)) filtersRef.current = computedFilters;
@@ -150,16 +213,56 @@ function ImagesFeed({
   const browsingLevel = capToPublic
     ? Flags.intersection(rawBrowsingLevel, publicBrowsingLevelsFlag)
     : rawBrowsingLevel;
+  const routeQuery = useRouter().query;
+  const excludeOwn = parseExcludeOwn(routeQuery.excludeOwn);
+  const preferTagId =
+    features.moreLikeThisSteer && similarTo ? parsePrefer(routeQuery.prefer) : undefined;
+  const rawModelVersionIds = features.imageSearchResources ? routeQuery.modelVersionIds : undefined;
+  const modelVersionIds = useMemo(
+    () => (rawModelVersionIds ? parseModelVersionIds(rawModelVersionIds) : undefined),
+    // The raw param re-renders as a new array; its content decides.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [String(rawModelVersionIds ?? '')]
+  );
+  const { asTyped } = useSearchAsTyped(searchQuery);
   const searchInput = useMemo(
     () =>
-      searchQuery
-        ? toSemanticImageSearchInput({ query: searchQuery, filters, browsingLevel })
+      searchQuery || similarTo
+        ? {
+            ...toSemanticImageSearchInput({
+              query: searchQuery,
+              imageId: similarTo,
+              filters,
+              browsingLevel,
+              sort: feedSearch?.sort,
+              excludeOwn,
+              preferTagId,
+              modelVersionIds,
+            }),
+            ...spellcheckFor(asTyped && !!searchQuery),
+          }
         : undefined,
-    [searchQuery, filters, browsingLevel]
+    [
+      searchQuery,
+      similarTo,
+      filters,
+      browsingLevel,
+      feedSearch?.sort,
+      excludeOwn,
+      preferTagId,
+      modelVersionIds,
+      asTyped,
+    ]
   );
-  const search = useSemanticImageFeed(searchInput);
+  const search = useSemanticImageFeed(searchInput, {
+    videos: filterType === 'videos' && !!features.semanticVideoSearch,
+  });
+  useScrollToTopOnChange(searchInput && JSON.stringify(searchInput));
   // A search that fails falls back to the plain feed with a banner, never an empty page.
   const searchFailed = !!searchInput && search.isError;
+  // "More like this" from an image it can't search answers NOT_FOUND: say so, rather than outage.
+  const similarUnavailable =
+    searchFailed && !!searchInput?.imageId && search.error?.data?.code === 'NOT_FOUND';
   const searching = !!searchInput && !searchFailed;
   const feed = useQueryImages(
     { ...filters, browsingLevel, include: ['cosmetics'] },
@@ -275,22 +378,67 @@ function ImagesFeed({
       countdownActive={countdownActive}
       isInitialLoad={imagesCount === 0}
       slow={isSlow}
+      noun={
+        computedFilters.types?.length === 1 && computedFilters.types[0] === MediaType.audio
+          ? 'songs'
+          : undefined
+      }
     />
   );
 
-  if (refusal)
-    return (
-      <SearchRefusalNotice refusal={refusal} profanityMatches={feedSearch?.profanityMatches} />
-    );
+  const shown = shownRefusalOf(refusal, search.error, search.serverRefusal);
+  if (shown) return <SearchRefusalNotice {...shown} />;
+
+  const masonry = (feedWidth: number) => (
+    <MasonryColumnsVirtual
+      data={images}
+      imageDimensions={(data) => {
+        if (isSongCard(data)) return SONG_CARD_COVER;
+        const width = data?.width ? data.width : 450;
+        const height = data?.height ? data.height : 450;
+        return { width, height };
+      }}
+      adjustHeight={(args, data) =>
+        isSongCard(data)
+          ? songCardHeight(args, feedWidth)
+          : adjustImagesCardHeight(args, !!MasonryItem)
+      }
+      maxItemHeight={600}
+      render={MasonryItem ?? ImagesCardMemoized}
+      itemId={(data) => data.id}
+      withAds={showAds}
+      spanLandscapeMaxHeight={getImagesSpanMaxHeight({
+        optedIn: landscapeSpan,
+        flagOn: features.masonryLandscapeSpan,
+        customCard: !!MasonryItem,
+      })}
+      hasMore={hasNextPage && !isRetrying}
+      // A single column's songs are sized at its drawn width, which the masonry does not track.
+      singleColumnRelayoutKey={
+        feedWidth > 0 && images.some(isSongCard) ? Math.round(feedWidth) : undefined
+      }
+    />
+  );
 
   return (
     <>
       {searchInput && (
         <ImageFeedSearchSummary
           query={searchInput.query ?? ''}
+          similarTo={searchInput.imageId}
+          preferRow={
+            features.moreLikeThisSteer &&
+            searchInput.imageId && (
+              <MoreLikeThisPrefer
+                imageId={searchInput.imageId}
+                preferTagId={searchInput.preferTagIds?.[0]}
+              />
+            )
+          }
           correctedQuery={searching ? search.correctedQuery : undefined}
           filters={filters}
           failed={searchFailed}
+          unavailable={similarUnavailable}
           onRetry={() => search.refetch()}
         />
       )}
@@ -304,27 +452,24 @@ function ImagesFeed({
         <div style={{ position: 'relative' }}>
           <LoadingOverlay visible={isRefetching ?? false} zIndex={9} />
 
-          <ImagesProvider images={images} {...imageProviderProps}>
-            <MasonryColumnsVirtual
-              data={images}
-              imageDimensions={(data) => {
-                const width = data?.width ? data.width : 450;
-                const height = data?.height ? data.height : 450;
-                return { width, height };
-              }}
-              adjustHeight={(args) => adjustImagesCardHeight(args, !!MasonryItem)}
-              maxItemHeight={600}
-              render={MasonryItem ?? ImagesCardMemoized}
-              itemId={(data) => data.id}
-              withAds={showAds}
-              spanLandscapeMaxHeight={getImagesSpanMaxHeight({
-                optedIn: landscapeSpan,
-                flagOn: features.masonryLandscapeSpan,
-                customCard: !!MasonryItem,
-              })}
-              hasMore={hasNextPage && !isRetrying}
-            />
-          </ImagesProvider>
+          <SongListNameProvider name={songListName}>
+            <FeedSongsProvider images={features.music ? images : NO_IMAGES}>
+              <ImagesProvider images={images} {...imageProviderProps}>
+                {listItem ? (
+                  <VirtualList
+                    data={images}
+                    itemHeight={listItem.height}
+                    itemId={(image) => image.id}
+                    render={listItem.render}
+                  />
+                ) : features.music ? (
+                  <FeedWidth>{masonry}</FeedWidth>
+                ) : (
+                  masonry(0)
+                )}
+              </ImagesProvider>
+            </FeedSongsProvider>
+          </SongListNameProvider>
           {isRetrying ? (
             retryBanner
           ) : hasNextPage ? (

@@ -100,6 +100,12 @@ export function ImageSelectionSection({
       <Text size="xs" c="dimmed" mb={8}>
         Generation is limited to {refImageBudget} reference images. Choose which to include.
       </Text>
+      {allImageIds.length === 0 && (
+        <Text size="xs" c="yellow" mb={8}>
+          None of the mentioned references has an image you can use here. Remove the mention, or add
+          an image to the reference.
+        </Text>
+      )}
 
       <Stack gap="xs">
         {mentionedReferences.map((ref) => {
@@ -201,6 +207,11 @@ export function ImageSelectionSection({
         <Text size="xs" fw={500} c={overBudget ? 'yellow' : 'dimmed'}>
           {selectedCount} / {refImageBudget} image slots used
         </Text>
+        {selectedCount === 0 && allImageIds.length > 0 && (
+          <Text size="xs" c="yellow">
+            Pick the images to use
+          </Text>
+        )}
         {overBudget && (
           <Text size="xs" c="yellow">
             Exceeds limit — extra images will be truncated

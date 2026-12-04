@@ -4,6 +4,13 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as AccountDeletionImages from '~/server/services/account-deletion-images';
 import type * as HatSync from '~/server/events/points/sync';
 import type * as UserRestrictionService from '~/server/services/user-restriction.service';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 const { reopenRestrictions } = vi.hoisted(() => ({ reopenRestrictions: vi.fn() }));
 
@@ -14,6 +21,8 @@ vi.mock('~/server/services/user-restriction.service', async (importOriginal) => 
 vi.mock('~/server/services/account-deletion-images', async (importOriginal) => ({
   ...(await importOriginal<typeof AccountDeletionImages>()),
   disarmAccountDeletionImagePurge: vi.fn(() => 'disarm-statement'),
+  lockAccountDeletionPendingDeletes: vi.fn(() => 'lock-statement'),
+  releaseAccountDeletionPendingDeletes: vi.fn(() => 'release-statement'),
   recordPendingImageRestore: vi.fn(async () => true),
   countPendingAccountDeletionImageRestores: vi.fn(async () => 0),
 }));

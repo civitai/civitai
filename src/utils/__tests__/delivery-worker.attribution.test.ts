@@ -83,9 +83,7 @@ describe('caller and actor reach the resolver', () => {
     fetchMock.mockClear();
     await getDownloadUrlByFileId(1, 'model.safetensors', { caller: 'vault', actor: 'user' });
     expect(bodyOf(fetchMock)).not.toHaveProperty('direct');
-    expect(headersOf(fetchMock).Authorization).toBe(
-      `Basic ${Buffer.from('user:pass').toString('base64')}`
-    );
+    expect(headersOf(fetchMock).Authorization).toBe('Bearer internal-tok');
   });
 
   // The delivery worker is a separate service; nothing about it changes.

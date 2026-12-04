@@ -5,14 +5,22 @@
  * two conditions. Their SQL is ported; their delivery is not — they paged PagerDuty, which this repo has
  * no integration for, and their Discord block was orphaned in the graph so it never fired.
  *
- * The gap this covers is specifically the SILENT one. `createJob` already reports a *thrown* failure to
- * Axiom and `jobErrorsCounter`, but the challenge jobs' common failure is a no-op — an early return, a
- * date that quietly failed inside a batch, or a job that was never invoked — and none of those raise.
+ * The schedule checks cover the SILENT gap. `createJob` already reports a *thrown* failure to Axiom
+ * and `jobErrorsCounter`, but the challenge jobs' common failure is a no-op — an early return, a date
+ * that quietly failed inside a batch, or a job that was never invoked — and none of those raise.
+ *
+ * It also alerts on ended challenges, of any source, that completion keeps failing on or has never
+ * claimed: they hold winners' and entrants' Buzz, and a per-failure log reaches no one.
  */
 
 import { notifyModAlert } from '~/server/common/mod-alert';
 import { dbRead } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import {
+  COMPLETION_ALERT_AFTER_ATTEMPTS,
+  completionRetryAt,
+  OWED_REVIEW_GRACE_HOURS,
+} from '~/server/games/daily-challenge/challenge-helpers';
 import { createJob } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
 import { createLogger } from '~/utils/logging';
@@ -67,21 +75,84 @@ async function readChallengeHealth() {
   return row;
 }
 
+// Past the owed-review grace (getEndedActiveChallengesFromDb) plus two hourly completion runs: an
+// ended challenge still Active this long has not been claimed by any of them.
+const UNCLAIMED_AFTER_HOURS = OWED_REVIEW_GRACE_HOURS + 2;
+const LISTED = 10;
+
+type CompletionRow = {
+  id: number;
+  status: string;
+  attempts: number | null;
+  lastAttemptAt: string | null;
+};
+
+/** Ended challenges, of any source, that completion keeps failing on or has never claimed. */
+async function readStuckCompletions() {
+  const failing = await dbRead.$queryRaw<CompletionRow[]>`
+    SELECT id, status::text AS status,
+      LEAST((metadata->'completion'->>'attempts')::numeric, 1000000)::int AS attempts,
+      metadata->'completion'->>'lastAttemptAt' AS "lastAttemptAt"
+    FROM "Challenge"
+    WHERE status IN ('Active', 'Completing')
+      AND jsonb_typeof(metadata->'completion'->'attempts') = 'number'
+      AND (metadata->'completion'->>'attempts')::numeric >= ${COMPLETION_ALERT_AFTER_ATTEMPTS}
+    ORDER BY id
+    LIMIT ${LISTED + 1}
+  `;
+  const unclaimed = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Challenge"
+    WHERE status = 'Active'
+      AND "endsAt" < now() - (${UNCLAIMED_AFTER_HOURS} || ' hours')::interval
+    ORDER BY id
+    LIMIT ${LISTED + 1}
+  `;
+  return { failing, unclaimed };
+}
+
+const listIds = (ids: number[]) =>
+  ids.slice(0, LISTED).join(', ') + (ids.length > LISTED ? ` and more` : '');
+
 async function checkChallengeHealth() {
   // A disabled platform makes both producing jobs no-op by design, so paging on it is noise. It is
   // still the likeliest explanation for an empty schedule, so it goes to Axiom to be findable.
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.CHALLENGE_PLATFORM_ENABLED))) {
     log('Challenge platform disabled, skipping health check');
-    await logToAxiom({
+    logToAxiom({
       type: 'info',
       name: 'challenge-health-check',
       message: 'Skipped: CHALLENGE_PLATFORM_ENABLED is off',
-    }).catch(() => null);
+    });
     return { skipped: true as const };
   }
 
   const health = await readChallengeHealth();
+  const stuck = await readStuckCompletions();
   const failures: string[] = [];
+
+  if (stuck.failing.length) {
+    const lines = stuck.failing.slice(0, LISTED).map((row) => {
+      const attempts = row.attempts ?? COMPLETION_ALERT_AFTER_ATTEMPTS;
+      const retryAt = row.lastAttemptAt ? completionRetryAt(row.lastAttemptAt, attempts) : 0;
+      return `#${row.id} (${row.status}, ${attempts} attempts, next retry ${
+        retryAt ? new Date(retryAt).toISOString() : 'next run'
+      })`;
+    });
+    failures.push(
+      `**Completion failing** — needs a human. Winner-pick has failed ${COMPLETION_ALERT_AFTER_ATTEMPTS}+ times on: ` +
+        lines.join('; ') +
+        (stuck.failing.length > LISTED ? ' and more' : '') +
+        `. The \`challenge-completion\` errors in Axiom carry the cause; End challenge on a stale Completing challenge retries it now.`
+    );
+  }
+
+  if (stuck.unclaimed.length) {
+    failures.push(
+      `**Not completed** — ended more than ${UNCLAIMED_AFTER_HOURS}h ago and still Active: ` +
+        listIds(stuck.unclaimed.map((row) => row.id)) +
+        `. Check \`challenge-completion\` (0 * * * *): its claim may be failing.`
+    );
+  }
 
   if (!health.hasUpcoming) {
     failures.push(
@@ -106,7 +177,7 @@ async function checkChallengeHealth() {
 
   log(`Challenge pipeline unhealthy: ${failures.length} condition(s)`);
 
-  await logToAxiom({
+  logToAxiom({
     type: 'warning',
     name: 'challenge-health-check',
     details: {
@@ -116,12 +187,23 @@ async function checkChallengeHealth() {
       lastActivatedAt: health.lastActivatedAt?.toISOString() ?? null,
     },
     message: failures.join(' | '),
-  }).catch(() => null);
+    payload: {
+      completionFailingIds: stuck.failing.map((row) => row.id),
+      unclaimedIds: stuck.unclaimed.map((row) => row.id),
+    },
+  });
 
-  await notifyModAlert(
+  const delivery = await notifyModAlert(
     `🚨 Daily challenge pipeline — ${failures.length} check(s) failing`,
     failures.join('\n\n')
   );
+  if (delivery !== 'delivered') {
+    logToAxiom({
+      type: 'error',
+      name: 'challenge-health-check',
+      message: `Mod alert not delivered: ${delivery}`,
+    });
+  }
 
   return { healthy: false as const, failures: failures.length, ...health };
 }

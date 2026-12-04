@@ -13,9 +13,18 @@ vi.mock('~/server/clickhouse/client', () => ({
   clickhouseLongQueries: { query },
 }));
 
-const { queryReferee, REFEREE_CLICKHOUSE_BUDGET_S, refereeWindow, runEventPointsReferee } =
-  await import('~/server/events/points/referee');
+// A shard's retry waits minutes; the tests check how long, not wait it out.
+const sleep = vi.fn(async (_ms: number) => undefined);
+
+const {
+  queryReferee,
+  REFEREE_CLICKHOUSE_BUDGET_S,
+  REFEREE_HOURLY_RESERVE_S,
+  refereeWindow,
+  runEventPointsReferee,
+} = await import('~/server/events/points/referee');
 const { eventSeasonKeys, LIVE_BUCKET_MS } = await import('~/server/events/points/keys');
+const { REFEREE_ACTOR_SHARDS } = await import('~/server/events/points/referee-shards');
 const { eventPointsRefereeSql, eventPointsRefereeUsersSql } = await import(
   '~/server/events/points/referee.sql'
 );
@@ -53,7 +62,7 @@ describe('referee ClickHouse queries', () => {
         return { json: async () => [] };
       });
       await queryReferee(EVENT, refereeWindow(EVENT, 'live', new Date()));
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(1 + REFEREE_ACTOR_SHARDS);
       expect(settingsFor(eventPointsRefereeUsersSql)?.max_execution_time).toBe(
         REFEREE_CLICKHOUSE_BUDGET_S
       );
@@ -215,11 +224,17 @@ describe('referee budget', () => {
   };
 
   it.each([
-    ['the nightly whole-season run', '2026-11-05T03:07:00.000Z'],
     ['a run after the season has ended', '2026-12-01T12:07:00.000Z'],
     ['an hourly run', '2026-11-05T12:07:00.000Z'],
   ])('gives %s the whole budget', async (_, at) => {
     expect((await firstQuery(new Date(at))).cap).toBe(REFEREE_CLICKHOUSE_BUDGET_S);
+  });
+
+  // The nightly run's first query is its queue step's.
+  it('holds the hourly settle’s reserve back from a whole-season queue step', async () => {
+    expect((await firstQuery(new Date('2026-11-05T03:07:00.000Z'))).cap).toBe(
+      REFEREE_CLICKHOUSE_BUDGET_S - REFEREE_HOURLY_RESERVE_S
+    );
   });
 
   it('never runs past the deadline of the run holding the lock', async () => {
@@ -264,8 +279,244 @@ describe('referee reads only the scored types', () => {
       },
     };
     await queryReferee(scored, refereeWindow(scored, 'live', new Date('2026-11-05T12:07:00.000Z')));
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(1 + REFEREE_ACTOR_SHARDS);
     for (const [arg] of query.mock.calls)
       expect(arg.query_params?.types).toEqual(['view', 'reaction']);
+  });
+});
+
+// The settle query runs once per actor shard (see referee-shards.ts). A shard skipped or run twice
+// loses or double counts points; shards run together hold the memory the split exists to save.
+describe('referee actor shards', () => {
+  const SHARD =
+    /^\s*AND cityHash64\(actorId\) % \{actorShards:UInt32\} = \{actorShard:UInt32\}\s*$/m;
+  type Arg = { query: string; query_id?: string; query_params?: Record<string, unknown> };
+  const settleCalls = () =>
+    query.mock.calls
+      .map(([arg]) => arg as Arg)
+      .filter((arg) => arg.query === eventPointsRefereeSql);
+
+  it('every ledger scan of the settle query is split by actor', () => {
+    const scans = ledgerScans(eventPointsRefereeSql);
+    expect(scans).toHaveLength(2);
+    for (const scan of scans) expect(scan).toMatch(SHARD);
+  });
+
+  it.each([
+    ['the nightly whole-season run', '2026-11-05T03:07:00.000Z'],
+    ['a run after the season has ended', '2026-12-01T12:07:00.000Z'],
+    ['an hourly run', '2026-11-05T12:07:00.000Z'],
+  ])('%s runs each shard once, one at a time', async (_, at) => {
+    const shards = REFEREE_ACTOR_SHARDS;
+    redisMock.sysRedis.hGetAll.mockResolvedValue({});
+    query.mockClear();
+    let running = 0;
+    let most = 0;
+    query.mockImplementation(async () => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      running--;
+      return { json: async () => [] };
+    });
+    try {
+      await queryReferee(EVENT, refereeWindow(EVENT, 'live', new Date(at)));
+    } finally {
+      query.mockImplementation(async () => ({ json: async () => [] }));
+    }
+    const calls = settleCalls();
+    expect(calls.map((c) => c.query_params?.actorShards)).toEqual(Array(shards).fill(shards));
+    expect(calls.map((c) => c.query_params?.actorShard)).toEqual([...Array(shards).keys()]);
+    expect(new Set(calls.map((c) => c.query_id)).size).toBe(shards);
+    for (const c of calls) expect(c.query_id).toMatch(/^event-points-referee:e:settle:/);
+    expect(most).toBe(1);
+  });
+
+  it('sums the shards into one row per hat and day', async () => {
+    redisMock.sysRedis.hGetAll.mockResolvedValue({});
+    query.mockClear();
+    const row = (userId: number, day: string, points: number, hours: Record<string, string>) => ({
+      day,
+      userId: String(userId),
+      cosmeticId: '7',
+      claimKey: 'claimed',
+      team: 'Yellow',
+      points: String(points),
+      views: '1',
+      reactions: String(points > 1 ? 1 : 0),
+      comments: '0',
+      stickers: '0',
+      remixes: '0',
+      modelLikes: '0',
+      hours,
+    });
+    const byShard: Record<number, unknown[]> = {
+      0: [row(10, '2026-11-05', 6, { '4': '6' }), row(12, '2026-11-05', 1, { '9': '1' })],
+      2: [
+        row(10, '2026-11-04', 1, { '23': '1' }),
+        // The query's team is any(): the first shard's is kept.
+        { ...row(10, '2026-11-05', 3, { '4': '1', '6': '2' }), team: 'Blue' },
+      ],
+    };
+    query.mockImplementation(async (arg) => ({
+      json: async () =>
+        arg.query === eventPointsRefereeSql
+          ? byShard[arg.query_params?.actorShard as number] ?? []
+          : [],
+    }));
+    let rows;
+    try {
+      rows = await queryReferee(
+        EVENT,
+        refereeWindow(EVENT, 'live', new Date('2026-11-05T12:07:00.000Z'))
+      );
+    } finally {
+      query.mockImplementation(async () => ({ json: async () => [] }));
+    }
+    const hat = { cosmeticId: 7, claimKey: 'claimed', team: 'Yellow', comments: 0, stickers: 0 };
+    const rest = { remixes: 0, modelLikes: 0 };
+    expect(rows).toEqual([
+      {
+        day: '2026-11-04',
+        userId: 10,
+        ...hat,
+        points: 1,
+        views: 1,
+        reactions: 0,
+        ...rest,
+        hours: { 23: 1 },
+      },
+      {
+        day: '2026-11-05',
+        userId: 10,
+        ...hat,
+        points: 9,
+        views: 2,
+        reactions: 2,
+        ...rest,
+        hours: { 4: 7, 6: 2 },
+      },
+      {
+        day: '2026-11-05',
+        userId: 12,
+        ...hat,
+        points: 1,
+        views: 1,
+        reactions: 0,
+        ...rest,
+        hours: { 9: 1 },
+      },
+    ]);
+  });
+});
+
+describe('referee shard retry', () => {
+  type Arg = { query: string; query_id?: string; query_params?: Record<string, unknown> };
+  const memoryKill = () =>
+    Object.assign(
+      new Error(
+        '(total) memory limit exceeded: would use 28.20 GiB (attempt to allocate chunk of 4.01 MiB). OvercommitTracker decision: Query was selected to stop by OvercommitTracker'
+      ),
+      { code: '241', type: 'MEMORY_LIMIT_EXCEEDED' }
+    );
+  const row = (userId: number) => ({
+    day: '2026-11-05',
+    userId: String(userId),
+    cosmeticId: '7',
+    claimKey: 'claimed',
+    team: 'Yellow',
+    points: '1',
+    views: '0',
+    reactions: '1',
+    comments: '0',
+    stickers: '0',
+    remixes: '0',
+    modelLikes: '0',
+    hours: { '4': '1' },
+  });
+  // fails(shard, attempt) -> the error that attempt of that shard throws, if any.
+  const settle = async (
+    fails: (shard: number, attempt: number) => Error | undefined,
+    budgetMs?: number,
+    part?: Parameters<typeof queryReferee>[3]
+  ) => {
+    redisMock.sysRedis.hGetAll.mockResolvedValue({});
+    query.mockClear();
+    sleep.mockClear();
+    const attempts = new Map<number, number>();
+    query.mockImplementation(async (arg: Arg) => {
+      if (arg.query !== eventPointsRefereeSql) return { json: async () => [] };
+      const shard = arg.query_params?.actorShard as number;
+      const attempt = (attempts.get(shard) ?? 0) + 1;
+      attempts.set(shard, attempt);
+      const error = fails(shard, attempt);
+      if (error) throw error;
+      return { json: async () => [row(100 + shard)] };
+    });
+    try {
+      const window = refereeWindow(EVENT, 'live', new Date('2026-11-05T03:07:00.000Z'));
+      return await queryReferee(
+        EVENT,
+        window,
+        budgetMs ? Date.now() + budgetMs : undefined,
+        part,
+        sleep
+      ).then(
+        (rows) => ({ rows, error: undefined }),
+        (error: unknown) => ({ rows: undefined, error })
+      );
+    } finally {
+      query.mockImplementation(async () => ({ json: async () => [] }));
+    }
+  };
+  const shardsRun = () =>
+    query.mock.calls
+      .map(([arg]) => arg as Arg)
+      .filter((arg) => arg.query === eventPointsRefereeSql)
+      .map((arg) => arg.query_params?.actorShard);
+
+  it('reruns only the shard the server stopped, and keeps the shards already done', async () => {
+    const { rows, error } = await settle((shard, attempt) =>
+      shard === 1 && attempt === 1 ? memoryKill() : undefined
+    );
+    expect(error).toBeUndefined();
+    expect(shardsRun()).toEqual([0, 1, 1, 2, 3]);
+    expect(rows?.map((r) => r.userId)).toEqual([100, 101, 102, 103]);
+    expect(sleep.mock.calls).toEqual([[60_000]]);
+  });
+
+  // A shard's memory takes minutes to be released, so a queue's next shard, and the hourly
+  // settle after its last, wait it out; the hourly settle's own shards do not.
+  it('pauses after each of a queue step’s shards, retries included', async () => {
+    const inputs = { weights: {}, restricted: { hidden: [], newAccountMinId: 2 ** 31 - 1 } };
+    const { error } = await settle(
+      (shard, attempt) => (shard === 5 && attempt === 1 ? memoryKill() : undefined),
+      undefined,
+      { shards: 16, only: [4, 5, 6], inputs, gapMs: 150_000 }
+    );
+    expect(error).toBeUndefined();
+    expect(shardsRun()).toEqual([4, 5, 5, 6]);
+    expect(sleep.mock.calls).toEqual([[150_000], [60_000], [150_000], [150_000]]);
+  });
+
+  it('tries a shard three times, then fails the settle', async () => {
+    const { error } = await settle((shard) => (shard === 2 ? memoryKill() : undefined));
+    expect((error as Error).message).toMatch(/memory limit exceeded/);
+    expect(shardsRun()).toEqual([0, 1, 2, 2, 2]);
+    expect(sleep.mock.calls).toEqual([[60_000], [180_000]]);
+  });
+
+  it('does not rerun a shard that failed for any other reason', async () => {
+    const syntax = Object.assign(new Error('Syntax error: failed at position 9'), { code: '62' });
+    const { error } = await settle((shard) => (shard === 0 ? syntax : undefined));
+    expect(error).toBe(syntax);
+    expect(shardsRun()).toEqual([0]);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('does not rerun a shard when the budget left cannot fit the wait and another shard', async () => {
+    const { error } = await settle((shard) => (shard === 0 ? memoryKill() : undefined), 200_000);
+    expect((error as Error).message).toMatch(/memory limit exceeded/);
+    expect(shardsRun()).toEqual([0]);
+    expect(sleep).not.toHaveBeenCalled();
   });
 });

@@ -18,6 +18,9 @@ type ImageRow = {
   ingestion: string;
   blockedFor?: string | null;
   nsfwLevelLocked?: boolean;
+  modelRestricted?: boolean;
+  type?: 'image' | 'audio';
+  needsReview?: string;
 };
 
 const images: Record<string, ImageRow> = {
@@ -32,7 +35,38 @@ const images: Record<string, ImageRow> = {
     ingestion: 'Pending',
     nsfwLevelLocked: true,
   },
+  'mature level under a restricting model': {
+    nsfwLevel: NsfwLevel.R,
+    ingestion: 'Scanned',
+    modelRestricted: true,
+  },
+  'SFW level under a restricting model': {
+    nsfwLevel: NsfwLevel.PG,
+    ingestion: 'Scanned',
+    modelRestricted: true,
+  },
+  // A song held for csam by its lyrics or cover (PR #10162). Other media under a review keep
+  // their image, as before.
+  'song held for csam review': {
+    nsfwLevel: NsfwLevel.PG,
+    ingestion: 'Scanned',
+    type: 'audio',
+    needsReview: 'csam',
+  },
+  'scanned song': { nsfwLevel: NsfwLevel.PG, ingestion: 'Scanned', type: 'audio' },
+  'picture under csam review': {
+    nsfwLevel: NsfwLevel.PG,
+    ingestion: 'Scanned',
+    needsReview: 'csam',
+  },
 };
+const shown = [
+  'scanned',
+  'pending with a moderator rating',
+  'SFW level under a restricting model',
+  'scanned song',
+  'picture under csam review',
+];
 const names = Object.keys(images);
 
 beforeAll(async () => {
@@ -42,9 +76,11 @@ beforeAll(async () => {
       ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "User" (id int PRIMARY KEY, username text);
     CREATE TABLE "Image" (
-      id int PRIMARY KEY, url text NOT NULL, hash text, "nsfwLevel" int NOT NULL,
+      id int PRIMARY KEY, type text NOT NULL DEFAULT 'image', "needsReview" text,
+      url text NOT NULL, hash text, "nsfwLevel" int NOT NULL,
       ingestion "ImageIngestionStatus" NOT NULL, "blockedFor" text,
-      "nsfwLevelLocked" boolean NOT NULL DEFAULT false, metadata jsonb, "scanJobs" jsonb
+      "nsfwLevelLocked" boolean NOT NULL DEFAULT false, metadata jsonb, "scanJobs" jsonb,
+      "userId" int, "modelRestricted" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Challenge" (id int PRIMARY KEY, "collectionId" int);
     CREATE TABLE "CollectionItem" ("collectionId" int, "imageId" int, note text);
@@ -59,8 +95,8 @@ beforeAll(async () => {
     const img = images[name];
     await pg.db.query(`INSERT INTO "User" VALUES ($1, $2)`, [id, `user${id}`]);
     await pg.db.query(
-      `INSERT INTO "Image" (id, url, hash, "nsfwLevel", ingestion, "blockedFor", "nsfwLevelLocked")
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      `INSERT INTO "Image" (id, url, hash, "nsfwLevel", ingestion, "blockedFor", "nsfwLevelLocked", "userId", "modelRestricted", type, "needsReview")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
         100 + id,
         `url-${id}`,
@@ -69,6 +105,10 @@ beforeAll(async () => {
         img.ingestion,
         img.blockedFor ?? null,
         img.nsfwLevelLocked ?? false,
+        id,
+        img.modelRestricted ?? false,
+        img.type ?? 'image',
+        img.needsReview ?? null,
       ]
     );
     await pg.db.query(`INSERT INTO "ChallengeWinner" VALUES ($1, $2, $1, $3, $1, 0, 0, NULL)`, [
@@ -95,7 +135,7 @@ describe('getChallengeWinners — winner images', () => {
     return winners.find((w) => w.place === names.indexOf(name) + 1)!;
   };
 
-  it.each(['scanned', 'pending with a moderator rating'])('returns a %s image', async (name) => {
+  it.each(shown)('returns a %s image', async (name) => {
     const id = names.indexOf(name) + 1;
     expect(await imageOf(name)).toMatchObject({
       imageId: 100 + id,
@@ -104,7 +144,7 @@ describe('getChallengeWinners — winner images', () => {
     });
   });
 
-  it.each(names.filter((n) => n !== 'scanned' && n !== 'pending with a moderator rating'))(
+  it.each(names.filter((n) => !shown.includes(n)))(
     'withholds an image with a %s and keeps the winner',
     async (name) => {
       const id = names.indexOf(name) + 1;

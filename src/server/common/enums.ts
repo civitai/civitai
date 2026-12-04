@@ -154,7 +154,6 @@ export enum SignalMessages {
   WorkflowUpdate = 'orchestrator:workflow-update',
   /** Also sent for a remix-app workflow's steps, so the remix tray need not watch every generation. */
   RemixAppUpdate = 'orchestrator:remix-app-update',
-  SchedulerDownload = 'scheduler:download',
   NotificationNew = 'notification:new',
   ResourceLoadUpdate = 'resource-load:update',
   Pong = 'pong',
@@ -184,6 +183,8 @@ export enum SignalMessages {
   // To one user only: their own live total, while they watch it (watch.ts selfWatchMember).
   EventPointsSelf = 'event-points:self',
   EventPointsTurf = 'event-points:turf',
+  TreeFarmHung = 'tree-farm:hung',
+  TreeFarmLine = 'tree-farm:line',
 }
 
 export enum BountySort {
@@ -247,6 +248,8 @@ export enum ViolationType {
   Hate = 'hate',
   NonAi = 'non-ai',
   Spam = 'spam',
+  /** Removed at the request of the person depicted or a rights holder (likeness, TAKE IT DOWN, DMCA). */
+  LikenessRequest = 'likenessRequest',
   Other = 'other',
 }
 
@@ -307,6 +310,7 @@ export enum ImageConnectionType {
   Bounty = 'Bounty',
   BountyEntry = 'BountyEntry',
   Article = 'Article',
+  CrucibleStartingImage = 'CrucibleStartingImage',
 }
 
 export enum SearchIndexUpdateQueueAction {
@@ -424,11 +428,19 @@ export enum BlocklistType {
   // "spread"). Suppresses a substring match from the profanity filter rather than
   // being blanked from the text — different matcher to the two phrase lists above.
   ProfanityBenignWord = 'ProfanityBenignWord',
+  ProfanityWord = 'ProfanityWord',
   // Brand names that flag an App Block whose name or slug contains one, whatever its listing
   // says — read by the agent review's impersonation check (and by the same check on an approved
   // app's listing edit). Edited by moderators at /moderator/blocklists; an empty list fails
   // that check rather than passing it.
   AppProtectedBrandTerm = 'AppProtectedBrandTerm',
+  // Semantic search query rules, added on top of the audit lists in `utils/metadata/audit.ts`,
+  // never a copy of them. What a match does is fixed in `semantic-query-guard.ts`.
+  SemanticSearchPoiRefuse = 'SemanticSearchPoiRefuse',
+  SemanticSearchMinorSafe = 'SemanticSearchMinorSafe',
+  // Read by the image scan's minor review routing (`readScanMinorReviewTags`). Edited at
+  // /moderator/blocklists.
+  ScanMinorReviewTag = 'ScanMinorReviewTag',
 }
 
 export enum ToolSort {
@@ -453,6 +465,7 @@ export enum SignalTopic {
   NewOrderQueue = 'new-order-queue', // with :queueId
   Metric = 'metrics', // with :entityType:entityId
   EventPoints = 'event-points', // with :event:hat:topicId, :event:owner:topicId, or :event:teams
+  TreeFarm = 'tree-farm', // with :event:line, or :event:line:topicId before launch
   ContestScore = 'contest-score', // with :collectionId
 }
 

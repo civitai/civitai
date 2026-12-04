@@ -12,7 +12,8 @@ import {
   POST_TITLE_MAX_LENGTH,
 } from '~/server/common/constants';
 import { PostSort } from '~/server/common/enums';
-import { usageLimits } from '~/shared/constants/usage-limits';
+import { POSTS_BUCKET, usageLimits } from '~/shared/constants/usage-limits';
+import { SONG_GENRES, SONG_TAG_MAX_LENGTH } from '~/shared/constants/song-genres';
 import { baseQuerySchema, periodModeSchema } from '~/server/schema/base.schema';
 import { jumpToMonthSchema } from '~/shared/utils/jump-to-month';
 import {
@@ -27,7 +28,7 @@ import { isDefined } from '~/utils/type-guards';
 import { commaDelimitedStringArray, numericStringArray } from '~/utils/zod-helpers';
 
 /** The one bucket every post-creating procedure counts against, and the usage-limits read reads. */
-export const POST_CREATE_RATE_LIMIT_KEY = 'post:create';
+export const POST_CREATE_RATE_LIMIT_KEY = POSTS_BUCKET;
 export const postRateLimits = usageLimits('posts.hourly', 'posts.daily');
 
 export type PostsFilterInput = z.infer<typeof postsFilterSchema>;
@@ -128,6 +129,13 @@ export const createPostWithImagesSchema = z.object({
     .min(1, 'At least one image must be provided'),
 });
 
+/** The generator output an upload came from. Unverified: a forged id only ever matches the uploader's own posts. */
+export type GeneratedOutputRef = z.infer<typeof generatedOutputSchema>;
+export const generatedOutputSchema = z.object({
+  workflowId: z.string().max(64),
+  blobId: z.string().max(64),
+});
+
 /** `post.addImage`: the target post is the caller's to name, and the server checks it. */
 export const postAddImageInput = imageInputSchema.extend({
   postId: z.number(),
@@ -139,6 +147,7 @@ export const postAddImageInput = imageInputSchema.extend({
    * the shared image schemas so it can't ride into a Prisma create.
    */
   generationWorkflowId: z.string().optional(),
+  generatedOutput: generatedOutputSchema.optional(),
 });
 
 export type RemovePostTagInput = z.infer<typeof removePostTagSchema>;
@@ -176,6 +185,7 @@ export const addPostImageSchema = z.object({
   type: z.enum(MediaType).default(MediaType.image),
   metadata: z.object({}).passthrough().optional(),
   generationWorkflowId: z.string().optional(),
+  generatedOutput: generatedOutputSchema.optional(),
   externalDetailsUrl: z.url().optional(),
 });
 
@@ -188,6 +198,36 @@ export const updatePostImageSchema = z.object({
     return val;
   }),
   hideMeta: z.boolean().optional(),
+  /** Songs only. An empty title clears it. */
+  title: z.string().trim().max(POST_TITLE_MAX_LENGTH).optional(),
+  /** Songs only. */
+  allowRemix: z.boolean().optional(),
+});
+
+export type SetSongGenreInput = z.infer<typeof setSongGenreSchema>;
+export const setSongGenreSchema = z.object({
+  /** The song. */
+  id: z.number().int().positive(),
+  genre: z.enum(SONG_GENRES),
+});
+
+export type AddSongTagInput = z.infer<typeof addSongTagSchema>;
+export const addSongTagSchema = z.object({
+  /** The song. */
+  id: z.number().int().positive(),
+  name: z.string().trim().toLowerCase().min(1).max(SONG_TAG_MAX_LENGTH),
+});
+
+export type SearchSongTagsInput = z.infer<typeof searchSongTagsSchema>;
+export const searchSongTagsSchema = z.object({
+  query: z.string().trim().toLowerCase().min(1).max(SONG_TAG_MAX_LENGTH),
+});
+
+export type RemoveSongTagInput = z.infer<typeof removeSongTagSchema>;
+export const removeSongTagSchema = z.object({
+  /** The song. */
+  id: z.number().int().positive(),
+  tagId: z.number().int().positive(),
 });
 
 export type AddResourceToPostImageInput = z.infer<typeof addResourceToPostImageInput>;
@@ -206,6 +246,11 @@ export type ReorderPostImagesInput = z.infer<typeof reorderPostImagesSchema>;
 export const reorderPostImagesSchema = z.object({
   id: z.number(),
   imageIds: z.number().array(),
+  /** The whole reading order, images and storyline text items; when given, `imageIds` is ignored. */
+  items: z
+    .object({ type: z.enum(['image', 'text']), id: z.number().int().positive() })
+    .array()
+    .optional(),
 });
 
 export const getImageMoveTargetsSchema = z.object({ fromPostId: z.number().int() });

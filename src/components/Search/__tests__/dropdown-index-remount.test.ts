@@ -440,12 +440,17 @@ describe('the dropdown roots carry the typed text across that remount', () => {
     // blur past it leaves the overlay stuck open.
     // Search v3 adds a step to each: on the feed it filters, a clear and a blur commit the bar's
     // text to the feed (a blur keeps it as the active filter). Neither changes the two halves above.
+    // The order is what this pins: the display is cleared or committed before `onClear`, and the
+    // blur discards nothing. The one blur that skips `onClear`, into the category selector, is
+    // owned by the phone-header browser test in AutocompleteSearch.imageSubmit.browser.test.tsx.
     expect(source).toMatch(
       /const handleClear = \(\) => \{\s*setSearch\(''\);\s*feedSearch\.commit\(''\);\s*onClear\?\.\(\);\s*\};/
     );
-    expect(source).toMatch(
-      /const handleBlur = \(\) => \{\s*if \(filtersFeedInPlace\) feedSearch\.commit\(search\);\s*else clearDisplayedText\(\);\s*onClear\?\.\(\);\s*\};/
+    const handleBlur = source.match(/const handleBlur = \([^)]*\) => \{[\s\S]*?\n {2}\};/)?.[0];
+    expect(handleBlur).toMatch(
+      /\{\s*if \(filtersFeedInPlace\) feedSearch\.commit\(search\);\s*else clearDisplayedText\(\);[\s\S]*onClear\?\.\(\);\s*\};$/
     );
+    expect(handleBlur).not.toContain('carriedSearchText');
 
     // ONE of the three discards, and a SPELLING check: the carrier is emptied when the URL moves
     // the target, immediately before the writer that triggers that remount. The other two —

@@ -1,3 +1,5 @@
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 import type { NextApiRequest } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -21,8 +23,12 @@ const HOUR = 3600_000;
 const req = { headers: {}, socket: {} } as unknown as NextApiRequest;
 const BUCKET = `${REDIS_KEYS.TRPC.LIMIT.BASE}:${POST_CREATE_RATE_LIMIT_KEY}`;
 const COMMENTS_BUCKET = `${REDIS_KEYS.TRPC.LIMIT.BASE}:${COMMENT_V3_RATE_LIMIT_KEY}`;
-const postsOnly = <T extends { area: string }>(limits: T[]) =>
-  limits.filter((l) => l.area === 'posts');
+const postsOnly = <T extends { id: string }>(limits: T[]) =>
+  limits.filter((l) => /^posts\.(hourly|daily)$/.test(l.id));
+/** The post and comment allowances, among every listed row. */
+const allowances = <T extends { id: string }>(limits: T[]) =>
+  limits.filter((l) => /^(posts|comments)\.(hourly|daily)$/.test(l.id));
+const EMAIL_CHANGES_BUCKET = `${REDIS_KEYS.TRPC.LIMIT.BASE}:user:requestEmailChange`;
 
 const veteran = { id: 7, tier: 'free', createdAt: new Date(2020, 0, 1) } as unknown as SessionUser;
 const newcomer = { id: 8, tier: 'free', createdAt: new Date(NOW - HOUR) } as unknown as SessionUser;
@@ -69,6 +75,7 @@ describe('getUsageLimits', () => {
         window: 'rolling',
         nextAt: null,
         resetAt: new Date(NOW - 2 * HOUR + 24 * HOUR).toISOString(),
+        display: 'shown',
       },
     ]);
   });
@@ -91,9 +98,9 @@ describe('getUsageLimits', () => {
       ['posts.daily', 20, 1],
     ]);
     expect(
-      (await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req })).limits.map(
-        (l) => l.id
-      )
+      allowances(
+        (await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req })).limits
+      ).map((l) => l.id)
     ).toEqual(['posts.daily', 'comments.hourly', 'comments.daily']);
   });
 
@@ -158,7 +165,7 @@ describe('getUsageLimits', () => {
       user: moderator,
       req,
     });
-    expect(asMediaWrite.limits.map((l) => [l.id, l.limit, l.used])).toEqual([
+    expect(allowances(asMediaWrite.limits).map((l) => [l.id, l.limit, l.used])).toEqual([
       ['posts.hourly', 2, 0],
       ['posts.daily', 20, 0],
       ['comments.hourly', 10, 0],
@@ -166,13 +173,20 @@ describe('getUsageLimits', () => {
     ]);
   });
 
-  it('has a row for every product limit in the registry, comments read from the v3 bucket', async () => {
+  it('has a row for every limit with its own bucket that reports counts, comments read from the v3 bucket', async () => {
     commentAttemptsBy['user:8'] = [NOW - 1000, NOW - 2 * HOUR];
     const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: newcomer, req });
-    const productIds = usageLimitDefs
-      .filter((d) => d.kind === 'product' && isBucketCountable(d.window))
+    const listedIds = usageLimitDefs
+      .filter(
+        (d) =>
+          'bucketKey' in d &&
+          (d.kind === 'product' || ('reportsCounts' in d && d.reportsCounts)) &&
+          isBucketCountable(d.window)
+      )
       .map((d) => d.id);
-    expect(limits.map((l) => l.id)).toEqual(productIds);
+    expect(limits.map((l) => l.id)).toEqual(listedIds);
+    // A ceiling shared by procedures that each keep their own bucket is never listed.
+    expect(limits.map((l) => l.id)).not.toContain('search.semantic');
     expect(limits.find((l) => l.id === 'comments.hourly')).toMatchObject({
       area: 'comments',
       label: 'Comments per hour',
@@ -190,10 +204,57 @@ describe('getUsageLimits', () => {
     expect(redisMock.redis.packed.hSet).not.toHaveBeenCalled();
   });
 
-  it('fails like the limiter does when the store read fails', async () => {
-    hGet.mockRejectedValueOnce(new Error('redis down'));
-    await expect(
-      getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req })
-    ).rejects.toThrow('redis down');
+  it("reads a site limit's row from its own bucket", async () => {
+    hGet.mockImplementation(async (cacheKey: string, field: string) =>
+      cacheKey === EMAIL_CHANGES_BUCKET && field === 'user:7' ? [NOW - HOUR] : null
+    );
+    const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req });
+    expect(limits.find((l) => l.id === 'account.email-changes')).toMatchObject({
+      area: 'account',
+      limit: 2,
+      used: 1,
+      remaining: 1,
+    });
+  });
+
+  it('drops only the rows of a bucket it cannot read', async () => {
+    hGet.mockImplementation(async (cacheKey: string, field: string) => {
+      if (cacheKey === BUCKET) throw new Error('redis down');
+      return cacheKey === COMMENTS_BUCKET ? commentAttemptsBy[field] ?? null : null;
+    });
+    const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req });
+    expect(limits.map((l) => l.id)).not.toContain('posts.daily');
+    expect(limits.map((l) => l.id)).toContain('comments.daily');
+  });
+});
+
+// Decided in civitai/civitai#11485: every listed limit stays, and each one is shown, under
+// "More limits", or hidden, managed from the usage-limits row.
+describe('getUsageLimits display', () => {
+  beforeEach(() => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+    resetUsageLimitConfigCache();
+  });
+
+  it('marks each row shown or more, from the code default', async () => {
+    const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req });
+    expect(limits.find((l) => l.id === 'posts.daily')?.display).toBe('shown');
+    expect(limits.find((l) => l.id === 'account.email-changes')?.display).toBe('shown');
+    expect(limits.find((l) => l.id === 'music.search')?.display).toBe('more');
+  });
+
+  it('an override moves a row, or hides it from the list (it is still enforced)', async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: {
+        version: 1,
+        limits: {
+          'music.search': { display: 'shown' },
+          'account.email-changes': { display: 'hidden' },
+        },
+      },
+    });
+    const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: veteran, req });
+    expect(limits.find((l) => l.id === 'music.search')?.display).toBe('shown');
+    expect(limits.map((l) => l.id)).not.toContain('account.email-changes');
   });
 });

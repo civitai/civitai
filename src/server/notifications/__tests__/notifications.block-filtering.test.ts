@@ -93,8 +93,8 @@ describe('actor-derived notifications outside the comment family', () => {
   // selects the WRONG user silently notifies across the block.
   it('new-mention carries the acting user out of every union branch', () => {
     const q = others['new-mention'].prepareQuery?.({ lastSent: '2026-01-01' }) ?? '';
-    // The comment arm, the model-description arm and the article arm.
-    expect(q.match(/"userId" "actorId"/g)).toHaveLength(3);
+    // The comment, model-description, article and post arms.
+    expect(q.match(/"userId" "actorId"/g)).toHaveLength(4);
     expect(q).toMatch(/blk\."userId" = r\."ownerId" AND blk\."targetUserId" = r\."actorId"/);
   });
 

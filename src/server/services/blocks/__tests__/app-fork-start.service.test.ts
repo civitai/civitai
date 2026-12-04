@@ -22,9 +22,11 @@ import type * as FeatureFlagsService from '~/server/services/feature-flags.servi
 const m = vi.hoisted(() => ({
   features: { appBlocks: true, appAssistant: true } as Record<string, boolean>,
   forkFlag: true,
+  workFlag: true,
   summary: vi.fn(),
   forkable: vi.fn(),
   reconstruct: vi.fn(),
+  readBundle: vi.fn(),
   setProvenance: vi.fn<(...args: unknown[]) => Promise<boolean>>().mockResolvedValue(true),
   createSource: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }));
@@ -50,6 +52,7 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksForkEnabled: vi.fn(async () => m.forkFlag),
+  isAppBlocksWorkEnabled: vi.fn(async () => m.workFlag),
   isAppBlocksDevTunnelEnabled: vi.fn(async () => false),
 }));
 vi.mock('~/server/services/blocks/app-listing.service', () => ({
@@ -62,6 +65,7 @@ vi.mock('~/server/services/blocks/app-fork.service', async (importOriginal) => (
 }));
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   reconstructBundleFromForgejo: m.reconstruct,
+  readRequestBundle: m.readBundle,
 }));
 // The fork's source repo: its own service, pinned in `app-source-repo.service.test.ts`. Here only
 // what the start hands it (and that the start never depends on it).
@@ -73,7 +77,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { calledHybridNodes } from '~/__tests__/mocks/hybrid';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
-import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { FORKABLE_OFFSITE_MESSAGE } from '~/server/services/blocks/app-fork.service';
 import {
   FORK_BUSY_MESSAGE,
@@ -86,6 +90,14 @@ import {
   FORK_UNAVAILABLE_HERE_MESSAGE,
 } from '~/shared/constants/app-fork.constants';
 import type { SessionUser } from '~/types/session';
+import {
+  WORK_APP_UNAVAILABLE_MESSAGE,
+  WORK_BLOCK_ID_MISMATCH_MESSAGE,
+  WORK_BUSY_MESSAGE,
+  WORK_SETTING_DISABLED_MESSAGE,
+  WORK_SOURCE_UNREADABLE_MESSAGE,
+} from '~/shared/constants/app-work.constants';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 
 const {
   FORK_SESSION_TTL_SECONDS,
@@ -97,6 +109,14 @@ const {
   isValidForkSlug,
   startAppFork,
 } = await import('~/server/services/blocks/app-fork-start.service');
+const { startAppWork, getWorkFingerprint } = await import(
+  '~/server/services/blocks/app-work-start.service'
+);
+const { sourceFingerprint } = await import('~/shared/utils/app-source-fingerprint');
+const { checkStorageMigrations } = await import('~/server/services/apps/storage-schema-migrations');
+const { appStorageScopeErrors, parseManifestStorage } = await import(
+  '~/shared/constants/block-storage.constants'
+);
 
 // ---------------------------------------------------------------------------
 // Fixtures — pairwise distinct, and distinct from every constant the assertions name.
@@ -204,7 +224,8 @@ function installRedis() {
     }
   );
   redisMock.sysRedis.del.mockImplementation(async (key: string) => (store.delete(key) ? 1 : 0));
-  redisMock.sysRedis.multi.mockImplementation(() => {
+  // The fork-start windows are on the cache cluster; the fork sessions above stay in system Redis.
+  redisMock.redis.multi.mockImplementation(() => {
     let key = '';
     const chain = {
       set: (k: string) => {
@@ -421,18 +442,49 @@ describe('startAppFork — refusals (exact errors)', () => {
 
   it('rate limit: 5 an hour — the 6th start is refused', async () => {
     for (let i = 0; i < 5; i++) await expect(start()).resolves.toBeTruthy();
-    await expect(start()).rejects.toMatchObject({
+    const refused = await start().catch((err: unknown) => err);
+    expect(refused).toMatchObject({
       code: 'TOO_MANY_REQUESTS',
       message: FORK_RATE_LIMITED_MESSAGE,
     });
+    // A product allowance: the meta names the hourly window and carries its counts.
+    const meta = rateLimitMetaOf(refused);
+    expect(meta).toEqual({
+      retryAfterSeconds: expect.any(Number),
+      retryAt: expect.any(String),
+      id: 'apps.fork-starts-hourly',
+      kind: 'product',
+      limit: 5,
+      used: 6,
+      remaining: 0,
+      windowSeconds: 3600,
+      resetAt: expect.any(String),
+    });
+    expect(meta!.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    expect(meta!.retryAfterSeconds).toBeLessThanOrEqual(3600);
     expect(m.reconstruct).toHaveBeenCalledTimes(5);
+    // The windows are counted on the cache cluster, not in system Redis.
+    expect([...counters.keys()].sort()).toEqual([
+      `system:blocks:fork-rate-limit:${FORKER_ID}:3600`,
+      `system:blocks:fork-rate-limit:${FORKER_ID}:86400`,
+    ]);
+    expect(redisMock.sysRedis.multi).not.toHaveBeenCalled();
   });
 
   it('rate limit: 20 a day — refused past it even with the hour window fresh', async () => {
-    counters.set(`${REDIS_SYS_KEYS.BLOCKS.FORK_RATE_LIMIT}:${FORKER_ID}:86400`, 20);
-    await expect(start()).rejects.toMatchObject({
+    counters.set(`${REDIS_KEYS.BLOCKS.FORK_RATE_LIMIT}:${FORKER_ID}:86400`, 20);
+    const refused = await start().catch((err: unknown) => err);
+    expect(refused).toMatchObject({
       code: 'TOO_MANY_REQUESTS',
       message: FORK_RATE_LIMITED_MESSAGE,
+    });
+    expect(rateLimitMetaOf(refused)).toMatchObject({
+      id: 'apps.fork-starts-daily',
+      kind: 'product',
+      limit: 20,
+      used: 21,
+      remaining: 0,
+      windowSeconds: 86_400,
     });
     expect(m.reconstruct).not.toHaveBeenCalled();
   });
@@ -831,6 +883,137 @@ describe('the fork seed pre-fills storage imports of the parent', () => {
   });
 });
 
+// docs/app-storage-generic-core.md, rollout step 3: a fork's first submit has no previous approved
+// version, so it may declare no mark, counter or write "none" (`deprecatedPrimitiveErrors`). The seed
+// strips them from the fork's OWN collections; the import of the parent's collections is unchanged.
+describe('the fork seed strips the deprecated tally primitives', () => {
+  const seedManifest = async (parent: Record<string, unknown>) => {
+    const zip = await buildForkSeedZip(
+      [{ path: 'block.manifest.json', content: Buffer.from(JSON.stringify(parent)) }],
+      'vote-app-fork-ab12'
+    );
+    const loaded = await JSZip.loadAsync(zip.buffer);
+    return JSON.parse(await loaded.file('block.manifest.json')!.async('string'));
+  };
+  const SCHEMA = { type: 'object', properties: { title: { type: 'string', maxLength: 60 } } };
+
+  it('🔴 drops marks and counters, and a write "none" collection, keeping everything else', async () => {
+    const manifest = await seedManifest({
+      blockId: 'vote-app',
+      name: 'Vote App',
+      scopes: ['apps:storage'],
+      storage: {
+        collections: {
+          records: {
+            visibility: 'shared',
+            write: 'own',
+            marks: ['vote'],
+            counters: ['views'],
+            schema: SCHEMA,
+            indexes: { title: 'string' },
+            showAuthor: true,
+          },
+          plays: { visibility: 'shared', write: 'none', counters: ['plays'], marks: ['played'] },
+          notes: { visibility: 'private' },
+        },
+      },
+    });
+    expect(manifest.storage.collections).toEqual({
+      records: {
+        visibility: 'shared',
+        write: 'own',
+        schema: SCHEMA,
+        indexes: { title: 'string' },
+        showAuthor: true,
+      },
+      notes: { visibility: 'private' },
+    });
+    // The import still reaches every exportable PARENT collection, the counter one included.
+    expect(manifest.storage.imports).toEqual([
+      { from: 'vote-app', collections: ['records', 'plays', 'notes'], access: 'readwrite' },
+    ]);
+    // The seed is a first version the submit check accepts as it stands.
+    expect(checkStorageMigrations(null, manifest).errors).toEqual([]);
+  });
+
+  it('positive control: the parent’s own storage, unstripped, is refused as a first version', () => {
+    const parent = {
+      storage: {
+        collections: {
+          records: { visibility: 'shared', write: 'own', marks: ['vote'] },
+        },
+      },
+    };
+    expect(checkStorageMigrations(null, parent).errors).toHaveLength(1);
+  });
+
+  it('🔴 a parent whose only collections are write "none" and not exportable seeds no storage, and no storage scope', async () => {
+    const manifest = await seedManifest({
+      blockId: 'vote-app',
+      name: 'Vote App',
+      // `apps:storage:read` is the legacy key-value scope: not tied to `storage`, so it stays.
+      scopes: ['apps:storage', 'user:read:self', 'apps:storage:publish', 'apps:storage:read'],
+      scopeJustifications: {
+        'apps:storage:publish': 'Lets voters post their picks.',
+        'user:read:self': 'Shows the voter their name.',
+      },
+      storage: {
+        collections: {
+          plays: { visibility: 'shared', write: 'none', counters: ['plays'], exportable: false },
+        },
+      },
+    });
+    expect(manifest.storage).toBeUndefined();
+    expect(manifest.scopes).toEqual(['user:read:self', 'apps:storage:read']);
+    expect(manifest.scopeJustifications).toEqual({
+      'user:read:self': 'Shows the voter their name.',
+    });
+    // The seed passes the storage/scope cross-check as it stands.
+    // Parse errors would make the scope check return [] vacuously, so pin them empty first.
+    expect(parseManifestStorage(manifest).errors).toEqual([]);
+    expect(appStorageScopeErrors(manifest.scopes, parseManifestStorage(manifest))).toEqual([]);
+  });
+
+  it('positive control: a seed with no storage that keeps apps:storage is refused by the scope check', () => {
+    expect(appStorageScopeErrors(['apps:storage'], parseManifestStorage({}))).toEqual([
+      'scopes includes apps:storage but storage declares no collections — declare them under storage.collections, or remove the scope',
+    ]);
+  });
+
+  it('a parent whose storage survives the strip keeps apps:storage', async () => {
+    const manifest = await seedManifest({
+      blockId: 'vote-app',
+      name: 'Vote App',
+      scopes: ['apps:storage', 'user:read:self'],
+      storage: {
+        collections: {
+          plays: { visibility: 'shared', write: 'none', counters: ['plays'], exportable: false },
+          notes: { visibility: 'private', exportable: false },
+        },
+      },
+    });
+    expect(manifest.storage).toEqual({
+      collections: { notes: { visibility: 'private', exportable: false } },
+    });
+    expect(manifest.scopes).toEqual(['apps:storage', 'user:read:self']);
+    // Parse errors would make the scope check return [] vacuously, so pin them empty first.
+    expect(parseManifestStorage(manifest).errors).toEqual([]);
+    expect(appStorageScopeErrors(manifest.scopes, parseManifestStorage(manifest))).toEqual([]);
+  });
+
+  it('a parent with only write "none" collections keeps the import, without an empty collections map', async () => {
+    const manifest = await seedManifest({
+      blockId: 'vote-app',
+      name: 'Vote App',
+      scopes: ['apps:storage'],
+      storage: { collections: { plays: { visibility: 'shared', write: 'none', counters: ['n'] } } },
+    });
+    expect(manifest.storage).toEqual({
+      imports: [{ from: 'vote-app', collections: ['plays'], access: 'readwrite' }],
+    });
+  });
+});
+
 describe('the fork seed drops the parent’s server-owned iframe.src', () => {
   // The PARENT's platform-stamped URL. Distinct from any constant the code names: the seed must
   // not advertise it as the fork's, and `civitai app validate` refuses any authored iframe.src.
@@ -923,5 +1106,296 @@ describe('the fork seed drops the parent’s issue-tracker link (`bugs`)', () =>
     });
     expect('bugs' in manifest).toBe(false);
     expect(JSON.stringify(manifest)).not.toContain('parent-author-5521');
+  });
+});
+
+describe('the fork seed is byte-identical across the buildSeedZip split', () => {
+  // The fork seed's bytes, pinned at the commit before `buildSeedZip` was split out of
+  // `buildForkSeedZip` (the shared builder "Work on this app" reuses). A changed sha256 means a
+  // fork now starts from different bytes. The fixture exercises every rewrite and every path rule:
+  // nested and mixed-case paths, a leading slash, a directory entry, excluded files, storage with
+  // a tally primitive and an exportable collection, repository, bugs and iframe.src.
+  const PINNED_SHA256 = '097e2c74bc64f75386ef36bac52e30489d9085c6e49b470fbc31c7b3285199c0';
+
+  it('produces the same archive as before the split', async () => {
+    const parentManifest = {
+      blockId: 'pin-parent-app',
+      name: 'Pin Parent',
+      version: '0.4.1',
+      scopes: ['apps:storage'],
+      repository: 'https://repo-7719.example.test/pin-parent',
+      bugs: { url: 'https://tracker-7719.example.test/issues' },
+      iframe: { src: 'https://stamp-7719.apps-host.test/', minHeight: 321 },
+      storage: {
+        collections: {
+          notes: { schema: { type: 'object' } },
+          tallies: { write: 'none', counters: ['likes'] },
+        },
+      },
+    };
+    const zip = await buildForkSeedZip(
+      [
+        { path: 'block.manifest.json', content: Buffer.from(JSON.stringify(parentManifest)) },
+        { path: '/src/Index.ts', content: Buffer.from('export const a = 1;\n') },
+        { path: 'src/lib/util.ts', content: Buffer.from('export const b = 2;\n') },
+        { path: 'README.md', content: Buffer.from('# Pin Parent\n') },
+        { path: 'assets/', content: Buffer.alloc(0) },
+        { path: '.env', content: Buffer.from('SECRET=pin-7719\n') },
+        { path: 'node_modules/x/index.js', content: Buffer.from('module.exports = 1;\n') },
+      ],
+      'pin-parent-app-fork-ab12'
+    );
+    expect(zip.files).toEqual([
+      'README.md',
+      'block.manifest.json',
+      'src/Index.ts',
+      'src/lib/util.ts',
+    ]);
+    expect(zip.sha256).toBe(PINNED_SHA256);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// "Work on this app" — `startAppWork` (app-work-start.service.ts), on the same mocks: the real
+// zip build, the real presigner, the real App Assistant gate and the real `resolveWorkTarget`
+// over the db mock.
+// ---------------------------------------------------------------------------
+
+describe('startAppWork — the team’s own seed', () => {
+  const WORK_LISTING = 'apl_work_5301';
+  const WORK_BLOCK = 'ab_work_5302';
+  const WORK_SLUG = 'tide-journal';
+  const WORK_REQUEST = 'pubreq_work_5303';
+  const WORK_SHA = 'feed'.repeat(10);
+  const WORK_IFRAME_SRC = 'https://stamp-5304.apps-host.test/';
+  const WORK_REPO = 'https://repo-5305.example.test/tide-journal';
+  const WORK_TRACKER = 'https://tracker-5306.example.test/issues';
+  const IMPORTS = [{ from: 'other-app-5307', collections: ['entries'], access: 'read' }];
+  let ownerId = FORKER_ID;
+
+  const workManifest = (over: Record<string, unknown> = {}) => ({
+    blockId: WORK_SLUG,
+    name: 'Tide Journal',
+    version: '2.1.0',
+    scopes: ['apps:storage', 'apps:storage:import'],
+    repository: WORK_REPO,
+    bugs: WORK_TRACKER,
+    iframe: { src: WORK_IFRAME_SRC, minHeight: 412 },
+    storage: { imports: IMPORTS },
+    ...over,
+  });
+  const workBundle = (manifest: Record<string, unknown> = workManifest()) =>
+    parentBundle({
+      'block.manifest.json': JSON.stringify(manifest),
+      'src/main.ts': 'export const tide = 1;',
+      '.env': 'SECRET=team-secret-5308',
+      '.env.local': 'SECRET=team-local-5309',
+      'node_modules/x/index.js': 'module.exports = 1;',
+    });
+
+  const work = (user: SessionUser = forker) =>
+    startAppWork({ user, listing: { listingId: WORK_LISTING } });
+
+  beforeEach(() => {
+    ownerId = FORKER_ID;
+    m.workFlag = true;
+    // The drift read's cache (`fetchThroughCache`): a cold cache whose lock this caller wins.
+    redisMock.redis.setNxKeepTtlWithEx.mockResolvedValue(true);
+    m.readBundle.mockImplementation(async () => workBundle());
+    dbMock.dbRead.appListing.findUnique.mockImplementation(
+      async (args: { where: { id?: string } }) =>
+        args.where.id === WORK_LISTING
+          ? {
+              id: WORK_LISTING,
+              userId: ownerId,
+              slug: WORK_SLUG,
+              name: 'Tide Journal',
+              kind: 'onsite',
+              appBlockId: WORK_BLOCK,
+              revisionOfId: null,
+              revisionOf: null,
+              appBlock: { app: { userId: ownerId } },
+            }
+          : null
+    );
+    dbMock.dbRead.appCollaborator.findFirst.mockResolvedValue(null);
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ blockId: WORK_SLUG });
+    dbMock.dbRead.appBlockPublishRequest.findFirst.mockImplementation(
+      async (args: { where: { status?: string; appBlockId?: string } }) =>
+        args.where.status === 'approved' && args.where.appBlockId === WORK_BLOCK
+          ? {
+              id: WORK_REQUEST,
+              slug: WORK_SLUG,
+              version: '2.1.0',
+              bundleKey: 'bundles/work-5310.zip',
+              forgejoCommitSha: WORK_SHA,
+              submittedAt: new Date('2026-11-01T00:00:00Z'),
+            }
+          : null
+    );
+    dbMock.dbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: WORK_REQUEST,
+      slug: WORK_SLUG,
+      bundleKey: 'bundles/work-5310.zip',
+      forgejoCommitSha: WORK_SHA,
+    });
+  });
+
+  it('seeds the target version’s own bytes, the manifest kept but for iframe.src', async () => {
+    const result = await work();
+    expect(m.readBundle).toHaveBeenCalledWith({
+      id: WORK_REQUEST,
+      slug: WORK_SLUG,
+      bundleKey: 'bundles/work-5310.zip',
+      forgejoCommitSha: WORK_SHA,
+    });
+    expect(m.reconstruct).not.toHaveBeenCalled();
+    expect(putBodies).toHaveLength(1);
+    const zip = await JSZip.loadAsync(putBodies[0]);
+    const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+    expect(names.sort()).toEqual(['block.manifest.json', 'src/main.ts']);
+    const manifest = JSON.parse(await zip.file('block.manifest.json')!.async('string'));
+    expect(manifest).toEqual({
+      blockId: WORK_SLUG,
+      name: 'Tide Journal',
+      version: '2.1.0',
+      scopes: ['apps:storage', 'apps:storage:import'],
+      repository: WORK_REPO,
+      bugs: WORK_TRACKER,
+      iframe: { minHeight: 412 },
+      storage: { imports: IMPORTS },
+    });
+    expect(result).toMatchObject({
+      slug: WORK_SLUG,
+      version: '2.1.0',
+      state: 'live',
+      notice: null,
+      publishRequestId: WORK_REQUEST,
+      seed: { bytes: putBodies[0].length },
+    });
+    const put = s3Commands.find((c) => c.command === 'PutObjectCommand');
+    expect(put?.key).toBe(`fork-seeds/work-${FORKER_ID}-${WORK_SLUG}/${result.seed.sha256}.zip`);
+    expect(new URL(result.seed.url).hostname).toBe(SEED_HOST);
+  });
+
+  it('the seed fingerprints the same as the version it was built from (no drift on a fresh copy)', async () => {
+    const result = await work();
+    const seeded = await JSZip.loadAsync(putBodies[0]);
+    const seedFiles = await Promise.all(
+      Object.entries(seeded.files)
+        .filter(([, entry]) => !entry.dir)
+        .map(async ([path, entry]) => ({ path, content: await entry.async('uint8array') }))
+    );
+    const version = await JSZip.loadAsync(await workBundle());
+    const versionFiles = await Promise.all(
+      Object.entries(version.files)
+        .filter(([, entry]) => !entry.dir)
+        .map(async ([path, entry]) => ({ path, content: await entry.async('uint8array') }))
+    );
+    const seedPrint = await sourceFingerprint(seedFiles);
+    expect(seedPrint).toBe(await sourceFingerprint(versionFiles));
+    // And the server's drift read answers the same value for the same version.
+    await expect(
+      getWorkFingerprint({ user: forker, listing: { listingId: WORK_LISTING } })
+    ).resolves.toEqual({ publishRequestId: result.publishRequestId, fingerprint: seedPrint });
+  });
+
+  it('the drift read answers null to someone outside the team, reading nothing', async () => {
+    ownerId = OTHER_USER_ID;
+    await expect(
+      getWorkFingerprint({ user: forker, listing: { listingId: WORK_LISTING } })
+    ).resolves.toBeNull();
+    expect(m.readBundle).not.toHaveBeenCalled();
+  });
+
+  it('a manifest naming another app is refused before anything is uploaded', async () => {
+    m.readBundle.mockImplementation(async () =>
+      workBundle(workManifest({ blockId: 'not-tide-5311' }))
+    );
+    await expect(work()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: WORK_BLOCK_ID_MISMATCH_MESSAGE,
+    });
+    expect(s3Commands).toEqual([]);
+  });
+
+  it('someone outside the team gets NOT_FOUND, as for a missing app; nothing is read or counted', async () => {
+    ownerId = OTHER_USER_ID;
+    await expect(work()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: WORK_APP_UNAVAILABLE_MESSAGE,
+    });
+    expect(m.readBundle).not.toHaveBeenCalled();
+    expect(counters.size).toBe(0);
+    expect(s3Commands).toEqual([]);
+  });
+
+  it('flag OFF → FORBIDDEN; nothing is read', async () => {
+    m.workFlag = false;
+    await expect(work()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: WORK_SETTING_DISABLED_MESSAGE,
+    });
+    expect(dbMock.dbRead.appListing.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('🔴 writes nothing: no fork session, no source repo, no database row', async () => {
+    await work();
+    expect(calledHybridNodes(['dbWrite'])).toEqual([]);
+    expect(redisMock.sysRedis.set).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
+    expect(m.createSource).not.toHaveBeenCalled();
+    expect(m.setProvenance).not.toHaveBeenCalled();
+  });
+
+  it('rate limit: 10 an hour, on its own counters — the 11th load is refused', async () => {
+    for (let i = 0; i < 10; i++) await expect(work()).resolves.toBeTruthy();
+    const refused = await work().catch((err: unknown) => err);
+    expect(refused).toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'You can load an app’s code up to 10 times an hour and 40 a day. Try again later.',
+    });
+    expect(rateLimitMetaOf(refused)).toMatchObject({
+      id: 'apps.work-starts-hourly',
+      limit: 10,
+      used: 11,
+      windowSeconds: 3600,
+    });
+    expect(m.readBundle).toHaveBeenCalledTimes(10);
+    expect([...counters.keys()].sort()).toEqual([
+      `system:blocks:work-rate-limit:${FORKER_ID}:3600`,
+      `system:blocks:work-rate-limit:${FORKER_ID}:86400`,
+    ]);
+  });
+
+  it('rate limit FAILS CLOSED when the counter cannot be read', async () => {
+    redisDown = true;
+    await expect(work()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: WORK_BUSY_MESSAGE,
+    });
+    expect(m.readBundle).not.toHaveBeenCalled();
+  });
+
+  it('a start that fails at the upload deletes the object', async () => {
+    sendSpy.mockImplementation(async (command: unknown) => {
+      const name = (command as { constructor: { name: string } }).constructor.name;
+      const key = (command as { input?: { Key?: unknown } }).input?.Key;
+      s3Commands.push({ command: name, key });
+      if (name === 'PutObjectCommand') throw new Error('seed store write failed');
+      return {} as never;
+    });
+    await expect(work()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: WORK_SOURCE_UNREADABLE_MESSAGE,
+    });
+    const put = s3Commands.find((c) => c.command === 'PutObjectCommand');
+    expect(put?.key).toMatch(
+      new RegExp(`^fork-seeds/work-${FORKER_ID}-${WORK_SLUG}/[0-9a-f]{64}\\.zip$`)
+    );
+    expect(s3Commands.filter((c) => c.command === 'DeleteObjectCommand')).toEqual([
+      { command: 'DeleteObjectCommand', key: put?.key },
+    ]);
   });
 });

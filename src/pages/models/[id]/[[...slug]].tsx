@@ -12,7 +12,6 @@ import {
 } from '@mantine/core';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
-import { closeAllModals, openConfirmModal } from '@mantine/modals';
 import {
   IconArchive,
   IconArrowsLeftRight,
@@ -21,7 +20,6 @@ import {
   IconBolt,
   IconBookmark,
   IconBrush,
-  IconCircleMinus,
   IconClock,
   IconDotsVertical,
   IconDownload,
@@ -47,7 +45,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { notifyIfPublishHeld } from '~/utils/model-publish-toast';
 import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
-import { RenderAdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { AssociatedModels } from '~/components/AssociatedModels/AssociatedModels';
@@ -64,21 +61,10 @@ import { openReportModal } from '~/components/Dialog/triggers/report';
 import { RequestLockReviewMenuItem } from '~/components/Model/LockReview/RequestLockReview';
 import { openUnpublishModal } from '~/components/Dialog/triggers/unpublish';
 import { HelpButton } from '~/components/HelpButton/HelpButton';
-import dynamic from 'next/dynamic';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { ModelPromotionModal } from '~/components/Promotion/ModelPromotionModal';
 
-const MigrateModelToCollection = dynamic(
-  () => import('~/components/Model/Actions/MigrateModelToCollection'),
-  { ssr: false }
-);
-const MergeVersions = dynamic(() => import('~/components/Model/Actions/MergeVersions'), {
-  ssr: false,
-});
-const TransferModelOwnership = dynamic(
-  () => import('~/components/Model/Actions/TransferModelOwnership'),
-  { ssr: false }
-);
 import { HideModelButton } from '~/components/HideModelButton/HideModelButton';
 import { BlockUserButton } from '~/components/HideUserButton/BlockUserButton';
 import { HideUserButton } from '~/components/HideUserButton/HideUserButton';
@@ -91,7 +77,10 @@ import { AddToCollectionMenuItem } from '~/components/MenuItems/AddToCollectionM
 import { AddToHubMenuItem } from '~/components/MenuItems/AddToHubMenuItem';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { Gated } from '~/components/Gated/Gated';
-import { buildModelMetaDescription } from '~/components/Model/model-meta-description';
+import {
+  buildModelMetaDescription,
+  buildModelPageTitle,
+} from '~/components/Model/model-meta-description';
 import { buildBreadcrumbSchema } from '~/components/Meta/site-schema';
 import { modelOgEndpoint } from '~/components/Meta/og-image-url';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -139,6 +128,7 @@ import { FirstPublishCard } from '~/components/CreatorJourney/FirstPublishCard';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { AddEventDecorationMenuItem } from '~/components/Decorations/AddEventDecorationMenuItem';
 import { useToggleFavoriteMutation } from '~/components/ResourceReview/resourceReview.utils';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
@@ -151,6 +141,7 @@ import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import useIsClient from '~/hooks/useIsClient';
+import { useSsrDeferredShell } from '~/hooks/useSsrDeferredShell';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -163,6 +154,9 @@ import { getDefaultModelVersion } from '~/server/services/model-version.service'
 import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/utils/browsing-level';
 import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-helpers';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
+import { prefetchImageInfiniteForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
+import { withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import {
   forcedMinorModelBrowsingLevel,
@@ -202,15 +196,18 @@ import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
 import { getBaseModelSeoName } from '~/shared/constants/basemodel.constants';
-import { AdUnitSide_1, AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdBanner, AdSideTall } from '~/components/Ads/AdPlacements';
 import { Meta } from '~/components/Meta/Meta';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { TrainingAuditMenuItem } from '~/components/Moderation/TrainingAuditMenuItem';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 // Keep in sync with $rail-activate in [[...slug]].module.scss.
 const RAIL_ACTIVATE_WIDTH = 1440;
 
 const NOT_FOUND = Symbol('model-not-found');
+/** This page's pattern (`ctx.pathname` in `_document`), the route label of its SSR metrics. */
+const MODEL_PAGE_ROUTE = '/models/[id]/[[...slug]]';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
@@ -227,13 +224,15 @@ export const getServerSideProps = createServerSideProps({
     const modelVersionId = query.modelVersionId ? Number(query.modelVersionId) : undefined;
     if (!isPageId(id)) return { notFound: true };
     if (modelVersionId !== undefined && !isPageId(modelVersionId)) return { notFound: true };
-    const version = await getDefaultModelVersion({
-      modelId: id,
-      modelVersionId,
-      userId: session?.user?.id,
-      isModerator: session?.user?.isModerator,
-      // Only a missing model reads as "no version": a failed lookup must not become a 404.
-    }).catch(nullIfNotFound(ctx.res));
+    // Only a missing model reads as "no version": a failed lookup must not become a 404.
+    const version = await withSsrServiceSpan('getDefaultModelVersion', () =>
+      getDefaultModelVersion({
+        modelId: id,
+        modelVersionId,
+        userId: session?.user?.id,
+        isModerator: session?.user?.isModerator,
+      }).catch(nullIfNotFound(ctx.res))
+    );
     const modelVersionIdParsed = modelVersionId ?? version?.id;
 
     if (!modelVersionIdParsed && !session?.user?.isModerator) {
@@ -248,12 +247,15 @@ export const getServerSideProps = createServerSideProps({
         };
       }
 
-      const [access] = await hasEntityAccess({
-        entityIds: [version?.model.id],
-        entityType: 'Model',
-        userId: session.user.id,
-        isModerator: session.user.isModerator,
-      });
+      const user = session.user;
+      const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
+        hasEntityAccess({
+          entityIds: [version?.model.id],
+          entityType: 'Model',
+          userId: user.id,
+          isModerator: user.isModerator,
+        })
+      );
 
       if (!access.hasAccess) {
         return {
@@ -270,12 +272,15 @@ export const getServerSideProps = createServerSideProps({
         };
       }
 
-      const [access] = await hasEntityAccess({
-        entityIds: [version.id],
-        entityType: 'ModelVersion',
-        userId: session.user.id,
-        isModerator: session.user.isModerator,
-      });
+      const user = session.user;
+      const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
+        hasEntityAccess({
+          entityIds: [version.id],
+          entityType: 'ModelVersion',
+          userId: user.id,
+          isModerator: user.isModerator,
+        })
+      );
 
       if (!access.hasAccess) {
         return {
@@ -302,6 +307,13 @@ export const getServerSideProps = createServerSideProps({
 
     let gating: { contentNsfwLevel: number; nsfw?: boolean } | undefined;
     let suppressAds = false;
+    // `deferredSsr` (the `ssrSignedInSkipPrefetch` trial): the content renders as a loading shell
+    // on the server and on the hydrating render, and fills in once the client has mounted.
+    const pageResult = (deferredSsr: boolean) => ({
+      props: { id, initialMobile: isMobileUserAgent(ctx.req.headers['user-agent']), deferredSsr },
+      gating,
+      suppressAds,
+    });
 
     if (ssg) {
       // Fetch the model first so we can short-circuit on slug mismatch before
@@ -345,6 +357,20 @@ export const getServerSideProps = createServerSideProps({
         }
       }
 
+      // Every 404, access and redirect decision above is made in both arms of the trial. `skip`
+      // keeps `model.getById` — those decisions, the ad gating and the page's `<head>` read it,
+      // and its dehydrated copy saves the client a refetch — and `hiddenPreferences.getHidden`,
+      // whose blocked-users list the page reads to render NotFound for a creator the viewer
+      // blocked, so that page is decided on the server in both arms rather than flashing the
+      // blocked creator's model after mount. Everything else renders as a loading shell that the
+      // client fills with its own queries after hydration.
+      if (
+        resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
+      ) {
+        await ssg.hiddenPreferences.getHidden.prefetch();
+        return pageResult(true);
+      }
+
       // No redirect — fire the remaining prefetches in parallel. They have no
       // mutual dependencies, so SSR latency drops from sum(latencies) to
       // max(latency).
@@ -378,7 +404,7 @@ export const getServerSideProps = createServerSideProps({
           // The input MUST match useBlockSlot's exactly (slotId, modelId,
           // modelType, modelNsfwLevel) or the React Query cache keys won't
           // line up and hydration won't apply. Cheap: the blocks router gates
-          // on the appBlocks flag and returns [] when dark, and listForModel
+          // on the model-slot flags (`canMountModelSlot`) and returns [] when dark, and listForModel
           // itself is the 60s-cached, indexed path. Fail-soft — a prefetch
           // miss just falls back to the (now reserved-height) loading path.
           model
@@ -413,12 +439,19 @@ export const getServerSideProps = createServerSideProps({
                       canViewNsfw: features?.canViewNsfw ?? false,
                       user: session?.user,
                     });
-                const filters = await getServerImageQueryFilters(browsingLevel, {
-                  isModerator: session?.user?.isModerator,
-                });
+                const filters = await withSsrServiceSpan('getServerImageQueryFilters', () =>
+                  getServerImageQueryFilters(browsingLevel, {
+                    isModerator: session?.user?.isModerator,
+                  })
+                );
                 if (!filters) return null;
-                return ssg.image.getInfinite
-                  .prefetchInfinite({
+                // Node's resolver, or the same query answered by feed-go behind
+                // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
+                return prefetchImageInfiniteForSsr({
+                  ssg,
+                  req: ctx.req,
+                  session,
+                  input: {
                     modelVersionId: modelVersionIdParsed as number,
                     prioritizedUserIds: [model.user.id],
                     period: 'AllTime',
@@ -428,25 +461,25 @@ export const getServerSideProps = createServerSideProps({
                     include: [],
                     withMeta: false,
                     ...filters,
-                  })
-                  .catch(() => null);
+                  },
+                }).catch(() => null);
               })()
             : null,
         ].filter(Boolean)
       );
     }
 
-    return {
-      props: { id, initialMobile: isMobileUserAgent(ctx.req.headers['user-agent']) },
-      gating,
-      suppressAds,
-    };
+    return pageResult(false);
   },
 });
+
+const DELETE_MODEL_DIALOG_ID = 'delete-model';
+const REPUBLISH_MODEL_DIALOG_ID = 'republish-model';
 
 export default function ModelDetailsV2({
   id,
   initialMobile,
+  deferredSsr,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const currentUser = useCurrentUser();
 
@@ -454,6 +487,7 @@ export default function ModelDetailsV2({
   const colorScheme = useComputedColorScheme('dark');
   const queryUtils = trpc.useUtils();
   const isClient = useIsClient();
+  const deferredShell = useSsrDeferredShell(deferredSsr);
   const features = useFeatureFlags();
   const ds = !!features.modelPageDesignSystemMarkup;
   const { activeTour, running, runTour } = useTourContext();
@@ -556,7 +590,7 @@ export default function ModelDetailsV2({
         title: 'Successfully deleted the model',
         message: 'Your model has been deleted',
       });
-      closeAllModals();
+      dialogStore.closeById(DELETE_MODEL_DIALOG_ID);
     },
     onError(error) {
       showErrorNotification({
@@ -569,12 +603,12 @@ export default function ModelDetailsV2({
   const handleDeleteModel = (options?: { permanently: boolean }) => {
     const { permanently = false } = options || {};
 
-    openConfirmModal({
+    openConfirm({
+      id: DELETE_MODEL_DIALOG_ID,
       title: 'Delete Model',
-      children: permanently
+      message: permanently
         ? 'Are you sure you want to permanently delete this model? This action is destructive and cannot be reverted.'
         : 'Are you sure you want to delete this model? This action is destructive and you will have to contact support to restore your data.',
-      centered: true,
       labels: { confirm: 'Delete Model', cancel: "No, don't delete it" },
       confirmProps: { color: 'red', disabled: deleteMutation.isPending },
       closeOnConfirm: false,
@@ -607,21 +641,19 @@ export default function ModelDetailsV2({
           ? ` ${refund.exemptBuyerCount} earlier buyer(s) bought more than ${PAID_ACCESS_REFUND_WINDOW_DAYS} days ago; they lose access and are not refunded.`
           : '';
       if (refund.purchaseCount > 0) {
-        openConfirmModal({
+        openConfirm({
           title: 'Refund early access buyers',
-          children: `${
+          message: `${
             refund.buyerCount
           } member(s) bought early access to this model in the last ${PAID_ACCESS_REFUND_WINDOW_DAYS} days. Unpublishing it now will refund them a total of ${refund.totalBuzz.toLocaleString()} Buzz from your account and revoke their early access.${exemptNote} Do you want to continue?`,
-          centered: true,
           labels: { confirm: 'Refund & Unpublish', cancel: 'Cancel' },
           confirmProps: { color: 'yellow' },
           onConfirm: () => unpublishModelMutation.mutate({ id, refundEarlyAccess: true }),
         });
       } else if (refund.exemptBuyerCount > 0) {
-        openConfirmModal({
+        openConfirm({
           title: 'Unpublish model',
-          children: `${refund.exemptBuyerCount} member(s) bought early access to this model, all more than ${PAID_ACCESS_REFUND_WINDOW_DAYS} days ago. They lose access to the model and are not refunded, and nothing is taken from your account. Do you want to continue?`,
-          centered: true,
+          message: `${refund.exemptBuyerCount} member(s) bought early access to this model, all more than ${PAID_ACCESS_REFUND_WINDOW_DAYS} days ago. They lose access to the model and are not refunded, and nothing is taken from your account. Do you want to continue?`,
           labels: { confirm: 'Unpublish', cancel: 'Cancel' },
           onConfirm: () => unpublishModelMutation.mutate({ id }),
         });
@@ -745,11 +777,11 @@ export default function ModelDetailsV2({
       ? 'This model and all of its versions will be restored to their previous state while remaining private. Are you sure you want to republish this model?'
       : 'This model and all of its versions will be publicly available. Are you sure you want to republish this model?';
 
-    openConfirmModal({
-      centered: true,
+    openConfirm({
+      id: REPUBLISH_MODEL_DIALOG_ID,
       closeOnConfirm: false,
       title: 'Republish model',
-      children: message,
+      message: message,
       labels: { confirm: 'Yes, republish', cancel: 'No, go back' },
       onConfirm: () => {
         publishModelMutation.mutate(
@@ -757,7 +789,7 @@ export default function ModelDetailsV2({
             id: model.id,
             versionIds: model?.modelVersions.map((v) => v.id),
           },
-          { onSuccess: () => closeAllModals() }
+          { onSuccess: () => dialogStore.closeById(REPUBLISH_MODEL_DIALOG_ID) }
         );
       },
     });
@@ -935,45 +967,84 @@ export default function ModelDetailsV2({
   const adsDisabledByUser = (currentUser?.isMember ?? false) && !allowAds;
   const showRail = !model.poi && !adsDisabledByUser;
 
+  // One `<Gated>` (ad gating, rating gate and `<head>`) for the full page and for the shell.
+  const gatedProps = {
+    contentNsfwLevel: model.nsfwLevel,
+    nsfw: model.nsfw && !model.hasSfwFace,
+    bypassRating: isOwner,
+    suppressAds: !published,
+    meta: {
+      title: buildModelPageTitle({
+        name: model.name,
+        versionName: selectedVersion?.name,
+        ecosystemName: selectedEcosystemName,
+        typeName: getDisplayName(model.type),
+        neutral: model.servedFace === 'neutral',
+      }),
+      description: buildModelMetaDescription({
+        name: model.name,
+        ecosystemName: selectedEcosystemName,
+        typeName: getDisplayName(model.type),
+        creator: !model.user.deletedAt ? model.user.username : undefined,
+        downloads: model.rank?.downloadCountAllTime,
+        likes: model.rank?.thumbsUpCountAllTime,
+        description: plainDescription,
+      }),
+      linkPreview: model.linkPreview
+        ? {
+            title: buildModelPageTitle({
+              name: model.linkPreview.name,
+              versionName: selectedVersion?.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              neutral: model.linkPreview.face === 'neutral',
+            }),
+            description: buildModelMetaDescription({
+              name: model.linkPreview.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              creator: !model.user.deletedAt ? model.user.username : undefined,
+              downloads: model.rank?.downloadCountAllTime,
+              likes: model.rank?.thumbsUpCountAllTime,
+              description: model.linkPreview.description,
+            }),
+          }
+        : undefined,
+      images: withheld ? undefined : versionImages,
+      ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
+      ogOnViewedHost: true,
+      canonical: `/models/${model.id}/${slugit(model.name)}`,
+      alternate: `/models/${model.id}`,
+      schema: metaSchema,
+      breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
+        { name: 'Models', path: '/models' },
+        ...(category
+          ? [{ name: category.name, path: `/tag/${encodeURIComponent(category.name)}` }]
+          : []),
+        { name: model.name },
+      ]),
+      deIndex:
+        model.status !== ModelStatus.Published || model.availability === Availability.Unsearchable,
+    },
+  };
+
+  // `ssrSignedInSkipPrefetch`: getServerSideProps prefetched only `model.getById` and the hidden
+  // preferences (so a blocked creator's page is already NotFound above), so the server renders the
+  // gate and `<head>` with a loader in place of the content. The hydrating render must
+  // match it, so it waits for the client mount too; the content then renders as it does after a
+  // client-side navigation, with the queries the server skipped loading in place.
+  if (deferredShell) {
+    return (
+      <Gated {...gatedProps}>
+        <PageLoader />
+      </Gated>
+    );
+  }
+
   return (
-    <Gated
-      contentNsfwLevel={model.nsfwLevel}
-      nsfw={model.nsfw && !model.hasSfwFace}
-      bypassRating={isOwner}
-      suppressAds={!published}
-      meta={{
-        title: `${model.name}${
-          selectedVersion ? ' - ' + selectedVersion.name : ''
-        } | ${selectedEcosystemName} ${getDisplayName(model.type)} | Civitai`,
-        description: buildModelMetaDescription({
-          name: model.name,
-          ecosystemName: selectedEcosystemName,
-          typeName: getDisplayName(model.type),
-          creator: !model.user.deletedAt ? model.user.username : undefined,
-          downloads: model.rank?.downloadCountAllTime,
-          likes: model.rank?.thumbsUpCountAllTime,
-          description: plainDescription,
-        }),
-        images: withheld ? undefined : versionImages,
-        ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
-        canonical: `/models/${model.id}/${slugit(model.name)}`,
-        alternate: `/models/${model.id}`,
-        schema: metaSchema,
-        breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
-          { name: 'Models', path: '/models' },
-          ...(category
-            ? [{ name: category.name, path: `/tag/${encodeURIComponent(category.name)}` }]
-            : []),
-          { name: model.name },
-        ]),
-        deIndex:
-          model.status !== ModelStatus.Published ||
-          model.availability === Availability.Unsearchable,
-      }}
-    >
+    <Gated {...gatedProps}>
       <ComCardPreviewScope previewing={previewingComCard}>
         <TrackView entityId={model.id} entityType="Model" type="ModelView" />
-        <RenderAdUnitOutstream minContainerWidth={2800} />
         <div
           className={showRail ? `${classes.mainRegion} ${classes.withRail}` : classes.mainRegion}
         >
@@ -1247,8 +1318,12 @@ export default function ModelDetailsV2({
                               key="add-to-showcase"
                               entityType="Model"
                               entityId={model.id}
+                              offerSections={
+                                isCreator && model.status === ModelStatus.Published && !model.mode
+                              }
                             />
                           )}
+                          {isOwner && <AddToFolderMenuItem type="Model" id={model.id} />}
                           {/* The model itself, so its showcase images are not the nearest thing to hat. */}
                           {isCreator && versionImages[0] && (
                             <AddEventDecorationMenuItem
@@ -1422,20 +1497,12 @@ export default function ModelDetailsV2({
                                     key="toggle-searchable-menu-item"
                                   />
                                   {!model.mode ? (
-                                    <>
-                                      <Menu.Item
-                                        leftSection={<IconArchive size={14} stroke={1.5} />}
-                                        onClick={() => handleChangeMode(ModelModifier.Archived)}
-                                      >
-                                        Archive
-                                      </Menu.Item>
-                                      <Menu.Item
-                                        leftSection={<IconCircleMinus size={14} stroke={1.5} />}
-                                        onClick={() => handleChangeMode(ModelModifier.TakenDown)}
-                                      >
-                                        Take Down
-                                      </Menu.Item>
-                                    </>
+                                    <Menu.Item
+                                      leftSection={<IconArchive size={14} stroke={1.5} />}
+                                      onClick={() => handleChangeMode(ModelModifier.Archived)}
+                                    >
+                                      Archive
+                                    </Menu.Item>
                                   ) : (
                                     <Menu.Item
                                       leftSection={<IconReload size={14} stroke={1.5} />}
@@ -1447,10 +1514,13 @@ export default function ModelDetailsV2({
                                   <Menu.Item
                                     leftSection={<IconArrowsLeftRight size={14} stroke={1.5} />}
                                     onClick={() =>
-                                      dialogStore.trigger({
-                                        component: TransferModelOwnership,
-                                        props: { modelId: model.id },
-                                      })
+                                      openDialog(
+                                        () =>
+                                          import(
+                                            '~/components/Model/Actions/TransferModelOwnership'
+                                          ),
+                                        { modelId: model.id }
+                                      )
                                     }
                                   >
                                     Transfer Ownership
@@ -1464,10 +1534,11 @@ export default function ModelDetailsV2({
                               <Menu.Label>Advanced</Menu.Label>
                               <Menu.Item
                                 onClick={() =>
-                                  dialogStore.trigger({
-                                    component: MigrateModelToCollection,
-                                    props: { modelId: model.id },
-                                  })
+                                  openDialog(
+                                    () =>
+                                      import('~/components/Model/Actions/MigrateModelToCollection'),
+                                    { modelId: model.id }
+                                  )
                                 }
                               >
                                 Migrate to Collection
@@ -1475,10 +1546,10 @@ export default function ModelDetailsV2({
                               {isOwner && model.modelVersions.length > 1 && (
                                 <Menu.Item
                                   onClick={() =>
-                                    dialogStore.trigger({
-                                      component: MergeVersions,
-                                      props: { modelId: model.id },
-                                    })
+                                    openDialog(
+                                      () => import('~/components/Model/Actions/MergeVersions'),
+                                      { modelId: model.id }
+                                    )
                                   }
                                 >
                                   Merge Versions
@@ -1656,10 +1727,10 @@ export default function ModelDetailsV2({
               <ReorderVersionsModal modelId={model.id} opened={opened} onClose={toggle} />
             ) : null}
           </Container>
-          {showRail && <div className={classes.rail}>{canShowRail && <AdUnitSide_1 />}</div>}
+          {showRail && <div className={classes.rail}>{canShowRail && <AdSideTall />}</div>}
         </div>
         {canLoadBelowTheFold && (
-          <>
+          <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}
             {(isOwner || model.hasSuggestedResources || features.creatorPromotions) && (
               <>
@@ -1690,10 +1761,16 @@ export default function ModelDetailsV2({
                 modelVersionId={selectedVersion.id}
                 thumbsUpCount={thumbsUpCount}
                 thumbsDownCount={thumbsDownCount}
+                versionRatingCount={
+                  selectedVersion.rank
+                    ? selectedVersion.rank.thumbsUpCountAllTime +
+                      selectedVersion.rank.thumbsDownCountAllTime
+                    : undefined
+                }
               />
             )}
             <AdUnitTopSection />
-            <Container size="xl" my="xl">
+            <Container size="xl" className="w-full">
               <ModelDiscussion
                 canDiscuss={canDiscuss}
                 onlyEarlyAccess={onlyEarlyAccess}
@@ -1702,19 +1779,21 @@ export default function ModelDetailsV2({
                 locked={model.locked || model.meta?.commentsLocked}
               />
             </Container>
-          </>
-        )}
-        {canLoadBelowTheFold && !model.locked && model.mode !== ModelModifier.TakenDown && (
-          <Box id="gallery" mt="md">
-            <ModelGallery
-              model={model}
-              selectedVersionId={selectedVersion?.id}
-              modelVersions={model.modelVersions}
-              showModerationOptions={isOwner}
-              showPOIWarning={model.poi}
-              canReview={!versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator}
-            />
-          </Box>
+            {!model.locked && model.mode !== ModelModifier.TakenDown && (
+              <Box id="gallery">
+                <ModelGallery
+                  model={model}
+                  selectedVersionId={selectedVersion?.id}
+                  modelVersions={model.modelVersions}
+                  showModerationOptions={isOwner}
+                  showPOIWarning={model.poi}
+                  canReview={
+                    !versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator
+                  }
+                />
+              </Box>
+            )}
+          </div>
         )}
       </ComCardPreviewScope>
     </Gated>
@@ -1722,5 +1801,5 @@ export default function ModelDetailsV2({
 }
 
 function AdUnitTopSection() {
-  return <AdUnitTop className="bg-gray-1 py-3 dark:bg-dark-6" preserveLayout />;
+  return <AdBanner className="bg-gray-1 dark:bg-dark-6" preserveLayout />;
 }

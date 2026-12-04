@@ -44,6 +44,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // trips `consistent-type-imports`, which is an eslint ERROR in this repo.
 import type * as ClickhouseClient from '~/server/clickhouse/client';
 import type * as UserService from '~/server/services/user.service';
+import type * as FliptClient from '~/server/flipt/client';
 
 const { mockQuery, mockGetUsers } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
@@ -59,6 +60,17 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
   ...(await importOriginal<typeof ClickhouseClient>()),
   clickhouse: { $query: (sql: string) => mockQuery(sql) },
 }));
+const fliptFlags = vi.hoisted(() => ({ boughtBankable: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFliptSync: (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE
+        ? fliptFlags.boughtBankable
+        : null,
+  };
+});
 vi.mock('~/server/services/user.service', async (importOriginal) => ({
   ...(await importOriginal<typeof UserService>()),
   getUsers: (...args: unknown[]) => mockGetUsers(...args),
@@ -69,7 +81,9 @@ import {
   streamUserBuzzTransactionsCsv,
 } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import { bankableMarkSql } from '~/server/services/creator-program-bankable';
 import { getUserBuzzTransactionsMultiSchema } from '~/server/schema/buzz.schema';
+import { getUserTransactionsMultiHandler } from '~/server/controllers/buzz.controller';
 import {
   TRANSACTION_TYPE_FILTER_OPTIONS,
   getServerTransactionType,
@@ -175,6 +189,23 @@ describe('getUserBuzzTransactionsMulti — the ClickHouse type seam', () => {
     for (const q of sql) expect(q).toContain("type IN ('appAuthorFee','28','unknown_28')");
   });
 
+  it('the /user/transactions "Fee" choice reaches ClickHouse as the Fee type', async () => {
+    const option = TRANSACTION_TYPE_FILTER_OPTIONS.find((o) => o.label === 'Fee');
+    expect(option).toBeDefined();
+    const input = getUserBuzzTransactionsMultiSchema.parse({
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+      type: getServerTransactionType(option!.value),
+    });
+    expect(input.type).toBe(TransactionType.Fee);
+
+    await getUserBuzzTransactionsMulti({ ...input, accountId: ACCOUNT_ID });
+
+    const sql = sentSql();
+    expect(sql.length).toBeGreaterThan(0);
+    for (const q of sql) expect(q).toMatch(/type IN \('fee','25'/);
+  });
+
   it('keeps the filter out of the SQL entirely when no type is asked for', async () => {
     await getUserBuzzTransactionsMulti({
       accountId: ACCOUNT_ID,
@@ -194,7 +225,11 @@ describe('getUserBuzzTransactionsMulti — the ClickHouse type seam', () => {
     // `_` is a word character, so the anchor is what keeps this assertion about OUR
     // predicate. Measured both ways rather than reasoned — two earlier versions of
     // this comment had it backwards in both directions.
-    for (const q of sql) expect(q).not.toMatch(/\btype IN \(/);
+    // Only the WHERE: the list's `bankable` column names types in the SELECT.
+    for (const q of sql) {
+      expect(q.indexOf('WHERE')).toBeGreaterThanOrEqual(0);
+      expect(q.slice(q.indexOf('WHERE'))).not.toMatch(/\btype IN \(/);
+    }
   });
 
   /**
@@ -526,5 +561,202 @@ describe('streamUserBuzzTransactionsCsv — the same seam on the export path', (
     const sql = sentSql();
     expect(sql.length).toBeGreaterThan(0);
     for (const q of sql) expect(q).toContain("type IN ('appAuthorFee','28','unknown_28')");
+  });
+});
+
+/**
+ * A workflow's charge and refund leave the export as ONE net row, as the transaction list shows them,
+ * including when they fall in different slices of the export's month-by-month walk.
+ *
+ * The fake answers each branch query from a ledger by the range and direction in its SQL, so the
+ * walk's real slicing decides which slice each row lands in. Amounts pairwise distinct: charge 37 /
+ * refund 29, an unrelated refund of 13 and an unrelated charge of 11.
+ */
+describe('streamUserBuzzTransactionsCsv — workflow refunds net into their charge', () => {
+  const ledger = [
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000a',
+      date: '2026-08-20 12:00:00',
+      type: 'refund',
+      amount: 13,
+      fromAccountId: 0,
+      toAccountId: ACCOUNT_ID,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+      details: '{}',
+    }),
+    // The refund opens the newer slice (Aug 10 00:00:00 onward) ...
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000b',
+      date: '2026-08-10 00:00:20',
+      type: 'refund',
+      amount: 29,
+      fromAccountId: 0,
+      toAccountId: ACCOUNT_ID,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+      details: JSON.stringify({ workflowId: 'wf-split' }),
+    }),
+    // ... and its charge, 30 seconds earlier, closes the older one.
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000c',
+      date: '2026-08-09 23:59:50',
+      type: 'generation',
+      amount: 37,
+      fromAccountId: ACCOUNT_ID,
+      toAccountId: 0,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+      description: 'charge wf-split',
+      details: JSON.stringify({ workflowId: 'wf-split' }),
+    }),
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000d',
+      date: '2026-07-20 08:00:00',
+      type: 'generation',
+      amount: 11,
+      fromAccountId: ACCOUNT_ID,
+      toAccountId: 0,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+    }),
+  ];
+
+  function answerFromLedger(sql: string) {
+    const [, from] = /date >= '([^']+)'/.exec(sql) ?? [];
+    const [, to] = /date <= '([^']+)'/.exec(sql) ?? [];
+    const side = sql.includes(`fromAccountId = ${ACCOUNT_ID}`) ? 'fromAccountId' : 'toAccountId';
+    return ledger.filter(
+      (r) => r[side] === ACCOUNT_ID && (r.date as string) >= from && (r.date as string) <= to
+    );
+  }
+
+  async function csvRows() {
+    const chunks: string[] = [];
+    for await (const chunk of streamUserBuzzTransactionsCsv({
+      accountId: ACCOUNT_ID,
+      accountTypes: ['yellow'],
+      start: new Date('2026-07-15T00:00:00Z'),
+      end: new Date('2026-09-10T00:00:00Z'),
+    } as Parameters<typeof streamUserBuzzTransactionsCsv>[0]))
+      chunks.push(chunk);
+    return chunks
+      .join('')
+      .trim()
+      .split('\r\n')
+      .filter(Boolean)
+      .map((line) => line.split(','));
+  }
+
+  it('writes one net row for a pair split across two slices', async () => {
+    mockQuery.mockImplementation(async (sql: string) => answerFromLedger(sql));
+
+    const rows = await csvRows();
+
+    // The two legs really were in different slices: a slice boundary between them, at the second.
+    const ranges = sentSql().map((q) => /date >= '([^']+)'/.exec(q)?.[1]);
+    expect(ranges).toContain('2026-08-10 00:00:00');
+
+    // date, type, amount for every body row, newest first. The folded row keeps the charge's date.
+    expect(rows.slice(1).map(([date, type, amount]) => [date, type, amount])).toEqual([
+      ['2026-08-20T12:00:00.000Z', 'Refund', '13'],
+      ['2026-08-09T23:59:50.000Z', 'Generation', '-8'],
+      ['2026-07-20T08:00:00.000Z', 'Generation', '-11'],
+    ]);
+    expect(rows[1 + 1][6]).toBe('charge wf-split');
+  });
+});
+
+describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
+  const squash = (sql: string) => sql.replace(/\s+/g, ' ');
+  // The mark itself names both account columns, so a direction is read from the WHERE alone.
+  const where = (sql: string) => squash(sql.slice(sql.indexOf('WHERE')));
+  const list = (options: { boughtBankable?: boolean } = {}) =>
+    getUserBuzzTransactionsMulti({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+      ...options,
+    } as Parameters<typeof getUserBuzzTransactionsMulti>[0]);
+
+  it('selects the shared bankable mark on both direction queries', async () => {
+    await list();
+
+    const sqls = sentSql();
+    const wheres = sqls.map(where);
+    expect(
+      wheres.filter((w) => w.startsWith(`WHERE toAccountId = ${ACCOUNT_ID} AND`))
+    ).toHaveLength(1);
+    expect(
+      wheres.filter((w) => w.startsWith(`WHERE fromAccountId = ${ACCOUNT_ID} AND`))
+    ).toHaveLength(1);
+    // Wiring only: what the mark's conditions are is pinned in creator-program-bankable.test.ts.
+    for (const q of sqls)
+      expect(squash(q)).toContain(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+  });
+
+  it('marks bought Buzz with the mark the caller asks for', async () => {
+    await list({ boughtBankable: true });
+
+    const withBought = squash(
+      `${bankableMarkSql(ACCOUNT_ID, { boughtBankable: true })} AS bankable`
+    );
+    expect(withBought).not.toBe(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+    expect(sentSql()).toHaveLength(2);
+    for (const q of sentSql()) expect(squash(q)).toContain(withBought);
+  });
+
+  it.each([true, false])(
+    'marks bought Buzz bankable from the list endpoint exactly when the flag is %s',
+    async (on) => {
+      fliptFlags.boughtBankable = on;
+      try {
+        await getUserTransactionsMultiHandler({
+          input: getUserBuzzTransactionsMultiSchema.parse({
+            start: WINDOW.start,
+            end: WINDOW.end,
+            accountTypes: [...WINDOW.accountTypes],
+          }),
+          ctx: { user: { id: ACCOUNT_ID } } as Parameters<
+            typeof getUserTransactionsMultiHandler
+          >[0]['ctx'],
+        });
+      } finally {
+        fliptFlags.boughtBankable = false;
+      }
+
+      const mark = squash(`${bankableMarkSql(ACCOUNT_ID, { boughtBankable: on })} AS bankable`);
+      expect(sentSql()).toHaveLength(2);
+      for (const q of sentSql()) expect(squash(q)).toContain(mark);
+    }
+  );
+
+  it('returns each row with its mark, and no mark where ClickHouse gives none', async () => {
+    mockQuery.mockImplementation(async (sql: string) =>
+      where(sql).startsWith(`WHERE toAccountId = ${ACCOUNT_ID} AND`)
+        ? [
+            row({ transactionId: '00000000-0000-0000-0000-000000000003', bankable: 'bankable' }),
+            row({ transactionId: '00000000-0000-0000-0000-000000000002', bankable: 'notBankable' }),
+            row({ transactionId: '00000000-0000-0000-0000-000000000001', bankable: '' }),
+          ]
+        : []
+    );
+
+    const { transactions } = await list();
+
+    expect(transactions.map((t) => t.bankable)).toEqual(['bankable', 'notBankable', null]);
+  });
+
+  it('leaves the CSV export query without the mark', async () => {
+    const csv: string[] = [];
+    for await (const chunk of streamUserBuzzTransactionsCsv({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+    } as Parameters<typeof streamUserBuzzTransactionsCsv>[0]))
+      csv.push(chunk);
+
+    expect(sentSql().length).toBeGreaterThan(0);
+    for (const q of sentSql()) expect(q).not.toContain('AS bankable');
   });
 });

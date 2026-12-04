@@ -5,6 +5,7 @@ import {
   crucibleCreateDefaultValues,
   crucibleCreateDraftSchema,
   crucibleToFormValues,
+  getCrucibleBaseModelSelectData,
   getCrucibleCostBreakdown,
   getCrucibleEditableFields,
   getCrucibleUpdateChanges,
@@ -304,6 +305,7 @@ describe('crucible edit', () => {
     allowedBaseModels: ['MiniMax H3'],
     image: cover,
     heroImage: { url: '9b2d4f6a-1c3e-4a5b-8d7f-0e1a2b3c4d5e', width: null, height: null },
+    bannerAbove: false,
   };
   const initial = crucibleToFormValues(crucible);
   const allFields = getCrucibleEditableFields({ canEditAll: true, canEditContentLevels: true });
@@ -332,6 +334,36 @@ describe('crucible edit', () => {
         editableFields: allFields,
       })
     ).toEqual({ entryCutoffPercent: 0 });
+  });
+
+  it('sends a moderator fixing a running crucible its entry cap but never its fee', () => {
+    const fixingRunning = getCrucibleEditableFields({
+      canEditAll: false,
+      canEditContentLevels: false,
+      canFixRunning: true,
+    });
+    expect(
+      getCrucibleUpdateChanges({
+        initial,
+        values: { ...initial, maxTotalEntries: 500, entryFee: initial.entryFee + 10 },
+        editableFields: fixingRunning,
+      })
+    ).toEqual({ maxTotalEntries: 500 });
+  });
+
+  it("lets the host change the banner layout once it's running, and reads the stored one back", () => {
+    const whileActive = getCrucibleEditableFields({
+      canEditAll: false,
+      canEditContentLevels: false,
+    });
+    expect(
+      getCrucibleUpdateChanges({
+        initial,
+        values: { ...initial, bannerAbove: true },
+        editableFields: whileActive,
+      })
+    ).toEqual({ bannerAbove: true });
+    expect(crucibleToFormValues({ ...crucible, bannerAbove: true }).bannerAbove).toBe(true);
   });
 
   it('does not let the late-entry shares change once the crucible has started', () => {
@@ -427,5 +459,25 @@ describe('crucible edit', () => {
       editableFields: allFields,
     });
     expect(changes).toEqual({ contentType: MediaType.image, minViewSeconds: null });
+  });
+});
+
+describe('the base models a crucible may require', () => {
+  const offered = (contentType: Parameters<typeof getCrucibleBaseModelSelectData>[0]) =>
+    getCrucibleBaseModelSelectData(contentType).map(({ value }) => value);
+
+  it('offers YuE2 to a video crucible, beside the other music bases', () => {
+    expect(offered(MediaType.video)).toEqual(
+      expect.arrayContaining(['YuE2', 'ACE Audio', 'Sonilo'])
+    );
+  });
+
+  it('does not offer YuE2 to an image crucible', () => {
+    expect(offered(MediaType.image)).not.toContain('YuE2');
+    expect(offered(MediaType.image)).toContain('SDXL 1.0');
+  });
+
+  it('offers no hidden base: Seed Audio has no checkpoint to enter with', () => {
+    expect(offered(MediaType.video)).not.toContain('Seed Audio');
   });
 });

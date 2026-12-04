@@ -12,6 +12,7 @@ import type { ConnectType } from '~/components/ImageGuard/ImageGuard2';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { OpenInViewerLink } from '~/components/CardTemplates/OpenInViewerLink';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -52,6 +53,8 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
   href?: string;
   /** Named ratio, or a raw width/height number to follow the media's own shape. */
   aspectRatio?: 'portrait' | 'landscape' | 'square' | number;
+  /** The width the media is requested at, for a card much wider than a feed card. */
+  mediaWidth?: number;
   onClick?: React.MouseEventHandler;
   cosmetic?: ContentDecorationCosmetic['data'];
   /** Worn beside the frame; see TwCosmeticWrapper. */
@@ -91,6 +94,8 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
    * entitled to that impression even though the card is not about the image.
    */
   impression?: ImpressionTarget;
+  /** Safe videos play in place on click, with sound; a corner link opens `routedDialog` when given. */
+  playInPlace?: boolean;
 } & ContentTypeProps;
 
 const IMAGE_CARD_WIDTH = 450;
@@ -118,8 +123,11 @@ export function AspectRatioImageCard<T extends DialogKey>({
   alwaysVisibleBadge,
   alt,
   impression,
+  mediaWidth = IMAGE_CARD_WIDTH,
+  playInPlace,
 }: AspectRatioImageCardProps<T>) {
   const features = useFeatureFlags();
+  const playsInPlace = !!playInPlace && image?.type === 'video';
   const originalAspectRatio = image && image.width && image.height ? image.width / image.height : 1;
 
   // Rebuilt every render, deliberately not memoized: useTrackImpression keys its
@@ -189,95 +197,103 @@ export function AspectRatioImageCard<T extends DialogKey>({
             image={image}
             explain={explain}
           >
-            {(safe) => (
-              <>
-                <LinkOrClick
-                  href={href}
-                  onClick={onClick}
-                  routedDialog={routedDialog}
-                  className={styles.linkOrClick}
-                  target={target}
-                  // Prefer the caller-supplied `alt` (a semantic title, e.g. the
-                  // model name) over the raw image name (often an upload filename).
-                  // `||` (not `??`) so an empty-string name can't yield an empty label.
-                  aria-label={alt || image.name || 'View media'}
-                >
-                  {!safe ? (
-                    image.hash ? (
-                      <MediaHash {...image} />
-                    ) : (
-                      <EdgeMedia2
-                        metadata={image.metadata as MixedObject}
-                        src={image.url}
-                        name={image.name ?? image.id.toString()}
-                        alt={image.name ?? alt ?? undefined}
-                        type={image.type}
-                        imageId={image.id}
-                        thumbnailUrl={image.thumbnailUrl}
-                        placeholder="empty"
-                        className={clsx(styles.image, styles.blurred, {
-                          [styles.top]: originalAspectRatio < 1,
-                        })}
-                        wrapperProps={{ className: 'flex-1 h-full' }}
-                        width={IMAGE_CARD_WIDTH}
-                        hiDpi={features.hiDpiPreviews}
-                        sourceWidth={image.width}
-                        contain
-                      />
-                    )
-                  ) : (
-                    <EdgeMedia2
-                      metadata={image.metadata as MixedObject}
-                      src={image.url}
-                      name={image.name ?? image.id.toString()}
-                      alt={image.name ?? alt ?? undefined}
-                      type={image.type}
-                      imageId={image.id}
-                      thumbnailUrl={image.thumbnailUrl}
-                      placeholder="empty"
-                      className={clsx(styles.image, {
-                        [styles.top]: originalAspectRatio < 1,
-                      })}
-                      wrapperProps={{ className: 'flex-1 h-full' }}
-                      width={
-                        originalAspectRatio > 1
-                          ? IMAGE_CARD_WIDTH * originalAspectRatio
-                          : IMAGE_CARD_WIDTH
-                      }
-                      hiDpi={features.hiDpiPreviews}
-                      sourceWidth={image.width}
-                      skip={
-                        image.type === 'video'
-                          ? getSkipValue({
-                              type: image.type,
-                              metadata: image.metadata as VideoMetadata,
-                            })
-                          : undefined
-                      }
-                      contain
-                    />
-                  )}
-                </LinkOrClick>
-                {overlay && (typeof overlay === 'function' ? overlay({ safe }) : overlay)}
-                <div className={cardStyles.header}>
-                  <ImageGuard2.BlurToggle
-                    className={cardStyles.chip}
-                    alwaysVisible={alwaysVisibleBadge}
-                  />
-                  {typeof header === 'function' ? header({ safe }) : header}
-                </div>
-                {footer && (
-                  <div
-                    className={clsx(cardStyles.footer, {
-                      [cardStyles.gradient]: footerGradient,
+            {(safe) => {
+              // Never for blurred media: that keeps its link, as on every other card.
+              const inPlace = safe && playsInPlace;
+              const media = !safe ? (
+                image.hash ? (
+                  <MediaHash {...image} />
+                ) : (
+                  <EdgeMedia2
+                    metadata={image.metadata as MixedObject}
+                    src={image.url}
+                    name={image.name ?? image.id.toString()}
+                    alt={image.name ?? alt ?? undefined}
+                    type={image.type}
+                    imageId={image.id}
+                    thumbnailUrl={image.thumbnailUrl}
+                    placeholder="empty"
+                    className={clsx(styles.image, styles.blurred, {
+                      [styles.top]: originalAspectRatio < 1,
                     })}
-                  >
-                    {typeof footer === 'function' ? footer({ safe }) : footer}
+                    wrapperProps={{ className: 'flex-1 h-full' }}
+                    width={mediaWidth}
+                    hiDpi={features.hiDpiPreviews}
+                    sourceWidth={image.width}
+                    contain
+                  />
+                )
+              ) : (
+                <EdgeMedia2
+                  metadata={image.metadata as MixedObject}
+                  src={image.url}
+                  name={image.name ?? image.id.toString()}
+                  alt={image.name ?? alt ?? undefined}
+                  type={image.type}
+                  imageId={image.id}
+                  thumbnailUrl={image.thumbnailUrl}
+                  placeholder="empty"
+                  className={clsx(styles.image, {
+                    [styles.top]: originalAspectRatio < 1,
+                  })}
+                  wrapperProps={{ className: 'flex-1 h-full' }}
+                  width={originalAspectRatio > 1 ? mediaWidth * originalAspectRatio : mediaWidth}
+                  hiDpi={features.hiDpiPreviews}
+                  sourceWidth={image.width}
+                  skip={
+                    image.type === 'video'
+                      ? getSkipValue({
+                          type: image.type,
+                          metadata: image.metadata as VideoMetadata,
+                        })
+                      : undefined
+                  }
+                  contain
+                  videoProps={inPlace ? { tapToPlay: true, keepPlaying: true } : undefined}
+                />
+              );
+
+              return (
+                <>
+                  {inPlace ? (
+                    <div className={styles.linkOrClick}>{media}</div>
+                  ) : (
+                    <LinkOrClick
+                      href={href}
+                      onClick={onClick}
+                      routedDialog={routedDialog}
+                      className={styles.linkOrClick}
+                      target={target}
+                      // Prefer the caller-supplied `alt` (a semantic title, e.g. the
+                      // model name) over the raw image name (often an upload filename).
+                      // `||` (not `??`) so an empty-string name can't yield an empty label.
+                      aria-label={alt || image.name || 'View media'}
+                    >
+                      {media}
+                    </LinkOrClick>
+                  )}
+                  {overlay && (typeof overlay === 'function' ? overlay({ safe }) : overlay)}
+                  <div className={cardStyles.header}>
+                    <ImageGuard2.BlurToggle
+                      className={cardStyles.chip}
+                      alwaysVisible={alwaysVisibleBadge}
+                    />
+                    {inPlace && routedDialog && <OpenInViewerLink routedDialog={routedDialog} />}
+                    {typeof header === 'function' ? header({ safe }) : header}
                   </div>
-                )}
-                {onSite && <OnsiteIndicator isRemix={isRemix} />}
-              </>
-            )}
+                  {footer && (
+                    <div
+                      className={clsx(cardStyles.footer, {
+                        [cardStyles.gradient]: footerGradient,
+                      })}
+                    >
+                      {typeof footer === 'function' ? footer({ safe }) : footer}
+                    </div>
+                  )}
+                  {onSite && <OnsiteIndicator isRemix={isRemix} />}
+                </>
+              );
+            }}
           </ImageGuard2>
         );
       }}

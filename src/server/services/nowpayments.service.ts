@@ -40,7 +40,9 @@ import {
   OPEN_DEPOSIT_STATUSES,
   UNVERIFIED_DEPOSIT_STATUSES,
 } from '~/server/common/chain-config';
+import { checkCreditedDepositsInLedger } from '~/server/services/nowpayments-ledger-watch';
 import type {
+  LedgerCheckReport,
   ListedPaymentDigestItem,
   ListedPaymentState,
   OpenDepositDigestItem,
@@ -74,7 +76,7 @@ const getIpnCallbackUrl = () =>
 // (per-purchase addresses) — it's the only attribution-safe shape.
 
 const log = async (data: MixedObject) => {
-  await logToAxiom({ name: 'nowpayments-service', type: 'error', ...data }).catch();
+  logToAxiom({ name: 'nowpayments-service', type: 'error', ...data });
 };
 
 export { manualPayinCreditExternalId };
@@ -1217,7 +1219,7 @@ const processLateFinish = async (
     select: { status: true, buzzCredited: true },
   });
   const credited = after?.status === 'finished';
-  await logToAxiom({
+  logToAxiom({
     name: 'nowpayments-late-finish',
     type: 'warning',
     paymentId,
@@ -1225,7 +1227,7 @@ const processLateFinish = async (
     credited,
     held: after?.status === HELD,
     handPaid: after?.status === HAND_PAID,
-    heldReason,
+    payload: { heldReason },
     error: failure,
     buzz: buzzAmount,
     transactionId,
@@ -1234,7 +1236,7 @@ const processLateFinish = async (
     status: after?.status ?? null,
     buzzCredited: after?.buzzCredited ?? null,
     rowAgeDays: dayjs.utc().diff(row.createdAt, 'day'),
-  }).catch(() => undefined);
+  });
   return credited;
 };
 
@@ -1311,6 +1313,15 @@ export const watchOpenDeposits = async () => {
     heldBack
   );
 
+  // A failure here must not cost the open-deposit digest.
+  const ledger = await checkCreditedDepositsInLedger().catch(
+    async (e): Promise<LedgerCheckReport> => {
+      const error = e instanceof Error ? e.message : String(e);
+      await log({ message: 'Ledger check for credited deposits failed', error });
+      return { missing: [], lookupFailed: 0, failedIds: [], notChecked: 0, error };
+    }
+  );
+
   const report = await getOpenDepositReport();
   return {
     checked: rows.length,
@@ -1320,6 +1331,7 @@ export const watchOpenDeposits = async () => {
     counts: report.counts,
     digest: report.items.filter((i) => !i.held && i.daysOpen >= OPEN_DEPOSIT_DIGEST_AFTER_DAYS),
     listed: listedReport,
+    ledger,
   };
 };
 

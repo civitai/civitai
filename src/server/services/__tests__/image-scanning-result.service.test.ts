@@ -15,18 +15,18 @@ const pipeline = vi.hoisted(() => ({
   resolveScanOutcome: vi.fn(),
   sendIngestionSignal: vi.fn(),
 }));
-const { mockRecordAudit, mockRemoveJobQueue, mockFanOut, mockRecordFlag, mockLabelPrompt } =
-  vi.hoisted(() => ({
-    mockRecordAudit: vi.fn(),
-    mockRemoveJobQueue: vi.fn(),
-    mockFanOut: vi.fn(),
-    mockRecordFlag: vi.fn(),
-    mockLabelPrompt: vi.fn(),
-  }));
+const { mockRecordAudit, mockRemoveJobQueue, mockFanOut, mockRecordFlag } = vi.hoisted(() => ({
+  mockRecordAudit: vi.fn(),
+  mockRemoveJobQueue: vi.fn(),
+  mockFanOut: vi.fn(),
+  mockRecordFlag: vi.fn(),
+}));
 
 // The pipeline imports the whole ingestion stack, and its stages run for real in
 // image-scan-result.test.ts, so this suite pins only what this service passes them.
 vi.mock('~/server/services/image-scan-pipeline', () => pipeline);
+const mockBustPosts = vi.hoisted(() => vi.fn(async (_postId: number) => undefined));
+vi.mock('~/server/services/post.service', () => ({ bustCachesForPosts: mockBustPosts }));
 vi.mock('~/server/services/orchestrator/orchestrator.service', () => ({
   computePerceptualHash: (hash?: string) => (hash ? BigInt(`0x${hash}`) : undefined),
 }));
@@ -39,9 +39,6 @@ vi.mock('~/server/services/job-queue.service', () => ({
 vi.mock('~/server/utils/webhook-debounce', () => ({ fanOutArticleImageUpdates: mockFanOut }));
 vi.mock('~/server/services/scan-label-flag.service', () => ({
   recordScanLabelFlag: mockRecordFlag,
-}));
-vi.mock('~/server/services/upload-prompt-scan.service', () => ({
-  labelUploadPrompt: mockLabelPrompt,
 }));
 
 import {
@@ -105,7 +102,6 @@ describe('processImageScanningWorkflow', () => {
     pipeline.markImageScanError.mockResolvedValue({ userId: 3, failureClass: 'unknown' });
     pipeline.extractFailedSteps.mockReturnValue(['scan']);
     pipeline.readJobFailureReason.mockResolvedValue('Failed to create container');
-    mockLabelPrompt.mockResolvedValue(undefined);
   });
 
   const refusedStep = { ...scanStep, output: { ...scanStep.output, blockedReason: 'refused' } };
@@ -122,51 +118,6 @@ describe('processImageScanningWorkflow', () => {
       flaggedAt: expect.any(Date),
       snapshot: expect.objectContaining({ nsfwLevel: 'pg13', tags: { solo: 0.9 } }),
     });
-  });
-
-  const rated = (nsfwLevel: string) => [
-    { ...scanStep, output: { ...scanStep.output, nsfwLevel } },
-    hashStep,
-  ];
-
-  it("labels an NSFW upload's prompt after the outcome is signalled", async () => {
-    await deliver('succeeded', rated('x'));
-
-    expect(mockLabelPrompt).toHaveBeenCalledWith({
-      imageId: 7,
-      userId: 3,
-      prompt: 'a prompt',
-      negativePrompt: undefined,
-    });
-    expect(mockLabelPrompt.mock.invocationCallOrder[0]).toBeGreaterThan(
-      pipeline.sendIngestionSignal.mock.invocationCallOrder[0]
-    );
-  });
-
-  it('answers the webhook without waiting for the prompt scan', async () => {
-    mockLabelPrompt.mockReturnValue(new Promise(() => undefined));
-
-    const settled = await Promise.race([
-      deliver('succeeded', rated('x')).then(() => 'answered'),
-      new Promise((resolve) => setTimeout(() => resolve('waited on the scan'), 1_000)),
-    ]);
-
-    expect(mockLabelPrompt).toHaveBeenCalledTimes(1);
-    expect(settled).toBe('answered');
-  });
-
-  it("does not label a safe-for-work upload's prompt", async () => {
-    await deliver('succeeded', rated('pg13'));
-
-    expect(mockLabelPrompt).not.toHaveBeenCalled();
-  });
-
-  it('does not label an upload with no prompt', async () => {
-    pipeline.loadImageForScan.mockResolvedValue({ ...image, meta: { prompt: '  ' } });
-
-    await deliver('succeeded', rated('xxx'));
-
-    expect(mockLabelPrompt).not.toHaveBeenCalled();
   });
 
   it('records no label for a scan the orchestrator passed', async () => {
@@ -310,6 +261,25 @@ describe('processImageScanningWorkflow', () => {
     expect(mockRecordAudit).not.toHaveBeenCalled();
   });
 
+  it('signals the state the error write stored, not Error', async () => {
+    pipeline.markImageScanError.mockResolvedValue({
+      userId: 3,
+      ingestion: 'Blocked',
+      blockedFor: 'moderated',
+      failureClass: 'unknown',
+    });
+    await deliver('failed', [failedScanStep]);
+
+    expect(pipeline.sendIngestionSignal).toHaveBeenCalledTimes(1);
+    expect(pipeline.sendIngestionSignal).toHaveBeenCalledWith({
+      imageId: 7,
+      userId: 3,
+      ingestion: 'Blocked',
+      blockedFor: 'moderated',
+      log: IMAGE_SCANNING_LOG,
+    });
+  });
+
   it.each([
     ['succeeded', [scanStep]],
     ['failed', [failedScanStep]],
@@ -328,6 +298,26 @@ describe('processImageScanningWorkflow', () => {
     pipeline.loadImageForScan.mockRejectedValueOnce(new Error('image not found: 7'));
     await expect(deliver('succeeded', [scanStep])).rejects.toThrow('image not found');
     expect(pipeline.markImageScanError).not.toHaveBeenCalled();
+  });
+
+  it("still refreshes the image's post showcase when an earlier side effect fails", async () => {
+    pipeline.loadImageForScan.mockResolvedValue({ ...image, postId: 50 });
+    mockRemoveJobQueue.mockRejectedValueOnce(new Error('queue down'));
+
+    await deliver('succeeded', [scanStep]);
+
+    expect(mockBustPosts).toHaveBeenCalledWith(50);
+  });
+
+  it('leaves the showcase to the side effects when none fails, and busts nothing on no post', async () => {
+    pipeline.loadImageForScan.mockResolvedValue({ ...image, postId: 50 });
+    await deliver('succeeded', [scanStep]);
+    expect(mockBustPosts).not.toHaveBeenCalled();
+
+    pipeline.loadImageForScan.mockResolvedValue(image);
+    mockRemoveJobQueue.mockRejectedValueOnce(new Error('queue down'));
+    await deliver('succeeded', [scanStep]);
+    expect(mockBustPosts).not.toHaveBeenCalled();
   });
 
   it('keeps the verdict when a side effect fails', async () => {
@@ -562,7 +552,7 @@ describe('parseImageScanningSteps', () => {
   );
 });
 
-// The fields of the orchestrator's ImageScanningRatingV2 that are stored; the client predates them.
+// The fields of the orchestrator's ImageScanningRatingV2 that are stored.
 const ratingV2 = (overrides: Record<string, unknown> = {}) => ({
   status: 'ok',
   modelRef: 'radio-alpha',

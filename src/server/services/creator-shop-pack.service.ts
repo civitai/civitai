@@ -223,7 +223,7 @@ export const submitCreatorShopPack = async ({
   if (imageUrl && !rightsAffirmed)
     throw throwBadRequestError('You must confirm you have the rights to sell this artwork');
   if (imageUrl) {
-    await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {} });
+    await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {}, site: 'shop-pack' });
     await assertShopArtworkKeysIssued({ urls: [imageUrl], userId });
   }
 
@@ -359,6 +359,7 @@ export const updateCreatorShopPack = async ({
   const packOwnerId = existing.addedById ?? userId;
   if (imageUrl && imageUrl !== meta.coverUrl) {
     await assertClientImageUrlsUsable({
+      site: 'shop-pack',
       urls: [imageUrl],
       userId: packOwnerId,
       shopRow: { shopItemId: existing.id },

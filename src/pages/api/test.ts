@@ -1,6 +1,6 @@
 import dayjs from 'dayjs';
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { clickhouse } from '~/server/clickhouse/client';
 import {
   createBuzzTransactionMany,
@@ -23,7 +23,7 @@ export default PublicEndpoint(async function (req: NextApiRequest, res: NextApiR
 
   async function test() {
     const workflow = await getWorkflow({
-      token: env.ORCHESTRATOR_ACCESS_TOKEN,
+      token: await getSystemOrchestratorToken(),
       path: { workflowId: workflowId as string },
     });
 

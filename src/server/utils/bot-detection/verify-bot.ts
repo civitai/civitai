@@ -8,7 +8,10 @@ import bingbotIps from './bingbot-ips.json';
 
 export type VerifiedBot = 'googlebot' | 'bingbot';
 
-const BOT_UA_PATTERNS: Record<VerifiedBot, RegExp> = {
+// Exported for scripts/feed-go-api-policy.ts: the Go feed service hands a request whose user agent
+// matches one of these to the app, which then decides whether it is a verified crawler (or, with
+// FEED_GO_SERVE_CRAWLERS on, decides it itself as verifyBot does, in this key order).
+export const BOT_UA_PATTERNS: Record<VerifiedBot, RegExp> = {
   googlebot:
     /(Googlebot|AdsBot-Google|Mediapartners-Google|FeedFetcher-Google|GoogleOther|Storebot-Google|APIs-Google)/i,
   bingbot: /(bingbot|adidxbot|MicrosoftPreview|BingPreview)/i,
@@ -24,14 +27,21 @@ const V4_MASK = BigInt('0xffffffff');
 
 type Cidr = { network: bigint; prefix: number; isV6: boolean };
 
-type PrefixEntry = { ipv4Prefix?: string; ipv6Prefix?: string };
+export type PrefixEntry = { ipv4Prefix?: string; ipv6Prefix?: string };
 
-const BOT_CIDRS: Record<VerifiedBot, Cidr[]> = {
-  googlebot: parsePrefixes([
+// Each crawler's published ranges, as the snapshots list them. Exported for
+// scripts/feed-go-api-policy.ts: the Go feed service decides a verified crawler from these same ranges.
+export const BOT_PREFIX_ENTRIES: Record<VerifiedBot, PrefixEntry[]> = {
+  googlebot: [
     ...(googlebotIps.prefixes as PrefixEntry[]),
     ...(googleSpecialIps.prefixes as PrefixEntry[]),
-  ]),
-  bingbot: parsePrefixes(bingbotIps.prefixes as PrefixEntry[]),
+  ],
+  bingbot: bingbotIps.prefixes as PrefixEntry[],
+};
+
+const BOT_CIDRS: Record<VerifiedBot, Cidr[]> = {
+  googlebot: parsePrefixes(BOT_PREFIX_ENTRIES.googlebot),
+  bingbot: parsePrefixes(BOT_PREFIX_ENTRIES.bingbot),
 };
 
 // Dev/test allowlist — IPs in this set bypass the UA + CIDR check and are

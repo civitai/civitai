@@ -1,6 +1,7 @@
 import { Stack } from '@mantine/core';
 import { startCase } from 'lodash-es';
 import { useRouter } from 'next/router';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
@@ -18,6 +19,8 @@ import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { slugit } from '~/utils/string-helpers';
+import { ToolImageFeedFilters } from '~/components/Filters/FeedFilters/ToolImageFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -96,4 +99,8 @@ function ToolFeedPage() {
   );
 }
 
-export default Page(ToolFeedPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ToolFeedPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+  subNav: <SubNav2 filters={<ToolImageFeedFilters ml="auto" />} />,
+});

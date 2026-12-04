@@ -3,25 +3,32 @@ import type {
   MediaHashStepTemplate,
   MediaHashType,
   Priority,
-  WorkflowStepTemplate,
-  WorkflowTemplate,
+  WorkflowStepTemplateWritable,
+  WorkflowTemplateWritable,
   XGuardModerationStepTemplate,
 } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { randomUUID } from 'crypto';
+import { withoutCallbacks } from '~/server/services/orchestrator/workflow-redaction';
 import { Prisma } from '@prisma/client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import type { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
 import { isProd } from '~/env/other';
+import { constants } from '~/server/common/constants';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted-blob-url';
 import { submitWorkflowWithRetry } from '~/server/services/orchestrator/workflows';
 import { getRetryAfterSeconds } from '~/server/services/orchestrator/retry-after';
-import { submitVideoAudioScan } from '~/server/services/video-audio-scan.service';
+import { submitSongScan, submitVideoAudioScan } from '~/server/services/video-audio-scan.service';
+import { submitRatingV2ShadowScan } from '~/server/services/rating-v2-shadow.service';
 import { hashContent } from '~/server/services/entity-moderation.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
+import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { EntityModerationStatus, ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
@@ -76,6 +83,118 @@ export function imageIngestionLogName(useImageScanning: boolean) {
 
 type MediaUrlRef = { $ref: string; path: string };
 
+const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
+const MAX_FRAMES_KEPT = 100;
+// Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
+// to a kept one, or past maxFrames.
+const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
+// A clip probed at or under this length keeps the 1fps extraction alone, unless its reported
+// length is longer.
+const SPREAD_MIN_DURATION_SECONDS = 100;
+// ffmpeg can emit one frame past the count its rate asks for, so the spread asks for one fewer.
+const SPREAD_FRAME_SAMPLES = MAX_FRAMES_KEPT - 1;
+// With no measured duration, the spread covers at least this long.
+const SCAN_FLOOR_SECONDS = 245;
+// A reported length must pass the probed one by more than this to add coverage.
+const REPORTED_LONGER_TOLERANCE_SECONDS = 1;
+// The probe sits on the scan submit; past this the spread runs at the fallback spacing.
+const SCAN_PROBE_DEADLINE_MS = 3_000;
+// Bounds the spread for an implausible duration.
+const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
+// A video with neither a probed nor a reported duration stops being resubmitted once its scan has
+// been retried this many times: each attempt scans it at full coverage, so this bounds the cost.
+// The ingest cron's own ceilings are getImageScanRetryLimit (image-scan-failure.ts).
+const UNMEASURED_SCAN_RETRY_LIMIT = 3;
+
+type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
+
+const spreadRateOver = (seconds: number) =>
+  SPREAD_FRAME_SAMPLES / Math.min(seconds, SPREAD_MAX_DURATION_SECONDS);
+
+/**
+ * Frame sampling for a video: the first extraction's input and the frameRates of the spreads it
+ * needs. The reported length only ever widens coverage, since the probe may under-measure a stream.
+ */
+export function videoFrameSampling(
+  durationSeconds: number | undefined,
+  reportedSeconds?: number
+): { first: FrameExtraction; spreadRates: number[] } {
+  // Coverage out to a reported length past what is already sampled, added beside that sampling so
+  // an inflated report cannot thin it.
+  const coverageBeyond = (sampledSeconds: number) =>
+    reportedSeconds !== undefined && reportedSeconds > sampledSeconds
+      ? [spreadRateOver(reportedSeconds)]
+      : [];
+  if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
+    return {
+      first: VIDEO_FRAME_EXTRACTION,
+      spreadRates: [
+        spreadRateOver(SCAN_FLOOR_SECONDS),
+        // Unmeasured, the report alone can't bound the length: cover out to the longest video an
+        // upload may be, or the report if it is longer.
+        spreadRateOver(
+          Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
+        ),
+      ],
+    };
+  const coverage = coverageBeyond(
+    Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
+  );
+  if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
+    return coverage.length
+      ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage }
+      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: [] };
+  return {
+    first: VIDEO_FRAME_EXTRACTION,
+    spreadRates: [spreadRateOver(durationSeconds), ...coverage],
+  };
+}
+
+/**
+ * The stored (uploader-reported) duration of a video, undefined when it can't be read, and how many
+ * times its scan has been retried (0 when unknown, so an unread row is still scanned).
+ */
+async function storedVideoScanState(imageId: number) {
+  try {
+    // primary: the scan is submitted right after upload, before the replica may have the row.
+    const image = await dbWrite.image.findUnique({
+      where: { id: imageId },
+      select: { metadata: true, scanJobs: true },
+    });
+    const retryCount = Number(
+      (image?.scanJobs as { retryCount?: unknown } | null)?.retryCount ?? 0
+    );
+    return {
+      reportedSeconds: videoDurationSeconds('video', image?.metadata),
+      retryCount: Number.isFinite(retryCount) ? retryCount : 0,
+    };
+  } catch {
+    return { reportedSeconds: undefined, retryCount: 0 };
+  }
+}
+
+/**
+ * The video's duration as the orchestrator's ffprobe measures it (undefined when the probe has no
+ * answer), and the uploader-reported duration.
+ */
+async function probedVideoDuration(imageId: number, url: string) {
+  const startedAt = Date.now();
+  const [probed, { reportedSeconds, retryCount }] = await Promise.all([
+    // A probe error leaves the spread at its fallback spacing; it never fails the scan submit.
+    probeVideoDimensions(url, { deadlineMs: SCAN_PROBE_DEADLINE_MS }).catch(() => null),
+    storedVideoScanState(imageId),
+  ]);
+  const probedSeconds = probed?.duration;
+  void logToAxiom({
+    type: 'info',
+    name: 'video-scan-probed-duration',
+    imageId,
+    durationMs: Date.now() - startedAt,
+    payload: { probedSeconds: probedSeconds ?? null, reportedSeconds: reportedSeconds ?? null },
+  });
+  return { probedSeconds, reportedSeconds, retryCount };
+}
+
 function imageScanSteps({
   mediaUrl,
   metadata,
@@ -117,6 +236,30 @@ function imageScanSteps({
   ];
 }
 
+/**
+ * Scans a consumer blob with the imageScanning step and nothing else: no Image row, no callback. The
+ * caller reads the result with getWorkflow. Returns the workflow id, or undefined when the submit failed.
+ */
+export async function submitSearchUploadScan({ blobUrl }: { blobUrl: string }) {
+  // Backstop: the caller has already checked it is an uploaded blob; nothing else is scanned here.
+  if (!isTrustedOrchestratorUrl(blobUrl))
+    throw new Error('search upload scan refused: not an orchestrator blob'); // never the URL
+  const body: WorkflowTemplateWritable = {
+    externalId: randomUUID(),
+    metadata: { searchUpload: true },
+    arguments: {},
+    currencies: [],
+    steps: [
+      { $type: 'imageScanning', name: 'scan', priority: 'normal', input: { image: blobUrl } },
+    ],
+  };
+  const result = await submitWorkflowWithRetry(
+    { client: internalOrchestratorClient, body },
+    { perAttemptTimeoutMs: IMAGE_INGEST_SUBMIT_ATTEMPT_TIMEOUT_MS, source: 'imageIngest' as const }
+  );
+  return result.data?.id ?? undefined;
+}
+
 export async function createImageIngestionRequest({
   imageId,
   url,
@@ -124,6 +267,7 @@ export async function createImageIngestionRequest({
   wait,
   priority = 'normal',
   type = 'image',
+  operatorInitiated = false,
 }: {
   imageId: number;
   url: string;
@@ -131,6 +275,8 @@ export async function createImageIngestionRequest({
   wait?: number;
   priority?: Priority;
   type?: MediaType;
+  /** Set by server code only: a moderator's rescan or manual ingest, never resubmission by the cron. */
+  operatorInitiated?: boolean;
 }) {
   // 🔴 This is the funnel for the image-scan INGESTION path. `getEdgeUrl` forwards
   // absolute http(s)/blob: URLs through unmodified, so without this guard every path that
@@ -146,6 +292,33 @@ export async function createImageIngestionRequest({
   // ledger is asserted by `media-fetch-funnel-ledger.test.ts`, which fails when a new
   // funnel appears un-gated, so do not maintain that list by hand here.
   if (!isAllowedImageScanUrl(url)) throw new ImageIngestionUrlBlockedError(url);
+  if (type === 'audio') {
+    // A song has no frames to extract or tags to read: its own workflow, with its own callback.
+    const result = await submitSongScan({
+      imageId,
+      mediaUrl: getEdgeUrl(normalizeImageScanUrl(url), { type }),
+      priority,
+    });
+    const response = 'response' in result ? result.response : undefined;
+    if (!result.data)
+      logToAxiom({
+        type: 'error',
+        name: imageIngestionLogName(false),
+        imageId,
+        url,
+        attempts: result.attempts,
+        responseStatus: response?.status,
+        error: safeError('error' in result ? result.error : undefined),
+      });
+    return {
+      data: result.data,
+      body: 'body' in result ? result.body : undefined,
+      error: 'error' in result ? result.error : undefined,
+      status: response?.status,
+      retryAfter: getRetryAfterSeconds(response),
+      useImageScanning: false,
+    };
+  }
 
   const metadata = { imageId };
   // Submit the NORMALIZED form: an absolute url goes out as its parsed `href`, so the host
@@ -160,6 +333,42 @@ export async function createImageIngestionRequest({
     String(imageId)
   );
   const mediaUrl = { $ref: '$arguments', path: 'mediaUrl' };
+  const durations = type === 'video' ? await probedVideoDuration(imageId, url) : undefined;
+  if (
+    durations &&
+    !operatorInitiated &&
+    durations.probedSeconds === undefined &&
+    durations.reportedSeconds === undefined &&
+    durations.retryCount >= UNMEASURED_SCAN_RETRY_LIMIT
+  )
+    // The reason classifies permanent, so the ingest cron stops resubmitting.
+    return {
+      data: undefined,
+      body: undefined,
+      error: new Error(
+        `unscannable: no measurable duration after ${durations.retryCount} scan attempts`
+      ),
+      status: undefined,
+      retryAfter: undefined,
+      useImageScanning,
+    };
+  const sampling = durations
+    ? videoFrameSampling(durations.probedSeconds, durations.reportedSeconds)
+    : undefined;
+  const spreadSteps = (sampling?.spreadRates ?? []).map((frameRate, i) => ({
+    name: i === 0 ? 'videoFramesSpread' : 'videoFramesCoverage',
+    frameRate,
+  }));
+  const frameScanRepeats = (frameStep: string) =>
+    imageScanSteps({
+      mediaUrl: { $ref: 'frame', path: 'url' },
+      metadata,
+      priority,
+      useImageScanning,
+    }).map((template) => ({
+      $type: 'repeat',
+      input: { for: { $ref: frameStep, path: 'output.frames', as: 'frame' }, template },
+    }));
 
   const steps =
     type === 'image'
@@ -179,31 +388,36 @@ export async function createImageIngestionRequest({
             name: 'videoFrames',
             metadata,
             priority,
-            input: { videoUrl: mediaUrl, frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 },
+            input: { videoUrl: mediaUrl, ...(sampling?.first ?? VIDEO_FRAME_EXTRACTION) },
           },
-          ...imageScanSteps({
-            mediaUrl: { $ref: 'frame', path: 'url' },
-            metadata,
-            priority,
-            useImageScanning,
-          }).map((template) => ({
-            $type: 'repeat',
-            input: {
-              for: { $ref: 'videoFrames', path: 'output.frames', as: 'frame' },
-              template,
+          ...frameScanRepeats('videoFrames'),
+          ...spreadSteps.flatMap(({ name, frameRate }) => [
+            {
+              $type: 'videoFrameExtraction',
+              name,
+              metadata,
+              priority,
+              input: {
+                videoUrl: mediaUrl,
+                ...VIDEO_FRAME_EXTRACTION,
+                ...KEEP_EVERY_FRAME,
+                frameRate,
+              },
             },
-          })),
+            ...frameScanRepeats(name),
+          ]),
         ];
 
-  const body: WorkflowTemplate = {
+  const body: WorkflowTemplateWritable = {
     externalId,
     metadata,
     arguments: {
       mediaUrl: edgeUrl,
     },
     currencies: [],
-    // WorkflowTemplate is @civitai/orchestration-client's, which predates the imageScanning step.
-    steps: steps as unknown as WorkflowStepTemplate[],
+    // mediaRating still sends its old input (`mediaUrl` and `engine`, without the newer required
+    // `include*` flags), which the typed input does not describe, so these steps are asserted.
+    steps: steps as unknown as WorkflowStepTemplateWritable[],
     callbacks: callbackUrl
       ? [
           {
@@ -254,6 +468,16 @@ export async function createImageIngestionRequest({
   // Not awaited: the shadow audio scan must not slow or fail the visual submit.
   if (data && type === 'video' && callbackUrl)
     void submitVideoAudioScan({ imageId, mediaUrl: edgeUrl, priority });
+  // Not awaited: the shadow scan must not slow or fail the main submit. Its URL is the main scan's.
+  if (data && type === 'image' && callbackUrl)
+    void submitRatingV2ShadowScan({ imageId, mediaUrl: edgeUrl }).catch((error) =>
+      logToAxiom({
+        type: 'error',
+        name: imageIngestionLogName(useImageScanning),
+        imageId,
+        error: safeError(new Error('rating-v2 shadow submit failed', { cause: error })),
+      })
+    );
 
   if (!data) {
     logToAxiom({
@@ -278,6 +502,7 @@ export async function createImageIngestionRequest({
 
   return {
     data,
+    // The request as sent, callbacks included: it must never reach a client unredacted.
     body,
     error,
     status: response?.status,
@@ -476,6 +701,8 @@ type XGuardModerationArgs = {
   rearmRetries?: boolean;
 } & (
   | { mode: 'text'; content: string }
+  /** Rates `content`'s language 0-2 (`languageLevel`); never blocks, and asks no labels. */
+  | { mode: 'profanity'; content: string }
   | {
       mode: 'prompt';
       positivePrompt: string;
@@ -534,6 +761,8 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
   const contentHash =
     args.mode === 'text'
       ? hashContent(args.content + labelOverrideHashSuffix(labelOverrides))
+      : args.mode === 'profanity'
+      ? hashContent(args.content)
       : undefined;
   if (!args.forceRescan && entityType && entityId !== undefined && contentHash) {
     const existing = await dbRead.entityModeration.findUnique({
@@ -557,7 +786,14 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
   // side; per-label policyHash comes back on each result and is what we record
   // as the per-label `version` column in the audit log.
   const input =
-    args.mode === 'text'
+    args.mode === 'profanity'
+      ? {
+          mode: 'profanity' as const,
+          text: args.content,
+          storeFullResponse: false,
+          includeReasoning: false,
+        }
+      : args.mode === 'text'
       ? {
           mode: 'text' as const,
           text: args.content,
@@ -598,7 +834,7 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
         steps: [
           {
             $type: 'xGuardModeration',
-            name: args.mode === 'text' ? 'textModeration' : 'promptModeration',
+            name: `${args.mode}Moderation`,
             metadata,
             priority,
             input,
@@ -700,7 +936,7 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
       );
   }
 
-  return data;
+  return withoutCallbacks(data);
 }
 
 /**
@@ -770,7 +1006,7 @@ export async function createModelFileScanRequest({
   // failure — we never silently fake-success virus scans. In non-prod with a
   // configured token, we still want real submissions so the new flow can be
   // tested locally against a dev orchestrator.
-  if (!isProd && !env.ORCHESTRATOR_ACCESS_TOKEN) {
+  if (!isProd && !isSystemOrchestratorConfigured()) {
     console.log('skipping orchestrator scan in non-prod without access token');
     const now = new Date();
     await dbWrite.modelFile.update({
@@ -887,28 +1123,28 @@ export async function createModelFileScanRequest({
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelPickleScan',
           name: 'pickleScan',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelHash',
           name: 'hash',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelParseMetadata',
           name: 'parseMetadata',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
       ],
       callbacks: [
         {
@@ -954,5 +1190,5 @@ export async function createModelFileScanRequest({
     data: { scanRequestedAt: new Date() },
   });
 
-  return data;
+  return withoutCallbacks(data);
 }

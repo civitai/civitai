@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import {
   BIRTHDAY_2026_EVENT,
   BIRTHDAY_2026_PREVIEW_FROM,
 } from '~/shared/constants/birthday2026.constants';
+import {
+  TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
+} from '~/shared/constants/treefarm2026.constants';
 import { testerFlag } from '~/test-utils/testerFlagFake';
 
 const { load } = vi.hoisted(() => ({ load: vi.fn() }));
@@ -12,7 +15,9 @@ vi.mock('~/server/flipt/tester-segment', async () => {
   return (await import('~/test-utils/testerFlagFake')).testerFlagModule;
 });
 
-const { getVisibleDecorationEvents } = await import('~/server/events/event-decoration-access');
+const { getVisibleDecorationEvents, withoutHiddenEventDecorations } = await import(
+  '~/server/events/event-decoration-access'
+);
 const c = await import('~/shared/constants/birthday2026.constants');
 
 /**
@@ -44,11 +49,23 @@ describe('getVisibleDecorationEvents', () => {
     expect(await getVisibleDecorationEvents('Image', undefined, PREVIEW)).toEqual(new Set());
   });
 
-  it('hides decorations, and logs, when the events cannot be loaded', async () => {
+  it('hides decorations when the events cannot be loaded', async () => {
     load.mockRejectedValue(new Error('engine failed to load'));
     expect(await getVisibleDecorationEvents('Image', { id: 7 }, PREVIEW)).toEqual(new Set());
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'event-decoration-access', event: BIRTHDAY_2026_EVENT })
-    );
+  });
+});
+
+describe('withoutHiddenEventDecorations', () => {
+  // Tree Farm has no decoration definition, so a milestone row read as an event decoration would
+  // vanish from every holder's profile. Its rows carry the milestone key instead of data.event.
+  it("keeps a Tree Farm milestone cosmetic on its holder's profile", async () => {
+    const held = [
+      {
+        cosmetic: {
+          data: { [TREE_FARM_2026_MILESTONE_KEY]: TREE_FARM_2026_EVENT, eventOnly: true },
+        },
+      },
+    ];
+    expect(await withoutHiddenEventDecorations(held, undefined, PREVIEW)).toEqual(held);
   });
 });

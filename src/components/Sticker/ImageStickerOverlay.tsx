@@ -32,10 +32,16 @@ const ARM_AT = 0.6;
 export function ImageStickerOverlay({
   imageId,
   wearsHat = false,
+  isVideo = false,
+  alwaysShow = false,
 }: {
   imageId: number;
   /** The image wears an event hat, which the owner's peek toggle must not sit under. */
   wearsHat?: boolean;
+  /** A video draws its own controls along the bottom edge. */
+  isVideo?: boolean;
+  /** Draw the placements whatever the viewer's reveal toggle says: the stickers are the subject. */
+  alwaysShow?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
@@ -109,17 +115,20 @@ export function ImageStickerOverlay({
   // meant arriving at an image that looked untouched, with no control on the
   // page that would have shown them the thing they came for — the count chip
   // needs the total before it can offer to reveal anything.
-  const { byImage } = useStickerPlacements(imageIds, revealed || isPlacing || !!currentUser);
+  const { byImage } = useStickerPlacements(
+    imageIds,
+    revealed || isPlacing || alwaysShow || !!currentUser
+  );
 
   const all = byImage.get(imageId) ?? [];
   // Off means off, pending included. The owner still finds a pending placement
   // because the count chip counts it and toggles reveal — the fetch above stays
   // ungated so that total is right, which is the part the notification path
   // actually depends on.
-  // A replay in progress shows them regardless: stepping through the history
-  // with the reveal off would drive a panel against a blank image, and the
-  // person stepping has already asked for exactly this.
-  const placements = revealed || isPlacing || historyStep != null ? all : [];
+  // Also shown with the reveal off: while placing, with `alwaysShow`, and during a
+  // replay (stepping through the history with the reveal off would drive a panel
+  // against a blank image, and the person stepping has already asked for it).
+  const placements = revealed || isPlacing || alwaysShow || historyStep != null ? all : [];
 
   const active = placements.length > 0 || isPlacing;
 
@@ -145,6 +154,7 @@ export function ImageStickerOverlay({
               viewerId={currentUser?.id}
               treatment={treatment}
               takenCorners={wearsHat ? EVENT_HAT_CORNERS : undefined}
+              isVideo={isVideo}
               // Every time they arrive on screen (Justin, 2026-08-12) — hence
               // `armed`, which tracks intersection rather than mount, because the
               // carousel mounts a slide long before anyone looks at it and keeps it
@@ -174,7 +184,9 @@ export function ImageStickerOverlay({
           {isPlacing && <DraftStickerLayer />}
         </div>
       )}
-      {isPlacing && video && <StickerMotionEditor video={video} />}
+      {isPlacing && video && (
+        <StickerMotionEditor video={video} autoTrack={features.stickerAutoTrack} />
+      )}
     </div>
   );
 }

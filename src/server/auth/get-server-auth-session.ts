@@ -1,15 +1,25 @@
 import type { GetServerSidePropsContext, NextApiRequest, NextApiResponse } from 'next';
+import type { ParsedUrlQuery } from 'node:querystring';
 // FINAL-CLEANUP: `Session` is the app-wide session return type; replace it with a first-party type when the
 // `next-auth` dependency is dropped. This is the only remaining next-auth reference here, and it's type-only.
 import type { Session } from '~/types/session';
-import { legacySessionCookieName, readDeviceId, readSessionToken, rollSlot } from '@civitai/auth';
+import {
+  legacySessionCookieName,
+  readDeviceId,
+  readSessionToken,
+  rollSlot,
+  sessionCookieMode,
+} from '@civitai/auth';
 import { env } from '~/env/server';
-import { matchWebhookToken } from '~/server/utils/webhook-token';
-import { getBaseUrl } from '~/server/utils/url-helpers';
+import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
+import { isPageRenderAuthContext } from './page-render-auth-context';
+import { readRequestBearerToken } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
+import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
 import { decodePreviewSessionCookie, previewCookieSignInEnabled } from './preview-session-cookie';
 import { getHubSession, maybeRollHubCookie } from './session-client';
+import { observeSessionCookieSlot } from './session-metrics';
 
 type AuthRequest = (GetServerSidePropsContext['req'] | NextApiRequest) & {
   context?: Record<string, unknown>;
@@ -32,29 +42,79 @@ async function getPreviewCookieSession(req: AuthRequest): Promise<Session | null
   return { user } as unknown as Session;
 }
 
+type ServerAuthSessionArgs = {
+  req: AuthRequest;
+  res: AuthResponse;
+  scope?: SessionScope;
+  /** A page's route params (`GetServerSidePropsContext.query`), for the scope decision log. */
+  query?: ParsedUrlQuery;
+};
+
+/**
+ * The request's session, with a bearer credential held to `scope` (see `SessionScope`). The
+ * credential and the unscoped session are recorded on `req.context`, so every call re-applies its
+ * own `scope`.
+ */
 export const getServerAuthSession = async ({
   req,
   res,
-}: {
-  req: AuthRequest;
-  res: AuthResponse;
-}): Promise<Session | null> => {
+  scope,
+  query,
+}: ServerAuthSessionArgs): Promise<Session | null> =>
+  applySessionScope(
+    req,
+    // Refused once, refused for the whole request: no second resolve.
+    isPreviewApiRefused(req)
+      ? null
+      : await previewGatedSession(req, await resolveSession(req, res)),
+    scope,
+    query
+  ).session;
+
+const PREVIEW_API_REFUSED = 'previewApiRefused';
+const PREVIEW_API_ALLOWED = 'previewApiAllowed';
+
+/** True once the preview gate refused this request (see `previewGatedSession`). */
+export function isPreviewApiRefused(req: AuthRequest): boolean {
+  return req.context?.[PREVIEW_API_REFUSED] === true;
+}
+
+/**
+ * Dev-database previews only: an `/api/` request the preview gate refuses gets no session, whichever
+ * wrapper (or none) the route uses. Page renders keep the session, including the in-process lookups they
+ * make under an `/api/` URL (`pageRenderAuthContext`): `_app` sends that user to `/preview-restricted`,
+ * which needs it.
+ */
+async function previewGatedSession(req: AuthRequest, session: Session | null) {
+  if (!isDevDatabasePreview()) return session;
+  const path = (req.url ?? '').split('?', 1)[0];
+  if (!path.startsWith('/api/')) return session;
+  if (!req.context) req.context = {};
+  if (isPageRenderAuthContext(req.context)) return session;
+  // Decided once per request: a route and its wrapper both resolve the session.
+  if (req.context[PREVIEW_API_ALLOWED] === true) return session;
+  if (await isPreviewApiAllowed(path, session)) {
+    req.context[PREVIEW_API_ALLOWED] = true;
+    return session;
+  }
+  req.context[PREVIEW_API_REFUSED] = true;
+  // Readers of the memoized session (`req.context.session`) must not see the user either.
+  req.context.session = null;
+  return null;
+}
+
+async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Session | null> {
   if (req.context?.session) return req.context.session as Session | null;
 
-  // API/bearer token (Authorization header or `?token=`, excluding the webhook token).
-  let token: string | undefined;
-  if (req.headers.authorization) token = req.headers.authorization.split(' ')[1];
-  else if (req.url) {
-    const url = new URL(req.url, getBaseUrl());
-    if (!matchWebhookToken(url.searchParams.get('token')))
-      token = url.searchParams.get('token') || undefined;
-  }
+  const token = readRequestBearerToken(req);
 
   if (!req.context) req.context = {};
   if (token) {
     if (!req.context?.session) {
       const result = await getSessionFromBearerToken(token);
-      req.context.session = result;
+      // The session can reach page props, so it carries the scope as a number. Scope checks must read
+      // the bigint `req.context.tokenScope`: a bitwise op on the number is 32-bit and drops bits 31-32.
+      req.context.session = result && { ...result, tokenScope: Number(result.tokenScope) };
       if (result && 'tokenScope' in result) {
         req.context.tokenScope = result.tokenScope;
         req.context.buzzLimit = (result as any).buzzLimit ?? null;
@@ -70,9 +130,11 @@ export const getServerAuthSession = async ({
   const hub = await getHubSession(req).catch(() => null);
   if (hub) {
     req.context.session = hub;
-    const civ = readSessionToken(req.cookies);
-    const slot = civ && rollSlot(civ);
-    const device = readDeviceId(req.cookies)?.value;
+    const host = req.headers.host;
+    const civ = readSessionToken(req.cookies, { host });
+    if (civ) observeSessionCookieSlot(host, civ.slot);
+    const slot = civ && rollSlot(civ, sessionCookieMode(host));
+    const device = readDeviceId(req.cookies, { host })?.value;
     if (civ && slot) {
       await maybeRollHubCookie(civ.value, device, res, req.headers.host, slot, req.cookies);
     }
@@ -83,4 +145,4 @@ export const getServerAuthSession = async ({
   const preview = await getPreviewCookieSession(req).catch(() => null);
   req.context.session = preview;
   return preview;
-};
+}

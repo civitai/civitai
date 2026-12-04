@@ -7,7 +7,9 @@ export type ReadinessView =
   | { kind: 'checking'; ready: number; total: number }
   | { kind: 'ready' }
   | { kind: 'unusable'; blobIds: string[] }
-  | { kind: 'slow' };
+  /** `blobIds`: the files last read as still processing or failed. A file whose processing stalls never
+   *  finishes, and uploading the same bytes again lands on the same blob, so Remove is the way past it. */
+  | { kind: 'slow'; blobIds: string[] };
 
 export const READINESS_POLL_MS = 5000;
 export const READINESS_MAX_MS = 3 * 60_000;
@@ -19,21 +21,27 @@ export const READINESS_CHECKS = 3;
 export const holdsStart = (view: ReadinessView) =>
   view.kind === 'checking' || view.kind === 'unusable' || view.kind === 'slow';
 
-/** `unusableCount` and `noun` let an edit dataset say how many pairs Remove takes out. */
+/** `removeCount` and `noun` let an edit dataset say how many pairs Remove takes out. */
 export function readinessMessage(
   view: ReadinessView,
-  { unusableCount, noun = 'file' }: { unusableCount?: number; noun?: 'file' | 'pair' } = {}
+  { removeCount, noun = 'file' }: { removeCount?: number; noun?: 'file' | 'pair' } = {}
 ): string | null {
   switch (view.kind) {
     case 'checking':
       return `Finishing your uploads (${view.ready} of ${view.total} ready)…`;
     case 'unusable': {
-      const n = unusableCount ?? view.blobIds.length;
+      const n = removeCount ?? view.blobIds.length;
       const what = n === 1 ? `1 ${noun} can't` : `${n} ${noun}s can't`;
       return `${what} be used for training. Remove ${n === 1 ? 'it' : 'them'} to continue.`;
     }
-    case 'slow':
-      return 'Some files are taking longer than usual. Check again in a few minutes.';
+    case 'slow': {
+      const n = removeCount ?? view.blobIds.length;
+      if (n === 0) return 'Some files are taking longer than usual. Check again in a few minutes.';
+      const what = n === 1 ? `1 ${noun} is` : `${n} ${noun}s are`;
+      return `${what} taking longer than usual. Check again in a few minutes, or remove ${
+        n === 1 ? 'it' : 'them'
+      } to continue.`;
+    }
     default:
       return null;
   }
@@ -61,6 +69,11 @@ export function watchReadiness(blobIds: string[], deps: ReadinessDeps): () => vo
   const show = (view: ReadinessView) => {
     if (!stopped) deps.onView(view);
   };
+  // After a whatif refusal the states are cleared, so no file is named until it is read again.
+  const slow = (states: Map<string, BlobReadiness>): ReadinessView => ({
+    kind: 'slow',
+    blobIds: ids.filter((id) => states.get(id) === 'processing' || states.get(id) === 'failed'),
+  });
 
   const run = async () => {
     const states = new Map<string, BlobReadiness>();
@@ -94,9 +107,9 @@ export function watchReadiness(blobIds: string[], deps: ReadinessDeps): () => vo
         const res = await deps.check(runPayload);
         if (stopped) return;
         if (!res.enabled || res.ready !== false) return show({ kind: 'ready' });
-        if (++checks >= READINESS_CHECKS) return show({ kind: 'slow' });
         states.clear();
-        if (now() - started >= READINESS_MAX_MS) return show({ kind: 'slow' });
+        if (++checks >= READINESS_CHECKS) return show(slow(states));
+        if (now() - started >= READINESS_MAX_MS) return show(slow(states));
         show({ kind: 'checking', ready: 0, total: ids.length });
         await sleep(READINESS_POLL_MS);
         if (stopped) return;
@@ -105,9 +118,9 @@ export function watchReadiness(blobIds: string[], deps: ReadinessDeps): () => vo
         const stuck = ids.every(
           (id) => states.get(id) === 'ready' || (failedReads.get(id) ?? 0) >= READINESS_FAILED_READS
         );
-        if (stuck) return show({ kind: 'slow' });
+        if (stuck) return show(slow(states));
       }
-      if (now() - started >= READINESS_MAX_MS) return show({ kind: 'slow' });
+      if (now() - started >= READINESS_MAX_MS) return show(slow(states));
       show({ kind: 'checking', ready, total: ids.length });
       await sleep(READINESS_POLL_MS);
       if (stopped) return;

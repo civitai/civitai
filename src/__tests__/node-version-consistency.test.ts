@@ -66,8 +66,8 @@ const DOCKERFILE = 'Dockerfile';
  * `base-musl` and `runtime-musl` (Alpine: the production image's build and runtime
  * bases) and `base-glibc` (Debian, an opt-in measurement variant; its runtime stage is
  * `FROM base-glibc`). The other five directives are `FROM base-${LIBC}` (deps),
- * `FROM deps` (builder), `FROM scratch` (maps), `FROM base-glibc` (runtime-glibc) and
- * `FROM runtime-${LIBC}` (runner).
+ * `FROM deps` (builder), `FROM builder` (bundle-budget), `FROM base-glibc` (runtime-glibc)
+ * and `FROM runtime-${LIBC}` (runner).
  *
  * Together these are the controls that stop the whole file passing vacuously. Every
  * verdict below is universally quantified over the tags the extractor returns — and
@@ -631,10 +631,10 @@ describe('node version is pinned and consistent across the repo', () => {
 
   it('every cache mount has the id its ledger entry pins, per libc', () => {
     // The pnpm store must differ per libc (see CACHE_MOUNT_IDS); the ledger also fails when a
-    // cache mount is added or removed, so a new one cannot silently be shared.
+    // cache target is added or removed, so a new one cannot silently be shared.
     const mounts = cacheMounts(dockerfileText, LIBCS);
     expect(
-      mounts.map((m) => m.target).sort(),
+      [...new Set(mounts.map((m) => m.target))].sort(),
       `${DOCKERFILE}'s cache mounts changed. Add the new one to CACHE_MOUNT_IDS and decide ` +
         `whether the musl and glibc builds may share it: anything that can hold native or ` +
         `install-script output must not.`

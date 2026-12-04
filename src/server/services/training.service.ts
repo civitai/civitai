@@ -1,3 +1,4 @@
+import { throwUpstreamRateLimited } from '~/server/utils/rate-limit-error';
 import { extname } from 'node:path';
 import { Upload } from '@aws-sdk/lib-storage';
 import type {
@@ -188,7 +189,7 @@ export async function moveAssetFromJob({
     payload: { jobId, assetName, destinationUri },
     queryParams: { wait: true },
   });
-  if (response.status === 429) throw throwRateLimitError();
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
   if (!response.ok)
     throw throwBadRequestError(
       "We couldn't reach the training service to transfer your file. Please wait a moment and try again."
@@ -213,9 +214,7 @@ export const deleteAssets = async (jobId: string, submittedAt?: Date) => {
     queryParams: { wait: true },
   });
 
-  if (response.status === 429) {
-    throw throwRateLimitError();
-  }
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
 
   if (!response.ok) {
     throw throwBadRequestError('Failed to delete assets');
@@ -410,9 +409,7 @@ export const autoTagHandler = async ({
     payload,
   });
 
-  if (response.status === 429) {
-    throw throwRateLimitError();
-  }
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
 
   if (!response.ok) {
     throw throwBadRequestError(
@@ -451,9 +448,7 @@ export const autoCaptionHandler = async ({
     payload,
   });
 
-  if (response.status === 429) {
-    throw throwRateLimitError();
-  }
+  if (response.status === 429) throwUpstreamRateLimited(response.retryAfterSeconds);
 
   if (!response.ok) {
     throw throwBadRequestError(
@@ -595,7 +590,7 @@ export async function updateTrainingWorkflowRecords(
         },
       },
       'webhooks'
-    ).catch();
+    );
   }
 
   // The run was priced and debited at submit, so its net charge should never grow afterwards. The
@@ -623,7 +618,7 @@ export async function updateTrainingWorkflowRecords(
         },
       },
       'webhooks'
-    ).catch();
+    );
   }
 
   const newTrainingResults: TrainingResultsV2 = {

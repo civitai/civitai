@@ -1,3 +1,10 @@
+import { MODERATION_ACCOUNT_USERNAME } from '@civitai/auth';
+import { resemblesReservedUsername } from '@civitai/shared/username-lookalike';
+import {
+  NOT_RESERVED_LOOKALIKES,
+  RESERVED_FIXTURE_NAME,
+  RESERVED_LOOKALIKES,
+} from '@civitai/shared/username-lookalike.fixtures';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Username assignment lives in the (private) assignUsername, reachable only through
@@ -131,4 +138,38 @@ describe('username candidate generation', () => {
     await findOrCreateUserByEmail('bob@example.com');
     expect(h.usernameUpdates).toHaveLength(0);
   });
+});
+
+describe('username derivation and the reserved moderation username', () => {
+  it('uses the fixtures for the real reserved name', () => {
+    expect(RESERVED_FIXTURE_NAME).toBe(MODERATION_ACCOUNT_USERNAME);
+  });
+
+  // Non-ASCII seeds lose those characters to the seed sanitiser before the check can see them.
+  it.each([RESERVED_FIXTURE_NAME, ...RESERVED_LOOKALIKES.filter((n) => /^[\x20-\x7e]+$/.test(n))])(
+    'never derives a lookalike from the seed %j',
+    async (seed) => {
+      await findOrCreateUserByEmail(`${seed}@example.com`);
+      expect(h.usernameUpdates).toHaveLength(1);
+      expect(resemblesReservedUsername(h.usernameUpdates[0], MODERATION_ACCOUNT_USERNAME)).toBe(
+        false
+      );
+    }
+  );
+
+  it.each([RESERVED_FIXTURE_NAME, 'Civitai.Moderation', 'CivitaiModerati0n'])(
+    'skips the seed %j for the random fallback',
+    async (seed) => {
+      await findOrCreateUserByEmail(`${seed}@example.com`);
+      expect(h.usernameUpdates[0]).toMatch(/^[A-Za-z0-9]{1,5}_\d{3}$/);
+    }
+  );
+
+  it.each(NOT_RESERVED_LOOKALIKES.filter((name) => /^[A-Za-z0-9_]+$/.test(name)))(
+    'keeps the seed %j, which holds only part of the reserved name',
+    async (seed) => {
+      await findOrCreateUserByEmail(`${seed}@example.com`);
+      expect(h.usernameUpdates[0]).toMatch(new RegExp(`^${seed}\\d{3}$`));
+    }
+  );
 });

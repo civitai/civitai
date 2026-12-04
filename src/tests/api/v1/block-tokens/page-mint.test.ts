@@ -46,6 +46,7 @@ const { mockRedis, mockSession, mockTokenService, mockBlockRegistry, mockFlags }
     const flags = {
       getFeatureFlags: vi.fn(({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })),
     };
@@ -108,6 +109,13 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   // ship state: it is base-off in Flipt until PR 3 creates the row. A missing key
   // here does not fail open — it throws, which is how this was found.
   isAppBlocksPrivateRunEnabled: vi.fn(async () => false),
+  // The listing-level run gate's cohort floor. Reached only when the backing listing carries a
+  // level (the shared db mock's `$queryRaw` answers none by default). User 77 stands in for the
+  // tester cohort so the `testers` level can be exercised without a Flipt eval.
+  resolveViewerAudienceFloor: vi.fn(
+    async (opts?: { user?: { id?: number; isModerator?: boolean } }) =>
+      opts?.user?.isModerator ? 'moderators' : opts?.user?.id === 77 ? 'testers' : 'public'
+  ),
 }));
 
 function makeReq(opts: {
@@ -161,13 +169,13 @@ function makeRes() {
 // (1<<15), BuzzRead (1<<16), SocialTip (1<<20). The page hard rule must reject
 // a money scope EVEN WHEN the OAuth client allows it (otherwise the earlier
 // OAuth-allowlist check would be what rejects, not the page rule).
-const MONEY_BITS = (1 << 15) | (1 << 16) | (1 << 20);
+const MONEY_BITS = (1n << 15n) | (1n << 16n) | (1n << 20n);
 
 // An approved page app (no install row). resolvePageBlock returns this.
 const PAGE_BLOCK = (
   manifestScopes: string[],
   approvedScopes = manifestScopes,
-  allowedScopes = 0
+  allowedScopes = 0n
 ) => ({
   appBlock: {
     id: 'apb_page',
@@ -183,7 +191,7 @@ const PAGE_BLOCK = (
 });
 
 // OAuth bit that allows ai:write:budgeted (AIServicesWrite = 1<<15).
-const AI_WRITE_BIT = 1 << 15;
+const AI_WRITE_BIT = 1n << 15n;
 
 // An approved page app that declares the W10 generation-spend scope plus an
 // (optional) manifest per-gen budget. The OAuth client allows ai:write:budgeted
@@ -230,7 +238,7 @@ const MODEL_INSTALL = {
     currentVersionDeployedAt: new Date('2026-01-01T00:00:00Z'),
     manifest: { scopes: ['models:read:self'] },
     approvedScopes: ['models:read:self'],
-    app: { allowedScopes: 4 /* TokenScope.ModelsRead */ },
+    app: { allowedScopes: 4n /* TokenScope.ModelsRead */ },
   },
 };
 const modelBody = () => ({
@@ -256,6 +264,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -293,6 +302,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     mockSession.value = NON_MOD;
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
     }));
     mockBlockRegistry.resolvePageBlock.mockResolvedValue(
@@ -354,6 +364,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
   it('is flag-gated on appBlocksPages (appBlocks alone is not enough → 403, no token)', async () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: false,
     }));
     mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK(['apps:storage:read']));
@@ -638,7 +649,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
         ...MODEL_INSTALL.appBlock,
         manifest: { scopes: ['ai:write:budgeted'] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 1 << 15 /* AIServicesWrite */ },
+        app: { allowedScopes: 1n << 15n /* AIServicesWrite */ },
       },
     });
     mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
@@ -670,7 +681,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
         ...MODEL_INSTALL.appBlock,
         manifest: { scopes: ['ai:write:budgeted'] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 1 << 15 /* AIServicesWrite */ },
+        app: { allowedScopes: 1n << 15n /* AIServicesWrite */ },
       },
     });
     mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
@@ -696,7 +707,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
         ...MODEL_INSTALL.appBlock,
         manifest: { scopes: ['ai:write:budgeted'] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 1 << 15 /* AIServicesWrite */ },
+        app: { allowedScopes: 1n << 15n /* AIServicesWrite */ },
       },
     });
     mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
@@ -720,7 +731,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
         ...MODEL_INSTALL.appBlock,
         manifest: { scopes: ['ai:write:budgeted'] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 1 << 15 /* AIServicesWrite */ },
+        app: { allowedScopes: 1n << 15n /* AIServicesWrite */ },
       },
     });
     mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue(null);
@@ -744,7 +755,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
         ...MODEL_INSTALL.appBlock,
         manifest: { scopes: ['ai:write:budgeted'] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 1 << 15 /* AIServicesWrite */ },
+        app: { allowedScopes: 1n << 15n /* AIServicesWrite */ },
       },
     });
     mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
@@ -770,6 +781,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
   it('anon page mint (flag public): ai:write:budgeted is STRIPPED, not signed', async () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
     }));
     mockSession.value = null; // anonymous — no grant ledger
@@ -794,6 +806,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     // hardcoded `scopes: []`.
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
     }));
     mockSession.value = null;
@@ -849,7 +862,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
       PAGE_BLOCK(
         ['collections:read:self', 'collections:read:private'],
         ['collections:read:self', 'collections:read:private'],
-        0 // both are SKIP_OAUTH_CHECK → allowedScopes irrelevant
+        0n // both are SKIP_OAUTH_CHECK → allowedScopes irrelevant
       );
 
     it('NO grant: token OMITS read:private (exempt read:self still mints); needsConsent surfaces it', async () => {
@@ -908,13 +921,76 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
   // collections scopes (SKIP_OAUTH_CHECK), `posts:write:self` maps to a REAL bit
   // (`TokenScope.MediaWrite`), so the fixture must grant it or the mint refuses
   // for an unrelated reason and the consent claim goes untested.
+  describe('viewerImage (BLOCK_INIT.viewer.image) — rides the SIGNED user:read:self', () => {
+    // TokenScope.UserRead = 1 << 0. The avatar is keyed on the scopes the token was
+    // SIGNED with (after consent), never the requested set: a viewer who has not
+    // granted user:read:self must not have their avatar handed to the app.
+    const USER_READ_BIT = 1n << 0n;
+    const PAGE_VIEWER_BLOCK = () =>
+      PAGE_BLOCK(['user:read:self'], ['user:read:self'], USER_READ_BIT);
+    const xAvatar = {
+      image: null,
+      profilePicture: { url: 'key-x-avatar', nsfwLevel: 8, ingestion: 'Scanned' },
+    };
+
+    it('NO grant: the key is ABSENT and the avatar is never read', async () => {
+      mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+        grantedScopes: [],
+        revokedAt: null,
+      });
+      dbMock.dbRead.user.findUnique.mockResolvedValue(xAvatar);
+      mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_VIEWER_BLOCK());
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
+
+      expect(res._status).toBe(200);
+      expect(mockTokenService.sign.mock.calls[0][0].scopes).not.toContain('user:read:self');
+      expect(res._body.missingScopes).toContain('user:read:self');
+      expect('viewerImage' in res._body).toBe(false);
+      expect(JSON.stringify(res._body)).not.toContain('key-x-avatar');
+    });
+
+    it('WITH grant: the avatar is judged against the token ceiling (X on an SFW host → withheld)', async () => {
+      mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+        grantedScopes: ['user:read:self'],
+        revokedAt: null,
+      });
+      dbMock.dbRead.user.findUnique.mockResolvedValue(xAvatar);
+      mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_VIEWER_BLOCK());
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
+
+      expect(res._status).toBe(200);
+      expect(mockTokenService.sign.mock.calls[0][0].scopes).toContain('user:read:self');
+      expect(res._body.viewerImage).toEqual({ restricted: true });
+      expect(JSON.stringify(res._body)).not.toContain('key-x-avatar');
+    });
+
+    it('WITH grant, no avatar: the key is present and null', async () => {
+      mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+        grantedScopes: ['user:read:self'],
+        revokedAt: null,
+      });
+      dbMock.dbRead.user.findUnique.mockResolvedValue({ image: null, profilePicture: null });
+      mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_VIEWER_BLOCK());
+      const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+      const res = makeRes();
+      await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
+
+      expect(res._status).toBe(200);
+      expect(res._body.viewerImage).toBeNull();
+    });
+  });
+
   describe('posts:write:self — consent-PROMPTED, and it reaches the token', () => {
     // TokenScope.MediaWrite = 1 << 6; TokenScope.ModelsRead = 1 << 2. BOTH must be
     // in the fixture's ceiling: the mint validates the WHOLE manifest scope set
     // against it, so granting only MediaWrite 403s the request on `models:read:self`
     // and the consent claim below would go untested behind an unrelated refusal.
-    const MEDIA_WRITE_BIT = 1 << 6;
-    const MODELS_READ_BIT = 1 << 2;
+    const MEDIA_WRITE_BIT = 1n << 6n;
+    const MODELS_READ_BIT = 1n << 2n;
     const PAGE_POST_BLOCK = () =>
       PAGE_BLOCK(
         ['models:read:self', 'posts:write:self'],
@@ -993,6 +1069,7 @@ describe('POST /api/v1/block-tokens — DEPLOY-GATE (never-deployed refusal)', (
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -1103,6 +1180,7 @@ describe('POST /api/v1/block-tokens — approved-scope snapshot gate', () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -1112,7 +1190,7 @@ describe('POST /api/v1/block-tokens — approved-scope snapshot gate', () => {
   // Nothing is being withheld and nothing is unapproved — the app simply wants
   // no capabilities — so the mint must succeed and sign an empty scope array.
   it('MINTS (200) a zero-scope token for an approved app whose manifest declares scopes: []', async () => {
-    mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK([], [], 0));
+    mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK([], [], 0n));
     const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
     const res = makeRes();
     await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
@@ -1139,7 +1217,7 @@ describe('POST /api/v1/block-tokens — approved-scope snapshot gate', () => {
   // this fix that whole class of app was unmintable: retiring a scope silently
   // bricked every block whose manifest named only that scope.
   it('MINTS (200) when the manifest declares ONLY retired scopes (deprecation path)', async () => {
-    mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK(['catalog:read'], [], 0));
+    mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK(['catalog:read'], [], 0n));
     const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
     const res = makeRes();
     await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
@@ -1163,7 +1241,7 @@ describe('POST /api/v1/block-tokens — approved-scope snapshot gate', () => {
         ...MODEL_INSTALL.appBlock,
         manifest: { scopes: [] },
         approvedScopes: [],
-        app: { allowedScopes: 0 },
+        app: { allowedScopes: 0n },
       },
     });
     const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
@@ -1181,7 +1259,7 @@ describe('POST /api/v1/block-tokens — approved-scope snapshot gate', () => {
   // the mint must refuse. This case passes before AND after the fix — it is an
   // invariant guard, not regression coverage.
   it('still 403s (no token) when the manifest DECLARES a scope but the approved snapshot is EMPTY', async () => {
-    mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK(['apps:storage:read'], [], 0));
+    mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK(['apps:storage:read'], [], 0n));
     const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
     const res = makeRes();
     await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
@@ -1196,7 +1274,7 @@ describe('POST /api/v1/block-tokens — approved-scope snapshot gate', () => {
   // check immediately after the gate above.
   it('still 403s (no token) when a declared scope is absent from a NON-empty approved snapshot', async () => {
     mockBlockRegistry.resolvePageBlock.mockResolvedValue(
-      PAGE_BLOCK(['apps:storage:read', 'apps:storage:write'], ['apps:storage:read'], 0)
+      PAGE_BLOCK(['apps:storage:read', 'apps:storage:write'], ['apps:storage:read'], 0n)
     );
     const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
     const res = makeRes();
@@ -1254,6 +1332,7 @@ describe('POST /api/v1/block-tokens — approved page app previewed through the 
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -1330,6 +1409,7 @@ describe("POST /api/v1/block-tokens — page mint, R/X apps follow the viewer's 
     mockTokenService.checkRateLimit.mockResolvedValue(true);
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
       canViewNsfw: true,
     }));
@@ -1392,5 +1472,132 @@ describe("POST /api/v1/block-tokens — page mint, R/X apps follow the viewer's 
   it('a PG-13 app still mints for a PG-only viewer (not gated by the level)', async () => {
     const res = await mintPage('pg13', viewer(1));
     expect(res._status).toBe(200);
+  });
+});
+
+/**
+ * 🔴 THE LISTING'S VISIBILITY LEVEL (`pageAppRunVisibleTo`), the same gate the run page applies.
+ * Before it the mint checked only the block's approved status, so a hand-built `page_<id>`
+ * request minted a token for an app whose listing was restricted to moderators, testers or
+ * its owner. A refused viewer gets the SAME bare 404 an unknown app gets.
+ */
+describe("POST /api/v1/block-tokens — page mint, the listing's visibility level", () => {
+  const OWNER_ID = 7401;
+  const as = (id: number, isModerator = false) =>
+    ({ user: { id, isModerator, bannedAt: null } } as any);
+
+  function listingLevel(visibility: string | null) {
+    mockDbWrite.$queryRaw.mockImplementation((async (query: { text?: string }) =>
+      query?.text?.includes('SELECT al."visibility" FROM "app_listings" al')
+        ? [{ visibility }]
+        : []) as never);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBlockRegistry.resolvePageBlock
+      .mockReset()
+      .mockResolvedValue(PAGE_BLOCK(['apps:storage:read', 'apps:storage:write']));
+    mockDbWrite.$queryRaw.mockReset();
+    mockDbWrite.appBlock.findUnique.mockReset().mockResolvedValue({
+      id: 'apb_page',
+      app: { userId: OWNER_ID },
+      appListing: null,
+    });
+    mockDbWrite.user.findUnique.mockResolvedValue({ deletedAt: null, bannedAt: null });
+    mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+      grantedScopes: ['apps:storage:read', 'apps:storage:write'],
+      revokedAt: null,
+    });
+    mockRedis.incrBy.mockResolvedValue(1);
+    mockTokenService.checkRateLimit.mockResolvedValue(true);
+    (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
+      appBlocks: true,
+      appBlocksPages: true,
+    }));
+  });
+
+  async function mint(session: unknown) {
+    mockSession.value = session as any;
+    const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+    const res = makeRes();
+    await handler(makeReq({ origin: 'https://civitai.com', body: pageBody() }), res);
+    return res;
+  }
+
+  it.each([
+    ['moderators', 'another signed-in user', as(7402)],
+    ['moderators', 'a signed-out viewer', null],
+    ['private', 'another signed-in user', as(7402)],
+    ['private', 'a tester', as(77)],
+    ['testers', 'a regular signed-in user', as(7402)],
+  ])('🔴 a %s listing: no token for %s — the unknown-app 404', async (level, _who, session) => {
+    listingLevel(level);
+    const res = await mint(session);
+    expect(res._status).toBe(404);
+    expect(res._body).toEqual({ error: 'Page app not found' });
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['private', 'its owner', as(OWNER_ID)],
+    ['private', 'a moderator', as(7403, true)],
+    ['moderators', 'a moderator', as(7403, true)],
+    ['testers', 'a tester', as(77)],
+    ['public', 'a regular signed-in user', as(7402)],
+  ])('a %s listing mints for %s', async (level, _who, session) => {
+    listingLevel(level);
+    const res = await mint(session);
+    expect(res._status).toBe(200);
+    expect(mockTokenService.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unset level, or no listing row, mints for a regular user as before', async () => {
+    listingLevel(null);
+    expect((await mint(as(7402)))._status).toBe(200);
+    mockDbWrite.$queryRaw.mockResolvedValue([] as never);
+    expect((await mint(as(7402)))._status).toBe(200);
+  });
+
+  it('🔴 a page_ id sent without entityType (the MODEL shape) gets no token — the gate cannot be routed around', async () => {
+    // The model branch's `resolveBlockInstance` also resolves `page_` ids, but with no level
+    // gate. Before this was refused, a stranger got a token for a private app this way.
+    listingLevel('private');
+    mockBlockRegistry.resolveBlockInstance.mockResolvedValue({
+      source: 'page',
+      modelId: 0,
+      slotId: 'app.page',
+      enabled: true,
+      settings: {},
+      installedByUserId: null,
+      appBlock: PAGE_BLOCK(['apps:storage:read', 'apps:storage:write']).appBlock,
+    });
+    mockSession.value = as(7402);
+    const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+    const res = makeRes();
+    await handler(
+      makeReq({
+        origin: 'https://civitai.com',
+        body: { blockInstanceId: 'page_apb_page', slotContext: { modelId: 1, slotId: 'app.page' } },
+      }),
+      res
+    );
+    expect(res._status).toBe(404);
+    expect(res._body).toEqual({ error: 'Block install not found' });
+    expect(mockBlockRegistry.resolveBlockInstance).not.toHaveBeenCalled();
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
+  });
+
+  it('reads the level for the requested app on the primary, like the resolve', async () => {
+    const seen: Array<{ text?: string; values?: unknown[] }> = [];
+    mockDbWrite.$queryRaw.mockImplementation((async (q: { text?: string; values?: unknown[] }) => {
+      seen.push(q);
+      return [];
+    }) as never);
+    await mint(as(7402));
+    const read = seen.find((q) =>
+      q.text?.includes('SELECT al."visibility" FROM "app_listings" al')
+    );
+    expect(read?.values).toEqual(['apb_page']);
   });
 });

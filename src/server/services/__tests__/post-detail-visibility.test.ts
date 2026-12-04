@@ -7,7 +7,9 @@ describe('getPostDetailVisibility', () => {
     const where = getPostDetailVisibility(undefined);
 
     expect(where).toEqual({
-      OR: [{ publishedAt: { lt: expect.any(Date) }, nsfwLevel: { not: 0 } }],
+      OR: [
+        expect.objectContaining({ publishedAt: { lt: expect.any(Date) }, nsfwLevel: { not: 0 } }),
+      ],
     });
   });
 
@@ -23,15 +25,15 @@ describe('getPostDetailVisibility', () => {
 
     expect(where.OR).toEqual([
       { userId: 42 },
-      { publishedAt: { lt: expect.any(Date) }, nsfwLevel: { not: 0 } },
-      {
+      expect.objectContaining({ publishedAt: { lt: expect.any(Date) }, nsfwLevel: { not: 0 } }),
+      expect.objectContaining({
         collectionId: { not: null },
         collection: {
           contributors: {
             some: { userId: 42, permissions: { has: CollectionContributorPermission.MANAGE } },
           },
         },
-      },
+      }),
     ]);
   });
 

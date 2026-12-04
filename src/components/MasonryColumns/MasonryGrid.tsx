@@ -8,7 +8,7 @@ import { Text } from '@mantine/core';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { IconCaretRightFilled } from '@tabler/icons-react';
 import Image from 'next/image';
-import { AdUnitIncontent_1 } from '~/components/Ads/AdUnit';
+import { AdFeed } from '~/components/Ads/AdPlacements';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
 import classes from './MasonryGrid.module.scss';
@@ -51,7 +51,7 @@ export function MasonryGrid<TData>({
               {
                 width: 300,
                 height: 250,
-                AdUnit: AdUnitIncontent_1,
+                AdUnit: AdFeed,
               },
             ]
           : undefined,

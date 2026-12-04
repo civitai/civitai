@@ -1,0 +1,11 @@
+{
+  "$comment": "Node's answer on the SFW site to a site search its profanity check refuses (src/pages/api/search/[...path].ts: `features.isGreen && isProfane(...)`, after the rate limit). Held to the real handler by src/server/__tests__/feed-go-site-search.golden.test.ts (status, the exact body text, the handler's Cache-Control, and no search-backend call). internal/server/sitesearch_profanity_answer_test.go requires feed-go's answer with FEED_GO_SEARCH_SERVE_PROFANITY on to have the same status and bytes. When the Node test fails, correct this file from the app's answer, never from feed-go's.",
+  "request": {
+    "path": "/api/search/indexes/tools_v2/search",
+    "body": "{\"q\":\"ass\"}",
+    "host": "green.example.test"
+  },
+  "status": 422,
+  "cacheControl": "private, no-store",
+  "body": "{\"message\":\"This search is not allowed.\",\"code\":\"search_refused\",\"type\":\"invalid_request\"}"
+}

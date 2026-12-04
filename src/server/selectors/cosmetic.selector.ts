@@ -87,10 +87,23 @@ export type ProfileBackgroundCosmetic = BadgeCosmetic & {
 };
 
 export type StickerCosmetic = Omit<SimpleCosmetic, 'data'> & {
-  data: { slug: string; url: string; animated?: boolean; uses?: number; pricePerUse?: number };
+  data: {
+    slug: string;
+    url: string;
+    animated?: boolean;
+    uses?: number;
+    pricePerUse?: number;
+    /** A Tree Farm ornament: hung on trees only, never offered by an ordinary picker. */
+    ornament?: boolean;
+  };
 };
 
 export type CardGlow = { color?: string; intensity?: number; animated?: boolean };
 export type CardDecorationCosmetic = Omit<SimpleCosmetic, 'data'> & { data: { glow?: CardGlow } };
+
+/** Art behind the profile sidebar header. Never in `getCosmeticsForUsers`: only the profile draws it. */
+export type SidebarBackgroundCosmetic = Omit<SimpleCosmetic, 'data'> & {
+  data: { url?: string; type?: MediaType };
+};
 
 export type WithClaimKey<T> = T & { claimKey: string };

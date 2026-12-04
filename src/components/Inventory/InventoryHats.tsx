@@ -5,6 +5,7 @@ import { useTeamColor } from '~/components/Events/events.utils';
 import { MyHatCard } from '~/components/Events/ScoredEvent/MyHatCard';
 import PlaceHatModal from '~/components/Events/ScoredEvent/PlaceHatModal';
 import { minutesUntilMovable } from '~/components/Events/ScoredEvent/scored-event.utils';
+import { useRemoveHats } from '~/components/Events/ScoredEvent/useRemoveHats';
 import type { UserCosmetics } from '~/components/Inventory/inventory-cosmetics';
 import { hatsOf, useInventoryCosmetics } from '~/components/Inventory/inventory-cosmetics';
 import { CosmeticCard } from '~/components/Inventory/InventoryCosmetics';
@@ -58,7 +59,13 @@ function EventHats({ event, owned }: { event: string; owned: OwnedHat[] }) {
     isError,
     dataUpdatedAt,
   } = trpc.event.getMyHats.useQuery({ event });
+  // Not part of getMyHats: a slow ClickHouse must never hold up the hats.
+  const { data: placementStats } = trpc.event.getMyHatPlacementStats.useQuery(
+    { event },
+    { enabled: !!hats?.some((h) => h.placedOn), staleTime: 5 * 60_000, retry: false }
+  );
   const teamColor = useTeamColor();
+  const { confirmRemove } = useRemoveHats(event);
   const definition = getEventDecorationDefinition(event);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -105,6 +112,9 @@ function EventHats({ event, owned }: { event: string; owned: OwnedHat[] }) {
             <MyHatCard
               key={`${hat.cosmeticId}:${hat.claimKey}`}
               hat={hat}
+              placement={placementStats?.find(
+                (p) => p.cosmeticId === hat.cosmeticId && p.claimKey === hat.claimKey
+              )}
               color={(hat.data.team && teamColor(hat.data.team)) || DEFAULT_HAT_COLOR}
               minutesLeft={minutesUntilMovable(
                 hat.moveCooldownLeftMs,
@@ -120,6 +130,7 @@ function EventHats({ event, owned }: { event: string; owned: OwnedHat[] }) {
                       })
                   : undefined
               }
+              onRemove={() => confirmRemove(hat)}
             />
           ))}
         </SimpleGrid>

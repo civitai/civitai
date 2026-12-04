@@ -8,6 +8,7 @@ import { dbReadFallbackCounter } from '~/server/prom/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { TransactionType, type BuzzSpendType } from '~/shared/constants/buzz.constants';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import type {
   GetPaginatedPurchasableRewardsModeratorSchema,
   GetPaginatedPurchasableRewardsSchema,
@@ -69,11 +70,14 @@ export const getPaginatedPurchasableRewards = async (
   const itemsWithImageMeta = items.map((item) => ({
     ...item,
     coverImage: item.coverImage
-      ? {
-          ...item.coverImage,
-          meta: item.coverImage.meta as ImageMetaProps,
-          metadata: item.coverImage.metadata as MixedObject,
-        }
+      ? imageForViewer(
+          {
+            ...item.coverImage,
+            meta: item.coverImage.meta as ImageMetaProps,
+            metadata: item.coverImage.metadata as MixedObject,
+          },
+          false
+        )
       : null,
   }));
 
@@ -344,7 +348,14 @@ export const purchasableRewardPurchase = async ({
     });
   }
 
-  return record;
+  const purchased = record.purchasableReward;
+  return {
+    ...record,
+    purchasableReward: purchased && {
+      ...purchased,
+      coverImage: purchased.coverImage && imageForViewer(purchased.coverImage, false),
+    },
+  };
 };
 
 export const getPurchasableReward = async ({ id }: GetByIdInput) => {

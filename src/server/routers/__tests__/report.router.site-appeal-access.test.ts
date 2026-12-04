@@ -78,6 +78,13 @@ describe('site appeal procedures', () => {
     await expect(call(ctx(user)).getSiteAppealState()).resolves.toBe('state');
   });
 
+  // The service refuses an impersonated session only if the router hands it the claim.
+  it('passes the session impersonation on to the site appeal', async () => {
+    const impersonated = { ...(ctx(BANNED) as object), impersonatedBy: 5 } as never;
+    await call(impersonated).submitSiteAppeal(submission);
+    expect(vi.mocked(submitSiteAppeal).mock.calls[0][0]).toMatchObject({ impersonatedBy: 5 });
+  });
+
   it('submit as the session user, never anyone named in the input', async () => {
     await call(ctx(BANNED)).submitSiteAppeal({ ...submission, userId: 999 } as never);
     expect(vi.mocked(submitSiteAppeal).mock.calls[0][0].user.id).toBe(BANNED.id);
@@ -168,8 +175,10 @@ it('rate-limits submitSiteAppeal, and only by successful submits, with its write
     [
       'submitSiteAppeal: restrictedAccountAppealProcedure',
       '    .meta({ requiredScope: TokenScope.SocialWrite })',
+      // civitai/civitai#11015: before the limit, so a refused scoped key spends none of it.
+      '    .use(ownerViewOnly)',
       '    .input(submitSiteAppealSchema)',
-      '    .use(rateLimit({ limit: 5, period: CacheTTL.day }, undefined, { onlyCountSuccess: true }))',
+      "    .use(rateLimit(usageLimits('reports.site-appeals'), undefined, { onlyCountSuccess: true }))",
       '    .mutation(',
     ].join('\n')
   );

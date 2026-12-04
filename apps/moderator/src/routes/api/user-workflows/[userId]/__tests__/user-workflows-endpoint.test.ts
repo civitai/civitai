@@ -9,6 +9,8 @@ vi.mock('$lib/server/user-workflows.service', async (importOriginal) => ({
   getUserWorkflowsByIds,
 }));
 vi.mock('$lib/server/access', () => ({ canAccess: () => true }));
+// No row reaches the resource-name query here; the stub only keeps the module from connecting.
+vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
 
 const { GET } = await import('../+server');
 

@@ -9,6 +9,8 @@ import type * as FliptClientModule from '~/server/flipt/client';
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClientModule>()),
   isFlipt: async () => false,
+  // The run's fail-closed reads (serve time, the hold): readable and off.
+  readFliptBoolean: async () => false,
 }));
 
 const {
@@ -217,7 +219,11 @@ describe('loadStorageMigrationBaseline', () => {
       slug: 'card-app',
       excludePublishRequestId: 'pubreq_SELF',
     });
-    expect(baseline).toEqual({ prev: ENFORCED, history: [LATEST, OLDER] });
+    expect(baseline).toEqual({
+      prev: ENFORCED,
+      history: [LATEST, OLDER],
+      approved: [LATEST, OLDER],
+    });
     expect(dbMock.dbRead.appBlock.findFirst).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.appBlockPublishRequest.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -257,7 +263,7 @@ describe('loadStorageMigrationBaseline', () => {
         excludePublishRequestId: 'pubreq_SELF',
         selfManifest: SELF,
       })
-    ).toEqual({ prev: ENFORCED, history: [ENFORCED] });
+    ).toEqual({ prev: ENFORCED, history: [ENFORCED], approved: [ENFORCED] });
   });
 
   it('a version that does not change storage keeps app_blocks as the baseline', async () => {
@@ -281,7 +287,26 @@ describe('loadStorageMigrationBaseline', () => {
     expect(await loadStorageMigrationBaseline({ slug: 'new-app' })).toEqual({
       prev: null,
       history: [],
+      approved: [],
     });
+  });
+
+  it('🔴 approved holds EVERY approval (keyedBy immutability); history only the newest 50', async () => {
+    const rows = Array.from({ length: 51 }, (_, i) => ({
+      id: `pubreq_${i}`,
+      manifest: i === 50 ? OLDER : ENFORCED,
+    }));
+    dbMock.dbWrite.appBlock.findFirst.mockResolvedValueOnce({ id: APP, manifest: ENFORCED });
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValueOnce(rows);
+    const baseline = await loadStorageMigrationBaseline({ slug: 'card-app' });
+    expect(baseline.history).toHaveLength(50);
+    expect(baseline.history).not.toContain(OLDER);
+    expect(baseline.approved).toHaveLength(51);
+    expect(baseline.approved[50]).toBe(OLDER);
+    const query = dbMock.dbWrite.appBlockPublishRequest.findMany.mock.calls.at(-1)?.[0] as {
+      take?: number;
+    };
+    expect(query.take).toBeUndefined();
   });
 });
 
@@ -359,6 +384,7 @@ describe("the runner after a later approval (F1: loadTarget supersedes only on a
     collection: 'cards',
     appBlockId: APP,
     ops: [{ op: 'remove' as const, path: '/legacy' }],
+    reindex: null,
     status: 'running' as const,
     cursor: null,
     scanned: 0,
@@ -441,7 +467,8 @@ describe("the runner after a later approval (F1: loadTarget supersedes only on a
     };
     wire({ id: 'pubreq_RUN', manifest: RUN_MANIFEST });
     dbMock.dbWrite.appBlock.findUnique.mockResolvedValueOnce({ manifest: RUN_MANIFEST });
-    dbMock.dbRead.appBlockPublishRequest.findMany.mockResolvedValueOnce([
+    // The history comes from the primary too: the enforced manifest was read there.
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValueOnce([
       { id: 'pubreq_RUN', manifest: RUN_MANIFEST, reviewedAt: new Date('2026-11-02T00:00:00Z') },
       { id: 'pubreq_V1', manifest: V1, reviewedAt: new Date('2026-11-01T00:00:00Z') },
     ]);
@@ -459,6 +486,7 @@ describe("the runner after a later approval (F1: loadTarget supersedes only on a
       where: { id: 'ab_GATE_MAJOR_4102' },
       select: { manifest: true, updatedAt: true },
     });
+    expect(dbMock.dbRead.appBlockPublishRequest.findMany).not.toHaveBeenCalled();
   });
 
   it('🔴 a later approval that changed the collection supersedes the run, without touching the store', async () => {

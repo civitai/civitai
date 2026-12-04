@@ -18,6 +18,7 @@ import type * as BlockGoodsService from '~/server/services/blocks/block-goods.se
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 import type * as ScopeGrantService from '~/server/services/blocks/scope-grant.service';
 import type * as GenerationService from '~/server/services/generation/generation.service';
+import type * as ImageSearchService from '~/server/services/image-search.service';
 
 /**
  * CHARACTERISATION — every REST route wrapped in `withBlockScope`, today.
@@ -120,6 +121,11 @@ vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
   // Pinned OFF so the one route that consults the authoring capability answers the same
   // way on every machine, rather than whatever the flag client resolves to locally.
   isAppBlocksAuthorEnabled: async () => false,
+}));
+// The held-image filter reads post and model caches; this table is about admission, not images.
+vi.mock('~/server/services/image-search.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof ImageSearchService>()),
+  withoutHeldImages: async <T>(items: T[]) => items,
 }));
 vi.mock('~/server/services/block-revocation.service', () => ({
   BlockRevocation: { isRevoked: (...a: unknown[]) => h.isRevoked(...a) },
@@ -236,6 +242,10 @@ vi.mock('~/server/utils/shared-storage-rate-limit', async (importOriginal) => {
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { env } from '~/__tests__/mocks/env.mock';
 import { BlockTokenService } from '~/server/services/block-token.service';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { resetFeedGoForwarderForTests } from '~/server/trpc/feed-go-forwarder';
+import { createRealApiPair } from '~/server/utils/__tests__/real-api-response';
 import { OnboardingSteps } from '~/server/common/enums';
 
 /** A body every workflow route's schema accepts (the shape the workflow suites use). */
@@ -320,6 +330,12 @@ const ROUTES: Record<string, RouteSpec> = {
     load: () => import('~/pages/api/v1/blocks/gated-images'),
     method: 'GET',
     query: { ids: '1' },
+    scope: null,
+  },
+  'src/pages/api/v1/blocks/workflow-media.ts': {
+    load: () => import('~/pages/api/v1/blocks/workflow-media'),
+    method: 'POST',
+    body: { refs: ['bm1.not-a-ref'] },
     scope: null,
   },
   'src/pages/api/v1/blocks/generation-resources.ts': {
@@ -458,6 +474,14 @@ const ROUTES: Record<string, RouteSpec> = {
     body: { name: 'search_models', arguments: { query: 'cat' } },
     scope: null,
   },
+  // The report moderation API, driven as a report on an undeclared collection (the fixture row has
+  // no manifest), so an admitted request answers 404 collection_not_declared.
+  'src/pages/api/v1/blocks/moderation/reports.ts': {
+    load: () => import('~/pages/api/v1/blocks/moderation/reports'),
+    method: 'POST',
+    body: { collection: 'prefs', key: 'k' },
+    scope: 'apps:storage',
+  },
   // The document store's one catch-all, driven as a single-document read. The fixture row has
   // no manifest, so an admitted request declares no collection and answers 404 after the read
   // bucket is charged.
@@ -483,6 +507,12 @@ const ROUTES: Record<string, RouteSpec> = {
     load: () => import('~/pages/api/v1/blocks/workflows/estimate'),
     method: 'POST',
     body: { body: WORKFLOW_BODY },
+    scope: 'ai:write:budgeted',
+  },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    load: () => import('~/pages/api/v1/blocks/generation-sources/persist'),
+    method: 'POST',
+    body: { workflowId: 'wf_1', imageIndex: 0 },
     scope: 'ai:write:budgeted',
   },
   'src/pages/api/v1/blocks/workflows/poll.ts': {
@@ -871,6 +901,17 @@ type Passed = {
   reached: string[];
   handlerScopes: string[] | null;
 };
+
+/**
+ * The body of an App Platform 429 (`appRateLimitBody`): the house envelope plus the `rateLimit`
+ * meta for the stub limiter's 7 s refusal at the frozen clock. `id` is the refusing limit's.
+ */
+const rateLimited429 = (message: string, id: string) => ({
+  error: message,
+  message,
+  code: 'TOO_MANY_REQUESTS',
+  rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z', id, kind: 'abuse' },
+});
 
 const X = (
   status: number,
@@ -1920,7 +1961,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
@@ -2062,7 +2103,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
@@ -2204,7 +2245,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.goods-read'),
       true,
       ['checkBlockGoodReadRateLimit("bki_char", 42)'],
       [],
@@ -2346,7 +2387,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
@@ -2414,6 +2455,148 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       ['hydrate:42'],
+      []
+    ),
+  },
+  'src/pages/api/v1/blocks/workflow-media.ts': {
+    'no bearer': X(401, { error: 'Block token required' }, false, [], [], null),
+    'wrong method, no bearer': X(405, { error: 'Method not allowed' }, false, [], [], null),
+    'non-JWT bearer (OAuth tokens off)': X(
+      401,
+      { error: 'Block token required' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'runtime flag off, valid JWT': X(401, { error: 'Block token required' }, false, [], [], null),
+    'bad JWT': X(401, { error: 'invalid block token' }, false, [], [], null),
+    revoked: X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'not approved': X(
+      403,
+      { error: 'app block is not approved', code: 'app_not_approved' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'revoked AND not approved': X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'missing scope': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
+      []
+    ),
+    'token carries an unknown scope': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
+      ['made:up:scope']
+    ),
+    'anonymous subject': X(
+      401,
+      { message: 'workflow media read requires an authenticated viewer' },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      [],
+      []
+    ),
+    'ai:write:budgeted without a positive buzzBudget': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
+      []
+    ),
+    'rate limited': X(
+      429,
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      [],
+      []
+    ),
+    'hub OAuth token': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("page_apb_hubrow")'],
+      ['hydrate:42', 'hydrate:42'],
+      []
+    ),
+    'missing approval row': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
+      []
+    ),
+    'approval row read throws': X(
+      503,
+      { error: 'app block status unavailable' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'consent revoked for the route scope': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
+      ['buzz:read:self']
+    ),
+    'consent marker unavailable': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
+      ['buzz:read:self']
+    ),
+    'consent marker unavailable AND not approved': X(
+      403,
+      { error: 'app block is not approved', code: 'app_not_approved' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'dev token, no approval row': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
+      []
+    ),
+    'private-run token, row not approved': X(
+      200,
+      { media: [{ status: 'hidden', reason: 'paused' }] },
+      true,
+      ['checkBlockCatalogRateLimit("bki_char")'],
+      ['hydrate:42', 'hydrate:42'],
       []
     ),
   },
@@ -2488,7 +2671,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
@@ -2496,7 +2679,8 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'hub OAuth token': X(
       200,
-      { items: [], maturity: { browsingLevel: 3, sfwOnly: true } },
+      // The hub claims' viewer level (PG here) held to the SFW domain ceiling.
+      { items: [], maturity: { browsingLevel: 1, sfwOnly: true } },
       true,
       ['checkBlockCatalogRateLimit("page_apb_hubrow")'],
       ['getResourceData([1])'],
@@ -2690,7 +2874,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Too many purchases — please retry shortly.' },
+      rateLimited429('Too many purchases — please retry shortly.', 'apps.goods-rate'),
       true,
       ['checkBlockGoodRateLimit("bki_char", 42)'],
       ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
@@ -2812,7 +2996,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
@@ -2920,7 +3104,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}', 'hydrate:42'],
@@ -3050,7 +3234,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
@@ -3198,7 +3382,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.llm'),
       true,
       ['checkBlockLLMRateLimit("bki_char")'],
       [],
@@ -3215,7 +3399,8 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         noneProbability: null,
         model: 'jev-unavailable',
         criteriaVersion: 2,
-        maturity: { browsingLevel: 3, sfwOnly: true },
+        // The hub claims' viewer level (PG here) held to the SFW domain ceiling.
+        maturity: { browsingLevel: 1, sfwOnly: true },
       },
       true,
       ['checkBlockLLMRateLimit("page_apb_hubrow")'],
@@ -3405,7 +3590,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         error: 'Too many submissions — retry in 7s',
         message: 'Too many submissions — retry in 7s',
         code: 'TOO_MANY_REQUESTS',
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.shared-storage',
+          kind: 'abuse',
+        },
       },
       true,
       ['reserveSharedWrite(42, "apb_row")'],
@@ -3671,7 +3861,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         error: 'Too many increments — retry in 7s',
         message: 'Too many increments — retry in 7s',
         code: 'TOO_MANY_REQUESTS',
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.shared-storage',
+          kind: 'abuse',
+        },
       },
       true,
       ['checkSharedVoteRateLimit(42, "apb_row")'],
@@ -4059,7 +4254,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         error: 'Too many reports — retry in 7s',
         message: 'Too many reports — retry in 7s',
         code: 'TOO_MANY_REQUESTS',
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.shared-storage',
+          kind: 'abuse',
+        },
       },
       true,
       ['checkSharedReportRateLimit(42, "apb_row")'],
@@ -4325,7 +4525,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         error: 'Too many votes — retry in 7s',
         message: 'Too many votes — retry in 7s',
         code: 'TOO_MANY_REQUESTS',
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.shared-storage',
+          kind: 'abuse',
+        },
       },
       true,
       ['checkSharedVoteRateLimit(42, "apb_row")'],
@@ -4469,7 +4674,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         error: 'Too many submissions — retry in 7s',
         message: 'Too many submissions — retry in 7s',
         code: 'TOO_MANY_REQUESTS',
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.shared-storage',
+          kind: 'abuse',
+        },
       },
       true,
       ['reserveSharedWrite(42, "apb_row")'],
@@ -4613,7 +4823,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         error: 'Too many votes — retry in 7s',
         message: 'Too many votes — retry in 7s',
         code: 'TOO_MANY_REQUESTS',
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.shared-storage',
+          kind: 'abuse',
+        },
       },
       true,
       ['checkSharedVoteRateLimit(42, "apb_row")'],
@@ -4757,7 +4972,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         error: 'Too many withdrawals — retry in 7s',
         message: 'Too many withdrawals — retry in 7s',
         code: 'TOO_MANY_REQUESTS',
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.shared-storage',
+          kind: 'abuse',
+        },
       },
       true,
       ['checkSharedWithdrawRateLimit(42, "apb_row")'],
@@ -5294,7 +5514,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
@@ -5440,7 +5660,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Too many tips — please retry shortly.' },
+      rateLimited429('Too many tips — please retry shortly.', 'apps.tip-rate'),
       true,
       ['checkBlockTipRateLimit("bki_char")'],
       ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
@@ -5562,7 +5782,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { error: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
@@ -5597,6 +5817,273 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
       ['checkBlockCatalogRateLimit("bki_char")'],
       [],
       []
+    ),
+  },
+  // The report API is always on (no flag). The fixture row has no manifest, so every admitted cell
+  // whose access resolves answers 404 collection_not_declared, before any budget is charged; an
+  // unapproved app is refused by the access resolver, as on the storage route.
+  'src/pages/api/v1/blocks/moderation/reports.ts': {
+    'no bearer': X(
+      401,
+      {
+        code: 'unauthenticated',
+        message: 'a block token is required',
+        error: 'a block token is required',
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'wrong method, no bearer': X(
+      401,
+      {
+        code: 'unauthenticated',
+        message: 'a block token is required',
+        error: 'a block token is required',
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'non-JWT bearer (OAuth tokens off)': X(
+      401,
+      {
+        code: 'unauthenticated',
+        message: 'a block token is required',
+        error: 'a block token is required',
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'runtime flag off, valid JWT': X(
+      401,
+      {
+        code: 'unauthenticated',
+        message: 'a block token is required',
+        error: 'a block token is required',
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'bad JWT': X(
+      401,
+      { code: 'unauthenticated', message: 'invalid block token', error: 'invalid block token' },
+      false,
+      [],
+      [],
+      null
+    ),
+    revoked: X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'block instance revoked',
+        error: 'block instance revoked',
+        details: { reason: 'instance_revoked' },
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'not approved': X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'app block is not approved',
+        error: 'app block is not approved',
+        details: { reason: 'app_not_approved' },
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'revoked AND not approved': X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'block instance revoked',
+        error: 'block instance revoked',
+        details: { reason: 'instance_revoked' },
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'missing scope': X(
+      403,
+      {
+        code: 'insufficient_scope',
+        message: 'missing required scope: apps:storage',
+        error: 'missing required scope: apps:storage',
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'token carries an unknown scope': X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'unknown scope: made:up:scope',
+        error: 'unknown scope: made:up:scope',
+        details: { reason: 'context_binding' },
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'anonymous subject': X(
+      404,
+      {
+        code: 'collection_not_declared',
+        message: 'collection prefs is not declared',
+        error: 'collection prefs is not declared',
+        details: { collection: 'prefs' },
+      },
+      true,
+      [],
+      [],
+      ['apps:storage']
+    ),
+    'ai:write:budgeted without a positive buzzBudget': X(
+      404,
+      {
+        code: 'collection_not_declared',
+        message: 'collection prefs is not declared',
+        error: 'collection prefs is not declared',
+        details: { collection: 'prefs' },
+      },
+      true,
+      [],
+      ['hydrate:42'],
+      ['apps:storage']
+    ),
+    'rate limited': X(
+      404,
+      {
+        code: 'collection_not_declared',
+        message: 'collection prefs is not declared',
+        error: 'collection prefs is not declared',
+        details: { collection: 'prefs' },
+      },
+      true,
+      [],
+      ['hydrate:42'],
+      ['apps:storage']
+    ),
+    'hub OAuth token': X(
+      404,
+      {
+        code: 'collection_not_declared',
+        message: 'collection prefs is not declared',
+        error: 'collection prefs is not declared',
+        details: { collection: 'prefs' },
+      },
+      true,
+      [],
+      ['hydrate:42'],
+      ['apps:storage']
+    ),
+    'missing approval row': X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'app block is not approved',
+        error: 'app block is not approved',
+        details: { reason: 'app_not_approved' },
+      },
+      true,
+      [],
+      [],
+      ['apps:storage']
+    ),
+    'approval row read throws': X(
+      503,
+      {
+        code: 'service_unavailable',
+        message: 'app block status unavailable',
+        error: 'app block status unavailable',
+      },
+      false,
+      [],
+      [],
+      null
+    ),
+    'consent revoked for the route scope': X(
+      404,
+      {
+        code: 'collection_not_declared',
+        message: 'collection prefs is not declared',
+        error: 'collection prefs is not declared',
+        details: { collection: 'prefs' },
+      },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}', 'hydrate:42'],
+      ['apps:storage']
+    ),
+    'consent marker unavailable': X(
+      404,
+      {
+        code: 'collection_not_declared',
+        message: 'collection prefs is not declared',
+        error: 'collection prefs is not declared',
+        details: { collection: 'prefs' },
+      },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}', 'hydrate:42'],
+      ['apps:storage']
+    ),
+    'consent marker unavailable AND not approved': X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'app block is not approved',
+        error: 'app block is not approved',
+        details: { reason: 'app_not_approved' },
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'dev token, no approval row': X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'app block is not approved',
+        error: 'app block is not approved',
+        details: { reason: 'app_not_approved' },
+      },
+      true,
+      [],
+      [],
+      ['apps:storage']
+    ),
+    'private-run token, row not approved': X(
+      403,
+      {
+        code: 'not_eligible',
+        message: 'app block is not approved',
+        error: 'app block is not approved',
+        details: { reason: 'app_not_approved' },
+      },
+      true,
+      [],
+      [],
+      ['apps:storage']
     ),
   },
   'src/pages/api/v1/blocks/storage/[[...path]].ts': {
@@ -5753,7 +6240,12 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         message: 'rate limit exceeded',
         error: 'rate limit exceeded',
         details: { bucket: 'read', retryAfter: 7 },
-        rateLimit: { retryAfterSeconds: 7, retryAt: '2026-01-01T00:00:07.000Z' },
+        rateLimit: {
+          retryAfterSeconds: 7,
+          retryAt: '2026-01-01T00:00:07.000Z',
+          id: 'apps.doc-store',
+          kind: 'abuse',
+        },
       },
       true,
       ['checkDocStoreRateLimit("read", "apb_row", "u:42")'],
@@ -6063,7 +6555,19 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       200,
-      { snapshot: { workflowId: 'wf_1', status: 'processing' } },
+      {
+        snapshot: {
+          workflowId: 'wf_1',
+          status: 'processing',
+          throttled: true,
+          rateLimit: {
+            retryAfterSeconds: 7,
+            retryAt: '2026-01-01T00:00:07.000Z',
+            id: 'apps.catalog',
+            kind: 'abuse',
+          },
+        },
+      },
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [
@@ -6222,7 +6726,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { message: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [
@@ -6313,6 +6817,162 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
       ['ai:write:budgeted']
     ),
   },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    // Every admitted cell is a page token, never a delegate one, so the handler refuses it.
+    'no bearer': X(401, { error: 'Delegate block token required' }, false, [], [], null),
+    'wrong method, no bearer': X(405, { error: 'Method not allowed' }, false, [], [], null),
+    'non-JWT bearer (OAuth tokens off)': X(
+      401,
+      { error: 'Delegate block token required' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'runtime flag off, valid JWT': X(
+      401,
+      { error: 'Delegate block token required' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'bad JWT': X(401, { error: 'invalid block token' }, false, [], [], null),
+    revoked: X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'not approved': X(
+      403,
+      { error: 'app block is not approved', code: 'app_not_approved' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'revoked AND not approved': X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'missing scope': X(
+      403,
+      { error: 'missing required scope: ai:write:budgeted', code: 'insufficient_scope' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'token carries an unknown scope': X(
+      403,
+      { error: 'unknown scope: made:up:scope', code: 'context_binding' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'anonymous subject': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      [],
+      ['ai:write:budgeted']
+    ),
+    'ai:write:budgeted without a positive buzzBudget': X(
+      403,
+      { error: 'ai:write:budgeted requires positive buzzBudget claim', code: 'context_binding' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'rate limited': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'hub OAuth token': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_hubrow"}'],
+      ['ai:write:budgeted']
+    ),
+    'missing approval row': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'approval row read throws': X(
+      503,
+      { error: 'app block status unavailable' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent revoked for the route scope': X(
+      403,
+      { error: 'consent revoked for scope: ai:write:budgeted', code: 'consent_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent marker unavailable': X(
+      503,
+      {
+        error: 'permission state is temporarily unavailable — retry shortly',
+        code: 'permission_state_unavailable',
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent marker unavailable AND not approved': X(
+      503,
+      {
+        error: 'permission state is temporarily unavailable — retry shortly',
+        code: 'permission_state_unavailable',
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'dev token, no approval row': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'private-run token, row not approved': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+  },
   'src/pages/api/v1/blocks/workflows/poll.ts': {
     'no bearer': X(401, { error: 'Block token required' }, false, [], [], null),
     'wrong method, no bearer': X(405, { error: 'Method not allowed' }, false, [], [], null),
@@ -6384,7 +7044,19 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       200,
-      { snapshot: { workflowId: 'wf_1', status: 'processing' } },
+      {
+        snapshot: {
+          workflowId: 'wf_1',
+          status: 'processing',
+          throttled: true,
+          rateLimit: {
+            retryAfterSeconds: 7,
+            retryAt: '2026-01-01T00:00:07.000Z',
+            id: 'apps.poll',
+            kind: 'abuse',
+          },
+        },
+      },
       true,
       ['checkBlockPollRateLimit("bki_char", 42)'],
       [
@@ -6543,7 +7215,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { message: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.catalog'),
       true,
       ['checkBlockCatalogRateLimit("bki_char")'],
       [
@@ -6702,7 +7374,7 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
     ),
     'rate limited': X(
       429,
-      { message: 'Rate limit exceeded, please retry shortly.' },
+      rateLimited429('Rate limit exceeded, please retry shortly.', 'apps.submit'),
       true,
       ['checkBlockSubmitRateLimit("bki_char", "user:42")'],
       [
@@ -6942,4 +7614,148 @@ describe('withBlockScope REST routes — characterisation table', () => {
       });
     }
   }
+});
+
+/**
+ * `GET /api/v1/models/[id]` after its Node implementation was deleted (operator decision 2026-12-01,
+ * "Node checks, Go serves"): `withBlockScope` still verifies a block token, its approval and its scope
+ * here, and refuses here; an admitted call is forwarded to the Go feed service as the ANONYMOUS public
+ * request (no Authorization, no `token` pair, no Origin), and the block path's own response headers
+ * win over the Go answer's. Driven through the real route and the real middleware, on the real
+ * `node:http` request and response classes, against a loopback Go service.
+ *
+ * Body parity: the deleted handler built the block body and the anonymous body with the same
+ * builder call (the same id and level), the level read from the region alone (its block
+ * branch only skipped the origin cache), so the block body was the public one. That handler is gone
+ * from this tree, so the equivalence cannot be re-run here; what is pinned instead is that the Go
+ * service is asked exactly the request an anonymous caller sends, so it can only answer the public
+ * body.
+ */
+describe('GET /api/v1/models/[id]: a block-scoped call is forwarded as the anonymous request', () => {
+  type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
+  const seen: Seen[] = [];
+  const GO_BODY = '{"id":7,"name":"Model 7"}';
+  let server: http.Server;
+
+  beforeEach(async () => {
+    seen.length = 0;
+    server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        seen.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers });
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'private, no-store',
+          vary: 'Authorization',
+          etag: '"go-etag"',
+          'x-feed-go-served': 'go',
+        });
+        res.end(GO_BODY);
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    process.env.FEED_GO_PUBLIC_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    resetFeedGoForwarderForTests();
+  });
+
+  afterEach(async () => {
+    delete process.env.FEED_GO_PUBLIC_URL;
+    resetFeedGoForwarderForTests();
+    await new Promise((r) => server.close(r));
+  });
+
+  async function get(query: string, headers: Record<string, string> = {}) {
+    const mod = await import('~/pages/api/v1/models/[id]');
+    const { req, res, header } = createRealApiPair({
+      method: 'GET',
+      url: `/api/v1/models/7${query ? `?${query}` : ''}`,
+      query: { ...Object.fromEntries(new URLSearchParams(query)), id: '7' },
+      headers: { host: 'civitai.example', 'cf-ipcountry': 'DE', ...headers },
+    });
+    const chunks: Buffer[] = [];
+    const end = res.end.bind(res) as (...args: unknown[]) => unknown;
+    (res as unknown as { end: (...args: unknown[]) => unknown }).end = (...args: unknown[]) => {
+      const [chunk] = args;
+      if (typeof chunk === 'string' || chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
+      return end(...args);
+    };
+    await (mod.default as (req: unknown, res: unknown) => Promise<void>)(req, res);
+    return {
+      status: res.statusCode,
+      header,
+      body: Buffer.concat(chunks).toString('utf8'),
+      admitted: (req as { blockClaims?: unknown }).blockClaims !== undefined,
+    };
+  }
+
+  /** What the Go service was sent, but the headers that differ per connection. */
+  const asked = (s: Seen) => {
+    const { connection: _c, ...headers } = s.headers;
+    return { method: s.method, url: s.url, headers };
+  };
+
+  it("an admitted block JWT: forwarded with no Authorization and no token; the block's headers win", async () => {
+    const token = await mint({ scopes: ['models:read:self'] });
+    const got = await get(`nsfw=true&token=${token}`, { authorization: `Bearer ${token}` });
+    expect(got.admitted).toBe(true);
+    expect(got.status).toBe(200);
+    expect(got.body).toBe(GO_BODY);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe('/api/v1/models/7?nsfw=true');
+    expect(seen[0].headers.authorization).toBeUndefined();
+    expect(seen[0].headers['x-feed-go-no-handback']).toBe('1');
+    expect(JSON.stringify(seen[0])).not.toContain(token);
+    // withBlockScope's Cache-Control, not the Go answer's; the Go answer's anonymous Vary is not
+    // written over the block path's (which owns Vary).
+    expect(got.header('cache-control')).toBe(
+      'private, no-store, no-cache, must-revalidate, max-age=0'
+    );
+    expect(got.header('vary')).not.toBe('Authorization');
+    // Not a header the block path owns: the Go answer's.
+    expect(got.header('etag')).toBe('"go-etag"');
+  });
+
+  it('the Go service is asked exactly what an anonymous caller asks (the body is the public one)', async () => {
+    const token = await mint({ scopes: ['models:read:self'] });
+    const block = await get('nsfw=true', { authorization: `Bearer ${token}` });
+    const anonymous = await get('nsfw=true');
+    expect(block.admitted).toBe(true);
+    expect(anonymous.admitted).toBe(false);
+    expect(seen).toHaveLength(2);
+    expect(asked(seen[0])).toEqual(asked(seen[1]));
+  });
+
+  it("a refused block token is Node's own 401, and nothing is forwarded", async () => {
+    const got = await get('', { authorization: `Bearer ${BAD_JWT}` });
+    expect(got.status).toBe(401);
+    expect(JSON.parse(got.body)).toEqual({ error: 'invalid block token' });
+    expect(seen).toEqual([]);
+  });
+
+  it('a bearer that is not a block token is not admitted, and is forwarded without its credential too', async () => {
+    const plain = await get('nsfw=true&token=k-query', { authorization: 'Bearer opaque-api-key' });
+    const anonymous = await get('nsfw=true');
+    expect(plain.admitted).toBe(false);
+    expect(plain.status).toBe(200);
+    expect(seen).toHaveLength(2);
+    expect(seen[0].url).toBe('/api/v1/models/7?nsfw=true');
+    expect(seen[0].headers.authorization).toBeUndefined();
+    expect(asked(seen[0])).toEqual(asked(seen[1]));
+    // Not the block path: PublicEndpoint's credentialed Vary is kept, Cache-Control is the Go answer's.
+    expect(plain.header('vary')).toBe('Authorization, Cookie');
+    expect(plain.header('cache-control')).toBe('private, no-store');
+    expect(anonymous.admitted).toBe(false);
+  });
+
+  // Node's own work with a non-block credential still runs before the forward: with hub OAuth
+  // tokens on, withBlockScope reads the bearer's session (getSessionFromBearerToken, whose read
+  // claims the hourly lastUsedAt write) before the handler forwards without it.
+  it("a hub-token read runs first: the bearer's session is read, then the request is forwarded without it", async () => {
+    env.APP_BLOCK_OAUTH_TOKENS_ENABLED = true;
+    const got = await get('nsfw=true', { authorization: 'Bearer opaque-api-key' });
+    expect(h.getSessionFromBearerToken).toHaveBeenCalledWith('opaque-api-key');
+    expect(got.admitted).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].headers.authorization).toBeUndefined();
+  });
 });

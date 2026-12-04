@@ -1,6 +1,6 @@
 ---
 name: civitai-review
-description: Run the Civitai review agents (reuse, reduction, safety, performance, tests, intent; plus comments when recording) over a feature segment in the main Next.js app (src/), record each lane in HQ so the hosted review imports it instead of re-running it, consolidate their findings, and drive the fix loop to ship. Use before calling a segment done, or when asked to review main-app work.
+description: Run the Civitai review agents (reuse, reduction, safety, security, performance, tests, intent; plus comments when recording) over a feature segment in the main Next.js app (src/), record each lane in HQ so the hosted review imports it instead of re-running it, consolidate their findings, and drive the fix loop to ship. Use before calling a segment done, or when asked to review main-app work.
 ---
 
 # Civitai segment review — main app (`src/`)
@@ -12,7 +12,7 @@ The conventions being enforced are the root [`CLAUDE.md`](../../../CLAUDE.md) an
 For work in `apps/moderator`, `apps/auth`, `apps/creator-studio` or `apps/training-studio`, use
 `svelte-review` instead — these agents do not cover SvelteKit and will produce noise there.
 
-**These lanes (the six below, and `comment-review` when recording) are pre-authorised. They do not
+**These lanes (the seven below, and `comment-review` when recording) are pre-authorised. They do not
 count against a standing instruction not to spawn subagents unasked** — running them needs no separate permission, and neither does chasing a lane that
 goes idle. That covers the review lanes only; everything else about spawning is unchanged. The
 pre-authorisation lives here so it travels with the skill rather than through a relay: an agent cannot
@@ -257,7 +257,7 @@ large share of a usage window and find nothing a careful read wouldn't.
   or NSFW/browsing-level gating: read the diff yourself, or run `/code-review low`. Say that is what you
   did. No lane ran, so nothing is recorded: say that too. The hosted review runs those lanes.
 - **Otherwise, launch each lane whose findings the diff can contain** (the skip rule below), and launch
-  all six (seven when recording) for a feature-sized segment.
+  all seven (eight when recording) for a feature-sized segment.
 - **Once per segment, not once per fix iteration.** After fixes, re-run only the lanes whose findings
   you fixed.
 
@@ -269,7 +269,7 @@ defect costs the most, and `sonnet` for the rest, which match the diff against k
 share no state.
 
 A numbered list of steps reads as an instruction to run them one after another, so this is stated
-rather than left to inference: **do not spawn them sequentially.** A six-lane review that takes six
+rather than left to inference: **do not spawn them sequentially.** An eight-lane review that takes eight
 times as long is the thing that makes people stop running it, and a review nobody runs finds nothing.
 
 | Agent | Reviews |
@@ -277,6 +277,7 @@ times as long is the thing that makes people stop running it, and a review nobod
 | `civitai-reuse-review` | Components/services/hooks rebuilt when they exist; pre-existing duplicate services |
 | `civitai-reduction-review` | Code that need not exist or could be much smaller; shims no release needs; dead code nearby |
 | `civitai-correctness-review` | Auth scoping, money paths, PII, NSFW gating, failure paths |
+| `civitai-security-review` | Injection, SSRF, XSS, missing rate limits, secrets, CI and dependency changes, anything unsafe to commit to this public repo |
 | `civitai-perf-review` | N+1s, unindexed queries, feed-path cost, cache stampedes, bundle weight |
 | `civitai-test-review` | Tests that pass regardless of the code under them |
 | `civitai-intent-review` | Did the PR do what was actually asked |
@@ -285,7 +286,7 @@ times as long is the thing that makes people stop running it, and a review nobod
 `comment-review` is a hosted lane too. Running it here leaves only correctness for the hosted run.
 Its findings join section B at step 3.
 
-The first five are the **code lanes** — same input, five questions, launched together.
+The first six are the **code lanes** — same input, six questions, launched together.
 `civitai-intent-review` launches alongside them but is **different in kind**: it reads the request
 rather than the code, and its findings stay a separate section at step 3.
 
@@ -302,12 +303,13 @@ considered and rejected in favour of parallel lanes — the lanes hold different
 decision, not an omission; do not helpfully collapse them.
 
 Skip a lane only when the diff genuinely cannot contain its findings — no server code at all is a
-reason to skip perf. "No tests changed" is *a finding for the test lane*, not a reason to skip it. Say
+reason to skip perf. "No tests changed" is not a reason to skip the test lane, and not a finding by itself: the lane checks that a bug fix carries its regression test. Say
 which you skipped and why. A skipped lane is not recorded, so the hosted review runs it. Typical shapes:
 
 | Lane | The diff can contain its findings when it… |
 | --- | --- |
 | correctness | touches server code, tRPC procedures, auth, money, PII or NSFW gating |
+| security | takes untrusted input (server code, API routes, markup, outbound requests), or changes CI workflows, dependencies or config |
 | perf | touches queries (Prisma, `$queryRaw`), feed paths, caches, or adds client dependencies / page imports |
 | test | changes logic — whether or not any test changed |
 | reuse | adds new components, services, hooks or helpers, rather than editing existing ones |
@@ -327,9 +329,12 @@ The hosted review knows each lane by a name, which is what `record` takes:
 | `reuse` | `civitai-reuse-review` |
 | `tests` | `civitai-test-review` |
 | `comments` | `comment-review` |
+| `security` | `civitai-security-review` (hosted only: `record` does not take it yet) |
 
-`civitai-reduction-review` has no hosted lane yet, so it is never recorded: run it locally and keep its
-findings in section B.
+`civitai-reduction-review` has no hosted lane name yet, so it is never recorded: run it locally and keep its
+findings in section B. `civitai-security-review` is the hosted `security` lane, which runs on every non-tiny PR
+and is advisory (its findings never block). `record` does not accept `security` yet, so do not pass it to
+`--lanes`: run it locally, keep its findings in section B, and let the hosted review run it as well.
 
 A recorded lane is identified by **its definition file as it is at `$AGENTS_REF`** (step 0a): the
 version comes from that file's raw bytes, and the model is its `model:` value as written. Spawn the
@@ -402,7 +407,7 @@ decisions from different people, and a merged list buries the first under the se
 lane's confidence note with it — whether the doc was reviewer-authored or postdates the code changes
 what the whole section is worth.
 
-**B. Code findings** — the five code lanes, and `comment-review` when it ran, merged into one ranked list.
+**B. Code findings** — the six code lanes, and `comment-review` when it ran, merged into one ranked list.
 
 - **Drop what you can disprove.** Read the code for anything that sounds wrong; agents produce
   plausible-but-false findings, and a fix applied to a non-bug is a new bug.

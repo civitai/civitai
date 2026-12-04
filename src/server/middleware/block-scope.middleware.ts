@@ -1,7 +1,10 @@
 import { decodeProtectedHeader, jwtVerify } from 'jose';
+import { isBrowsingLevelClaim } from '@civitai/auth/browsing-level-claim';
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
 import { env } from '~/env/server';
+import type { BearerCredential } from '~/server/auth/full-user-credential';
 import {
+  blockClaimsAppLabel,
   blockRequestResult,
   ensureRegisterAppBlockRuntimeMetrics,
   recordBlockConsentMarkerUnavailable,
@@ -11,6 +14,8 @@ import {
   type AppBlockEndpoint,
 } from '~/server/metrics/app-block-runtime.metrics';
 import { isAppBlocksRuntimeEnabled } from '~/server/services/app-blocks-flag';
+import { sessionHostDomains, sessionHostKind } from '~/server/services/blocks/dev-tunnel-session';
+import { previewHostHash } from '~/server/services/blocks/preview-session-host';
 import { resolveRestApprovalVerdict } from '~/server/services/blocks/block-approval.service';
 import { BlockRevocation } from '~/server/services/block-revocation.service';
 import {
@@ -33,6 +38,8 @@ import {
   BLOCK_TOKEN_AUDIENCE,
   BLOCK_TOKEN_ISSUER,
   DEV_TOKEN_LIFETIME_SECONDS,
+  RUNNER_TOKEN_LIFETIME_SECONDS,
+  DELEGATE_TOKEN_LIFETIME_SECONDS,
   getBlockTokenVerificationKeysByKid,
 } from '~/server/services/block-token.service';
 import {
@@ -112,6 +119,12 @@ export interface BlockTokenClaims {
    * widen to mature catalog content.
    */
   maxBrowsingLevel?: number;
+  /**
+   * The viewer's own browsing level intersected with `maxBrowsingLevel`, stamped
+   * at mint. Absent on tokens minted before it existed: consumers fail closed to
+   * PG (`resolveViewerBrowsingLevel`).
+   */
+  viewerBrowsingLevel?: number;
   /** Advisory: the color domain the token was minted on (`green`|`blue`|`red`). */
   domain?: string;
   /**
@@ -208,6 +221,24 @@ export interface BlockTokenClaims {
    * an owner, which is the wrong direction for a guard to fail in.
    */
   privateRunAudience?: PrivateRunAudience;
+  /**
+   * `'runner'` on a token minted for a recipe runner acting on a user's offline grant.
+   * Such a token may only submit a workflow: `verifyBlockToken` refuses it unless the
+   * caller opts in with `admitRunner`, and only `submitWorkflow` does.
+   *
+   * `'delegate'` on a token minted for an agent client acting on a user's delegated grant for
+   * one app. Refused unless the caller opts in with `admitDelegate`; each admitting seam then
+   * re-checks the grant per request (`checkDelegateGrantLive`).
+   */
+  mintOrigin?: 'runner' | 'delegate';
+  /** The OAuth client a delegate token was minted for; present exactly when `mintOrigin` is `'delegate'`. */
+  delegateClientId?: string;
+  /** The recipe run a runner token was minted for; present exactly when `mintOrigin` is. */
+  runId?: string;
+  /** The run authorization a runner token spends under; present exactly when `mintOrigin` is. */
+  authorizationId?: string;
+  /** The single run id or standing trigger id the mint derived `runId` from; likewise. */
+  runKey?: string;
 }
 
 /**
@@ -518,6 +549,12 @@ export function readBlockActionDetail(res: NextApiResponse): BlockActionDetail |
 
 export interface WithBlockScopeOpts {
   /**
+   * Accept a delegate agent's token (`mintOrigin: 'delegate'`), whose grant is then re-checked on
+   * this request. Only the routes an agent driving one app needs set it; ledgered in
+   * `no-delegate-token-admit-outside-allowlist.test.ts`.
+   */
+  admitDelegate?: boolean;
+  /**
    * Low-cardinality LOGICAL name for this endpoint (e.g. 'tip', 'me',
    * 'model_detail', 'collections', 'shared_storage_top'). Used as the `endpoint` label on the
    * per-app REST-RED metrics (`civitai_app_block_requests_total` /
@@ -573,7 +610,8 @@ export interface WithBlockScopeOpts {
    * per-app OauthClient.allowedScopes bit) with no security value. They need a
    * token ONLY for its signed `maxBrowsingLevel` claim — the authoritative
    * maturity ceiling source — NOT for authorization. Token validity + the
-   * clamp (resolveCatalogBrowsingLevel, fail-closed SFW) is the whole authority
+   * clamp (the viewer's level held to the domain cap,
+   * resolveCatalogViewerBrowsingLevel, fail-closed PG) is the whole authority
    * surface; the scope gate would add nothing.
    */
   requiredScope?: string;
@@ -625,10 +663,13 @@ export interface WithBlockScopeOpts {
    * Opt-in: answer CORS for an OPAQUE-origin caller (`Origin: null`) by echoing
    * `Access-Control-Allow-Origin: null`.
    *
-   * WHY: UNVERIFIED App Blocks are sandboxed WITHOUT `allow-same-origin` (see
-   * `src/components/AppBlocks/sandbox.ts` — only internal/verified tiers get
-   * it), so the iframe runs at an OPAQUE origin and every `fetch` it makes
-   * sends `Origin: null`. `null` can never be in the OauthClient.allowedOrigins
+   * WHY: UNVERIFIED App Blocks are sandboxed WITHOUT `allow-same-origin` unless
+   * the viewer's `appBlocksSameOriginFrames` flag is on (see
+   * `src/components/AppBlocks/sandbox.ts`), so for every other viewer the iframe
+   * runs at an OPAQUE origin and every `fetch` it makes sends `Origin: null`.
+   * (With the flag on it sends its real origin instead, which is allowed only if
+   * the app's OauthClient.allowedOrigins lists it, as publish stamps, or it is a
+   * live preview session host.) `null` can never be in the OauthClient.allowedOrigins
    * allowlist, so a direct (non-bridge) fetch's CORS preflight falls through to
    * the handler and 405s — the in-block resource browser (or collections / tip /
    * shared-storage rail) then can't load. (First hit by the catalog
@@ -682,7 +723,8 @@ export type BlockScopeRefusalKind =
   | 'app_not_approved'
   | 'approval_unavailable'
   | 'insufficient_scope'
-  | 'context_binding';
+  | 'context_binding'
+  | 'delegate_refused';
 
 export type BlockScopeRefusal = {
   kind: BlockScopeRefusalKind;
@@ -822,12 +864,54 @@ export const _internalsForTests = {
   },
 };
 
+// Preview origins. An app running in a dev tunnel (`dev-<hex>.<APPS_DOMAIN>`) or an App Assistant
+// direct preview (a session host under APP_ASSISTANT_PREVIEW_DOMAIN) has its own origin, minted
+// per session, which is never in the allowlist above. Such an origin is allowed while the session
+// it names is live, by an exact lookup of the platform's own session record
+// (`isActiveSessionHost`), never by a domain suffix. As for every other allowed origin, CORS only
+// lets the frame READ the answer: the request still needs a bearer token the middleware verifies,
+// and no credentials header is sent.
+
+async function sessionOriginAllowed(norm: string): Promise<boolean> {
+  let host: string;
+  try {
+    const u = new URL(norm);
+    // A session is only ever served over https on its bare host (no port).
+    if (u.protocol !== 'https:' || u.port) return false;
+    host = u.hostname;
+  } catch {
+    return false;
+  }
+  // `isActiveSessionHost` checks the host's shape before any read, so an arbitrary origin (these
+  // routes also serve browser integrations) costs no Redis call.
+  try {
+    const { isActiveSessionHost } = await import('~/server/services/blocks/dev-tunnel.service');
+    return await isActiveSessionHost(host);
+  } catch {
+    return false;
+  }
+}
+
 async function originAllowed(origin: string | undefined): Promise<boolean> {
   if (!origin) return false;
   const norm = normalizeOrigin(origin);
   if (!norm) return false;
   const set = await getAllowedOriginsAsync();
-  return set.has(norm);
+  if (set.has(norm)) return true;
+  return sessionOriginAllowed(norm);
+}
+
+/**
+ * An origin as a log line may carry it: a direct-preview session host is that session's
+ * credential, so it is logged only as `previewHostHash`; any other origin as it is.
+ */
+function loggableOrigin(origin: string): string {
+  const norm = normalizeOrigin(origin);
+  if (!norm) return origin;
+  const host = new URL(norm).hostname;
+  return sessionHostKind(host, sessionHostDomains()) === 'direct'
+    ? `<preview session ${previewHostHash(host)}>`
+    : origin;
 }
 
 // Bounded LRU of origins we've already warned about, so a flood of unique
@@ -845,15 +929,15 @@ function rememberWarnedOrigin(origin: string) {
 }
 
 // `Retry-After` is not a CORS-safelisted response header; a cross-origin block can't read a
-// 429's wait unless it is exposed. `Deprecation` and `Link` likewise: the document store's
-// deprecated per-tally routes announce themselves with them (`LEGACY_TALLY_HEADERS`), and an SDK
-// can only warn about what it can read.
+// 429's wait unless it is exposed. `Deprecation` and `Link` likewise, so a block route that
+// deprecates itself (RFC 9745) can be read by an SDK.
 const BLOCK_CORS_EXPOSE_HEADERS = 'Retry-After, Deprecation, Link';
 
 /**
  * Sets block-CORS headers when the origin is in the allowlist (union of
  * `BLOCK_ALLOWED_ORIGINS` env CSV + every approved OauthClient's
- * `allowedOrigins[]` — W11 dynamic-lookup landed 2026-05-30).
+ * `allowedOrigins[]` — W11 dynamic-lookup landed 2026-05-30), or when it is the
+ * host of a live dev-tunnel / direct-preview session (`sessionOriginAllowed`).
  *
  * Returns `'handled'` ONLY when we've fully handled the request (block-origin preflight).
  * In every other case — including OPTIONS from origins we don't recognize —
@@ -891,7 +975,8 @@ async function setBlockCors(
 
   // Opaque-origin (`Origin: null`) opt-in — opted-in block endpoints only (see
   // WithBlockScopeOpts.allowOpaqueOrigin). Unverified blocks run sandboxed
-  // without `allow-same-origin` → opaque origin → `Origin: null`, which can
+  // without `allow-same-origin` (unless the viewer's `appBlocksSameOriginFrames`
+  // flag is on) → opaque origin → `Origin: null`, which can
   // never be in the allowlist above. We echo `ACAO: null` ONLY when the
   // endpoint opted in. Allow-Credentials stays omitted (no cookies ride a
   // null-origin request anyway), and the real GET still requires a valid block
@@ -918,7 +1003,9 @@ async function setBlockCors(
     if (rememberWarnedOrigin(origin)) {
       // eslint-disable-next-line no-console
       console.warn(
-        `[block-scope] rejected CORS preflight from origin "${origin}" — not in OauthClient.allowedOrigins (cache may be stale up to 60s)`
+        `[block-scope] rejected CORS preflight from origin "${loggableOrigin(
+          origin
+        )}" — not in OauthClient.allowedOrigins and not a live preview session (cache may be stale up to 60s)`
       );
     }
   }
@@ -957,9 +1044,21 @@ const MAX_TOKEN_AGE_DEFAULT_SECONDS = 15 * 60; // 15min — production/all non-d
 // (block-token.service.ts DEV_TOKEN_LIFETIME_SECONDS) so the verify cap can
 // never silently desync from the lifetime the signer actually stamps.
 const MAX_TOKEN_AGE_DEV_SECONDS = DEV_TOKEN_LIFETIME_SECONDS;
+const MAX_TOKEN_AGE_RUNNER_SECONDS = RUNNER_TOKEN_LIFETIME_SECONDS;
+const MAX_TOKEN_AGE_DELEGATE_SECONDS = DELEGATE_TOKEN_LIFETIME_SECONDS;
 const MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS = 30;
 
-export async function verifyBlockToken(token: string): Promise<BlockTokenClaims | null> {
+export interface VerifyBlockTokenOptions {
+  /** Accept a `mintOrigin: 'runner'` token. Only `submitWorkflow` passes it. */
+  admitRunner?: boolean;
+  /** Accept a `mintOrigin: 'delegate'` token. Only the seams an agent's app driver needs pass it. */
+  admitDelegate?: boolean;
+}
+
+export async function verifyBlockToken(
+  token: string,
+  options: VerifyBlockTokenOptions = {}
+): Promise<BlockTokenClaims | null> {
   // L-VERIFY: require a kid and verify against exactly that one key. The
   // signer (BlockTokenService.sign) has stamped a `kid` (sha256 of the key
   // modulus) on every block token since the first App Blocks commit
@@ -1031,15 +1130,18 @@ export async function verifyBlockToken(token: string): Promise<BlockTokenClaims 
       // parseInts without going through parseSubjectUserId.
       if (!isValidSubject(claims.sub)) return null;
       // Maturity claim shape guard. The claim is optional (absent on legacy
-      // tokens), but if present it MUST be a finite number — a forged token
-      // carrying a non-numeric / NaN / Infinity maxBrowsingLevel is rejected
+      // tokens), but if present it MUST be a non-negative integer — a token
+      // carrying a non-numeric / NaN / Infinity / negative maxBrowsingLevel is rejected
       // outright so the generation clamp never coerces a junk ceiling into an
       // unintended (wider) maturity. (Consumers ALSO fail closed on absence;
       // this is the upstream belt that keeps a malformed claim from ever
       // reaching them.) Same for the advisory `domain` string.
+      if (claims.maxBrowsingLevel !== undefined && !isBrowsingLevelClaim(claims.maxBrowsingLevel)) {
+        return null;
+      }
       if (
-        claims.maxBrowsingLevel !== undefined &&
-        (typeof claims.maxBrowsingLevel !== 'number' || !Number.isFinite(claims.maxBrowsingLevel))
+        claims.viewerBrowsingLevel !== undefined &&
+        !isBrowsingLevelClaim(claims.viewerBrowsingLevel)
       ) {
         return null;
       }
@@ -1106,16 +1208,64 @@ export async function verifyBlockToken(token: string): Promise<BlockTokenClaims 
         // (b) Must be a member of the closed set.
         if (!isPrivateRunAudience(claims.privateRunAudience)) return null;
       }
+      if (
+        claims.mintOrigin === undefined &&
+        (claims.runId !== undefined ||
+          claims.authorizationId !== undefined ||
+          claims.runKey !== undefined)
+      ) {
+        return null;
+      }
+      if (claims.mintOrigin !== 'delegate' && claims.delegateClientId !== undefined) return null;
+      if (claims.mintOrigin === 'delegate') {
+        if (options.admitDelegate !== true) return null;
+        if (claims.sub === ANON_SUBJECT) return null;
+        if (typeof claims.delegateClientId !== 'string' || claims.delegateClientId === '')
+          return null;
+        if (
+          claims.runId !== undefined ||
+          claims.authorizationId !== undefined ||
+          claims.runKey !== undefined ||
+          claims.dev !== undefined ||
+          claims.reviewRunForReal !== undefined ||
+          claims.privateRun !== undefined
+        ) {
+          return null;
+        }
+      } else if (claims.mintOrigin !== undefined) {
+        // Runner tokens carry none of the dev/review/private-run/anonymous markers.
+        if (claims.mintOrigin !== 'runner') return null;
+        if (options.admitRunner !== true) return null;
+        if (claims.sub === ANON_SUBJECT) return null;
+        if (typeof claims.runId !== 'string' || claims.runId === '') return null;
+        if (typeof claims.authorizationId !== 'string' || claims.authorizationId === '')
+          return null;
+        if (typeof claims.runKey !== 'string' || claims.runKey === '') return null;
+        if (
+          claims.dev !== undefined ||
+          claims.reviewRunForReal !== undefined ||
+          claims.privateRun !== undefined
+        ) {
+          return null;
+        }
+      }
       // Per-token-type max-age belt (replaces the global maxTokenAge). `exp`
       // already enforced the real lifetime in jwtVerify; this re-checks the age
       // against the type-specific cap so a signer bug emitting a too-long `exp`
       // is still caught. FAIL-SAFE TO THE SHORTER CAP: only an explicit
-      // `dev === true` (validated boolean above) gets the 4h cap; absent /
-      // false / anything-else → the 15min cap.
+      // `dev === true` (validated boolean above) gets the 4h cap and only
+      // `mintOrigin === 'runner'` the runner cap; absent / false / anything-else
+      // → the 15min cap.
       const nowSeconds = Math.floor(Date.now() / 1000);
       const ageSeconds = nowSeconds - claims.iat;
       const ageCapSeconds =
-        claims.dev === true ? MAX_TOKEN_AGE_DEV_SECONDS : MAX_TOKEN_AGE_DEFAULT_SECONDS;
+        claims.dev === true
+          ? MAX_TOKEN_AGE_DEV_SECONDS
+          : claims.mintOrigin === 'runner'
+          ? MAX_TOKEN_AGE_RUNNER_SECONDS
+          : claims.mintOrigin === 'delegate'
+          ? MAX_TOKEN_AGE_DELEGATE_SECONDS
+          : MAX_TOKEN_AGE_DEFAULT_SECONDS;
       if (ageSeconds > ageCapSeconds + MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS) {
         return null;
       }
@@ -1413,8 +1563,9 @@ async function resolveDevTunnelHubClaims(args: {
   userId: number;
   clientId: string;
   apiKeyId: number;
+  credential: BearerCredential & { apiKeyId: number };
 }): Promise<BlockTokenClaims | null> {
-  const { userId, clientId, apiKeyId } = args;
+  const { userId, clientId, apiKeyId, credential } = args;
   const [{ parseDevTunnelClientId, scopesCoveredByConsent }, { getActiveDevTunnel }, { dbRead }] =
     await Promise.all([
       import('~/server/services/blocks/dev-tunnel-oauth.service'),
@@ -1444,17 +1595,26 @@ async function resolveDevTunnelHubClaims(args: {
 
   const {
     clampTunnelDeclaredScopes,
+    parseBuzzBudgetPerGen,
     parseManifestBuzzBudget,
     resolveDevBuzzBudget,
     FORCED_SFW_CEILING,
+    forcedSfwViewerLevel,
   } = await import('~/server/services/blocks/dev-scoped-mint.service');
   const source = dev
     ? tunnel.grantedScopes ?? []
     : clampTunnelDeclaredScopes(owned!.approvedScopes ?? []);
-  const scopes = scopesCoveredByConsent(source, consent.scope);
+  const { narrowBlockScopesToCredential } = await import('~/server/auth/bearer-scope-tighten');
+  const scopes = await narrowBlockScopesToCredential(
+    'dev-tunnel-hub-token',
+    credential,
+    scopesCoveredByConsent(source, consent.scope)
+  );
+  // The budget from the same source as the scopes: the owned app's manifest, else what the
+  // dev-tunnel session declared (the local manifest's `page.buzzBudgetPerGen`).
   const manifestBudget = owned
     ? parseManifestBuzzBudget((owned.manifest as { page?: unknown } | null)?.page)
-    : undefined;
+    : parseBuzzBudgetPerGen(tunnel.declaredBuzzBudget);
   const buzzBudget = resolveDevBuzzBudget(scopes, undefined, manifestBudget);
 
   const iat = Math.floor(Date.now() / 1000);
@@ -1474,15 +1634,19 @@ async function resolveDevTunnelHubClaims(args: {
     dev: true,
     ...(buzzBudget !== undefined ? { buzzBudget } : {}),
     maxBrowsingLevel: FORCED_SFW_CEILING,
+    viewerBrowsingLevel: await forcedSfwViewerLevel(userId),
   };
 }
 
 const EPHEMERAL_APP_ID_PREFIX = 'ephemeral-';
 
+/** A hub OAuth token of a suspended app block's own client. */
+const HUB_TOKEN_REFUSED = 'refused' as const;
+
 async function resolveHubTokenClaims(
   bearer: string,
   req: NextApiRequest
-): Promise<BlockTokenClaims | null> {
+): Promise<BlockTokenClaims | typeof HUB_TOKEN_REFUSED | null> {
   const { getSessionFromBearerToken } = await import('~/server/auth/bearer-token');
   const session = await getSessionFromBearerToken(bearer);
   if (!session || session.subject.type !== 'oauth') return null;
@@ -1501,7 +1665,21 @@ async function resolveHubTokenClaims(
     manifest: unknown;
     approvedScopes: string[];
   } | null;
-  if (!block) return resolveDevTunnelHubClaims({ userId, clientId, apiKeyId: session.apiKeyId });
+  if (!block) {
+    const devClaims = await resolveDevTunnelHubClaims({
+      userId,
+      clientId,
+      apiKeyId: session.apiKeyId,
+      credential: session,
+    });
+    if (devClaims) return devClaims;
+    // A suspended app's token is refused here rather than handed on as an ordinary OAuth session.
+    const suspended = await dbRead.appBlock.findFirst({
+      where: { appId: clientId, status: 'suspended' },
+      select: { id: true },
+    });
+    return suspended ? HUB_TOKEN_REFUSED : null;
+  }
 
   const { getGrantedScopes, partitionByConsent } = await import(
     '~/server/services/blocks/scope-grant.service'
@@ -1511,14 +1689,24 @@ async function resolveHubTokenClaims(
     scopes?: unknown;
     page?: { buzzBudgetPerGen?: unknown };
   };
-  // `apps:storage:import` is never carried, and its grant ledger is never read or pruned here: the
-  // storage route refuses an import on any hub token (`import_hub_token`).
-  const declared = effectiveBlockScopes(manifest, block.approvedScopes)
-    .filter(isKnownBlockScope)
-    .filter((s) => s !== 'apps:storage:import');
-  const scopes = partitionByConsent(declared, granted).signable;
+  // `apps:storage:import` is carried exactly when the viewer's scope ledger grants it, like every
+  // consent-gated scope. That is not the import's grant: the storage route still reads the
+  // per-source grant on every import call and refuses without one (`resolveImportAccess`). The
+  // per-source grant ledger is never read or pruned here; there is no prompt to withhold it for.
+  const declared = effectiveBlockScopes(manifest, block.approvedScopes).filter(isKnownBlockScope);
+  // The token's own bits were fixed when it was minted from the viewer's consent; a grant made
+  // since reaches it when the host re-mints (`onConsentGranted`).
+  const { narrowBlockScopesToCredential } = await import('~/server/auth/bearer-scope-tighten');
+  const scopes = await narrowBlockScopesToCredential(
+    'hub-token',
+    session,
+    partitionByConsent(declared, granted).signable
+  );
 
   const { getRequestDomainColor, isHostForColor } = await import('~/server/utils/server-domain');
+  const { viewerEffectiveBrowsingLevel } = await import(
+    '~/server/services/blocks/viewer-browsing-level'
+  );
   const host = req.headers.host ?? '';
   const domainColor = getRequestDomainColor(req);
   const maxBrowsingLevel =
@@ -1545,6 +1733,11 @@ async function resolveHubTokenClaims(
       : {}),
     ...(typeof domainColor === 'string' ? { domain: domainColor } : {}),
     maxBrowsingLevel,
+    viewerBrowsingLevel: viewerEffectiveBrowsingLevel({
+      req,
+      sessionUser: session.user,
+      maxBrowsingLevel,
+    }),
   };
 }
 
@@ -1597,19 +1790,35 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
     // that point — the approval verdict, the required-scope check, context binding, the
     // handler and the invocation audit row — must see the narrowed set, which is the whole
     // reason the strip happens here rather than at each gate.
-    let claims = isJwt
-      ? await verifyBlockToken(bearer)
+    const resolved = isJwt
+      ? await verifyBlockToken(bearer, { admitDelegate: opts.admitDelegate === true })
       : env.APP_BLOCK_OAUTH_TOKENS_ENABLED
       ? await resolveHubTokenClaims(bearer, req)
       : null;
+    let claims = resolved === HUB_TOKEN_REFUSED ? null : resolved;
     if (!claims) {
-      if (!isJwt) return handler(req, res);
+      if (!isJwt && resolved !== HUB_TOKEN_REFUSED) return handler(req, res);
       sendRefusal(req, res, opts, {
         kind: 'invalid_token',
         status: 401,
         error: 'invalid block token',
       });
       return;
+    }
+    if (claims.mintOrigin === 'delegate') {
+      const { checkDelegateGrantLive } = await import(
+        '~/server/services/blocks/delegate-grant.service'
+      );
+      const refusal = await checkDelegateGrantLive(claims);
+      if (refusal) {
+        sendRefusal(req, res, opts, {
+          kind: 'delegate_refused',
+          status: 403,
+          error: 'delegated access is not active',
+          code: `delegate_${refusal}`,
+        });
+        return;
+      }
     }
 
     // Runtime observability (additive + dark — no behavior change): per-app REST
@@ -1630,7 +1839,7 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
     // gated. Bucket ALL dev tokens (real-id or synthetic) to the single stable
     // label 'dev' so that vector is closed while real per-app attribution is
     // preserved for non-dev tokens.
-    const appBlockIdLabel = claims.dev === true ? 'dev' : claims.appBlockId;
+    const appBlockIdLabel = blockClaimsAppLabel(claims);
 
     // ONE resolver for `opts.endpoint`, used by BOTH readers of it below (the RED
     // metric labels and the `not_found` log line). It was open-coded at the metric
@@ -2301,6 +2510,8 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   // could fragment the `endpoint` column.
   'gated-images',
   'generation-resources',
+  // `/api/v1/blocks/generation-sources/persist` — a delegate agent keeping an output. Static.
+  'generation-sources',
   // `/api/v1/blocks/generation-samplers` — the per-family sampler catalog. Static: it takes no
   // parameters at all, so there is no `:seg` position on this route.
   'generation-samplers',
@@ -2312,6 +2523,11 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   // `/api/v1/blocks/sub-listings/mine` — the caller's own store items.
   'mine',
   'models',
+  // `/api/v1/blocks/moderation/reports` — the report moderation API
+  // (`doc-store-report-api.ts`). Both segments static: the collection, key and import
+  // source ride the POST body.
+  'moderation',
+  'persist',
   'poll',
   // `/api/v1/blocks/resource-intent` — the Jev resource-intent primitive. Static:
   // the prompt and every parameter ride the POST body, so there is no `:seg`
@@ -2325,6 +2541,7 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   'query',
   'quota',
   'report',
+  'reports',
   'set',
   'shared-storage',
   // `/api/v1/blocks/storage/…` — the document store, one optional catch-all route. Only
@@ -2361,6 +2578,7 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   'user-checkpoint',
   'vote',
   'withdraw',
+  'workflow-media',
   'workflows',
 ]);
 

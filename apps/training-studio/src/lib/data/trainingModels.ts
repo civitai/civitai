@@ -1,15 +1,19 @@
+import { aiToolkitOptionSupport, type AiToolkitOptions } from '@civitai/shared/training-options';
 import type {
+  Fibo2AiToolkitTrainingInput,
   MingAiToolkitTrainingInput,
+  MiniMaxH3ImageAiToolkitTrainingInput,
   MossImageBaseAiToolkitTrainingInput,
   MossImageSftAiToolkitTrainingInput,
   Qwen21AiToolkitTrainingInput,
   YuE2AiToolkitTrainingInput,
 } from '@civitai/orchestration-client';
 import { isTextEncoderLockedBase } from '@civitai/shared/training-text-encoder';
+import { trainingStepDefault } from '@civitai/shared/training-step-default';
 /**
  * Trainable base-model catalog — a VENDORED SNAPSHOT of the in-app trainer's
  * `trainingModelInfo` at `src/utils/training.ts` in this monorepo (mirrored
- * 2026-09-25). That module lives in the main Next.js app's `src/`, which an
+ * 2026-11-18). That module lives in the main Next.js app's `src/`, which an
  * `apps/*` package can't import, so it's mirrored here; when the trainer adds or
  * changes a base model, re-mirror it by hand — keep the same version `key`,
  * `air`, `baseModel`, ecosystem and `modelVariant`. (If `trainingModelInfo` ever
@@ -37,10 +41,10 @@ import { isTextEncoderLockedBase } from '@civitai/shared/training-text-encoder';
  * the mirror date. `sd3_medium/large` (commented out) and `wan_2_1_i2v_14b_720p`
  * (`disabled: true`) are intentionally omitted; the Flux.2 Edit entry is
  * commented out upstream. AIRs for AI-Toolkit-only ecosystems that upstream
- * flags as placeholders (boogu, ideogram4, ltx25, minimaxh3) are copied as-is.
- * `flux3klein` (2026-10-15) and `mossimage` (2026-10-16) train in the Training Studio
- * only: their source entries are `disabled: true`, there so the main app can publish
- * their runs, so a re-mirror must keep them here.
+ * flags as placeholders (boogu, ideogram4, ltx25, minimaxh3, minimaxh3image) are copied as-is.
+ * `flux3klein` (2026-10-15), `mossimage` (2026-10-16) and `noobai` (2026-11-30) train in
+ * the Training Studio only: their source entries are `disabled: true`, there so the main
+ * app can publish their runs, so a re-mirror must keep them here.
  */
 
 export type LabelType = 'tag' | 'caption';
@@ -78,7 +82,18 @@ export interface ModelVersionInfo {
   isNew?: boolean;
   /** Flipt gate for this version alone. Same semantics as `ModelCard.flagKey`. */
   flagKey?: string;
+  /** Which of the card's selectable engines (AI Toolkit, Kohya) this version may use, when not all of
+   *  them. Unlike `engine`, it picks no training path: it only narrows the engine toggle. A version limited
+   *  to Kohya is offered only under Kohya and only to a viewer with `KOHYA_FLAG_KEY`; a run naming it trains
+   *  on Kohya by default, and a submit on any other engine is refused. */
+  engines?: TrainingEngine[];
+  /** The checkpoint is v-prediction with zero terminal SNR: a Kohya run defaults both settings on. */
+  vPrediction?: true;
+  /** CFG for the Kohya sample previews, where the checkpoint wants other than the orchestrator's default. */
+  sampleCfgScale?: number;
 }
+
+export type TrainingEngine = 'ai-toolkit' | 'kohya';
 
 /** One base-model card (a family group). */
 export interface ModelCard {
@@ -117,6 +132,12 @@ export interface ModelCard {
   pairs?: true;
   /** Newest / preferred first — `versions[0]` is the default selection. */
   versions: ModelVersionInfo[];
+}
+
+/** Flux.2 engines train through the `imageResourceTraining` step; everything else uses ai-toolkit
+ *  `training`. The whatif quote and the real submit MUST agree on this branch, so it lives in one place. */
+export function isFlux2(engine?: string): boolean {
+  return engine === 'flux2-dev' || engine === 'flux2-dev-edit';
 }
 
 export const MODEL_CARDS: ModelCard[] = [
@@ -433,6 +454,7 @@ export const MODEL_CARDS: ModelCard[] = [
     code: 'K2',
     media: 'image',
     label: 'caption',
+    bothLabels: true,
     description: 'The realism pick — skin, hair and light from real photos.',
     released: '2026-06-22',
     flag: 'latest',
@@ -487,6 +509,26 @@ export const MODEL_CARDS: ModelCard[] = [
       },
     ],
   },
+  {
+    type: 'minimaxh3image',
+    flagKey: 'minimaxh3-image-training',
+    name: 'MiniMax H3 Image',
+    code: 'H3I',
+    media: 'image',
+    label: 'caption',
+    description: 'Open-weights image model from the MiniMax H3 family.',
+    released: '2026-11',
+    versions: [
+      {
+        key: 'minimaxh3image',
+        label: 'Base',
+        air: 'urn:air:minimaxh3image:repository:huggingface:Comfy-Org/MiniMax-H3-Image@892de7cb61df49753bf15145a711154803a355cb.tar',
+        baseModel: 'MiniMax H3 Image',
+        ecosystem: 'minimaxh3image' satisfies MiniMaxH3ImageAiToolkitTrainingInput['ecosystem'],
+        isNew: true,
+      },
+    ],
+  },
   // ---- Image · tags ----
   {
     type: 'sdxl',
@@ -524,6 +566,36 @@ export const MODEL_CARDS: ModelCard[] = [
         air: 'urn:air:sdxl:checkpoint:civitai:795765@889818',
         baseModel: 'Illustrious',
         ecosystem: 'sdxl',
+      },
+    ],
+  },
+  {
+    type: 'noobai',
+    name: 'NoobAI',
+    code: 'NB',
+    media: 'image',
+    label: 'tag',
+    description: 'Booru-tag anime on Illustrious, with a v-prediction checkpoint.',
+    flagKey: 'noobai-training',
+    versions: [
+      {
+        key: 'noobai_eps',
+        label: 'Eps 1.1',
+        air: 'urn:air:sdxl:checkpoint:civitai:833294@1116447',
+        baseModel: 'NoobAI',
+        ecosystem: 'sdxl',
+        sampleCfgScale: 4.5,
+      },
+      {
+        key: 'noobai_vpred',
+        label: 'V-Pred 1.0',
+        note: 'Kohya only',
+        air: 'urn:air:sdxl:checkpoint:civitai:833294@1190596',
+        baseModel: 'NoobAI',
+        ecosystem: 'sdxl',
+        engines: ['kohya'],
+        vPrediction: true,
+        sampleCfgScale: 4.5,
       },
     ],
   },
@@ -734,6 +806,25 @@ export const MODEL_CARDS: ModelCard[] = [
     ],
   },
   {
+    type: 'fibo2',
+    name: 'Fibo 2.0',
+    code: 'FB',
+    media: 'image',
+    label: 'caption',
+    description: 'Image styles and subjects with Bria Fibo 2.0 Dev.',
+    flagKey: 'fibo2-training',
+    versions: [
+      {
+        key: 'fibo2',
+        label: 'Dev',
+        air: 'urn:air:fibo2:diffusionmodel:civitai:3050642@3469179',
+        baseModel: 'Fibo 2.0',
+        ecosystem: 'fibo2' satisfies Fibo2AiToolkitTrainingInput['ecosystem'],
+        isNew: true,
+      },
+    ],
+  },
+  {
     type: 'yue2',
     name: 'YuE2',
     code: 'YE',
@@ -893,17 +984,32 @@ export const cardByType = (type: string): ModelCard | undefined =>
 const isGateOpen = (flagKey: string | undefined, enabledFlags: ReadonlySet<string>): boolean =>
   !flagKey || enabledFlags.has(flagKey);
 
+/** Whether a version trains on an engine. */
+export const versionTrainsOn = (v: ModelVersionInfo, engine: string): boolean =>
+  !v.engines || v.engines.includes(engine as TrainingEngine);
+
+/** A Kohya-only version is gated by the Kohya engine's flag. */
+const isKohyaOnly = (v: ModelVersionInfo): boolean => !versionTrainsOn(v, 'ai-toolkit');
+
+const isVersionGated = (v: ModelVersionInfo): boolean => !!v.flagKey || isKohyaOnly(v);
+
 /** The card's versions the viewer can see, in catalog order. `enabledFlags` omitted → all of them. */
 export const visibleVersions = (
   card: ModelCard,
   enabledFlags?: ReadonlySet<string>
 ): ModelVersionInfo[] =>
-  enabledFlags ? card.versions.filter((v) => isGateOpen(v.flagKey, enabledFlags)) : card.versions;
+  enabledFlags
+    ? card.versions.filter(
+        (v) =>
+          isGateOpen(v.flagKey, enabledFlags) &&
+          isGateOpen(isKohyaOnly(v) ? KOHYA_FLAG_KEY : undefined, enabledFlags)
+      )
+    : card.versions;
 
 /** The card's versions that are some viewer's first visible pick: the first, and each later one whose
  *  predecessors are all gated. Exactly the versions `visibleVersions(...)[0]` can return. */
 export const firstPickVersions = (card: ModelCard): ModelVersionInfo[] =>
-  card.versions.filter((_, i) => card.versions.slice(0, i).every((v) => !!v.flagKey));
+  card.versions.filter((_, i) => card.versions.slice(0, i).every(isVersionGated));
 
 /** A card is visible when its own `flagKey` (if any) is enabled for the viewer and at least one of its
  *  versions is. */
@@ -917,6 +1023,25 @@ export const catalogFlagKeys = (): string[] => [
       (k): k is string => !!k
     )
   ),
+];
+
+/** The Kohya engine's gate. Same fail-closed semantics as a catalog gate: moderators only until the
+ *  Flipt flag exists, then its segments decide. */
+export const KOHYA_FLAG_KEY = 'training-studio-kohya';
+
+/** Gates the Manage tags find-and-replace row. Same fail-closed semantics: moderators only until the
+ *  Flipt flag exists, then its segments decide. */
+export const TAG_FIND_REPLACE_FLAG_KEY = 'training-studio-tag-find-replace';
+
+/** Gates the Civitai Elements redesign of the flow (fail-closed, as KOHYA_FLAG_KEY). */
+export const ELEMENTS_UI_FLAG_KEY = 'training-studio-elements-ui';
+
+/** Every gate a host evaluates for the flow. */
+export const hostFlagKeys = (): string[] => [
+  ...catalogFlagKeys(),
+  KOHYA_FLAG_KEY,
+  TAG_FIND_REPLACE_FLAG_KEY,
+  ELEMENTS_UI_FLAG_KEY,
 ];
 
 /** The gates of the cards that train pairs — the edit helpers are offered only to a viewer who can see
@@ -1159,6 +1284,18 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     lrScheduler: 'cosine',
     optimizer: 'Adafactor',
   },
+  noobai_eps: {
+    epochs: 10,
+    unetLr: 5e-4,
+    textEncoderLr: 5e-5,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 4,
+    noiseOffset: 0.1,
+    lrScheduler: 'cosine',
+    optimizer: 'Adafactor',
+  },
   // — Modern caption image models —
   flux_dev: {
     epochs: 5,
@@ -1323,7 +1460,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
   // characters (`NETWORK_SIZE_BY_LORA_TYPE`).
   anima: {
     epochs: 5,
-    unetLr: 1e-4,
+    unetLr: 3e-4,
     textEncoderLr: 0,
     networkDim: 16,
     networkAlpha: 16,
@@ -1347,6 +1484,18 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
   },
   qwen21: {
     epochs: 5,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  fibo2: {
+    epochs: 10,
     unetLr: 1e-4,
     textEncoderLr: 0,
     networkDim: 32,
@@ -1411,6 +1560,18 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     textEncoderLr: 0,
     networkDim: 32,
     networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  minimaxh3image: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 16,
+    networkAlpha: 16,
     resolution: 1024,
     batchSize: 1,
     noiseOffset: 0,
@@ -1569,7 +1730,7 @@ const PARAM_FALLBACK: RunParamDefaults = {
 };
 
 /** SDXL-family cards (tags) allow bigger nets and higher resolution than the base ai-toolkit bounds. */
-const SDXL_FAMILY = new Set(['sdxl', 'pony', 'illustrious']);
+const SDXL_FAMILY = new Set(['sdxl', 'pony', 'illustrious', 'noobai']);
 
 /** AI-Toolkit batch-size ceiling per card family (TrainingParams.tsx `aiToolkitBatchMax`). */
 function batchMaxForCard(cardType: string): number {
@@ -1599,17 +1760,10 @@ export function paramsForVersion(
   return { ...defaults, ...NETWORK_SIZE_BY_LORA_TYPE[key]?.[loraType] };
 }
 
-/**
- * Default step budget per version — VENDORED mirror of the main app's `aiToolkitStepDefault`
- * (src/utils/training.ts). Fixed per base model, NOT scaled by dataset size (repeats absorb that);
- * the source keys on the version's `TrainingBaseModelType`, and the catalog's version keys for the
- * deviating bases coincide with those type names. Re-mirror by hand when the trainer's defaults
- * change. Callers resolve a "Custom…" run to a catalog version before asking, so the only unknown
- * keys are future unmirrored ones — those take the source's `otherwise` arm (2000).
- */
-const STEP_DEFAULT_3000 = new Set(['ltx2', 'ltx23', 'ltx25', 'boogu', 'minimaxh3']);
+/** Default step budget per version. The deviating bases' version keys coincide with the trainer's
+ *  base types, so the shared table keys on them directly. */
 export function versionStepDefault(versionKey: string): number {
-  return STEP_DEFAULT_3000.has(versionKey) ? 3000 : versionKey === 'anima' ? 1500 : 2000;
+  return trainingStepDefault(versionKey);
 }
 
 export interface ParamBound {
@@ -1733,6 +1887,7 @@ export const versionPriceKey = (cardType: string, versionKey: string): string =>
  *  dataset) is hidden with its reason, and `minSnrGamma` is declared only on the SD-family inputs.
  *  Mirrors the per-model `overrides` in `src/components/Training/Form/TrainingParams.tsx`. */
 export type ExtraParamField =
+  | keyof AiToolkitOptions
   | 'shuffleTokens'
   | 'keepTokens'
   | 'minSnrGamma'
@@ -1740,6 +1895,10 @@ export type ExtraParamField =
   | 'flipAugmentation';
 
 export const EXTRA_PARAM_FIELDS: ExtraParamField[] = [
+  'lrWarmupSteps',
+  'captionDropoutRate',
+  'rankDropout',
+  'trainConv',
   'shuffleTokens',
   'keepTokens',
   'minSnrGamma',
@@ -1787,8 +1946,19 @@ export function extraParamDefaults(
 export function extraParamCapabilities(
   card: ModelCard,
   version: ModelVersionInfo,
-  labelMode: LabelType
+  labelMode: LabelType,
+  {
+    engine = version.engine ?? 'ai-toolkit',
+    lrScheduler = '',
+    steps = 0,
+  }: { engine?: string; lrScheduler?: string; steps?: number } = {}
 ): Record<ExtraParamField, ExtraParamCapability> {
+  const support = aiToolkitOptionSupport({
+    engine,
+    ecosystem: version.ecosystem,
+    lrScheduler,
+    steps,
+  });
   const image = card.media === 'image';
   const tagOnly = {
     supported: labelMode === 'tag',
@@ -1796,6 +1966,25 @@ export function extraParamCapabilities(
   };
   const imageOnly = { supported: image, reason: `Not used when training on ${card.media}.` };
   return {
+    lrWarmupSteps: {
+      supported: support.lrWarmupSteps,
+      reason: 'Warmup is available with constant learning rate only.',
+      bound: { min: 0, max: Math.min(10000, steps), step: 1 },
+    },
+    captionDropoutRate: {
+      supported: support.captionDropoutRate,
+      reason: 'Caption dropout is unavailable for this model.',
+      bound: { min: 0, max: 1, step: 0.01 },
+    },
+    rankDropout: {
+      supported: support.rankDropout,
+      reason: 'Requires AI Toolkit.',
+      bound: { min: 0, max: 0.99, step: 0.01 },
+    },
+    trainConv: {
+      supported: support.trainConv,
+      reason: 'Convolution training is available for SD 1.5 and SDXL-family AI Toolkit runs only.',
+    },
     shuffleTokens: tagOnly,
     keepTokens: { ...tagOnly, bound: { min: 0, max: 3, step: 1 } },
     minSnrGamma: {
@@ -1805,5 +1994,22 @@ export function extraParamCapabilities(
     },
     noiseOffset: { ...imageOnly, bound: { min: 0, max: 1, step: 0.01 } },
     flipAugmentation: imageOnly,
+  };
+}
+
+export function trainingLearningRates(
+  ecosystem: string,
+  optimizer = '',
+  lr?: number,
+  textEncoderLr?: number
+) {
+  const prodigy = isProdigy(optimizer);
+  return {
+    lr: prodigy && lr !== undefined ? 1 : lr,
+    textEncoderLr: teTrainingUnsupportedReason(ecosystem)
+      ? 0
+      : prodigy && textEncoderLr !== undefined && textEncoderLr > 0
+      ? 1
+      : textEncoderLr,
   };
 }

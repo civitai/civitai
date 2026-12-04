@@ -23,7 +23,7 @@ import {
 } from '~/server/events/points/roster-score';
 import { logToAxiom } from '~/server/logging/client';
 import { sysRedis } from '~/server/redis/client';
-import { UserFlag } from '~/shared/constants/user-flags.constants';
+import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { refreshShowcaseHats, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 
 // Keeps the roster sets (roster.ts) in step with Postgres, one member at a time or in batches. Every
@@ -81,7 +81,7 @@ export async function loadRosterMemberStates(
     )
     SELECT u.id AS "userId",
       (u.settings -> ${ROSTER_SETTING} ->> ${event.name}) = 'true' AS "optedIn",
-      (u."bannedAt" IS NULL AND u."deletedAt" IS NULL AND (u.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0) AS eligible,
+      (${eventInGoodStandingSql()}) AS eligible,
       j.team, j."obtainedAt" AS "joinedAt", h.hats
     FROM "User" u
     LEFT JOIN LATERAL (
@@ -534,5 +534,5 @@ async function markRankPass(event: RosterEvent, deps: RosterSyncDeps) {
 }
 
 function logRoster(type: 'warning' | 'error', fn: string, extra: object) {
-  void logToAxiom({ type, name: 'event-roster', fn, ...extra }).catch(() => undefined);
+  void logToAxiom({ type, name: 'event-roster', fn, ...extra });
 }

@@ -25,7 +25,7 @@ export async function getConsumerBlobUploadUrlService({
     const message = error ? handleError(error) : undefined;
     // A presign 403 is a denial, not the insufficient-funds meaning it has on paid calls.
     if (response?.status === 403) throw throwAuthorizationError(message);
-    throwOrchestratorFailure({ error, response, message });
+    throwOrchestratorFailure({ error, response, message, token });
   }
 
   return data;

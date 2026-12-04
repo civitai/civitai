@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { freshPersistedWinner } from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
+import { answerSendableImages, isSendableImageRead } from '~/__tests__/mocks/sendable-images';
+import {
+  freshPersistedWinner,
+  winnersVia,
+} from '~/server/games/daily-challenge/__tests__/persisted-winner.fixture';
 import type * as EngineRegistry from '~/server/games/daily-challenge/challenge-engine-registry';
 import type * as Flipt from '~/server/flipt/client';
 import type * as ChallengeHelpers from '~/server/games/daily-challenge/challenge-helpers';
@@ -125,11 +129,12 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', async (importOrigina
   // ownership — that has its own tests. Left real, it issues an extra query these cases do not
   // stub and fails on the destructure rather than on anything they assert.
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: mockCompleteChallengeIfClaimHeld,
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: (args: never) => winnersVia(mockCreateChallengeWinner)(args),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
@@ -287,6 +292,8 @@ function mockReviewSequence(score: Record<string, number>) {
     ]) // recentEntries
     .mockResolvedValueOnce([]) // requestReview
     .mockResolvedValueOnce([{ exists: false }]) // alreadyReviewed guard
+    .mockResolvedValueOnce([{ id: 1 }]) // may leave the site, before the model call
+    .mockResolvedValueOnce([{ id: 1 }]) // and again before the review is written
     .mockResolvedValueOnce([]); // earnedPrizes
   mockGenerateReview.mockResolvedValue({
     score,
@@ -310,6 +317,7 @@ function mockJudgedEntryRows(rows: { imageId: number; userId: number; username: 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
   mockGetJudgingConfig.mockResolvedValue(JUDGING_CONFIG);
@@ -420,6 +428,168 @@ describe('pickWinnersForChallenge — who picks the places', () => {
     expect(places.map((p: { userId: number }) => p.userId)).toEqual([300, 100]);
     expect(places[0]).toMatchObject({ place: 1, buzzAwarded: 500, reason: 'won the round-robin' });
     expect(places[1]).toMatchObject({ place: 2, buzzAwarded: 250 });
+  });
+
+  describe('an entry withheld after ranking', () => {
+    const four = [...entries, { imageId: 4, userId: 400, username: 'dave' }];
+    const recap = (winners: { creatorId: number; creator: string }[]) => ({
+      process: 'recap',
+      outcome: 'recap',
+      model: 'test-model',
+      usage: { promptTokens: 0, completionTokens: 0 },
+      winners: winners.map((winner) => ({ ...winner, reason: 'llm pick' })),
+    });
+    const paidUserIds = async () => {
+      const { createBuzzTransactionMany } = await import('~/server/services/buzz.service');
+      return vi
+        .mocked(createBuzzTransactionMany)
+        .mock.calls.flatMap(([txs]) => txs as { toAccountId: number }[])
+        .map((tx) => tx.toAccountId);
+    };
+    const rankByImageId = () =>
+      mockRankField.mockImplementation(async (_ctx: unknown, field: { imageId: number }[]) =>
+        [...field].sort((a, b) => a.imageId - b.imageId)
+      );
+    const rows = () =>
+      mockCreateChallengeWinner.mock.calls.map((call) => ({
+        userId: call[0].userId,
+        place: call[0].place,
+        buzzAwarded: call[0].buzzAwarded,
+      }));
+
+    it('is dropped from the engine places, and the 4th moves up to fill them', async () => {
+      mockJudgeRow('pairwise-ladder');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]); // winner cooldown
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [2] });
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue([
+        { userId: 100, imageId: 1, reason: 'first' },
+        { userId: 200, imageId: 2, reason: 'second' },
+        { userId: 300, imageId: 3, reason: 'third' },
+      ]);
+      mockGenerateWinners.mockResolvedValue(recap([]));
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 100, place: 1, buzzAwarded: 500 },
+        { userId: 300, place: 2, buzzAwarded: 250 },
+        { userId: 400, place: 3, buzzAwarded: 100 },
+      ]);
+      expect(await paidUserIds()).not.toContain(200);
+      // The recap is told who is placed, not the withheld entry.
+      const decided = mockGenerateWinners.mock.calls[0][0].decidedWinners as {
+        creatorId: number;
+      }[];
+      expect(decided.map((winner) => winner.creatorId)).toEqual([100, 300, 400]);
+      const pool = mockGenerateWinners.mock.calls[0][0].entries as { creatorId: number }[];
+      expect(pool.map((entry) => entry.creatorId)).not.toContain(200);
+    });
+
+    it('is not paid when the judge picks it on an engine with no podium (swiss)', async () => {
+      mockJudgeRow('rolling-swiss');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [2] });
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue(null);
+      mockGenerateWinners.mockResolvedValue(
+        recap([
+          { creatorId: 200, creator: 'bob' },
+          { creatorId: 100, creator: 'alice' },
+        ])
+      );
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 100, place: 1, buzzAwarded: 500 },
+        { userId: 300, place: 2, buzzAwarded: 250 },
+      ]);
+      expect(await paidUserIds()).not.toContain(200);
+    });
+
+    it('moves the rest up from place 1, even past a gap a duplicate pick left', async () => {
+      mockJudgeRow('rolling-swiss');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue(null);
+      // alice twice: the dedupe keeps places 1 and 3, then alice's place 1 is withheld.
+      mockGenerateWinners.mockResolvedValue(
+        recap([
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 200, creator: 'bob' },
+        ])
+      );
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 200, place: 1, buzzAwarded: 500 },
+        { userId: 300, place: 2, buzzAwarded: 250 },
+      ]);
+    });
+
+    it("leaves a duplicate pick's gap as it was when nothing is withheld", async () => {
+      mockJudgeRow('rolling-swiss');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      rankByImageId();
+      mockSelectWinners.mockResolvedValue(null);
+      mockGenerateWinners.mockResolvedValue(
+        recap([
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 100, creator: 'alice' },
+          { creatorId: 200, creator: 'bob' },
+        ])
+      );
+
+      await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+      expect(rows()).toEqual([
+        { userId: 100, place: 1, buzzAwarded: 500 },
+        { userId: 200, place: 3, buzzAwarded: 100 },
+      ]);
+    });
+
+    it('refuses the close, awarding nothing, when the sole entry was withheld', async () => {
+      mockJudgeRow('pairwise-ladder');
+      mockJudgedEntryRows([entries[0]]);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+
+      await expect(pickWinnersForChallenge(currentChallenge, BASE_CONFIG)).rejects.toThrow(
+        /no placement may be sent/
+      );
+      expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+    });
+
+    it('pays nothing when the fresh image read fails', async () => {
+      mockJudgeRow('pairwise-ladder');
+      mockJudgedEntryRows(four);
+      mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+      answerSendableImages(mockDbWriteQueryRaw);
+      const realRead = mockDbWriteQueryRaw.getMockImplementation()!;
+      mockDbWriteQueryRaw.mockImplementation(async (query: unknown, ...values: unknown[]) => {
+        if (isSendableImageRead(query)) throw new Error('primary unavailable');
+        return realRead(query, ...values);
+      });
+      mockSelectWinners.mockResolvedValue([
+        { userId: 100, imageId: 1, reason: 'first' },
+        { userId: 300, imageId: 3, reason: 'second' },
+      ]);
+      mockGenerateWinners.mockResolvedValue(recap([]));
+
+      await expect(pickWinnersForChallenge(currentChallenge, BASE_CONFIG)).rejects.toThrow(
+        'primary unavailable'
+      );
+      expect(mockCreateChallengeWinner).not.toHaveBeenCalled();
+      expect(await paidUserIds()).toEqual([]);
+    });
   });
 
   it('still writes the recap the LLM produced', async () => {
@@ -533,7 +703,7 @@ describe('pickWinnersForChallenge — who picks the places', () => {
     expect((mockRankField.mock.calls[0][1] as unknown[]).length).toBe(24);
   });
 
-  it('keeps the historical cut for an engine that does not rank the field', async () => {
+  it('judges only the historical cut for an engine that does not rank the field', async () => {
     mockResolveJudgingEngine.mockResolvedValue({
       ...engine,
       ranksFullField: false,
@@ -547,8 +717,9 @@ describe('pickWinnersForChallenge — who picks the places', () => {
 
     await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
 
-    expect((mockRankField.mock.calls[0][1] as unknown[]).length).toBe(FINAL_REVIEW_AMOUNT);
-    // A legacy engine has no shortlist, so the recap still gets exactly the historical cut.
+    // The whole field is read, so a place the sendable filter empties can be refilled, but a
+    // legacy engine has no shortlist: the judge still gets exactly the historical cut.
+    expect((mockRankField.mock.calls[0][1] as unknown[]).length).toBe(24);
     expect((mockGenerateWinners.mock.calls[0][0].entries as unknown[]).length).toBe(
       FINAL_REVIEW_AMOUNT
     );
@@ -695,6 +866,32 @@ describe('pickWinnersForChallenge — a user’s representative comes from the l
     expect(recapCreators).toEqual([...new Set(recapCreators)]);
   });
 
+  it("refills a withheld place with that user's next entry in ladder order, and recaps only it", async () => {
+    mockJudgeRow('pairwise-ladder');
+    mockScoredRows([...FIELD, { imageId: 6, userId: 100, username: 'alice', aesthetic: 1 }]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]); // winner cooldown
+    // alice's ladder-best (1) is withheld after ranking; her next (4) ranks above bob's 5.
+    answerSendableImages(mockDbWriteQueryRaw, { withheld: [1] });
+    rankAs([1, 4, 2, 5, 6]);
+    mockSelectWinners.mockResolvedValue([
+      { userId: 100, imageId: 1, reason: 'first' },
+      { userId: 200, imageId: 2, reason: 'second' },
+    ]);
+    recapOnly();
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(
+      mockCreateChallengeWinner.mock.calls.map(([row]) => [row.userId, row.imageId, row.place])
+    ).toEqual([
+      [200, 2, 1],
+      [100, 4, 2],
+    ]);
+    // The recap pool holds alice once: the placed entry, not her other sendable one (6).
+    const pool = mockGenerateWinners.mock.calls.at(-1)![0].entries as { creatorId: number }[];
+    expect(pool.filter((entry) => entry.creatorId === 100)).toHaveLength(1);
+  });
+
   it('leaves legacy deduping before the ranking, by absolute score, exactly as it was', async () => {
     mockResolveJudgingEngine.mockResolvedValue({
       ...engine,
@@ -782,6 +979,9 @@ describe('reviewEntries — entries in one tick are placed against each other, n
     // Keyed off the SQL rather than call order: five entries at concurrency 5 interleave their
     // per-entry guard query, so a mockResolvedValueOnce chain would hand back the wrong rows.
     mockDbWriteQueryRaw.mockImplementation(async (strings: unknown) => {
+      // The pre-send image check is a built query: every entry here may leave the site.
+      if (!Array.isArray(strings))
+        return (strings as { values: [number[]] }).values[0].map((id) => ({ id }));
       const sql = (strings as string[]).join(' ');
       if (sql.includes('SELECT EXISTS')) return [{ exists: false }];
       // `tagId IS NULL` is the recent-entry query; the request-review query filters on
@@ -983,6 +1183,9 @@ describe('reviewEntries — the placement drain is bounded per tick', () => {
     ]);
     mockDbReadChallengeFindUnique.mockResolvedValue({ reviewCostType: 'None', reviewCost: 0 });
     mockDbWriteQueryRaw.mockImplementation(async (strings: unknown) => {
+      // The pre-send image check is a built query: every entry here may leave the site.
+      if (!Array.isArray(strings))
+        return (strings as { values: [number[]] }).values[0].map((id) => ({ id }));
       const sql = (strings as string[]).join(' ');
       if (sql.includes('SELECT EXISTS')) return [{ exists: false }];
       if (sql.includes('ci."tagId" IS NULL')) return entries;

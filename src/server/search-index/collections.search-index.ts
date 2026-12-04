@@ -1,3 +1,4 @@
+import { songsHiddenSql } from '~/server/services/song-visibility-sql';
 import { Prisma } from '@prisma/client';
 import { updateDocs } from '~/server/meilisearch/client';
 import { getOrCreateIndex, onSearchIndexDocumentsCleanup } from '~/server/meilisearch/util';
@@ -13,11 +14,12 @@ import type {
   CosmeticSource,
   CosmeticType,
 } from '~/shared/utils/prisma/enums';
-import { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import type { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
 import { COLLECTIONS_SEARCH_INDEX } from '~/server/common/constants';
 import { collectionsFilterableAttributes } from '~/server/search-index/filterable-attributes';
 import { collectionsSortableAttributes } from '~/server/search-index/sortable-attributes';
 import { isDefined } from '~/utils/type-guards';
+import { COLLECTION_SEARCH_ELIGIBLE } from '~/server/search-index/collection-search-eligibility';
 import { uniqBy } from 'lodash-es';
 import { tagIdsForImagesCache } from '~/server/redis/caches';
 import { getServableProfilePictures } from '~/server/services/profile-picture.sql';
@@ -114,9 +116,9 @@ type CollectionForSearchIndex = {
   };
   user: {
     id: number;
-    image: string | null;
     username: string | null;
     deletedAt: Date | null;
+    image: null;
     profilePictureId: number | null;
   };
   cosmetics: {
@@ -137,14 +139,6 @@ type CollectionImageRaw = {
   image: ImageProps | null;
   src: string | null;
 };
-
-const WHERE = [
-  Prisma.sql`c."userId" != -1`,
-  Prisma.sql`c.read = ${CollectionReadConfiguration.Public}::"CollectionReadConfiguration"`,
-  // Don't index empty collections:
-  Prisma.sql`EXISTS (SELECT 1 FROM "CollectionItem" ci WHERE ci."collectionId" = c.id)`,
-  Prisma.sql`c."availability" != 'Unsearchable'::"Availability"`,
-];
 
 /**
  * What `pullData` hands `transformData`. Declared so `pullData` can be annotated with
@@ -170,22 +164,19 @@ export const transformData = async ({
   profilePictures,
   disqualifiedIds,
 }: CollectionPullData) => {
+  const tagIdsOf = (imageId: number) =>
+    tags.filter((t) => t.imageId === imageId).map((t) => t.tagId);
+
   const records = collections
     .map(({ cosmetics, user, image, ...collection }) => {
       const collectionImage = image
-        ? {
-            ...image,
-            tags: tags.filter((t) => t.imageId === image.id).map((t) => ({ id: t.tagId })),
-          }
+        ? { ...image, tags: tagIdsOf(image.id).map((id) => ({ id })) }
         : null;
       const collectionImages = itemImages.filter((i) => i.id === collection.id);
       const images = collectionImages
         .map((i) => i.image)
         .filter(isDefined)
-        .map((i) => ({
-          ...i,
-          tags: tags.filter((t) => t.imageId === i.id).map((t) => ({ id: t.tagId })),
-        }));
+        .map((i) => ({ ...i, tags: tagIdsOf(i.id).map((id) => ({ id })) }));
       const profilePicture = profilePictures.find((p) => p.id === user.profilePictureId) ?? null;
 
       return {
@@ -217,7 +208,7 @@ export const pullData = async (
 ): Promise<CollectionPullData> => {
   logger(`PullData :: Pulling data for batch: ${batch}`);
   const where = [
-    ...WHERE,
+    ...COLLECTION_SEARCH_ELIGIBLE,
     batch.type === 'update' ? Prisma.sql`c.id IN (${Prisma.join(batch.ids)})` : undefined,
     batch.type === 'new'
       ? Prisma.sql`c.id >= ${batch.startId} AND c.id <= ${batch.endId}`
@@ -249,7 +240,7 @@ export const pullData = async (
         'id', u.id,
         'username', u.username,
         'deletedAt', u."deletedAt",
-        'image', u.image,
+        'image', NULL,
         'profilePictureId', u."profilePictureId"
       ) user
     FROM "User" u
@@ -290,6 +281,8 @@ export const pullData = async (
         collectionOwnerId: Prisma.sql`t."userId"`,
       }),
     })}
+      -- A song cover falls through to the item covers: the index is read by everyone.
+      AND ${songsHiddenSql({ music: false })!}
   ), metrics as MATERIALIZED (
     SELECT
       cm."collectionId",
@@ -331,6 +324,8 @@ export const pullData = async (
       collectionIds: collectionsNeedingImages,
       itemsPerCollection: 10,
       imageSql: collectionIndexImageSql,
+      // The index is read by everyone: no song is a cover in it.
+      songsHidden: songsHiddenSql({ music: false }),
     })}`;
   }
 
@@ -390,7 +385,7 @@ export const collectionsSearchIndex = createSearchIndexUpdateProcessor({
   setup: onIndexSetup,
   prepareBatches: async ({ db, logger }, lastUpdatedAt) => {
     const where = [
-      ...WHERE,
+      ...COLLECTION_SEARCH_ELIGIBLE,
       lastUpdatedAt ? Prisma.sql`c."createdAt" >= ${lastUpdatedAt}` : undefined,
     ].filter(isDefined);
 

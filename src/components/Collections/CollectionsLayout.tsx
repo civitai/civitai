@@ -23,13 +23,25 @@ import {
 } from '@tabler/icons-react';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { useEffect, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
 import classes from './CollectionsLayout.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
-const CollectionEditModal = dynamic(() => import('~/components/Collections/CollectionEditModal'));
+function CreateCollectionButton() {
+  return (
+    <Button
+      onClick={() => {
+        openDialog(() => import('~/components/Collections/CollectionEditModal'));
+      }}
+      variant="subtle"
+      size="compact-sm"
+      rightSection={<IconPlus size={14} />}
+    >
+      Create
+    </Button>
+  );
+}
 
 const MyCollectionsDrawer = ({ autoOpen = false }: { autoOpen?: boolean }) => {
   const [drawerOpen, { open, close, toggle }] = useDisclosure();
@@ -67,6 +79,7 @@ const MyCollectionsDrawer = ({ autoOpen = false }: { autoOpen?: boolean }) => {
               Collections
             </Text>
             <CollectionInvitesButton />
+            <CreateCollectionButton />
           </Group>
         }
         classNames={{ header: classes.drawerHeader, body: 'px-0' }}
@@ -154,18 +167,7 @@ const CollectionsLayout = ({
                   <Text fw={500}>Collections</Text>
                   <Group gap={4} wrap="nowrap">
                     <CollectionInvitesButton />
-                    <Button
-                      onClick={() => {
-                        dialogStore.trigger({
-                          component: CollectionEditModal,
-                        });
-                      }}
-                      variant="subtle"
-                      size="compact-sm"
-                      rightSection={<IconPlus size={14} />}
-                    >
-                      Create
-                    </Button>
+                    <CreateCollectionButton />
                   </Group>
                 </Group>
               </Card.Section>

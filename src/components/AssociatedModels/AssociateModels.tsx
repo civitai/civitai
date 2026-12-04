@@ -7,7 +7,7 @@ import type { AssociationType } from '~/shared/utils/prisma/enums';
 import { IconGripVertical, IconTrash, IconUser } from '@tabler/icons-react';
 import { isEqual } from 'lodash-es';
 import { forwardRef, useEffect, useState } from 'react';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import type { AssociatedResourceModel } from '~/server/selectors/model.selector';
 import type { ModelGetAssociatedResourcesSimple } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -281,8 +281,8 @@ export function AssociateModels({
                   <SortableItem
                     key={association.item.id}
                     id={association.item.id}
-                    cursor="grab"
                     disabled={!canEdit}
+                    withHandle
                   >
                     <Card
                       withBorder
@@ -298,10 +298,16 @@ export function AssociateModels({
                     >
                       <Group justify="space-between" wrap="nowrap">
                         <Group align="center" gap="xs" wrap="nowrap">
-                          <IconGripVertical
-                            size={20}
-                            className="shrink-0 text-gray-6 dark:text-dark-2"
-                          />
+                          <SortableItemHandle
+                            label={`Reorder ${
+                              'name' in association.item
+                                ? association.item.name
+                                : association.item.title
+                            }`}
+                            className="-m-1 p-1"
+                          >
+                            <IconGripVertical size={20} className="text-gray-6 dark:text-dark-2" />
+                          </SortableItemHandle>
                           <Stack gap={4}>
                             <Text size="md" lineClamp={2}>
                               {'name' in association.item

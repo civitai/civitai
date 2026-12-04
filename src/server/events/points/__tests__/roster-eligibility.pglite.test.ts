@@ -29,7 +29,7 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TABLE "User" (
       id int PRIMARY KEY, settings jsonb, "bannedAt" timestamptz, "deletedAt" timestamptz,
-      "excludeFromLeaderboards" boolean NOT NULL DEFAULT false, flags int NOT NULL DEFAULT 0
+      "excludeFromLeaderboards" boolean NOT NULL DEFAULT false, flags int NOT NULL DEFAULT 0, meta jsonb
     );
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type text, data jsonb);
     CREATE TABLE "UserCosmetic" (
@@ -60,5 +60,20 @@ describe('roster eligibility', () => {
       [LEADERBOARD_ONLY]: true,
       [EXCLUDED]: false,
     });
+  });
+
+  it('excludes a participation-banned account', async () => {
+    const raw = pgliteRaw(db);
+    await db.query(
+      `UPDATE "User" SET meta = '{"contestBanDetails":{"bannedAt":"2026-11-28T00:00:00.000Z"}}' WHERE id = ${PLAIN}`
+    );
+    try {
+      const [state] = await loadRosterMemberStates(EVENT, [PLAIN], {
+        $queryRaw: raw.queryRaw,
+      } as never);
+      expect(state.eligible).toBe(false);
+    } finally {
+      await db.query(`UPDATE "User" SET meta = NULL`);
+    }
   });
 });

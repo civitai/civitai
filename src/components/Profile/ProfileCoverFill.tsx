@@ -1,0 +1,31 @@
+import type { MediaType } from '~/shared/utils/prisma/enums';
+import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+
+type CoverImage = {
+  id: number;
+  url: string;
+  name?: string | null;
+  type: MediaType;
+  width?: number | null;
+};
+
+/** The redesign cover: fills its box, cropping a cover wider than it rather than leaving bands. */
+export function ProfileCoverFill({ image }: { image: CoverImage }) {
+  return (
+    // EdgeVideo ignores className, so the fill goes through style and wrapperProps.
+    // transform-none undoes the `.coverImage > div` centring translate.
+    <div className="absolute inset-0 transform-none">
+      <EdgeMedia
+        src={image.url}
+        name={image.name ?? image.id.toString()}
+        alt={image.name ?? undefined}
+        type={image.type}
+        width={Math.min(image.width ?? 1920, 1920)}
+        // EdgeMedia caps the media at its requested width with an inline max-width; lift it so the
+        // cover still spans the column on screens wider than that.
+        style={{ width: '100%', height: '100%', maxWidth: 'none', objectFit: 'cover' }}
+        wrapperProps={{ className: 'size-full' }}
+      />
+    </div>
+  );
+}

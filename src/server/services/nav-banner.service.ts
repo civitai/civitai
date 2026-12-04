@@ -64,7 +64,7 @@ export async function getNavBanners({
           name: 'nav-banner',
           message: (e as Error).message,
           event: event.name,
-        }).catch(() => undefined);
+        });
         return null;
       }
     })
@@ -102,7 +102,7 @@ async function joinedOrNot(
       name: 'nav-banner-joined',
       message: (e as Error).message,
       event: event.name,
-    }).catch(() => undefined);
+    });
     return false;
   }
 }
@@ -117,6 +117,7 @@ function eventBanner(event: BannerEvent, banner: EventBannerCopy, joined = false
     cta: joined ? banner.joinedCta : banner.cta,
     image: banner.image ?? event.page?.heroImage,
     background: banner.background,
+    imageFade: banner.imageFade,
     dismissible: banner.dismissible ?? true,
     priority: banner.priority ?? 0,
     promo: eventPromo(event, banner),

@@ -32,10 +32,10 @@ import {
   upsertBuzzTip,
 } from '~/server/services/buzz.service';
 import { chargeWasDeclined, paymentOutcomeUnknown } from '~/server/services/buzz-keyed-charge';
+import { isBoughtBuzzBankable } from '~/server/services/creator-program.service';
 import { getEntityCollaborators } from '~/server/services/entity-collaborator.service';
 import { logToAxiom } from '~/server/logging/client';
 import { claimTipIdempotency } from '~/server/utils/block-tip-rate-limit';
-import { getImageById } from '~/server/services/image.service';
 import { createNotification } from '~/server/services/notification.service';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { updateEntityMetric } from '~/server/utils/metric-helpers';
@@ -47,6 +47,7 @@ import {
   throwInsufficientFundsError,
 } from '../utils/errorHandling';
 import { DEFAULT_PAGE_SIZE } from '../utils/pagination-helpers';
+import { memorializedAmong } from '~/server/services/memorial.service';
 
 export function getUserAccountHandler({ ctx }: { ctx: ProtectedContext }) {
   try {
@@ -101,6 +102,7 @@ export async function getUserTransactionsMultiHandler({
       ...input,
       limit: input.limit ?? DEFAULT_PAGE_SIZE,
       accountId: ctx.user.id,
+      boughtBankable: isBoughtBuzzBankable(),
     });
   } catch (error) {
     throw getTRPCErrorFromUnknown(error);
@@ -200,8 +202,17 @@ export async function createBuzzTipTransactionHandler({
     if ((entityType === 'Post' || entityType === 'Image') && entityId) {
       // May have contributros, check this...
       const collaboratorEntityType = EntityType.Post; // For the time being, only this is supported.
-      const collaboratorEntityId =
-        entityType === 'Post' ? entityId : (await getImageById({ id: entityId }))?.postId;
+      let image: { postId: number | null; poi: boolean } | null = null;
+      if (entityType === 'Image') {
+        // primary: a check guarding a write; a just-flagged POI image must not be tippable.
+        image = await dbWrite.image.findUnique({
+          where: { id: entityId },
+          select: { postId: true, poi: true },
+        });
+      }
+      // Same rule as the image reaction bars, which hide the tip on a POI image.
+      if (image?.poi) throw throwBadRequestError('This image cannot receive tips');
+      const collaboratorEntityId = entityType === 'Post' ? entityId : image?.postId;
 
       if (collaboratorEntityId && collaboratorEntityType) {
         const collaborators = await getEntityCollaborators({
@@ -233,6 +244,11 @@ export async function createBuzzTipTransactionHandler({
       if (bannedUsers.length > 0) {
         throw throwBadRequestError('One or more target users are banned');
       }
+
+      if ((await memorializedAmong(targetUserIds)).size)
+        throw throwBadRequestError(
+          'One or more target users are memorialized and cannot receive tips.'
+        );
     }
 
     const amount = Math.floor(input.amount / targetUserIds.length);
@@ -251,10 +267,10 @@ export async function createBuzzTipTransactionHandler({
     // key is charset-restricted (`^[A-Za-z0-9_-]{1,64}$`) at the endpoint, and both
     // `fromUserId` and `toAccountId` are numeric, so `block-tip:${fromUserId}:${key}`
     // is delimiter-injective — no two distinct (user, key, target) triples collide.
-    // Absent key → the original per-call `crypto.randomUUID()` (no dedup), byte-identical to today.
-    // The on-site key is a uuid (schema-checked) under its own `tip:` namespace, after the numeric
-    // user id, so no user's id can name another's. The amount and entity that follow only separate
-    // one user's tips under one key.
+    // The on-site key (`inputKey`) is a uuid (schema-checked) under its own `tip:` namespace, after
+    // the numeric user id, so no user's id can name another's. The amount and entity that follow
+    // only separate one user's tips under one key. No key → a new `crypto.randomUUID()` per call
+    // (no dedup).
     const keyed = !!(idempotencyKey ?? inputKey);
     const sharedId = idempotencyKey
       ? `block-tip:${ctx.user.id}:${idempotencyKey}`
@@ -286,12 +302,8 @@ export async function createBuzzTipTransactionHandler({
     // Looked up BEFORE the balance check: a leg that already moved spent the balance this check
     // reads, and refusing its retry as "insufficient funds" tells the client to start a new tip.
     //
-    // No lock and no transaction here. A leg found here was moved by an earlier request and is
-    // never recorded again (`upsertBuzzTip` adds to a running total, and nothing records which
-    // request recorded a leg). The batch answer alone cannot decide who records the rest: a
-    // second request whose lookup ran before the first one committed can be answered with the
-    // first one's legs as successes. So, with a key, only the request that wins the record claim
-    // below writes the tip record, notification and metric.
+    // Invariant: the tip record, notification and metric fire only for legs this call moved, and,
+    // with a key, only from the request that wins the tip-record claim below.
     const alreadyMoved = new Set<string>();
     if (keyed) {
       const existing = await Promise.all(
@@ -476,7 +488,7 @@ async function claimTipRecord(userId: number, sharedId: string) {
       userId,
       sharedId,
       error: error instanceof Error ? error.message : String(error),
-    }).catch(() => undefined);
+    });
     return true;
   }
 }

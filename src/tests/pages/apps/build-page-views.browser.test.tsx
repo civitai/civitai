@@ -11,8 +11,10 @@ import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
  * matrix (`src/tests/pages/apps/build-page.test.ts`) cannot see. The workspace, the build body and
  * the layout are stand-ins; what is under test is which of them the PAGE mounts, for whom.
  *
- * 🔴 The author switch exists because `/apps/mine` and `/apps/assistant` both 301 here: an author
- * in the assistant view whose app list had no switch would have no route to it at all.
+ * 🔴 The author's route to their app list exists because `/apps/mine` and `/apps/assistant` both
+ * 301 here: an author in the assistant view with no link to it would have no route to it at all.
+ * The link is "All builds" in the workspace's app switcher, so the page's half is handing the
+ * workspace `allBuildsHref`.
  */
 
 const mocks = vi.hoisted(() => {
@@ -46,21 +48,37 @@ vi.mock('~/components/AppLayout/AppLayout', () => ({
 vi.mock('~/components/Apps/AppAssistant/AppAssistantWorkspace', async () => {
   await mocks.workspaceImport;
   return {
-    AppAssistantWorkspace: (props: { sandboxUrl: string | null; remoteRunner?: boolean }) => (
+    AppAssistantWorkspace: (props: {
+      sandboxUrl: string | null;
+      remoteRunner?: boolean;
+      allBuildsHref?: string;
+    }) => (
       <div
         data-testid="workspace"
         data-sandbox={props.sandboxUrl ?? ''}
         data-remote={String(!!props.remoteRunner)}
+        data-all-builds={props.allBuildsHref ?? ''}
       />
     ),
   };
 });
 vi.mock('~/components/Apps/AppsBuildBody', () => ({
   AppsBuildBody: () => <div data-testid="build-body" />,
+  AppsBuildRequestView: () => <div data-testid="request-view" />,
 }));
 vi.mock('~/components/Apps/AppsPageLayout', () => ({
-  AppsPageLayout: ({ actions, children }: { actions?: ReactNode; children: ReactNode }) => (
-    <div>
+  AppsPageLayout: ({
+    title,
+    actions,
+    workspace,
+    children,
+  }: {
+    title?: ReactNode;
+    actions?: ReactNode;
+    workspace?: boolean;
+    children: ReactNode;
+  }) => (
+    <div data-testid="layout" data-title={String(title ?? '')} data-workspace={String(!!workspace)}>
       <div data-testid="actions">{actions}</div>
       {children}
     </div>
@@ -76,6 +94,7 @@ const ASSISTANT = {
   subagents: false,
   remoteRunner: true,
   hibernate: false,
+  workOnApp: false,
 };
 const MEMBER = { id: 12, isModerator: false };
 const MODERATOR = { id: 2, isModerator: true };
@@ -126,6 +145,13 @@ describe('/apps/build — which view the page mounts', () => {
     workspaceLoaded = true;
   });
 
+  test('🔴 the request view mounts the request view in the layout, and no build body', async () => {
+    await renderPage({ mode: 'request' });
+    await expect.element(page.getByTestId('request-view')).toBeInTheDocument();
+    expect(seen('build-body')).toBe(0);
+    expect(seen('workspace')).toBe(0);
+  });
+
   test('the build view mounts the build body and never the workspace', async () => {
     await renderPage({ mode: 'build' });
     expect(seen('build-body')).toBe(1);
@@ -141,21 +167,47 @@ describe('/apps/build — which view the page mounts', () => {
     expect(seen('build-body')).toBe(0);
   });
 
-  test('a NON-author in the assistant view gets no "My builds" switch, and ?view=apps does nothing', async () => {
+  test('a NON-author in the assistant view gets no route to an app list, and ?view=apps does nothing', async () => {
     (Router as unknown as { query: Record<string, string> }).query = { view: 'apps' };
     await renderPage(ASSISTANT);
     expect(seen('workspace')).toBe(1);
-    expect(seen('apps-build-show-apps')).toBe(0);
+    await expect.element(page.getByTestId('workspace')).toHaveAttribute('data-all-builds', '');
     expect(seen('build-body')).toBe(0);
   });
 
-  test('🔴 an author in the assistant view can reach their app list', async () => {
+  /**
+   * 🔴 The app list is reached through the workspace's app switcher ("All builds"), so the page
+   * hands the workspace its href, and the header carries no separate "My builds" button: one
+   * control picks or manages apps.
+   */
+  test('🔴 an author in the assistant view can reach their app list, through the app switcher', async () => {
     mocks.flags = { appBlocksAuthor: true };
     await renderPage(ASSISTANT);
     await expect
-      .element(page.getByTestId('apps-build-show-apps'))
-      .toHaveAttribute('href', '/apps/build?view=apps');
-    expect(seen('workspace')).toBe(1);
+      .element(page.getByTestId('workspace'))
+      .toHaveAttribute('data-all-builds', '/apps/build?view=apps');
+    // No standalone header button: the actions slot is empty, by role and by name.
+    expect(page.getByTestId('actions').element().childElementCount).toBe(0);
+    expect(page.getByRole('link', { name: 'My builds' }).elements()).toHaveLength(0);
+    expect(page.getByRole('button', { name: 'My builds' }).elements()).toHaveLength(0);
+  });
+
+  /**
+   * 🔴 The assistant view asks the layout for its `workspace` form (the title row's slot for the
+   * app switcher; on a phone, no subtitle and a tight gap), and the list view does not. What that
+   * form looks like on a phone is measured in `AppAssistantWorkspace.geometry.test.tsx`.
+   */
+  test('🔴 the assistant view uses the workspace layout titled Build; the list view does not', async () => {
+    mocks.flags = { appBlocksAuthor: true };
+    await renderPage(ASSISTANT);
+    await expect.element(page.getByTestId('layout')).toHaveAttribute('data-workspace', 'true');
+    await expect.element(page.getByTestId('layout')).toHaveAttribute('data-title', 'Build');
+
+    (Router as unknown as { query: Record<string, string> }).query = { view: 'apps' };
+    await renderPage(ASSISTANT);
+    await expect.element(page.getByTestId('build-body')).toBeInTheDocument();
+    const layouts = page.getByTestId('layout').elements();
+    expect(layouts.at(-1)!.getAttribute('data-workspace')).toBe('false');
   });
 
   /**

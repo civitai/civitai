@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
 import type * as EngineRegistry from '~/server/games/daily-challenge/challenge-engine-registry';
 import type * as ChallengeHelpers from '~/server/games/daily-challenge/challenge-helpers';
 import type * as DailyChallengeUtils from '~/server/games/daily-challenge/daily-challenge.utils';
@@ -90,11 +91,15 @@ function tick({
   pendingReview,
   sampled = [],
   pending = [],
+  mayLeaveSite = () => true,
 }: {
   pendingReview?: Record<string, number>;
   sampled?: ReturnType<typeof entry>[];
-  pending?: ReturnType<typeof entry>[];
+  pending?: (ReturnType<typeof entry> & { mayLeaveSite?: boolean })[];
+  /** The primary's answer when the job checks an image again before a send; nth counts from 1. */
+  mayLeaveSite?: (imageId: number, nth: number) => boolean;
 }) {
+  const checks = new Map<number, number>();
   mockGetActiveChallenges.mockResolvedValue([
     { challengeId: 1, collectionId: 100, date: new Date(), theme: 't', modelVersionIds: [] },
   ]);
@@ -113,9 +118,23 @@ function tick({
       ];
     return [];
   }) as never);
-  vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: string[]) => {
-    const sql = strings.join('?');
-    if (sql.includes('"imageId" = ANY(')) return pending;
+  vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (
+    strings: string[] | { strings: string[]; values: unknown[] },
+    ...templateValues: unknown[]
+  ) => {
+    // The job's own reads are tagged templates; the image check passes a built Prisma.Sql.
+    const values = Array.isArray(strings) ? templateValues : strings.values;
+    const sql = (Array.isArray(strings) ? strings : strings.strings).join('?');
+    if (sql.includes('"imageId" = ANY('))
+      return pending.map((row) => ({ mayLeaveSite: true, ...row }));
+    if (sql.includes('SELECT i.id FROM "Image" i')) {
+      const [ids] = values as [number[]];
+      return ids.flatMap((id) => {
+        const nth = (checks.get(id) ?? 0) + 1;
+        checks.set(id, nth);
+        return mayLeaveSite(id, nth) ? [{ id }] : [];
+      });
+    }
     if (sql.includes('ci."tagId" IS NULL')) return sampled;
     if (sql.includes('AS "exists"')) return [{ exists: false }];
     return [];
@@ -202,12 +221,122 @@ describe('reviewEntries — owed reviews', () => {
   });
 });
 
+describe('reviewEntries — images that may not leave Civitai', () => {
+  it('keeps an owed entry owed, attempts untouched, until its image may leave', async () => {
+    tick({ pendingReview: { '7': 1 }, pending: [{ ...entry(7), mayLeaveSite: false }] });
+    mockGenerateReview.mockResolvedValue(review);
+
+    await reviewEntries();
+
+    expect(mockGenerateReview).not.toHaveBeenCalled();
+    const held = metadataWrite();
+    expect(held).toEqual({ resolved: [], retry: { '7': 1 } });
+
+    vi.clearAllMocks();
+    tick({ pendingReview: held.retry, pending: [entry(7)] });
+
+    await reviewEntries();
+
+    expect(mockWriteJudgeComment).toHaveBeenCalledWith(expect.objectContaining({ imageId: 7 }));
+    expect(metadataWrite()).toEqual({ resolved: ['7'], retry: {} });
+  });
+
+  it('withholds an entry blocked after it was selected without holding back the rest', async () => {
+    tick({
+      pendingReview: { '7': MAX_PENDING_REVIEW_ATTEMPTS - 1 },
+      pending: [entry(7)],
+      sampled: [entry(8)],
+      mayLeaveSite: (imageId) => imageId !== 7,
+    });
+    mockGenerateReview.mockResolvedValue(review);
+
+    await reviewEntries();
+
+    expect(mockGenerateReview).toHaveBeenCalledTimes(1);
+    expect(mockWriteJudgeComment).toHaveBeenCalledTimes(1);
+    expect(mockWriteJudgeComment).toHaveBeenCalledWith(expect.objectContaining({ imageId: 8 }));
+    // A review succeeded this tick, so a counted failure would have dropped entry 7.
+    expect(metadataWrite()).toEqual({
+      resolved: [],
+      retry: { '7': MAX_PENDING_REVIEW_ATTEMPTS - 1 },
+    });
+  });
+
+  it('does not post a review for an image blocked while the model was reviewing it', async () => {
+    tick({
+      pendingReview: { '7': 0 },
+      pending: [entry(7)],
+      mayLeaveSite: (_, nth) => nth === 1,
+    });
+    mockGenerateReview.mockResolvedValue(review);
+
+    await reviewEntries();
+
+    expect(mockGenerateReview).toHaveBeenCalledTimes(1);
+    expect(mockWriteJudgeComment).not.toHaveBeenCalled();
+    expect(metadataWrite()).toEqual({ resolved: [], retry: { '7': 0 } });
+  });
+
+  it('sends nothing when the image check itself fails', async () => {
+    tick({ pendingReview: { '7': 0 }, pending: [entry(7)] });
+    const answer = vi.mocked(dbMock.dbWrite.$queryRaw).getMockImplementation() as (
+      ...args: unknown[]
+    ) => unknown;
+    vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(((query: unknown, ...rest: unknown[]) =>
+      !Array.isArray(query) && String((query as { strings: string[] }).strings).includes('i.id')
+        ? Promise.reject(new Error('primary unavailable'))
+        : answer(query, ...rest)) as never);
+    mockGenerateReview.mockResolvedValue(review);
+
+    await reviewEntries();
+
+    expect(mockGenerateReview).not.toHaveBeenCalled();
+    expect(metadataWrite()).toEqual({ resolved: [], retry: { '7': 0 } });
+  });
+
+  it('does not owe a review to a withheld entry of a free challenge (not retried)', async () => {
+    tick({ sampled: [entry(1)], mayLeaveSite: () => false });
+    mockGenerateReview.mockResolvedValue(review);
+
+    await reviewEntries();
+
+    expect(mockGenerateReview).not.toHaveBeenCalled();
+    expect(metadataWrite()).toEqual({ resolved: [], retry: {} });
+  });
+
+  // A blocked entry drawn into the sample takes a review slot and its entrant's per-user turn,
+  // so a clean entry goes unjudged that tick: the sampled and requested reads skip it up front.
+  it.each<[string, (sql: string, values: unknown[]) => boolean]>([
+    ['sampled', (sql) => sql.includes('ci."tagId" IS NULL')],
+    // The requested read is the one keyed on the review-me tag (12 in the config above).
+    [
+      'requested',
+      (sql, values) => /ci\."tagId" = \?\s+AND u\."bannedAt"/.test(sql) && values.includes(12),
+    ],
+  ])('draws %s entries only from images that may leave Civitai', async (_, isRead) => {
+    tick({});
+
+    await reviewEntries();
+
+    const rule = imageMayLeaveSiteSql().text;
+    const calls = vi.mocked(dbMock.dbWrite.$queryRaw).mock.calls as unknown as unknown[][];
+    const reads = calls.filter(
+      ([strings, ...values]) =>
+        Array.isArray(strings) && isRead((strings as string[]).join('?'), values)
+    );
+    expect(reads).toHaveLength(1);
+    const [, ...values] = reads[0] as unknown as [string[], ...unknown[]];
+    expect(values.some((value) => (value as { text?: string })?.text === rule)).toBe(true);
+  });
+});
+
 describe('settlePendingReview', () => {
   it(`drops an entry on its ${MAX_PENDING_REVIEW_ATTEMPTS}th counted failure`, () => {
     const settled = settlePendingReview({
       pending: { '1': MAX_PENDING_REVIEW_ATTEMPTS - 1, '2': 0 },
       failed: new Set([1, 2]),
       deferred: new Set(),
+      withheld: new Set(),
       succeeded: 1,
     });
 

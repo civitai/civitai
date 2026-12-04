@@ -217,9 +217,18 @@ describe('prepare-bounties auto-award', () => {
         'WHERE own."bountyId" = ? AND own."userId" = be."userId" ' +
         'AND own.currency = ?::"Currency" AND own."awardedToId" IS NULL ) ' +
         'AND be."userId" IS DISTINCT FROM ? ' +
-        'AND NOT (be.id = ANY(?::int[])) GROUP BY'
+        'AND NOT (be.id = ANY(?::int[])) AND NOT EXISTS ('
     );
-    expect(values).toEqual(['BUZZ', BOUNTY_ID, BOUNTY_ID, 'BUZZ', OWNER_ID, []]);
+    expect(values).toEqual([
+      'BUZZ',
+      BOUNTY_ID,
+      BOUNTY_ID,
+      'BUZZ',
+      OWNER_ID,
+      [],
+      OWNER_ID,
+      OWNER_ID,
+    ]);
   });
 
   it('refunds supporters when the winner query returns no entry', async () => {
@@ -241,13 +250,13 @@ describe('prepare-bounties auto-award', () => {
     );
   });
 
-  it('logs an award whose payout did not settle, for the retry job to pay', async () => {
+  it('carries on when an award payout did not settle, leaving it for the retry job', async () => {
     mockSettle.mockResolvedValueOnce(false);
-    await runPrepareBounties();
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ bountyId: BOUNTY_ID }) }),
-      'webhooks'
-    );
+    await expect(runPrepareBounties()).resolves.toBeUndefined();
+    expect(
+      executedStatements.some((sql) => sql.includes('"complete" = true, "payoutRecordedAt"'))
+    ).toBe(true);
+    expect(mockSettle).toHaveBeenCalledExactlyOnceWith(BOUNTY_ID, { firstAttempt: true });
   });
 
   it('writes the award under the payout lock, before any Buzz moves', async () => {

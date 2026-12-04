@@ -8,6 +8,7 @@ import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { getBuzzCurrencyConfig } from '~/shared/constants/currency.constants';
 import { CRUCIBLE_NO_DESCRIPTION } from '~/utils/crucible-helpers';
+import { crucibleDescriptionToPlainText } from '~/components/Crucible/crucible-description-markdown';
 
 /**
  * FeaturedCrucibleHero - Large hero card for featured/promoted crucible
@@ -118,7 +119,8 @@ function FeaturedCrucibleHeroContent({ featured }: { featured: FeaturedCrucibleD
               fs={featured.description ? undefined : 'italic'}
               className="leading-relaxed"
             >
-              {featured.description || CRUCIBLE_NO_DESCRIPTION}
+              {(featured.description && crucibleDescriptionToPlainText(featured.description)) ||
+                CRUCIBLE_NO_DESCRIPTION}
             </Text>
           </div>
 

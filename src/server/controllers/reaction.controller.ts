@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { TRPCError } from '@trpc/server';
 import type { EntityMetric_MetricType_Type, ReviewReactions } from '~/shared/utils/prisma/enums';
 import { NotificationCategory } from '~/server/common/enums';
 import type { ProtectedContext } from '~/server/createContext';
@@ -17,7 +18,12 @@ import { isReactionAllowedForEntity } from '~/server/schema/reaction.schema';
 import { getContestsFromEntity } from '~/server/services/collection.service';
 import { getMetricExcludedUserIds } from '~/server/services/metric-excluded-users.service';
 import { createNotification } from '~/server/services/notification.service';
-import { handleLogError, throwBadRequestError, throwDbError } from '~/server/utils/errorHandling';
+import {
+  handleLogError,
+  throwBadRequestError,
+  throwDbError,
+  throwNotFoundError,
+} from '~/server/utils/errorHandling';
 import { updateEntityMetric } from '~/server/utils/metric-helpers';
 import {
   getNsfwLevelDeprecatedReverseMapping,
@@ -37,8 +43,12 @@ import { toggleReaction } from './../services/reaction.service';
 import type { EventPointGrant } from '~/server/events/points/award';
 import { loadEvents } from '~/server/events/load-events';
 import { hasEntityAccess } from '~/server/services/common.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
+import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { assertCommentActionable } from '~/server/controllers/commentv3.controller';
-
+import { getJudgingCrucibleIdsForImage } from '~/server/services/crucible.service';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 /**
  * The exact payload `Tracker.reaction` accepts.
  *
@@ -231,9 +241,37 @@ export const toggleReactionHandler = async ({
       );
     }
 
-    if (input.entityType === 'comment') await assertCommentActionable(input.entityId, ctx);
+    if (input.entityType === 'comment') {
+      const comment = await assertCommentActionable(input.entityId, ctx);
+      // Feature Pages comments take no reactions.
+      if (comment?.entityType === 'featurePage') throw throwNotFoundError('Comment not found');
+    }
 
     if (input.entityType === 'image') {
+      const viewer = {
+        id: input.entityId,
+        userId: ownerOrModeratorViewer(ctx)?.id,
+        isModerator: actsAsModerator(ctx),
+        music: !!ctx.features?.music,
+      };
+      await assertImageVisibleToViewer(viewer).catch(async (error: unknown) => {
+        const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';
+        if (!hidden) throw error;
+        // A reaction the user already holds stays removable on an image hidden from them since.
+        if (await holdsReaction({ ...input, userId: ctx.user.id })) return;
+        // A crucible entry made from a draft post is scheduled to publish at the crucible's end;
+        // its judges react to it before then.
+        if (!ctx.features?.crucible) throw error;
+        const judgingCrucibleIds = await getJudgingCrucibleIdsForImage({
+          imageId: input.entityId,
+          viewerId: ctx.user.id,
+          isModerator: ctx.user.isModerator,
+          asModerator: actsAsModerator(ctx),
+          isGreen: !!ctx.features?.isGreen,
+        });
+        if (!judgingCrucibleIds.length) throw error;
+        await assertImageVisibleToViewer({ ...viewer, judgingCrucibleIds });
+      });
       // We are only doing this for image contests for now. Because the user
       // gets an instant feedback, this shouldn't have too bad an impact if any at all.
       const contests = await getContestsFromEntity({
@@ -254,6 +292,20 @@ export const toggleReactionHandler = async ({
       }
     }
 
+    // A scheduled post is not live yet, so it takes no reactions before it publishes.
+    if (input.entityType === 'post') {
+      await assertPostVisibleToViewer({
+        id: input.entityId,
+        user: ctx.user,
+        views: credentialViews(ctx),
+      }).catch(async (error: unknown) => {
+        const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';
+        if (!hidden) throw error;
+        if (await holdsReaction({ ...input, userId: ctx.user.id })) return;
+        throw error;
+      });
+    }
+
     // I worry a bit this may increase DB load, but it's a necessary check now that we opened
     // the door for private models.
     const checkAccess = ['image', 'post'];
@@ -270,7 +322,7 @@ export const toggleReactionHandler = async ({
       if (entityId) {
         const [access] = await hasEntityAccess({
           userId: ctx.user.id,
-          isModerator: ctx.user.isModerator,
+          isModerator: actsAsModerator(ctx),
           entityType: 'Post',
           entityIds: [entityId],
         });
@@ -284,7 +336,7 @@ export const toggleReactionHandler = async ({
     const result = await toggleReaction({
       ...input,
       userId: ctx.user.id,
-      isModerator: ctx.user.isModerator,
+      isModerator: actsAsModerator(ctx),
       onEventPoints,
     });
     // Positive checks: 'noop' and 'ignored' wrote nothing, so they emit nothing.
@@ -467,7 +519,7 @@ export const createReactionNotification = async ({ entityType, entityId }: Toggl
           message: 'Could not find resource',
         },
         'notifications'
-      ).catch();
+      );
       return;
     }
 

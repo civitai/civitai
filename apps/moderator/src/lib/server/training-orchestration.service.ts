@@ -1,8 +1,7 @@
-import { sql } from 'kysely';
-import { dbRead } from '$lib/server/db';
 import { getClickhouse } from '$lib/server/clickhouse';
 import { clickhouseDate } from '$lib/server/clickhouse-date';
 import { utcMs } from '$lib/format';
+import { resolveModelVersions, type BaseModel } from '$lib/server/model-versions.queries';
 
 // A run whose Draft model was reaped at 30 days has no DB record, and the orchestrator flushes on the
 // same horizon — ClickHouse's copy is the only thing that outlives both.
@@ -87,13 +86,7 @@ export type RefundRow = {
   amount: number;
 };
 
-export type BaseModel = {
-  modelVersionId: number;
-  modelId: number;
-  modelName: string | null;
-  versionName: string | null;
-  baseModel: string | null;
-};
+export type { BaseModel };
 
 export type OrchestratorRun = {
   /** From `workflowSteps`; null when the run predates its retention window. */
@@ -372,7 +365,10 @@ export async function getTrainingOrchestration(
       workflowId: r.workflowId,
       amount: Number(r.amount),
     }));
-    const baseModels = await resolveBaseModels(
+    // `resourcesUsed` on a training job is the base checkpoint's modelVersionId: the only surviving
+    // answer to "what did they train on" once the run's own record is gone. Read last, and it cannot
+    // reject, so a failure never discards the status, epochs and refunds already in hand.
+    const baseModels = await resolveModelVersions(
       jobRows.filter((r) => TRAINING_JOB_TYPES.includes(r.jobType)).flatMap((r) => r.resources)
     );
 
@@ -384,34 +380,5 @@ export async function getTrainingOrchestration(
     };
   } catch {
     return { runs: {}, reachable: false, truncated: false, enrichedFrom: null };
-  }
-}
-
-/**
- * `resourcesUsed` on a training job is the base checkpoint's modelVersionId — the only surviving answer
- * to "what did they train on" once the run's own record is gone.
- *
- * Catches its own failure: it is the one Postgres read here and it runs last, so letting it reject
- * would discard the status, epochs and refund figures already in hand and report them as unreachable.
- */
-async function resolveBaseModels(ids: number[]): Promise<Map<number, BaseModel>> {
-  const unique = [...new Set(ids)];
-  if (!unique.length) return new Map();
-  try {
-    const rows = await dbRead
-      .selectFrom('ModelVersion as mv')
-      .innerJoin('Model as m', 'm.id', 'mv.modelId')
-      .select([
-        'mv.id as modelVersionId',
-        'm.id as modelId',
-        'm.name as modelName',
-        'mv.name as versionName',
-        sql<string | null>`mv."baseModel"`.as('baseModel'),
-      ])
-      .where('mv.id', 'in', unique)
-      .execute();
-    return new Map(rows.map((r) => [r.modelVersionId, r]));
-  } catch {
-    return new Map();
   }
 }

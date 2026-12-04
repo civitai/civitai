@@ -22,6 +22,7 @@ import { Tooltip } from '~/components/MantineOverlays';
 import {
   IconApps,
   IconArrowLeft,
+  IconBrandGithub,
   IconBug,
   IconCategory,
   IconClock,
@@ -49,6 +50,11 @@ import {
 import { APPS_STORE_HREF } from '~/shared/constants/apps-routes.constants';
 import { ACTION_GLYPH_ICONS, detailActionGlyph } from '~/components/Apps/appListingActionGlyph';
 import { BlockScopeList } from '~/components/Apps/BlockScopeList';
+import {
+  ListingCoverVideo,
+  showsCoverVideo,
+  useListingCoverMotion,
+} from '~/components/Apps/ListingCoverMedia';
 import { ListingPermissionsDisclosure } from '~/components/Apps/ListingPermissionsDisclosure';
 import { blockScopePermissions } from '~/components/Apps/listingPermissions';
 import {
@@ -106,6 +112,7 @@ import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { ListingForkAttribution } from '~/components/Apps/ListingForkAttribution';
 import { ListingForksSection } from '~/components/Apps/ListingForksSection';
 import { ListingForkButton } from '~/components/Apps/ForkAppAction';
+import { WorkOnAppButton, useWorkGate, useWorkTarget } from '~/components/Apps/WorkOnAppAction';
 import { IconBadge } from '~/components/IconBadge/IconBadge';
 import { StatHoverCard } from '~/components/Stats/StatHoverCard';
 import {
@@ -247,14 +254,18 @@ const COVER_HEIGHT = { base: 220, sm: 340 };
  * diverge the banner from the button it is meant to mirror. Pinned, against a
  * positive control, in `AppListingDetailBody.browser.test.tsx`.
  */
-function HeroCover({
+/** Exported for its component test (the motion gating); the page renders it inside `AppListingDetailBody`. */
+export function HeroCover({
   coverUrl,
+  coverVideoUrl = null,
   category,
   name,
   slug,
   launchHref = null,
 }: {
   coverUrl: string | null;
+  /** A video cover's playable rendition; `coverUrl` is then its still. */
+  coverVideoUrl?: string | null;
   category: string | null;
   name: string;
   slug: string;
@@ -262,33 +273,52 @@ function HeroCover({
   launchHref?: string | null;
 }) {
   const [broken, setBroken] = useState(false);
+  // The app's own page loops a video cover, muted — unless the viewer turned autoplay off or
+  // prefers reduced motion, in which case it is its still, exactly like an image cover.
+  const motion = useListingCoverMotion();
   const PlaceholderIcon = category ? categoryIcon(category) : IconApps;
-  const art =
-    coverUrl && !broken ? (
-      <Image
-        src={coverUrl}
-        alt={`${name} cover image`}
-        h={COVER_HEIGHT}
-        fit="cover"
-        radius="md"
-        onError={() => setBroken(true)}
+  // The app's own page loops its cover, so it is armed from the start.
+  const art = showsCoverVideo({ coverUrl, coverVideoUrl, broken, motion, armed: true }) ? (
+    <Box
+      h={COVER_HEIGHT}
+      style={{
+        position: 'relative',
+        overflow: 'hidden',
+        borderRadius: 'var(--mantine-radius-md)',
+      }}
+    >
+      <ListingCoverVideo
+        videoUrl={coverVideoUrl as string}
+        posterUrl={coverUrl}
+        active
+        testId="apps-listing-hero-cover-video"
       />
-    ) : (
-      // Per-app SEEDED gradient — same seed/stops as the generated cover SVG and
-      // the store card, so one listing reads as one identity across every surface.
-      <Box
-        aria-hidden
-        h={COVER_HEIGHT}
-        className="flex items-center justify-center"
-        data-listing-cover-placeholder=""
-        style={{
-          borderRadius: 'var(--mantine-radius-md)',
-          background: listingPlaceholderGradient({ slug, category, surface: 'cover' }),
-        }}
-      >
-        <PlaceholderIcon size={72} className="opacity-60" />
-      </Box>
-    );
+    </Box>
+  ) : coverUrl && !broken ? (
+    <Image
+      src={coverUrl}
+      alt={`${name} cover image`}
+      h={COVER_HEIGHT}
+      fit="cover"
+      radius="md"
+      onError={() => setBroken(true)}
+    />
+  ) : (
+    // Per-app SEEDED gradient — same seed/stops as the generated cover SVG and
+    // the store card, so one listing reads as one identity across every surface.
+    <Box
+      aria-hidden
+      h={COVER_HEIGHT}
+      className="flex items-center justify-center"
+      data-listing-cover-placeholder=""
+      style={{
+        borderRadius: 'var(--mantine-radius-md)',
+        background: listingPlaceholderGradient({ slug, category, surface: 'cover' }),
+      }}
+    >
+      <PlaceholderIcon size={72} className="opacity-60" />
+    </Box>
+  );
 
   if (!launchHref) return art;
 
@@ -831,6 +861,7 @@ const DETAIL_ROW_ICONS: Record<ListingDetailRow['key'], Icon> = {
   category: IconCategory,
   rating: IconShield,
   source: IconCode,
+  'actions-run': IconBrandGithub,
   support: IconBug,
   reviews: IconThumbUp,
   plays: IconPlayerPlay,
@@ -1119,7 +1150,7 @@ export function AppListingDetailBody({
       : null;
   // One `detail_view` per mount (acquisition funnel). Never in the moderator preview.
   useAppStoreDetailView(detail.id, !preview);
-  const visibilityBadge = visibilityBadgeFor(detail.restrictedAudience);
+  const visibilityBadge = visibilityBadgeFor(detail.restrictedAudience, detail.kind);
   const categoryHref = appsStoreCategoryHref(detail.category);
 
   // REVIEW ENTRY POINTS: the `⋮` item, the Reviews-heading button and the empty-state
@@ -1141,6 +1172,7 @@ export function AppListingDetailBody({
       <Box pos="relative">
         <HeroCover
           coverUrl={detail.coverUrl}
+          coverVideoUrl={detail.coverVideoUrl ?? null}
           category={detail.category}
           name={detail.name}
           slug={detail.slug}
@@ -1359,9 +1391,10 @@ export function AppListingDetailBody({
                       detail.kind === 'offsite' ? appVisitHref(detail.id, 'detail') : null
                     }
                   />
-                  {/* FORKABLE APPS — "Fork", for a viewer with App Assistant and the rollout
-                      flag, on a forkable, publicly visible on-site app. Renders nothing else. */}
-                  <ListingForkButton listing={detail} />
+                  {/* "Work on this app" for the app's team, in place of Fork; "Fork" for
+                      everyone else with App Assistant and its flag, on a forkable, publicly
+                      visible on-site app. */}
+                  <ListingTeamOrForkButton listing={detail} />
                 </Card.Section>
               </Card>
             )}
@@ -1667,4 +1700,21 @@ export function AppListingDetailBody({
       )}
     </Stack>
   );
+}
+
+/**
+ * The action card's second button: "Work on this app" when the viewer is on the app's team (the
+ * server's `getWorkTarget` answers them), otherwise Fork. The target is read only for a viewer
+ * with App Assistant and the `app-blocks-work-on-app` flag, and only for an on-site listing.
+ */
+function ListingTeamOrForkButton({ listing }: { listing: ListingDetail }) {
+  const workOffered = useWorkGate() && listing.kind === 'onsite';
+  if (!workOffered) return <ListingForkButton listing={listing} />;
+  return <ListingTeamOrForkButtonBody listing={listing} />;
+}
+
+function ListingTeamOrForkButtonBody({ listing }: { listing: ListingDetail }) {
+  const target = useWorkTarget({ listingId: listing.id }, true);
+  if (target) return <WorkOnAppButton slug={listing.slug} />;
+  return <ListingForkButton listing={listing} />;
 }

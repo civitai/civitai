@@ -80,6 +80,11 @@ export function getUploadBucket(backend: UploadBackend = 'default') {
   return env.S3_UPLOAD_BUCKET;
 }
 
+/** Where model and training files are stored: B2 when it is configured. */
+export function getModelUploadBackend(): UploadBackend {
+  return env.S3_UPLOAD_B2_ENDPOINT ? 'b2' : 'default';
+}
+
 export type ImageUploadBackend = 'backblaze';
 
 let _b2ImageS3Client: S3Client | null = null;
@@ -202,19 +207,19 @@ export async function getImageUploadProbeBackend(): Promise<{
  */
 export async function uploadImageBufferToStore(
   data: Uint8Array | Buffer,
-  opts?: { contentType?: string }
+  /** `signal` aborts the PUT (an AWS SDK `abortSignal`); absent, the call is unchanged. */
+  opts?: { contentType?: string; signal?: AbortSignal }
 ): Promise<{ key: string; backend: ImageUploadBackend }> {
   const { s3, bucket, backend } = await getImageUploadBackend();
   const key = randomUUID();
   const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: bytes,
-      ...(opts?.contentType ? { ContentType: opts.contentType } : {}),
-    })
-  );
+  const put = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: bytes,
+    ...(opts?.contentType ? { ContentType: opts.contentType } : {}),
+  });
+  await (opts?.signal ? s3.send(put, { abortSignal: opts.signal }) : s3.send(put));
   await registerStoredImage(key, backend, bytes.byteLength);
   return { key, backend };
 }
@@ -320,10 +325,26 @@ export async function getPutUrl(key: string, s3: S3Client | null = null) {
   return getCustomPutUrl(bucket, key, s3);
 }
 
-export async function getCustomPutUrl(bucket: string, key: string, s3: S3Client | null = null) {
+export async function getCustomPutUrl(
+  bucket: string,
+  key: string,
+  s3: S3Client | null = null,
+  /**
+   * `expiresIn`: seconds, default UPLOAD_EXPIRATION. `contentType`: signed into the URL, so the
+   * PUT must then send exactly this Content-Type.
+   */
+  opts?: { expiresIn?: number; contentType?: string }
+) {
   if (!s3) s3 = getS3Client();
-  const url = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key }), {
-    expiresIn: UPLOAD_EXPIRATION,
+  const put = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ...(opts?.contentType ? { ContentType: opts.contentType } : {}),
+  });
+  const url = await getSignedUrl(s3, put, {
+    expiresIn: opts?.expiresIn ?? UPLOAD_EXPIRATION,
+    // The presigner leaves Content-Type unsigned unless told to sign it.
+    ...(opts?.contentType ? { signableHeaders: new Set(['content-type']) } : {}),
   });
   // Browser-direct B2 upload proxy: count issuance (the actual PUT is invisible pod-side).
   if (B2_BUCKET_NAMES.has(bucket)) recordB2PresignIssued(bucket);
@@ -1270,6 +1291,8 @@ type GetObjectOptions = {
   expiresIn?: number;
   fileName?: string;
   bucket?: string;
+  /** Sign a specific object version (getGetUrlByKey only). */
+  versionId?: string;
 };
 
 const s3Host = new URL(env.S3_UPLOAD_ENDPOINT).host;
@@ -1370,7 +1393,7 @@ export async function getGetUrl(
 
 export async function getGetUrlByKey(
   key: string,
-  { s3, expiresIn = DOWNLOAD_EXPIRATION, fileName, bucket }: GetObjectOptions = {}
+  { s3, expiresIn = DOWNLOAD_EXPIRATION, fileName, bucket, versionId }: GetObjectOptions = {}
 ) {
   if (!s3) s3 = getS3Client();
 
@@ -1378,6 +1401,7 @@ export async function getGetUrlByKey(
   const command: GetObjectCommandInput = {
     Bucket: bucket,
     Key: key,
+    ...(versionId ? { VersionId: versionId } : {}),
   };
   if (fileName) command.ResponseContentDisposition = attachmentContentDisposition(fileName);
 

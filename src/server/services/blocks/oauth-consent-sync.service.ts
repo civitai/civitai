@@ -1,8 +1,7 @@
-import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { bustBuzzLimitCache, deleteAuthSubject } from '~/server/http/orchestrator/api-key-spend';
+import { deleteAuthSubject } from '~/server/http/orchestrator/api-key-spend';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { simpleBuzzLimitToBudgets, type BuzzLimit } from '~/server/schema/api-key.schema';
+import { simpleBuzzLimitToBudgets } from '~/server/schema/api-key.schema';
 import { revokeCivitaiUserTokens } from '~/server/services/orchestrator/civitai';
 import { BLOCK_SCOPE_TO_OAUTH_BIT } from '~/shared/constants/block-scope.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -12,10 +11,13 @@ import {
   liveGrantedScopes,
   readGrantRow,
 } from './scope-grant.service';
+import { writeOauthConsent } from './oauth-consent-write';
+
+export { writeOauthConsent };
 
 export interface OauthConsentMirror {
   clientId: string;
-  scope: number;
+  scope: bigint;
 }
 
 /**
@@ -45,17 +47,13 @@ export interface OauthConsentMirror {
  * Module-private on purpose: the only legitimate consumers are in this file. Export
  * it again and the seed becomes someone else's invariant to break.
  */
-function blockScopesToOauthScope(scopes: Iterable<string>): number {
-  let scope = 0;
+function blockScopesToOauthScope(scopes: Iterable<string>): bigint {
+  let scope = 0n;
   for (const s of scopes) {
     const bit = BLOCK_SCOPE_TO_OAUTH_BIT[s];
-    if (typeof bit === 'number') scope |= bit;
+    if (typeof bit === 'bigint') scope |= bit;
   }
   return scope;
-}
-
-function sameLimit(a: BuzzLimit | null, b: BuzzLimit | null): boolean {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
 /**
@@ -163,37 +161,6 @@ export async function syncOauthConsentFromGrant(opts: {
   return { clientId, scope };
 }
 
-export async function writeOauthConsent(opts: {
-  userId: number;
-  clientId: string;
-  scope: number;
-  buzzLimit: BuzzLimit | null;
-}): Promise<void> {
-  const { userId, clientId, scope, buzzLimit } = opts;
-  const existing = await dbWrite.oauthConsent.findUnique({
-    where: { userId_clientId: { userId, clientId } },
-    select: { buzzLimit: true },
-  });
-  await dbWrite.oauthConsent.upsert({
-    where: { userId_clientId: { userId, clientId } },
-    create: { userId, clientId, scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    update: { scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    select: { id: true },
-  });
-
-  if (existing && !sameLimit(existing.buzzLimit as BuzzLimit | null, buzzLimit)) {
-    try {
-      await bustBuzzLimitCache({ userId, subject: { type: 'oauth', id: clientId } });
-    } catch (err) {
-      logToAxiom({
-        type: 'oauth.bust-cache.failed',
-        message: `bust-cache failed for oauth client ${clientId} user ${userId}`,
-        error: safeError(err),
-      }).catch(() => undefined);
-    }
-  }
-}
-
 /**
  * `oauthConsent.revokeApp` runs this AFTER deleting the consent: it withdraws the store items the
  * client's platform listed under the user's name (catalog sync). It never throws, so it cannot
@@ -218,7 +185,7 @@ export async function withdrawCatalogItemsOnConsentRevoke(opts: {
       type: 'oauth.withdraw-catalog-items.failed',
       message: `catalog item withdraw failed for oauth client ${opts.clientId} user ${opts.userId}`,
       error: safeError(err),
-    }).catch(() => undefined);
+    });
     return null;
   }
 }
@@ -247,7 +214,7 @@ export async function withdrawCatalogItemsOnClientDelete(opts: {
       clientId: opts.clientId,
       parentListingIds: opts.parentListingIds,
       error: safeError(err),
-    }).catch(() => undefined);
+    });
     return null;
   }
 }
@@ -276,7 +243,7 @@ export async function revokeOauthConsentForBlock(opts: {
       type: 'oauth.delete-subject.failed',
       message: `delete-subject failed for oauth client ${clientId} user ${userId}`,
       error: safeError(err),
-    }).catch(() => undefined);
+    });
   });
   await revokeCivitaiUserTokens({ userId });
 }

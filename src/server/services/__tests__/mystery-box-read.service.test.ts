@@ -16,6 +16,7 @@ vi.mock('~/server/events/event-shop-item', async (importOriginal) => ({
 
 import {
   clearBoxCatalogDisplayCache,
+  getBoxCatalog,
   getBoxPoolForUser,
   getMysteryBoxCatalogForEvent,
   getMysteryBoxesForEvent,
@@ -78,6 +79,7 @@ type Listing = {
   availableTo: Date | null;
   /** Purchase rows for it; read through the sold-count query, never a relation count. */
   sold: number;
+  meta?: Record<string, unknown>;
 };
 
 let world: {
@@ -89,6 +91,7 @@ let world: {
     version: number;
     name: string;
     description: string | null;
+    sellerId?: number | null;
   }[];
   listings: Listing[];
   tiers: {
@@ -357,6 +360,47 @@ describe('getMysteryBoxesForEvent', () => {
     });
   });
 
+  describe('the daily Blue box', () => {
+    const blueClaimsToday = dbMock.dbRead.cosmeticShopPurchaseClaim.count;
+    beforeEach(() => {
+      world.listings[0] = listing({ meta: { acceptsBlueBuzz: true } });
+      blueClaimsToday.mockReset();
+    });
+
+    it('offers it while the viewer has no Blue box today, counting only their Blue claims', async () => {
+      blueClaimsToday.mockResolvedValue(0);
+      expect((await read())[0].listing?.dailyBlue).toEqual({ usedToday: false });
+      const { where } = blueClaimsToday.mock.calls[0][0] as {
+        where: {
+          status: { in: string[] };
+          transactionId: { startsWith: string };
+          createdAt: { gte: Date };
+        };
+      };
+      expect(where.transactionId.startsWith).toBe(`item-purchase-v1-blue-${VIEWER}-`);
+      expect([...where.status.in].sort()).toEqual(['paid', 'pending', 'refunding']);
+      // The faked clock runs on 2026-11-08 (UTC) in this file.
+      expect(where.createdAt.gte).toEqual(new Date('2026-11-08T00:00:00Z'));
+    });
+
+    it("says today's is used once the viewer has one", async () => {
+      blueClaimsToday.mockResolvedValue(1);
+      expect((await read())[0].listing?.dailyBlue).toEqual({ usedToday: true });
+    });
+
+    // The purchase refuses Blue for a creator's box, so the button must not offer it.
+    it("is not offered on a creator's box, even one whose listing opts in", async () => {
+      world.boxes[0] = { ...world.boxes[0], sellerId: 77 };
+      expect((await read())[0].listing?.dailyBlue).toBeNull();
+    });
+
+    it('is not offered on a listing that does not opt in, and reads nothing for it', async () => {
+      world.listings[0] = listing();
+      expect((await read())[0].listing?.dailyBlue).toBeNull();
+      expect(blueClaimsToday).not.toHaveBeenCalled();
+    });
+  });
+
   it("asks the event's gate as a moderator when the viewer is one", async () => {
     await read({ isModerator: true });
     expect(mocks.boxViewer).toHaveBeenCalledWith(EVENT, { id: VIEWER, isModerator: true });
@@ -458,6 +502,22 @@ describe('getMysteryBoxesForEvent', () => {
     });
 
     expect(pool.map((entry) => entry.contentId)).toEqual([1, 4, 5]);
+  });
+
+  it('a pool given the catalog reads no contents, and still applies the team and what is left', async () => {
+    const catalog = await getBoxCatalog(dbMock.dbRead as never, BOX);
+    world.contents = world.contents.filter((c) => c.id !== 2);
+    world.owned.push({ userId: VIEWER, cosmeticId: 1004 });
+
+    const pool = await getBoxPoolForUser(dbMock.dbRead as never, {
+      boxDefinitionId: BOX,
+      userId: VIEWER,
+      team: 'Pink',
+      catalog,
+    });
+
+    expect(dbMock.dbRead.boxContent.findMany).toHaveBeenCalledTimes(1);
+    expect(pool.map((entry) => entry.contentId)).toEqual([1, 2, 5]);
   });
 
   it('shows the odds the open draws under: the shared rule over the same pool', async () => {
@@ -580,6 +640,17 @@ describe('getMysteryBoxesForEvent', () => {
     world.items.push(held(501n));
     const [view] = await read();
     expect(view.listing).toBeNull();
+    expect(view.heldBoxItemIds).toEqual(['501']);
+  });
+
+  // "Show Mystery Boxes" off hides what is on sale, never what the viewer bought.
+  it('for a viewer who hid boxes, shows only the boxes they hold, not for sale', async () => {
+    expect(await read({ listingsShown: false })).toEqual([]);
+
+    world.items.push(held(501n));
+    const [view] = await read({ listingsShown: false });
+    expect(view.listing).toBeNull();
+    expect(view.packListing).toBeNull();
     expect(view.heldBoxItemIds).toEqual(['501']);
   });
 

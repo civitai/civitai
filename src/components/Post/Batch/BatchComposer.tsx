@@ -12,7 +12,7 @@ import {
 } from '@civitai/shared/post-scheduling';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { BackButton } from '~/components/BackButton/BackButton';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import {
   FileUploadProvider,
@@ -25,7 +25,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useMediaUpload } from '~/hooks/useMediaUpload';
 import { useCatchNavigation } from '~/store/catch-navigation.store';
 import { formatDate } from '~/utils/date-helpers';
-import { downloadGeneratorImages } from '~/utils/generator-import';
+import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 import { getModelUrl } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import type { BatchComposerStore } from './batch-composer.store';
@@ -194,7 +194,8 @@ function ComposerBody({ modelId, modelVersionId }: { modelId?: number; modelVers
             withCloseButton: false,
             message: `Importing ${assets.length} from the generator…`,
           });
-          const files = await downloadGeneratorImages(assets);
+          const { files, failedCount } = await downloadGeneratorImages(assets);
+          notifyGeneratorImportFailures(failedCount);
           if (files.length) handleDrop(files);
           setTimeout(() => hideNotification(id), 500);
         },
@@ -575,19 +576,16 @@ function ReviewScreen({
 
   const handleSubmit = () => {
     const first = posts[0]?.publishedAt;
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: `Schedule ${posts.length} ${posts.length === 1 ? 'post' : 'posts'}?`,
-        message: `The first goes live ${
-          first ? formatDate(first, 'ddd MMM D, h:mm A') : 'soon'
-        }. You can move or unschedule any of them from your posts.`,
-        labels: { confirm: 'Schedule', cancel: 'Cancel' },
-        onConfirm: () => {
-          setHardFailure(null);
-          onSubmitted();
-          setSubmitting(posts.map((post) => ({ ...post })));
-        },
+    openConfirm({
+      title: `Schedule ${posts.length} ${posts.length === 1 ? 'post' : 'posts'}?`,
+      message: `The first goes live ${
+        first ? formatDate(first, 'ddd MMM D, h:mm A') : 'soon'
+      }. You can move or unschedule any of them from your posts.`,
+      labels: { confirm: 'Schedule', cancel: 'Cancel' },
+      onConfirm: () => {
+        setHardFailure(null);
+        onSubmitted();
+        setSubmitting(posts.map((post) => ({ ...post })));
       },
     });
   };

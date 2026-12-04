@@ -42,8 +42,6 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   useFeatureFlags: () => mocks.features,
   useOptionalFeatureFlags: () => mocks.features,
 }));
-// `DaysFromNow` (in a review row) throws 'missing IsClientContext' outside the app shell.
-vi.mock('~/providers/IsClientProvider', () => ({ useIsClient: () => true }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
   trpc: makeTrpcProxy({
@@ -70,9 +68,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 vi.mock('~/components/Apps/AppListingComments', () => ({
   AppListingComments: () => <div data-testid="mock-comments" />,
 }));
-// `UserAvatar` needs a `ContentSettingsProvider` the shared setup does not mount.
-vi.mock('~/components/UserAvatar/UserAvatar', () => ({
-  UserAvatar: () => <div data-testid="mock-user-avatar" />,
+// `UserAvatarBase` needs a `ContentSettingsProvider` the shared setup does not mount.
+vi.mock('~/components/UserAvatar/UserAvatarBase', () => ({
+  UserAvatarBase: () => <div data-testid="mock-user-avatar" />,
   UserProfileLink: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }));
 vi.mock('~/components/Chat/ChatUserButton', () => ({ ChatUserButton: () => null }));

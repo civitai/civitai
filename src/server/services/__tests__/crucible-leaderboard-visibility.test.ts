@@ -8,6 +8,7 @@ import type * as ImageService from '~/server/services/image.service';
 import type * as CrucibleService from '~/server/services/crucible.service';
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 import type * as UserPreferencesService from '~/server/services/user-preferences.service';
+import { imageNotRestrictedWhere, noBlockMarkerWhere } from '~/server/common/image-visibility';
 
 /**
  * A crucible's ranking is secret until it ends: a live leaderboard tells judges which entry is
@@ -229,6 +230,58 @@ describe('crucible.getEntries — while the crucible is still running', () => {
     expect(others.map((e) => e.position)).toEqual([null, null]);
   });
 
+  // Judging is blind: who made another entry stays off the wire, not only off the card.
+  const authors = (items: { id: number; userId: number | null; user: unknown }[]) =>
+    Object.fromEntries(items.map((e) => [e.id, [e.userId, !!e.user]]));
+
+  it("sends nobody else's entrant to a caller", async () => {
+    const { items } = await caller(signedIn(OWNER_ID)).getEntries({ crucibleId: CRUCIBLE_ID });
+
+    expect(authors(items)).toEqual({
+      [earliestAndLast.id]: [null, false],
+      [ownedAndFirst.id]: [OWNER_ID, true],
+      [latestAndSecond.id]: [null, false],
+    });
+  });
+
+  it('sends no entrant to an anonymous caller', async () => {
+    const { items } = await caller(undefined).getEntries({ crucibleId: CRUCIBLE_ID });
+
+    expect(items.map((e) => [e.userId, e.user])).toEqual([
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
+  });
+
+  it('sends a moderator on a session every entrant, and still no score', async () => {
+    const { items } = await caller({ ...signedIn(STRANGER_ID), isModerator: true }).getEntries({
+      crucibleId: CRUCIBLE_ID,
+    });
+
+    expect(items.map((e) => e.userId).sort()).toEqual([101, 103, OWNER_ID].sort());
+    expect(items.every((e) => e.user !== null && e.score === null)).toBe(true);
+  });
+
+  it('sends a moderator on an app token no entrant', async () => {
+    const { items } = await crucibleRouter
+      .createCaller({
+        ...fakeCtx({ ...signedIn(STRANGER_ID), isModerator: true }),
+        apiKeyId: 9,
+        apiKeyType: 'Access',
+        subject: { type: 'oauth', id: 'client-abc' },
+        tokenScope: TokenScope.Full,
+        features: { crucible: true },
+      } as never)
+      .getEntries({ crucibleId: CRUCIBLE_ID });
+
+    expect(items.map((e) => [e.userId, e.user])).toEqual([
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
+  });
+
   it('asks postgres for a seeded shuffle, never a score ordering', async () => {
     await caller(signedIn(STRANGER_ID)).getEntries({ crucibleId: CRUCIBLE_ID, seed: 42 });
 
@@ -268,6 +321,7 @@ describe('crucible.getEntries — once the crucible is over', () => {
 
       expect(items.map((e) => e.score)).toEqual([1800, 1500, 1200]);
       expect(items.map((e) => e.position)).toEqual([1, 2, 3]);
+      expect(items.map((e) => e.userId)).toEqual([OWNER_ID, 103, 101]);
     }
   );
 
@@ -359,7 +413,6 @@ describe('crucible.getEntries — podium', () => {
     );
     expectEnteredEntryImage(sql!);
     expect(sql).toContain('i."nsfwLevel" &');
-    expect(sql!.match(/i\."nsfwLevel" &/g)).toHaveLength(1);
   });
 
   it('keeps a winner whose image the viewer cannot see on the podium, without the image', async () => {
@@ -675,10 +728,16 @@ describe('crucible.getMinVotesToPlace', () => {
     expect(aggregate.mock.calls[0][0].where).toMatchObject({
       crucibleId: CRUCIBLE_ID,
       image: {
-        ingestion: { not: 'Blocked' },
-        needsReview: null,
-        tosViolation: false,
-        post: { publishedAt: { not: null } },
+        AND: [
+          {
+            ingestion: { not: 'Blocked' },
+            needsReview: null,
+            tosViolation: false,
+            post: { publishedAt: { not: null } },
+          },
+          imageNotRestrictedWhere(),
+          noBlockMarkerWhere(),
+        ],
       },
     });
   });

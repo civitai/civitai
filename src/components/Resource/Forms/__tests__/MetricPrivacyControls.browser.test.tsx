@@ -6,7 +6,8 @@ import { renderWithProviders } from '../../../../../test/component-setup';
 import type { MetricPrivacyAccess } from '~/components/Resource/Forms/MetricPrivacyControls';
 import { MetricPrivacyControls } from '~/components/Resource/Forms/MetricPrivacyControls';
 import { inheritedMetricPrivacy } from '~/components/Resource/Forms/metric-privacy-hints';
-import { Form, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { useForm } from '~/libs/form/hooks/useForm';
 import {
   getMetricVisibilityChoices,
   metricVisibilityChoicesSchema,

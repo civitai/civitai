@@ -3,7 +3,6 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { dataForModelsCache } from '~/server/redis/caches';
 import type { ModelMeta } from '~/server/schema/model.schema';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { syncModelRulesHold } from '~/server/services/text-scan/actions/model-rules-hold';
 import {
   checkModelRulesLiteralHold,
@@ -67,7 +66,6 @@ export async function unpublishForModelRules({
     metaUnset: needsReview ? [] : ['needsReview'],
   });
   await dataForModelsCache.refresh(entityId);
-  await bustPublicModelResponseCache(entityId);
 }
 
 export function literalModelRules(ruleIds: number[], textHash: string) {

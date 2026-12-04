@@ -35,6 +35,11 @@ describe('getNamePlateTextProps', () => {
     });
   });
 
+  it('forwards only styling keys, never other cosmetic data', () => {
+    const data = { color: 'green', treeFarmMilestone: 'treefarm2026', eventOnly: true };
+    expect(getNamePlateTextProps(data, { animate: true })).toEqual({ color: 'green' });
+  });
+
   it('does not sweep, or throw, for an animated gradient plate missing its colours', () => {
     expect(
       getNamePlateTextProps({ variant: 'gradient', animated: true }, { animate: true })

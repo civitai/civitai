@@ -58,6 +58,18 @@ export const RUM_EXPERIMENT_ATTR_PREFIX = 'exp_';
 export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'genTabDeferView', attr: 'exp_gen_tab_defer_view' },
   { flag: 'modelPageDeferBelowFold', attr: 'exp_model_page_defer_below_fold' },
+  // Go feed transport cohorts, for `feed_transport` (~/utils/faro/feedTransport).
+  { flag: 'feedGoTransport', attr: 'exp_feed_go_transport' },
+  { flag: 'feedGoTransportModelGetAll', attr: 'exp_feed_go_transport_model_get_all' },
+  { flag: 'feedGoTransportInfinite', attr: 'exp_feed_go_transport_infinite' },
+  { flag: 'feedGoTransportHomeBlock', attr: 'exp_feed_go_transport_home_block' },
+  { flag: 'feedGoTransportRemixCards', attr: 'exp_feed_go_transport_remix_cards' },
+  { flag: 'feedGoTransportResourceSelect', attr: 'exp_feed_go_transport_resource_select' },
+  { flag: 'feedGoTransportCommentSection', attr: 'exp_feed_go_transport_comment_section' },
+  { flag: 'feedGoTransportRemixVisibility', attr: 'exp_feed_go_transport_remix_visibility' },
+  { flag: 'feedGoTransportUserCreator', attr: 'exp_feed_go_transport_user_creator' },
+  // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
+  { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**

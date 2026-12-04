@@ -3,24 +3,28 @@ import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { isAccessTokenJwt } from '@civitai/auth';
+import { getBearerTokenUser, getSessionFromBearerToken } from '~/server/auth/bearer-token';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
 import { isFullScopeUserKey, type BearerCredential } from '~/server/auth/full-user-credential';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import {
+  checkModeratorExchangeToken,
+  claimExchangeJti,
+  type ModeratorExchangeOptions,
+} from '~/server/auth/moderator-exchange-token';
 import { Tracker } from '~/server/clickhouse/client';
+import { dbWrite } from '~/server/db/client';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 import {
   FULL_SCOPE_SESSION_REQUIRED,
   isFullScopeSession,
 } from '~/server/utils/require-full-scope-session';
-import type { SessionUser } from '~/types/session';
+import type { Session, SessionUser } from '~/types/session';
 
 // MODERATOR ENDPOINTS — one declaration per endpoint, carrying its own summary, input schema and
-// handler. Mirrors `apps/moderator/src/lib/server/api-endpoint.ts`, for the same reason: the spec is
-// built FROM the schema that validates the request, so a parameter cannot be documented and not
-// enforced, or enforced and not documented. `/moderator/api` renders these specs, and a docs page that
-// drifts from its API is worse than no docs page — it is a list of calls that used to work.
+// handler. Mirrors `apps/moderator/src/lib/server/api-endpoint.ts`.
 //
 // There is ONE actor rule: the caller is a signed-in moderator. No service token opens these, because
 // the privileged-permission gate, the per-actor rate limit and the audit row are all evaluated against
@@ -35,7 +39,11 @@ import type { SessionUser } from '~/types/session';
 //                          of the `first-party-bridge` machinery (for spokes on another registrable
 //                          domain, which cannot read that cookie) is involved.
 //   a moderator's API key — `Authorization: Bearer` with a full-access personal key, for scripts and
-//                          for Retool until it is retired. Any other token is refused.
+//                          for Retool until it is retired.
+//   an exchanged token    — `Authorization: Bearer` with a hub access token for THIS endpoint, minted
+//                          from the moderator's session for one client (moderator-exchange-token.ts).
+//                          Only an endpoint whose definition sets `exchange` reads one; it is used once,
+//                          for the one item it names. Any other token is refused.
 //
 // 🔒 These are mutating POSTs authenticated by a cookie, so CSRF is only prevented by the session
 // cookie being `SameSite=Lax` (`server/auth/civ-cookie.ts`): a browser will not attach it to a
@@ -50,12 +58,16 @@ export type ModeratorCtx = {
   tracker: Tracker;
   req: NextApiRequest;
   res: NextApiResponse;
+  /** The personal API key that authenticated the call; null for a session. */
+  apiKeyId: number | null;
 };
 
 export type ModeratorMethod = 'GET' | 'POST';
 
 export type ModeratorSpec = {
   method: ModeratorMethod;
+  /** `summary`, `returns`, `notes` and the input's `.describe()` texts document the route for its
+   *  readers; no code reads them. */
   summary: string;
   /** Permission key required on top of the moderator role, from the `granted` feature-flag system. */
   privileged?: string;
@@ -86,6 +98,14 @@ export type ModeratorDefinition<S extends z.ZodType, TOutput> = {
    * the rest is sent as JSON.
    */
   handler: (input: z.output<S>, ctx: ModeratorCtx) => Promise<TOutput>;
+  /**
+   * Also accept a hub token exchanged from the moderator's session for this endpoint, by one client.
+   * `actsOnlyOn` says whether a parsed input acts on exactly one item, the image the token names: an
+   * exchanged token may do no more.
+   */
+  exchange?: ModeratorExchangeOptions & {
+    actsOnlyOn: (input: z.output<S>, imageId: number) => boolean;
+  };
 };
 
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;
@@ -104,24 +124,211 @@ export const moderatorBoolean = z.preprocess((v) => {
 }, z.boolean());
 
 type ActorResult =
-  | { actor: SessionUser; fullCredential: boolean }
+  | {
+      actor: SessionUser;
+      fullCredential: boolean;
+      apiKeyId: number | null;
+      /** Set when an exchanged token authenticated the call: claimed just before the write. */
+      exchangeJti?: string;
+      /** The one image an exchanged token may act on. */
+      exchangeImageId?: number;
+    }
   | { status: number; error: string };
 
-async function resolveActor(req: NextApiRequest, res: NextApiResponse): Promise<ActorResult> {
+type AuthorizeOptions = { exchange?: ModeratorExchangeOptions };
+
+/**
+ * The actor an exchanged token stands for. The user is read for this request (`getBearerTokenUser`), and
+ * the moderator role and ban are read again from the primary, so a demotion or ban between the exchange
+ * and this call is seen.
+ */
+async function resolveExchangeActor(
+  token: string,
+  exchange: ModeratorExchangeOptions
+): Promise<ActorResult> {
+  const checked = await checkModeratorExchangeToken(token, exchange);
+  if (!checked.ok) return { status: checked.status, error: checked.error };
+  const user = await getBearerTokenUser(checked.userId, checked.scope);
+  if (!user) return { status: 401, error: 'Invalid exchanged token' };
+  // primary: a demotion or ban that just landed must refuse this write.
+  const current = await dbWrite.user.findUnique({
+    where: { id: checked.userId },
+    select: { isModerator: true, bannedAt: true, deletedAt: true },
+  });
+  if (!current || current.deletedAt) return { status: 401, error: 'Invalid exchanged token' };
+  return {
+    actor: {
+      ...(user as SessionUser),
+      isModerator: current.isModerator ?? false,
+      bannedAt: current.bannedAt ?? undefined,
+    },
+    fullCredential: true,
+    apiKeyId: null,
+    exchangeJti: checked.jti,
+    exchangeImageId: checked.imageId,
+  };
+}
+
+async function resolveActor(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  opts?: AuthorizeOptions
+): Promise<ActorResult> {
   const authHeader = req.headers.authorization;
 
   if (authHeader?.toLowerCase().startsWith('bearer ')) {
-    const session = await getSessionFromBearerToken(authHeader.slice('bearer '.length).trim());
+    const token = authHeader.slice('bearer '.length).trim();
+    if (isAccessTokenJwt(token)) {
+      if (!opts?.exchange) return { status: 401, error: 'Invalid API key' };
+      return resolveExchangeActor(token, opts.exchange);
+    }
+    const session = await getSessionFromBearerToken(token);
     if (!session?.user) return { status: 401, error: 'Invalid API key' };
     return {
       actor: session.user as SessionUser,
       fullCredential: isFullScopeUserKey(session as BearerCredential),
+      apiKeyId: (session as { apiKeyId?: number }).apiKeyId ?? null,
     };
   }
 
   const session = await getServerAuthSession({ req, res });
   if (!session?.user) return { status: 401, error: 'Not signed in' };
-  return { actor: session.user as SessionUser, fullCredential: isFullScopeSession(req) };
+  return {
+    actor: session.user as SessionUser,
+    fullCredential: isFullScopeSession(req),
+    apiKeyId: null,
+  };
+}
+
+/**
+ * The actor rule every moderator endpoint applies: a signed-in, unbanned moderator (not a
+ * moderation account) on a full-scope credential. Exported for a moderator route that cannot use
+ * `defineModeratorEndpoint` because it does not answer JSON (the review agent chat streams).
+ */
+export async function authorizeModerator(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  opts?: AuthorizeOptions
+): Promise<
+  | { actor: SessionUser; apiKeyId: number | null; exchangeJti?: string; exchangeImageId?: number }
+  | { status: number; error: string }
+> {
+  const resolved = await resolveActor(req, res, opts);
+  if ('error' in resolved) return resolved;
+  const { actor, fullCredential, apiKeyId, exchangeJti, exchangeImageId } = resolved;
+  if (
+    !actor.isModerator ||
+    actor.bannedAt ||
+    refuseModerationAccountSession(actor, 'moderator-endpoint')
+  ) {
+    return { status: 403, error: 'Moderator role required' };
+  }
+  if (!fullCredential) return { status: 403, error: FULL_SCOPE_SESSION_REQUIRED };
+  return { actor, apiKeyId, ...(exchangeJti ? { exchangeJti, exchangeImageId } : {}) };
+}
+
+/** The audit's session for the actor, so its rows name who acted however the call authenticated. */
+const actorSession = (actor: SessionUser) => ({ user: actor } as Session);
+
+/**
+ * The per-actor rate limit every moderator endpoint applies. Per actor, not per endpoint: one
+ * moderator running a script must not lock out the rest. `SET NX EX` + `INCR` in one MULTI so the
+ * key always gets its TTL — a crash between the two would otherwise strand a TTL-less counter and
+ * lock the actor out permanently. Answers 429 itself and returns false when the actor is over it.
+ */
+async function withinActorRateLimit(
+  name: string,
+  actorId: number,
+  limit: { max: number; windowSeconds: number },
+  res: NextApiResponse
+): Promise<boolean> {
+  // Key namespace still says RETOOL: it is a stored key, and renaming it would reset every live
+  // counter mid-window. Rename with the ClickHouse event, or not at all.
+  const rateKey = `${REDIS_SYS_KEYS.RETOOL_ENDPOINT.RATE_LIMIT}:${name}:${actorId}` as const;
+  const multiResult = await sysRedis
+    .multi()
+    .set(rateKey, '0', { NX: true, EX: limit.windowSeconds })
+    .incr(rateKey)
+    .exec();
+  if (Number(multiResult[1]) <= limit.max) return true;
+  const retryAfter = await sysRedis.ttl(rateKey);
+  res.setHeader('Retry-After', String(Math.max(retryAfter, 1)));
+  res.status(429).json({
+    error: 'Rate limit exceeded',
+    retryAfterSeconds: retryAfter,
+    limit: limit.max,
+    windowSeconds: limit.windowSeconds,
+  });
+  return false;
+}
+
+export type ModeratorStreamCtx = {
+  actor: SessionUser;
+  apiKeyId: number | null;
+  req: NextApiRequest;
+  res: NextApiResponse;
+};
+
+export type ModeratorStreamDefinition = {
+  rateLimit?: { max: number; windowSeconds: number };
+  /**
+   * Writes the response itself. Return `{ affected: {...} }` to write an audit row for the call
+   * (`affected` is its `affected` column); return nothing for a call that did no work, such as a
+   * refusal. A throw is audited as an error.
+   */
+  handler: (ctx: ModeratorStreamCtx) => Promise<unknown>;
+};
+
+/**
+ * A moderator POST route that writes its own response (a stream) instead of returning JSON. The
+ * same actor rule and per-actor rate limit as {@link defineModeratorEndpoint}, refused with the
+ * same statuses and body shape; the handler owns everything after them, input validation and the
+ * response included. The audit row records no request parameters (a stream route's body is the
+ * caller's content), only what the handler returns as `affected`.
+ *
+ * @param name  stable id for the audit row and rate-limit key, as for `defineModeratorEndpoint`.
+ */
+export function defineModeratorStreamEndpoint(name: string, def: ModeratorStreamDefinition) {
+  const limit = def.rateLimit ?? DEFAULT_RATE_LIMIT;
+  return async function moderatorStreamEndpoint(req: NextApiRequest, res: NextApiResponse) {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
+    const authorized = await authorizeModerator(req, res);
+    if ('error' in authorized)
+      return res.status(authorized.status).json({ error: authorized.error });
+    if (!(await withinActorRateLimit(name, authorized.actor.id, limit, res))) return;
+
+    const tracker = new Tracker(req, res, actorSession(authorized.actor));
+    let result: unknown;
+    try {
+      result = await def.handler({
+        actor: authorized.actor,
+        apiKeyId: authorized.apiKeyId,
+        req,
+        res,
+      });
+    } catch (e) {
+      void tracker.retoolAudit({
+        action: name,
+        privileged: false,
+        outcome: 'error',
+        errorMsg: (e as Error).message ?? String(e),
+        payload: {},
+      });
+      throw e;
+    }
+    const { affected } = extractAffected(result);
+    if (affected)
+      void tracker.retoolAudit({
+        action: name,
+        privileged: false,
+        outcome: 'ok',
+        payload: {},
+        affected,
+      });
+  };
 }
 
 function collectInput(req: NextApiRequest): Record<string, unknown> {
@@ -210,20 +417,16 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
       return res.status(405).json({ error: 'Method not allowed' });
     }
 
-    const resolved = await resolveActor(req, res);
-    if ('error' in resolved) return res.status(resolved.status).json({ error: resolved.error });
+    const exchange = def.exchange;
+    const authorized = await authorizeModerator(
+      req,
+      res,
+      exchange ? { exchange: { path: exchange.path, clientId: exchange.clientId } } : undefined
+    );
+    if ('error' in authorized)
+      return res.status(authorized.status).json({ error: authorized.error });
 
-    const { actor, fullCredential } = resolved;
-    if (
-      !actor.isModerator ||
-      actor.bannedAt ||
-      refuseModerationAccountSession(actor, 'moderator-endpoint')
-    ) {
-      return res.status(403).json({ error: 'Moderator role required' });
-    }
-    if (!fullCredential) {
-      return res.status(403).json({ error: FULL_SCOPE_SESSION_REQUIRED });
-    }
+    const { actor, apiKeyId, exchangeJti, exchangeImageId } = authorized;
     if (def.privileged && !actor.permissions?.includes(def.privileged)) {
       return res
         .status(403)
@@ -241,34 +444,29 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
       }
       input = parsed.data as z.output<S>;
     }
+    if (
+      exchangeJti &&
+      (exchangeImageId === undefined || !exchange?.actsOnlyOn(input, exchangeImageId))
+    ) {
+      return res
+        .status(400)
+        .json({ error: 'An exchanged token acts on exactly one item, the one it names' });
+    }
 
-    // Per actor, not per endpoint: one moderator running a script must not lock out the rest.
-    // `SET NX EX` + `INCR` in one MULTI so the key always gets its TTL — a crash between the two would
-    // otherwise strand a TTL-less counter and lock the actor out permanently.
-    const limit = spec.rateLimit;
-    // Key namespace still says RETOOL: it is a stored key, and renaming it would reset every live
-    // counter mid-window. Rename with the ClickHouse event, or not at all.
-    const rateKey = `${REDIS_SYS_KEYS.RETOOL_ENDPOINT.RATE_LIMIT}:${name}:${actor.id}` as const;
-    const multiResult = await sysRedis
-      .multi()
-      .set(rateKey, '0', { NX: true, EX: limit.windowSeconds })
-      .incr(rateKey)
-      .exec();
-    if (Number(multiResult[1]) > limit.max) {
-      const retryAfter = await sysRedis.ttl(rateKey);
-      res.setHeader('Retry-After', String(Math.max(retryAfter, 1)));
-      return res.status(429).json({
-        error: 'Rate limit exceeded',
-        retryAfterSeconds: retryAfter,
-        limit: limit.max,
-        windowSeconds: limit.windowSeconds,
-      });
+    if (!(await withinActorRateLimit(name, actor.id, spec.rateLimit, res))) return;
+
+    // Last before the write, so a refusal above never uses the token up.
+    if (exchangeJti) {
+      const claim = await claimExchangeJti(exchangeJti);
+      if (claim === 'replay')
+        return res.status(401).json({ error: 'Exchanged token already used' });
+      if (claim === 'unavailable') return res.status(503).json({ error: 'exchange-unavailable' });
     }
 
     const auditPayload = auditablePayload(raw, input, Boolean(def.input), def.auditExclude);
-    const tracker = new Tracker(req, res);
+    const tracker = new Tracker(req, res, actorSession(actor));
     try {
-      const result = await def.handler(input, { actor, tracker, req, res });
+      const result = await def.handler(input, { actor, tracker, req, res, apiKeyId });
       const { affected, response } = extractAffected(result);
       void tracker.retoolAudit({
         action: name,
@@ -292,9 +490,7 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
     }
   });
 
-  // The catalog reads `spec` off the exported handler — same trick the spoke uses, so neither side has
-  // a documentation list that can disagree with the code.
-  return Object.assign(handle, { spec, endpointName: name });
+  return handle;
 }
 
 /**
@@ -305,73 +501,4 @@ export class CommittedRetryableError extends TRPCError {
   constructor(message: string, readonly affected?: Record<string, unknown>) {
     super({ code: 'SERVICE_UNAVAILABLE', message });
   }
-}
-
-export type ModeratorEndpointDoc = {
-  method: ModeratorMethod;
-  summary: string;
-  privileged?: string;
-  returns?: string;
-  notes?: string[];
-  rateLimit: { max: number; windowSeconds: number };
-  params: { name: string; type: string; required: boolean; description?: string }[];
-};
-
-/** A zod schema projected to JSON Schema. OpenAPI 3.1 uses JSON Schema for its own schema objects,
- *  so this drops into an OpenAPI document unchanged — which is why the document can be built from
- *  the same specs the reference page renders. */
-export type ProjectedSchema = {
-  properties?: Record<string, { type?: string; description?: string } & Record<string, unknown>>;
-  required?: string[];
-};
-
-/**
- * Zod's JSON-Schema projection cannot express every type it can validate, and its default is to THROW:
- * a single `z.coerce.date()` param took the whole reference page down, because the catalog builds all
- * 26 docs in one pass. Two guards, because they cover different things.
- *
- * `unrepresentable: 'any'` handles the known case — a Date projects as an untyped param rather than an
- * exception. The catch handles the ones nobody has hit yet: a schema this cannot project should cost
- * that endpoint its parameter table, not cost every other endpoint its entry.
- */
-export function projectSchema(input: z.ZodType): ProjectedSchema {
-  try {
-    return z.toJSONSchema(input, { io: 'input', unrepresentable: 'any' }) as ProjectedSchema;
-  } catch (e) {
-    console.error('[moderator-endpoint] could not project a schema for the docs page', e);
-    return {};
-  }
-}
-
-/**
- * Params come from the schema via zod's JSON-Schema projection, so the documented contract is the
- * enforced one.
- *
- * Optional fields are OMITTED rather than set to `undefined`. This is consumed by
- * `getServerSideProps`, and Next refuses to serialise `undefined` — an endpoint with no `privileged`
- * key took the whole page down with a 500 rather than rendering without that badge.
- */
-export function specToDoc(spec: ModeratorSpec): ModeratorEndpointDoc {
-  const base = {
-    method: spec.method,
-    summary: spec.summary,
-    rateLimit: spec.rateLimit,
-    ...(spec.privileged ? { privileged: spec.privileged } : {}),
-    ...(spec.returns ? { returns: spec.returns } : {}),
-    ...(spec.notes?.length ? { notes: spec.notes } : {}),
-  };
-  if (!spec.input) return { ...base, params: [] };
-
-  const schema = projectSchema(spec.input);
-  const required = new Set(schema.required ?? []);
-
-  return {
-    ...base,
-    params: Object.entries(schema.properties ?? {}).map(([name, prop]) => ({
-      name,
-      type: prop.type ?? 'unknown',
-      required: required.has(name),
-      ...(prop.description ? { description: prop.description } : {}),
-    })),
-  };
 }

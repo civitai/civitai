@@ -1,7 +1,9 @@
 import type { NextRouter } from 'next/router';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { orchestratorMediaTransmitter } from '~/store/post-image-transmitter.store';
+import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
 import { removeEmpty } from '~/utils/object-helpers';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
 
 /**
  * The key the post editor reads generated media back out of.
@@ -25,6 +27,10 @@ export type PostableGeneratedMedia = {
   url: string;
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
+  /** A song is posted as audio even when its blob is a video (an ACE song with a cover). */
+  mediaType?: 'audio';
+  audioMetadata?: SongDetails;
 };
 
 /**

@@ -1,6 +1,9 @@
+import { rateLimitMetaFor, usageLimitMeta } from '~/server/utils/rate-limit-error';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { sanitizeAppChromeName } from '~/components/AppBlocks/appChromeName';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { delIfValue } from '~/server/redis/atomic';
@@ -47,7 +50,7 @@ import {
 
 const APPROVED = 'approved';
 
-export const POST_INTENT_USER_STAGE_LIMIT = { max: 20, windowSeconds: 60 * 60 };
+/** Per app, across its users: not a per-user limit, so it stays a code constant. */
 export const POST_INTENT_APP_STAGE_LIMIT = { max: 2000, windowSeconds: 60 * 60 };
 const STAGE_LOCK_SECONDS = 30 * 60;
 const SWEEP_BUDGET_MS = 4 * 60 * 1000;
@@ -139,7 +142,7 @@ export async function resolveIntentItem(
     return (
       row && {
         id: row.id,
-        title: sanitizeAppChromeName(row.title) ?? '',
+        title: sanitizeAppChromeName(redactPrivateMediaText(row.title)) ?? '',
         rating: effectiveSubListingRating(row.parentListing.contentRating, row.contentRating),
       }
     );
@@ -149,22 +152,43 @@ export async function resolveIntentItem(
       type: 'error',
       message: 'failed to resolve item',
       error: err instanceof Error ? err.message : String(err),
-    }).catch(() => null);
+    });
     return null;
   }
 }
 
-async function checkStageRateLimit(key: string, limit: { max: number; windowSeconds: number }) {
+/**
+ * A fixed window per `key`, from its first staging. Fails closed: an unreadable counter refuses.
+ * `id` names a per-user registry entry, whose meta then carries the id and counts.
+ */
+async function checkStageRateLimit(
+  key: string,
+  limit: { max: number; windowSeconds: number },
+  id?: 'post-intents.hourly'
+) {
   const redisKey = `${REDIS_KEYS.POST_INTENT.RATE_LIMIT}:${key}` as never;
   let count: number;
+  let ttl = -1;
   try {
     count = await redis.incrBy(redisKey, 1);
     if (count === 1) await redis.expire(redisKey, limit.windowSeconds);
+    if (count > limit.max) ttl = await redis.ttl(redisKey);
   } catch {
     count = Infinity;
   }
-  if (count > limit.max)
+  if (count <= limit.max) return;
+  // An unreadable counter refuses without meta: it says nothing about the caller's quota.
+  if (!Number.isFinite(count))
     throw new PostIntentRefusal('rate-limited', 'Too many shares right now. Try again later.');
+  const retryAfterSeconds = ttl > 0 ? ttl : limit.windowSeconds;
+  const meta = id
+    ? usageLimitMeta(id, retryAfterSeconds, {
+        limit: limit.max,
+        used: count - 1,
+        windowSeconds: limit.windowSeconds,
+      })
+    : rateLimitMetaFor(retryAfterSeconds);
+  throw new PostIntentRefusal('rate-limited', 'Too many shares right now. Try again later.', meta);
 }
 
 /** Holds `key` for one staging at a time; returns a release function, or null if it is held. */
@@ -224,7 +248,7 @@ async function deleteStagedObjects(staged: Pick<StagedIntentMedia, 'key'>[]): Pr
       type: 'error',
       message: 'failed to delete staged objects',
       error: err instanceof Error ? err.message : String(err),
-    }).catch(() => null);
+    });
     return false;
   }
 }
@@ -356,7 +380,13 @@ export async function stageIntent({
   try {
     if (!releaseUrl)
       throw new PostIntentRefusal('busy', 'This share is still loading. Try again in a moment.');
-    await checkStageRateLimit(`user:${userId}`, POST_INTENT_USER_STAGE_LIMIT);
+    const { limit, def } = await resolveUsageLimit('post-intents.hourly', undefined);
+    const windowSeconds = def.window.type === 'rolling' ? def.window.seconds : 60 * 60;
+    await checkStageRateLimit(
+      `user:${userId}`,
+      { max: limit, windowSeconds },
+      'post-intents.hourly'
+    );
     return await fetchAndStage({ manifestUrl, record, userId, requestHost, now });
   } finally {
     await releaseUser();
@@ -514,7 +544,7 @@ export async function publishIntent({
     : [];
 
   const detail = description ? plainTextToPostHtml(description) : null;
-  const { createImage } = await import('~/server/services/image.service');
+  const { createImage, deleteImages } = await import('~/server/services/image.service');
   const imageIds: number[] = [];
   let post: { id: number };
   try {
@@ -579,10 +609,12 @@ export async function publishIntent({
       return created;
     });
   } catch (err) {
-    if (imageIds.length)
-      await dbWrite.image
-        .deleteMany({ where: { id: { in: imageIds }, userId, postId: null } })
-        .catch(() => null);
+    // The files stay: the share is retried with the same upload keys.
+    await deleteImages(imageIds, {
+      actor: { id: userId },
+      onlyWhere: Prisma.sql`"postId" IS NULL`,
+      keepStoredFiles: true,
+    }).catch(() => null);
     throw err;
   }
 
@@ -604,7 +636,7 @@ export async function publishIntent({
         message: 'publish effects failed',
         postId: post.id,
         error: err instanceof Error ? err.message : String(err),
-      }).catch(() => null)
+      })
     );
   }
 

@@ -18,8 +18,9 @@ import {
   publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import { CollectionReadConfiguration, CollectionType } from '~/shared/utils/prisma/enums';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * GET /api/v1/collections/[id] — public, edge-cacheable collection detail.
@@ -47,7 +48,11 @@ import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 
 export const schema = z.object({ id: z.coerce.number().int().gt(0).lte(2147483647) });
 
-export default MixedAuthEndpoint(async function handler(
+export default MixedAuthEndpoint(handler, ['GET'], {
+  scope: { anyOf: [TokenScope.CollectionsRead] },
+});
+
+async function handler(
   req: NextApiRequest,
   res: NextApiResponse,
   user: Session['user'] | undefined
@@ -87,6 +92,9 @@ export default MixedAuthEndpoint(async function handler(
     // getCollectionById throws NOT_FOUND when the row is gone → handleEndpointError
     // maps it to the same 404.
     const collection = await getCollectionById({ input: { id } });
+    // A playlist holds songs, which this anonymous read never serves until music is public.
+    if (collection.type === CollectionType.Music)
+      return res.status(404).json({ error: `No collection with id ${id}` });
 
     // getCollectionById's cover select lacks fields the public check reads.
     const cover = collection.image
@@ -117,4 +125,4 @@ export default MixedAuthEndpoint(async function handler(
   } catch (e) {
     return handleEndpointError(res, e);
   }
-});
+}

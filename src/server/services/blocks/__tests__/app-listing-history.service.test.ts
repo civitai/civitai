@@ -127,6 +127,64 @@ beforeEach(() => {
   mockDb.appBlockPublishRequest.findMany.mockImplementation(async () => []);
 });
 
+// Operator decision: a failed review build's log excerpt is the AUTHOR's. The app's own team (owner
+// or accepted seat) sees it in this history; a moderator reading the same history does not.
+describe("a pending version's build check: the excerpt is the app team's only", () => {
+  const MARKER = 'zq-history-excerpt-9c2e';
+  const failedPending = () =>
+    blockReq({
+      id: 'pubreq_failed',
+      status: 'pending',
+      deployState: 'preview-build-failed',
+      deployDetail: JSON.stringify({
+        buildFailure: {
+          cause: 'app',
+          failedStep: 'build',
+          excerpt: `npm error Missing: ${MARKER} from lock file`,
+        },
+      }),
+    });
+  beforeEach(() => {
+    mockDb.appListing.findUnique.mockImplementation(async () => onsiteListing());
+    mockDb.appBlockPublishRequest.findMany.mockImplementation(async () => [failedPending()]);
+  });
+
+  it('the owner gets the failed build with its excerpt', async () => {
+    const out = await listListingHistory({ appListingId: 'apl_main', userId: OWNER });
+    expect(out[0].reviewBuild).toMatchObject({ state: 'failed', failedStepLabel: 'build' });
+    expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
+  });
+
+  it('an accepted seat gets it too', async () => {
+    mockDb.appCollaborator.findFirst.mockImplementation(async () => ({ userId: SEAT }));
+    const out = await listListingHistory({ appListingId: 'apl_main', userId: SEAT });
+    expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
+  });
+
+  it('a moderator who IS the owner still gets it (the team rule, not the moderator flag, decides)', async () => {
+    const out = await listListingHistory({
+      appListingId: 'apl_main',
+      userId: OWNER,
+      isModerator: true,
+    });
+    expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
+  });
+
+  it('a moderator with no seat gets the state and step, and the excerpt nowhere', async () => {
+    const out = await listListingHistory({
+      appListingId: 'apl_main',
+      userId: STRANGER,
+      isModerator: true,
+    });
+    expect(out[0].reviewBuild).toMatchObject({
+      state: 'failed',
+      failedStepLabel: 'build',
+      excerpt: null,
+    });
+    expect(JSON.stringify(out)).not.toContain(MARKER);
+  });
+});
+
 describe('🔴 the two streams are UNIONED, not deduplicated', () => {
   it('an on-site app returns BOTH its version history and its listing revisions', async () => {
     mockDb.appListing.findUnique.mockImplementation(async () => onsiteListing());
@@ -596,6 +654,62 @@ describe('🔴 listMyOrphanedSubmissions — rejected/withdrawn v1 whose listing
 });
 
 /* ------------------------------------------------------------------------ *
+ * 🔴 canConverse — the review conversation is the OWNER's (and moderators', elsewhere)
+ * ------------------------------------------------------------------------ */
+
+describe('🔴 canConverse offers the review conversation to the current owner only', () => {
+  const both = () => {
+    mockDb.appListing.findUnique.mockImplementation(async () => onsiteListing());
+    mockDb.appBlockPublishRequest.findMany.mockImplementation(async () => [
+      blockReq({ id: 'pubreq_rej', status: 'rejected', submittedAt: new Date('2026-06-02') }),
+      blockReq({ id: 'pubreq_pend', status: 'pending', submittedAt: new Date('2026-06-01') }),
+    ]);
+    mockDb.appListingPublishRequest.findMany.mockImplementation(async () => [
+      listingReq({ id: 'alpr_ok', status: 'approved', submittedAt: new Date('2026-06-03') }),
+    ]);
+  };
+  const verdicts = (out: { id: string; canConverse: boolean }[]) =>
+    Object.fromEntries(out.map((e) => [e.id, e.canConverse]));
+
+  it('the owner: on every decided request of both streams, never on a pending one', async () => {
+    both();
+    const out = await listListingHistory({ appListingId: 'apl_main', userId: OWNER });
+    expect(verdicts(out)).toEqual({ alpr_ok: true, pubreq_rej: true, pubreq_pend: false });
+  });
+
+  it('an accepted editor sees the same history but is offered no conversation', async () => {
+    both();
+    mockDb.appCollaborator.findFirst.mockImplementation(async () => ({ userId: SEAT }));
+    const out = await listListingHistory({ appListingId: 'apl_main', userId: SEAT });
+    expect(verdicts(out)).toEqual({ alpr_ok: false, pubreq_rej: false, pubreq_pend: false });
+  });
+
+  it('a moderator reading the history is not offered it here either (their queue has it)', async () => {
+    both();
+    const out = await listListingHistory({
+      appListingId: 'apl_main',
+      userId: STRANGER,
+      isModerator: true,
+    });
+    expect(verdicts(out)).toEqual({ alpr_ok: false, pubreq_rej: false, pubreq_pend: false });
+  });
+
+  it('an orphan: decided and its slug unheld; not once someone else holds the slug', async () => {
+    mockDb.appBlockPublishRequest.findMany.mockImplementation(async () => [
+      { id: 'pubreq_free', slug: 'free-slug', version: '0.1.0', status: 'rejected' },
+      { id: 'pubreq_taken', slug: 'taken-slug', version: '0.1.0', status: 'rejected' },
+      { id: 'pubreq_open', slug: 'open-slug', version: '0.1.0', status: 'pending' },
+    ]);
+    // First read: the caller's own listings (none). Second: any listing with the slug.
+    mockDb.appListing.findMany.mockImplementation(async (args: unknown) =>
+      (args as { where: { OR?: unknown } }).where.OR ? [] : [{ slug: 'taken-slug' }]
+    );
+    const out = await listMyOrphanedSubmissions({ userId: OWNER });
+    expect(verdicts(out)).toEqual({ pubreq_free: true, pubreq_taken: false, pubreq_open: false });
+  });
+});
+
+/* ------------------------------------------------------------------------ *
  * 🔴 canWithdraw on BOTH streams — the two mappers are separate code
  * ------------------------------------------------------------------------ */
 
@@ -831,6 +945,29 @@ describe('🔴 the failure detail reaches the app’s team, and only for a faile
       authorFailureDetail({ status: 'approved', deployState: 'failed', deployDetail: null })
     ).toBeNull();
   });
+
+  // INVARIANT GUARD, not regression coverage: an approved+failed row stores a build failure, not
+  // a review preview's boot check, so this exit never returned one. It pins that the History
+  // tab's exit goes through the same author redaction as the other author exits.
+  it('a detail carrying a boot check reaches the team as the fixed reason only', () => {
+    const MARKER = 'zq-bootcheck-marker-5e1d0a7c93';
+    const out = authorFailureDetail({
+      status: 'approved',
+      deployState: 'failed',
+      deployDetail: JSON.stringify({
+        bootCheck: {
+          result: 'passed',
+          ms: 900,
+          messagesSeen: [`${MARKER}-msg`],
+          firstError: null,
+          checkedAt: '2026-01-01T00:00:00.000Z',
+          mode: 'shadow',
+        },
+      }),
+    });
+    expect(out).not.toContain(MARKER);
+    expect(JSON.parse(out as string).bootCheck.reason).toBe('passed');
+  });
 });
 
 describe('the latest build attempt’s step + class ride along with the failure detail', () => {
@@ -885,5 +1022,57 @@ describe('the latest build attempt’s step + class ride along with the failure 
       buildSignals: null,
     });
     warn.mockRestore();
+  });
+});
+
+/**
+ * A STAFF SUBMIT ON THE OWNER'S BEHALF carries the app's block id, so the app-keyed read
+ * already lists it for the owner; the entry says it was staff's, from `fileSummary.onBehalf`.
+ */
+describe('a staff submission on the owner’s behalf is labelled', () => {
+  const ON_BEHALF = {
+    files: [],
+    added: [],
+    removed: [],
+    changed: [],
+    onBehalf: {
+      platformUpdateId: 'apu_01JABCDEFGHJKMNPQRSTVWXYZ0',
+      staffUserId: 8001,
+      staffUsername: 'mod-ana',
+      ownerUserId: OWNER,
+      ownerUsername: 'owner',
+    },
+  };
+
+  it('labels the staff entry, and nothing else, and offers the owner no withdraw', async () => {
+    mockDb.appListing.findUnique.mockImplementation(async () => onsiteListing());
+    mockDb.appBlockPublishRequest.findMany.mockImplementation(async () => [
+      blockReq({
+        id: 'pubreq_staff',
+        version: '1.0.1',
+        status: 'pending',
+        submittedByUserId: 8001,
+        submittedAt: new Date('2026-06-10T00:00:00Z'),
+        fileSummary: ON_BEHALF,
+      }),
+      blockReq({
+        id: 'pubreq_own',
+        fileSummary: { files: [], added: [], removed: [], changed: [] },
+      }),
+    ]);
+
+    const entries = await listListingHistory({ appListingId: 'apl_main', userId: OWNER });
+
+    expect(entries.map((e) => [e.id, e.staffSubmission, e.canWithdraw])).toEqual([
+      [
+        'pubreq_staff',
+        // Never the staff member's username: the owner reads it as from CivitaiOfficial.
+        { platformUpdateId: 'apu_01JABCDEFGHJKMNPQRSTVWXYZ0' },
+        false,
+      ],
+      ['pubreq_own', null, false],
+    ]);
+    // The raw summary is read for the label only, never projected.
+    expect(entries[0]).not.toHaveProperty('fileSummary');
   });
 });

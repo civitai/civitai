@@ -1,0 +1,319 @@
+import { Prisma } from '@prisma/client';
+import { constants } from '~/server/common/constants';
+import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
+import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
+import { getEventAccess } from '~/server/events/event-access';
+import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
+import {
+  hungTodaySql,
+  ornamentCosmeticSql,
+  ornamentOnImageSql,
+  ornamentPlacementData,
+  ornamentRefusal,
+} from '~/server/events/tree-farm/ornament-row';
+import { treefarm2026 } from '~/server/events/treefarm2026.event';
+import type { StickerPlacementRow } from '~/server/selectors/sticker-placement-row.selector';
+import { stickerPlacementRowSelect } from '~/server/selectors/sticker-placement-row.selector';
+import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
+import { assertCanPlace } from '~/server/services/placement-moderation.service';
+import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
+import { EVENT_WAIVER } from '~/server/services/placement-count-predicates';
+import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
+import { canPlayEvent } from '~/shared/constants/event-access.constants';
+import {
+  ORNAMENT_NOTES_PER_HOUR,
+  TREE_CAPACITY,
+  TREE_FARM_2026_EVENT,
+  TREE_LOAD_IN_MS,
+} from '~/shared/constants/treefarm2026.constants';
+import {
+  isStickerKeptOffImage,
+  stickerPlacementRefusal,
+} from '~/shared/constants/cosmetic-flags.constants';
+import { isOrnamentData } from '~/shared/utils/ornament';
+import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
+import { normalizeStickerComment, stickerMaxScale } from '~/shared/utils/sticker-placement';
+
+const EVENT = TREE_FARM_2026_EVENT;
+
+/**
+ * Class key for the per-placer advisory lock: taken before any row lock (placeOrnament takes it,
+ * then the tree row). Distinct from the free tier's 0x74ee0001/2 (free-placement.service.ts).
+ */
+export const TREE_FARM_PLACER_LOCK = 0x74ee0010;
+const LOCK_TIMEOUT = '3s';
+
+export type EventTreeStatus = 'generating' | 'ready' | 'line' | 'full' | 'shipped' | 'failed';
+
+/**
+ * The no-viewer machinery switch: the line job, generation and the tree lookup in sticker
+ * placement. Dark, so it reads OFF until Flipt says otherwise (feature-flags.service.ts).
+ */
+export const isTreeLineOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Line;
+
+/** Ornament notes, switched off at runtime by creating the Flipt flag disabled. On by default. */
+export const areOrnamentNotesOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Notes;
+
+/**
+ * The tree an image is, if any. Only consulted while the line switch is on, which is only after the
+ * EventTree migration has been applied: before that, sticker placement never touches the table.
+ */
+export async function findEventTreeByImage(imageId: number) {
+  if (!isTreeLineOn()) return null;
+  const [tree] = await dbWrite.$queryRaw<{ id: number; status: EventTreeStatus }[]>`
+    SELECT id, status FROM "EventTree" WHERE "imageId" = ${imageId} AND event = ${EVENT}
+  `;
+  return tree ?? null;
+}
+
+async function assertCanPlayTreeFarm(userId: number, isModerator?: boolean) {
+  const access = await getEventAccess(treefarm2026, { id: userId, isModerator });
+  if (!canPlayEvent(access)) throw throwAuthorizationError('The Tree Farm is closed');
+
+  const [row] = await dbWrite.$queryRaw<{ eligible: boolean }[]>`
+    SELECT ${treeFarmPlayerSql()} AS eligible FROM "User" u WHERE u.id = ${userId}
+  `;
+  if (!row?.eligible) throw throwBadRequestError("Your account can't hang ornaments in this event");
+}
+
+export type PlaceOrnamentInput = {
+  /** From the session, never the request body. */
+  placerId: number;
+  placerIsModerator?: boolean;
+  imageId: number;
+  data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
+  hasTrack: boolean;
+  /** After the hang commits: the placement row as the sticker listing reads it, and the tree's fill. */
+  onHung?: (hang: OrnamentHang) => void;
+};
+
+export type OrnamentHang = {
+  row: StickerPlacementRow;
+  treeId: number;
+  ornaments: number;
+  full: boolean;
+  shipsAt: Date | null;
+};
+
+/**
+ * Hangs an ornament on a tree on the line.
+ *
+ * Nothing is consumed: owning an ornament is the right to hang it once per UTC day. Every rule is
+ * decided inside one transaction under, in this order, the placer's advisory lock (so their own
+ * two tabs on two trees cannot both pass the once-a-day check) and the tree's row lock (so one past
+ * capacity is refused and a full or shipped tree takes nothing). Nothing else in this transaction locks.
+ */
+export async function placeOrnament({
+  placerId,
+  placerIsModerator,
+  imageId,
+  data,
+  hasTrack,
+  onHung,
+}: PlaceOrnamentInput) {
+  if (hasTrack) throw throwBadRequestError('Ornaments hang still');
+  await assertCanPlayTreeFarm(placerId, placerIsModerator);
+  await assertCanPlace({ ownerId: constants.system.officialUserId, placerId });
+
+  // Refused at write: a note that fails the text checks never lands.
+  const comment = normalizeStickerComment(data.comment);
+  if (comment && !areOrnamentNotesOn())
+    throw throwBadRequestError('Ornament notes are off right now');
+  await throwOnBlockedUserContent(comment, { surface: 'sticker-placement' });
+
+  const maxScale = stickerMaxScale();
+  if (data.scale > maxScale)
+    throw throwBadRequestError(
+      `Ornaments can be up to ${Math.round(maxScale * 100)}% of the tree's width`
+    );
+
+  const [cosmetic] = await dbWrite.$queryRaw<
+    {
+      id: number;
+      createdById: number | null;
+      data: unknown;
+      owned: boolean;
+      flags: number;
+      imageNsfwLevel: number;
+    }[]
+  >`
+    SELECT c.id, c."createdById", c.data, c.flags,
+      COALESCE((SELECT i."nsfwLevel" FROM "Image" i WHERE i.id = ${imageId}), 0) AS "imageNsfwLevel",
+      EXISTS (SELECT 1 FROM "UserCosmetic" uc
+              WHERE uc."cosmeticId" = c.id AND uc."userId" = ${placerId}) AS owned
+    FROM "Cosmetic" c
+    WHERE c.id = ${data.cosmeticId} AND c.type = 'Sticker'::"CosmeticType"
+  `;
+  if (!cosmetic || !isOrnamentData(cosmetic.data))
+    throw throwBadRequestError('Only ornaments go on trees');
+  if (!cosmetic.owned) throw throwAuthorizationError("You don't have that ornament");
+  // The sticker placement-rating gate, as on every other placement: an ornament rated for mature
+  // images only never goes on a (PG) tree.
+  if (
+    isStickerKeptOffImage({
+      cosmeticFlags: cosmetic.flags,
+      imageNsfwLevel: cosmetic.imageNsfwLevel,
+    })
+  )
+    throw throwBadRequestError(stickerPlacementRefusal(cosmetic.flags));
+
+  const result = await dbWrite.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_FARM_PLACER_LOCK}::int, ${placerId}::int)`;
+
+    const [tree] = await tx.$queryRaw<{ id: number; status: EventTreeStatus }[]>`
+      SELECT id, status FROM "EventTree"
+      WHERE "imageId" = ${imageId} AND event = ${EVENT}
+      FOR UPDATE
+    `;
+    if (!tree) throw throwBadRequestError('That is not a tree on the line');
+    if (tree.status === 'full') throw throwBadRequestError('This tree is loading onto the truck');
+    if (tree.status === 'shipped') throw throwBadRequestError('This tree has shipped');
+    if (tree.status !== 'line') throw throwBadRequestError('That is not a tree on the line');
+
+    const ornaments = await countOrnaments(tx, imageId);
+    const [hungToday] = await tx.$queryRaw<{ hung: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
+          Prisma.sql`${placerId}`,
+          Prisma.sql`${cosmetic.id}`
+        )}
+      ) AS hung
+    `;
+    const refusal = ornamentRefusal({ ornaments, hungToday: !!hungToday?.hung });
+    if (refusal) throw throwBadRequestError(refusal);
+
+    // Notes per placer per hour. Counted here rather than in Redis because the placer lock above
+    // already serialises this placer, so the count is exact and fails closed.
+    if (comment) {
+      const [notes] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT COUNT(*)::int AS n FROM "Placement" p
+        WHERE p."placerId" = ${placerId} AND p.free = true
+          AND p."createdAt" > now() - interval '1 hour'
+          AND p.data ->> 'waiver' = ${EVENT_WAIVER}
+          AND p.data ? 'comment'
+      `;
+      if ((notes?.n ?? 0) >= ORNAMENT_NOTES_PER_HOUR)
+        throw throwBadRequestError(
+          'Too many ornament notes for now. Hang it without a note, or try later'
+        );
+    }
+
+    const placement = await tx.placement.create({
+      data: {
+        surface: 'sticker',
+        targetType: 'image',
+        targetId: imageId,
+        ownerId: constants.system.officialUserId,
+        placerId,
+        sellerId: cosmetic.createdById,
+        amount: 0,
+        free: true,
+        status: 'approved',
+        resolvedAt: new Date(),
+        data: ornamentPlacementData({
+          cosmeticId: cosmetic.id,
+          pose: data,
+          comment: comment || undefined,
+          treeId: tree.id,
+        }),
+      },
+      select: stickerPlacementRowSelect,
+    });
+
+    const full = ornaments + 1 >= TREE_CAPACITY;
+    const [filled] = full
+      ? await tx.$queryRaw<{ fullAt: Date }[]>`
+          UPDATE "EventTree" SET status = 'full', "fullAt" = now() WHERE id = ${tree.id}
+          RETURNING "fullAt"
+        `
+      : [];
+
+    return {
+      placement,
+      treeId: tree.id,
+      ornaments: ornaments + 1,
+      full,
+      fullAt: filled?.fullAt ?? null,
+    };
+  });
+
+  await bustFetchThroughCache(`${EVENT}:line:view`).catch(() => null);
+  // The hang has committed: a failed push must not report it as failed.
+  try {
+    onHung?.({
+      row: result.placement,
+      treeId: result.treeId,
+      ornaments: result.ornaments,
+      full: result.full,
+      shipsAt: shipsAt(result.fullAt),
+    });
+  } catch (error) {
+    logToAxiom({ name: 'treefarm.live', type: 'warning', message: (error as Error).message });
+  }
+
+  return {
+    placementId: result.placement.id,
+    status: 'approved' as const,
+    ornaments: result.ornaments,
+    capacity: TREE_CAPACITY,
+    full: result.full,
+  };
+}
+
+/** Approved sticker placements on one image. Inside a tree's row lock it is the slot count. */
+export async function countOrnaments(client: Pick<typeof dbWrite, '$queryRaw'>, imageId: number) {
+  const [row] = await client.$queryRaw<{ n: number }[]>`
+    SELECT COUNT(*)::int AS n FROM "Placement" p WHERE ${ornamentOnImageSql(Prisma.sql`${imageId}`)}
+  `;
+  return row?.n ?? 0;
+}
+
+/** When a full tree ships, given when it filled. */
+export const shipsAt = (fullAt: Date | null) =>
+  fullAt ? new Date(fullAt.getTime() + TREE_LOAD_IN_MS) : null;
+
+const str = (v: unknown) => (typeof v === 'string' ? v : null);
+
+/** The viewer's ornaments of this event, with what a card draws, and which already hung today. */
+export async function getMyTreeFarm(userId: number) {
+  const rows = await dbWrite.$queryRaw<
+    {
+      cosmeticId: number;
+      name: string;
+      data: Record<string, unknown> | null;
+      starter: boolean;
+      hungToday: boolean;
+    }[]
+  >`
+    SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
+      uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
+      EXISTS (
+        SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
+      ) AS "hungToday"
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ${userId}
+      AND c.type = 'Sticker'::"CosmeticType"
+      AND ${ornamentCosmeticSql()}
+    ORDER BY c.id, starter DESC
+  `;
+  const nextResetAt = new Date();
+  nextResetAt.setUTCHours(24, 0, 0, 0);
+  return {
+    starterCosmeticId: rows.find((r) => r.starter)?.cosmeticId ?? null,
+    ornaments: rows.map(({ cosmeticId, name, data, hungToday }) => ({
+      cosmeticId,
+      name,
+      url: str(data?.url),
+      shape: str(data?.shape),
+      color: str(data?.color),
+      tier: str(data?.tier),
+      hungToday,
+    })),
+    readyToday: rows.filter((r) => !r.hungToday).length,
+    nextResetAt,
+  };
+}

@@ -33,13 +33,22 @@ import { NotFound } from '~/components/AppLayout/NotFound';
 import { Meta } from '~/components/Meta/Meta';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useIsMobile } from '~/hooks/useIsMobile';
-import { Form, InputNumber, InputSelect, InputTextArea, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { createStrikeSchema, strikeStatusColorScheme } from '~/server/schema/strike.schema';
 import type { UserStandingRow } from '~/server/schema/strike.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { EntityType, StrikeReason, StrikeStatus } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
-import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import {
+  showErrorNotification,
+  showSuccessNotification,
+  showWarningNotification,
+} from '~/utils/notifications';
+import { getCreateStrikeNotice } from '~/utils/strike-notice';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -706,9 +715,21 @@ function IssueStrikeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, defaultUserId]);
 
+  // Copyright defaults to 0 points: it records the removal for the repeat-infringer count without escalating.
+  const reason = form.watch('reason');
+  useEffect(() => {
+    const points = form.getValues('points');
+    if (reason === StrikeReason.Copyright && points === 1) form.setValue('points', 0);
+    if (reason !== StrikeReason.Copyright && points === 0) form.setValue('points', 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reason]);
+
   const createMutation = trpc.strike.create.useMutation({
-    async onSuccess() {
-      showSuccessNotification({ message: 'Strike has been issued' });
+    async onSuccess(strike) {
+      // Rate-limited: keep the form open so the moderator can change the reason.
+      const { issued, ...notice } = getCreateStrikeNotice(strike);
+      if (!issued) return showWarningNotification(notice);
+      showSuccessNotification(notice);
       await Promise.all([
         queryUtils.strike.getUserStandings.invalidate(),
         queryUtils.strike.getUserHistory.invalidate(),
@@ -749,8 +770,12 @@ function IssueStrikeModal({
           <InputNumber
             name="points"
             label="Points"
-            description="1 = warning, 2 = moderate, 3 = severe"
-            min={1}
+            description={
+              reason === StrikeReason.Copyright
+                ? '0 = record the removal only (no escalation), 1 = warning, 2 = moderate, 3 = severe'
+                : '1 = warning, 2 = moderate, 3 = severe'
+            }
+            min={reason === StrikeReason.Copyright ? 0 : 1}
             max={3}
             required
           />

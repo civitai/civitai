@@ -42,7 +42,7 @@ import {
 import { cosmeticTypeOptions } from '~/components/CreatorShop/Submit/submit.constants';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import type { CosmeticType } from '~/shared/utils/prisma/enums';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -114,7 +114,9 @@ function ResoldListRow({
   return (
     <Paper withBorder radius="md" p="xs">
       <Group gap="xs" wrap="nowrap">
-        <IconArrowsMove size={18} className="shrink-0 cursor-grab text-gray-6 dark:text-dark-2" />
+        <SortableItemHandle label={`Reorder ${item.cosmetic?.name ?? 'Pack'}`} className="-m-1 p-1">
+          <IconArrowsMove size={18} className="text-gray-6 dark:text-dark-2" />
+        </SortableItemHandle>
         <CosmeticThumb data={item.cosmetic?.data} name={item.cosmetic?.name ?? 'Pack'} />
         <Stack gap={0} style={{ minWidth: 0, flex: 1 }}>
           <Text size="sm" fw={600} lineClamp={1}>
@@ -306,8 +308,8 @@ export function ListExistingModal() {
               >
                 <Stack gap="xs">
                   {order.map((item) => (
-                    <SortableItem key={item.id} id={item.id}>
-                      {/* SortableItem attaches the drag ref/listeners via cloneElement —
+                    <SortableItem key={item.id} id={item.id} withHandle>
+                      {/* SortableItem attaches the drag ref via cloneElement —
                           its child must be a DOM element, not a function component. */}
                       <div>
                         <ResoldListRow

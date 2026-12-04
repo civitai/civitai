@@ -11,6 +11,10 @@ import {
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
+import { siteSearchKeys } from '~/server/meilisearch/search-key-pair';
+import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
+import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
+import { searchBackendOutcome, siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
 import type {
   SiteFacetSearchInput,
   SiteMultiSearchInput,
@@ -18,6 +22,12 @@ import type {
 } from '~/server/schema/site-search.schema';
 import { RETIRED_SEARCH_INDEXES } from '~/server/search-index/retired-indexes';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
+import {
+  allBrowsingLevelsFlag,
+  effectiveBrowsingCeiling,
+  sfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
+import { Flags } from '~/shared/utils/flags';
 import { Availability } from '~/shared/utils/prisma/enums';
 
 const SITE_SEARCH_TIMEOUT_MS = 5_000;
@@ -43,9 +53,35 @@ export type SiteSearchViewer = {
   isModerator?: boolean | null;
   /** The most this request may be served; `undefined` where the site caps nothing. */
   browsingLevelCap?: number;
+  /**
+   * Where the site caps nothing: the signed-in viewer's own level, which collection covers and
+   * item images are capped to (a collection's level is its items' combined level, so the doc
+   * filter does not reach each picture). `undefined` for moderators and under a cap.
+   */
+  collectionImageLevel?: number;
   /** Model hits carry their civitai.com face instead of the civitai.red title. */
   showSfwFace: boolean;
 };
+
+/**
+ * `SiteSearchViewer.collectionImageLevel`: the signed-in, non-moderator viewer's own level where the
+ * site caps nothing, and `undefined` where it would change nothing (a viewer on every level).
+ */
+export function collectionImageLevelFor({
+  browsingLevelCap,
+  signedIn,
+  isModerator,
+  viewerBrowsingLevel,
+}: {
+  browsingLevelCap: number | undefined;
+  signedIn: boolean;
+  isModerator: boolean | null | undefined;
+  viewerBrowsingLevel: number;
+}) {
+  if (browsingLevelCap !== undefined || !signedIn || isModerator) return undefined;
+  const level = effectiveBrowsingCeiling(allBrowsingLevelsFlag, viewerBrowsingLevel);
+  return Flags.hasFlag(level, allBrowsingLevelsFlag) ? undefined : level;
+}
 
 /** A refusal the site-search endpoint sends as-is, so its message must be safe to show. */
 export class SiteSearchError extends Error {
@@ -76,10 +112,22 @@ export class SiteSearchError extends Error {
 export type SiteSearchResponse = { status: number; body: unknown; raw?: Buffer };
 
 /**
+ * A search call and the backend's 200 body, as bytes: what the feed-go shadow sampler mirrors so the
+ * Go port can reshape the same answer (apps/feed-go DESIGN.md §18).
+ */
+export type SiteSearchUpstream = { path: string; request: string; response: Buffer };
+
+/**
  * Passthrough is asked for by the caller (the `site-search-passthrough` switch) and granted only
  * where `hitsNeedShaping` says no hit of the response would be changed for this viewer.
+ * `onUpstream`, set only for a request the feed-go shadow sampled, is told the call and the backend's
+ * 200 body; the body is then read as bytes and parsed as `res.json()` parses it, so the answer is
+ * the same either way.
  */
-export type SiteSearchOptions = { passthrough?: boolean };
+export type SiteSearchOptions = {
+  passthrough?: boolean;
+  onUpstream?: (upstream: SiteSearchUpstream) => void;
+};
 
 /**
  * The clauses every query on `indexUid` is held to, on top of whatever the client sends.
@@ -122,9 +170,13 @@ type ModelHit = Record<string, unknown> & {
 
 type RatedImage = { id?: unknown; nsfwLevel?: unknown };
 
-/** Drops the images the site may not serve; the hit-level cap does not reach them. */
+/**
+ * Drops the images the site may not serve; the hit-level cap does not reach them. Under a cap, a
+ * value that is not a list is dropped whole, since its ratings cannot be read.
+ */
 function capImages(images: unknown, browsingLevelCap: number | undefined) {
-  if (browsingLevelCap === undefined || !Array.isArray(images)) return images;
+  if (browsingLevelCap === undefined) return images;
+  if (!Array.isArray(images)) return [];
   return images.filter((image: RatedImage) =>
     isRatingWithinCap(image?.nsfwLevel, browsingLevelCap)
   );
@@ -136,7 +188,7 @@ function capImages(images: unknown, browsingLevelCap: number | undefined) {
  * its numbers as strings.
  */
 function keepCopiesOf(copies: unknown, kept: unknown) {
-  if (!Array.isArray(copies)) return copies;
+  if (!Array.isArray(copies)) return [];
   const keptIds = new Set(
     (Array.isArray(kept) ? (kept as RatedImage[]) : [])
       .filter((image) => image?.id != null)
@@ -158,12 +210,14 @@ export function shapeModelHit(
 ) {
   const { sfwName, ...rest } = hit;
   const useFace = viewer.showSfwFace && typeof sfwName === 'string' && sfwName.length > 0;
-  if (useFace) rest.name = sfwName;
+  // Only where the caller asked for the title: `sfwName` is fetched for every models query, so
+  // its presence says nothing about whether `name` was wanted.
+  if (useFace && 'name' in rest) rest.name = sfwName;
   if ('images' in rest) rest.images = capImages(rest.images, viewer.browsingLevelCap);
 
   if (rest._formatted) {
     const { sfwName: formattedSfwName, ...formatted } = rest._formatted;
-    if (useFace) formatted.name = formattedSfwName ?? sfwName;
+    if (useFace && 'name' in formatted) formatted.name = formattedSfwName ?? sfwName;
     if ('images' in formatted && viewer.browsingLevelCap !== undefined)
       formatted.images = keepCopiesOf(formatted.images, rest.images);
     rest._formatted = formatted;
@@ -220,16 +274,19 @@ type CollectionHit = Record<string, unknown> & { _formatted?: Record<string, unk
  */
 function shapeCollectionHit(
   hit: CollectionHit,
-  browsingLevelCap: number | undefined
+  browsingLevelCap: number | undefined,
+  { keepSrcs = false }: { keepSrcs?: boolean } = {}
 ): CollectionHit {
   if (browsingLevelCap === undefined) return hit;
-  const { srcs: _srcs, ...shaped }: CollectionHit = { ...hit };
+  const { srcs, ...shaped }: CollectionHit = { ...hit };
+  if (keepSrcs && srcs !== undefined) shaped.srcs = srcs;
   if ('images' in shaped) shaped.images = capImages(shaped.images, browsingLevelCap);
   const cover = shaped.image as RatedImage | null | undefined;
   const coverKept = !!cover && isRatingWithinCap(cover.nsfwLevel, browsingLevelCap);
   if ('image' in shaped && cover) shaped.image = coverKept ? cover : null;
   if (shaped._formatted) {
-    const { srcs: _formattedSrcs, ...formatted } = shaped._formatted;
+    const { srcs: formattedSrcs, ...formatted } = shaped._formatted;
+    if (keepSrcs && formattedSrcs !== undefined) formatted.srcs = formattedSrcs;
     if ('images' in formatted) formatted.images = keepCopiesOf(formatted.images, shaped.images);
     if ('image' in formatted && formatted.image && !coverKept) formatted.image = null;
     shaped._formatted = formatted;
@@ -239,27 +296,84 @@ function shapeCollectionHit(
 
 /**
  * Whether `shapeHits` can change a hit of `indexUid` for this viewer. Model hits always can (their
- * `sfwName` is never sent); comic, bounty and collection hits only under a browsing-level cap;
- * every other index never. `shapeHits` itself returns early on `false`, so this is the one rule
+ * `sfwName` is never sent); comic, bounty, collection, article and user hits only under a
+ * browsing-level cap; every other index never. `shapeHits` itself returns early on `false`, so this is the one rule
  * both it and the passthrough decision read: a response is passed through unparsed only where
  * shaping it would have been a no-op.
  */
 export function hitsNeedShaping(
   indexUid: string | undefined,
-  viewer: Pick<SiteSearchViewer, 'browsingLevelCap'>
+  viewer: Pick<SiteSearchViewer, 'browsingLevelCap' | 'collectionImageLevel'>
 ) {
   if (indexUid === MODELS_SEARCH_INDEX) return true;
+  if (indexUid === COLLECTIONS_SEARCH_INDEX)
+    return viewer.browsingLevelCap !== undefined || viewer.collectionImageLevel !== undefined;
   if (
     indexUid === COMICS_SEARCH_INDEX ||
     indexUid === BOUNTIES_SEARCH_INDEX ||
-    indexUid === COLLECTIONS_SEARCH_INDEX
+    indexUid === ARTICLES_SEARCH_INDEX ||
+    indexUid === USERS_SEARCH_INDEX
   )
     return viewer.browsingLevelCap !== undefined;
   return false;
 }
 
+type AvatarHit = Record<string, unknown> & { _formatted?: Record<string, unknown> };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The caller shapes what a hit carries (`attributesToRetrieve`, highlight and crop), so the
+ * picture's rating is read from the hit itself, never the copy, and a missing or unreadable one
+ * fails closed. `image` has no rating and is never sent. A users hit is the user itself.
+ */
+function capHitAvatar(indexUid: string | undefined, hit: AvatarHit, cap: number): AvatarHit {
+  const userOf = (doc: Record<string, unknown>) =>
+    indexUid === USERS_SEARCH_INDEX ? doc : doc.user;
+  const picture = (holder: unknown) => (isRecord(holder) ? holder.profilePicture : undefined);
+  const raw = picture(userOf(hit));
+  const kept = isRecord(raw) && isRatingWithinCap(raw.nsfwLevel, cap);
+  const capHolder = (holder: unknown) =>
+    isRecord(holder)
+      ? { ...holder, image: null, profilePicture: kept ? holder.profilePicture : null }
+      : holder;
+  const capDoc = (doc: Record<string, unknown>) =>
+    indexUid === USERS_SEARCH_INDEX
+      ? (capHolder(doc) as Record<string, unknown>)
+      : 'user' in doc
+      ? { ...doc, user: capHolder(doc.user) }
+      : doc;
+  const shaped = capDoc(hit) as AvatarHit;
+  if (isRecord(hit._formatted)) shaped._formatted = capDoc(hit._formatted);
+  return shaped;
+}
+
+const AVATAR_INDEXES = [
+  MODELS_SEARCH_INDEX,
+  ARTICLES_SEARCH_INDEX,
+  BOUNTIES_SEARCH_INDEX,
+  COLLECTIONS_SEARCH_INDEX,
+  COMICS_SEARCH_INDEX,
+  USERS_SEARCH_INDEX,
+];
+
 function shapeHits(indexUid: string | undefined, hits: unknown, viewer: SiteSearchViewer) {
-  if (!Array.isArray(hits) || !hitsNeedShaping(indexUid, viewer)) return hits;
+  if (!hitsNeedShaping(indexUid, viewer)) return hits;
+  const cap = viewer.browsingLevelCap;
+  const capped =
+    cap !== undefined ||
+    (indexUid === COLLECTIONS_SEARCH_INDEX && viewer.collectionImageLevel !== undefined);
+  if (!Array.isArray(hits)) return capped ? [] : hits;
+  if (cap === undefined || !indexUid || !AVATAR_INDEXES.includes(indexUid))
+    return shapeIndexHits(indexUid, hits, viewer);
+  const shaped = shapeIndexHits(indexUid, hits, viewer);
+  if (!Array.isArray(shaped)) return shaped;
+  return shaped.map((hit: AvatarHit) => (isRecord(hit) ? capHitAvatar(indexUid, hit, cap) : hit));
+}
+
+function shapeIndexHits(indexUid: string | undefined, hits: unknown, viewer: SiteSearchViewer) {
+  if (!Array.isArray(hits)) return hits;
   if (indexUid === MODELS_SEARCH_INDEX)
     return hits.map((hit: ModelHit) => shapeModelHit(hit, viewer));
   if (indexUid === COMICS_SEARCH_INDEX)
@@ -267,7 +381,17 @@ function shapeHits(indexUid: string | undefined, hits: unknown, viewer: SiteSear
   if (indexUid === BOUNTIES_SEARCH_INDEX)
     return hits.map((hit: BountyHit) => shapeBountyHit(hit, viewer.browsingLevelCap));
   if (indexUid === COLLECTIONS_SEARCH_INDEX)
-    return hits.map((hit: CollectionHit) => shapeCollectionHit(hit, viewer.browsingLevelCap));
+    return hits.map((hit: CollectionHit) =>
+      viewer.browsingLevelCap !== undefined
+        ? shapeCollectionHit(hit, viewer.browsingLevelCap)
+        : shapeCollectionHit(hit, viewer.collectionImageLevel, {
+            // The index keeps a src only for an SFW article cover (collectionItemCoversSql's
+            // srcImageLevels), so a viewer on every SFW level may have it.
+            keepSrcs:
+              viewer.collectionImageLevel !== undefined &&
+              Flags.hasFlag(viewer.collectionImageLevel, sfwBrowsingLevelsFlag),
+          })
+    );
   return hits;
 }
 
@@ -280,15 +404,30 @@ function assertSiteSearchIndex(indexUid: string) {
     );
 }
 
-function withViewer<T extends { filter?: Filter }>(
+/**
+ * The attributes a hit is fetched with. A model hit can only be shown under its civitai.com face if
+ * it arrives with `sfwName`, and the caller chooses what a hit carries, so a models query that lists
+ * its attributes always gets `sfwName` added. `shapeModelHit` removes it again, so the caller's
+ * response holds exactly the attributes it listed.
+ */
+function attributesToFetch(indexUid: string, attributes: string[] | undefined) {
+  if (indexUid !== MODELS_SEARCH_INDEX || attributes === undefined) return attributes;
+  if (attributes.includes('sfwName') || attributes.includes('*')) return attributes;
+  return [...attributes, 'sfwName'];
+}
+
+function withViewer<T extends { filter?: Filter; attributesToRetrieve?: string[] }>(
   indexUid: string,
   params: T,
   viewer: SiteSearchViewer
 ): T {
-  return {
+  const shaped: T = {
     ...params,
     filter: withViewerClauses(params.filter, viewerSearchClauses(indexUid, viewer)),
   };
+  if (params.attributesToRetrieve !== undefined)
+    shaped.attributesToRetrieve = attributesToFetch(indexUid, params.attributesToRetrieve);
+  return shaped;
 }
 
 const searchUnavailable = () =>
@@ -321,6 +460,65 @@ async function readJsonObjectBytes(res: Response): Promise<Buffer | undefined> {
   return bytes;
 }
 
+/** `res.json()`'s parse of bytes already read: UTF-8 (a BOM dropped), JSON.parse; undefined on failure. */
+function parseJsonBytes(bytes: Buffer): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The bound on the internal address's time to response headers. Not a connect timeout (fetch has
+ * none): it covers connecting plus the backend's own work up to its first byte, so a query that
+ * slow is retried on the public host, and the backend runs it twice. Cleared once headers arrive,
+ * so it never cuts a body read. Dropped, with the retry it triggers, by the
+ * `outbound-fetch-timeouts-off` switch (fetchTimeoutsDisabled), for a backend slow enough to make
+ * those retries costly.
+ */
+const INTERNAL_HEADERS_TIMEOUT_MS = 1_000;
+
+/** One call to one backend, counted in siteSearchBackendCalls. Throws when no response came. */
+async function fetchSearchBackend(
+  url: string,
+  request: string,
+  apiKey: string | undefined,
+  backend: SiteSearchBackend,
+  headersTimeoutMs?: number
+): Promise<Response> {
+  const headersDeadline = new AbortController();
+  const timer =
+    headersTimeoutMs === undefined || fetchTimeoutsDisabled()
+      ? undefined
+      : setTimeout(
+          () => headersDeadline.abort(new DOMException('No response headers', 'TimeoutError')),
+          headersTimeoutMs
+        );
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: request,
+      signal: AbortSignal.any([
+        AbortSignal.timeout(SITE_SEARCH_TIMEOUT_MS),
+        headersDeadline.signal,
+      ]),
+    });
+    siteSearchBackendCalls.inc({ backend, outcome: searchBackendOutcome(res.status) });
+    return res;
+  } catch (error) {
+    const timedOut = (error as Error)?.name === 'TimeoutError';
+    siteSearchBackendCalls.inc({ backend, outcome: timedOut ? 'timeout' : 'error' });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * POSTs to Meilisearch with the server's search key. A 4xx that rejects the query is returned
  * as-is so the client can tell a bad filter from an outage. An unreachable, timed-out or 5xx
@@ -331,40 +529,77 @@ async function readJsonObjectBytes(res: Response): Promise<Buffer | undefined> {
 async function postToSearch(
   path: string,
   body: unknown,
-  { passthrough = false }: SiteSearchOptions = {}
+  { passthrough = false, onUpstream }: SiteSearchOptions = {}
 ): Promise<SiteSearchResponse> {
-  const host = env.NEXT_PUBLIC_SEARCH_HOST;
-  const apiKey = env.SEARCH_TOKEN_API_KEY ?? env.SEARCH_API_KEY;
-  if (!host) throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
+  const internalHost = env.SEARCH_INTERNAL_HOST;
+  const publicHost = env.NEXT_PUBLIC_SEARCH_HOST;
+  const keys = siteSearchKeys();
+  if (!internalHost && !publicHost)
+    throw new SiteSearchError(503, 'search_unavailable', 'Search is not configured');
 
-  let res: Response;
-  try {
-    res = await fetch(`${host}${path}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(SITE_SEARCH_TIMEOUT_MS),
-    });
-  } catch (error) {
-    // The cause can name the search host, so it is logged, never sent.
-    logToAxiom({
-      type: 'error',
-      name: 'site-search',
-      message: 'Search backend unreachable',
-      cause: (error as Error).message,
-      path,
-    }).catch(() => undefined);
-    throw searchUnavailable();
+  const request = JSON.stringify(body);
+  const send = async (apiKey: string | undefined): Promise<Response> => {
+    const call = (host: string, backend: SiteSearchBackend, headersTimeoutMs?: number) =>
+      fetchSearchBackend(`${host}${path}`, request, apiKey, backend, headersTimeoutMs);
+    try {
+      if (!internalHost) return await call(publicHost as string, 'public');
+      if (!publicHost) return await call(internalHost, 'internal');
+      // SEARCH_INTERNAL_HOST is the same backend by a server-only address (browsers keep the public
+      // one). With no response from it inside INTERNAL_HEADERS_TIMEOUT_MS, or any error before one,
+      // the call is retried once on the public host. A response of any status is final: both
+      // addresses reach the same backend, so the public one would answer the same.
+      try {
+        return await call(internalHost, 'internal', INTERNAL_HEADERS_TIMEOUT_MS);
+      } catch {
+        return await call(publicHost, 'public');
+      }
+    } catch (error) {
+      // The cause can name the search host, so it is logged, never sent.
+      logToAxiom({
+        type: 'error',
+        name: 'site-search',
+        message: 'Search backend unreachable',
+        cause: (error as Error).message,
+        path,
+      });
+      throw searchUnavailable();
+    }
+  };
+
+  const apiKey = keys.key;
+  let res = await send(apiKey);
+  if (keys.rotating && (res.status === 401 || res.status === 403)) {
+    // A key the backend no longer knows: resent once with the other one (search-key-pair.ts).
+    const refusalCode = (r: Response) =>
+      r
+        .clone()
+        .json()
+        .then((refusal: { code?: unknown } | undefined) => refusal?.code)
+        .catch(() => undefined);
+    const retry = keys.retryKey(apiKey, res.status, await refusalCode(res));
+    if (retry !== undefined) {
+      res = await send(retry);
+      // Only a refusal's code matters, so a 2xx body is not parsed twice.
+      const code = res.status === 401 || res.status === 403 ? await refusalCode(res) : undefined;
+      keys.resent(retry, res.status, code);
+    }
   }
 
   let responseBody: unknown;
   if (passthrough && res.status === 200) {
     const raw = await readJsonObjectBytes(res);
-    if (raw) return { status: 200, body: undefined, raw };
+    if (raw) {
+      onUpstream?.({ path, request, response: raw });
+      return { status: 200, body: undefined, raw };
+    }
     // not a JSON object: falls through to the failure handling below
+  } else if (onUpstream && res.status === 200) {
+    const bytes = await res.arrayBuffer().then(
+      (buffer) => Buffer.from(buffer),
+      () => undefined
+    );
+    responseBody = bytes ? parseJsonBytes(bytes) : undefined;
+    if (bytes && responseBody !== undefined) onUpstream({ path, request, response: bytes });
   } else {
     responseBody = await res.json().catch(() => undefined);
   }
@@ -381,7 +616,7 @@ async function postToSearch(
     status: res.status,
     code: (responseBody as { code?: string } | undefined)?.code,
     path,
-  }).catch(() => undefined);
+  });
   if (res.status >= 500) throw searchUnavailable();
   throw new SiteSearchError(502, 'search_unavailable', 'Search is temporarily unavailable');
 }
@@ -400,7 +635,7 @@ export async function siteMultiSearch(
   const response = await postToSearch(
     '/multi-search',
     { queries: input.queries.map((query) => withViewer(query.indexUid, query, viewer)) },
-    { passthrough }
+    { passthrough, onUpstream: options.onUpstream }
   );
   if (response.status !== 200 || response.raw) return response;
 
@@ -428,7 +663,10 @@ export async function siteIndexSearch(
   const response = await postToSearch(
     `/indexes/${indexUid}/search`,
     withViewer(indexUid, params, viewer),
-    { passthrough: !!options.passthrough && !hitsNeedShaping(indexUid, viewer) }
+    {
+      passthrough: !!options.passthrough && !hitsNeedShaping(indexUid, viewer),
+      onUpstream: options.onUpstream,
+    }
   );
   if (response.status !== 200 || response.raw) return response;
 
@@ -446,5 +684,6 @@ export async function siteFacetSearch(
   // Facet values carry no hits, so nothing in this response is ever shaped.
   return postToSearch(`/indexes/${indexUid}/facet-search`, withViewer(indexUid, params, viewer), {
     passthrough: !!options.passthrough,
+    onUpstream: options.onUpstream,
   });
 }

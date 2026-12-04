@@ -26,15 +26,13 @@ import {
 import { IconArrowLeft, IconCalendar, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
 import { createElement, forwardRef, useEffect, useState } from 'react';
 import type * as z from 'zod';
-import {
-  Form,
-  InputCheckbox,
-  InputSelect,
-  InputText,
-  InputTextArea,
-  useForm,
-  InputDatePicker,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
 import type { AddCollectionItemInput } from '~/server/schema/collection.schema';
 import { upsertCollectionInput } from '~/server/schema/collection.schema';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -49,12 +47,13 @@ import {
 import { getDisplayName } from '~/utils/string-helpers';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { isDefined } from '~/utils/type-guards';
-import { closeModal, openModal } from '@mantine/modals';
+import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ReadOnlyAlert } from '~/components/ReadOnlyAlert/ReadOnlyAlert';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import classes from './AddToCollectionModal.module.scss';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 const SHOWCASE_COLLECTION_MODAL_ID = 'set-showcase-collection';
 
@@ -69,7 +68,8 @@ export default function AddToCollectionModal(props: Props) {
 
   // Create dynamic title based on collection type
   const getModalTitle = () => {
-    if (creating) return 'New Collection';
+    const isPlaylist = props.type === CollectionType.Music;
+    if (creating) return isPlaylist ? 'New Playlist' : 'New Collection';
     if (!props.type) return 'Add to Collection';
     const typeData = collectionTypeData[props.type];
     return (
@@ -78,7 +78,7 @@ export default function AddToCollectionModal(props: Props) {
           {createElement(typeData.icon, { size: 16 })}
         </ThemeIcon>
         <Text size="lg" fw={600}>
-          Add to {typeData.label} Collection
+          {isPlaylist ? 'Add to Playlist' : `Add to ${typeData.label} Collection`}
         </Text>
       </Group>
     );
@@ -350,8 +350,8 @@ function CollectionListForm({
           ) {
             const [collection] = collections;
             if (collection.read === CollectionReadConfiguration.Public) {
-              openModal({
-                modalId: SHOWCASE_COLLECTION_MODAL_ID,
+              openContentDialog({
+                id: SHOWCASE_COLLECTION_MODAL_ID,
                 title: 'Set Showcase Collection',
                 centered: true,
                 children: (
@@ -366,6 +366,7 @@ function CollectionListForm({
 
           // TODO.optimization: Invalidate only the collection that was updated
           await queryUtils.collection.getUserCollectionItemsByItem.invalidate();
+          if (type === CollectionType.Music) await queryUtils.user.getBookmarkedSongs.invalidate();
           // await endpointTarget?.invalidate();
         },
         onError(error) {
@@ -506,7 +507,7 @@ function CollectionListForm({
               className="shrink-0"
               h={30}
             >
-              New collection
+              {props.type === CollectionType.Music ? 'New playlist' : 'New collection'}
             </Button>
           </Group>
           {isLoading ? (
@@ -517,9 +518,11 @@ function CollectionListForm({
             <Stack align="center" gap="sm" py="xl" px="md">
               <Text c="dimmed" ta="center">
                 {!debouncedSearch
-                  ? `You don't have any ${
-                      props.type ? collectionTypeData[props.type].label.toLowerCase() : ''
-                    } collections yet.`
+                  ? props.type === CollectionType.Music
+                    ? "You don't have any playlists yet."
+                    : `You don't have any ${
+                        props.type ? collectionTypeData[props.type].label.toLowerCase() : ''
+                      } collections yet.`
                   : searching
                   ? 'Searching…'
                   : `No collections match “${debouncedSearch}”.`}
@@ -591,7 +594,8 @@ function NewCollectionForm({
   ...props
 }: Props & { onSubmit: VoidFunction; onBack: VoidFunction; defaultName?: string }) {
   const currentUser = useCurrentUser();
-  const isMember = !!currentUser?.tier && currentUser.tier !== 'free';
+  const isMember = isMemberSessionTier(currentUser?.tier);
+  const isPlaylist = props.type === CollectionType.Music;
   const form = useForm({
     schema: upsertCollectionInput,
     defaultValues: {
@@ -628,8 +632,8 @@ function NewCollectionForm({
           result.read === CollectionReadConfiguration.Public &&
           result.isOwner
         ) {
-          openModal({
-            modalId: SHOWCASE_COLLECTION_MODAL_ID,
+          openContentDialog({
+            id: SHOWCASE_COLLECTION_MODAL_ID,
             title: 'Set Showcase Collection',
             centered: true,
             children: <ConfirmSetShowcaseCollection modelId={modelId} collectionId={result.id} />,
@@ -661,7 +665,7 @@ function NewCollectionForm({
         <Stack gap={4}>
           <Group justify="space-between">
             <Text size="sm" fw="bold">
-              New Collection
+              {isPlaylist ? 'New Playlist' : 'New Collection'}
             </Text>
             <Button
               variant="subtle"
@@ -675,7 +679,7 @@ function NewCollectionForm({
           <InputText
             name="name"
             label="Name"
-            placeholder="e.g.: Video Game Characters"
+            placeholder={isPlaylist ? 'e.g.: Late night drive' : 'e.g.: Video Game Characters'}
             withAsterisk
           />
           <InputTextArea
@@ -711,7 +715,8 @@ function NewCollectionForm({
                 data={[
                   ...Object.values(CollectionMode)
                     .map((value) =>
-                      [CollectionMode.Bookmark].some((v) => v === value)
+                      // Folders are created from the profile, never here.
+                      [CollectionMode.Bookmark, CollectionMode.Folder].some((v) => v === value)
                         ? undefined
                         : {
                             value,
@@ -778,8 +783,9 @@ function ConfirmSetShowcaseCollection({
   modelId: number;
   collectionId: number;
 }) {
+  const { onClose } = useDialogContext();
   const setShowcaseCollectionMutation = trpc.model.setCollectionShowcase.useMutation({
-    onSuccess: () => closeModal(SHOWCASE_COLLECTION_MODAL_ID),
+    onSuccess: () => onClose(),
   });
 
   const handleSetShowcase = () => {
@@ -790,7 +796,7 @@ function ConfirmSetShowcaseCollection({
     <div className="flex flex-col gap-4">
       <Text>Would you like to set this collection as this model&apos;s showcase collection?</Text>
       <div className="flex justify-end gap-2">
-        <Button variant="default" onClick={() => closeModal(SHOWCASE_COLLECTION_MODAL_ID)}>
+        <Button variant="default" onClick={() => onClose()}>
           No
         </Button>
         <Button onClick={handleSetShowcase} loading={setShowcaseCollectionMutation.isPending}>

@@ -3,9 +3,9 @@ import {
   isSystemAccountMeta,
   MODERATION_ACCOUNT_USERNAME,
 } from '@civitai/auth';
+import { resemblesReservedUsername } from '@civitai/shared/username-lookalike';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
-import { isUsernameBlocked } from '~/server/utils/username-blocklist';
 
 /** The shared "Civitai Moderation" account, or null when the feature is not configured. */
 export function getModerationAccountId(): number | null {
@@ -18,12 +18,9 @@ export function isReservedModerationUsername(username: string): boolean {
   return username.toLowerCase() === MODERATION_ACCOUNT_USERNAME.toLowerCase();
 }
 
-/**
- * Whether a username is the reserved one or a lookalike of it (homoglyphs, invisible characters, the
- * ASCII stand-ins for `i`, underscores), by the same fold the username blocklist uses.
- */
+/** Whether a username is the reserved one or a lookalike of it; the auth hub asks the same question. */
 export function resemblesReservedModerationUsername(username: string): boolean {
-  return isUsernameBlocked(username, { exact: [MODERATION_ACCOUNT_USERNAME], partial: [] });
+  return resemblesReservedUsername(username, MODERATION_ACCOUNT_USERNAME);
 }
 
 /**
@@ -58,6 +55,6 @@ export function refuseModerationAccountSession(who: Who, source: string): boolea
   logToAxiom(
     { name: 'moderation-account-session-refused', type: 'error', source, userId: user.id },
     'auth'
-  ).catch(() => undefined);
+  );
   return true;
 }

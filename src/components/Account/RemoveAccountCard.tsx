@@ -2,7 +2,9 @@ import { Button, Card, Group, Stack, Title } from '@mantine/core';
 import * as z from 'zod';
 import { useAccountContext } from '~/components/CivitaiWrapped/AccountProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { Form, InputText, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -10,7 +12,11 @@ export function RemoveAccountCard() {
   const user = useCurrentUser();
   const { logout } = useAccountContext();
 
-  const { mutate, isPending: isLoading, error } = trpc.user.delete.useMutation({
+  const {
+    mutate,
+    isPending: isLoading,
+    error,
+  } = trpc.user.delete.useMutation({
     async onSuccess(user) {
       showSuccessNotification({ message: 'Your account has been removed' });
       logout();

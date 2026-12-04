@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import { ModalsProvider } from '@mantine/modals';
+import { DialogProvider } from '~/components/Dialog/DialogProvider';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { ReactNode } from 'react';
 import type { ChatTool } from '@civitai/components-chat/civitai-chat';
 import { gateToolSet } from '@civitai/components-chat/core';
@@ -12,6 +13,7 @@ import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import { fakeSandboxFiles } from '~/components/Apps/AppAssistant/__tests__/fakeSandboxFiles';
 import type * as SandboxAppBuiltMod from '~/components/Apps/AppAssistant/sandboxAppBuilt';
 import { SandboxApiError } from '~/components/Apps/AppAssistant/sandboxClient';
+import { firstReplyLine } from '~/components/Apps/AppAssistant/useLatestReply';
 import type * as RemoteRunnerMod from '~/components/Apps/AppAssistant/remoteRunner';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -58,6 +60,7 @@ const m = vi.hoisted(() => ({
     ) => void;
     onReplyResume?: (trigger: 'retry' | 'visible' | 'online') => boolean;
     onChatChange?: (chatId: string | null) => void;
+    onReplyChange?: (reply: { chatId: string | null; running: boolean; text: string }) => void;
     onReady?: () => void;
     subagents?: unknown;
     composerTop?: ReactNode;
@@ -288,6 +291,8 @@ const m = vi.hoisted(() => ({
   exportAuth: [] as (string | null)[],
   /** Files the page handed the browser to save. */
   downloads: [] as { name: string; href: string }[],
+  /** How many times the chat stand-in mounted: once per page, as `<civitai-chat>` must be. */
+  mounts: 0,
 }));
 
 vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
@@ -311,6 +316,7 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
           draft: { get: () => m.box },
           dictating: { get: () => m.dictating },
           canSend: { get: () => m.canSend() },
+          replying: { get: () => m.running },
           giveBack: { value: m.giveBack },
           retryReply: { value: m.retryReply },
           askAgain: { value: m.askAgain },
@@ -320,6 +326,9 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
       });
       // As the real one, once it has started (`chatRef` set).
       useLayoutEffect(() => props.onReady?.(), []);
+      useLayoutEffect(() => {
+        m.mounts++;
+      }, []);
       // A new `holdReason` re-renders the element, which announces a change of `canSend`.
       useLayoutEffect(() => m.announce(), [props.holdReason]);
       // 0.14.0 starts listing a new server's tools in its next update: `canSend` reads true until then.
@@ -333,11 +342,23 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
           }, 0)
         );
       }, [props.mcpServers]);
-      // As the real one: the page's content in the chat element's named slots.
+      // As the real one: the page's content in the chat element's named slots, `thread-end` in the
+      // thread and `composer-top` right above the message box, whose Send sends what the box holds.
       return (
         <div data-testid="chat">
-          {props.composerTop ? <div slot="composer-top">{props.composerTop}</div> : null}
           {props.threadEnd ? <div slot="thread-end">{props.threadEnd}</div> : null}
+          {props.composerTop ? <div slot="composer-top">{props.composerTop}</div> : null}
+          <button
+            type="button"
+            data-testid="chat-send"
+            onClick={() => {
+              const text = m.box;
+              m.box = '';
+              void m.chatSend(text);
+            }}
+          >
+            Send (stand-in)
+          </button>
         </div>
       );
     },
@@ -390,24 +411,32 @@ const r = vi.hoisted(() => ({
   pane: undefined as undefined | { onRestart: () => void; pending: boolean; error: string | null },
   /** How many times the pane was told the dev server came back up (`devServerUp`). */
   devServerUp: undefined as number | undefined,
+  /** What the pane calls when the frame it fetched for a session is a direct preview. */
+  onDirectFrame: undefined as undefined | ((session: unknown) => void),
 }));
 vi.mock('~/components/Apps/AppAssistant/AppAssistantPreview', () => ({
   AppAssistantPreview: ({
     session,
     restart,
     devServerUp,
+    onDirectFrame,
+    toolbarExtra,
   }: {
     session: unknown;
     restart?: { onRestart: () => void; pending: boolean; error: string | null };
     devServerUp?: number;
+    onDirectFrame?: (session: unknown) => void;
+    toolbarExtra?: ReactNode;
   }) => {
     m.previewSession = session;
     r.pane = restart;
     r.devServerUp = devServerUp;
-    return <div data-testid="preview" />;
+    r.onDirectFrame = onDirectFrame;
+    // The real pane renders the workspace's `toolbarExtra` in the frame's toolbar.
+    return <div data-testid="preview">{toolbarExtra}</div>;
   },
 }));
-// The preview's App activity strip reads this instead of the network.
+// The preview's App activity badge reads this instead of the network.
 const act = vi.hoisted(() => ({
   asked: [] as string[],
   activity: {
@@ -446,6 +475,7 @@ beforeEach(() => {
   r.built.mockReset().mockResolvedValue(true);
   r.pane = undefined;
   r.devServerUp = undefined;
+  r.onDirectFrame = undefined;
 });
 vi.mock('~/components/Apps/AppAssistant/useSandboxes', async () => {
   const { useReducer } = await import('react');
@@ -644,9 +674,10 @@ const ctx = { signal: new AbortController().signal, conversationId: 'c', files: 
 const conv = { conversationId: 'c', reply: 1 };
 
 const Workspace = () => (
-  <ModalsProvider>
+  <>
     <AppAssistantWorkspace canPreview sandboxUrl={BASE} />
-  </ModalsProvider>
+    <DialogProvider />
+  </>
 );
 
 async function mount() {
@@ -787,7 +818,11 @@ beforeEach(() => {
   m.exportAnswers = [];
   m.exportAuth = [];
   m.downloads = [];
+  m.mounts = 0;
 });
+
+// Each test renders its own DialogProvider; the store is global, so empty it between tests.
+afterEach(() => dialogStore.closeAll());
 
 describe('AppAssistantWorkspace with no apps', () => {
   test('shows only the chat: no app switcher, no preview and no Chat/Preview switch', async () => {
@@ -1017,6 +1052,9 @@ describe('AppAssistantWorkspace app switcher', () => {
     await page.getByRole('menuitem', { name: 'Delete app' }).click();
     await page.getByRole('button', { name: 'Keep it' }).click();
     expect(m.remove).not.toHaveBeenCalled();
+    // An answered confirm stays on screen through its exit transition with its buttons inert:
+    // wait for it to go, or the next click can land on the old dialog's button.
+    await expect.element(page.getByRole('button', { name: 'Keep it' })).not.toBeInTheDocument();
 
     await switcher().click();
     await page.getByRole('button', { name: 'Actions for app-aaaa' }).click();
@@ -1908,9 +1946,10 @@ describe('AppAssistantWorkspace subagents', () => {
     const { APP_ASSISTANT_SUBAGENTS } = await import('./assistantSubagents');
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} subagents />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     expect(m.chat!.subagents).toBe(APP_ASSISTANT_SUBAGENTS);
@@ -2020,9 +2059,10 @@ describe('AppAssistantWorkspace chats follow the app', () => {
       m.newChat.mockReset();
       await page.viewport(1440, 900);
       const screen = renderWithProviders(
-        <ModalsProvider>
+        <>
           <AppAssistantWorkspace canPreview sandboxUrl={BASE} userId={userId} />
-        </ModalsProvider>
+          <DialogProvider />
+        </>
       );
       await expect.element(page.getByTestId('chat')).toBeInTheDocument();
       return screen;
@@ -2464,16 +2504,20 @@ describe('AppAssistantWorkspace tool gate', () => {
     await mount();
     expect(Object.keys(m.chat!.tools).sort()).toEqual([
       'app_activity',
+      'capture_app_screenshots',
       'create_app',
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
+      'set_app_icon',
       'set_checklist',
       'set_feedback_status',
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
     expect(m.chat!.beforeToolCall!('report_ready', {}, conv)).toHaveProperty('refuse');
@@ -2586,9 +2630,10 @@ describe('AppAssistantWorkspace preview after a reload on the server runner', ()
     ];
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner={remoteRunner} />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     await expect.element(switcher()).toHaveAccessibleName(/^Switch app: app-aaaa,/);
@@ -2601,6 +2646,60 @@ describe('AppAssistantWorkspace preview after a reload on the server runner', ()
     expect(m.previewSession).toEqual({ blockId: 'app-aaaa', host: HOST, sessionId: null, view: 1 });
     expect(r.probe.mock.calls).toEqual([['app-aaaa']]);
     expect(r.restart).not.toHaveBeenCalled();
+  });
+
+  // A direct preview's session host is a bearer credential (design §5.4): it is framed, and never
+  // kept in the page's preview session, which the assistant's instructions read.
+  test('🔴 a live direct preview is shown with no host kept', async () => {
+    const SESSION_HOST =
+      'sckpynuebrbgh2zm2f7vkbrk22akqcaqdaqcwv7vmqcbzawxned4cvl4enkzes.preview.example';
+    r.probe.mockResolvedValue({
+      blockId: 'app-aaaa',
+      host: SESSION_HOST,
+      iframeSrc: `https://${SESSION_HOST}/`,
+      transport: 'direct',
+    });
+    await reload();
+    await expect.element(pane()).toBeInTheDocument();
+    expect(m.previewSession).toEqual({ blockId: 'app-aaaa', host: '', sessionId: null, view: 1 });
+    expect(m.chat!.instructions()).not.toContain(SESSION_HOST);
+  });
+
+  // The runner's start_preview output names a host. If the pane finds the frame a direct one, the
+  // page keeps no host for that session (the runner sends none for direct; this holds if one did).
+  test('🔴 a started preview the pane finds direct keeps no host', async () => {
+    const SESSION_HOST =
+      'sckpynuebrbgh2zm2f7vkbrk22akqcaqdaqcwv7vmqcbzawxned4cvl4enkzes.preview.example';
+    r.probe.mockRejectedValue(new Error('No live preview is running for this app'));
+    await reload();
+    m.chat!.onToolResult!({
+      name: 'start_preview',
+      input: {},
+      output: { shown: true, blockId: 'app-aaaa', host: SESSION_HOST },
+      isError: false,
+    });
+    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ host: SESSION_HOST }));
+    expect(r.onDirectFrame, 'the page gave the pane no way to report a direct frame').toBeTypeOf(
+      'function'
+    );
+    const started = m.previewSession;
+    r.onDirectFrame!(started);
+    await vi.waitFor(() =>
+      expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: '' })
+    );
+    expect(m.chat!.instructions()).not.toContain(SESSION_HOST);
+
+    // Control: a report for a session no longer shown changes nothing.
+    m.chat!.onToolResult!({
+      name: 'start_preview',
+      input: {},
+      output: { shown: true, blockId: 'app-aaaa', host: SESSION_HOST },
+      isError: false,
+    });
+    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ host: SESSION_HOST }));
+    r.onDirectFrame!(started);
+    await settle();
+    expect(m.previewSession).toMatchObject({ host: SESSION_HOST });
   });
 
   test('no live preview: the pane offers Restart preview, and shows no preview', async () => {
@@ -2752,20 +2851,305 @@ describe('AppAssistantWorkspace preview after a reload on the server runner', ()
   async function mountRunnerEmpty() {
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
   }
 });
 
+// 🔴 On a phone, a paused app started from the chat showed no preview and no way to reach one: the
+// Chat|Preview switch waited for a live preview session, so the pane offering Restart preview was
+// unreachable, and an app looked at before its pause was never looked at again once it ran.
+describe('AppAssistantWorkspace on a phone, starting a paused app on the server runner', () => {
+  const HOST = 'dev-0a1b2c3d4e5f6a7b.civit.ai';
+  const NO_LIVE = 'No live preview is running for this app';
+  const RunnerWorkspace = () => (
+    <>
+      <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
+      <DialogProvider />
+    </>
+  );
+  const notice = () => page.getByRole('region', { name: 'App status' });
+  const chatTab = () => page.getByRole('radio', { name: 'Chat' });
+  const previewTab = () => page.getByRole('radio', { name: 'Preview' });
+  const chatPane = () => page.getByTestId('app-assistant-chat-pane');
+  const previewPane = () => page.getByTestId('app-assistant-preview-pane');
+  // This tier loads no CSS, so which pane a phone shows is read from the class the layout hides it with.
+  const shown = (pane: ReturnType<typeof chatPane>) => !pane.element().classList.contains('hidden');
+  const listed = (state: Sandbox['state']) => [
+    sandbox('sbx-aaaaaaaaaaaa', { state, lastActivityAt: ago(2), createdAt: ago(30) }),
+    sandbox('sbx-bbbbbbbbbbbb', { state: 'suspended', lastActivityAt: ago(9), createdAt: ago(20) }),
+  ];
+
+  /** A visit at a 375px phone viewport: the app used last (`app-aaaa`) opens, in `state`. */
+  async function visit(state: Sandbox['state']) {
+    m.list = listed(state);
+    await page.viewport(375, 812);
+    const screen = await renderWithProviders(<RunnerWorkspace />);
+    await expect.element(page.getByTestId('chat')).toBeInTheDocument();
+    await expect.element(switcher()).toHaveAccessibleName(/^Switch app: app-aaaa,/);
+    return screen;
+  }
+
+  /** The user presses Start app in the chat, and the app comes up. */
+  async function startFromChat(screen: Awaited<ReturnType<typeof visit>>) {
+    await notice().getByRole('button', { name: 'Start app' }).click();
+    await vi.waitFor(() => expect(m.resume.mock.calls).toEqual([['app-aaaa']]));
+    m.list = listed('starting');
+    screen.rerender(<RunnerWorkspace />);
+    await expect.element(notice().getByText('Starting…', { exact: true })).toBeVisible();
+    m.list = listed('running');
+    screen.rerender(<RunnerWorkspace />);
+    await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Running');
+  }
+
+  /** The runner's next preview restart, held until the test answers it. */
+  function heldRestart() {
+    const held = {} as { answer: (shown: unknown) => void; fail: (error: Error) => void };
+    r.restart.mockReturnValue(
+      new Promise((resolve, reject) => {
+        held.answer = resolve;
+        held.fail = reject;
+      })
+    );
+    return held;
+  }
+  const offered = (pending: boolean, error: string | null = null) => ({
+    onRestart: expect.any(Function),
+    pending,
+    error,
+  });
+
+  // 🔴 REGRESSION: Start in the chat brought the app up with no preview, and the Preview tab then
+  // said it wasn't running and asked for a second click (Restart preview).
+  test('no live preview after Start: Start starts the preview too, and the user stays on Chat', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    expect(document.querySelector('[role="radiogroup"]')).toBeNull();
+    await startFromChat(screen);
+
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa']]));
+    // The switch appears at once, its pane showing the start under way, not an offer to restart.
+    await expect.element(previewTab()).toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(
+        r.restart.mock.calls.map(([app]) => app),
+        'Start did not start the preview'
+      ).toEqual(['app-aaaa'])
+    );
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    await expect.element(chatTab()).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
+
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await vi.waitFor(() =>
+      expect(m.previewSession).toEqual({
+        blockId: 'app-aaaa',
+        host: HOST,
+        sessionId: null,
+        view: 1,
+      })
+    );
+    expect(r.pane).toEqual(offered(false));
+    // The user stays on the chat once it is up.
+    await settle();
+    await expect.element(chatTab()).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
+
+    await page.getByText('Preview', { exact: true }).click();
+    await expect.element(previewTab()).toBeChecked();
+    // The preview, with the chat docked (collapsed) at its foot.
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, true]);
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+    expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST });
+    expect(r.restart).toHaveBeenCalledTimes(1);
+  });
+
+  test('a preview start after Start that fails offers Restart preview, with why', async () => {
+    const REFUSED =
+      'Too many previews were started in the last hour. Wait a few minutes, then try again.';
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    restart.fail(new Error(REFUSED));
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(false, REFUSED)));
+    expect(m.previewSession).toBeNull();
+    await expect.element(previewTab()).toBeInTheDocument();
+    await expect.element(chatTab()).toBeChecked();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+  });
+
+  test('NEGATIVE CONTROL: a visit to a running app with no live preview starts none, and offers Restart preview', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    r.restart.mockResolvedValue({ blockId: 'app-aaaa', host: HOST });
+    await visit('running');
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa']]));
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(false)));
+    await settle();
+    expect(r.restart).not.toHaveBeenCalled();
+    expect(m.previewSession).toBeNull();
+  });
+
+  test('an app switched away from while its preview starts after Start shows nothing of it', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    // The other app is paused: it has no preview and no offer of its own.
+    await openFromSwitcher('app-bbbb');
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await settle();
+    expect(m.previewSession ?? null).toBeNull();
+    expect(previewPane().query()).toBeNull();
+    expect(document.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+  });
+
+  test('Restart preview clicked while the start after Start is under way asks the runner nothing more', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    r.pane!.onRestart();
+    r.pane!.onRestart();
+    await settle();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await vi.waitFor(() =>
+      expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST })
+    );
+    await settle();
+    expect(r.restart).toHaveBeenCalledTimes(1);
+    expect(r.pane).toEqual(offered(false));
+  });
+
+  test('NEGATIVE CONTROL: an app started some other way after a pause (no Start pressed) starts no preview', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    r.restart.mockResolvedValue({ blockId: 'app-aaaa', host: HOST });
+    const screen = await visit('suspended');
+    // A message, export or submit started it: the reply or task may start its own dev server.
+    m.list = listed('running');
+    screen.rerender(<RunnerWorkspace />);
+    await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Running');
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa']]));
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(false)));
+    await settle();
+    expect(r.restart).not.toHaveBeenCalled();
+    expect(m.resume).not.toHaveBeenCalled();
+  });
+
+  test('a preview a reply shows while the start after Start is under way is kept', async () => {
+    const REPLIED = 'dev-99aa88bb77cc66dd.civit.ai';
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const restart = heldRestart();
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.pane).toEqual(offered(true)));
+    m.chat!.onToolResult!({
+      name: 'start_preview',
+      input: {},
+      output: { shown: true, blockId: 'app-aaaa', host: REPLIED },
+      isError: false,
+    });
+    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ host: REPLIED }));
+    const replied = m.previewSession;
+    restart.answer({ blockId: 'app-aaaa', host: HOST });
+    await settle();
+    expect(m.previewSession).toBe(replied);
+    expect(r.pane).toEqual(offered(false));
+  });
+
+  test('a live preview found after Start is shown behind the switch, without leaving the chat', async () => {
+    r.probe.mockResolvedValue({ blockId: 'app-aaaa', host: HOST, iframeSrc: `https://${HOST}/` });
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+
+    await vi.waitFor(() =>
+      expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST })
+    );
+    await expect.element(previewTab()).toBeInTheDocument();
+    await settle();
+    await expect.element(chatTab()).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
+  });
+
+  test('an app looked at before it paused is looked at again once it runs again', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    const screen = await visit('running');
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa']]));
+    // It paused (another app started, or it slept).
+    m.list = listed('suspended');
+    screen.rerender(<RunnerWorkspace />);
+    await expect.element(notice()).toBeVisible();
+    // Started again, this time with a live preview to find.
+    r.probe.mockResolvedValue({ blockId: 'app-aaaa', host: HOST, iframeSrc: `https://${HOST}/` });
+    await startFromChat(screen);
+
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa'], ['app-aaaa']]));
+    await vi.waitFor(() =>
+      expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa', host: HOST })
+    );
+    await expect.element(previewTab()).toBeInTheDocument();
+    await expect.element(chatTab()).toBeChecked();
+  });
+
+  test('on Preview when the app paused: Start in the chat stays on the chat', async () => {
+    r.probe.mockResolvedValue({ blockId: 'app-aaaa', host: HOST, iframeSrc: `https://${HOST}/` });
+    const screen = await visit('running');
+    await expect.element(previewTab()).toBeChecked();
+    m.list = listed('suspended');
+    screen.rerender(<RunnerWorkspace />);
+    await expect.element(notice()).toBeVisible();
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.probe.mock.calls).toEqual([['app-aaaa'], ['app-aaaa']]));
+    await vi.waitFor(() => expect(m.previewSession).toMatchObject({ blockId: 'app-aaaa' }));
+    await expect.element(previewTab()).toBeInTheDocument();
+    await settle();
+    await expect.element(chatTab()).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
+  });
+
+  test('CONTROL: a visit to a running app with a live preview still moves a phone to Preview', async () => {
+    r.probe.mockResolvedValue({ blockId: 'app-aaaa', host: HOST, iframeSrc: `https://${HOST}/` });
+    await visit('running');
+    await expect.element(previewTab()).toBeChecked();
+  });
+
+  test('NEGATIVE CONTROL: an app never built gets no switch after Start', async () => {
+    r.probe.mockRejectedValue(new Error(NO_LIVE));
+    r.built.mockResolvedValue(false);
+    // Held, so a start begun by mistake would show nothing on screen: only the call count sees it.
+    r.restart.mockReturnValue(new Promise(() => undefined));
+    const screen = await visit('suspended');
+    await startFromChat(screen);
+    await vi.waitFor(() => expect(r.built.mock.calls.map(([app]) => app)).toEqual(['app-aaaa']));
+    await settle();
+    expect(document.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(previewPane().query()).toBeNull();
+    // Nothing built: Start starts no preview either.
+    expect(
+      r.restart,
+      'Start started a preview for an app with nothing built'
+    ).not.toHaveBeenCalled();
+    expect(r.pane).toBeUndefined();
+  });
+});
+
 describe('AppAssistantWorkspace preview on the server runner', () => {
   const HOST = 'dev-0123456789abcdef.civit.ai';
   const RunnerWorkspace = () => (
-    <ModalsProvider>
+    <>
       <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
-    </ModalsProvider>
+      <DialogProvider />
+    </>
   );
   async function mountRunner(width = 1440) {
     await page.viewport(width, 900);
@@ -2783,16 +3167,20 @@ describe('AppAssistantWorkspace preview on the server runner', () => {
     // The runner's host tools (its `RUNNER_PAGE_TOOLS`), the feedback tools' cards included.
     expect(Object.keys(m.chat!.tools).sort()).toEqual([
       'app_activity',
+      'capture_app_screenshots',
       'create_app',
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
+      'set_app_icon',
       'set_checklist',
       'set_feedback_status',
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
   });
@@ -2816,14 +3204,17 @@ describe('AppAssistantWorkspace preview on the server runner', () => {
     expect(m.stop).not.toHaveBeenCalled();
   });
 
-  test('the shown preview’s App activity strip puts its activity in the message box, never sends it', async () => {
+  test('the shown preview’s App activity badge puts its activity in the message box, never sends it', async () => {
     await mountRunner();
     await openFirst();
     reported('start_preview', { shown: true, blockId: 'app-aaaa', host: HOST });
+    const badge = page.getByRole('button', { name: `App activity: ${act.activity.summary}` });
+    await expect.element(badge).toBeInTheDocument();
+    expect(act.asked).toContain('app-aaaa');
+    await badge.click();
     await expect
       .element(page.getByTestId('app-activity-summary'))
       .toHaveTextContent(act.activity.summary);
-    expect(act.asked).toContain('app-aaaa');
     m.compose.mockClear();
     m.send.mockClear();
     await page.getByRole('button', { name: 'Tell the assistant' }).click();
@@ -3000,9 +3391,7 @@ describe('AppAssistantWorkspace paused-app notice', () => {
     await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Starting…');
     await vi.advanceTimersByTimeAsync(APP_START_TIMEOUT_MS + APP_START_POLL_MS);
     await expect
-      .element(
-        notice().getByText('app-aaaa is taking longer than expected to start.', { exact: true })
-      )
+      .element(notice().getByText('app-aaaa is slow to start.', { exact: true }))
       .toBeVisible();
     const polls = m.startPolls;
     expect(polls).toBeGreaterThan(1);
@@ -3073,15 +3462,13 @@ describe('AppAssistantWorkspace paused-app notice', () => {
     await expect.element(notice().getByText('app-aaaa is paused.', { exact: true })).toBeVisible();
   });
 
-  test('says that starting it pauses the app that runs', async () => {
+  test('says, on Start app, that starting it pauses the app that runs', async () => {
     m.list = [
       pausedApps()[0],
       sandbox('sbx-bbbbbbbbbbbb', { lastActivityAt: ago(9), createdAt: ago(20) }),
     ];
     await mount();
-    await expect
-      .element(notice().getByText('Starting it pauses app-bbbb.', { exact: true }))
-      .toBeVisible();
+    await expect.element(startButton()).toHaveAccessibleDescription('Starting it pauses app-bbbb.');
   });
 
   test('NEGATIVE CONTROL: with no other app running, there is no such hint', async () => {
@@ -3591,9 +3978,10 @@ describe('AppAssistantWorkspace free-a-slot card', () => {
     await page.viewport(1440, 900);
     m.list = kept();
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Running');
@@ -3624,9 +4012,10 @@ describe('AppAssistantWorkspace free-a-slot card', () => {
     await page.viewport(1440, 900);
     m.list = kept();
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     await expect.element(switcher()).toHaveAccessibleName('Switch app: app-aaaa, Running');
@@ -3698,9 +4087,10 @@ describe('AppAssistantWorkspace keeps the app awake while the user works in its 
   test('on the server runner too', async () => {
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     await openFirst();
@@ -3796,9 +4186,10 @@ describe('AppAssistantWorkspace Submit for review', () => {
     );
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     await openFirst();
@@ -3918,9 +4309,10 @@ describe('AppAssistantWorkspace app hibernate (sleeping apps)', () => {
   async function mountHibernate(hibernate: boolean) {
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} hibernate={hibernate} />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
   }
@@ -4007,6 +4399,10 @@ describe('AppAssistantWorkspace app hibernate (sleeping apps)', () => {
     // The confirmation: Keep it deletes nothing.
     await page.getByRole('button', { name: 'Keep it' }).click();
     expect(hib.deleteMine).not.toHaveBeenCalled();
+    // As above: wait for the answered confirm to go. Answering it is a click outside the switcher
+    // popover, which then closes; reopen it to reach the offer again.
+    await expect.element(page.getByRole('button', { name: 'Keep it' })).not.toBeInTheDocument();
+    await switcher().click();
     await offer.click();
     await page.getByRole('button', { name: 'Delete old-quiz', exact: true }).click();
     await vi.waitFor(() =>
@@ -4160,8 +4556,10 @@ describe('AppAssistantWorkspace app hibernate (sleeping apps)', () => {
     await switcher().click();
     await page.getByRole('button', { name: 'Actions for app-bbbb' }).click();
     await page.getByRole('menuitem', { name: 'Delete app' }).click();
+    // Click Delete only once the confirmation is on screen, and wait for the remove it triggers.
+    await expect.element(page.getByText('Delete app-bbbb?')).toBeVisible();
     await page.getByRole('button', { name: 'Delete app' }).click();
-    expect(m.remove).toHaveBeenCalledWith('sbx-bbbbbbbbbbbb');
+    await vi.waitFor(() => expect(m.remove).toHaveBeenCalledWith('sbx-bbbbbbbbbbbb'));
     await settle(200);
     expect(hib.deleteMine).not.toHaveBeenCalled();
   });
@@ -4170,9 +4568,10 @@ describe('AppAssistantWorkspace app hibernate (sleeping apps)', () => {
     localStorage.clear();
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner hibernate />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     // The runner woke it: the page hears of the call, and its list now has the woken sandbox.
@@ -4205,9 +4604,10 @@ describe('AppAssistantWorkspace app hibernate (sleeping apps)', () => {
     localStorage.clear();
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner hibernate />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     m.list = [...m.list, sandbox('sbx-woken-garden-log', { app: 'garden-log', state: 'starting' })];
@@ -4317,9 +4717,10 @@ describe('AppAssistantWorkspace app hibernate: a discarded empty app keeps the s
     m.list = [sandbox('sbx-aaaaaaaaaaaa'), sandbox('sbx-bbbbbbbbbbbb', { state: 'suspended' })];
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} hibernate />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     goneFromService('app-bbbb');
@@ -4344,9 +4745,10 @@ describe('AppAssistantWorkspace app hibernate: a discarded empty app keeps the s
     hib.sleeping = [];
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner hibernate />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     await switcher().click();
@@ -4383,9 +4785,10 @@ describe('AppAssistantWorkspace app hibernate: a discarded empty app keeps the s
     m.list = [sandbox('sbx-aaaaaaaaaaaa'), sandbox('sbx-bbbbbbbbbbbb', { state: 'suspended' })];
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} hibernate />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
     goneFromService('app-bbbb');
@@ -4456,10 +4859,267 @@ describe('AppAssistantWorkspace app hibernate: a discarded empty app keeps the s
   async function mountHibernateFor() {
     await page.viewport(1440, 900);
     renderWithProviders(
-      <ModalsProvider>
+      <>
         <AppAssistantWorkspace canPreview sandboxUrl={BASE} hibernate />
-      </ModalsProvider>
+        <DialogProvider />
+      </>
     );
     await expect.element(page.getByTestId('chat')).toBeInTheDocument();
   }
+});
+
+// On a phone the chat was only on the Chat tab: looking at the preview meant leaving the chat, so
+// dictating or sending while watching the app was impossible. The Preview tab now keeps the SAME chat
+// docked at its bottom: collapsed to its bar and message box, or opened over the preview.
+describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab', () => {
+  const HOST = 'dev-0123456789abcdef.civit.ai';
+  const RunnerWorkspace = () => (
+    <>
+      <AppAssistantWorkspace canPreview sandboxUrl={BASE} remoteRunner />
+      <DialogProvider />
+    </>
+  );
+  const chatPane = () => page.getByTestId('app-assistant-chat-pane');
+  const previewPane = () => page.getByTestId('app-assistant-preview-pane');
+  const toggle = () => page.getByTestId('docked-chat-toggle');
+  const status = () => page.getByTestId('docked-chat-status');
+  const dot = () => page.getByTestId('docked-chat-unread');
+  // This tier loads no CSS, so which pane shows is read from the class the layout hides it with.
+  const shown = (pane: ReturnType<typeof chatPane>) => !pane.element().classList.contains('hidden');
+  const chats = () => document.querySelectorAll('[data-testid="chat"]');
+
+  /** A visit at `width`, the first app open, with the preview the runner started (on Preview). */
+  async function visitWithPreview(width = 375) {
+    await page.viewport(width, 812);
+    renderWithProviders(<RunnerWorkspace />);
+    await expect.element(page.getByTestId('chat')).toBeInTheDocument();
+    await openFirst();
+    m.chat!.onToolResult!({
+      name: 'start_preview',
+      input: {},
+      output: { shown: true, blockId: 'app-aaaa', host: HOST },
+      isError: false,
+    });
+    await expect.element(previewPane()).toBeInTheDocument();
+  }
+
+  /** The chat's `reply-change` (components-chat 0.37), as `AppAssistantChat` hands it on. */
+  function replyChange(running: boolean, text: string, chatId = m.chatId) {
+    m.chat!.onReplyChange!({ chatId, running, text });
+  }
+  /** A reply starts in the open chat (the chat cannot send meanwhile), then ends with `text`. */
+  function replyRuns() {
+    m.running = true;
+    m.announce();
+    replyChange(true, '');
+  }
+  function replyEnds(text = REPLY) {
+    m.running = false;
+    m.announce();
+    replyChange(false, text);
+  }
+  // Markdown, as the chat holds a reply's words: the bar shows its first line as plain words.
+  const REPLY =
+    '## Added a **dark mode** toggle — see [the header](#top)\n\nIt follows the system theme.';
+  const REPLY_LINE = 'Added a dark mode toggle — see the header';
+
+  test('🔴 the Preview tab shows the chat docked: its bar and message box, collapsed', async () => {
+    await visitWithPreview();
+    await expect.element(page.getByRole('radio', { name: 'Preview' })).toBeChecked();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, true]);
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+    await expect.element(toggle()).toHaveAccessibleName('Show chat');
+    await expect.element(toggle()).toHaveAttribute('aria-expanded', 'false');
+    // The bar is in the chat's composer-top slot, right above its message box.
+    expect(toggle().element().closest('[slot]')?.getAttribute('slot')).toBe('composer-top');
+    expect(chatPane().element().contains(page.getByTestId('chat-send').element())).toBe(true);
+  });
+
+  test('🔴 sending from the docked bar goes through the one chat: same element, never remounted', async () => {
+    await visitWithPreview();
+    // The chat as the page started it, before any switching.
+    const element = m.element;
+    const node = chats()[0];
+    expect(element).not.toBeNull();
+    // One chat on the page, docked here: never a second one for the Preview tab.
+    expect(chats(), 'a second chat is mounted').toHaveLength(1);
+    expect(m.mounts).toBe(1);
+
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    await page.getByRole('radio', { name: 'Preview' }).click();
+    await toggle().click();
+    await toggle().click();
+    await expect.element(toggle()).toHaveAttribute('aria-expanded', 'false');
+
+    m.box = 'make the button blue';
+    await chatPane().getByTestId('chat-send').click();
+    await vi.waitFor(() => expect(m.delivered).toEqual(['make the button blue']));
+    expect(chats()).toHaveLength(1);
+    expect(chats()[0]).toBe(node);
+    expect(m.mounts).toBe(1);
+    expect(m.chat!.chatRef!.current).toBe(element);
+  });
+
+  test('🔴 the bar opens the chat over the preview and closes it again', async () => {
+    await visitWithPreview();
+    await toggle().click();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('expanded');
+    await expect.element(toggle()).toHaveAccessibleName('Hide chat');
+    await expect.element(toggle()).toHaveAttribute('aria-expanded', 'true');
+    expect(shown(previewPane())).toBe(true);
+
+    await toggle().click();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+    await expect.element(toggle()).toHaveAccessibleName('Show chat');
+
+    // Opened, then away to Chat and back: the preview shows again with the chat collapsed.
+    await toggle().click();
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    await page.getByRole('radio', { name: 'Preview' }).click();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+  });
+
+  test('🔴 a reply shows as replying in the bar, then its first line and a dot until the chat is opened', async () => {
+    await visitWithPreview();
+    await expect.element(status()).toHaveTextContent(/^Chat with the assistant$/);
+    m.box = 'add a dark mode';
+    await page.getByTestId('chat-send').click();
+    replyRuns();
+    await expect.element(status()).toHaveTextContent(/^Replying…$/);
+    expect(dot().query()).toBeNull();
+
+    replyEnds();
+    await expect.element(dot()).toBeInTheDocument();
+    await expect.element(status()).toHaveTextContent(new RegExp(`^${REPLY_LINE} · New reply$`));
+
+    // Opening the chat shows the reply: the dot goes, and stays gone once closed again.
+    await toggle().click();
+    await expect.element(dot()).not.toBeInTheDocument();
+    await toggle().click();
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('🔴 the dot also goes when the user looks at the Chat tab', async () => {
+    await visitWithPreview();
+    m.box = 'add a dark mode';
+    await page.getByTestId('chat-send').click();
+    replyRuns();
+    replyEnds();
+    await expect.element(dot()).toBeInTheDocument();
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    await page.getByRole('radio', { name: 'Preview' }).click();
+    await expect.element(toggle()).toBeInTheDocument();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('a reply that lands while the chat is open over the preview leaves no dot', async () => {
+    await visitWithPreview();
+    await toggle().click();
+    m.box = 'add a dark mode';
+    await page.getByTestId('chat-send').click();
+    replyRuns();
+    await expect.element(status()).toHaveTextContent(/^Replying…$/);
+    replyEnds();
+    await expect.element(status()).toHaveTextContent(new RegExp(`^${REPLY_LINE}$`));
+    await toggle().click();
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('NEGATIVE CONTROL: another chat opening shows its latest reply, and is no new reply', async () => {
+    await visitWithPreview();
+    // A reply left running in one chat, then another chat opens holding a finished reply.
+    replyChange(true, '', 'chat-one');
+    await expect.element(status()).toHaveTextContent(/^Replying…$/);
+    replyChange(false, 'Your **app** is ready.', 'chat-two');
+    await expect.element(status()).toHaveTextContent(/^Your app is ready\.$/);
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  // INVARIANT GUARD, not regression coverage: nothing reads `canSend` for the bar since 0.37.
+  test('INVARIANT GUARD: the chat holding by itself, with no reply event, is not a reply', async () => {
+    await visitWithPreview();
+    // A saved chat opening: the chat cannot send for a moment, then can again.
+    m.opening = true;
+    m.announce();
+    await settle();
+    await expect.element(status()).toHaveTextContent(/^Chat with the assistant$/);
+    m.opening = false;
+    m.announce();
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('the bar’s line is the reply’s first line as plain words', () => {
+    expect(
+      [
+        '```tsx\nconst x = 1;\n```\nDone.',
+        'Created `app_state.ts` and **wired** it up',
+        '> ## Title here',
+        '- first item\n- second',
+        '1. Step one',
+        '_emphasis_ and ~~gone~~ text',
+        '',
+      ].map(firstReplyLine)
+    ).toEqual([
+      'const x = 1;',
+      'Created app_state.ts and wired it up',
+      'Title here',
+      'first item',
+      'Step one',
+      'emphasis and gone text',
+      '',
+    ]);
+  });
+
+  test('🔴 the preview’s Tell the assistant puts its words in the docked box, staying on Preview', async () => {
+    await visitWithPreview();
+    const badge = page.getByRole('button', { name: `App activity: ${act.activity.summary}` });
+    await badge.click();
+    m.compose.mockClear();
+    // This tier has no layout to hit-test against (no Tailwind), so the press is the DOM's; the
+    // geometry tier presses it where it shows.
+    const tell = page.getByRole('button', { name: 'Tell the assistant' });
+    await expect.element(tell).toBeInTheDocument();
+    (tell.element() as HTMLElement).click();
+    await vi.waitFor(() => expect(m.compose).toHaveBeenCalledTimes(1));
+    expect(m.compose.mock.calls[0]![0]).toContain(act.activity.summary);
+    await expect.element(page.getByRole('radio', { name: 'Preview' })).toBeChecked();
+    expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  test('🔴 a new chat the page starts while docked does not keep the cursor in the docked box', async () => {
+    await visitWithPreview();
+    // As the real chat: a new chat puts the cursor in its message box once it has drawn (after
+    // the switcher hands focus back to its button, 10ms after closing).
+    m.newChat.mockImplementation(() => {
+      setTimeout(
+        () => document.querySelector<HTMLElement>('[data-testid="chat-send"]')?.focus(),
+        50
+      );
+    });
+    await openFromSwitcher('app-bbbb');
+    await vi.waitFor(() => expect(m.newChat).toHaveBeenCalled());
+    await settle(200);
+    expect(chatPane().element().contains(document.activeElement)).toBe(false);
+  });
+
+  test('CONTROL: the Chat tab shows the full chat, with no bar, as before', async () => {
+    await visitWithPreview();
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    expect([shown(chatPane()), shown(previewPane())]).toEqual([true, false]);
+    expect(chatPane().element().hasAttribute('data-docked')).toBe(false);
+    expect(toggle().query()).toBeNull();
+  });
+
+  test('CONTROL: wide, the chat stays beside the preview with no bar', async () => {
+    await visitWithPreview(1440);
+    // Its classes as before the dock: shown beside the preview from md (the geometry tier measures it).
+    expect(chatPane().element().classList.contains('md:flex')).toBe(true);
+    expect(chatPane().element().hasAttribute('data-docked')).toBe(false);
+    expect(toggle().query()).toBeNull();
+  });
 });

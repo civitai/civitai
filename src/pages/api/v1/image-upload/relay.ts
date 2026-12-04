@@ -20,6 +20,10 @@ import {
   sanitizeImageUploadRelayProducer,
   type ImageUploadRelayProducer,
 } from '~/utils/image-upload-relay-producer';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
+import { logUploadContentType } from '~/server/utils/upload-content-type';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 // FALLBACK upload path, for clients that cannot reach the storage host directly.
 //
@@ -83,7 +87,7 @@ export const config = {
  *     /api/v1/image-upload/relay       matched     -> truncation warning
  *     /api/trpc/audit.probe            matched     -> truncation warning (*)
  *     /api/blocks/submit-version       NOT matched -> none
- *     /api/mod/clavata-image-process   NOT matched -> none
+ *     /api/mod/clavata-image-process   NOT matched -> none   (since deleted)
  *
  * (*) Matched when measured. `/api/trpc` has since left the matcher (#7128), so it is no
  * longer truncated at 10 MiB; its own 17mb `sizeLimit` is its only body limit now.
@@ -235,7 +239,7 @@ export function __resetInFlightForTest() {
  * error is re-thrown unchanged so the framework still handles it exactly as before —
  * this wrapper observes, it does not intervene.
  */
-export default async function imageUploadRelay(req: NextApiRequest, res: NextApiResponse) {
+async function imageUploadRelay(req: NextApiRequest, res: NextApiResponse) {
   // 5xx attribution, matching the direct presign route.
   instrumentApiResponse(req, res);
 
@@ -314,7 +318,10 @@ export async function authorizeRelayRequest(
     return { outcome: 'forbidden_origin' };
   }
 
-  const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
+  const session = await getApiAuthSession(
+    { req, res },
+    { whenBanned: 'refuse', scope: { scope: TokenScope.MediaWrite }, insufficient: 'refuse' }
+  );
   if (session === false) return { outcome: 'unauthorized' };
   const userId = session?.user?.id;
   if (!userId) {
@@ -370,10 +377,24 @@ async function runRelay(
     const contentTypeHeader = req.headers['content-type'];
     const contentType = Array.isArray(contentTypeHeader) ? contentTypeHeader[0] : contentTypeHeader;
 
+    // The object is stored under what its bytes are, never the declared header.
+    const sniffed = sniffUploadMediaMimeType(body);
+    const storedType = sniffed ?? 'application/octet-stream';
+
     try {
       // `uploadImageBufferToStore` returns { key, backend }; the direct presign route
       // calls the same value `id` in its response, so keep the wire shape identical.
-      const { key } = await uploadImageBufferToStore(body, { contentType });
+      const { key } = await uploadImageBufferToStore(body, { contentType: storedType });
+      if (sniffed !== contentType)
+        logUploadContentType({
+          route: 'relay',
+          reason: sniffed ? 'mismatch' : 'unrecognised-bytes',
+          userId,
+          key,
+          declared: contentType,
+          derived: sniffed ?? undefined,
+          stored: storedType,
+        });
       // After the store write: the store mints the key. A refusal (when on) wastes at most one
       // relay body, which is capped small.
       if (withholdUnrecordedUploadKey(res, await recordUploadKeyOwner(key, userId)))
@@ -389,7 +410,7 @@ async function runRelay(
       // individual rescues behind a number that moved. Contained: the
       // bytes are already stored, so a telemetry failure must not fail the route.
       try {
-        await logToAxiom({
+        logToAxiom({
           name: 'image-upload-relayed',
           userId,
           bytes: body.length,
@@ -629,3 +650,5 @@ export async function readCappedBody(
 
   return Buffer.concat(chunks);
 }
+
+export default withPreviewApiGate(imageUploadRelay);

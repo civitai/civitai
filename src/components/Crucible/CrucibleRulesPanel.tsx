@@ -1,10 +1,17 @@
+import type { ReactNode } from 'react';
 import { Paper, Stack, Text, Title } from '@mantine/core';
 import { IconBook } from '@tabler/icons-react';
 import { CRUCIBLE_ONE_PRIZE_RULE } from '~/utils/crucible-helpers';
 
 type CrucibleRule = { label: string; value: string; visible?: boolean };
 
-export function CrucibleRulesPanel({ rules }: { rules: CrucibleRule[] }) {
+export function CrucibleRulesPanel({
+  rules,
+  children,
+}: {
+  rules: CrucibleRule[];
+  children?: ReactNode;
+}) {
   return (
     <Paper className="rounded-lg p-6" bg="dark.6">
       <Title order={5} className="mb-4 flex items-center gap-2 uppercase tracking-wider text-white">
@@ -24,6 +31,7 @@ export function CrucibleRulesPanel({ rules }: { rules: CrucibleRule[] }) {
               </Text>
             </div>
           ))}
+        {children}
       </Stack>
     </Paper>
   );

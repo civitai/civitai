@@ -127,6 +127,9 @@ vi.mock('~/utils/logging', () => ({
 }));
 
 const { upsertChallenge } = await import('~/server/services/challenge.service');
+const { formAllowedNsfwLevel, upsertChallengeBaseSchema } = await import(
+  '~/server/schema/challenge.schema'
+);
 const { ChallengeStatus } = await import('~/shared/utils/prisma/enums');
 
 const { CHALLENGE_PRESET_CATEGORIES } = await import('~/shared/constants/challenge.constants');
@@ -340,5 +343,63 @@ describe('upsertChallenge (moderator path) — judgingCategories', () => {
 
     const callArg = mockTx.challenge.updateMany.mock.calls[0][0];
     expect(callArg.data.judgingCategories).toBe(Prisma.JsonNull);
+  });
+});
+
+describe('upsertChallenge (moderator path) — a mask saved before the level cap', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockTx.challenge.updateMany.mockResolvedValue({ count: 1 });
+    mockTx.challenge.findUniqueOrThrow.mockResolvedValue({ id: 1 });
+    mockDbWrite.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(mockTx));
+  });
+
+  const allowedLevel = upsertChallengeBaseSchema.shape.allowedNsfwLevel;
+
+  it('refuses the stored mask itself from any caller (control)', () => {
+    expect(allowedLevel.safeParse(63).success).toBe(false);
+  });
+
+  // Not Active: the picker is open and the save writes what it submits, so the form must not
+  // lower the mask on its own; the moderator has to choose the levels.
+  it('loads a Scheduled challenge stored at 63 as stored, so its save is refused', () => {
+    expect(
+      allowedLevel.safeParse(formAllowedNsfwLevel(63, ChallengeStatus.Scheduled)).success
+    ).toBe(false);
+  });
+
+  it('saves a title edit on an Active challenge stored at 63, which keeps 63', async () => {
+    mockDbRead.challenge.findUnique.mockResolvedValue({
+      collectionId: null,
+      metadata: null,
+      status: ChallengeStatus.Active,
+      startsAt: new Date(Date.now() - 86400000),
+      modelVersionIds: [],
+      allowedNsfwLevel: 63,
+      source: 'Mod',
+      maxEntriesPerUser: 20,
+      entryPrizeRequirement: 10,
+      prizeMode: 'Fixed',
+      basePrizePool: 0,
+      buzzPerAction: 0,
+      poolTrigger: null,
+      maxPrizePool: null,
+      prizeDistribution: null,
+      judgingCategories: null,
+    });
+    // What the edit form submits for that challenge, checked as the router checks it.
+    const submitted = allowedLevel.parse(formAllowedNsfwLevel(63, ChallengeStatus.Active));
+
+    await upsertChallenge({
+      ...baseInput,
+      id: 1,
+      status: ChallengeStatus.Active,
+      title: 'A corrected title',
+      allowedNsfwLevel: submitted,
+    } as never);
+
+    const { data } = mockTx.challenge.updateMany.mock.calls[0][0];
+    expect(data.title).toBe('A corrected title');
+    expect(data.allowedNsfwLevel).toBe(63);
   });
 });

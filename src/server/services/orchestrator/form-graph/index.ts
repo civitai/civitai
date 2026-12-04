@@ -22,8 +22,8 @@ import { createBooguInput } from './boogu.handler';
 import { createKrea2Input } from './krea2.handler';
 import { createKrea3Input } from './krea3.handler';
 import { createMinimaxH3ImageInput } from './minimax-h3-image.handler';
+import { createFibo2Input } from './fibo2.handler';
 import { createPonyV7Input } from './pony-v7.handler';
-import { createReveInput } from './reve.handler';
 import { createMingInput } from './ming.handler';
 import { createMuseImageInput } from './muse-image.handler';
 import { createMAIInput } from './mai.handler';
@@ -40,7 +40,6 @@ import { createQwenInput } from './qwen.handler';
 import { createNanoBananaInput } from './nano-banana.handler';
 import { createWanImageInput } from './wan-image.handler';
 import { createGrokImageInput, createGrokVideoInput } from './grok.handler';
-import { createMochiInput } from './mochi.handler';
 import { createHunyuanInput } from './hunyuan.handler';
 import { createFlux3VideoInput } from './flux3-video.handler';
 import { createMiniMaxInput } from './minimax.handler';
@@ -53,10 +52,10 @@ import { createAceAudioInput } from './ace.handler';
 import { createMiniMaxMusicInput } from './minimax-music.handler';
 import { createYuE2Input } from './yue2.handler';
 import { createSoniloInput } from './sonilo.handler';
+import { createSeedAudioInput } from './seed-audio.handler';
 import {
   createPolyGenInput,
   createTripoInput,
-  createHunyuan3dInput,
   createPixal3dInput,
   createTrellis2Input,
 } from './model3d.handler';
@@ -81,8 +80,8 @@ export { createBooguInput } from './boogu.handler';
 export { createKrea2Input } from './krea2.handler';
 export { createKrea3Input } from './krea3.handler';
 export { createMinimaxH3ImageInput } from './minimax-h3-image.handler';
+export { createFibo2Input } from './fibo2.handler';
 export { createPonyV7Input } from './pony-v7.handler';
-export { createReveInput } from './reve.handler';
 export { createMingInput } from './ming.handler';
 export { createMuseImageInput } from './muse-image.handler';
 export { createMAIInput } from './mai.handler';
@@ -99,7 +98,6 @@ export { createQwenInput } from './qwen.handler';
 export { createNanoBananaInput } from './nano-banana.handler';
 export { createWanImageInput } from './wan-image.handler';
 export { createGrokImageInput, createGrokVideoInput } from './grok.handler';
-export { createMochiInput } from './mochi.handler';
 export { createHunyuanInput } from './hunyuan.handler';
 export { createFlux3VideoInput } from './flux3-video.handler';
 export { createMiniMaxInput } from './minimax.handler';
@@ -112,10 +110,10 @@ export { createAceAudioInput } from './ace.handler';
 export { createMiniMaxMusicInput } from './minimax-music.handler';
 export { createYuE2Input } from './yue2.handler';
 export { createSoniloInput } from './sonilo.handler';
+export { createSeedAudioInput } from './seed-audio.handler';
 export {
   createPolyGenInput,
   createTripoInput,
-  createHunyuan3dInput,
   createPixal3dInput,
   createTrellis2Input,
 } from './model3d.handler';
@@ -200,12 +198,12 @@ function createStep(
       return createKrea3Input(data, handlerCtx);
     case 'MiniMaxH3Image':
       return createMinimaxH3ImageInput(data, handlerCtx);
+    case 'Fibo2':
+      return createFibo2Input(data, handlerCtx);
 
     case 'PonyV7':
       return createPonyV7Input(data, handlerCtx);
 
-    case 'Reve':
-      return createReveInput(data, handlerCtx);
     case 'Ming':
       return createMingInput(data, handlerCtx);
     case 'MuseImage':
@@ -271,9 +269,6 @@ function createStep(
     case 'Seedance':
       return createSeedanceInput(data, handlerCtx);
 
-    case 'Mochi':
-      return createMochiInput(data, handlerCtx);
-
     case 'HyV1':
       return createHunyuanInput(data, handlerCtx);
 
@@ -309,14 +304,14 @@ function createStep(
     case 'Sonilo':
       return createSoniloInput(data, handlerCtx);
 
+    case 'SeedAudio':
+      return createSeedAudioInput(data, handlerCtx);
+
     case 'PolyGen':
       return createPolyGenInput(data, handlerCtx);
 
     case 'Tripo':
       return createTripoInput(data, handlerCtx);
-
-    case 'Hunyuan3D':
-      return createHunyuan3dInput(data, handlerCtx);
 
     case 'Pixal3D':
       return createPixal3dInput(data, handlerCtx);

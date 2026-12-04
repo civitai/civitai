@@ -118,7 +118,7 @@ describe("blockWorkflowBodySchema — kind: 'step' PASS-THROUGH arm", () => {
     ).toBe(false);
   });
 
-  describe('maxBuzz is the only spend knob, and it is bounded', () => {
+  describe('maxBuzz is bounded (a reservation floor, not a spend ceiling)', () => {
     it.each([0, -1, 1.5, PASS_THROUGH_MAX_BUZZ + 1])('REJECTS maxBuzz %s', (maxBuzz) => {
       expect(blockWorkflowBodySchema.safeParse(passThroughBody({ maxBuzz })).success).toBe(false);
     });

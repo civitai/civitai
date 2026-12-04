@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
 import type * as AppAccess from '~/server/services/blocks/app-access.service';
-import type * as OffsiteListing from '~/server/services/blocks/offsite-listing.service';
+import type * as ListingRevision from '~/server/services/blocks/listing-revision.service';
 import type * as AppListingService from '~/server/services/blocks/app-listing.service';
 
 const { recordRatingChange, beginListingRevision, bust, access } = vi.hoisted(() => ({
@@ -18,8 +18,8 @@ vi.mock('~/server/services/blocks/app-listing-rating', async (importOriginal) =>
   ...(await importOriginal<typeof AppListingRating>()),
   recordListingRatingChangeAfterCommit: (...a: unknown[]) => recordRatingChange(...a),
 }));
-vi.mock('~/server/services/blocks/offsite-listing.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof OffsiteListing>()),
+vi.mock('~/server/services/blocks/listing-revision.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof ListingRevision>()),
   beginListingRevision: (...a: unknown[]) => beginListingRevision(...a),
 }));
 vi.mock('~/server/services/blocks/app-access.service', async (importOriginal) => ({
@@ -146,7 +146,7 @@ function wire(rows: Record<string, ReturnType<typeof listing>>) {
       width: square ? 512 : 1600,
       height: square ? 512 : 900,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: INGESTION[id] ?? 'Scanned',
       nsfwLevel: LEVELS[id],
     };
@@ -370,7 +370,7 @@ describe('loadListingEditRedMedia — the editor’s prefill of the overrides', 
     expect(res.available).toBe(true);
     expect(res.icon.imageId).toBe(R_OVERRIDE);
     expect(res.icon.url).toContain(`key-${R_OVERRIDE}`);
-    expect(res.cover).toEqual({ imageId: null, url: null });
+    expect(res.cover).toEqual({ imageId: null, url: null, videoUrl: null });
   });
 
   it('🔴 slot columns absent: not available, so the editor offers no picker', async () => {
@@ -379,7 +379,7 @@ describe('loadListingEditRedMedia — the editor’s prefill of the overrides', 
     expect(await loadListingEditRedMedia(LIVE)).toEqual({
       available: false,
       icon: { imageId: null, url: null },
-      cover: { imageId: null, url: null },
+      cover: { imageId: null, url: null, videoUrl: null },
     });
   });
 
@@ -439,7 +439,7 @@ describe('the editor reads hand the step the EDIT TARGET’s overrides (`redMedi
     expect(res.redMedia.available).toBe(true);
     expect(res.redMedia.icon.imageId).toBe(R_OVERRIDE);
     expect(res.redMedia.icon.url).toContain(`key-${R_OVERRIDE}`);
-    expect(res.redMedia.cover).toEqual({ imageId: null, url: null });
+    expect(res.redMedia.cover).toEqual({ imageId: null, url: null, videoUrl: null });
   });
 
   it('🔴 getMyListingForEdit: the listing’s own overrides for a draft edited in place', async () => {

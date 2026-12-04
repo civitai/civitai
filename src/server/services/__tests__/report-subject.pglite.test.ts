@@ -1,14 +1,20 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OWNED_REPORT_TABLES } from '@civitai/shared/report-subjects';
+import {
+  CHAT_OTHER,
+  CHAT_REPORT_CASES,
+  CHAT_REPORTER,
+  CHAT_SUBJECT,
+  chatReportCandidates,
+} from '@civitai/shared/report-subjects.fixtures';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { reportConcernsUser } from '~/server/services/report-subject';
 
-const SUBJECT = 501;
-const OTHER = 502;
-const REPORTER = 503;
-const SYSTEM = -1;
+const SUBJECT = CHAT_SUBJECT;
+const OTHER = CHAT_OTHER;
+const REPORTER = CHAT_REPORTER;
 
 let db: PGlite;
 let nextId = 1;
@@ -22,7 +28,7 @@ beforeAll(async () => {
     CREATE TABLE "ChatMember" ("chatId" int NOT NULL, "userId" int NOT NULL);
     ${OWNED_REPORT_TABLES.map(
       ({ reportTable, fk, table, ownerColumn }) => `
-      CREATE TABLE "${table}" (id int PRIMARY KEY, "${ownerColumn}" int);
+      CREATE TABLE IF NOT EXISTS "${table}" (id int PRIMARY KEY, "${ownerColumn}" int);
       CREATE TABLE "${reportTable}" ("reportId" int NOT NULL, "${fk}" int NOT NULL);`
     ).join('\n')}
   `);
@@ -114,21 +120,12 @@ describe('reportConcernsUser', () => {
   });
 
   describe('chat reports', () => {
-    it('never names the reporter, nor someone who also reported it', async () => {
-      expect(await reportConcernsUser(await chatReport([REPORTER, SUBJECT]), REPORTER)).toBe(false);
-      const id = await chatReport([REPORTER, SUBJECT], REPORTER, [SUBJECT]);
-      expect(await reportConcernsUser(id, SUBJECT)).toBe(false);
-    });
-
-    it('names nobody on an automated report, whose reporter is in no chat', async () => {
-      const id = await chatReport([OTHER, SUBJECT], SYSTEM);
-      expect(await reportConcernsUser(id, SUBJECT)).toBe(false);
-      expect(await reportConcernsUser(id, OTHER)).toBe(false);
-    });
-
-    it('names nobody in a group chat', async () => {
-      const id = await chatReport([REPORTER, SUBJECT, OTHER]);
-      expect(await reportConcernsUser(id, SUBJECT)).toBe(false);
+    it.each(CHAT_REPORT_CASES)('$name', async (c) => {
+      const id = await chatReport(c.members, c.reporter, c.alsoReportedBy);
+      for (const userId of chatReportCandidates(c))
+        expect(await reportConcernsUser(id, userId), `user ${userId}`).toBe(
+          c.subjects.includes(userId)
+        );
     });
   });
 });

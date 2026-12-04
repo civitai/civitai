@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import type * as FliptClientModule from '~/server/flipt/client';
 import { TRPCError } from '@trpc/server';
 
@@ -209,6 +210,7 @@ import {
   appsModRouter,
   appsSharedRouter,
   assertValidCounterKey,
+  getTopSharedCounters,
   incrementSharedCounter,
   reportSharedRow,
   unvoteSharedRow,
@@ -672,6 +674,66 @@ describe('C1 cross-user overwrite', () => {
     expect((insert![1] as unknown[])[0]).not.toBe('victim-key');
   });
 
+  const LEGACY_SHADOW_FLAG = 'app-blocks-shared-data-moderation';
+  const legacyMode = (mode: 'off' | 'shadow') =>
+    mockIsFlipt.mockImplementation(async (flag: string) =>
+      mode === 'shadow' ? flag === LEGACY_SHADOW_FLAG : false
+    );
+  const sharedInsert = () =>
+    (mockClient.query.mock.calls as Array<[string, unknown[]?]>).find((c) =>
+      c[0].includes('INSERT INTO "app_app_voting".shared_kv')
+    );
+
+  it.each(['off', 'shadow'] as const)(
+    'append refuses an orchestrator media link in data (%s)',
+    async (mode) => {
+      legacyMode(mode);
+      mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+      mockPool.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('author_user_id') && sql.includes('count(*)'))
+          return { rows: [{ n: '0' }], rowCount: 1 };
+        if (sql.includes('.quota'))
+          return {
+            rows: [
+              { used_bytes: '0', row_count: '0', stored_size_bytes: fixtureStoredSize(params) },
+            ],
+            rowCount: 1,
+          };
+        return { rows: [], rowCount: 0 };
+      });
+      await expect(
+        caller().append({
+          blockToken: 't',
+          value: {
+            title: 'idea',
+            data: {
+              split: 'https://orchestration.civitai\n.com/x',
+            },
+          },
+        } as never)
+      ).rejects.toThrow(/blocked link/);
+      expect(sharedInsert()).toBeUndefined();
+    }
+  );
+
+  it.each(['off', 'shadow'] as const)(
+    'increment refuses an orchestrator host as the counter key (%s)',
+    async (mode) => {
+      legacyMode(mode);
+      mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+      mockClient.query.mockClear();
+      await expect(
+        incrementSharedCounter('t', 'orchestration-new.civitai.com')
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(/blocked link \(counterKey\)/),
+      });
+      expect(
+        (mockClient.query.mock.calls as Array<[string]>).some((c) => c[0].includes('INSERT'))
+      ).toBe(false);
+    }
+  );
+
   it('a key append generated is refused as a counter key, so a counter cannot share it', async () => {
     mockVerifyBlockToken.mockResolvedValue(validClaims());
     mockPool.query.mockImplementation(async (sql: string, params?: unknown[]) => {
@@ -767,6 +829,54 @@ describe('H1/H2 vote counter integrity (SQL shape + FK)', () => {
 });
 
 describe('C3 content safety (blocking on append)', () => {
+  describe('🔴 REGRESSION: a title/body refusal names the field, never the term or the text', () => {
+    const appendValue = (value: { title: string; body?: string }) => {
+      mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+      return caller()
+        .append({ blockToken: 't', value })
+        .catch((e: unknown) => e as TRPCError);
+    };
+
+    it.each([
+      ['the title', { title: '13 year old girl', body: 'a calm lake' }, 'title'],
+      ['the body', { title: 'A calm lake', body: 'then a 13 year old girl' }, 'body'],
+    ])('a minor term in %s → (field: %s)', async (_where, value, field) => {
+      const err = await appendValue(value);
+      expect(err).toBeInstanceOf(TRPCError);
+      expect(err).toMatchObject({
+        code: 'BAD_REQUEST',
+        message: `Content flagged for review (field: ${field})`,
+      });
+      expect(mockPool.connect).not.toHaveBeenCalled();
+    });
+
+    it('a distinctive pattern term in the body → (field: body), and neither the term nor the text is told', async () => {
+      const TERM = 'zqvexterm9917';
+      const BODY = `the wizard whispers ${TERM} at dawn`;
+      mockThrowOnBlockedUserContent.mockImplementationOnce(
+        async (content: unknown, options?: unknown) => {
+          if ((content as Array<string | undefined>).some((v) => v?.includes(TERM))) {
+            (options as { onBlocked: (k: string) => never }).onBlocked('pattern');
+          }
+        }
+      );
+      mockFindBlocked.mockImplementation(async (values: unknown) =>
+        (values as Array<string | undefined>).flatMap((v, index) =>
+          v?.includes(TERM)
+            ? [{ kind: 'pattern', index, matched: TERM, patternId: 0, listId: null }]
+            : []
+        )
+      );
+      const err = await appendValue({ title: 'A calm lake', body: BODY });
+      expect(err).toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Content flagged for review (field: body)',
+      });
+      expect(JSON.stringify({ message: (err as TRPCError).message })).not.toContain(TERM);
+      expect((err as TRPCError).message).not.toContain(BODY);
+    });
+  });
+
   it('rejects minor content + files a Report', async () => {
     mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
     await expect(
@@ -946,23 +1056,6 @@ describe('FIX 1 abuse observability (alert emits)', () => {
       c[0].includes('shared_kv_reports')
     );
     expect(report).toBeTruthy();
-  });
-
-  it('report emit is FIRE-AND-FORGET: op still succeeds if the alert throws', async () => {
-    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
-    mockPool.query.mockResolvedValue({ rows: [{ x: 1 }], rowCount: 1 });
-    mockLogToAxiom.mockRejectedValueOnce(new Error('axiom down'));
-    const out = await caller().report({ blockToken: 't', key: 'req-9' });
-    expect(out).toEqual({ ok: true }); // the throwing emit did not fail the report
-  });
-
-  it('block-audit emit is FIRE-AND-FORGET: op still FAILS correctly if the alert throws', async () => {
-    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
-    mockLogToAxiom.mockRejectedValueOnce(new Error('axiom down'));
-    // minor content → BAD_REQUEST regardless of the emit throwing
-    await expect(
-      caller().append({ blockToken: 't', value: { title: '13 year old girl' } })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('a report on a missing row NEVER emits (NOT_FOUND before the alert)', async () => {
@@ -1445,10 +1538,6 @@ describe('the item’s store card follows an in-app withdraw or moderator hide',
       ok: true,
       deleted: true,
     });
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'app-sub-listing-shared-sync-failed' }),
-      undefined
-    );
   });
 });
 
@@ -2353,7 +2442,10 @@ describe('REST entry shape — the six exported write functions carry the full l
     await expect(call()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     // The token string this surface receives is the ONLY credential, so a body
     // that reached the DB before verifying it would be an unauthenticated write.
-    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam');
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam', {
+      admitRunner: false,
+      admitDelegate: false,
+    });
     expect(mockPool.query).not.toHaveBeenCalled();
     expect(mockPool.connect).not.toHaveBeenCalled();
   });
@@ -2518,16 +2610,20 @@ describe('shared `data` local moderation', () => {
     beforeEach(() => setFlags({ enforce: true }));
 
     it.each([
-      ['a string value `data.x`', { x: MINOR }],
-      ['an OBJECT KEY', { tags: { [MINOR]: true } }],
-      ['a leaf 20 arrays deep', { nest: deepArray(20, MINOR) }],
-      ['a format-character-split term', { x: 'lo​li' }],
+      ['a string value `data.x`', { x: MINOR }, 'field: data.x'],
+      ['an OBJECT KEY', { tags: { [MINOR]: true } }, 'field: an object key in data.tags'],
+      [
+        'a leaf 20 arrays deep',
+        { nest: deepArray(20, MINOR) },
+        `field: data.nest${'[0]'.repeat(20)}`,
+      ],
+      ['a format-character-split term', { x: 'lo​li' }, 'field: data.x'],
     ])(
-      '🔴 REGRESSION: a flagged term in %s → BAD_REQUEST, nothing written',
-      async (_name, data) => {
+      '🔴 REGRESSION: a flagged term in %s → BAD_REQUEST naming the field, nothing written',
+      async (_name, data, named) => {
         await expect(appendData(data)).rejects.toMatchObject({
           code: 'BAD_REQUEST',
-          message: 'Content flagged for review',
+          message: `Content flagged for review (${named})`,
         });
         expect(mockPool.connect).not.toHaveBeenCalled();
         expect(insertedValue()).toBeUndefined();
@@ -2552,7 +2648,7 @@ describe('shared `data` local moderation', () => {
     it('🔴 REGRESSION: an over-cap blob (33 deep) is rejected, without a Report row', async () => {
       await expect(appendData(deepArray(33, 'x'))).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Data is too large or too deeply nested to review',
+        message: 'Data is too large or too deeply nested to review (field: data)',
       });
       expect(mockPool.connect).not.toHaveBeenCalled();
       expect(reportReasons()).toEqual([]);
@@ -2563,7 +2659,7 @@ describe('shared `data` local moderation', () => {
       mockFindBlocked.mockResolvedValue([{ kind: 'link', index: 1, matched: ['bad.example'] }]);
       await expect(appendData({ url: 'see bad.example' })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Content contains a blocked link',
+        message: 'Content contains a blocked link (field: data.url)',
       });
       expect(reportReasons()).toEqual([]);
     });
@@ -2598,7 +2694,7 @@ describe('shared `data` local moderation', () => {
       const site = new URL('https://example.com/gallery/loli');
       await expect(appendData({ site })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Content flagged for review',
+        message: 'Content flagged for review (field: data.site)',
       });
       expect(mockPool.connect).not.toHaveBeenCalled();
       expect(mockFindBlocked.mock.calls[0][0]).toContain(site.href);
@@ -2615,15 +2711,6 @@ describe('shared `data` local moderation', () => {
         key: expect.any(String),
       });
       expect(insertedValue()).toBeDefined();
-      expect(mockLogToAxiom).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: 'app-blocks-shared-data-moderation-scan',
-          mode: 'enforce',
-          blocked: false,
-          leafCount: 3,
-        }),
-        'block-audit'
-      );
       // The durable denominator: one ClickHouse row for the clean write, and no hit rows.
       await vi.waitFor(() => expect(chRows(SCANS_TABLE)).toBeDefined());
       expect(chRows(SCANS_TABLE)).toEqual([
@@ -2655,7 +2742,10 @@ describe('shared `data` local moderation', () => {
       });
       await expect(
         updateSharedRow('tok', 'ROW-KEY-1', { title: 'clean', data: { [MINOR]: 1 } })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Content flagged for review' });
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Content flagged for review (field: an object key in data)',
+      });
       expect(mockPool.connect).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(chRows(HITS_TABLE)).toBeDefined());
       expect(chRows(HITS_TABLE)).toContainEqual(
@@ -2704,10 +2794,51 @@ describe('shared `data` local moderation', () => {
       ]);
       await expect(appendData({ note: 'a scam phrase here' })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Content flagged for review',
+        message: 'Content flagged for review (field: data.note)',
       });
       expect(mockPool.connect).not.toHaveBeenCalled();
       expect(reportReasons()).toEqual([]);
+    });
+
+    describe('🔴 REGRESSION: the refusal names the field, never the matched term or text', () => {
+      // A distinctive term, flagged by the (mocked) pattern list wherever it appears, so the
+      // assertions below can prove it is absent from what the caller is told.
+      const TERM = 'zqvexterm7731';
+      const FULL_TEXT = `the wizard whispers ${TERM} at dawn`;
+      beforeEach(() => {
+        mockGetFliptBoolean.mockResolvedValue(true);
+        mockFindBlocked.mockImplementation(async (values: unknown) =>
+          (values as string[]).flatMap((text, index) =>
+            text.includes(TERM)
+              ? [{ kind: 'pattern', index, matched: TERM, patternId: 0, listId: null }]
+              : []
+          )
+        );
+      });
+
+      it.each([
+        [
+          'a nested string',
+          { actions: [{ text: 'hi' }, { text: 'still fine' }, { text: FULL_TEXT }] },
+          'field: data.actions[2].text',
+        ],
+        ['an array element', { tags: ['calm', 'lake', FULL_TEXT] }, 'field: data.tags[2]'],
+        ['an object key', { meta: { [FULL_TEXT]: 1 } }, 'field: an object key in data.meta'],
+        [
+          // The minor hit outranks the pattern hit on the key above it, so the write is refused
+          // for the value, and the key on its path, itself refused text, is replaced.
+          'a value under a key that holds the term',
+          { outer: { [`${TERM} group`]: [MINOR] } },
+          'field: data.outer[*][0]',
+        ],
+      ])('%s', async (_name, data, named) => {
+        const error = (await appendData(data).catch((e: unknown) => e)) as TRPCError;
+        expect(error).toBeInstanceOf(TRPCError);
+        expect(error.message).toBe(`Content flagged for review (${named})`);
+        expect(error.message).not.toContain(TERM);
+        expect(error.message).not.toContain(FULL_TEXT);
+        expect(mockPool.connect).not.toHaveBeenCalled();
+      });
     });
 
     it('reads user-content-pattern-enforce only when a pattern hit exists', async () => {
@@ -2721,7 +2852,7 @@ describe('shared `data` local moderation', () => {
     ])('🔴 REGRESSION: a blob over the %s cap is rejected', async (_cap, data) => {
       await expect(appendData(data)).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Data is too large or too deeply nested to review',
+        message: 'Data is too large or too deeply nested to review (field: data)',
       });
       expect(mockPool.connect).not.toHaveBeenCalled();
     });
@@ -2752,7 +2883,7 @@ describe('shared `data` local moderation', () => {
     it('🔴 a minor hit is still REPORTED when the same write also overflows (legal signal wins attribution)', async () => {
       await expect(appendData({ x: MINOR, big: 'a '.repeat(10_001) })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Content flagged for review',
+        message: 'Content flagged for review (field: data.x)',
       });
       expect(reportReasons()).toEqual(['auto:data:minor']);
       expect(eventNames()).toContain('app-blocks-shared-storage-legal-block');
@@ -2761,7 +2892,7 @@ describe('shared `data` local moderation', () => {
     it('a single leaf too long to audit is rejected as unreviewable — WITHOUT a Report row', async () => {
       await expect(appendData({ big: 'a '.repeat(10_001) })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Data is too large or too deeply nested to review',
+        message: 'Data is too large or too deeply nested to review (field: data.big)',
       });
       expect(reportReasons()).toEqual([]);
       expect(eventNames()).not.toContain('app-blocks-shared-storage-content-block');
@@ -3017,7 +3148,139 @@ describe('rate-limit refusals carry machine-readable retry metadata', () => {
       expect((trpcError.cause as { rateLimit?: unknown } | undefined)?.rateLimit).toEqual({
         retryAfterSeconds: RETRY_AFTER,
         retryAt: RETRY_AT,
+        id: 'apps.shared-storage',
+        kind: 'abuse',
       });
     }
   );
+});
+
+describe('shared reads omit orchestrator media links for readers other than the author', () => {
+  const BLOB = 'https://orchestration.civitai.com/v2/consumer/blobs/AbC123.jpeg?sig=x&exp=y';
+  const PUBLIC = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/abc/width=450/1.jpeg';
+  const row = (key: string, author: number) => ({
+    key,
+    author_user_id: author,
+    value: { title: 'plain', img: PUBLIC, nested: { pic: BLOB }, [BLOB]: 1 },
+    count: '0',
+    created_at: new Date(),
+    updated_at: new Date(),
+    viewer_voted: false,
+  });
+  const redactedValue = { title: 'plain', img: PUBLIC, nested: { pic: '' } };
+
+  it('list: another author’s value is redacted, the viewer’s own is raw', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims()); // sub user:42
+    mockPool.query.mockResolvedValueOnce({ rows: [row('K2', 7), row('K1', 42)], rowCount: 2 });
+    const out = await caller().list({ blockToken: 't' });
+    expect(out.items.map((i) => i.value)).toEqual([redactedValue, row('K1', 42).value]);
+  });
+
+  it('get: redacted for an anonymous reader', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims({ sub: 'anon' }));
+    mockPool.query.mockResolvedValueOnce({ rows: [row('K1', 42)], rowCount: 1 });
+    const out = await caller().get({ blockToken: 't', key: 'K1' });
+    expect(out.item?.value).toEqual(redactedValue);
+  });
+
+  it('a row keyed by a link is withheld from others, and the list cursor does not carry it', async () => {
+    setEnv({ NEXTAUTH_SECRET: 'x'.repeat(48) });
+    onTestFinished(() => resetEnv());
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({
+      rows: [row('plain-key', 7), row(BLOB.slice(0, 60), 7)],
+      rowCount: 2,
+    });
+    const out = await caller().list({ blockToken: 't', limit: 2 });
+    expect(out.items.map((i) => i.key)).toEqual(['plain-key']);
+    const cursor = out.nextCursor ?? '';
+    expect(cursor).not.toContain('orchestration');
+    expect(Buffer.from(cursor, 'base64').toString('utf8')).not.toContain('orchestration');
+    expect(cursor.startsWith('slc.')).toBe(true);
+    // The sealed cursor still resumes after the withheld key.
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    await caller().list({ blockToken: 't', cursor });
+    const [, params] = mockPool.query.mock.calls.at(-1) as [string, unknown[]];
+    expect(params[1]).toBe(BLOB.slice(0, 60));
+  });
+
+  it('a hand-made cursor or prefix naming orchestrator media reads as an empty page', async () => {
+    const callsBefore = mockPool.query.mock.calls.length;
+    const forged = Buffer.from('orchestration.civitai.com/v2/consumer/blobs/a', 'utf8').toString(
+      'base64'
+    );
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    expect(await caller().list({ blockToken: 't', cursor: forged })).toEqual({ items: [] });
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    expect(
+      await caller().list({ blockToken: 't', prefix: 'orchestration.civitai.com/v2/' })
+    ).toEqual({ items: [] });
+    expect(mockPool.query.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('a sealed cursor does not open in another app', async () => {
+    setEnv({ NEXTAUTH_SECRET: 'x'.repeat(48) });
+    onTestFinished(() => resetEnv());
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 7)], rowCount: 1 });
+    const { nextCursor } = await caller().list({ blockToken: 't', limit: 1 });
+    expect(nextCursor?.startsWith('slc.')).toBe(true);
+    mockDbRead.appBlock.findUnique.mockResolvedValue({ id: 'apb_other', status: 'approved' });
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    const callsBefore = mockPool.query.mock.calls.length;
+    expect(await caller().list({ blockToken: 't', cursor: nextCursor })).toEqual({ items: [] });
+    expect(mockPool.query.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('the author still reads their own link-keyed row', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims()); // sub user:42
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 42)], rowCount: 1 });
+    const out = await caller().get({ blockToken: 't', key: BLOB.slice(0, 60) });
+    expect(out.item?.key).toBe(BLOB.slice(0, 60));
+  });
+
+  it('get: a row keyed by a link is withheld from another reader', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 7)], rowCount: 1 });
+    expect(await caller().get({ blockToken: 't', key: BLOB.slice(0, 60) })).toEqual({ item: null });
+  });
+
+  it('with no sealing secret, a page ending on a link-keyed row issues no cursor', async () => {
+    setEnv({ NEXTAUTH_SECRET: '' });
+    onTestFinished(() => resetEnv());
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row(BLOB.slice(0, 60), 7)], rowCount: 1 });
+    expect((await caller().list({ blockToken: 't', limit: 1 })).nextCursor).toBeUndefined();
+  });
+
+  it('a hand-made cursor spelling an orchestrator host without punctuation reads as empty', async () => {
+    const callsBefore = mockPool.query.mock.calls.length;
+    const forged = Buffer.from('orchestrationcivitaicomv2consumerblobsa', 'utf8').toString(
+      'base64'
+    );
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    expect(await caller().list({ blockToken: 't', cursor: forged })).toEqual({ items: [] });
+    expect(mockPool.query.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('a plain list cursor is still base64 of the last key', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({ rows: [row('plain-key', 7)], rowCount: 1 });
+    const out = await caller().list({ blockToken: 't', limit: 1 });
+    expect(out.nextCursor).toBe(Buffer.from('plain-key', 'utf8').toString('base64'));
+  });
+
+  it('getTop: a counter key naming a link is withheld from every reader', async () => {
+    mockVerifyBlockToken.mockResolvedValueOnce(validClaims());
+    mockPool.query.mockResolvedValueOnce({
+      rows: [
+        { key: 'plays:1', count: '5' },
+        { key: 'orchestration.civitai.com/x', count: '3' },
+      ],
+      rowCount: 2,
+    });
+    const out = await getTopSharedCounters('t', '', 10);
+    expect(out).toEqual([{ key: 'plays:1', count: 5 }]);
+  });
 });

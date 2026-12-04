@@ -71,9 +71,15 @@ import { getAllModelsWithCategories } from '~/server/services/model.service';
 import { modelTagCache } from '~/server/redis/caches';
 
 const names = async (viewer: { id?: number; isModerator?: boolean } | null) =>
-  (await getAllModelsWithCategories({ userId: OWNER_ID, page: 1, limit: 50, viewer })).items.map(
-    (m) => m.name
-  );
+  (
+    await getAllModelsWithCategories({
+      userId: OWNER_ID,
+      page: 1,
+      limit: 50,
+      viewer,
+      poiViewer: viewer,
+    })
+  ).items.map((m) => m.name);
 
 beforeEach(() => {
   const { dbRead } = dbMock;

@@ -161,13 +161,16 @@ describe('user-level cosmetic reads carry no event hats', () => {
 
 describe('the profile shows event hats only to viewers the event is open to', () => {
   beforeEach(() => {
-    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue({
+    // Visitor reads go to the replica since civitai/civitai#10193; the owner falls back to the primary.
+    const row = {
       id: OWNER,
       meta: {},
       settings: null,
       profile: { userId: OWNER },
       cosmetics: rows,
-    } as never);
+    } as never;
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.user.findUniqueOrThrow.mockResolvedValue(row);
     dbMock.dbRead.userStat.findFirst.mockResolvedValue(null as never);
   });
 
@@ -207,20 +210,33 @@ describe('the profile shows event hats only to viewers the event is open to', ()
     expect(await profileHats({ sessionUserId: OWNER })).toHaveLength(2);
   });
 
-  it("treats a moderator's scoped token as the user alone", async () => {
-    const hatsFor = async (bearer: object) =>
-      hatsIn(
-        (
-          (await getUserProfileHandler({
-            input: { username: 'owner' },
-            ctx: { user: { id: 99, isModerator: true }, ...bearer },
-          } as never)) as { cosmetics: Row[] }
-        ).cosmetics
-      );
-    const key = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
-    expect(await hatsFor({})).toHaveLength(2);
-    expect(await hatsFor({ ...key, tokenScope: TokenScope.Full })).toHaveLength(2);
-    expect(await hatsFor({ ...key, tokenScope: TokenScope.UserRead })).toHaveLength(0);
+  const handlerHats = async (user: { id: number; isModerator?: boolean }, bearer: object) =>
+    hatsIn(
+      (
+        (await getUserProfileHandler({
+          input: { username: 'owner' },
+          ctx: { user, ...bearer },
+        } as never)) as { cosmetics: Row[] }
+      ).cosmetics
+    );
+  const key = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
+  const oauth = { ...key, subject: { type: 'oauth', id: 'client' }, tokenScope: TokenScope.Full };
+
+  it("treats a moderator's scoped or OAuth token as the user alone", async () => {
+    const moderator = { id: 99, isModerator: true };
+    expect(await handlerHats(moderator, {})).toHaveLength(2);
+    expect(await handlerHats(moderator, { ...key, tokenScope: TokenScope.Full })).toHaveLength(2);
+    expect(await handlerHats(moderator, { ...key, tokenScope: TokenScope.UserRead })).toHaveLength(
+      0
+    );
+    expect(await handlerHats(moderator, oauth)).toHaveLength(0);
+  });
+
+  it('still shows them to a tester on a scoped or OAuth token', async () => {
+    expect(
+      await handlerHats({ id: TESTER }, { ...key, tokenScope: TokenScope.UserRead })
+    ).toHaveLength(2);
+    expect(await handlerHats({ id: TESTER }, oauth)).toHaveLength(2);
   });
 
   it('hides them from everyone, testers and moderators too, once the launch is armed', async () => {
@@ -274,5 +290,127 @@ describe('userProfile.get stays per-viewer', () => {
     const route = router.slice(start, end);
     expect(route).not.toMatch(/edgeCacheIt|cacheIt/);
     expect(route).not.toMatch(/\.use\(/);
+  });
+});
+
+// Not an event read: the same handler, for a moderator's own blocked profile cover.
+describe("a moderator's own blocked profile cover", () => {
+  beforeEach(() => {
+    // Visitor reads go to the replica since civitai/civitai#10193; the owner falls back to the primary.
+    const row = {
+      id: OWNER,
+      meta: {},
+      settings: null,
+      cosmetics: [],
+      profile: {
+        userId: OWNER,
+        coverImageId: 1,
+        coverImage: {
+          id: 1,
+          url: 'cover-blocked',
+          nsfwLevel: 1,
+          type: 'image',
+          needsReview: null,
+          ingestion: 'Blocked',
+          blockedFor: 'tos',
+          meta: null,
+          metadata: {},
+          tags: [],
+        },
+      },
+    } as never;
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.userStat.findFirst.mockResolvedValue(null as never);
+  });
+
+  const coverFor = async (bearer: object) =>
+    (
+      (await getUserProfileHandler({
+        input: { username: 'owner' },
+        ctx: { user: { id: OWNER, isModerator: true }, ...bearer },
+      } as never)) as { profile: { coverImage: { url: string } | null } }
+    ).profile.coverImage?.url ?? null;
+
+  it('is withheld on a scoped key, and served on a session', async () => {
+    const key = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
+    expect(await coverFor({ ...key, tokenScope: TokenScope.UserRead })).toBeNull();
+    expect(await coverFor({})).toBe('cover-blocked');
+  });
+});
+
+describe('a held profile cover', () => {
+  const MODERATOR = OWNER + 100;
+  beforeEach(() => {
+    const row = {
+      id: OWNER,
+      meta: {},
+      settings: null,
+      cosmetics: [],
+      profile: {
+        userId: OWNER,
+        coverImageId: 1,
+        coverImage: {
+          id: 1,
+          url: 'cover-held',
+          userId: OWNER,
+          nsfwLevel: 1,
+          type: 'image',
+          needsReview: 'csam',
+          ingestion: 'Scanned',
+          blockedFor: null,
+          meta: null,
+          metadata: {
+            width: 1,
+            ruleId: 'rule-csam-1',
+            ruleReason: 'csam hold',
+            blockPublishedAppId: 7,
+          },
+          tags: [],
+        },
+      },
+    } as never;
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.user.findUniqueOrThrow.mockResolvedValue(row);
+    dbMock.dbRead.userStat.findFirst.mockResolvedValue(null as never);
+  });
+
+  const coverFor = async (user: object, bearer: object = {}) =>
+    (
+      (await getUserProfileHandler({
+        input: { username: 'owner' },
+        ctx: { user, ...bearer },
+      } as never)) as { profile: { coverImage: Record<string, unknown> | null } }
+    ).profile.coverImage;
+  const scopedKey = {
+    apiKeyId: 1,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 1 },
+    tokenScope: TokenScope.UserRead,
+  };
+
+  it('is served to its owner with only that it is held', async () => {
+    const cover = await coverFor({ id: OWNER });
+    expect(cover).toMatchObject({
+      url: 'cover-held',
+      needsReview: 'review',
+      metadata: { width: 1 },
+    });
+    expect(JSON.stringify(cover)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+
+  // The header's review badge moderates from the raw state: 'review' would offer the approve menu.
+  it('is served to a moderator on a session with its raw review state', async () => {
+    expect(await coverFor({ id: MODERATOR, isModerator: true })).toMatchObject({
+      needsReview: 'csam',
+      metadata: { ruleId: 'rule-csam-1' },
+    });
+  });
+
+  it('is served to a moderator on a reduced-scope key with only that it is held', async () => {
+    // Its own owner, so the cover is served at all; the moderator flag must not unstrip it.
+    const cover = await coverFor({ id: OWNER, isModerator: true }, scopedKey);
+    expect(cover).toMatchObject({ url: 'cover-held', needsReview: 'review' });
+    expect(JSON.stringify(cover)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
   });
 });

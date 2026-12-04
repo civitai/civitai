@@ -1,4 +1,7 @@
-<script lang="ts" generics="T extends { id: number; url: string; type: MediaType; nsfwLevel?: number }">
+<script
+  lang="ts"
+  generics="T extends { id: number; url: string; type: MediaType | null; nsfwLevel?: number; restricted?: boolean }"
+>
   import { goto } from '$app/navigation';
   import { page as pageState } from '$app/state';
   import type { Snippet } from 'svelte';
@@ -15,9 +18,12 @@
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Card, CardContent } from '@civitai/ui/components/ui/card/index.js';
-  import EdgeMedia from '$lib/components/EdgeMedia.svelte';
   import HeldMedia from '$lib/components/image-queue/HeldMedia.svelte';
-  import { reportHeldGridView } from '$lib/held-media';
+  import CdnOrRetractedMedia from '$lib/components/image-queue/CdnOrRetractedMedia.svelte';
+  import SongBadge from '$lib/components/SongBadge.svelte';
+  import SongCard from '$lib/components/SongCard.svelte';
+  import { isSong } from '$lib/music/song-card';
+  import { reportHeldGridView, RETRACTED_REFUSED } from '$lib/held-media';
   import NumberedPager from '$lib/components/NumberedPager.svelte';
   import { readCursorTrail, writeCursorTrail, clearPaging, IMAGE_PAGE_PARAM } from '$lib/paging';
   import { getBrowsingLevelLabel, NsfwLevel } from '@civitai/shared';
@@ -47,6 +53,7 @@
     minColumn = 300,
     pagerTop = false,
     heldMedia = false,
+    unprocessed = false,
   }: {
     items: T[];
     civitaiUrl: string;
@@ -75,6 +82,9 @@
     /** Media from storage (`/api/held-media`) instead of the public CDN, and the corner link opens
      *  the full-size file rather than the image's page on the site. The CSAM queue only. */
     heldMedia?: boolean;
+    /** Every image here failed processing: a tile the CDN cannot serve says so rather than asking
+     *  storage for a file it does not have. */
+    unprocessed?: boolean;
   } = $props();
 
   const fullHref = (item: T) =>
@@ -92,7 +102,7 @@
   });
 
   const key = (item: T) => keyOf?.(item) ?? item.id;
-  const itemKeys = $derived(items.map(key));
+  const itemKeys = $derived(items.filter((item) => !item.restricted).map(key));
 
   function toggle(item: T, event: MouseEvent) {
     selected?.toggle(key(item), itemKeys, event.shiftKey);
@@ -131,7 +141,7 @@
   {#if heldMedia}
     <HeldMedia {item} class="max-h-full max-w-full object-contain" />
   {:else}
-    <EdgeMedia src={item.url} type={item.type} width={450} class="max-h-full max-w-full object-contain" />
+    <CdnOrRetractedMedia {item} {unprocessed} class="max-h-full max-w-full object-contain" />
   {/if}
 {/snippet}
 
@@ -161,13 +171,32 @@
   <div class="grid gap-4" style="grid-template-columns: repeat(auto-fill, minmax({minColumn}px, 1fr))">
     {#each items as item (key(item))}
       {@const isSelected = selected?.has(key(item)) ?? false}
+      <!-- A song is a player, so it is never inside the select button or the link: its controls
+           would select the card or open the site. The held-media grid keeps its own rendering. -->
+      {@const song = !heldMedia && isSong(item)}
       <Card
         class="gap-0 overflow-hidden p-0 transition-opacity {itemClass?.(item) ?? ''} {isSelected
           ? 'ring-2 ring-primary ring-offset-1'
           : ''}"
       >
         <div class="relative flex aspect-[4/5] items-center justify-center overflow-hidden bg-muted">
-          {#if selected}
+          {#if item.restricted}
+            <!-- Served with no media: no tile, no link to the image, no selection. -->
+            <div class="p-4 text-center text-xs text-dark-2">{RETRACTED_REFUSED}</div>
+          {:else if song}
+            <!-- Clear of the badges above and the corner link below, so neither covers a lyric line. -->
+            <SongCard {item} cardKey={key(item)} class="pb-10 pt-9" />
+            <a
+              href={fullHref(item)}
+              target="_blank"
+              rel="noreferrer"
+              title={fullLabel}
+              aria-label={fullLabel}
+              class="absolute bottom-2 right-2 z-10 rounded bg-black/70 p-1.5 text-white hover:bg-black/90"
+            >
+              <IconExternalLink size={16} />
+            </a>
+          {:else if selected}
             <button
               type="button"
               onclick={(e) => toggle(item, e)}
@@ -198,7 +227,16 @@
               {@render media(item)}
             </a>
           {/if}
-          {#if item.nsfwLevel != null}
+          {#if song}
+            <div class="absolute left-2 top-2 flex gap-1">
+              <SongBadge />
+              {#if item.nsfwLevel != null}
+                <Badge class="border-transparent {RATING_BADGE[item.nsfwLevel] ?? 'bg-black/70 text-white'}">
+                  {getBrowsingLevelLabel(item.nsfwLevel)}
+                </Badge>
+              {/if}
+            </div>
+          {:else if item.nsfwLevel != null}
             <Badge
               class="absolute left-2 top-2 border-transparent {RATING_BADGE[item.nsfwLevel] ??
                 'bg-black/70 text-white'}"
@@ -206,7 +244,7 @@
               {getBrowsingLevelLabel(item.nsfwLevel)}
             </Badge>
           {/if}
-          {#if selected}
+          {#if selected && !item.restricted}
             <SelectionCheckbox
               selection={selected}
               key={key(item)}

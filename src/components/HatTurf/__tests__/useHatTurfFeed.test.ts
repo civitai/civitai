@@ -36,6 +36,7 @@ vi.mock('~/components/Experiments/useExperiment', async (importOriginal) => ({
   },
 }));
 
+let access = 'open';
 let askedWith: { enabled?: unknown } | undefined;
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
@@ -45,7 +46,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       'event.getAccess': {
         useQuery: (_input: unknown, opts?: { enabled?: unknown }) => {
           askedWith = opts;
-          return { data: opts?.enabled ? 'open' : undefined };
+          return { data: opts?.enabled ? access : undefined };
         },
       },
     }),
@@ -65,6 +66,7 @@ beforeEach(() => {
   askedWith = undefined;
   armReady = true;
   armVariant = 'control';
+  access = 'open';
 });
 
 function feed() {
@@ -103,5 +105,19 @@ describe('useHatTurfFeed', () => {
     flag = true;
     armVariant = 'badge-popover';
     expect(feed()).toEqual({ event: BIRTHDAY_2026_EVENT, arm: 'badge-popover' });
+  });
+
+  // Hats are kept after the event, but turf (stickers, counts, sticker buttons) ends at close: the
+  // server refuses a placement then, so the card must not offer one.
+  it.each(['ended', 'closed'])('returns null once the server says %s', (level) => {
+    flag = true;
+    access = level;
+    expect(feed()).toBeNull();
+  });
+
+  it('returns the event during the preview', () => {
+    flag = true;
+    access = 'preview';
+    expect(feed()).toEqual({ event: BIRTHDAY_2026_EVENT, arm: 'control' });
   });
 });

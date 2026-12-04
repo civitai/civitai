@@ -15,7 +15,7 @@
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
   import { buzzMode } from '$lib/buzz-mode.svelte';
   import { pool } from '$lib/pool';
-  import { blobPreviewUrl, directDatasetUrl, type ReuseItem } from '$lib/reuse';
+  import { blobPreview, directDatasetUrl, type ReuseItem } from '$lib/reuse';
   import { isAbort } from '$lib/upload';
   import type { EditGenerationItem, EditImageOption } from '$lib/edit-helpers-core';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
@@ -204,10 +204,10 @@
     filter = 'all';
     notice = `${plural(added.length, 'pair')} added from your generations.`;
     void pool(added, 4, async (p) => {
-      const url = await blobPreviewUrl(p.before.blobUrl!, p.before.sourceWorkflowId!);
+      const { url, nsfwLevel } = await blobPreview(p.before.blobUrl!, p.before.sourceWorkflowId!);
       if (!url) return;
       if (!pairById(p.id)) return URL.revokeObjectURL(url);
-      patchImg(p.id, 'before', { previewUrl: url });
+      patchImg(p.id, 'before', { previewUrl: url, ...(nsfwLevel ? { nsfwLevel } : {}) });
     });
   }
 
@@ -239,10 +239,12 @@
     ]);
     void pool(previews, 4, async ({ id, side, img }) => {
       const direct = directDatasetUrl(img.blobId!);
-      const url = direct ?? (await blobPreviewUrl(img.blobId!, img.sourceWorkflowId!));
+      const { url, nsfwLevel } = direct
+        ? { url: direct }
+        : await blobPreview(img.blobId!, img.sourceWorkflowId!);
       if (!url) return;
       if (!pairById(id)) return direct ? undefined : URL.revokeObjectURL(url);
-      patchImg(id, side, { previewUrl: url });
+      patchImg(id, side, { previewUrl: url, ...(nsfwLevel ? { nsfwLevel } : {}) });
     });
   }
 
@@ -664,9 +666,9 @@
   </button>
 
   <!-- Below lg the actions float over a long pair list instead of waiting at its end. Embedded, they
-       clear the host's sticky footer (`--footer-height`); standalone the var is unset and adds 0. -->
+       clear the host's bottom chrome (`--training-studio-bottom-inset`); standalone it is unset and adds 0. -->
   <div
-    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--footer-height,0px)+var(--safe-area-inset-bottom-unpaid,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
+    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
   >
     <Button variant="outline" onclick={onBack}>
       <IconArrowLeft size={15} stroke={2} class="mr-1.5 inline" />Back

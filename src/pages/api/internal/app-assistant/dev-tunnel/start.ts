@@ -7,7 +7,10 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import { devTunnelStartFields } from '~/server/schema/blocks/dev-tunnel.schema';
 import { getRunnerDevTunnelUser } from '~/server/services/app-assistant/app-assistant.service';
 import { readRunnerRequest } from '~/server/services/app-assistant/runner-request';
-import { authorizeDevTunnelStart } from '~/server/services/blocks/dev-tunnel-access.service';
+import {
+  authorizeDevTunnelStart,
+  devTunnelRefusalAnswer,
+} from '~/server/services/blocks/dev-tunnel-access.service';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import {
   cancelDevTunnelStart,
@@ -29,8 +32,9 @@ import {
  * in the browser's `start_preview`.
  *
  * Called only by the runner, with `Authorization: Bearer <ASSISTANT_RUNNER_SECRET>`. Body:
- *   { grant, blockId, sshPublicKey, declaredScopes?, declaredAuth?, clientKey? }
- * `blockId` to `declaredAuth` with `blocks.startDevTunnel`'s own bounds (`devTunnelStartSchema`).
+ *   { grant, blockId, sshPublicKey, declaredScopes?, declaredAuth?, declaredBuzzBudget?,
+ *     clientKey? }
+ * `blockId` to `declaredBuzzBudget` with `blocks.startDevTunnel`'s own bounds (`devTunnelStartSchema`).
  * `clientKey` is the runner's own key for this start: `stop` with it closes what this start opens,
  * even when the runner gave up before this answered (it timed out, or its reply ended).
  *
@@ -68,10 +72,7 @@ const body = z.object({
   clientKey: z.string().min(1).max(128).optional(),
 });
 
-/** The HTTP status of each tRPC code `authorizeDevTunnelStart` refuses with. */
-const REFUSAL_STATUS = { FORBIDDEN: 403, NOT_FOUND: 404, TOO_MANY_REQUESTS: 429 } as const;
-
-type Answer = { status: number; json: Record<string, unknown> };
+type Answer = { status: number; json: Record<string, unknown>; retryAfterSeconds?: number };
 const UNAVAILABLE: Answer = {
   status: 503,
   json: { error: 'Could not open the dev tunnel right now', code: 'unavailable' },
@@ -86,7 +87,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   );
   if (!request) return;
   const { grant } = request;
-  const { blockId, sshPublicKey, declaredScopes, declaredAuth } = request.body;
+  const { blockId, sshPublicKey, declaredScopes, declaredAuth, declaredBuzzBudget } = request.body;
   // A start the runner sent no key for still gets one: the deadline below cancels by it.
   const clientKey = request.body.clientKey ?? `civitai-${randomUUID()}`;
   const log = (type: string, extra: Record<string, unknown> = {}) =>
@@ -98,7 +99,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       grantId: grant.grantId,
       conversationId: grant.conversationId,
       ...extra,
-    }).catch(() => undefined);
+    });
 
   const open = async (): Promise<Answer> => {
     try {
@@ -114,10 +115,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       const gate = await authorizeDevTunnelStart(subject.user, blockId);
       if (!gate.ok) {
         log('refused', { reason: gate.refusal.code });
-        return {
-          status: REFUSAL_STATUS[gate.refusal.code],
-          json: { error: gate.refusal.error, code: gate.refusal.code },
-        };
+        return devTunnelRefusalAnswer(gate.refusal);
       }
 
       let started: Awaited<ReturnType<typeof startDevTunnel>>;
@@ -128,6 +126,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
           sshPublicKey,
           declaredScopes,
           ...(declaredAuth ? { declaredAuth } : {}),
+          declaredBuzzBudget,
           clientKey,
         });
       } catch (err) {
@@ -179,5 +178,6 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     log('deadline', { cancelled });
     return res.status(UNAVAILABLE.status).json(UNAVAILABLE.json);
   }
+  if (outcome.retryAfterSeconds) res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
   return res.status(outcome.status).json(outcome.json);
 });

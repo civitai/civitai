@@ -1,4 +1,5 @@
 import { mintSearchToken } from '~/server/meilisearch/search-token';
+import { restModeratorViewer, restOwnerOrModeratorViewer } from '~/server/auth/rest-viewer';
 import { applyApiRequestPolicy } from '~/server/middleware/api-request-policy';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { requestDomainBrowsingLevelCap } from '~/server/utils/browsing-level';
@@ -27,10 +28,15 @@ export default MixedAuthEndpoint(async function handler(req, res, user) {
   if (requestDomainBrowsingLevelCap({ user, features, req }) !== undefined)
     return res.status(200).json({ token: null });
 
-  const minted = mintSearchToken({
-    id: user?.id,
-    isModerator: user?.isModerator,
-    browsingLevelCap: null,
-  });
+  const minted = await mintSearchToken(
+    {
+      id: restOwnerOrModeratorViewer(req, user)?.id,
+      isModerator: restModeratorViewer(req, user)?.isModerator,
+      browsingLevelCap: null,
+    },
+    undefined,
+    // The browser asks again with `recheck=1` after the backend refused its token.
+    { recheck: req.query.recheck === '1' }
+  );
   return res.status(200).json(minted ?? { token: null });
 });

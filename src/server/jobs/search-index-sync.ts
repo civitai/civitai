@@ -1,6 +1,12 @@
 import * as searchIndex from '~/server/search-index';
 import type { JobContext } from './job';
 import { createJob, UNRUNNABLE_JOB_CRON } from './job';
+import { dbRead } from '~/server/db/client';
+import { queueAllComicsForRefresh } from '~/server/search-index/comics.search-index';
+import {
+  queueAllSongsForRefresh,
+  songsSearchIndex,
+} from '~/server/search-index/songs.search-index';
 
 const searchIndexSets = {
   models: searchIndex.modelsSearchIndex,
@@ -12,6 +18,7 @@ const searchIndexSets = {
   imageMetricsUpdateMetrics: searchIndex.imagesMetricsSearchIndexUpdateMetrics,
   tools: searchIndex.toolsSearchIndex,
   comics: searchIndex.comicsSearchIndex,
+  songs: songsSearchIndex,
 };
 
 type SearchIndexSetKey = keyof typeof searchIndexSets;
@@ -32,9 +39,10 @@ const cronTimeMap: Record<SearchIndexSetKey, string> = {
   imageMetricsUpdateMetrics: UNRUNNABLE_JOB_CRON,
   tools: UNRUNNABLE_JOB_CRON,
   comics: '*/5 * * * *',
+  songs: '*/5 * * * *',
 };
 
-export const searchIndexJobs = Object.entries(searchIndexSets)
+const processorJobs = Object.entries(searchIndexSets)
   .map(([name, searchIndexProcessor]) => [
     createJob(
       `search-index-sync-${name}`,
@@ -66,6 +74,34 @@ export const searchIndexJobs = Object.entries(searchIndexSets)
     ),
   ])
   .flat();
+
+/**
+ * Every 15 minutes, off the comics sync's 5-minute marks: re-queues every comic, so a ban, hold or
+ * image flag that changes no comic row still reaches the comics index within the next sync.
+ */
+const comicsSearchIndexRefreshJob = createJob(
+  'search-index-comics-refresh',
+  '3-59/15 * * * *',
+  async () => ({ queued: await queueAllComicsForRefresh(dbRead) }),
+  { lockExpiration: 10 * 60 }
+);
+
+/**
+ * Hourly, off the sync's 5-minute marks: re-queues every song, so plays, likes, a ban or a hold
+ * that changes no song row still reach the songs index.
+ */
+const songsSearchIndexRefreshJob = createJob(
+  'search-index-songs-refresh',
+  '11 * * * *',
+  async () => ({ queued: await queueAllSongsForRefresh(dbRead) }),
+  { lockExpiration: 10 * 60 }
+);
+
+export const searchIndexJobs = [
+  ...processorJobs,
+  comicsSearchIndexRefreshJob,
+  songsSearchIndexRefreshJob,
+];
 
 async function timedExecution<T>(fn: (jobContext: JobContext) => Promise<T>, e: JobContext) {
   const start = Date.now();

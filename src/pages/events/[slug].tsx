@@ -51,6 +51,9 @@ import { useMutateEvent, useQueryEvent, useTeamColor } from '~/components/Events
 import { SectionCard } from '~/components/Events/SectionCard';
 import { WelcomeCard } from '~/components/Events/WelcomeCard';
 import { ScoredEventSections } from '~/components/Events/ScoredEvent/ScoredEventSections';
+import { TreeFarmEventPage } from '~/components/Events/TreeFarm/TreeFarmEventPage';
+import { TreeFarmGate } from '~/components/Events/TreeFarm/TreeFarmGate';
+import { TREE_FARM_EVENT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { donationEventSections } from '~/components/Events/event-page-sections';
 import { HeroCard } from '~/components/HeroCard/HeroCard';
 import { Meta } from '~/components/Meta/Meta';
@@ -117,9 +120,17 @@ const aboutText =
 
 const learnMore: string | undefined = 'https://civitai.com/articles/9731';
 
-export default function EventPageDetails({
-  event,
-}: InferGetServerSidePropsType<typeof getServerSideProps>) {
+export default function EventPage(props: InferGetServerSidePropsType<typeof getServerSideProps>) {
+  if (props.event === TREE_FARM_EVENT)
+    return (
+      <TreeFarmGate>
+        <TreeFarmEventPage />
+      </TreeFarmGate>
+    );
+  return <EventPageDetails {...props} />;
+}
+
+function EventPageDetails({ event }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const theme = useMantineTheme();
   const inputRef = useRef<HTMLInputElement>(null);
   useMarkEventVisited(event);

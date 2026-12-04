@@ -38,7 +38,10 @@ export type SlotResult = { index: number; bouts: number };
  */
 export const LADDER_CONCURRENCY = 16;
 
-/** Completion claim, in minutes — `resetStuckCompletingChallenges` revokes on this. */
+/**
+ * Time budget, in minutes, for the pairwise close-time stage. Tighter than the completion claim's
+ * liveness floor (`COMPLETION_LIVENESS_MS`), so a stage that keeps to it is never revoked.
+ */
 export const CLAIM_WINDOW_MINUTES = 10;
 
 /** Measured MEDIAN latency of one two-image comparison, in seconds. */

@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 // Every path that writes a model and its versions in one transaction must lock the model first:
 // the model takedown and model publish paths do, and one taking the version first can deadlock them.
@@ -121,3 +123,215 @@ it.each([false, true])(
     expect(lockOrder).toBeLessThan(versionWrite);
   }
 );
+
+// A version that leaves Private on publish can carry posts that were already live; the Knights
+// publish sweep reads posts by publishedAt and never reaches them, so the publish offers them itself.
+describe('publishModelVersionById offers a version that leaves Private to the Knights', () => {
+  let defaultQueryRaw: ReturnType<typeof dbMock.dbWrite.$queryRaw.getMockImplementation>;
+  // The offer's config read fails, so queueLeftPrivateForKnights logs the version ids it was given:
+  // that log is what these read. It runs unawaited, so each read waits a tick for it.
+  beforeEach(() => {
+    defaultQueryRaw = dbMock.dbWrite.$queryRaw.getMockImplementation();
+    redisMock.sysRedis.get.mockRejectedValue(new Error('config read failed'));
+  });
+  afterEach(() => {
+    redisMock.sysRedis.get.mockReset();
+    if (defaultQueryRaw) dbMock.dbWrite.$queryRaw.mockImplementation(defaultQueryRaw);
+    else dbMock.dbWrite.$queryRaw.mockReset();
+  });
+  const offered = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return loggingMock.logToAxiom.mock.calls
+      .map(([entry]) => entry as { type?: string; ids?: number[] })
+      .filter((entry) => entry?.type === 'knights-v2-left-private-error')
+      .map((entry) => entry.ids);
+  };
+
+  /** The version as the publish reads it under its lock, and its model's availability. */
+  function stub({
+    status,
+    availability,
+    modelAvailability = 'Public',
+  }: {
+    status: string;
+    availability: string;
+    modelAvailability?: string;
+  }) {
+    dbMock.dbRead.modelVersion.findUniqueOrThrow.mockResolvedValue({
+      id: VERSION_ID,
+      name: 'v1',
+      baseModel: 'Illustrious',
+      publishedAt: null,
+      meta: {},
+      model: {
+        userId: OWNER_ID,
+        type: 'LORA',
+        name: 'model',
+        availability: modelAvailability,
+        publishedAt: new Date(0),
+        nsfw: false,
+        meta: {},
+      },
+    });
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (...args: unknown[]) =>
+      sqlOf(args).includes('SELECT status, availability FROM "ModelVersion"')
+        ? [{ status, availability }]
+        : []) as never);
+  }
+
+  const writtenAvailability = () =>
+    (dbMock.dbWrite.modelVersion.update.mock.calls as [{ data: { availability?: string } }][]).map(
+      ([{ data }]) => data.availability
+    );
+
+  // A moderator may have hidden a live version; republishing it keeps that, as a save does.
+  it('keeps a live Private version republished into a Public model Private, and offers nothing', async () => {
+    stub({ status: 'Published', availability: 'Private' });
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(writtenAvailability()).toEqual([undefined]);
+    expect(await offered()).toEqual([]);
+  });
+
+  it('keeps a live Unsearchable version republished into a Public model Unsearchable', async () => {
+    stub({ status: 'Published', availability: 'Unsearchable' });
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(writtenAvailability()).toEqual([undefined]);
+  });
+
+  it('keeps a live Private version a future-dated publish keeps live Private', async () => {
+    stub({ status: 'Published', availability: 'Private' });
+    await publishModelVersionById({
+      id: VERSION_ID,
+      publishedAt: new Date(Date.now() + 86_400_000),
+      enforceTakedown: true,
+    });
+    expect(writtenAvailability()).toEqual([undefined]);
+    expect(await offered()).toEqual([]);
+  });
+
+  it("gives a live Public version its model's availability on republish", async () => {
+    stub({ status: 'Published', availability: 'Public', modelAvailability: 'Unsearchable' });
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(writtenAvailability()).toEqual(['Unsearchable']);
+  });
+
+  it('offers nothing when the publish rolls back', async () => {
+    stub({ status: 'Draft', availability: 'Private' });
+    const txImpl = dbMock.dbWrite.$transaction.getMockImplementation();
+    dbMock.dbWrite.$transaction.mockImplementation((async (...args: unknown[]) => {
+      if (txImpl) await (txImpl as (...a: unknown[]) => Promise<unknown>)(...args);
+      throw new Error('could not serialize access');
+    }) as never);
+    try {
+      await expect(
+        publishModelVersionById({ id: VERSION_ID, enforceTakedown: true })
+      ).rejects.toThrow('could not serialize access');
+      expect(await offered()).toEqual([]);
+    } finally {
+      if (txImpl) dbMock.dbWrite.$transaction.mockImplementation(txImpl);
+    }
+  });
+
+  it('offers a Private draft published now', async () => {
+    stub({ status: 'Draft', availability: 'Private' });
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(await offered()).toEqual([[VERSION_ID]]);
+  });
+
+  it('offers a Private version published with early access', async () => {
+    stub({ status: 'Draft', availability: 'Private' });
+    dbMock.dbWrite.paidAccess.findFirst.mockResolvedValue({ entityId: VERSION_ID });
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
+      {
+        id: VERSION_ID,
+        name: 'v1',
+        baseModel: 'Illustrious',
+        publishedAt: null,
+        model: { id: MODEL_ID, userId: OWNER_ID, name: 'model', nsfw: false, meta: {} },
+      },
+    ]);
+    dbMock.dbWrite.paidAccess.findUnique.mockResolvedValue(null);
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(await offered()).toEqual([[VERSION_ID]]);
+  });
+
+  it('keeps a live Private version republished with early access Private, and offers nothing', async () => {
+    stub({ status: 'Published', availability: 'Private' });
+    dbMock.dbWrite.paidAccess.findFirst.mockResolvedValue({ entityId: VERSION_ID });
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
+      {
+        id: VERSION_ID,
+        name: 'v1',
+        baseModel: 'Illustrious',
+        publishedAt: new Date(0),
+        model: { id: MODEL_ID, userId: OWNER_ID, name: 'model', nsfw: false, meta: {} },
+      },
+    ]);
+    dbMock.dbWrite.paidAccess.findUnique.mockResolvedValue(null);
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(writtenAvailability().at(-1)).toBe('Private');
+    expect(await offered()).toEqual([]);
+  });
+
+  it('keeps a live Unsearchable version republished with early access Unsearchable', async () => {
+    stub({ status: 'Published', availability: 'Unsearchable' });
+    dbMock.dbWrite.paidAccess.findFirst.mockResolvedValue({ entityId: VERSION_ID });
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
+      {
+        id: VERSION_ID,
+        name: 'v1',
+        baseModel: 'Illustrious',
+        publishedAt: new Date(0),
+        model: { id: MODEL_ID, userId: OWNER_ID, name: 'model', nsfw: false, meta: {} },
+      },
+    ]);
+    dbMock.dbWrite.paidAccess.findUnique.mockResolvedValue(null);
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(writtenAvailability().at(-1)).toBe('Unsearchable');
+  });
+
+  it('makes a live Unsearchable version republished with early access Private on a Private model', async () => {
+    stub({ status: 'Published', availability: 'Unsearchable', modelAvailability: 'Private' });
+    dbMock.dbWrite.paidAccess.findFirst.mockResolvedValue({ entityId: VERSION_ID });
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
+      {
+        id: VERSION_ID,
+        name: 'v1',
+        baseModel: 'Illustrious',
+        publishedAt: new Date(0),
+        model: { id: MODEL_ID, userId: OWNER_ID, name: 'model', nsfw: false, meta: {} },
+      },
+    ]);
+    dbMock.dbWrite.paidAccess.findUnique.mockResolvedValue(null);
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(writtenAvailability().at(-1)).toBe('Private');
+  });
+
+  it('offers nothing for a version that was already Public', async () => {
+    stub({ status: 'Draft', availability: 'Public' });
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(await offered()).toEqual([]);
+  });
+
+  it('offers nothing while the model is still Private', async () => {
+    stub({ status: 'Draft', availability: 'Private', modelAvailability: 'Private' });
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(await offered()).toEqual([]);
+  });
+
+  // Its images stay hidden until it goes live, and it stays Private until then, so the go-live job
+  // is the one that offers it.
+  it('leaves a version scheduled for later Private, and offers nothing yet', async () => {
+    stub({ status: 'Draft', availability: 'Private' });
+    await publishModelVersionById({
+      id: VERSION_ID,
+      publishedAt: new Date(Date.now() + 86_400_000),
+      enforceTakedown: true,
+    });
+    const [[write]] = dbMock.dbWrite.modelVersion.update.mock.calls as [
+      [{ data: { availability?: string } }]
+    ];
+    expect(write.data.availability).toBeUndefined();
+    expect(await offered()).toEqual([]);
+  });
+});

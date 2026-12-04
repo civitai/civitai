@@ -204,7 +204,7 @@ beforeEach(() => {
  * 🔴 The `moderator` column differs BY ENTRY POINT, and that is a faithful record of a
  * PRE-EXISTING divergence (ledger D1), not a new inconsistency introduced here:
  * `app-listing-assets::loadOwnedListing` has always bypassed for moderators, while
- * `offsite-listing::loadOwnedEditableListing` has always refused them ("no mod override
+ * `listing-revision::loadOwnedEditableListing` has always refused them ("no mod override
  * on the author edit path").
  */
 const MATRIX: Record<string, Record<string, boolean>> = {

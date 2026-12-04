@@ -3,15 +3,13 @@ import { useDebouncedValue } from '@mantine/hooks';
 import { IconPlus } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import * as z from 'zod';
-import {
-  Form,
-  InputJson,
-  InputSelect,
-  InputSwitch,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputJson } from '~/libs/form/inputs/InputJson';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import {
   DEFAULT_JUDGING_ENGINE,
   JUDGING_ENGINE_OPTIONS,

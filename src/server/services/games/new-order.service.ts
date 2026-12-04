@@ -1,7 +1,10 @@
+import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 import dayjs from '~/shared/utils/dayjs';
+import type { Prisma } from '@prisma/client';
 import type { Tracker } from '~/server/clickhouse/client';
 import { clickhouse } from '~/server/clickhouse/client';
 import { CacheTTL, newOrderConfig } from '~/server/common/constants';
+import { hasBlockMarker, KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '~/server/common/image-visibility';
 import type { NewOrderDamnedReason } from '~/server/common/enums';
 import {
   NewOrderImageRatingStatus,
@@ -28,6 +31,7 @@ import {
   getImageRatingsCounter,
   getVotingCooldownUntil,
   getVotingRateLimitConfig,
+  legacyRank,
   pendingBuzzCounter,
   recentlyGrantedBuzzCounter,
   poolCounters,
@@ -62,7 +66,6 @@ import {
   throwBadRequestError,
   throwInternalServerError,
   throwNotFoundError,
-  throwRateLimitError,
 } from '~/server/utils/errorHandling';
 import { getLevelProgression } from '~/server/utils/game-helpers';
 import { withSpan } from '~/server/utils/otel-helpers';
@@ -76,6 +79,7 @@ import { Flags } from '~/shared/utils/flags';
 import { getRandom, shuffle } from '~/utils/array-helpers';
 import { signalClient } from '~/utils/signal-client';
 import { isDefined } from '~/utils/type-guards';
+import { loosensImageLevel, withheldImageIds } from '~/server/services/moderator-withheld.service';
 
 const ACOLYTE_WRONG_ANSWER_LIMIT = 5;
 
@@ -173,7 +177,11 @@ export async function getPlayerById({ playerId }: { playerId: number }) {
     getVotingCooldownUntil(playerId),
   ]);
 
-  return { ...playerData, ...user, stats, cooldownUntil };
+  // Paladin has no pools in this game; see `legacyRank`.
+  // Typed as the full enum: the client cache also stores the rank a rank-up signal carries.
+  const rankType = legacyRank(playerData.rankType) as NewOrderRankType;
+
+  return { ...playerData, rankType, ...user, stats, cooldownUntil };
 }
 
 async function getPlayerStats({ playerId }: { playerId: number }) {
@@ -403,7 +411,13 @@ export async function addImageRating({
   damnedReason,
   chTracker,
   isModerator,
-}: AddImageRatingInput & { playerId: number; chTracker?: Tracker; isModerator?: boolean }) {
+  csamReview = false,
+}: AddImageRatingInput & {
+  playerId: number;
+  chTracker?: Tracker;
+  isModerator?: boolean;
+  csamReview?: boolean;
+}) {
   if (!clickhouse) throw throwInternalServerError('Not supported');
 
   // Warm the rated set outside the per-image lock: a cold rebuild reads ClickHouse and must not
@@ -433,6 +447,7 @@ export async function addImageRating({
           damnedReason,
           chTracker,
           isModerator,
+          csamReview,
         });
       }
     )
@@ -453,7 +468,13 @@ async function processImageRating({
   damnedReason,
   chTracker,
   isModerator,
-}: AddImageRatingInput & { playerId: number; chTracker?: Tracker; isModerator?: boolean }) {
+  csamReview = false,
+}: AddImageRatingInput & {
+  playerId: number;
+  chTracker?: Tracker;
+  isModerator?: boolean;
+  csamReview?: boolean;
+}) {
   // Validate player and image existence before consuming rate limit budget
   const player = await getPlayerById({ playerId });
   if (!player) throw throwNotFoundError(`No player with id ${playerId}`);
@@ -481,13 +502,16 @@ async function processImageRating({
             cooldownUntil: rateLimitResult.cooldownUntil,
           },
           message: `Player ${playerId} hit rate limit cooldown`,
-        }).catch(() => null);
+        });
       }
 
       const waitSeconds = rateLimitResult.cooldownUntil
         ? Math.max(1, Math.ceil((rateLimitResult.cooldownUntil - Date.now()) / 1000))
         : 60;
-      throw throwRateLimitError(`Voting cooldown active. Try again in ${waitSeconds}s.`);
+      throwRateLimited(
+        rateLimitMetaFor(waitSeconds),
+        `Voting cooldown active. Try again in ${waitSeconds}s.`
+      );
     }
   }
 
@@ -552,7 +576,9 @@ async function processImageRating({
       nsfwLevel: rating,
       userId: playerId,
       isModerator,
+      csamReview,
       status: 'Actioned',
+      skipBlocked: true,
     });
     await updatePendingImageRatings({ imageId, rating });
     await removeImageFromQueue({ imageId, valueInQueue });
@@ -576,7 +602,7 @@ async function processImageRating({
         name: 'new-order-duplicate-vote',
         details: { playerId, imageId },
         message: `Player ${playerId} voted again on image ${imageId}`,
-      }).catch(() => null);
+      });
       return { stats: player.stats };
     }
   } catch (e) {
@@ -616,12 +642,45 @@ async function processImageRating({
     // refused above.
     const hitMaxVotes = newVoteCount >= newOrderConfig.limits.maxKnightVotes;
     if (consensus || hitMaxVotes) {
+      const primaryImage =
+        consensus &&
+        // primary: the replica can lag a raise made since this round began.
+        (await dbWrite.image.findUnique({ where: { id: imageId }, select: { nsfwLevel: true } }));
+      const primaryLevel = primaryImage ? primaryImage.nsfwLevel : image.nsfwLevel;
       // Guard against excessive down-rating: allow down-rating by at most 1 level,
       // escalate to Inquisitor (mod) queue if the distance is greater
       const isExcessiveDownRating =
-        consensus && consensus < image.nsfwLevel && Flags.distance(image.nsfwLevel, consensus) > 1;
+        consensus && consensus < primaryLevel && Flags.distance(primaryLevel, consensus) > 1;
+      // A vote holds no grant, so it does not loosen what is withheld from a moderator without one:
+      // the image keeps its level and goes to a moderator like an excessive down-rating.
+      const isWithheldDownRating =
+        !isExcessiveDownRating &&
+        !!consensus &&
+        loosensImageLevel(primaryLevel, consensus) &&
+        (await withheldImageIds([imageId], { csamReview: false })).has(imageId);
 
-      if (isExcessiveDownRating) {
+      // A consensus the write refuses escalates too (withheld since the check above, or the row is
+      // gone), unless a moderator's lock refused it: then the moderator's level decides. A blocked
+      // image is refused by the queue below, so its votes are voided rather than graded.
+      let escalate = isExcessiveDownRating || isWithheldDownRating;
+      let moderatorLevel: NsfwLevel | undefined;
+      if (!escalate && consensus) {
+        currentNsfwLevel = await updateImageNsfwLevel({
+          id: imageId,
+          nsfwLevel: consensus,
+          userId: playerId,
+          isModerator: true,
+          activity: 'setNsfwLevelKono',
+          status: 'Actioned',
+        });
+        if (currentNsfwLevel === undefined) {
+          moderatorLevel = await moderatorLockedLevel(imageId);
+          currentNsfwLevel = moderatorLevel;
+          escalate = moderatorLevel === undefined;
+        }
+      }
+
+      if (escalate && consensus) {
         // No decision made yet — keep all votes (including this one) Pending until mod acts
         currentNsfwLevel = undefined;
 
@@ -631,6 +690,7 @@ async function processImageRating({
           imageIds: imageId,
           rankType: 'Inquisitor' as NewOrderHighRankType,
           priority: 1,
+          primary: true,
         });
 
         if (!added) {
@@ -643,42 +703,28 @@ async function processImageRating({
             name: 'new-order-escalation-skipped',
             details: { imageId, userId: playerId },
             message: `Image ${imageId} was not escalated to Inquisitor queue`,
-          }).catch(() => null);
+          });
         } else
           logToAxiom({
             type: 'info',
             name: 'new-order-down-rating-escalated',
             details: {
               imageId,
-              currentLevel: image.nsfwLevel,
+              currentLevel: primaryLevel,
               consensusLevel: consensus,
-              distance: Flags.distance(image.nsfwLevel, consensus),
+              distance: Flags.distance(primaryLevel, consensus),
               voteCount: newVoteCount,
             },
-            message: `Image ${imageId} down-rating consensus (${
-              image.nsfwLevel
-            } → ${consensus}, distance ${Flags.distance(
-              image.nsfwLevel,
+            message: `Image ${imageId} down-rating consensus (${primaryLevel} → ${consensus}, distance ${Flags.distance(
+              primaryLevel,
               consensus
             )}) escalated to Inquisitor queue`,
-          }).catch(() => null);
-      } else {
-        // Apply the consensus decision (same level, up-rating, or down-rating by 1 level)
-        if (consensus) {
-          currentNsfwLevel = await updateImageNsfwLevel({
-            id: imageId,
-            nsfwLevel: consensus,
-            userId: playerId,
-            isModerator: true,
-            activity: 'setNsfwLevelKono',
-            status: 'Actioned',
           });
-        }
-
-        decidedLevel = consensus ? currentNsfwLevel ?? consensus : null;
+      } else {
+        decidedLevel = consensus ? currentNsfwLevel : null;
 
         // Update pending ratings
-        await updatePendingImageRatings({ imageId, rating: consensus });
+        await updatePendingImageRatings({ imageId, rating: moderatorLevel ?? consensus });
 
         // Clear image from the pool
         await removeImageFromQueue({ imageId, valueInQueue });
@@ -779,7 +825,7 @@ async function processImageRating({
           cause: error.cause,
         },
         'clickhouse'
-      ).catch();
+      );
     }
   }
 
@@ -832,7 +878,7 @@ async function processImageRating({
           error: (error as Error).message,
         },
         message: `Failed to create report for image ${imageId}`,
-      }).catch(() => null);
+      });
     }
   }
 
@@ -921,6 +967,26 @@ async function voidPendingRatings(imageIds: number[]) {
   } catch (e) {
     handleLogError(e as Error, 'new-order-void-pending-ratings');
   }
+}
+
+/** The level a moderator locked on the image, from the primary; undefined when no moderator's lock holds it. */
+async function moderatorLockedLevel(imageId: number) {
+  // primary: the lock that just refused the write can be newer than the replica.
+  const image = await dbWrite.image.findUnique({
+    where: { id: imageId },
+    select: {
+      nsfwLevel: true,
+      nsfwLevelLocked: true,
+      metadata: true,
+      ingestion: true,
+      blockedFor: true,
+    },
+  });
+  if (!image?.nsfwLevelLocked || !image.nsfwLevel || hasBlockMarker(image)) return undefined;
+  const { nsfwLevelReason } = (image.metadata as ImageMetadata | null) ?? {};
+  return nsfwLevelReason === KNIGHTS_VOTE_NSFW_LEVEL_REASON
+    ? undefined
+    : (image.nsfwLevel as NsfwLevel);
 }
 
 export async function updatePendingImageRatings({
@@ -1103,7 +1169,7 @@ export async function processFinalRatings() {
         message: `Processed correct ratings from ${updateStart.toISOString()} to ${updateEnd.toISOString()}`,
       },
       'clickhouse'
-    ).catch();
+    );
 
     return {
       status: 'processed',
@@ -1127,7 +1193,7 @@ export async function processFinalRatings() {
         cause: error.cause,
       },
       'clickhouse'
-    ).catch();
+    );
     return { status: 'error', error: error.message };
   } finally {
     // Clear lock
@@ -1348,7 +1414,7 @@ export async function handleSanityCheckFailure({
     }
 
     // Log for analytics
-    await logToAxiom({
+    logToAxiom({
       type: 'info',
       name: 'new-order-sanity-check-failure',
       details: { playerId, imageId, failureCount },
@@ -1447,8 +1513,15 @@ export async function resetPlayer({
     // Reset player back to level 1
     dbWrite.newOrderPlayer.update({
       where: { userId: playerId },
-      data: { rankType: NewOrderRankType.Acolyte, exp: 0, fervor: 0, startAt: new Date() },
+      data: { rankType: NewOrderRankType.Acolyte, exp: 0, fervor: 0 },
     }),
+    // Knights v2 gold: unconverted gold is forfeited like the counters below; paid and reserved gold stays.
+    // startAt must be set here (database clock, under the row lock), not by the Prisma data: Knights' conversion ordering depends on it.
+    dbWrite.$executeRaw`
+      UPDATE "NewOrderPlayer"
+      SET "startAt" = clock_timestamp(), "goldPending" = 0, "goldEarned" = "goldConverted"
+      WHERE "userId" = ${playerId}
+    `,
     // Cleanse all smites
     dbWrite.newOrderSmite.updateMany({
       where: { targetPlayerId: playerId, cleansedAt: null },
@@ -1612,22 +1685,40 @@ export async function addImageToQueue({
   rankType,
   // Top is always 1. 3 is default priority
   priority = 3,
+  primary = false,
 }: {
   imageIds: number | number[];
   rankType: NewOrderHighRankType;
   priority?: 1 | 2 | 3;
+  /** Read the images from the primary: for a caller that just saw a write refused on it. */
+  primary?: boolean;
 }): Promise<{ added: boolean; heldIds: number[] }> {
   imageIds = Array.isArray(imageIds) ? imageIds : [imageIds];
   if (imageIds.length === 0) return { added: false, heldIds: [] };
 
   const heldIds: number[] = [];
-  const images = (
-    await dbRead.image.findMany({
-      where: { id: { in: imageIds } },
-      select: { id: true, url: true, nsfwLevel: true, metadata: true, needsReview: true },
-    })
-  ).filter((image) => {
-    if (!isHeldForReview(image)) return true;
+  const query = {
+    where: { id: { in: imageIds } },
+    select: {
+      id: true,
+      url: true,
+      nsfwLevel: true,
+      metadata: true,
+      needsReview: true,
+      ingestion: true,
+      blockedFor: true,
+      type: true,
+    },
+  } satisfies Prisma.ImageFindManyArgs;
+  let found;
+  if (primary) {
+    // primary: a block the refused write just met may not be on the replica yet.
+    found = await dbWrite.image.findMany(query);
+  } else found = await dbRead.image.findMany(query);
+  const images = found.filter((image) => {
+    // A blocked image is refused whatever the caller saw: no sample may carry one. Nor is a song,
+    // which only its own scan rates.
+    if (!isHeldForReview(image) && !hasBlockMarker(image) && image.type !== 'audio') return true;
     heldIds.push(image.id);
     return false;
   });
