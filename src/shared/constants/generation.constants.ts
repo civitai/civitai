@@ -32,6 +32,9 @@ export const GENERATION_UPDATE_HEADER = 'x-generation-update-required';
 /** Maximum seed value that can be input (unsigned 32-bit integer max) */
 export const MAX_SEED = 4294967295;
 
+/** Max blob ids per `orchestrator.getPostedOutputs` call. */
+export const POSTED_OUTPUTS_MAX_IDS = 500;
+
 /** Maximum seed value for random generation (signed 32-bit integer max) */
 export { maxRandomSeed as MAX_RANDOM_SEED };
 
