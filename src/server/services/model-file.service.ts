@@ -72,7 +72,7 @@ export type ModelFileCached = AsyncReturnType<typeof fetchModelFilesForCache>[nu
 export async function fetchModelFilesForCache(ids: number[]) {
   return await dbRead.modelFile
     .findMany({
-      where: { modelVersionId: { in: ids }, replacedAt: null },
+      where: { modelVersionId: { in: ids }, replacedAt: null, deletedAt: null },
       select: modelFileSelect,
     })
     .then((data) =>
@@ -247,7 +247,12 @@ export async function updateFile({
   urlFromClient?: boolean;
 }) {
   const modelFile = await dbWrite.modelFile.findUnique({
-    where: { id, modelVersion: { model: !isModerator ? { userId } : undefined } },
+    where: {
+      id,
+      // A file its owner deleted is gone for them; moderators can still reach it.
+      deletedAt: isModerator ? undefined : null,
+      modelVersion: { model: !isModerator ? { userId } : undefined },
+    },
     select: replaceableFileSelect,
   });
   if (!modelFile) throw throwNotFoundError();
@@ -595,7 +600,11 @@ export async function deleteFile({
   // below if a concurrent updateFile lands. We RETURN the url from DELETE
   // instead, so the S3 cleanup always targets the URL that actually got removed.
   const file = await dbWrite.modelFile.findFirst({
-    where: { id, modelVersion: { model: !isModerator ? { userId } : undefined } },
+    where: {
+      id,
+      deletedAt: isModerator ? undefined : null,
+      modelVersion: { model: !isModerator ? { userId } : undefined },
+    },
     select: {
       type: true,
       modelVersion: {
@@ -645,10 +654,17 @@ export async function deleteFile({
     );
   }
 
+  // An owner's Training Data delete only stamps deletedAt: moderators can still audit the dataset
+  // until purge-replaced-files removes the row and its object.
+  const softDelete = isTrainingFile && !isModerator;
   const rows = await dbWrite.$queryRaw<{ modelVersionId: number; modelId: number; url: string }[]>`
-    DELETE FROM "ModelFile" mf
-    USING "ModelVersion" mv, "Model" m
+    ${
+      softDelete
+        ? Prisma.sql`UPDATE "ModelFile" mf SET "deletedAt" = now() FROM "ModelVersion" mv, "Model" m`
+        : Prisma.sql`DELETE FROM "ModelFile" mf USING "ModelVersion" mv, "Model" m`
+    }
     WHERE mf."modelVersionId" = mv.id
+    ${softDelete ? Prisma.sql`AND mf."deletedAt" IS NULL` : Prisma.empty}
     AND mv."modelId" = m.id
     AND mf.id = ${id}
     ${isModerator ? Prisma.empty : Prisma.raw(`AND m."userId" = ${userId}`)}
@@ -677,7 +693,7 @@ export async function deleteFile({
   // that actually got removed.
   // Terminal .catch on the chain so an Axiom-side rejection can't leak as
   // an unhandled rejection in this fire-and-forget path.
-  if (row?.url) {
+  if (row?.url && !softDelete) {
     deleteModelFileObject(row.url)
       .catch((error) =>
         logToAxiom({
@@ -699,7 +715,7 @@ export async function deleteFile({
   // with a terminal .catch so an Axiom-side rejection can't leak as an unhandled
   // rejection. The helper is best-effort and never throws, but the wrapper keeps
   // a future change from turning a registry blip into a failed delete.
-  if (row) {
+  if (row && !softDelete) {
     deregisterFileLocationsByFile([id])
       .catch((error) =>
         logToAxiom({
@@ -824,6 +840,7 @@ export const getRecentTrainingData = async ({
   const where: Prisma.ModelFileWhereInput[] = [
     { type: 'Training Data' },
     { dataPurged: false },
+    { deletedAt: null },
     { modelVersion: { uploadType: ModelUploadType.Trained, model: { userId, deletedAt: null } } },
   ];
 

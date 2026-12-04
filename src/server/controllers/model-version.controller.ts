@@ -272,7 +272,9 @@ const loadModelVersion = async ({
             meta: true,
           },
         },
-        files: withFiles ? { select: modelFileSelect, where: { replacedAt: null } } : false,
+        files: withFiles
+          ? { select: modelFileSelect, where: { replacedAt: null, deletedAt: null } }
+          : false,
         posts: withFiles ? { select: { id: true, userId: true } } : false,
         requireAuth: true,
         settings: true,
