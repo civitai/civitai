@@ -335,14 +335,17 @@ func TestLoadPrimaryMaxConns(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
 	}
-	for in, want := range map[string]int{"": 4, "0": 4, "-3": 4, "junk": 4, " 9 ": 9, "11": 11, "1": 1} {
-		t.Setenv("FEED_GO_PRIMARY_MAX_CONNS", in)
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{{"", 4}, {"0", 4}, {"-3", 4}, {"junk", 4}, {" 9 ", 9}, {"11", 11}, {"1", 1}} {
+		t.Setenv("FEED_GO_PRIMARY_MAX_CONNS", tc.in)
 		c, err := Load()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.PrimaryMaxConns != want {
-			t.Errorf("FEED_GO_PRIMARY_MAX_CONNS=%q -> %d, want %d", in, c.PrimaryMaxConns, want)
+		if c.PrimaryMaxConns != tc.want {
+			t.Errorf("FEED_GO_PRIMARY_MAX_CONNS=%q -> %d, want %d", tc.in, c.PrimaryMaxConns, tc.want)
 		}
 	}
 }
