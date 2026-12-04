@@ -176,6 +176,15 @@ describe('run-bundle-budget.sh', () => {
     expect(src).toMatch(/^KILL_AFTER="\$\{BUNDLE_BUDGET_KILL_AFTER:-10\}"$/m);
   });
 
+  it('does not keep a JSON file left over from before the run', () => {
+    writeFileSync(join(dir, 'bundle-budget.json'), JSON.stringify(REAL_SNAPSHOT));
+    const { res, json } = run('fails-without-json');
+    expect(res.status).toBe(0);
+    expect(json).toEqual(
+      placeholder({ timedOut: false, error: 'exited with status 1 without a valid snapshot' })
+    );
+  });
+
   it('carries an alphanumeric SOURCE_COMMIT into the placeholder and drops anything else', () => {
     expect(run('fails-without-json', { SOURCE_COMMIT: '032071bbfa' }).json.commit).toBe(
       '032071bbfa'

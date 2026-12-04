@@ -27,6 +27,9 @@ BUNDLE_JSON_FILE="${BUNDLE_JSON_FILE:-bundle-budget.json}"
 export BUNDLE_JSON_FILE
 JSON="$BUNDLE_JSON_FILE"
 
+# Only this run's JSON may be kept: a file left from before it would pass the check below.
+rm -f "$JSON"
+
 timeout -k "$KILL_AFTER" "$LIMIT" node "$SCRIPT" --json > "$TXT" 2>&1
 rc=$?
 
