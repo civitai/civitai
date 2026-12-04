@@ -215,7 +215,7 @@ const stripTags = (html: string) =>
 /**
  * Writes every non-ASCII character as a numeric entity. Some inbox services store mail as 3-byte
  * UTF-8 and cut the message at the first 4-byte character (an emoji), so the shell never emits one
- * raw. Entities render the same in a mail client; code points above U+FFFF become one entity.
+ * raw.
  */
 export const encodeNonAscii = (html: string) =>
   html.replace(/[^\x00-\x7F]/gu, (ch) => `&#x${ch.codePointAt(0)!.toString(16).toUpperCase()};`);
