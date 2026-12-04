@@ -106,7 +106,7 @@ export type V3ProducerDeps = {
   storeReady: () => Promise<boolean>;
   brakeReleased: (flag: FLIPT_FEATURE_FLAGS) => Promise<boolean>;
   readConfig: (key: string) => Promise<unknown>;
-  /** v3_route: anything but 'general' is restricted, and F writes nothing restricted. */
+  /** v3_route: anything but 'general' is restricted, and nothing restricted is written. */
   subjectRoute: (subjectType: string, subjectId: string) => Promise<string>;
   evalScript: (script: string, keys: string[], args: string[]) => Promise<unknown>;
   submit: (p: V3Prediction) => ReturnType<typeof submitV3Prediction>;

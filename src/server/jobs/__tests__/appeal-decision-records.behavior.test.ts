@@ -211,7 +211,7 @@ const rows = async () =>
   ).rows;
 const appealLabels = async () =>
   (
-    await holder.db.query(
+    await holder.db.query<{ url: string; label: string; source: string; old_label: string | null }>(
       `SELECT url, label, source, old_label FROM training_labels WHERE source = 'appeal' ORDER BY url`
     )
   ).rows;

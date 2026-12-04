@@ -70,7 +70,7 @@ export async function v3ProducerCanWrite(db: Kysely<DB>) {
   return rows[0]?.ready === true;
 }
 
-/** Where V3 may put this subject's scores. Treat anything but 'general' as restricted: F writes only 'general'. */
+/** Where V3 may put this subject's scores. Treat anything but 'general' as restricted; only 'general' is written. */
 export async function v3SubjectRoute(db: Kysely<DB>, subjectType: string, subjectId: string) {
   const { rows } = await sql<{ route: string | null }>`
     SELECT label_store.v3_route(${subjectType}, ${subjectId}) AS route

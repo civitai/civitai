@@ -77,7 +77,7 @@ describe('admit', () => {
     ]);
   });
 
-  it.each([
+  it.each<[string, Partial<V3ProducerDeps>]>([
     ['store_not_ready', { storeReady: async () => false }],
     ['brake', { brakeReleased: async () => false }],
     ['cap_unset', { readConfig: async () => undefined }],
@@ -102,13 +102,13 @@ describe('admit', () => {
         },
       },
     ],
-  ] as const)('refuses %s before reserving anything', async (reason, over) => {
+  ])('refuses %s before reserving anything', async (reason, over) => {
     const { deps, calls } = fakes(over);
     expect(await defineV3Producer(DEF, deps).admit(SUBJECT)).toEqual({ ok: false, reason });
     expect(calls.eval).toEqual([]);
   });
 
-  it.each([
+  it.each<[string, V3ProducerDeps['evalScript']]>([
     ['row_cap', async () => 1],
     ['spend_cap', async () => 2],
     [
@@ -117,7 +117,7 @@ describe('admit', () => {
         throw new Error('redis down');
       },
     ],
-  ] as const)('refuses %s from the budget', async (reason, evalScript) => {
+  ])('refuses %s from the budget', async (reason, evalScript) => {
     const { deps } = fakes({ evalScript });
     expect(await defineV3Producer(DEF, deps).admit(SUBJECT)).toEqual({ ok: false, reason });
   });
