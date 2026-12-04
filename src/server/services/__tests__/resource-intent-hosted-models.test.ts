@@ -27,7 +27,6 @@ describe('hosted model catalog integrity', () => {
       ['Grok', 2435474, ['reference_images']],
       ['MAI', 2673730, ['photoreal', 'legible_text', 'image_editing']],
       ['MuseImage', 2909814, ['image_editing', 'reference_images']],
-      ['Reve', 2781889, ['design_layout', 'high_resolution', 'legible_text']],
       ['Ideogram', 2872974, ['legible_text', 'design_layout', 'image_editing', 'reference_images']],
       ['Ming', 2961930, ['design_layout', 'legible_text', 'transparent_background']],
       ['WanImage27', 2516180, ['legible_text', 'design_layout', 'image_editing']],
@@ -139,7 +138,7 @@ describe('matchHostedModels', () => {
 
   it('against the real catalog: ranks by both needs, then catalog order', () => {
     expect(ids(matchHostedModels(['legible_text', 'design_layout']))).toEqual([
-      2781889, 2872974, 2961930,
+      2872974, 2961930, 2516180,
     ]);
   });
 });

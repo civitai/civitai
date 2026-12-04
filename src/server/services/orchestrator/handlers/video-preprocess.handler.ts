@@ -16,8 +16,8 @@
  */
 
 import type {
-  PreprocessVideoInput,
-  PreprocessVideoStepTemplate,
+  PreprocessVideoInputWritable,
+  PreprocessVideoStepTemplateWritable,
 } from '@civitai/orchestration-client';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -29,7 +29,9 @@ export type VideoPreprocessData = {
   kindParams?: Record<string, unknown>;
 };
 
-export function createVideoPreprocessStep(data: VideoPreprocessData): PreprocessVideoStepTemplate {
+export function createVideoPreprocessStep(
+  data: VideoPreprocessData
+): PreprocessVideoStepTemplateWritable {
   const url = data.video?.url;
   if (!url) throw throwBadRequestError('Video URL is required for preprocess');
 
@@ -42,6 +44,6 @@ export function createVideoPreprocessStep(data: VideoPreprocessData): Preprocess
       kind: data.preprocessKind,
       video: url,
       resolution: data.preprocessResolution,
-    }) as unknown as PreprocessVideoInput,
-  } as PreprocessVideoStepTemplate;
+    }) as unknown as PreprocessVideoInputWritable,
+  };
 }

@@ -24,11 +24,7 @@ export type SearchUploadScan =
 
 const FAILED_STATUSES = new Set(['failed', 'expired', 'canceled']);
 
-// The client package predates these fields.
-type ScanOutput = Partial<ImageScanningOutput> & {
-  blockedReason?: string | null;
-  csam?: boolean | null;
-};
+type ScanOutput = Partial<ImageScanningOutput>;
 
 /** Pending until the workflow ends; a succeeded workflow without a usable scan reads as failed. */
 export function readSearchUploadScan(workflow: {
