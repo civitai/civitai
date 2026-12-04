@@ -21,8 +21,8 @@ const { spies } = vi.hoisted(() => ({
     open: vi.fn(),
     setData: vi.fn(),
     invalidateBoxes: vi.fn(),
-    invalidateHats: vi.fn(),
-    invalidateStickerHats: vi.fn(),
+    invalidateOrnaments: vi.fn(),
+    invalidateCosmetics: vi.fn(),
     setHeld: vi.fn(),
     invalidateHeld: vi.fn(),
     invalidateOpenings: vi.fn(),
@@ -43,9 +43,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
           getHeld: { setData: spies.setHeld, invalidate: spies.invalidateHeld },
           getOpenings: { invalidate: spies.invalidateOpenings },
         },
-        event: { getMyHats: { invalidate: spies.invalidateHats } },
-        hatTurf: { getMyStickerHats: { invalidate: spies.invalidateStickerHats } },
-        user: { checkNotifications: { setData: spies.setCounts } },
+        treeFarm: { getMine: { invalidate: spies.invalidateOrnaments } },
+        user: {
+          checkNotifications: { setData: spies.setCounts },
+          getCosmetics: { invalidate: spies.invalidateCosmetics },
+        },
       }),
     }
   ),
@@ -167,9 +169,9 @@ describe('useMysteryBoxOpen', () => {
     expect(after.heldBoxItemIds).toEqual([]);
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
     for (const [key] of spies.setData.mock.calls) expect(key).toEqual({ event: 'birthday2026' });
-    expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
-    // A won hat must show in the Hat Turf sticker list without a reload.
-    expect(spies.invalidateStickerHats).toHaveBeenCalledWith({ event: 'birthday2026' });
+    // A won ornament must show in Tree Farm's "My ornaments" and the shop's owned checks.
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    expect(spies.invalidateCosmetics).toHaveBeenCalled();
     // Bought and opened: the menu badge ends where it began, and the Inventory reloads when shown.
     expect(unopenedAfterUpdates(2)).toBe(2);
     expect(spies.setHeld).not.toHaveBeenCalled();
@@ -451,7 +453,7 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     expect(spies.invalidateHeld).not.toHaveBeenCalled();
     expect(spies.setData).not.toHaveBeenCalled();
     expect(spies.invalidateBoxes).toHaveBeenCalledWith({ event: 'birthday2026' });
-    expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });
+    expect(spies.invalidateOrnaments).toHaveBeenCalled();
     expect(unopenedAfterUpdates(2)).toBe(1);
   });
 
@@ -473,7 +475,6 @@ describe('useMysteryBoxOpen from the Inventory', () => {
     });
 
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
-    expect(spies.invalidateHats).not.toHaveBeenCalled();
     expect(spies.setHeld).toHaveBeenCalledTimes(1);
   });
 

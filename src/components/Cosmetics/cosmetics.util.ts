@@ -11,6 +11,15 @@ import type {
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
+/**
+ * Every read of what the viewer holds, after a cosmetic is granted (bought, won from a box, claimed).
+ * An event that lists its own holdings adds its read here, not at each place a cosmetic is granted.
+ */
+export const refreshHeldCosmetics = (utils: {
+  user: { getCosmetics: { invalidate: () => Promise<void> } };
+  treeFarm: { getMine: { invalidate: () => Promise<void> } };
+}) => Promise.all([utils.user.getCosmetics.invalidate(), utils.treeFarm.getMine.invalidate()]);
+
 export const useQueryCosmeticsPaged = (
   filters?: Partial<GetPaginatedCosmeticsInput>,
   options?: { keepPreviousData?: boolean; enabled?: boolean }

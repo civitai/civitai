@@ -1,4 +1,5 @@
 import { Group, Text, UnstyledButton } from '@mantine/core';
+import { IconCircleCheckFilled } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
@@ -49,11 +50,13 @@ export function EventHatTile({
   item,
   color = 'var(--mantine-color-blue-5)',
   tier = 0,
+  owned = false,
 }: {
   item: CosmeticShopItemGetById;
   color?: string;
   /** The item's price tier on the shelf, 0 for the cheapest. */
   tier?: number;
+  owned?: boolean;
 }) {
   const { url, fit } = (item.cosmetic?.data ?? {}) as { url?: unknown; fit?: EventDecorationFit };
   const purchases = (item.meta as CosmeticShopItemMeta | null)?.purchases ?? 0;
@@ -73,10 +76,11 @@ export function EventHatTile({
       }
       data-tier={tier}
       aria-label={
-        soldOut ? `${item.title}, sold out` : item.cosmetic ? `Buy ${item.title}` : item.title
+        (soldOut ? `${item.title}, sold out` : item.cosmetic ? `Buy ${item.title}` : item.title) +
+        (owned ? ', owned' : '')
       }
       className={clsx(
-        'group flex flex-col gap-2 rounded-lg border-2 border-solid border-gray-3 p-2 transition [--tile-bg:white]',
+        'group relative flex flex-col gap-2 rounded-lg border-2 border-solid border-gray-3 p-2 transition [--tile-bg:white]',
         'dark:border-dark-4 dark:[--tile-bg:var(--mantine-color-dark-6)]',
         EVENT_CARD_SURFACE,
         'enabled:hover:-translate-y-0.5 enabled:hover:shadow-lg disabled:opacity-50',
@@ -85,6 +89,14 @@ export function EventHatTile({
       )}
       style={tierStyle(tier, color)}
     >
+      {owned && (
+        <IconCircleCheckFilled
+          size={24}
+          className="absolute left-2 top-2 z-[1] rounded-full bg-white text-green-6"
+          aria-hidden
+          data-testid="tile-owned"
+        />
+      )}
       {typeof url === 'string' && <HatArt url={url} color={color} width={192} fit={fit} />}
       <Text fw={700} size="sm" truncate px={2}>
         {item.title}

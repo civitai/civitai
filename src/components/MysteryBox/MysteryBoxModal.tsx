@@ -17,6 +17,7 @@ import clsx from 'clsx';
 import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
+import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
@@ -83,6 +84,7 @@ export default function MysteryBoxModal({
   const { views, isLoading } = useMysteryBoxViews(source);
   const view = views?.find((v) => v.boxDefinitionId === boxDefinitionId);
   const event = boxEventOf(source, view);
+  const noun = boxNoun(view ?? {}, event);
   const opener = useMysteryBoxOpen(source);
   // The shelf's own query, to say when a reward is also sold there.
   const { data: shelf } = trpc.cosmeticShop.getShop.useQuery(
@@ -105,6 +107,7 @@ export default function MysteryBoxModal({
   const actions = view && (
     <BoxActions
       view={view}
+      noun={noun}
       buzzType={buzzType}
       busy={opener.busy}
       onBuy={() => opener.buyAndOpen(view)}
@@ -149,7 +152,13 @@ export default function MysteryBoxModal({
         <>
           <Grid classNames={{ inner: 'my-0' }}>
             <Grid.Col span={{ base: 12, md: 5 }} p="lg">
-              <BoxSummary view={view} tiers={tiers} color={color} onClose={dialog.onClose}>
+              <BoxSummary
+                view={view}
+                noun={noun}
+                tiers={tiers}
+                color={color}
+                onClose={dialog.onClose}
+              >
                 <div className="hidden md:block">{actions}</div>
               </BoxSummary>
             </Grid.Col>
@@ -164,12 +173,13 @@ export default function MysteryBoxModal({
           {opener.phase !== 'idle' && (
             <OpenStage
               view={view}
+              noun={noun}
               color={color}
               phase={opener.phase}
               result={opener.result}
               shelfPrices={shelfPrices}
               busy={opener.busy}
-              onPlace={event ? placeReward : undefined}
+              onPlace={event && noun === 'hat' ? placeReward : undefined}
               onAgain={() => opener.buyAndOpen(view)}
               onOpenNext={() => opener.openHeld(view)}
               onDone={opener.reset}
@@ -183,19 +193,20 @@ export default function MysteryBoxModal({
 
 function BoxSummary({
   view,
+  noun,
   tiers,
   color,
   onClose,
   children,
 }: {
   view: MysteryBoxView;
+  noun: string;
   tiers: TierSummary[];
   color: string;
   onClose: () => void;
   /** The buy and open buttons, where the layout puts them. */
   children: ReactNode;
 }) {
-  const noun = boxNoun(view);
   return (
     <Stack gap="md" className="md:sticky md:top-0">
       <Group justify="space-between" align="flex-start" wrap="nowrap">
@@ -217,7 +228,7 @@ function BoxSummary({
         {`The rarity is rolled first, then every ${noun} you don't own in that rarity is equally likely.`}
       </Text>
       <MysteryBoxOddsBar tiers={tiers} legend={false} />
-      {view.packListing && <PackOdds view={view} pack={view.packListing} />}
+      {view.packListing && <PackOdds noun={noun} pack={view.packListing} view={view} />}
       <Stack gap={4} data-testid="box-tier-odds">
         {tiers.map((t) => (
           <Group key={t.tier.id} justify="space-between" wrap="nowrap">
@@ -252,12 +263,13 @@ function BoxSummary({
 /** The odds of a pack's guaranteed box, which draws only from the pack's guaranteed tiers. */
 function PackOdds({
   view,
+  noun,
   pack,
 }: {
   view: MysteryBoxView;
+  noun: string;
   pack: NonNullable<MysteryBoxView['packListing']>;
 }) {
-  const noun = boxNoun(view);
   const guaranteed = guaranteedTierSummaries(view, pack.guaranteedTierIds);
   const names = guaranteed.map((t) => t.tier.name).join(' or ');
   const anyLeft = guaranteed.some((t) => t.left > 0);
@@ -293,6 +305,7 @@ function PackOdds({
 
 function BoxActions({
   view,
+  noun,
   buzzType,
   busy,
   onBuy,
@@ -300,13 +313,13 @@ function BoxActions({
   onOpen,
 }: {
   view: MysteryBoxView;
+  noun: string;
   buzzType: ReturnType<typeof useAvailableBuzz>[number];
   busy: boolean;
   onBuy: () => void;
   onBuyPack: () => void;
   onOpen: () => void;
 }) {
-  const noun = boxNoun(view);
   const { left, total } = collectedCount(view);
   const actions = boxActions(view);
   const held = view.heldBoxItemIds.length;
@@ -338,7 +351,7 @@ function BoxActions({
           {actions.canBuyPack && view.packListing && (
             <BuzzTransactionButton
               radius="xl"
-              color="yellow"
+              colorType={buzzType}
               buzzAmount={view.packListing.unitAmount}
               accountTypes={[buzzType]}
               label={`Buy ${view.packListing.size} and open`}
@@ -427,6 +440,7 @@ const REWARD_ART_WIDTH = 256;
 
 function OpenStage({
   view,
+  noun,
   color,
   phase,
   result,
@@ -438,18 +452,18 @@ function OpenStage({
   onDone,
 }: {
   view: MysteryBoxView;
+  noun: string;
   color: string;
   phase: OpenPhase;
   result: ReturnType<typeof useMysteryBoxOpen>['result'];
   shelfPrices: Record<number, number>;
   busy: boolean;
-  /** Absent for a reward with no event: only event hats are placed on posts. */
+  /** Absent unless the reward is an event hat: only those are placed on posts. */
   onPlace?: () => void;
   onAgain: () => void;
   onOpenNext: () => void;
   onDone: () => void;
 }) {
-  const noun = boxNoun(view);
   const tier = result ? view.tiers.find((t) => t.id === result.tierId) : undefined;
   const reward = result ? view.contents.find((c) => c.contentId === result.contentId) : undefined;
   const glow = tier ? tierColor(tier) : color;
@@ -457,6 +471,9 @@ function OpenStage({
   const shelfPrice = reward ? shelfPrices[reward.cosmeticId] : undefined;
   const actions = boxActions(view);
   const revealed = phase === 'revealed';
+  // The site's Buzz colour, as the box's buy buttons use.
+  const [buzzType] = useAvailableBuzz();
+  const buzz = useBuzzCurrencyConfig(buzzType);
 
   // Warm the cache while the lid is still on, so the reveal's <img> doesn't start cold mid-pop.
   const rewardUrl = reward?.url;
@@ -551,12 +568,17 @@ function OpenStage({
                 </Button>
               )}
               {actions.canOpen && (
-                <Button color="yellow" onClick={onOpenNext} loading={busy} data-testid="box-next">
+                <Button
+                  color={buzz.color}
+                  onClick={onOpenNext}
+                  loading={busy}
+                  data-testid="box-next"
+                >
                   Open next ({view.heldBoxItemIds.length} left)
                 </Button>
               )}
               {actions.canBuy && view.listing && (
-                <Button color="yellow" onClick={onAgain} loading={busy} data-testid="box-again">
+                <Button color={buzz.color} onClick={onAgain} loading={busy} data-testid="box-again">
                   Open another · {numberWithCommas(view.listing.unitAmount)}
                 </Button>
               )}

@@ -5,18 +5,27 @@ import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { ShowcaseHatPickerToggle } from '~/components/Events/ScoredEvent/ShowcaseHatToggle';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
-import type { EventDecorationData } from '~/shared/constants/event-decoration.constants';
-import { isShowcaseLive, SHOWCASE_EVENT } from '~/shared/constants/showcase-hat.constants';
+import type {
+  EventDecorationData,
+  EventDecorationFit,
+} from '~/shared/constants/event-decoration.constants';
+import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
+import {
+  isShowcaseLive,
+  SHOWCASE_EVENT,
+  SHOWCASE_ORNAMENT_EVENT,
+} from '~/shared/constants/showcase-hat.constants';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
 /**
- * "Pick your showcase hat", while the showcase event runs. For a player who joined: the caller
- * checks that. Opens the picker; the pick shows on their avatar on profiles, creator cards, comments
- * and the roster.
+ * "Pick your showcase hat", while the showcase event runs; in the ornament event, the same for an
+ * ornament. For a player who joined: the caller checks that. A hat shows on their avatar on
+ * profiles, creator cards, comments and the roster; an ornament beside their name on the boards.
  */
 export function ShowcaseHatButton({ event, color }: { event: string; color?: string }) {
-  if (event !== SHOWCASE_EVENT.name || !isShowcaseLive()) return null;
+  const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
+  if (!isOrnament && (event !== SHOWCASE_EVENT.name || !isShowcaseLive())) return null;
   return (
     <Button
       variant="light"
@@ -26,7 +35,7 @@ export function ShowcaseHatButton({ event, color }: { event: string; color?: str
       onClick={() => dialogStore.trigger({ component: ShowcaseHatModal, props: { event, color } })}
       data-testid="showcase-hat-button"
     >
-      Pick your showcase hat
+      {isOrnament ? 'Pick your showcase ornament' : 'Pick your showcase hat'}
     </Button>
   );
 }
@@ -34,11 +43,15 @@ export function ShowcaseHatButton({ event, color }: { event: string; color?: str
 function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
   const dialog = useDialogContext();
   const utils = trpc.useUtils();
-  const { data: hats } = trpc.event.getMyHats.useQuery({ event });
+  const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
+  const { data: hats } = trpc.event.getMyHats.useQuery({ event }, { enabled: !isOrnament });
+  const { data: mine } = trpc.treeFarm.getMine.useQuery(undefined, { enabled: isOrnament });
   const { data: current } = trpc.event.getMyShowcaseHat.useQuery({ event });
   const { mutate, isPending, variables } = trpc.event.setShowcaseHat.useMutation({
     onSuccess: async (result) => {
       utils.event.getMyShowcaseHat.setData({ event }, result);
+      // An ornament is never on the avatar: it shows only on the boards.
+      if (isOrnament) return utils.treeFarm.getLeaderboard.invalidate();
       await Promise.all([
         utils.user.getCreator.invalidate(),
         utils.userProfile.get.invalidate(),
@@ -50,14 +63,21 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
   });
 
   // One tile per design: a player can hold the same hat twice.
-  const designs = [
-    ...new Map(
-      (hats ?? []).flatMap((h) => {
-        const data = h.data as EventDecorationData;
-        return data?.url ? [[h.cosmeticId, { cosmeticId: h.cosmeticId, name: h.name, data }]] : [];
-      })
-    ).values(),
-  ];
+  const designs: { cosmeticId: number; name: string; url: string; fit?: EventDecorationFit }[] =
+    isOrnament
+      ? (mine?.ornaments ?? []).flatMap(({ cosmeticId, name, url }) =>
+          url ? [{ cosmeticId, name, url }] : []
+        )
+      : [
+          ...new Map(
+            (hats ?? []).flatMap((h) => {
+              const data = h.data as EventDecorationData;
+              return data?.url
+                ? [[h.cosmeticId, { cosmeticId: h.cosmeticId, name: h.name, ...data }] as const]
+                : [];
+            })
+          ).values(),
+        ];
   const pending = isPending ? variables?.cosmeticId : undefined;
   const pick = current?.pick ?? null;
   // Nothing to show on the default: they have not placed a hat yet (and have not switched it off).
@@ -65,25 +85,35 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
     !!current && !current.off && current.pick === null && current.showing === null;
 
   return (
-    <Modal {...dialog} title="Pick your showcase hat" size="lg" radius="md">
+    <Modal
+      {...dialog}
+      title={isOrnament ? 'Pick your showcase ornament' : 'Pick your showcase hat'}
+      size="lg"
+      radius="md"
+    >
       <Stack gap="md">
         <Text size="sm" c="dimmed">
-          It shows on your avatar on your profile, your creator card, your comments and the team
-          roster until the event ends. It stays on your content too.
+          {isOrnament
+            ? 'It shows beside your name on the Tree Farm leaderboards.'
+            : 'It shows on your avatar on your profile, your creator card, your comments and the team roster until the event ends. It stays on your content too.'}
         </Text>
-        <ShowcaseHatPickerToggle />
+        {!isOrnament && <ShowcaseHatPickerToggle />}
         <SimpleGrid cols={{ base: 3, xs: 4 }} spacing="sm">
           <Tile
             selected={pick === null && !current?.off}
             busy={pending === null}
             disabled={isPending || !current}
             onClick={() => mutate({ event, cosmeticId: null })}
-            label="Automatic"
+            label={isOrnament ? 'None' : 'Automatic'}
             testId="showcase-hat-auto"
           >
             <div className="grid aspect-square w-full place-items-center rounded-md border border-dashed border-gray-4 px-2 text-center dark:border-dark-3">
               <Text size="xs" c="dimmed">
-                {noDefaultHat ? 'No hat until you place one' : 'Your top hat'}
+                {isOrnament
+                  ? 'No ornament on show'
+                  : noDefaultHat
+                  ? 'No hat until you place one'
+                  : 'Your top hat'}
               </Text>
             </div>
           </Tile>
@@ -97,7 +127,18 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
               label={hat.name}
               testId="showcase-hat-option"
             >
-              <HatArt url={hat.data.url} fit={hat.data.fit} color={color} width={192} />
+              {isOrnament ? (
+                <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
+                  <EdgeImage
+                    src={hat.url}
+                    alt=""
+                    options={{ height: 256, optimized: true }}
+                    className="h-3/5 w-auto"
+                  />
+                </div>
+              ) : (
+                <HatArt url={hat.url} fit={hat.fit} color={color} width={192} />
+              )}
             </Tile>
           ))}
         </SimpleGrid>

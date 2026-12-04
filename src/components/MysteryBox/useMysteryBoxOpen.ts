@@ -1,6 +1,7 @@
 import { useReducedMotion } from '@mantine/hooks';
 import { useEffect, useRef, useState } from 'react';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
+import { refreshHeldCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import type {
   MysteryBoxOpenResult,
   MysteryBoxSource,
@@ -109,10 +110,7 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     }
     addToUnopenedCount(-1);
     void utils.mysteryBox.getOpenings.invalidate();
-    if (event) {
-      void utils.event.getMyHats.invalidate({ event });
-      void utils.hatTurf.getMyStickerHats.invalidate({ event });
-    }
+    void refreshHeldCosmetics(utils);
   };
   const refresh = () =>
     'event' in source
