@@ -118,9 +118,11 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
     expect(golden.map((g) => g.endpoint).sort()).toEqual(
       [
         'as-posts',
+        'comment-section',
         'home-block',
         'infinite',
         'model-getall',
+        'remix-gallery-cards',
         'resource-select',
         'v1-images',
         'v1-models',

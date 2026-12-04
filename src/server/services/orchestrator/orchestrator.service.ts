@@ -3,8 +3,8 @@ import type {
   MediaHashStepTemplate,
   MediaHashType,
   Priority,
-  WorkflowStepTemplate,
-  WorkflowTemplate,
+  WorkflowStepTemplateWritable,
+  WorkflowTemplateWritable,
   XGuardModerationStepTemplate,
 } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
@@ -244,15 +244,14 @@ export async function submitSearchUploadScan({ blobUrl }: { blobUrl: string }) {
   // Backstop: the caller has already checked it is an uploaded blob; nothing else is scanned here.
   if (!isTrustedOrchestratorUrl(blobUrl))
     throw new Error('search upload scan refused: not an orchestrator blob'); // never the URL
-  const body: WorkflowTemplate = {
+  const body: WorkflowTemplateWritable = {
     externalId: randomUUID(),
     metadata: { searchUpload: true },
     arguments: {},
     currencies: [],
-    // WorkflowTemplate is @civitai/orchestration-client's, which predates the imageScanning step.
     steps: [
       { $type: 'imageScanning', name: 'scan', priority: 'normal', input: { image: blobUrl } },
-    ] as unknown as WorkflowStepTemplate[],
+    ],
   };
   const result = await submitWorkflowWithRetry(
     { client: internalOrchestratorClient, body },
@@ -409,15 +408,16 @@ export async function createImageIngestionRequest({
           ]),
         ];
 
-  const body: WorkflowTemplate = {
+  const body: WorkflowTemplateWritable = {
     externalId,
     metadata,
     arguments: {
       mediaUrl: edgeUrl,
     },
     currencies: [],
-    // WorkflowTemplate is @civitai/orchestration-client's, which predates the imageScanning step.
-    steps: steps as unknown as WorkflowStepTemplate[],
+    // mediaRating still sends its old input (`mediaUrl` and `engine`, without the newer required
+    // `include*` flags), which the typed input does not describe, so these steps are asserted.
+    steps: steps as unknown as WorkflowStepTemplateWritable[],
     callbacks: callbackUrl
       ? [
           {
@@ -1123,28 +1123,28 @@ export async function createModelFileScanRequest({
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelPickleScan',
           name: 'pickleScan',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelHash',
           name: 'hash',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelParseMetadata',
           name: 'parseMetadata',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
       ],
       callbacks: [
         {

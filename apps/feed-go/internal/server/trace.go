@@ -121,8 +121,12 @@ func PublicEndpoint(path string) string {
 		return EndpointInfinite
 	case ProcedureHomeBlock:
 		return EndpointHomeBlock
+	case ProcedureRemixCards:
+		return EndpointRemixCards
 	case ProcedureResourceSelect:
 		return EndpointResourceSelect
+	case ProcedureCommentSection:
+		return EndpointCommentSection
 	}
 	return ""
 }

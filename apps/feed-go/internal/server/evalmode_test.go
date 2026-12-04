@@ -85,7 +85,9 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 		V1ImagesPath:                           "v1-images-off",
 		SearchPath + "/":                       "search-off",
 		"/api/trpc/" + ProcedureHomeBlock:      "home-block-off",
+		"/api/trpc/" + ProcedureRemixCards:     "remix-gallery-cards-off",
 		"/api/trpc/" + ProcedureResourceSelect: "resource-select-off",
+		"/api/trpc/" + ProcedureCommentSection: "comment-section-off",
 	}
 	got := make([]string, 0, len(want))
 	for _, rt := range publicRoutes(s) {
@@ -191,11 +193,12 @@ func TestEvalModeStubsWithoutAnUpstream(t *testing.T) {
 }
 
 // An eval pod is never sampled: the shadow and probe routes are not mounted (404), its health and
-// metrics routes are.
+// metrics routes are. (Not `[id]`'s shadow: it is not mounted on any pod, its Node implementation
+// being deleted.)
 func TestEvalModeUnmountsShadowAndProbe(t *testing.T) {
 	paths := []string{
 		"/internal/shadow/" + Procedure, "/internal/shadow" + V1ImagesPath, "/internal/shadow" + V1ModelsPath,
-		"/internal/shadow" + V1ModelsPath + "/id", "/internal/shadow/" + ProcedureInfinite,
+		"/internal/shadow/" + ProcedureInfinite,
 		"/internal/shadow/" + ProcedureModelGetAll, "/internal/shadow/" + ProcedureAssociated,
 		"/internal/shadow" + SearchPath, ProbePathPrefix + Procedure,
 	}

@@ -1,6 +1,7 @@
 import { Button, Text } from '@mantine/core';
 import { IconCheck, IconGift, IconTree, IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
+import { useEffect, useRef } from 'react';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
@@ -8,6 +9,7 @@ import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
+import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal, TreeFarmMilestone, TreeFarmMyMilestone } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
 
@@ -22,6 +24,16 @@ export function TreeFarmGoalSection({
   signedIn: boolean;
   onClaimed: () => void;
 }) {
+  // A rung that opens while the page is open: re-read whether this viewer may claim it.
+  const utils = trpc.useUtils();
+  const reached = goal.milestones.filter((m) => m.reached).length;
+  const seenReached = useRef(reached);
+  useEffect(() => {
+    if (reached === seenReached.current) return;
+    seenReached.current = reached;
+    if (signedIn) void utils.treeFarm.getMyMilestones.invalidate();
+  }, [reached, signedIn, utils]);
+
   const claim = trpc.user.claimCosmetic.useMutation({
     onSuccess: onClaimed,
     onError: (error) =>
@@ -142,6 +154,7 @@ function MilestoneRow({
 }) {
   const claimable = signedIn && !!state?.claimable && state.cosmeticId != null;
   const toGo = m.at === null ? null : Math.max(0, m.at - treesShipped);
+  const sampleName = useNameplateSampleName();
   return (
     <div
       className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
@@ -149,7 +162,7 @@ function MilestoneRow({
     >
       <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden [&>div]:!w-auto [&_img]:max-h-16 [&_img]:w-auto [&_img]:object-contain">
         {m.cosmetic ? (
-          <CosmeticSample cosmetic={m.cosmetic as never} size="md" />
+          <CosmeticSample cosmetic={m.cosmetic as never} size="md" sampleText={sampleName} />
         ) : (
           <IconGift size={32} aria-hidden />
         )}

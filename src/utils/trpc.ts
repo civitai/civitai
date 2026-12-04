@@ -383,7 +383,8 @@ export function shouldBatch(op: {
  *  - it's a `query` for a procedure in `GO_TRANSPORT_PROCEDURES`,
  *  - THAT procedure's own flag is on for this user (`feedGoTransport` for
  *    `image.getImagesAsPostsInfinite`, `feedGoTransportModelGetAll` for `model.getAll`,
- *    `feedGoTransportInfinite` for `image.getInfinite`, `feedGoTransportRemixCards` for
+ *    `feedGoTransportInfinite` for `image.getInfinite`, `feedGoTransportHomeBlock` for
+ *    `homeBlock.getHomeBlock`, `feedGoTransportRemixCards` for
  *    `placement.getRemixGalleryCardSummaries`),
  *  - we're in an authenticated browser: a signed-out browser always uses `/api/trpc`,
  *  - it would leave as a GET (`shouldSendQueryAsPost` false): the Go service answers GETs only.
@@ -485,7 +486,8 @@ function terminatingLink({
       feedTransportTimingLink({
         transport: 'node',
         isAuthed: isAuthedBrowser,
-        skip: shouldSendQueryAsPost,
+        // POST-sized or batched: the go arm (one unbatched GET) can never contain either.
+        skip: (op) => shouldSendQueryAsPost(op) || shouldBatch(op),
       }),
       defaultLink,
     ],

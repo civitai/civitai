@@ -21,7 +21,7 @@
  * ⚠ A DENYLIST, NOT A GUARANTEE: a credential in a shape none of the patterns knows is not found.
  */
 
-import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
+import { forkSeedExclusionReason } from '~/shared/utils/fork-seed-exclusions';
 
 export type SecretFinding = {
   commit: string;

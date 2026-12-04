@@ -1807,6 +1807,7 @@ export interface Image {
   trackLyrics?: TrackLyrics | null;
   track?: Track | null;
   trackCover?: Track | null;
+  generatedOutput?: GeneratedImageSource | null;
 }
 
 export interface ImageTagForReview {
@@ -3252,10 +3253,19 @@ export interface FeaturePageCommentMirror {
   liftGrantedAt: Date | null;
   liftGrantedBy: number | null;
   liftGrantedVersion: number | null;
+  scanClearVersion: number | null;
   nextPushAt: Date | null;
   leaseUntil: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface FeaturePageAuthorErasure {
+  userId: number;
+  erasedAt: Date;
+  signedAt: Date;
+  kid: string;
+  priorStates: JsonValue;
 }
 
 export interface CommentTopic {
@@ -5103,6 +5113,14 @@ export interface TrackLyrics {
   language: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface GeneratedImageSource {
+  imageId: number;
+  image?: Image;
+  workflowId: string;
+  blobId: string;
+  createdAt: Date;
 }
 
 export interface Track {

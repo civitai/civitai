@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
+	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
@@ -38,6 +39,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
@@ -189,6 +191,12 @@ func (s *Server) verifiedBotFallback(r *http.Request) error {
 	return nil
 }
 
+// parseTRPCInput is trpc.ParseInput of r under this server's decode switches: every tRPC route reads
+// its input here, so a switch reaches each of them alike.
+func (s *Server) parseTRPCInput(r *http.Request) (map[string]any, error) {
+	return trpc.ParseInput(r, trpc.DecodeOptions{HandBackNestedUndefined: s.TRPCHandBackNestedUndefined})
+}
+
 // Server wires a request to the port.
 type Server struct {
 	// Version is this binary's release (main.version), sent as VersionHeader on every public answer
@@ -287,6 +295,11 @@ type Server struct {
 	// 400, as the app answers it, except a primitive `json` (the app's 500, measured). Off, each is its fallback,
 	// handed back as before.
 	TRPCAnswerMalformed bool
+	// TRPCHandBackNestedUndefined is FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (default off): on every
+	// tRPC route reading an input (parseTRPCInput), a nested superjson `undefined` annotation over a
+	// value that is not null is the `input-envelope` hand-back (trpc.DecodeOptions, branch
+	// `annotation`). Off, the value there is read as it is, as before the switch.
+	TRPCHandBackNestedUndefined bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
@@ -395,6 +408,19 @@ type Server struct {
 	// public route. Off, every request there is the `home-block-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeHomeBlock bool
+	// RemixGallery serves the public `placement.getRemixGalleryCardSummaries` route with ServeRemixCards
+	// (remixgallery.go); nil = every request there is the `remix-gallery-unconfigured` fallback.
+	RemixGallery *remixgallery.Deps
+	// ServeRemixCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route. Off, every request there is the
+	// `remix-gallery-cards-off` fallback (proxied to the Node app) before anything is computed or a
+	// serve slot taken.
+	ServeRemixCards bool
+	// StorylinesReader and RemixGalleryReader read the `storylines` and `remix-gallery` Flipt flags
+	// per viewer (remixStorylines); nil = every card-summaries request is the
+	// `remix-gallery-flag-unknown` fallback.
+	StorylinesReader   UserFlagReader
+	RemixGalleryReader UserFlagReader
 	// ResourceSelect serves the public `model.getResourceSelect` route with ServeResourceSelect
 	// (resourceselect.go); nil = every request there is the `resource-select-unconfigured` fallback.
 	ResourceSelect *resourceselect.Deps
@@ -403,6 +429,18 @@ type Server struct {
 	// `resource-select-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeResourceSelect bool
+	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
+	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
+	CommentSection *commentv3.Deps
+	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
+	// on the public route. Off, every request there is the `comment-section-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServeCommentSection bool
+	// CommentProfanity is the masking filter of the comment section's `maskedContent`
+	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
+	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// `comment-mask-unconfigured` fallback.
+	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -754,6 +792,10 @@ type Server struct {
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
+	// computeRemixCardsFn replaces computeRemixCards (tests only).
+	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
+	// computeCommentSectionFn replaces computeCommentSection (tests only).
+	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).
 	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }
@@ -827,8 +869,9 @@ type computed struct {
 	// modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses); "" = not reported. The body's
 	// comparison result, and the headers' for the tRPC feeds, are also counted under it.
 	viewerClass string
-	// cached: the answer is a cached response body read as Node read it (v1models.Answer.Cached), no
-	// build. Recorded as outcome served_cached and result match_cached, apart for the same reason.
+	// cached: the answer is a cached response body, no build. Recorded as outcome served_cached and
+	// result match_cached, apart for the same reason. No compute sets it since the `[id]` origin
+	// response cache read was dropped (DESIGN.md §20.7); replays carry it through as before.
 	cached bool
 	// notFound: the `/api/v1/models/[id]` not-found body, which Node answers with a 404
 	// (v1models.Answer.NotFound). Compared in the shadow. The public route writes it as Node's 404 only
@@ -900,7 +943,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if r.Method != http.MethodGet {
 		return feed.Request{}, nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointAsPosts, err)
 	}
@@ -970,7 +1013,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	if r.Method != http.MethodGet {
 		return feed.InfiniteRequest{}, nil, false, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		// A GET with no input and no credential is the app's own 400 (errNoInputFor), answered with
 		// InfiniteServeInputEnvelope; any other refusal is inputEnvelopeError's (TRPCAnswerMalformed).
@@ -1083,7 +1126,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	if r.Method != http.MethodGet {
 		return modelfeed.Request{}, nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, EndpointModelGetAll, err)
 	}
@@ -1951,7 +1994,7 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) {
+	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}

@@ -248,6 +248,7 @@ describe('feed_transport measurement: transport tag follows the link the request
       ['image.getImagesAsPostsInfinite', 1],
       ['image.getInfinite', 0.1],
       ['model.getAll', 1],
+      ['model.getResourceSelect', 1],
       ['placement.getRemixGalleryCardSummaries', 0.02],
     ]);
     for (const p of FEED_TRANSPORT_SAMPLE_RATES.keys())
@@ -502,6 +503,34 @@ describe('feed_transport measurement: never on the request path', () => {
     expect(pushes()[0][1]).toMatchObject({
       context: { procedure: 'model.getAll', transport: 'node' },
     });
+  });
+});
+
+describe('feed_transport measurement: a batched request is in neither arm', () => {
+  it('the remix card summaries batched in the batch cohort (flag off) are not measured', async () => {
+    // The card summaries keep batching while their flag is off; a batched request's time includes the
+    // batch window and its siblings, which the go arm (one unbatched GET) can never contain.
+    drawRandom(0.001); // sampled in at the procedure's rate
+    browser(true);
+    setTrpcBatchingEnabled(true);
+    await callQuery('placement.getRemixGalleryCardSummaries', {
+      imageIds: [1, 2],
+      browsingLevel: 1,
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('batch=1'); // positive control: it did go out batched
+    expect(pushes()).toHaveLength(0);
+
+    // Positive control: the same request unbatched (cohort off) IS measured on the node arm.
+    setTrpcBatchingEnabled(false);
+    await callQuery('placement.getRemixGalleryCardSummaries', {
+      imageIds: [1, 2],
+      browsingLevel: 1,
+    });
+    expect(sent[1].url).not.toContain('batch=1');
+    expect(pushes()).toHaveLength(1);
+    expect(pushes()[0][1]).toMatchObject({ context: { transport: 'node' } });
   });
 });
 

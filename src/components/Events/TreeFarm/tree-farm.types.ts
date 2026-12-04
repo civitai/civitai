@@ -1,4 +1,5 @@
 import type { QueueImage } from '~/server/utils/queue-image';
+import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import type { ComponentProps } from 'react';
 import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
@@ -6,7 +7,9 @@ import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 export const TREE_FARM_EVENT = 'treefarm2026';
-export const TREE_CAPACITY = 20;
+import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
+
+export { TREE_CAPACITY };
 
 export type TreeFarmTree = {
   treeId: number;
@@ -28,13 +31,25 @@ export type TreeFarmTree = {
 
 export type TreeFarmLine = {
   capacity: typeof TREE_CAPACITY;
+  /** Signals topic for live hangs and ships; null when the preview topic cannot be keyed. */
+  liveTopic: string | null;
   treesShipped: number;
   trees: TreeFarmTree[];
 };
 
+export type TreeFarmMyOrnament = {
+  cosmeticId: number;
+  name: string;
+  url: string | null;
+  shape: string | null;
+  color: string | null;
+  tier: string | null;
+  hungToday: boolean;
+};
+
 export type TreeFarmMine = {
   starterCosmeticId: number | null;
-  ornaments: { cosmeticId: number; hungToday: boolean }[];
+  ornaments: TreeFarmMyOrnament[];
   readyToday: number;
   nextResetAt: Date;
 };
@@ -61,11 +76,18 @@ export type TreeFarmMyMilestone = {
   cosmeticId: number | null;
   claimable: boolean;
   claimed: boolean;
+  reason: TreeFarmMilestoneReason;
 };
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
 export type TreeFarmLeaderboard = {
-  rows: { rank: number; count: number; user: NonNullable<UserAvatarProps['user']> | null }[];
+  rows: {
+    rank: number;
+    count: number;
+    user: NonNullable<UserAvatarProps['user']> | null;
+    /** The ornament they picked to show off, while they hold it and it may be shown; else null. */
+    ornament: { cosmeticId: number; name: string; url: string } | null;
+  }[];
   updatedAt: Date | null;
 };
 export type TreeFarmMyRanks = Record<TreeFarmBoard, { rank: number | null; count: number }>;
@@ -78,6 +100,8 @@ export type SkyBlend = { from: SkyBand; to: SkyBand; blend: number };
 export const TREE_FARM_ART = {
   hero: 'bcbf8217-9cd7-4961-8067-30c7ce91f6bb',
   home: 'ad87f140-179c-4771-914c-89fcfae4bc47',
+  /** Home slice scene; not a sky band, so it stays out of the crossfade. */
+  homeSlice: '0f51c61f-8fdd-4b5f-8766-af13851b89b9',
   og: '12edfa87-5b44-401d-99ac-e510d2878c9f',
   starter: '3c8af7c3-d271-4257-954a-005285b98ff4',
 } as const;

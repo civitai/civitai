@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   canShowTreeImage,
+  defaultSpot,
   formatCountdown,
   goalProgress,
-  nextOrnament,
+  groupByOrnamentTier,
+  orderOrnaments,
   ornamentTray,
   secondsUntil,
 } from '../tree-farm.utils';
@@ -59,13 +61,6 @@ describe('tree tray', () => {
       { cosmeticId: 3, hungToday: true },
     ],
   };
-  it('drops the starter first, then any ready one, then nothing', () => {
-    expect(nextOrnament(mine)).toBe(2);
-    expect(
-      nextOrnament({ ...mine, ornaments: [{ cosmeticId: 2, hungToday: true }, mine.ornaments[0]] })
-    ).toBe(1);
-    expect(nextOrnament({ ...mine, ornaments: [{ cosmeticId: 2, hungToday: true }] })).toBeNull();
-  });
   it('lists owned ornaments and marks the spent ones', () => {
     const tray = ornamentTray(mine);
     expect([...tray.ids]).toEqual([1, 2, 3]);
@@ -79,5 +74,67 @@ describe('canShowTreeImage', () => {
     expect(canShowTreeImage({ viewable: true, withinViewerLevel: false })).toBe(false);
     // A url outside the domain ceiling is never drawn, whatever the viewer's own level says.
     expect(canShowTreeImage({ viewable: false, withinViewerLevel: true })).toBe(false);
+  });
+});
+
+describe('defaultSpot', () => {
+  it('starts near the top and lands lower as the tree fills, never leaving the tree', () => {
+    const first = defaultSpot(0);
+    const later = defaultSpot(12);
+    expect(later.y).toBeGreaterThan(first.y);
+    for (let n = 0; n <= 25; n++) {
+      const spot = defaultSpot(n);
+      expect(spot.x).toBeGreaterThan(0.1);
+      expect(spot.x).toBeLessThan(0.9);
+      expect(spot.y).toBeLessThan(0.85);
+    }
+  });
+  it('alternates sides so neighbours do not stack', () => {
+    expect(defaultSpot(0).x).not.toBeCloseTo(defaultSpot(1).x, 2);
+  });
+});
+
+describe('orderOrnaments', () => {
+  it('puts hangable ornaments first and keeps each group in order', () => {
+    const list = [
+      { cosmeticId: 1, hungToday: true },
+      { cosmeticId: 2, hungToday: false },
+      { cosmeticId: 3, hungToday: true },
+      { cosmeticId: 4, hungToday: false },
+    ];
+    expect(orderOrnaments(list).map((o) => o.cosmeticId)).toEqual([2, 4, 1, 3]);
+  });
+});
+
+describe('groupByOrnamentTier', () => {
+  const item = (id: number, unitAmount: number, tier?: unknown) => ({
+    id,
+    unitAmount,
+    cosmetic: { data: { tier } },
+  });
+
+  it('lists tiers lowest first and each tier cheapest first', () => {
+    const groups = groupByOrnamentTier([
+      item(1, 3000, 'rare'),
+      item(2, 500, 'common'),
+      item(3, 1500, 'uncommon'),
+      item(4, 500, 'common'),
+      item(5, 3000, 'Legendary'),
+    ]);
+    expect(groups.map((g) => [g.tier, g.items.map((i) => i.id)])).toEqual([
+      ['common', [2, 4]],
+      ['uncommon', [3]],
+      ['rare', [1]],
+      ['legendary', [5]],
+    ]);
+  });
+
+  it('puts an item with no tier or an unknown one last instead of dropping it', () => {
+    const groups = groupByOrnamentTier([
+      item(1, 500, 'mythic'),
+      item(2, 500),
+      item(3, 500, 'rare'),
+    ]);
+    expect(groups.map((g) => g.items.map((i) => i.id))).toEqual([[3], [2], [1]]);
   });
 });
