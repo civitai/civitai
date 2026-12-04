@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { BareNotification } from '~/server/notifications/base.notifications';
-import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import {
+  OFF_SITE_READER,
+  populateNotificationDetails,
+} from '~/server/notifications/detail-fetchers';
 import { getNotificationMessage } from '~/server/notifications/utils.notifications';
 
 const findMany = dbMock.dbRead.model.findMany;
@@ -12,6 +15,8 @@ const models = [
   { ...stored, id: 7, nsfw: false, nsfwLevel: 1, sfwName: 'Com title' },
   { ...stored, id: 8, nsfw: false, nsfwLevel: 1, sfwName: null },
   { ...stored, id: 9, nsfw: true, nsfwLevel: 28, sfwName: null },
+  // Mature, with a .com title but no .com cover, so not listed on .com.
+  { ...stored, id: 10, nsfw: true, nsfwLevel: 28, sfwName: 'Com title' },
 ];
 const COM = { site: 'com', showSfwFace: true } as const;
 const RED_MATURE = { site: 'red', showSfwFace: false } as const;
@@ -103,6 +108,13 @@ describe('model face on notifications', () => {
     await populateNotificationDetails([n], RED_MATURE);
 
     expect(n.details.modelName).toBe('Red title');
+  });
+
+  // Email, push and the digest are read off-site, so they get .com's answer, owners included.
+  it('off-site, a mature model with a .com title it is not listed by is named neutrally', async () => {
+    const n = notification('featured-model', { modelId: 10, modelName: 'Red title' });
+    await populateNotificationDetails([n], OFF_SITE_READER);
+    expect(n.details.modelName).toBe('LoRA on Civitai');
   });
 
   it('skips a modelId that is not a number instead of failing the page', async () => {
