@@ -6,7 +6,7 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import { useRemixSources } from '~/components/RemixGallery/RemixSourcesList';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
-import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
+import { useImageProcessData } from '~/components/Image/DetailV2/useImageProcessData';
 
 /**
  * The remix entries in an image's context menu: submit this remix to the
@@ -93,7 +93,7 @@ function SubmitRemixMenuItem({ imageId, published }: { imageId: number; publishe
  * field and get no link. That is the accepted trade, not a gap to close.
  */
 function ViewOriginalMenuItem({ imageId }: { imageId: number }) {
-  const { data } = useImageGenerationData(imageId);
+  const { data } = useImageProcessData(imageId);
 
   // The first source, not a submenu. Every remix in a 24h prod sample had
   // exactly one (101 of 101); the detail page's "Remixed From" card is where a

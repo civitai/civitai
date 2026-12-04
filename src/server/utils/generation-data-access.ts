@@ -17,3 +17,37 @@ export function assertGenerationDataAccess({
   if (generationDataSignInRequired({ signedIn: !!user, features }))
     throwAuthorizationError(GENERATION_DATA_SIGN_IN_MESSAGE);
 }
+
+type ExternalMeta = {
+  source?: { name?: string; homepage?: string };
+  referenceUrl?: string;
+  createUrl?: string;
+};
+
+/**
+ * The part of an image's generation data every viewer may see, signed in or not: its tools and
+ * techniques, its external source (name, homepage, reference and create links) and its verified
+ * remix sources. Built field by field from the full read, so a field added there never reaches
+ * this one. Not in it: the prompt, negative prompt, settings, resources, and the external
+ * service's free-form `details`. The key sets are pinned by `image.router.public-process-data.test.ts`.
+ */
+export function toPublicProcessData<T, U>(full: {
+  tools: T[];
+  techniques: U[];
+  external?: ExternalMeta;
+  remixOfIds: number[];
+}) {
+  const { external } = full;
+  return {
+    tools: full.tools,
+    techniques: full.techniques,
+    external: external
+      ? {
+          source: external.source,
+          referenceUrl: external.referenceUrl,
+          createUrl: external.createUrl,
+        }
+      : undefined,
+    remixOfIds: full.remixOfIds,
+  };
+}

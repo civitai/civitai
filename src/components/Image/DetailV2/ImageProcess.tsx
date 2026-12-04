@@ -4,7 +4,7 @@ import { Popover } from '~/components/MantineOverlays';
 import { IconChartBubble, IconMessage } from '@tabler/icons-react';
 import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { slugit } from '~/utils/string-helpers';
-import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
+import { useImageProcessData } from '~/components/Image/DetailV2/useImageProcessData';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 
 const toolPriorityColor: Record<number, MantineColor> = {
@@ -15,7 +15,7 @@ const toolPriorityColor: Record<number, MantineColor> = {
 };
 
 export function ImageProcess({ imageId }: { imageId: number }) {
-  const { data } = useImageGenerationData(imageId);
+  const { data } = useImageProcessData(imageId);
   if (!data) return null;
 
   const { tools, techniques } = data;

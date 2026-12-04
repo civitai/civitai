@@ -5,7 +5,7 @@ import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { UserAvatarSimple } from '~/components/UserAvatar/UserAvatarSimple';
 import { trpc } from '~/utils/trpc';
-import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
+import { useImageProcessData } from '~/components/Image/DetailV2/useImageProcessData';
 
 /**
  * The source image's own shape. Square is a CEILING ON HEIGHT, not the shape.
@@ -77,7 +77,7 @@ function sourceAspectRatio(image: { width?: number | null; height?: number | nul
  *   The two are meant to differ; do not harmonise them by copying either.
  */
 export const ImageRemixOfDetails = ({ imageId }: { imageId: number }) => {
-  const { data: generationData } = useImageGenerationData(imageId);
+  const { data: generationData } = useImageProcessData(imageId);
   const remixOfIds = generationData?.remixOfIds ?? [];
 
   // Bounded at 8 by `getRemixSourceIds`, which re-applies MAX_SOURCE_IMAGES on

@@ -120,15 +120,20 @@ describe('image page getServerSideProps — ssrSignedInSkipPrefetchImages', () =
     expect(cohort).toBeUndefined();
   });
 
-  // `generationDataRequiresLogin` on: the procedure would refuse a signed-out viewer, whose page
-  // shows a sign-in prompt instead, so it is not prefetched. A signed-in viewer is unaffected.
-  it('generationDataRequiresLogin + anonymous: no generation data prefetch', async () => {
+  // `generationDataRequiresLogin` on: the procedure would refuse a signed-out viewer, so its public
+  // part (tools, techniques, external source, remix sources) is prefetched in its place. A signed-in
+  // viewer is unaffected.
+  it('generationDataRequiresLogin + anonymous: the public process data in its place', async () => {
     const { result, procs } = await run({
       features: { generationDataRequiresLogin: true },
       viewer: 'anonymous',
     });
 
-    expect(procs).toEqual(['fetch image.get', 'prefetch hiddenPreferences.getHidden']);
+    expect(procs).toEqual([
+      'fetch image.get',
+      'prefetch hiddenPreferences.getHidden',
+      'prefetch image.getPublicProcessData',
+    ]);
     expect(result).toEqual(page(false));
   });
 

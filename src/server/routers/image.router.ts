@@ -1,5 +1,8 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
-import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
+import {
+  assertGenerationDataAccess,
+  toPublicProcessData,
+} from '~/server/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import {
   credentialViews,
@@ -271,6 +274,16 @@ export const imageRouter = router({
       assertGenerationDataAccess(ctx);
       return getImageGenerationData({ id: input.id, viewer: ctx });
     }),
+
+  // The tools, techniques, external source and remix sources of an image, for every viewer: what a
+  // signed-out viewer still sees while `generationDataRequiresLogin` withholds the rest.
+  getPublicProcessData: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    // Projected from the full read for the same viewer, so every visibility rule it applies holds.
+    .query(async ({ input, ctx }) =>
+      toPublicProcessData(await getImageGenerationData({ id: input.id, viewer: ctx }))
+    ),
 
   // #region [tools]
   addTools: verifiedProcedure
