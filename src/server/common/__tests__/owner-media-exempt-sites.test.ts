@@ -6,10 +6,12 @@ import { hidesReactors } from '~/server/services/image-reactors.service';
 import { OWNER_MEDIA_EXEMPT_BLOCKS } from '~/shared/utils/image-blocked';
 
 /**
- * Every site that leaves a blocked image with its owner reads `OWNER_MEDIA_EXEMPT_BLOCKS`; none
- * names a reason itself. A reason added to the set must reach the CDN, the reactor list, the scan's
- * keep-row rule and the scan-error ingestion at once. If you are about to hard-code a reason at one
- * of these sites, this suite is the decision that they stay together.
+ * The four sites that decide whether a blocked image's media stays served to its owner (the CDN,
+ * the reactor list, the scan's keep-row rule and the scan-error ingestion) read
+ * `OWNER_MEDIA_EXEMPT_BLOCKS`, so a reason added to the set reaches them at once. The purge, rescan
+ * and re-verification jobs still name AiNotVerified: they decide that reason's own lifecycle. If
+ * you are about to hard-code a reason at one of the four, this suite is the decision that they
+ * stay together.
  */
 const ADDED = 'ExemptReasonAddedLater';
 const exempt = OWNER_MEDIA_EXEMPT_BLOCKS as string[];
