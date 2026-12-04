@@ -411,7 +411,11 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
       cas
     );
   };
-  const fail = async (status: number | 'unreachable', step: string): Promise<PushResult> => {
+  const fail = async (
+    status: number | 'unreachable',
+    step: string,
+    mayGiveUp = true
+  ): Promise<PushResult> => {
     // Rate limited: due again after the current backoff, without spending an attempt.
     if (status === 429) {
       await record({ ...sofar(), nextPushAt: backoff(Math.max(row.pushAttempts, 1), false) });
@@ -420,7 +424,7 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
     }
     const attempts = row.pushAttempts + 1;
     // Only a visible push gives up at the cap, and never one waiting for its feature subject.
-    const next = backoff(attempts, state === 'visible' && !row.subjectMissingAt);
+    const next = backoff(attempts, mayGiveUp && state === 'visible' && !row.subjectMissingAt);
     // Given up: parked, so the dirty pass does not requeue it until what it should hold changes.
     await record({
       ...sofar(),
@@ -453,7 +457,9 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
     return 'skipped';
   };
   const erased = async () => {
-    if (!(await markAuthorErased(row.userId))) return fail('unreachable', 'forget viewer handle');
+    // Never parked: the want of a row erased only on the platform does not change to requeue it.
+    if (!(await markAuthorErased(row.userId)))
+      return fail('unreachable', 'forget viewer handle', false);
     log('info', 'author erased on the platform', { commentId: row.commentId });
     return 'removed' as const;
   };

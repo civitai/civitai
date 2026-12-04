@@ -1375,12 +1375,19 @@ describe('the platform ends on what civitai decided', () => {
     expect(fetchFake.mock.calls.length).toBe(calls);
   });
 
-  it('an author the platform has erased, the handle not forgotten: stays due, and the retry forgets it', async () => {
+  it('an author the platform has erased, the handle not forgotten: stays due even at the attempt cap, and the retry forgets it', async () => {
     const id = (await seed('erased upstream, cache down')).comment.sourceId;
     const handleKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_VIEWER_HANDLE}:${AUTHOR}` as const;
     await redis.packed.set(handleKey, 1);
-    platform.erasedUids.add(AUTHOR);
+    await runMirror(mirror);
     await rename(AUTHOR, 'renamed');
+    platform.failNext = ['5xx'];
+    await runMirror(mirror);
+    await q(`UPDATE "FeaturePageCommentMirror" SET "pushAttempts" = $2 WHERE "commentId" = $1`, [
+      id,
+      mirror.FP_MAX_PUSH_ATTEMPTS - 1,
+    ]);
+    platform.erasedUids.add(AUTHOR);
     failHandleForgetOnce(AUTHOR);
     await runMirror(mirror);
     const held = await mirrorRow(id);
