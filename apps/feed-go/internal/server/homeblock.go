@@ -42,8 +42,9 @@ func (s *Server) ServeHomeBlockHTTP(w http.ResponseWriter, r *http.Request) {
 //
 // The viewer is resolved only to hand back a credential the app would refuse or read otherwise (a
 // bearer this service does not decide, a session it cannot read; the procedure's `UserRead` scope is
-// held by every key Resolve answers): the answer itself is the same for every viewer, which is why
-// only ungated blocks with a shared audience are answered here (homeblock.Serve).
+// held by every key Resolve answers): every answer served here is the same for every viewer, signed in
+// or not, which is why a block gated per viewer (a `featureFlag`, an Event) is handed back
+// (homeblock.Serve).
 //
 // Cache policy: edgeCacheIt({ ttl: 60 }) sets the public 60/60/30 TTL on every answer that is not a
 // batch, not a verified crawler's and not skipped by the controller, signed in or not (createContext's

@@ -262,6 +262,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
   FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
+  // The data platform's signed author erasures (/api/webhooks/feature-pages-author-erase). Read with
+  // no user: on is `enabled` true. Off, or missing: the endpoint answers 503.
+  FEATURE_PAGES_AUTHOR_ERASE = 'feature-pages-author-erase',
   // The recipe runner loop job and its reconciler mirror (shadow recipe runs on data.civitai.com).
   // Read with no user, so on is `enabled` true; unknown or unreachable reads as off.
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
@@ -894,6 +897,18 @@ export enum FLIPT_FEATURE_FLAGS {
   // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
   // serves traffic.
   IMAGE_METRICS_SSR_GUARD = 'image-metrics-ssr-guard',
+
+  // On, with `image-metrics-ssr-guard` also on: a signed-out client read of one image (`image.get`
+  // outside a server render) answers its counts from the metrics cache only and never reads
+  // ClickHouse; an id the cache cannot answer comes back with stats unknown, which the browser
+  // fills in through `image.getStats` as it does after a server render. Signed-in reads, server
+  // renders and the fill-in itself are unchanged. Off (and unknown, a client that has not
+  // initialised, or `image-metrics-ssr-guard` off): unchanged. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_ANON_GUARD = 'image-metrics-anon-guard',
 
   // On, with CLICKHOUSE_DOWNLOADS_HOST and CLICKHOUSE_DOWNLOADS_USERNAME set: the user-downloads
   // cache lookup reads the dedicated downloads replica (`~/server/services/downloads-clickhouse`).

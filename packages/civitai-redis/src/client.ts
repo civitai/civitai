@@ -3143,6 +3143,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // "WORK ON THIS APP": per-user work-seed starts in one window
     // (`system:blocks:work-rate-limit:${userId}:${windowSeconds}`).
     WORK_RATE_LIMIT: 'system:blocks:work-rate-limit',
+    // "WORK ON THIS APP": a version's source fingerprint, by publish-request id (its bytes never
+    // change): `system:blocks:work-fingerprint:${publishRequestId}`.
+    WORK_FINGERPRINT: 'system:blocks:work-fingerprint',
     // New-submission moderator alerts per submitter per UTC hour
     // (`system:blocks:review-submission-alerts:${userId}:${YYYY-MM-DDTHH}`).
     REVIEW_SUBMISSION_ALERTS: 'system:blocks:review-submission-alerts',
@@ -3467,7 +3470,6 @@ const REDIS_KEYS_UNPREFIXED = {
     EDGE_CACHED: 'packed:caches:edge-cache',
     TAGGED_CACHE: 'packed:caches:tagged-cache',
     DATA_FOR_MODEL: 'packed:caches:data-for-model-2',
-    PUBLIC_MODEL_RESPONSE: 'packed:caches:public-model-response',
     BLOCKED_USERS: 'packed:caches:blocked-users',
     BLOCKED_BY_USERS: 'packed:caches:blocked-by-users',
     BASIC_USERS: 'packed:caches:basic-users',

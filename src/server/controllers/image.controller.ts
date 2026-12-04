@@ -1271,7 +1271,11 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         music: !!ctx.features?.music,
         ownerReviewedBlocks: ownerBlockedMedia,
         seesReportListed: seesReportListed(ctx),
-        metricsGuard: { mode: ctx.ssr ? 'ssr' : 'fill', anonymous: !ctx.user },
+        metricsGuard: {
+          mode: ctx.ssr ? 'ssr' : 'fill',
+          anonymous: !ctx.user,
+          pageClientRead: !ctx.ssr,
+        },
       }),
       // The hat the image detail draws when it is opened on its own, with no feed to seed it.
       // Safe per viewer only while image.get caches nothing per URL.

@@ -2321,6 +2321,7 @@ model Image {
   trackLyrics            TrackLyrics?
   track                  Track?                 @relation("TrackSong")
   trackCover             Track?                 @relation("TrackCover")
+  generatedOutput        GeneratedImageSource?
 
   @@index([featuredAt])
   @@index([postId], type: Hash)
@@ -5952,7 +5953,10 @@ model FeaturePageTopic {
 }
 
 // One row per Feature Pages comment: what the mirror last pushed to the platform, and when it pushes
-// next. No relation to CommentV3, so the row outlives a hard-deleted comment.
+// next. No relation to CommentV3, so the row outlives a hard-deleted comment. Also civitai's moderation
+// state for these comments, which the data platform reads: removing the mirror drops only the push
+// columns, never version, scanClearVersion, liftGranted*, scanHidden*, modHide*, removeWantedAt or
+// goneCause.
 model FeaturePageCommentMirror {
   commentId      Int       @id
   userId         Int
@@ -6000,6 +6004,8 @@ model FeaturePageCommentMirror {
   liftGrantedAt      DateTime? @db.Timestamptz(6)
   liftGrantedBy      Int?
   liftGrantedVersion Int?
+  // The text version whose finished scan was clean, with its author in standing, when it was written.
+  scanClearVersion   Int?
   nextPushAt     DateTime? @db.Timestamptz(6)
   leaseUntil     DateTime? @db.Timestamptz(6)
   createdAt      DateTime  @default(now()) @db.Timestamptz(6)
@@ -6009,6 +6015,17 @@ model FeaturePageCommentMirror {
   @@index([nextPushAt])
   // Partial indexes, in the migration only: unique urn WHERE urn IS NOT NULL, and nextPushAt WHERE
   // restrictedAt IS NOT NULL.
+}
+
+// An author the data platform has erased, from its signed author.erase@1. No relation to User, so
+// the row outlives a hard-deleted account. priorStates: {commentId: pushedState} of the mirror rows
+// the erasure changed.
+model FeaturePageAuthorErasure {
+  userId      Int      @id
+  erasedAt    DateTime @default(now()) @db.Timestamptz(6)
+  signedAt    DateTime @db.Timestamptz(6)
+  kid         String
+  priorStates Json     @default("{}")
 }
 
 // Partitioned by entityType in the database, with the entity FK on each partition. No @relation to
@@ -8802,6 +8819,19 @@ model TrackLyrics {
   language  String?
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
+}
+
+/// The generator output a posted image was made from, so the generator queue can mark outputs the user
+/// has posted. Rows past `GENERATED_IMAGE_SOURCE_TTL_DAYS` are deleted daily: orchestrator workflows expire by then.
+model GeneratedImageSource {
+  imageId    Int      @id
+  image      Image    @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  workflowId String
+  blobId     String
+  createdAt  DateTime @default(now())
+
+  @@index([blobId])
+  @@index([createdAt])
 }
 
 /// A song's (an audio Image's) cover and genre. No row means no cover and no genre.

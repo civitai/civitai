@@ -113,7 +113,12 @@ export async function searchSemanticImages({
    * Search by uploaded image: the upload's scanned level and the URL to embed, from an upload that
    * passed the scan gate. Replaces `imageId` and `query`.
    */
-  uploadAnchor?: { nsfwLevel: number; imageUrl: string };
+  uploadAnchor?: {
+    nsfwLevel: number;
+    imageUrl: string;
+    /** Passed with no age check: searched at PG only, whatever the viewer asked for. */
+    pgOnly?: boolean;
+  };
 }) {
   // Every moderator exemption below reads `user.isModerator`, so the viewer carries the view.
   const user = sessionUser && {
@@ -244,12 +249,13 @@ export async function searchSemanticImages({
   if (uploadAnchor && collection === 'videos')
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Search by upload covers images only' });
   if (uploadAnchor) {
+    if (uploadAnchor.pgOnly) level = NsfwLevel.PG;
     // An upload is never served, so no visibility check refuses it: refuse a level the viewer
     // (already capped to the domain) may not see here.
-    if (!Flags.intersects(browsingLevel, uploadAnchor.nsfwLevel))
-      return audit.done(emptyPage(), browsingLevel, 'refused_upload_level');
+    if (!Flags.intersects(level, uploadAnchor.nsfwLevel))
+      return audit.done(emptyPage(), level, 'refused_upload_level');
     if (!user?.isModerator && !(await isFlipt(FLIPT_FEATURE_FLAGS.SEMANTIC_SIMILAR_ANCHOR_CAP_OFF)))
-      level = anchorBrowsingLevel(browsingLevel, uploadAnchor.nsfwLevel);
+      level = anchorBrowsingLevel(level, uploadAnchor.nsfwLevel);
   }
   const timed = <T>(stage: 'candidates' | 'hydrate', work: Promise<T>) => {
     const end = semanticSearchStage().startTimer({ index: collection, stage });
