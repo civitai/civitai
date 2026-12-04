@@ -96,4 +96,22 @@ describe('decorations over a video control strip', () => {
     await show({ guarded: true, videoBottomBelowHat: VIDEO_CONTROL_STRIP_PX + 80 });
     expect(underHat()).toBe(document.querySelector(`[${DECORATION_HIT_ATTR}]`));
   });
+
+  test("a neighbouring slide's video at the same height does not switch the hat off", async () => {
+    await show({ guarded: true, videoBottomBelowHat: VIDEO_CONTROL_STRIP_PX + 80 });
+    const hit = document.querySelector<HTMLElement>(`[${DECORATION_HIT_ATTR}]`)!;
+    const hatRect = hit.getBoundingClientRect();
+    const neighbour = document.createElement('video');
+    Object.assign(neighbour.style, {
+      position: 'fixed',
+      left: `${hatRect.right + 20}px`,
+      top: `${hatRect.bottom - 100}px`,
+      width: '100px',
+      height: '120px',
+    });
+    document.querySelector('[data-testid="video"]')!.parentElement!.append(neighbour);
+    await settle();
+    expect(underHat()).toBe(hit);
+    neighbour.remove();
+  });
 });

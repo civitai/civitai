@@ -21,11 +21,23 @@ export const DECORATION_HIT_ATTR = 'data-decoration-hit';
 export function passDecorationsThroughControlStrip(container: HTMLElement) {
   const strips = Array.from(container.querySelectorAll('video')).map((video) => {
     const rect = video.getBoundingClientRect();
-    return { top: rect.bottom - VIDEO_CONTROL_STRIP_PX, bottom: rect.bottom };
+    return {
+      left: rect.left,
+      right: rect.right,
+      top: rect.bottom - VIDEO_CONTROL_STRIP_PX,
+      bottom: rect.bottom,
+    };
   });
   container.querySelectorAll<HTMLElement>(`[${DECORATION_HIT_ATTR}]`).forEach((hit) => {
     const rect = hit.getBoundingClientRect();
-    const covers = strips.some((strip) => rect.bottom > strip.top && rect.top < strip.bottom);
+    // Both axes: the neighbouring slides' videos stay mounted beside the one on screen.
+    const covers = strips.some(
+      (strip) =>
+        rect.bottom > strip.top &&
+        rect.top < strip.bottom &&
+        rect.right > strip.left &&
+        rect.left < strip.right
+    );
     if (covers) hit.style.setProperty('pointer-events', 'none', 'important');
     else hit.style.removeProperty('pointer-events');
   });
