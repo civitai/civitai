@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../db', () => ({ dbRead: {}, dbWrite: {} }));
 
 const { createTicketAppealActions } = await import('../tickets/appeal-write');
-const { AppealRestoreRefusedError, APPEAL_RESTORE_REFUSED } = await import(
-  '../image-moderation.service'
-);
+const {
+  AppealRestoreRefusedError,
+  APPEAL_RESTORE_REFUSED,
+  AppealRuleBlockedError,
+  APPEAL_RULE_BLOCKED,
+} = await import('../image-moderation.service');
 
 const linkedUser = vi.fn();
 const canAct = vi.fn();
@@ -199,6 +202,18 @@ describe('appealResolveImage', () => {
 
     expect(result).toMatchObject({ status: 409, data: { error: APPEAL_RESTORE_REFUSED } });
     expect(note).not.toHaveBeenCalled();
+  });
+
+  it("notes the ticket when the approval applied the rule's Block and reopened the appeal", async () => {
+    note.mockResolvedValue({ status: 'ok' });
+    resolve.mockRejectedValue(new AppealRuleBlockedError(100, 13, '77'));
+
+    const result = await run();
+
+    expect(result).toMatchObject({ status: 409, data: { error: APPEAL_RULE_BLOCKED } });
+    expect(note).toHaveBeenCalledTimes(1);
+    expect(note).toHaveBeenCalledWith('5', expect.stringContaining('appeal #13 (image 100)'));
+    expect(note).toHaveBeenCalledWith('5', expect.stringContaining('moderation rule 77'));
   });
 
   it('lets any other failure of the resolve through', async () => {

@@ -23,6 +23,9 @@ import { LIFT_WHILE_OWNER_DELETED } from '@civitai/shared/account-deletion-grace
 import {
   liftedRuleKeysSql,
   reviewKeptWhenLiftedSql as reviewKeptWhenLiftedSharedSql,
+  RULE_BLOCK_APPEAL_REVIEW,
+  RULE_BLOCK_STATE,
+  ruleBlockAppliedSql,
 } from '@civitai/shared/rule-hold-review';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
 import { blockedForNamesCsam, csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
@@ -789,21 +792,81 @@ export const ownerDeletedSql = Prisma.sql`EXISTS (SELECT 1 FROM "User" u WHERE u
 // fragments in apps/moderator/src/lib/server/image-moderation.service.ts.
 const { keeps: KEPT, records: RECORDED } = LIFT_WHILE_OWNER_DELETED;
 
-/** `needsReview` for a lifted row: none while it stays blocked, else the review a lift keeps. */
-export const liftedNeedsReviewSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${reviewKeptWhenLiftedSql} END)`;
-/** `liftedNeedsReviewSql` for an approved appeal, which keeps a Hold under its own review too. */
-export const appealLiftedNeedsReviewSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${appealReviewKeptSql} END)`;
+/** The lift applies the row's rule Block instead (`ruleBlockAppliedSql`). Twin: RULE_BLOCK_APPLIED in
+ *  apps/moderator/src/lib/server/image-moderation.service.ts. */
+export const ruleBlockAppliedOnLiftSql = Prisma.raw(ruleBlockAppliedSql('"Image"'));
+/** The same for an approved appeal, which keeps a live row's review that ranks above the Hold. */
+const ruleBlockAppliedOnAppealSql = Prisma.raw(
+  ruleBlockAppliedSql('"Image"', { settlesAppeal: true })
+);
+/** A lift column: `blocked` where the lift applies the rule Block (`applied`), else `lifted`. */
+const unlessRuleBlock = (
+  blocked: Prisma.Sql,
+  lifted: Prisma.Sql,
+  applied: Prisma.Sql = ruleBlockAppliedOnLiftSql
+) => Prisma.sql`(CASE WHEN ${applied} THEN ${blocked} ELSE ${lifted} END)`;
+/** `needsReview` under a rule Block an approved appeal applies: the appeal goes back to Pending. */
+const RULE_BLOCK_NEEDS_REVIEW = Prisma.sql`${RULE_BLOCK_APPEAL_REVIEW}::text`;
+
+/** `needsReview` for a lifted row: under an applied rule Block, only an appeal still pending; else
+ *  the review a lift keeps. */
+export const liftedNeedsReviewSql = unlessRuleBlock(
+  // As the scan's block writes it: an unblock leaves a pending appeal pending (handleUnblockImages).
+  reviewKeyAfterSql('block', RULE_BLOCK_STATE.needsReview),
+  Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${reviewKeptWhenLiftedSql} END)`
+);
+/** `liftedNeedsReviewSql` for an approved appeal, which keeps a Hold under its own review too. Under
+ *  an applied rule Block the appeal reopens, so its review stays. */
+export const appealLiftedNeedsReviewSql = unlessRuleBlock(
+  RULE_BLOCK_NEEDS_REVIEW,
+  Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${appealReviewKeptSql} END)`,
+  ruleBlockAppliedOnAppealSql
+);
 /** `blockedFor` for a lifted row. */
-export const liftedBlockedForSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.blockedFor}::text END)`;
+const liftedBlockedFor = (applied?: Prisma.Sql) =>
+  unlessRuleBlock(
+    Prisma.sql`${RULE_BLOCK_STATE.blockedFor}::text`,
+    Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.blockedFor}::text END)`,
+    applied
+  );
 /** `ingestion` for a lifted row. */
-export const liftedIngestionSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)::"ImageIngestionStatus"`;
+const liftedIngestion = (applied?: Prisma.Sql) =>
+  Prisma.sql`${unlessRuleBlock(
+    Prisma.sql`${RULE_BLOCK_STATE.ingestion}`,
+    Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)`,
+    applied
+  )}::"ImageIngestionStatus"`;
 /** `nsfwLevel` for a lifted row: Blocked while it stays blocked, as the grace block sets it; a
  *  restored row comes off Blocked here, in the lift itself, for the recompute after it to rate. */
-export const liftedNsfwLevelSql = Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`;
+const liftedNsfwLevel = (applied?: Prisma.Sql) =>
+  unlessRuleBlock(
+    Prisma.sql`${RULE_BLOCK_STATE.nsfwLevel}::int`,
+    Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`,
+    applied
+  );
 /** `nsfwLevelLocked` for a lifted row: a block can leave the lock on, which the recompute skips. */
-export const liftedNsfwLevelLockedSql = Prisma.sql`(CASE WHEN NOT ${ownerDeletedSql} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`;
-/** For RETURNING: the lifted row stayed blocked because its owner is deleted. */
+const liftedNsfwLevelLocked = (applied?: Prisma.Sql) =>
+  unlessRuleBlock(
+    Prisma.sql`"nsfwLevelLocked"`,
+    Prisma.sql`(CASE WHEN NOT ${ownerDeletedSql} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`,
+    applied
+  );
+export const liftedBlockedForSql = liftedBlockedFor();
+export const liftedIngestionSql = liftedIngestion();
+export const liftedNsfwLevelSql = liftedNsfwLevel();
+export const liftedNsfwLevelLockedSql = liftedNsfwLevelLocked();
+/** The lift columns of an approved appeal (`ruleBlockAppliedOnAppealSql`). */
+export const appealLiftedBlockedForSql = liftedBlockedFor(ruleBlockAppliedOnAppealSql);
+export const appealLiftedIngestionSql = liftedIngestion(ruleBlockAppliedOnAppealSql);
+export const appealLiftedNsfwLevelSql = liftedNsfwLevel(ruleBlockAppliedOnAppealSql);
+export const appealLiftedNsfwLevelLockedSql = liftedNsfwLevelLocked(ruleBlockAppliedOnAppealSql);
+/** For RETURNING: the lifted row stayed blocked, because its owner is deleted or the lift applied its
+ *  rule Block. */
 export const liftKeptBlockedSql = Prisma.sql`(ingestion = ${KEPT.ingestion}::"ImageIngestionStatus")`;
+/** For RETURNING: the lift applied the row's rule Block. A lift that keeps a row blocked for its
+ *  deleted owner records the grace markers; the rule Block strips them. */
+export const liftAppliedRuleBlockSql = Prisma.sql`(${liftKeptBlockedSql}
+  AND ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NULL)`;
 
 /** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
 const ratingKeptWhenLiftedSql = Prisma.sql`(CASE
@@ -813,11 +876,19 @@ const ratingKeptWhenLiftedSql = Prisma.sql`(CASE
     ${PRIOR_NSFW_LOCKED_KEY}::text, "metadata"->${PRIOR_NSFW_LOCKED_KEY}::text)
   ELSE '{}'::jsonb END)`;
 
-/** `metadata` for a lifted row: the breadcrumbs off, or while the owner is deleted, recording the lift. */
-export function liftedUnderGraceSql(stripped: Prisma.Sql, keptReview = reviewKeptWhenLiftedSql) {
-  return Prisma.sql`(CASE WHEN ${ownerDeletedSql}
-  THEN COALESCE(${stripped}, '{}'::jsonb) || jsonb_build_object(
-    ${PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
+/** `metadata` for a lifted row: the breadcrumbs off (the rule keys kept under an applied rule Block),
+ *  or while the owner is deleted, recording the lift. */
+export function liftedUnderGraceSql(
+  stripped: Prisma.Sql,
+  keptReview = reviewKeptWhenLiftedSql,
+  applied = ruleBlockAppliedOnLiftSql
+) {
+  return Prisma.sql`(CASE WHEN ${applied} THEN ${withoutGraceMarkersSql()}
+  WHEN ${ownerDeletedSql}
+  THEN (CASE WHEN jsonb_typeof(${stripped}) = 'object' THEN ${stripped} ELSE '{}'::jsonb END) || jsonb_build_object(
+    ${PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${PRIOR_BLOCKED_FOR_KEY}::text, ${
+    RECORDED.blockedFor
+  }::text,
     ${PRIOR_NEEDS_REVIEW_KEY}::text, ${keptReview}) || ${ratingKeptWhenLiftedSql}
   ELSE ${stripped} END)`;
 }
@@ -827,7 +898,8 @@ export const liftedMetadataSql = liftedUnderGraceSql(
   Prisma.sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
     THEN "metadata" - ${appealLiftedRuleKeysSql}${minusPriorKeysSql}
     ELSE "metadata" END)`,
-  appealReviewKeptSql
+  appealReviewKeptSql,
+  ruleBlockAppliedOnAppealSql
 );
 
 /** `metadata` for an unblock: the grace markers and rule keys off, unless its Hold is kept. */

@@ -71,7 +71,7 @@ CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 ALTER TABLE "User" ADD "deletedAt" TIMESTAMP(3), ADD "bannedAt" TIMESTAMP(3), ADD email TEXT, ADD username TEXT;
-CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
 CREATE TABLE "ModerationRuleVersion" ("ruleId" INTEGER, "action" TEXT);
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY, url TEXT NOT NULL, "type" TEXT, "needsReview" TEXT, "blockedFor" TEXT,

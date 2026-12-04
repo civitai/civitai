@@ -108,7 +108,8 @@ beforeAll(async () => {
       "postId" int,
       "pHash" bigint,
       "updatedAt" timestamp(3),
-      metadata jsonb
+      metadata jsonb,
+      type text NOT NULL DEFAULT 'image'
     );
     CREATE TABLE "Track" ("imageId" int PRIMARY KEY, "coverImageId" int UNIQUE, genre text);
     -- Enums as in prod, so a literal outside the enum fails here too.
@@ -135,7 +136,8 @@ beforeAll(async () => {
     ${WITHHELD_TABLES_SQL}
     ALTER TABLE "User" ADD COLUMN "deletedAt" timestamp(3), ADD COLUMN "bannedAt" timestamp(3);
     ALTER TABLE "Image" ADD COLUMN minor boolean NOT NULL DEFAULT false, ADD COLUMN poi boolean NOT NULL DEFAULT false;
-    CREATE TABLE "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+    CREATE TABLE "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+    CREATE TABLE "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
       activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
     CREATE DOMAIN "JobQueueType" AS text;
@@ -212,7 +214,7 @@ beforeEach(async () => {
     return (await run(flat)).rows;
   }) as never);
   await holder.db.exec(`
-    TRUNCATE "Image", "Appeal", "User", "JobQueue", "CsamQueueSetAside", "ImageDeferredBlockEffect", "ModerationRule" CASCADE;
+    TRUNCATE "Image", "Appeal", "User", "JobQueue", "CsamQueueSetAside", "ImageDeferredBlockEffect", "ModerationRule", "ModerationRuleVersion" CASCADE;
     INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "needsReview") VALUES
       (${APPEALED}, 7, 'Blocked', 'moderated', 32, 'appeal'),
       (${FLAGGED}, 8, 'Scanned', NULL, 4, 'minor'),
@@ -861,6 +863,34 @@ describe('approving an appeal on an image an account deletion blocked', () => {
     ]);
     expect(level.rows).toEqual([{ nsfwLevel: 32 }]);
   });
+
+  it.each([
+    ['an array', '[1]'],
+    ['a scalar', '"x"'],
+  ])(
+    'with %s for metadata, records the lift and approves rather than reopens',
+    async (_shape, value) => {
+      await recorded('minor');
+      await holder.db.query(`UPDATE "Image" SET metadata = $2::jsonb WHERE id = $1`, [
+        APPEALED,
+        value,
+      ]);
+      await holder.db.query(`INSERT INTO "User" (id, "deletedAt") VALUES (7, now())`);
+
+      const row = await approved();
+      expect(row.ingestion).toBe('Blocked');
+      expect(row.metadata).toEqual({
+        accountDeletionPriorIngestion: 'Scanned',
+        accountDeletionPriorBlockedFor: null,
+        accountDeletionPriorNeedsReview: null,
+      });
+      const { rows } = await holder.db.query<{ status: string }>(
+        `SELECT status::text AS status FROM "Appeal" WHERE "entityId" = $1`,
+        [APPEALED]
+      );
+      expect(rows).toEqual([{ status: 'Approved' }]);
+    }
+  );
 });
 
 describe('an explicit unblock of an image an account deletion blocked', () => {
@@ -992,14 +1022,202 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     expect(appeal.rows).toEqual([{ status: 'Approved' }]);
   });
 
-  it('an approved appeal lifts as before under a rule edited away from Hold', async () => {
+  // The edit records the Hold it replaced, so the block cannot be told to be the rule's own.
+  it('an approved appeal puts a row under a rule tightened from Hold to Block back under review', async () => {
     await withRule(APPEALED, HOLD, 'appeal');
     await holder.db.query(`UPDATE "ModerationRule" SET action = 'Block' WHERE id = $1`, [HOLD]);
+    await holder.db.query(
+      `INSERT INTO "ModerationRuleVersion" ("ruleId", action) VALUES ($1, 'Hold')`,
+      [HOLD]
+    );
     await approve();
     expect(await row(APPEALED)).toEqual({
-      needsReview: null,
+      needsReview: 'modRule',
       ingestion: 'Scanned',
-      metadata: { keep: 1 },
+      metadata: KEPT,
+    });
+  });
+
+  describe('under a rule whose current action is Block', () => {
+    const BLOCKED_BY_RULE = { ruleId: BLOCK, ruleReason: 'held', keep: 1 };
+    const live = (id: number) =>
+      holder.db.query(
+        `UPDATE "Image" SET ingestion = 'Scanned', "blockedFor" = NULL, "nsfwLevel" = 4 WHERE id = $1`,
+        [id]
+      );
+    const blockState = async (id: number) =>
+      (
+        await holder.db.query(
+          `SELECT ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata FROM "Image" WHERE id = $1`,
+          [id]
+        )
+      ).rows[0];
+    const ruleNotices = () =>
+      (createNotification.mock.calls as unknown as [{ key: string }][])
+        .map(([input]) => input.key)
+        .filter((key) => key.startsWith('image-block:'));
+
+    it('an unblock of a live row out of another review applies the Block and tells the owner', async () => {
+      await withRule(FLAGGED, BLOCK, 'minor');
+      dbMock.dbWrite.$executeRaw.mockClear();
+      const result = await handleUnblockImages({
+        csamReview: true,
+        ids: [FLAGGED],
+        moderatorId: 2,
+      } as never);
+      // Reported as kept, not restored: the restore route counts and tracks only `restored`.
+      expect(result.restored.map(({ id }) => id)).toEqual([]);
+      expect(result.kept.map(({ id }) => id)).toEqual([FLAGGED]);
+      expect(await blockState(FLAGGED)).toEqual({
+        ingestion: 'Blocked',
+        blockedFor: 'moderated',
+        nsfwLevel: 32,
+        needsReview: null,
+        metadata: BLOCKED_BY_RULE,
+      });
+      expect(ruleNotices()).toEqual([`image-block:${FLAGGED}`]);
+      // Its own activity: not the deleted-owner keep, and not a takedown.
+      expect(
+        dbMock.dbWrite.$executeRaw.mock.calls
+          .filter(([strings]) =>
+            (strings as unknown as string[]).join('').includes('"ModActivity"')
+          )
+          .map(([, , , activity, entityId]) => ({ activity, entityId }))
+      ).toEqual([{ activity: 'liftRuleBlocked', entityId: [FLAGGED] }]);
+    });
+
+    // The scan runs enabled rules only, so a lift must not apply the Block of a disabled one.
+    it('an unblock under a disabled Block rule lifts the live row and strips the rule keys', async () => {
+      await holder.db.query(`UPDATE "ModerationRule" SET enabled = false WHERE id = $1`, [BLOCK]);
+      await withRule(FLAGGED, BLOCK, 'minor');
+      const result = await handleUnblockImages({
+        csamReview: true,
+        ids: [FLAGGED],
+        moderatorId: 2,
+      } as never);
+      expect(result.kept.map(({ id }) => id)).toEqual([]);
+      expect(await blockState(FLAGGED)).toMatchObject({
+        ingestion: 'Scanned',
+        blockedFor: null,
+        needsReview: null,
+        metadata: { keep: 1 },
+      });
+      expect(ruleNotices()).toEqual([]);
+    });
+
+    it('an unblock of a live row under appeal applies the Block and leaves the appeal pending', async () => {
+      await live(APPEALED);
+      await withRule(APPEALED, BLOCK, 'appeal');
+      await handleUnblockImages({ csamReview: true, ids: [APPEALED], moderatorId: 2 } as never);
+      expect(await blockState(APPEALED)).toEqual({
+        ingestion: 'Blocked',
+        blockedFor: 'moderated',
+        nsfwLevel: 32,
+        needsReview: 'appeal',
+        metadata: BLOCKED_BY_RULE,
+      });
+      const pending = await holder.db.query(
+        `SELECT 1 FROM "Appeal" WHERE "entityId" = $1 AND status = 'Pending'`,
+        [APPEALED]
+      );
+      expect(pending.rows).toHaveLength(1);
+    });
+
+    // The approval restored nothing, so the appeal is reopened as a failed one is: no refund, no notice.
+    it('an approved appeal on a live row applies the Block and reopens the appeal unrefunded', async () => {
+      await live(APPEALED);
+      await withRule(APPEALED, BLOCK, 'appeal');
+      dbMock.dbWrite.$executeRaw.mockClear();
+      await approve();
+      // One row, so a later approval of the reopened appeal can be traced to this one.
+      expect(
+        dbMock.dbWrite.$executeRaw.mock.calls
+          .filter(([strings]) =>
+            (strings as unknown as string[]).join('').includes('"ModActivity"')
+          )
+          .map(([, userId, entityType, activity, entityId]) => ({
+            userId,
+            entityType,
+            activity,
+            entityId,
+          }))
+      ).toEqual([
+        {
+          userId: 2,
+          entityType: 'image',
+          activity: 'appealReopenedRuleBlocked',
+          entityId: [APPEALED],
+        },
+      ]);
+      expect(await blockState(APPEALED)).toEqual({
+        ingestion: 'Blocked',
+        blockedFor: 'moderated',
+        nsfwLevel: 32,
+        needsReview: 'appeal',
+        metadata: BLOCKED_BY_RULE,
+      });
+      const appeal = await holder.db.query<{ status: string; resolvedAt: Date | null }>(
+        `SELECT status, "resolvedAt" FROM "Appeal" WHERE "entityId" = $1 AND "entityType" = 'Image'`,
+        [APPEALED]
+      );
+      expect(appeal.rows).toEqual([{ status: 'Pending', resolvedAt: null }]);
+      expect(refundMultiAccountTransaction).not.toHaveBeenCalled();
+      expect(refundTransaction).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(
+        (createNotification.mock.calls as unknown as [{ key: string }][]).map(
+          ([input]) => input.key
+        )
+      ).toEqual([`image-block:${APPEALED}`]);
+    });
+
+    it("an unblock approving the rule's own review on a live row lifts it", async () => {
+      await withRule(FLAGGED, BLOCK, 'modRule');
+      await handleUnblockImages({ csamReview: true, ids: [FLAGGED], moderatorId: 2 } as never);
+      expect(await blockState(FLAGGED)).toEqual({
+        ingestion: 'Scanned',
+        blockedFor: null,
+        nsfwLevel: 4,
+        needsReview: null,
+        metadata: { keep: 1 },
+      });
+      expect(ruleNotices()).toEqual([]);
+    });
+
+    it('an unblock of a row the rule itself blocked lifts it', async () => {
+      await withRule(DECIDED, BLOCK, null);
+      await unblock();
+      expect(await row(DECIDED)).toEqual({
+        needsReview: null,
+        ingestion: 'Scanned',
+        metadata: { keep: 1 },
+      });
+      expect(ruleNotices()).toEqual([]);
+    });
+
+    it('an unblock of a row blocked while the rule was a Hold puts it back under review', async () => {
+      await withRule(DECIDED, BLOCK, null);
+      await holder.db.query(
+        `INSERT INTO "ModerationRuleVersion" ("ruleId", action) VALUES ($1, 'Hold')`,
+        [BLOCK]
+      );
+      await unblock();
+      expect(await row(DECIDED)).toEqual({
+        needsReview: 'modRule',
+        ingestion: 'Scanned',
+        metadata: BLOCKED_BY_RULE,
+      });
+    });
+
+    it('an unblock of a row blocked by something other than the rule puts it back under review', async () => {
+      await withRule(DECIDED, BLOCK, null);
+      await holder.db.query(`UPDATE "Image" SET "blockedFor" = 'tos' WHERE id = $1`, [DECIDED]);
+      await unblock();
+      expect(await row(DECIDED)).toEqual({
+        needsReview: 'modRule',
+        ingestion: 'Scanned',
+        metadata: BLOCKED_BY_RULE,
+      });
     });
   });
 
@@ -1050,6 +1268,57 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       ingestion: 'Scanned',
       metadata: KEPT,
     });
+  });
+
+  // The unblock's lift puts the recorded minor review back and drops the record; the appeal's second
+  // lift must keep that review, not replace it with the Hold's lower one.
+  it('an unblock that settles a pending appeal keeps a recorded minor review over the Hold', async () => {
+    await holder.db.query(`DELETE FROM "Appeal" WHERE "entityId" = $1 AND status <> 'Pending'`, [
+      APPEALED,
+    ]);
+    await graceBlocked(APPEALED, 'minor');
+    await holder.db.query(`UPDATE "Image" SET "needsReview" = 'appeal' WHERE id = $1`, [APPEALED]);
+    await handleUnblockImages({ csamReview: true, ids: [APPEALED], moderatorId: 2 } as never);
+    const appeal = await holder.db.query<{ status: string }>(
+      `SELECT status FROM "Appeal" WHERE "entityId" = $1`,
+      [APPEALED]
+    );
+    expect(appeal.rows).toEqual([{ status: 'Approved' }]);
+    expect(await row(APPEALED)).toEqual({
+      needsReview: 'minor',
+      ingestion: 'Scanned',
+      metadata: KEPT,
+    });
+  });
+
+  // The appeal's second lift must not re-block what the moderator's unblock just restored: under a
+  // Block rule it reproduces the first lift (live, rule keys and the recorded minor review kept).
+  it('an unblock that settles a pending appeal under a Block rule leaves the row live', async () => {
+    await holder.db.query(`DELETE FROM "Appeal" WHERE "entityId" = $1 AND status <> 'Pending'`, [
+      APPEALED,
+    ]);
+    await graceBlocked(APPEALED, 'minor');
+    await holder.db.query(
+      `UPDATE "Image" SET "needsReview" = 'appeal',
+         metadata = jsonb_set(metadata, '{ruleId}', to_jsonb($2::int)) WHERE id = $1`,
+      [APPEALED, BLOCK]
+    );
+    await handleUnblockImages({ csamReview: true, ids: [APPEALED], moderatorId: 2 } as never);
+    const appeal = await holder.db.query<{ status: string }>(
+      `SELECT status FROM "Appeal" WHERE "entityId" = $1`,
+      [APPEALED]
+    );
+    expect(appeal.rows).toEqual([{ status: 'Approved' }]);
+    expect(await row(APPEALED)).toEqual({
+      needsReview: 'minor',
+      ingestion: 'Scanned',
+      metadata: { ruleId: BLOCK, ruleReason: 'held', keep: 1 },
+    });
+    expect(
+      (createNotification.mock.calls as unknown as [{ key: string }][])
+        .map(([input]) => input.key)
+        .filter((key) => key.startsWith('image-block:'))
+    ).toEqual([]);
   });
 
   // The appellant is told the image gets one more review before it shows, and the log says so beside

@@ -44,7 +44,13 @@ beforeAll(async () => {
   await holder.db.exec(`INSERT INTO "User" (id) VALUES (${OWNER}), (${OTHER});
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
       activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
-    CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" boolean NOT NULL DEFAULT true);
+    CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+    DO $$ BEGIN CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    DO $$ BEGIN CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    CREATE TABLE IF NOT EXISTS "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");`);
   const raw = pgliteRaw(holder.db);
   dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
   dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);

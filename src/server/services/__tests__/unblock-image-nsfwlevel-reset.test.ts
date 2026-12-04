@@ -37,6 +37,8 @@ const capturedExecRaw: string[] = [];
 const capturedRawInOrder: string[] = [];
 const capturedExecUnsafe: string[] = [];
 const capturedClickhouse: string[] = [];
+// Set by a case that needs the blocklist disable to find live rows, or its write to fail.
+const clickhouseFault: { liveRows?: { hash: string; reason: string }[]; insertError?: Error } = {};
 
 // A permissive proxy is still needed for the clickhouse client, which has no canonical mock.
 function makePermissive(overrides: Record<string, unknown> = {}): any {
@@ -144,10 +146,17 @@ vi.mock('~/server/clickhouse/client', () => ({
     // bulkRemoveBlockedImages queries blocked_images via clickhouse.$query — capture it so
     // the appeal-approve phash-unblock wiring is observable.
     $query: (strings: TemplateStringsArray, ..._values: unknown[]) => {
-      capturedClickhouse.push(Array.isArray(strings) ? strings.join(' ? ') : String(strings));
-      return Promise.resolve([]);
+      capturedClickhouse.push(
+        Array.isArray(strings) ? String.raw({ raw: strings }, ..._values) : String(strings)
+      );
+      const sql = Array.isArray(strings) ? strings.join('?') : String(strings);
+      return Promise.resolve(
+        /AS hash, reason/.test(sql) && clickhouseFault.liveRows ? clickhouseFault.liveRows : []
+      );
     },
-    insert: async () => undefined,
+    insert: async () => {
+      if (clickhouseFault.insertError) throw clickhouseFault.insertError;
+    },
   }),
 }));
 
@@ -255,6 +264,13 @@ function useAppealTable(rows: AppealRow[]) {
     async (args: Parameters<typeof update>[0]) => update(args)
   );
 }
+
+// The lift reads pending appeals (an applied rule Block keeps one pending); a fixture with none needs the table.
+const PENDING_APPEAL_TABLES = `DO $$ BEGIN CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
+  EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+  DO $$ BEGIN CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
+  EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+  CREATE TABLE IF NOT EXISTS "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");`;
 
 describe('handleUnblockImages', () => {
   beforeEach(() => {
@@ -368,8 +384,8 @@ describe('handleUnblockImages and a CSAM block', () => {
     const statements = unblock.map(([strings, ...values]) =>
       Prisma.sql(strings as never, ...(values as never[]))
     );
-    // (the last value is RETURNING's kept-blocked status)
-    expect(statements.map((statement) => statement.values.slice(-3, -1))).toEqual([[2, 'csam']]);
+    // (the last three values are RETURNING's kept-blocked and rule-block statuses)
+    expect(statements.map((statement) => statement.values.slice(-5, -3))).toEqual([[2, 'csam']]);
     expect(statements[0].text).toContain(`string_to_array("blockedFor", ',')`);
     expect(result.restored.map((image) => image.id)).toEqual([2]);
   });
@@ -394,6 +410,279 @@ describe('handleUnblockImages and a CSAM block', () => {
           .includes('DELETE FROM "ImageDeferredBlockEffect"')
       );
       expect(drops).toEqual([]);
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
+describe('handleUnblockImages and a row the unblock put under its rule Block', () => {
+  it('keeps that pHash on the blocklist and takes the restored one off', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(createNotification).mockResolvedValue(undefined as never);
+    const image = {
+      userId: 1,
+      postId: null,
+      nsfwLevel: 32,
+      blockedFor: 'moderated',
+      needsReview: null,
+    };
+    mockFindMany.mockResolvedValue([
+      { ...image, id: 1, pHash: 111111n },
+      { ...image, id: 2, pHash: 222222n },
+    ] as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
+      /AS "keptBlocked"/.test(strings.join('?'))
+        ? Promise.resolve([
+            { id: 1, keptBlocked: true, ruleBlocked: true, ruleReason: 'held' },
+            { id: 2, keptBlocked: false, ruleBlocked: false, ruleReason: null },
+          ])
+        : passthrough(strings, ...values)) as never);
+    try {
+      await handleUnblockImages({ csamReview: true, ids: [1, 2], moderatorId: 2 } as any);
+
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      // The disable read and its CSAM check: each one names the restored hash only.
+      expect(disables.length).toBeGreaterThan(0);
+      for (const sql of disables) {
+        expect(sql).toContain('222222');
+        expect(sql).not.toContain('111111');
+      }
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
+describe('handleUnblockImages and a rule-Blocked row sharing a pHash with a restored one', () => {
+  it('keeps a hash a kept row shares on the blocklist and lifts the unshared restored hash', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(createNotification).mockResolvedValue(undefined as never);
+    const image = {
+      userId: 1,
+      postId: null,
+      nsfwLevel: 32,
+      blockedFor: 'moderated',
+      needsReview: null,
+    };
+    mockFindMany.mockResolvedValue([
+      { ...image, id: 1, pHash: 333333n },
+      { ...image, id: 2, pHash: 333333n },
+      { ...image, id: 3, pHash: 444444n },
+    ] as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
+      /AS "keptBlocked"/.test(strings.join('?'))
+        ? Promise.resolve([
+            { id: 1, keptBlocked: true, ruleBlocked: true, ruleReason: 'held' },
+            { id: 2, keptBlocked: false, ruleBlocked: false, ruleReason: null },
+            { id: 3, keptBlocked: false, ruleBlocked: false, ruleReason: null },
+          ])
+        : passthrough(strings, ...values)) as never);
+    try {
+      const result = await handleUnblockImages({
+        csamReview: true,
+        ids: [1, 2, 3],
+        moderatorId: 2,
+      } as any);
+
+      expect(result.restored.map(({ id }) => id)).toEqual([2, 3]);
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.length).toBeGreaterThan(0);
+      for (const sql of disables) {
+        expect(sql).toContain('444444');
+        expect(sql).not.toContain('333333');
+      }
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
+describe('handleUnblockImages when a follow-up of a committed lift rejects', () => {
+  it('still takes the restored pHash off the blocklist, then rethrows', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(queueComicsForPanelImages).mockRejectedValueOnce(new Error('comics queue down'));
+    mockFindMany.mockResolvedValue([
+      {
+        id: 7,
+        userId: 1,
+        postId: null,
+        pHash: 777777n,
+        nsfwLevel: 32,
+        blockedFor: 'moderated',
+        needsReview: null,
+      },
+    ] as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    let liftReads = 0;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      liftReads++;
+      return Promise.resolve([{ id: 7, keptBlocked: false, ruleBlocked: false, ruleReason: null }]);
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [7], moderatorId: 2 } as any)
+      ).rejects.toThrow('comics queue down');
+
+      expect(liftReads).toBe(1);
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.length).toBeGreaterThan(0);
+      expect(disables.some((sql) => sql.includes('777777'))).toBe(true);
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
+describe('handleUnblockImages when one chunk fails while another is still lifting', () => {
+  const SHARED = 888888n;
+  const OWN = 999999n;
+  const rows = (ids: number[], needsReviewOf: (id: number) => string | null = () => null) =>
+    ids.map((id) => ({
+      id,
+      userId: 1,
+      postId: null,
+      pHash: id === 2 || id === 501 ? SHARED : id === 3 ? OWN : null,
+      nsfwLevel: 32,
+      blockedFor: 'moderated',
+      needsReview: needsReviewOf(id),
+    }));
+  const liftRow = (id: unknown) =>
+    id === 501
+      ? { id, keptBlocked: true, ruleBlocked: true, ruleReason: 'held' }
+      : { id, keptBlocked: false, ruleBlocked: false, ruleReason: null };
+
+  it('keeps a hash a slower chunk then puts under its rule Block on the blocklist', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(queueComicsForPanelImages).mockRejectedValueOnce(new Error('comics queue down'));
+    // Chunk 1 is ids 1-500 (2 restored with SHARED); chunk 2 is id 501, rule-blocked with SHARED.
+    mockFindMany.mockResolvedValue(rows(Array.from({ length: 501 }, (_, i) => i + 1)) as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      const written = unblockedRows(values).map(({ id }) => liftRow(id));
+      // Chunk 2 commits after chunk 1's follow-up has already rejected.
+      if (written.some(({ id }) => id === 501)) await new Promise((r) => setTimeout(r, 30));
+      return written;
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [], moderatorId: 2 } as any)
+      ).rejects.toThrow('comics queue down');
+
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.join(' ')).toContain('999999');
+      expect(disables.join(' ')).not.toContain('888888');
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+
+  it("keeps a hash on the blocklist when a group's UPDATE committed its rule Block and a sibling group's failed", async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    // Chunk 2 is ids 501 (no review) and 502 (poi review): two UPDATEs, and 502's rejects.
+    mockFindMany.mockResolvedValue(
+      rows(
+        Array.from({ length: 502 }, (_, i) => i + 1),
+        (id) => (id === 502 ? 'poi' : null)
+      ) as never
+    );
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      const ids = unblockedRows(values).map(({ id }) => id);
+      if (ids.includes(502)) throw new Error('poi group write failed');
+      return ids.map(liftRow);
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [], moderatorId: 2 } as any)
+      ).rejects.toThrow('poi group write failed');
+
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.join(' ')).toContain('999999');
+      expect(disables.join(' ')).not.toContain('888888');
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+
+  it("rethrows the chunk's error, not the blocklist write's, and logs the blocklist failure", async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(queueComicsForPanelImages).mockRejectedValueOnce(new Error('comics queue down'));
+    clickhouseFault.liveRows = [{ hash: '999999', reason: 'TOS' }];
+    clickhouseFault.insertError = new Error('blocklist write failed');
+    mockFindMany.mockResolvedValue(rows([3]) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [3], moderatorId: 2 } as any)
+      ).rejects.toThrow('comics queue down');
+      expect(vi.mocked(logToAxiom)).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'unblock-images',
+          message: 'blocklist removal failed after a lift chunk rejected',
+        })
+      );
+    } finally {
+      delete clickhouseFault.liveRows;
+      delete clickhouseFault.insertError;
+    }
+  });
+});
+
+describe('handleUnblockImages over more than one chunk', () => {
+  it('keeps a hash a rule-Blocked row in one chunk shares with a restored row in another', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(createNotification).mockResolvedValue(undefined as never);
+    // 501 rows: two chunks of the unblock's limiter, which takes 500 at a time.
+    const ids = Array.from({ length: 501 }, (_, i) => i + 1);
+    const hashOf = (id: number) => (id === 1 || id === 501 ? 555555n : id === 2 ? 666666n : null);
+    mockFindMany.mockResolvedValue(
+      ids.map((id) => ({
+        id,
+        userId: 1,
+        postId: null,
+        pHash: hashOf(id),
+        nsfwLevel: 32,
+        blockedFor: 'moderated',
+        needsReview: null,
+      })) as never
+    );
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
+      /AS "keptBlocked"/.test(strings.join('?'))
+        ? Promise.resolve(
+            unblockedRows(values).map(({ id }) =>
+              id === 1
+                ? { id, keptBlocked: true, ruleBlocked: true, ruleReason: 'held' }
+                : { id, keptBlocked: false, ruleBlocked: false, ruleReason: null }
+            )
+          )
+        : passthrough(strings, ...values)) as never);
+    try {
+      const result = await handleUnblockImages({ csamReview: true, ids, moderatorId: 2 } as any);
+
+      expect(result.restored.map(({ id }) => id)).toContain(501);
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.join(' ')).not.toContain('555555');
+      expect(disables.length).toBeGreaterThan(0);
+      for (const sql of disables) expect(sql).toContain('666666');
     } finally {
       dbWrite.$queryRaw.mockImplementation(passthrough as never);
     }
@@ -458,7 +747,9 @@ describe('resolveEntityAppeal on an image', () => {
       ${CSAM_LINK_TABLES_SQL}
       ${WITHHELD_TABLES_SQL}
       ALTER TABLE "User" ADD "deletedAt" timestamp;
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL DEFAULT 'u', "userId" int, "postId" int,
       "pHash" bigint, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       "needsReview" text, "blockedFor" text, metadata jsonb, ingestion "ImageIngestionStatus", type text NOT NULL DEFAULT 'image');
@@ -671,7 +962,9 @@ describe('handleUnblockImages — minor queue Accept truth table', () => {
     await pg.exec(`CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
       CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp);
       CREATE TABLE "TextScanHold" ("entityType" text, "entityId" int, label text, status text);
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL,
       minor boolean NOT NULL, "needsReview" text, "blockedFor" text, metadata jsonb,
       "scannedAt" timestamp, ingestion "ImageIngestionStatus", "scanJobs" jsonb,
@@ -741,7 +1034,9 @@ describe('handleUnblockImages while the owner is deleted', () => {
       CREATE TYPE "EntityType" AS ENUM ('Image');
       CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
       CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text, "pHash" bigint, "userId" int, "postId" int, "nsfwLevel" int NOT NULL,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
@@ -860,7 +1155,9 @@ describe('handleUnblockImages and the CSAM review flag', () => {
   // Flagged: removed or live, the owner deleted (1) or not (2). Image 5 is the control.
   const SEED = `CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
       CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp, "bannedAt" timestamp);
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "postId" int, "nsfwLevel" int NOT NULL,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
@@ -976,7 +1273,9 @@ describe('rescanUnratedImages after a lift kept blocked for a deleted owner', ()
   it('counts the kept lift as a moderator review and does not send the image back to the scanner', async () => {
     const pg = new PGlite();
     await pg.exec(`CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL, "blockedFor" text,
         ingestion "ImageIngestionStatus", "scanJobs" jsonb, type text NOT NULL DEFAULT 'image');
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, disabled boolean);
@@ -1018,7 +1317,9 @@ describe('handleUnblockImages and the feed sort', () => {
         ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
       CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp, "bannedAt" timestamp);
       CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3));
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (
         id serial PRIMARY KEY, "userId" int, "postId" int,
         "createdAt" timestamp(3) NOT NULL DEFAULT now(), "updatedAt" timestamp(3) NOT NULL DEFAULT now(),
@@ -1114,7 +1415,9 @@ describe('handleUnblockImages and an image withheld from the moderator', () => {
       CREATE TYPE "EntityType" AS ENUM ('Image');
       CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
       CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" int,
       "postId" int, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
@@ -1216,7 +1519,9 @@ describe('a lift of a Blocked, rating-locked image', () => {
       ${CSAM_LINK_TABLES_SQL}
       ${WITHHELD_TABLES_SQL}
       ALTER TABLE "User" ADD "deletedAt" timestamp, ADD "bannedAt" timestamp;
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
+      ${PENDING_APPEAL_TABLES}
       CREATE TABLE "Image" (id int PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" int,
       "postId" int, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
       minor boolean NOT NULL DEFAULT false, "needsReview" text, "blockedFor" text, metadata jsonb,
