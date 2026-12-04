@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as TrainingDataRestricted from '~/server/services/training-data-restricted.service';
 
@@ -200,17 +201,29 @@ describe('markFileReplaced', () => {
 });
 
 describe('restoreReplacedFile', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const restorable = (modelType: string, metadata: Record<string, unknown> = {}) => ({
+    id: 88,
+    url: 'https://storage.test/88',
+    name: 'model.safetensors',
+    type: 'Model',
+    sizeKB: 1024,
+    scannedAt: new Date('2026-12-01T00:00:00Z'),
+    replacedAt: new Date(),
+    dataPurged: false,
+    metadata,
+    modelVersionId: 10,
+    modelVersion: { model: { type: modelType } },
+  });
+
   it('reverts replacedAt + prior visibility and clears the replacedBy marker', async () => {
-    mockDbWrite.modelFile.findUnique.mockResolvedValue({
-      id: 88,
-      replacedAt: new Date(),
-      dataPurged: false,
-      metadata: {
+    mockDbWrite.modelFile.findUnique.mockResolvedValue(
+      restorable('LORA', {
         format: 'SafeTensor',
         replacedBy: { priorVisibility: ModelFileVisibility.Private },
-      },
-      modelVersionId: 10,
-    });
+      })
+    );
 
     const res = await restoreReplacedFile({ id: 88 });
 
@@ -219,6 +232,33 @@ describe('restoreReplacedFile', () => {
     expect(arg.data.replacedAt).toBeNull();
     expect(arg.data.visibility).toBe(ModelFileVisibility.Private);
     expect(arg.data.metadata).toEqual({ format: 'SafeTensor' });
+    expect(arg.data.tensorSummary).toBe(Prisma.DbNull);
+  });
+
+  it('reads a restored checkpoint file again, leaving a retry marker when the host is down', async () => {
+    mockDbWrite.modelFile.findUnique.mockResolvedValue(
+      restorable('Checkpoint', { format: 'SafeTensor' })
+    );
+    mockDbWrite.modelFile.updateMany.mockReset().mockResolvedValue({ count: 1 });
+    // The storage host can't be reached.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      })
+    );
+
+    await restoreReplacedFile({ id: 88 });
+
+    await vi.waitFor(() =>
+      expect(mockDbWrite.modelFile.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: {
+            tensorSummary: expect.objectContaining({ retryable: true, attempts: 1, version: 1 }),
+          },
+        })
+      )
+    );
   });
 
   it('rejects when the file is not replaced', async () => {
@@ -244,13 +284,7 @@ describe('restoreReplacedFile', () => {
   });
 
   it('defaults visibility to Public when no priorVisibility was stashed', async () => {
-    mockDbWrite.modelFile.findUnique.mockResolvedValue({
-      id: 88,
-      replacedAt: new Date(),
-      dataPurged: false,
-      metadata: {},
-      modelVersionId: 10,
-    });
+    mockDbWrite.modelFile.findUnique.mockResolvedValue(restorable('LORA'));
 
     const res = await restoreReplacedFile({ id: 88 });
 
