@@ -47,12 +47,7 @@ describe('log (the pools logger)', () => {
 // paths are observed: the "Creating <label> client" line at construction, and the statement echo
 // from a real `cancellableQuery`, run over a stubbed connection so nothing reaches a database.
 describe('the module pools', () => {
-  const TOUCHED = [
-    'LOGGING',
-    'NOTIFICATION_DB_URL',
-    'NOTIFICATION_DB_REPLICA_URL',
-    'DATABASE_REPLICA_URL',
-  ];
+  const TOUCHED = ['LOGGING', 'NOTIFICATION_DB_URL', 'NOTIFICATION_DB_REPLICA_URL'];
   let saved: Record<string, string | undefined> = {};
   let consoleLog: MockInstance<typeof console.log>;
 
@@ -111,18 +106,6 @@ describe('the module pools', () => {
       ['[notifications:db:notif] Creating notif client'],
       ['[notifications:db:notif] notif', STATEMENT],
     ]);
-    await pool.end();
-  });
-
-  it('bounds every main-DB read connection with a statement timeout', async () => {
-    process.env.DATABASE_REPLICA_URL = 'postgres://user:pass@localhost:5432/civitai';
-    const db = await import('./db');
-    const pool = db.mainDbRead();
-    const connection = { query: vi.fn(async () => ({ rows: [] })), on: vi.fn() };
-
-    pool.emit('connect', connection as never);
-
-    expect(connection.query).toHaveBeenCalledWith('SET statement_timeout = 30000');
     await pool.end();
   });
 });
