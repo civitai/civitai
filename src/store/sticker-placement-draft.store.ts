@@ -435,9 +435,9 @@ const createDraftStore = () =>
           cosmeticId,
           x: at?.x ?? 0.5,
           y: at?.y ?? 0.5,
-          // The creator's ceiling, not just the global one. A creator below the
-          // 18% default is a third of the slider's range, and their space refused
-          // the very first gesture with no hint why.
+          // Clamp the start to the space's own ceiling, not just the global one: a
+          // ceiling below the starting size refused the very first gesture with no
+          // hint why.
           scale: Math.min(
             defaultScale ?? STICKER_PLACEMENT_DEFAULT_SCALE,
             maxScale ?? STICKER_PLACEMENT_MAX_SCALE

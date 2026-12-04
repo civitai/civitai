@@ -11,7 +11,10 @@ const tree = (ornaments: number) =>
   ({ treeId: 1, slot: 0, imageId: 77, ornaments, status: 'line' } as TreeFarmTree);
 
 describe('startHang', () => {
-  beforeEach(() => useStickerPlacementDraftStore.getState().close());
+  beforeEach(() => {
+    useStickerPlacementDraftStore.getState().close();
+    useTreeFarmImagesStore.getState().setOrnamentScale(TREE_ORNAMENT_SCALE);
+  });
 
   it('targets the tree and drafts the ornament at the default spot for its fill', () => {
     startHang(tree(6), 4881);
@@ -33,7 +36,6 @@ describe('startHang', () => {
     startHang(tree(0), 1);
     // Never above the ceiling, even when a hand-edited row says otherwise.
     expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBe(0.1);
-    useTreeFarmImagesStore.getState().setOrnamentScale(TREE_ORNAMENT_SCALE);
   });
 
   it('starting on another tree drops the first draft rather than keeping two', () => {
