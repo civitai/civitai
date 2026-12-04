@@ -381,6 +381,20 @@ describe('the scan clear', () => {
     expect(await mirror.runFpSweep()).toMatchObject({ cleared: 0, clearedLate: 0 });
   });
 
+  it('the sweep does not count a clear inside the 30 minutes as late', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    await verdict(id);
+    // Past the sweep's grace for the scan, but the text is ten minutes old.
+    await q(`UPDATE "CommentV3" SET "updatedAt" = now() - interval '10 minutes' WHERE id = $1`, [
+      id,
+    ]);
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET "contentAt" = now() - interval '10 minutes' WHERE "commentId" = $1`,
+      [id]
+    );
+    expect(await mirror.runFpSweep()).toMatchObject({ cleared: 1, clearedLate: 0 });
+  });
+
   it('the backfill walks every row in pages and counts each by why it was or was not cleared', async () => {
     const done = (await seed('cleared already')).comment.sourceId;
     const clean = (await seed('clean', { scanned: false })).comment.sourceId;
