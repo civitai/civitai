@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRatingHead, scoreRatingHead } from '../rating-head';
+import { parseRatingHead, ratingHeadSha, scoreRatingHead } from '../rating-head';
 
 // Two classes over 2 dims: class a reads dim 0, class b reads dim 1, b carries a bias of 1.
 const head = parseRatingHead({ classes: ['a', 'b'], dimensions: 2, W: [1, 0, 0, 0, 1, 1] });
@@ -35,5 +35,22 @@ describe('parseRatingHead', () => {
     expect(() =>
       parseRatingHead({ classes: ['a', 'b'], dimensions: 1, W: [1, 0, 0, Number.NaN] })
     ).toThrow('finite');
+  });
+});
+
+describe('ratingHeadSha', () => {
+  const sha = (raw: string) => ratingHeadSha(parseRatingHead(JSON.parse(raw)));
+  const compact = '{"classes":["a","b"],"dimensions":2,"W":[1,0,0,0,1,1]}';
+
+  // The moderator app holds its own copy of the head's env value; formatting must not read as drift.
+  it('is the same for the same weights however the JSON is written', () => {
+    const reformatted =
+      '{ "W": [1.0, 0, 0e0, 0, 1, 1.00],\n  "dimensions": 2, "classes": ["a", "b"] }';
+    expect(sha(reformatted)).toBe(sha(compact));
+    expect(sha(compact)).toMatch(/^[0-9a-f]{12}$/);
+  });
+
+  it('changes when one weight changes', () => {
+    expect(sha('{"classes":["a","b"],"dimensions":2,"W":[1,0,0,0,1,1.5]}')).not.toBe(sha(compact));
   });
 });
