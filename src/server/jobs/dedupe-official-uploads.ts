@@ -6,7 +6,10 @@ import { inferComponentType } from '~/server/utils/model-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { logToAxiom } from '~/server/logging/client';
 import { primaryModelFileTypes } from '~/utils/file-display-helpers';
-import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
+import {
+  isWeightsLocked,
+  ModelVersionFlag,
+} from '~/shared/constants/model-version-flags.constants';
 import { createJob, getJobDate } from './job';
 
 const OFFICIAL_USER_ID = constants.system.officialUserId;
@@ -71,6 +74,9 @@ export async function findOfficialDedupePairs(since: Date, limit: number): Promi
     WHERE hm."userId" <> ${OFFICIAL_USER_ID}
       AND hm.status = 'Published'
       AND hv.status = 'Published'
+      AND (hv.flags & ${
+        ModelVersionFlag.WeightsLocked
+      }) = 0 -- a skipped pair gets no pointer, so it would come back every pass
       AND h.type IN (${Prisma.join([
         ...LINKABLE_HOST_FILE_TYPES,
       ])}) -- only types processDedupePairs can rehome; excludes primary weights
@@ -106,6 +112,7 @@ export async function processDedupePairs(pairs: DedupePair[], concurrency: numbe
       const componentType = inferComponentType(pair.hostType);
       if (!componentType) continue;
       // Housekeeping, not a moderator's remedy: a replaced file is purged, and the lock keeps its files.
+      // The query already leaves locked hosts out; this catches a lock set since it ran.
       if (isWeightsLocked(pair.hostVersionFlags)) {
         skippedLocked++;
         logToAxiom(
