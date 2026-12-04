@@ -39,6 +39,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
+	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -408,6 +409,14 @@ type Server struct {
 	// `remix-gallery-flag-unknown` fallback.
 	StorylinesReader   UserFlagReader
 	RemixGalleryReader UserFlagReader
+	// ResourceSelect serves the public `model.getResourceSelect` route with ServeResourceSelect
+	// (resourceselect.go); nil = every request there is the `resource-select-unconfigured` fallback.
+	ResourceSelect *resourceselect.Deps
+	// ServeResourceSelect is FEED_GO_RESOURCE_SELECT_SERVE (default off): compute
+	// `model.getResourceSelect` on the public route. Off, every request there is the
+	// `resource-select-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken.
+	ServeResourceSelect bool
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -632,6 +641,11 @@ type Server struct {
 	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
 	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
 	InfiniteAnswerInputSort bool
+	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): image.getInfinite's input read
+	// for JSON nulls as its schema reads them (feed.InfiniteNullRefused) before it is parsed: a null the
+	// schema refuses is its 400 (inputNullAfterViewer; a batch handed back), a level null decided by
+	// the domain cap (levelNullAnswer). Off, a null reads as an absent key, as before.
+	InfiniteNullParity bool
 	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite
 	// only, an API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is
 	// decided as createContext and enforceTokenScope decide it (infiniteViewer): a key holding
@@ -756,6 +770,8 @@ type Server struct {
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixCardsFn replaces computeRemixCards (tests only).
 	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
+	// computeResourceSelectFn replaces computeResourceSelect (tests only).
+	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }
 
 // phaseClock is the start of one shadow phase.
@@ -979,6 +995,15 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		}
 		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, EndpointInfinite, err)
 	}
+	levelNull := ""
+	if s.InfiniteNullParity {
+		// Before the parser: a null the schema refuses is its 400 whatever else the input holds.
+		if levelNull, err = feed.InfiniteNullRefused(raw); err != nil {
+			// Its one error is the refusal (feed.NullRefusedPath names the path).
+			path, _ := feed.NullRefusedPath(err)
+			return feed.InfiniteRequest{}, nil, false, s.inputNullAfterViewer(ctx, r, err, path)
+		}
+	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
 		if s.InfiniteAnswerInputSort && feed.SortOutsideSchema(err) {
@@ -991,12 +1016,6 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	if err != nil {
 		return feed.InfiniteRequest{}, nil, false, err
 	}
-	if in.HubID != 0 {
-		// getInfiniteImagesHandler's first step: the `userHubs` feature gate.
-		if err := s.userHubs(ctx, user); err != nil {
-			return feed.InfiniteRequest{}, nil, false, err
-		}
-	}
 	authorized := user != nil && !user.Banned
 	isModerator := authorized && user.IsModerator
 	color := s.Hosts.ColorOf(r.Host)
@@ -1006,6 +1025,19 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		Input:      in,
 		Cap:        browsing.DomainCap(authorized || (crawler && canViewNsfw), canViewNsfw),
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
+	}
+	if levelNull != "" {
+		// FEED_GO_INFINITE_NULL_PARITY: a level null is the cap under one (applyDomainFeature), the
+		// schema's 400 where nothing is capped; decided ahead of the handler, as the schema runs first.
+		if err := levelNullAnswer(r, levelNull, req.Cap, crawler); err != nil {
+			return feed.InfiniteRequest{}, nil, false, err
+		}
+	}
+	if in.HubID != 0 {
+		// getInfiniteImagesHandler's first step: the `userHubs` feature gate.
+		if err := s.userHubs(ctx, user); err != nil {
+			return feed.InfiniteRequest{}, nil, false, err
+		}
 	}
 	if authorized {
 		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}

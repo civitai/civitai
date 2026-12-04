@@ -112,6 +112,10 @@ type Config struct {
 	// `placement.getRemixGalleryCardSummaries` on the public route (DESIGN.md §22). Off, every request
 	// there is the `remix-gallery-cards-off` fallback, proxied to the Node app unchanged.
 	RemixGalleryServeCards bool
+	// ResourceSelectServe is FEED_GO_RESOURCE_SELECT_SERVE (default off): compute
+	// `model.getResourceSelect` on the public route (DESIGN.md §23). Off, every request there is the
+	// `resource-select-off` fallback, proxied to the Node app unchanged.
+	ResourceSelectServe bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -304,6 +308,13 @@ type Config struct {
 	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputClientKeys bool
+	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
+	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfiniteNullRefused): a null the
+	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
+	// viewer resolves, or the `input-invalid` hand-back (a batch included); a level null only where
+	// nothing is capped (server.Server.InfiniteNullParity). Off, a null reads as an absent key and the
+	// request is computed, as before.
+	InfiniteNullParity bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -878,6 +889,7 @@ func Load() (*Config, error) {
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeHomeBlock:                   boolEnv("FEED_GO_SERVE_HOME_BLOCK", false),
 		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
+		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -896,6 +908,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
+		InfiniteNullParity:                 boolEnv("FEED_GO_INFINITE_NULL_PARITY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),

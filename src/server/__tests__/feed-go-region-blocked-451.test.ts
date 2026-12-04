@@ -122,6 +122,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'infinite',
         'model-getall',
         'remix-gallery-cards',
+        'resource-select',
         'v1-images',
         'v1-models',
         'v1-models-id',

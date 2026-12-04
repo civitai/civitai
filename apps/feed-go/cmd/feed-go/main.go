@@ -38,6 +38,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
+	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
@@ -917,6 +918,9 @@ func run(log *slog.Logger) error {
 	// The list's text search reads the search index the Node app reads (SEARCH_HOST): answered in the
 	// shadow whenever it is configured, served only with FEED_GO_V1_MODELS_SERVE_QUERY.
 	var search v1models.ModelSearcher
+	// model.getResourceSelect reads the same backend's whole documents (SearchRaw: not the model
+	// search's circuit or slot, as Node's picker call is on a limiter of its own; see SearchRaw).
+	var rawSearch resourceselect.Searcher
 	if mc.SearchHost != "" {
 		mcl, err := newModelSearchClient(mc, log)
 		if err != nil {
@@ -927,6 +931,7 @@ func run(log *slog.Logger) error {
 		mcl.SetCircuit(mc.CircuitTripThreshold, mc.CircuitWindow, mc.CircuitCooldown)
 		mcl.OnReject = func(why string) { metrics.SearchRejected.WithLabelValues(why).Inc() }
 		search = mcl
+		rawSearch = mcl
 	}
 	log.Info("GET /api/v1/models text search", "configured", search != nil, "serve", mc.ServeQuery)
 	// model.getAll's text search reads the same index through the same guarded client (one limiter and
@@ -1139,6 +1144,16 @@ func run(log *slog.Logger) error {
 		StorylinesReader:   storylinesFlag,
 		RemixGalleryReader: remixGalleryFlag,
 		PersonalHotLead:    personalHotLead,
+		// model.getResourceSelect reads the search backend and the official-models cache (written only
+		// under FEED_GO_CACHE_WRITEBACK, as for model.getAll), nothing else.
+		ResourceSelect: &resourceselect.Deps{
+			Replica:          pool,
+			Search:           rawSearch,
+			Official:         sources.OfficialModels,
+			CoverageNext:     cfg.CoverageNext,
+			LoadingOpenToAll: cfg.LoadingOpenToAll,
+		},
+		ServeResourceSelect: cfg.ResourceSelectServe,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1263,6 +1278,7 @@ func run(log *slog.Logger) error {
 		InfiniteAnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
 		InfiniteServeUsernameMiss: cfg.InfiniteServeUsernameMiss,
 		InfiniteAnswerInputSort:   cfg.InfiniteAnswerInputSort,
+		InfiniteNullParity:        cfg.InfiniteNullParity,
 		// FEED_GO_INFINITE_SERVE_CREDENTIAL: image.getInfinite's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them.
 		InfiniteServeCredential: cfg.InfiniteServeCredential,
@@ -1401,6 +1417,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock)
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards)
+	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
+		"search configured", rawSearch != nil)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,
@@ -1444,6 +1462,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", cfg.InfiniteServeInputNextCursor,
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", cfg.InfiniteServeInputWithTags,
 		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", cfg.InfiniteServeInputClientKeys,
+		"FEED_GO_INFINITE_NULL_PARITY", cfg.InfiniteNullParity,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,

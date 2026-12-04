@@ -45,6 +45,8 @@ internal/nodeanswer 90
 internal/profanity 92
 # remixgallery: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/remixgallery 85
+# resourceselect: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/resourceselect 85
 internal/safe 100
 internal/searchkey 96
 internal/server 93
