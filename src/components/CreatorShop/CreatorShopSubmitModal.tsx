@@ -104,6 +104,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
     earn,
     notice,
     pending,
+    showPreview,
     previewCosmetic,
   } = form;
 
@@ -244,7 +245,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
               onReplace={form.handleReplace}
             />
 
-            {artOk && (
+            {showPreview && (
               <Stack gap={6}>
                 <Divider label="Preview" labelPosition="left" />
                 <CosmeticPreview cosmetic={previewCosmetic} />
