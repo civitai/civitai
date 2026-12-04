@@ -262,6 +262,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
   // never matches: on is `enabled` true, the brake is `enabled` false.
   FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
+  // The data platform's signed author erasures (/api/webhooks/feature-pages-author-erase). Read with
+  // no user: on is `enabled` true. Off, missing or unreachable: the endpoint answers 503.
+  FEATURE_PAGES_AUTHOR_ERASE = 'feature-pages-author-erase',
   // The recipe runner loop job and its reconciler mirror (shadow recipe runs on data.civitai.com).
   // Read with no user, so on is `enabled` true; unknown or unreachable reads as off.
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',

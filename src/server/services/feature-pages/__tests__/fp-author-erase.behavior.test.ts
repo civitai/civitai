@@ -1,0 +1,344 @@
+import { CompactSign, exportJWK, generateKeyPair } from 'jose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
+import '~/__tests__/mocks/redis.mock';
+import '~/__tests__/mocks/logging.mock';
+import type { Kysely } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import {
+  clearFpScans,
+  readFpMirrorVersion,
+  recordFpAuthorErasure,
+} from '@civitai/db-queries/feature-page-comments';
+import type * as FliptClient from '~/server/flipt/client';
+import type * as MirrorService from '~/server/services/feature-pages/mirror.service';
+import {
+  AUTHOR,
+  OTHER,
+  bootFpDatabase,
+  mirrorRow,
+  pg,
+  q,
+  resetFpState,
+  seedFpComment,
+} from '~/server/services/feature-pages/__tests__/fp-harness';
+
+// The data platform's author erasure, from the signed request to the recorded fact, and the scan
+// clear the platform's reads key on, against real Postgres.
+vi.setConfig({ hookTimeout: 120_000, testTimeout: 60_000 });
+
+vi.mock('~/server/prom/http-errors', () => ({ instrumentApiResponse: vi.fn() }));
+const holder = vi.hoisted(() => ({ kysely: null as unknown }));
+vi.mock('~/server/db/kyselyDb', () => ({
+  get kyselyRead() {
+    return holder.kysely;
+  },
+  get kyselyWrite() {
+    return holder.kysely;
+  },
+}));
+const flags = vi.hoisted(() => ({ mirror: true, textScan: true, erase: true }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (flag: string) =>
+    flag === 'feature-pages-mirror'
+      ? flags.mirror
+      : flag === 'feature-pages-author-erase'
+      ? flags.erase
+      : flag === 'text-scan' && flags.textScan,
+}));
+
+const JWKS_URL = 'https://data.test/.well-known/erase-jwks.json';
+const KID = 'pd-origin-1';
+
+let mirror: typeof MirrorService;
+let handler: (req: never, res: never) => Promise<unknown>;
+let keys: Awaited<ReturnType<typeof generateKeyPair>>;
+let jwks: unknown;
+beforeAll(async () => {
+  await bootFpDatabase(holder);
+  mirror = await import('~/server/services/feature-pages/mirror.service');
+  handler = (await import('~/pages/api/webhooks/feature-pages-author-erase')).default as never;
+  keys = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+  jwks = { keys: [{ ...(await exportJWK(keys.publicKey)), kid: KID, alg: 'EdDSA' }] };
+});
+afterAll(async () => {
+  await pg.db.close();
+});
+beforeEach(async () => {
+  await resetFpState(flags);
+  flags.textScan = true;
+  flags.erase = true;
+  await q(`DELETE FROM "FeaturePageAuthorErasure"`);
+  await q(`UPDATE "User" SET "bannedAt" = NULL`);
+});
+
+const kysely = () => holder.kysely as Kysely<DB>;
+const seed = (text: string, opts?: { userId?: number; scanned?: boolean }) =>
+  seedFpComment(mirror, text, opts);
+const erasure = async (userId: number) =>
+  (
+    await q<{ priorStates: Record<string, string | null>; kid: string }>(
+      `SELECT "priorStates", kid FROM "FeaturePageAuthorErasure" WHERE "userId" = $1`,
+      [userId]
+    )
+  )[0];
+const record = (userId: number, hourlyCap = 20) =>
+  recordFpAuthorErasure(kysely(), { userId, signedAt: new Date(), kid: KID, hourlyCap });
+
+describe('recording an erasure', () => {
+  it("records the author once, erases only that author's rows, and a repeat changes nothing", async () => {
+    const a = (await seed('mine')).comment.sourceId;
+    const b = (await seed('also mine')).comment.sourceId;
+    const other = (await seed('theirs', { userId: OTHER })).comment.sourceId;
+    const before = await mirrorRow(a);
+
+    expect(await record(AUTHOR)).toEqual({ recorded: 'new', marked: 2 });
+    expect((await mirrorRow(a)).pushedState).toBe('erased');
+    expect((await mirrorRow(b)).pushedState).toBe('erased');
+    expect((await mirrorRow(other)).pushedState).toBe('visible');
+    expect((await erasure(AUTHOR)).priorStates).toEqual({
+      [a]: before.pushedState,
+      [b]: before.pushedState,
+    });
+
+    const erasedAt = (await mirrorRow(a)).updatedAt;
+    expect(await record(AUTHOR)).toEqual({ recorded: 'existing', marked: 0 });
+    expect((await mirrorRow(a)).updatedAt).toEqual(erasedAt);
+    expect((await erasure(AUTHOR)).priorStates).toEqual({
+      [a]: before.pushedState,
+      [b]: before.pushedState,
+    });
+  });
+
+  it('a repeat marks a row the first call left behind, keeping the earlier prior states', async () => {
+    const a = (await seed('mine')).comment.sourceId;
+    await record(AUTHOR);
+    const late = (await seed('written after')).comment.sourceId;
+    expect(await record(AUTHOR)).toEqual({ recorded: 'existing', marked: 1 });
+    expect((await mirrorRow(late)).pushedState).toBe('erased');
+    expect(Object.keys((await erasure(AUTHOR)).priorStates).sort()).toEqual(
+      [String(a), String(late)].sort()
+    );
+  });
+
+  it('records an author with no comments, and refuses new authors past the hourly cap', async () => {
+    expect(await record(4, 2)).toEqual({ recorded: 'new', marked: 0 });
+    expect(await record(OTHER, 2)).toEqual({ recorded: 'new', marked: 0 });
+    expect(await record(AUTHOR, 2)).toEqual({ capped: true });
+    expect(await erasure(AUTHOR)).toBeUndefined();
+    // A repeat is not a new erasure: answered past the cap.
+    expect(await record(OTHER, 2)).toEqual({ recorded: 'existing', marked: 0 });
+  });
+});
+
+describe('the endpoint', () => {
+  const call = async (method: string, body?: unknown) => {
+    let status = 0;
+    let payload: unknown;
+    const res = {
+      status(code: number) {
+        status = code;
+        return res;
+      },
+      json(data: unknown) {
+        payload = data;
+        return res;
+      },
+      end() {
+        return res;
+      },
+      setHeader: vi.fn(),
+    };
+    await handler({ method, body, headers: {} } as never, res as never);
+    return { status, payload };
+  };
+  const sign = (over: Record<string, unknown> = {}, kid = KID) =>
+    new CompactSign(
+      new TextEncoder().encode(
+        JSON.stringify({
+          kind: 'fp-author-erase',
+          userId: AUTHOR,
+          at: new Date().toISOString(),
+          ...over,
+        })
+      )
+    )
+      .setProtectedHeader({ alg: 'EdDSA', iss: 'data.civitai.com', kid } as never)
+      .sign(keys.privateKey);
+
+  beforeEach(() => {
+    envMock.set({ FEATURE_PAGES_ERASE_JWKS_URL: JWKS_URL, FEATURE_PAGES_ERASE_KIDS: [KID] });
+    // The platform's key set, served at the configured URL only.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url !== JWKS_URL) throw new Error(`unexpected fetch ${url}`);
+        return new Response(JSON.stringify(jwks), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
+  });
+
+  it('records a signed erasure, answers a repeat the same, and refuses the rest by class', async () => {
+    const c = (await seed('mine')).comment.sourceId;
+    const jws = await sign();
+    expect(await call('POST', { jws })).toEqual({
+      status: 200,
+      payload: { userId: AUTHOR, recorded: 'new' },
+    });
+    expect((await mirrorRow(c)).pushedState).toBe('erased');
+    expect(await call('POST', { jws })).toEqual({
+      status: 200,
+      payload: { userId: AUTHOR, recorded: 'existing' },
+    });
+    expect(await call('POST', { token: jws })).toEqual({
+      status: 400,
+      payload: { error: 'malformed' },
+    });
+    expect(await call('POST', { jws: await sign({}, 'other-kid') })).toEqual({
+      status: 401,
+      payload: { error: 'unknown_kid' },
+    });
+    expect(await call('POST', { jws: await sign({ userId: OTHER, kind: 'other' }) })).toEqual({
+      status: 401,
+      payload: { error: 'wrong_kind' },
+    });
+    expect(await erasure(OTHER)).toBeUndefined();
+  });
+
+  it('405 for another method, 503 while braked or unconfigured', async () => {
+    expect((await call('GET')).status).toBe(405);
+    const jws = await sign();
+    flags.erase = false;
+    expect(await call('POST', { jws })).toEqual({ status: 503, payload: { error: 'disabled' } });
+    flags.erase = true;
+    envMock.set({ FEATURE_PAGES_ERASE_KIDS: [] });
+    expect(await call('POST', { jws })).toEqual({
+      status: 503,
+      payload: { error: 'not_configured' },
+    });
+    expect(await erasure(AUTHOR)).toBeUndefined();
+  });
+
+  it('503 rate_capped past the hourly cap', async () => {
+    envMock.set({ FEATURE_PAGES_ERASE_HOURLY_CAP: 1 });
+    await record(OTHER);
+    expect(await call('POST', { jws: await sign() })).toEqual({
+      status: 503,
+      payload: { error: 'rate_capped' },
+    });
+  });
+});
+
+describe('the scan clear', () => {
+  const cleared = async (id: number) => {
+    const row = await mirrorRow(id);
+    return row.scanClearVersion === row.version;
+  };
+  const outcome = (scam: boolean, labels = scam ? ['scam'] : []) => ({
+    scam: { detected: scam, reason: 'r' },
+    csam: { detected: false, reason: 'r' },
+    triggeredLabels: labels,
+    nsfwLevel: null,
+  });
+  /** A verdict's apply through the CommentV3 adapter, after its verdict row is written. */
+  const apply = async (
+    entityId: number,
+    {
+      scam = false,
+      noSubject = false,
+      labels,
+    }: { scam?: boolean; noSubject?: boolean; labels?: string[] } = {}
+  ) => {
+    const { scamModerationAdapters } = await import('~/server/services/text-scan/scam.adapter');
+    const { getTextScanProfile } = await import('~/server/services/text-scan/profiles');
+    const subject = (await getTextScanProfile('CommentV3')!.load([entityId])).get(entityId);
+    return scamModerationAdapters.CommentV3.applyTextScan!({
+      entityId,
+      workflowId: `wf-${entityId}`,
+      outcome: outcome(scam, labels),
+      subject: noSubject ? undefined : subject,
+      textHash: 'h',
+    } as never);
+  };
+  const verdict = async (id: number, labels: string[] = []) => {
+    const { currentScanContentHashes } = await import('~/server/services/text-scan/submit');
+    const hash = (await currentScanContentHashes('CommentV3', [id])).get(id)!;
+    await q(
+      `INSERT INTO "EntityModeration"("entityType", "entityId", status, "contentHash", "triggeredLabels")
+       VALUES ('CommentV3', $1, 'Succeeded', $2, $3)
+       ON CONFLICT ("entityType", "entityId") DO UPDATE SET status = 'Succeeded',
+         "contentHash" = EXCLUDED."contentHash", "triggeredLabels" = EXCLUDED."triggeredLabels"`,
+      [id, hash, labels]
+    );
+    return hash;
+  };
+
+  it("a clean verdict's apply clears the text version; a flagged one does not", async () => {
+    const clean = (await seed('fine', { scanned: false })).comment.sourceId;
+    const flagged = (await seed('a scam link', { scanned: false })).comment.sourceId;
+    await verdict(clean);
+    await verdict(flagged, ['scam']);
+    dbMock.dbWrite.textScanHold.create.mockResolvedValue({ id: 1 } as never);
+    await apply(clean);
+    await apply(flagged, { scam: true });
+    expect(await cleared(clean)).toBe(true);
+    expect(await cleared(flagged)).toBe(false);
+  });
+
+  it('no clear when an apply step fails', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    // The stored verdict reads clean, so only the failed step can hold the clear back.
+    await verdict(id);
+    // With no subject the scam action throws: the apply fails, to be retried. No triggered label,
+    // so nothing but the failure holds the clear back.
+    await expect(apply(id, { scam: true, noSubject: true, labels: [] })).rejects.toThrow();
+    expect(await cleared(id)).toBe(false);
+  });
+
+  it('no clear with no current hash (scanning not active), even over a clean verdict row', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    await verdict(id);
+    flags.textScan = false;
+    await mirror.clearFpScanAfterVerdict(id);
+    expect(await cleared(id)).toBe(false);
+  });
+
+  it('no clear for an author out of standing', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    await verdict(id);
+    await q(`UPDATE "User" SET "bannedAt" = now() WHERE id = $1`, [AUTHOR]);
+    await mirror.clearFpScanAfterVerdict(id);
+    expect(await cleared(id)).toBe(false);
+  });
+
+  it('an edit between the version read and the write leaves it uncleared', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    const hash = await verdict(id);
+    const version = (await readFpMirrorVersion(kysely(), id))!;
+    await q(`UPDATE "FeaturePageCommentMirror" SET version = version + 1 WHERE "commentId" = $1`, [
+      id,
+    ]);
+    expect(await clearFpScans(kysely(), [{ commentId: id, version, hash }])).toEqual([]);
+    expect((await mirrorRow(id)).scanClearVersion).toBeNull();
+  });
+
+  it('the sweep clears one the verdict path missed, and counts it late past 30 minutes', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    await verdict(id);
+    await q(`UPDATE "CommentV3" SET "updatedAt" = now() - interval '31 minutes' WHERE id = $1`, [
+      id,
+    ]);
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET "contentAt" = now() - interval '31 minutes' WHERE "commentId" = $1`,
+      [id]
+    );
+    expect(await mirror.runFpSweep()).toMatchObject({ cleared: 1, clearedLate: 1 });
+    expect(await cleared(id)).toBe(true);
+    expect(await mirror.runFpSweep()).toMatchObject({ cleared: 0, clearedLate: 0 });
+  });
+});

@@ -75,7 +75,8 @@ const holdThenScam = (entityType: ScamEntityType) =>
 /**
  * CommentV3 also hides a flagged Feature Pages comment (other comments keep the site's rules). The
  * hide runs whether the csam hold write or the scam action fails; the scam action still waits on
- * the hold write, and any failure still fails the apply so it is retried.
+ * the hold write, and any failure still fails the apply so it is retried. Once every step applied,
+ * a Feature Pages comment whose text scanned clean is recorded as cleared; that step never throws.
  */
 async function applyCommentV3TextScan(args: ApplyArgs) {
   const steps = [() => holdThenScam('CommentV3')(args)];
@@ -90,6 +91,11 @@ async function applyCommentV3TextScan(args: ApplyArgs) {
     (r): r is PromiseRejectedResult => r.status === 'rejected'
   );
   if (failed) throw failed.reason;
+  if (args.outcome.triggeredLabels.length) return;
+  const { clearFpScanAfterVerdict } = await import(
+    '~/server/services/feature-pages/mirror.service'
+  );
+  await clearFpScanAfterVerdict(args.entityId);
 }
 
 export const scamModerationAdapters = Object.fromEntries(

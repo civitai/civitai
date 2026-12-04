@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import {
   clearFpRestricted,
+  clearFpScans,
   countFpOverduePushes,
   countFpOverdueRestrictions,
   countFpStuckRows,
@@ -23,6 +24,7 @@ import {
   readFpMirrorFacts,
   readFpTextScan,
   readFpMirrorFactsPage,
+  readFpMirrorVersion,
   readFpRunbookCounts,
   readFpScanCandidates,
   recordFpPush,
@@ -36,6 +38,7 @@ import { kyselyWrite } from '~/server/db/kyselyDb';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
+import { isMissingColumnError } from '~/server/services/blocks/missing-table-error';
 import {
   afterCommentsV3Deleted,
   deleteCommentsV3,
@@ -724,6 +727,55 @@ async function currentTextScan(commentId: number) {
   return readFpTextScan(kyselyWrite, commentId, hash);
 }
 
+/**
+ * Records the comment's current text as cleared when its finished scan is clean, after a verdict is
+ * applied. Never throws: a failure here must not fail the verdict, and the sweep catches what it
+ * misses. No current hash (scanning not active for it) is no clear.
+ */
+export async function clearFpScanAfterVerdict(commentId: number) {
+  try {
+    const version = await readFpMirrorVersion(kyselyWrite, commentId);
+    if (version === undefined) return;
+    // Hashed outside any lock; the version bound in the update refuses an edit since this read.
+    const hash = (await currentScanContentHashes('CommentV3', [commentId])).get(commentId);
+    if (!hash) return;
+    await clearFpScans(kyselyWrite, [{ commentId, version, hash }]);
+  } catch (error) {
+    if (isMissingColumnError(error))
+      return log('warning', 'scan clear skipped: column not migrated', { commentId });
+    log('error', 'scan clear failed', { commentId, error: (error as Error).message });
+  }
+}
+
+/**
+ * The sweep's backstop for clears the verdict path missed: candidates whose current text has a
+ * finished verdict. `late` counts those cleared past the alert window.
+ */
+async function clearMissedFpScans(
+  candidates: {
+    commentId: number;
+    version: number;
+    scanStatus: string | null;
+    scanContentHash: string | null;
+  }[],
+  hashes: Map<number, string>
+) {
+  const items = candidates.flatMap((c) => {
+    const hash = hashes.get(c.commentId);
+    return hash && finishedFor(c.scanStatus, c.scanContentHash, hash)
+      ? [{ commentId: c.commentId, version: c.version, hash }]
+      : [];
+  });
+  try {
+    const cleared = await clearFpScans(kyselyWrite, items);
+    return { cleared: cleared.length, clearedLate: cleared.filter((c) => c.late).length };
+  } catch (error) {
+    if (!isMissingColumnError(error)) throw error;
+    log('warning', 'scan clear skipped: column not migrated', { job: 'sweep' });
+    return { cleared: 0, clearedLate: 0 };
+  }
+}
+
 /** What the frame shows: shown on civitai, and pushed to the platform as shown. */
 export async function isFpCommentShown(commentId: number) {
   const [row] = await readFpMirrorFacts(kyselyWrite, [commentId]);
@@ -800,9 +852,11 @@ export async function runFpMirror() {
 
 /**
  * The sweep (not behind the mirror flag): re-queues the scans of live rows with no verdict for
- * their current text, and logs what the alerts watch.
+ * their current text, clears the clean ones the verdict path missed, and logs what the alerts
+ * watch. `backfill`: a late clear is expected, not an alert. `wrapped`: the cursor is back at the
+ * first row.
  */
-export async function runFpSweep() {
+export async function runFpSweep({ backfill = false }: { backfill?: boolean } = {}) {
   if (!(await fpMirrorTableExists(kyselyWrite))) return notMigrated('sweep');
   const after = (await dbKV.get<number>(SWEEP_CURSOR_KEY, 0)) ?? 0;
   const candidates = await readFpScanCandidates(kyselyWrite, {
@@ -813,14 +867,14 @@ export async function runFpSweep() {
   });
   const settled = candidates.filter((c) => c.settled);
   // Past the last settled row, the next sweep starts again from the first.
-  await dbKV.set(
-    SWEEP_CURSOR_KEY,
-    settled.length && candidates.length >= SWEEP_LIMIT ? settled[settled.length - 1].commentId : 0
-  );
+  const cursor =
+    settled.length && candidates.length >= SWEEP_LIMIT ? settled[settled.length - 1].commentId : 0;
+  await dbKV.set(SWEEP_CURSOR_KEY, cursor);
   const hashes = await currentScanContentHashes(
     'CommentV3',
     candidates.map((c) => c.commentId)
   );
+  const { cleared, clearedLate } = await clearMissedFpScans(candidates, hashes);
   let requeued = 0;
   let unscanned = 0;
   let capped = 0;
@@ -853,6 +907,8 @@ export async function runFpSweep() {
   ]);
   const counts = {
     requeued,
+    cleared,
+    clearedLate,
     unscanned,
     capped,
     overdue,
@@ -862,11 +918,15 @@ export async function runFpSweep() {
     subjectWaitMinutes: subjects.oldestMinutes,
   };
   log(
-    restrictionsOverdue || subjects.oldestMinutes > SUBJECT_WAIT_ALERT_MINUTES ? 'error' : 'info',
+    restrictionsOverdue ||
+      subjects.oldestMinutes > SUBJECT_WAIT_ALERT_MINUTES ||
+      (clearedLate && !backfill)
+      ? 'error'
+      : 'info',
     'heartbeat',
     { job: 'sweep', ...counts }
   );
-  return counts;
+  return { ...counts, wrapped: cursor === 0 };
 }
 
 /** What the readback says the platform shows for one urn. */
