@@ -107,6 +107,7 @@ import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
   canViewImageMedia,
+  credentialViewer,
   keepCrawlerAnswerOutOfEdgeCache,
   viewerCanSeeImageMedia,
   withoutMedia,
@@ -1265,7 +1266,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       getImage({
         ...input,
         userId: ownerViewerId,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
         music: !!ctx.features?.music,
@@ -1398,7 +1399,7 @@ export const getImageStatsHandler = async ({
   try {
     const { stats, visibleSignedOut } = await getImageStats({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,
@@ -1424,7 +1425,7 @@ export const getImageResourcesHandler = async ({
   try {
     const { resources, visibleSignedOut, variesBySignIn } = await getImageResources({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,

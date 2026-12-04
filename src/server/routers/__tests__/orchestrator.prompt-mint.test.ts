@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import type * as ImageService from '~/server/services/image.service';
 import type * as UserService from '~/server/services/user.service';
 
@@ -39,6 +40,8 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import { getImage } from '~/server/services/image.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { constants } from '~/server/common/constants';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
 // answers this file's `$queryRaw` fakes give, without counting as `$queryRaw` calls (answerLike).
@@ -54,10 +57,11 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 const OWNER = 10;
 const VIEWER = 20;
 
-const caller = (userId = VIEWER, credential: object = {}) =>
+const caller = (userId = VIEWER, credential: object = {}, isModerator = false) =>
   orchestratorRouter.createCaller({
     user: {
       id: userId,
+      isModerator,
       onboarding: OnboardingSteps.Buzz,
       emailVerified: new Date('2020-01-01'),
       muted: false,
@@ -123,6 +127,8 @@ beforeAll(async () => {
     ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  // What a moderator's view withholds (`moderatorWithheldSql`).
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
     async (first: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) =>
@@ -246,11 +252,17 @@ describe('orchestrator.mintPromptProvenance', () => {
 describe("orchestrator.mintRemixProvenance on the owner's unpublished image", () => {
   // The full image read stands in as its visibility check, run for real against this database,
   // so the viewer the procedure passes decides the answer.
-  const mintRemix = (credential: object) => {
+  const mintRemix = (
+    credential: object,
+    viewer: { id: number; isModerator?: boolean } = { id: OWNER }
+  ) => {
     vi.mocked(getOrchestratorToken).mockResolvedValueOnce('token');
-    vi.mocked(getImage).mockImplementationOnce((async (args: { id: number; userId?: number }) =>
-      assertImageVisibleToViewer({ id: args.id, userId: args.userId })) as never);
-    return caller(OWNER, credential)
+    vi.mocked(getImage).mockImplementationOnce((async (args: {
+      id: number;
+      userId?: number;
+      isModerator?: boolean;
+    }) => assertImageVisibleToViewer(args)) as never);
+    return caller(viewer.id, credential, viewer.isModerator)
       .mintRemixProvenance({ imageId: 1 })
       .then(
         (result) => ({ ok: true as const, token: result.provenance }),
@@ -272,5 +284,15 @@ describe("orchestrator.mintRemixProvenance on the owner's unpublished image", ()
       ok: false,
       code: 'NOT_FOUND',
     });
+  });
+
+  // The system account's scoped key is the one key `withModeratorRightsFor` leaves the role on.
+  it('mints for a moderator on a session, and not on a scoped AI-services key', async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    const scoped = { ...key, tokenScope: TokenScope.AIServicesRead };
+    expect(withModeratorRightsFor(systemMod, scoped)?.isModerator).toBe(true);
+    await seed({ post: { '"publishedAt"': 'NULL' } });
+    expect((await mintRemix({}, systemMod)).ok).toBe(true);
+    expect(await mintRemix(scoped, systemMod)).toEqual({ ok: false, code: 'NOT_FOUND' });
   });
 });

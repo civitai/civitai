@@ -42,6 +42,8 @@ import { amIBlockedByUser } from '~/server/services/user.service';
 import { getImageGenerationFields } from '@civitai/db-queries/image';
 import { kyselyRead } from '~/server/db/kyselyDb';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { constants } from '~/server/common/constants';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 
 // assertImageVisibleToViewer reads through Kysely, not Prisma's `$queryRaw`. Its statements get the
 // answers this file's `$queryRaw` fakes give, without counting as `$queryRaw` calls (answerLike).
@@ -241,6 +243,23 @@ describe('getImageGenerationData visibility', () => {
     await seed({});
     expect(await sees(ANON)).toBe(true);
     expect(await sees(OTHER)).toBe(true);
+  });
+
+  // The system account's scoped key is the one key `withModeratorRightsFor` leaves the role on.
+  it('serves a held image to a moderator on a session, and not on a scoped key', async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    expect(
+      withModeratorRightsFor(systemMod, {
+        apiKeyId: 9,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 9 },
+        tokenScope: TokenScope.ModelsRead,
+      })?.isModerator
+    ).toBe(true);
+    await seed({ image: { '"needsReview"': `'minor'` } });
+    const viewer = { userId: systemMod.id, isModerator: true };
+    expect(await sees(viewer)).toBe(true);
+    expect(await sees(viewer, { scopedToken: true })).toBe(false);
   });
 
   it('serves a postless image only to its owner unless something shows it publicly', async () => {

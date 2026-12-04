@@ -148,6 +148,7 @@ import {
   isReviewImageBlockedForViewer,
 } from '~/server/services/image-visibility.service';
 import {
+  actsAsModerator,
   type MediaViewer,
   viewerCanSeeImageMedia,
   viewerCanSeeSourceMedia,
@@ -8395,7 +8396,7 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
   const visible = await assertImageVisibleToViewer({
     id,
     userId: ownerOrModeratorViewer(viewer)?.id,
-    isModerator: viewer.user?.isModerator,
+    isModerator: actsAsModerator(viewer),
     music: canSeeSongs(viewer.user ?? undefined),
     ownerSeesHeld: isSessionOrFullUserKey(viewer),
   });

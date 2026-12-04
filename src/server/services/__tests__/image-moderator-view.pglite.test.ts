@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import type { Prisma } from '@prisma/client';
+import type * as FliptClient from '~/server/flipt/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
@@ -32,6 +33,13 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
     answerLike(dbMock.dbWrite.$queryRaw)
   );
 });
+
+// `image.getStats` reads nothing while `image-metrics-ssr-guard` is off; every other flag answers as unset.
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFliptSync: (flag: string) => (flag === 'image-metrics-ssr-guard' ? true : null),
+  getFliptClientSync: () => ({}),
+}));
 
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { imageRouter } from '~/server/routers/image.router';
@@ -283,11 +291,30 @@ const SCOPED_KEY: Credential = {
 const modCtx = (credential: Credential) =>
   ({ user: withModeratorRightsFor(SYSTEM_MOD, credential), features: {}, ...credential } as never);
 
+const modImageCaller = (credential: Credential) =>
+  imageRouter.createCaller({
+    ...(modCtx(credential) as object),
+    acceptableOrigin: true,
+    req: { headers: {} },
+    res: { setHeader: () => undefined },
+    cache: { edgeTTL: 0 },
+    track: { action: vi.fn(() => Promise.resolve(true)) },
+  } as never);
+
 describe.each([
   [
     'the image comment thread',
     async (credential: Credential) =>
       commentSurfaces.image.assertVisible?.(IMAGE, modCtx(credential)),
+  ],
+  ['image.get', (credential: Credential) => modImageCaller(credential).get({ id: IMAGE })],
+  [
+    'image.getStats',
+    (credential: Credential) => modImageCaller(credential).getStats({ id: IMAGE }),
+  ],
+  [
+    'image.getResources',
+    (credential: Credential) => modImageCaller(credential).getResources({ id: IMAGE }),
   ],
   [
     'an image reaction',
