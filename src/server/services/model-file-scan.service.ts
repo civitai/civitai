@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import type { WorkflowEvent } from '@civitai/orchestration-client';
 import { getWorkflow } from '@civitai/orchestration-client';
 import type { NextApiRequest } from 'next';
@@ -196,6 +197,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
         select: {
           modelId: true,
           baseModel: true,
+          flags: true,
           model: { select: { userId: true, status: true, meta: true, type: true } },
         },
       },
@@ -448,11 +450,23 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // refuses to delete primary weights (replaceFileId guard), so we can't reclaim them
   // here; the client prevents that case before upload.
   const sha256 = outcome.hashes?.SHA256;
-  if (
-    sha256 &&
+  const dedupeCandidate =
+    !!sha256 &&
     file.modelVersion?.model?.userId !== constants.system.officialUserId &&
-    !primaryModelFileTypes.includes(file.type as ModelFileType)
-  ) {
+    !primaryModelFileTypes.includes(file.type as ModelFileType);
+  // Storage housekeeping, not a safety remedy: the lock keeps the version's files.
+  if (dedupeCandidate && isWeightsLocked(file.modelVersion?.flags ?? 0)) {
+    logToAxiom(
+      {
+        type: 'info',
+        name: 'official-dedupe-skipped-locked',
+        message: 'skipped the official-match dedupe for a file on a weights-locked version',
+        fileId,
+        modelVersionId: file.modelVersionId,
+      },
+      'webhooks'
+    );
+  } else if (sha256 && dedupeCandidate) {
     try {
       const match = await findOfficialFileByHash({ sha256 });
       if (match) {

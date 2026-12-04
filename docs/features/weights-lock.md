@@ -19,7 +19,9 @@ can download them, the owner and moderators included.
 - The owner can't delete the locked version, the model that holds it, or one of its files. Merging
   it, replacing one of its files, moving a training checkpoint into it, and attaching one of its
   files' urls to another version are refused for everyone until a moderator unlocks it. The owner
-  also can't swap one of its component files for a linked component, which queues the file for purge.
+  also can't swap one of its component files for a linked component, which queues the file for purge,
+  and the two automatic swaps of a copy of an official file (the hourly dedupe job and the post-scan
+  check) skip it.
 - The old-drafts cleanup keeps a model that holds a locked version, the training-data purge skips
   its training data, and the Studio dataset archiver doesn't copy its dataset.
 - The lock never blocks a moderation remedy: a moderator's delete, permanent delete, unpublish and

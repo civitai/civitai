@@ -186,6 +186,7 @@ import {
 import { ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { findOfficialFileByHash } from '~/server/services/model-file.service';
 import { addLinkedComponent } from '~/server/services/model-version.service';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { constants } from '~/server/common/constants';
 
 // Every hash writer runs through normalizeScanHashes, which DERIVES rows (SHA256_12 from SHA256,
@@ -2593,6 +2594,33 @@ describe('model-file-scan.service', () => {
           isModerator: true,
         })
       );
+    });
+
+    it('🔴 leaves a file on a weights-locked version alone', async () => {
+      mockDbWrite.modelFile.findUnique.mockResolvedValue({
+        id: 504,
+        type: 'VAE',
+        modelVersionId: 14,
+        modelVersion: { modelId: 5, flags: ModelVersionFlag.WeightsLocked, model: { userId: 999 } },
+      });
+      vi.mocked(findOfficialFileByHash).mockResolvedValue({
+        versionId: 42,
+        fileId: 900,
+        modelId: 7,
+        modelName: 'Boogu VAE',
+        versionName: 'v1',
+        fileName: 'boogu.vae.safetensors',
+        sizeKB: 300_000,
+        componentType: 'VAE',
+      });
+
+      await applyScanOutcome({
+        fileId: 504,
+        hashes: { SHA256: 'abc' },
+        virusScan: { result: ScanResultCode.Success, message: null },
+      });
+
+      expect(addLinkedComponent).not.toHaveBeenCalled();
     });
 
     it('does nothing when the uploader IS official', async () => {
