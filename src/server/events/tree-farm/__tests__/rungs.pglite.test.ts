@@ -47,7 +47,7 @@ const SCHEMA = `
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'BadgeCosmetic',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
     source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
@@ -272,8 +272,8 @@ describe('only the next milestone leaves the server in full', () => {
       [SECOND.id, AT[1], false],
     ]);
     expect(goal.lockedMilestones).toEqual([
-      { id: garland.id, name: garland.cosmeticName, type: 'BadgeCosmetic' },
-      { id: frame.id, name: frame.cosmeticName, type: 'BadgeCosmetic' },
+      { id: garland.id, name: garland.cosmeticName, type: 'Badge' },
+      { id: frame.id, name: frame.cosmeticName, type: 'Badge' },
       { id: background.id, name: background.cosmeticName, type: 'ProfileBackground' },
       { id: lastBadge.id, name: lastBadge.cosmeticName, type: null },
     ]);
