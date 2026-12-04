@@ -226,7 +226,13 @@ import {
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { flagImagesOnRestrictedVersions } from '~/server/services/restricted-images.service';
-import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  hasCompleteSfwFace,
+  type ModelFaceSite,
+  showsSfwFace,
+  withServedModelNames,
+} from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 
 export const getModelVersionRunStrategies = async ({
   modelVersionId,
@@ -253,14 +259,15 @@ export const getVersionById = async <TSelect extends Prisma.ModelVersionSelect>(
 export const getVersionsByIds = async ({
   ids,
   browsingLevel,
+  site,
   viewer,
 }: {
   ids: number[];
   browsingLevel?: number;
+  site: ModelFaceSite;
   viewer: Parameters<typeof filterViewableModelVersions>[1];
 }) => {
   if (ids.length === 0) return [];
-  const showSfwFace = showsSfwFace(browsingLevel);
 
   const results = await dbRead.modelVersion.findMany({
     where: { id: { in: ids } },
@@ -273,7 +280,6 @@ export const getVersionsByIds = async ({
           ...modelVersionVisibilitySelect.model.select,
           id: true,
           name: true,
-          sfwName: true,
           minor: true,
           sfwOnly: true,
         },
@@ -281,15 +287,21 @@ export const getVersionsByIds = async ({
     },
   });
 
-  return (await filterViewableModelVersions(results, viewer)).map((v) => ({
+  const versions = (await filterViewableModelVersions(results, viewer)).map((v) => ({
     id: v.id,
     name: v.name,
     baseModel: v.baseModel,
     modelId: v.model.id,
-    modelName: resolveModelFace(v.model, showSfwFace).name,
+    modelName: v.model.name,
     minor: v.model.minor,
     sfwOnly: v.model.sfwOnly,
   }));
+  const served = await getServedModelNames(
+    versions.map((v) => v.modelId),
+    site,
+    showsSfwFace(browsingLevel)
+  );
+  return withServedModelNames(versions, served, { id: 'id', name: 'name' });
 };
 
 export const getDefaultModelVersion = async ({

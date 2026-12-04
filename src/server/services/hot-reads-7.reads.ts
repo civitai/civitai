@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
@@ -39,7 +39,8 @@ export async function readModelFacesViaKysely(
   ids: number[]
 ): Promise<Awaited<ReturnType<typeof readModelFacesViaPrisma>>> {
   if (!ids.length) return [];
-  return listModelFaces(db, ids);
+  const models = await listModelFaces(db, ids);
+  return models.map((model) => ({ ...model, meta: model.meta as Prisma.JsonValue }));
 }
 
 // A set of posts' model versions (the post-version cache's lookup, model.service.ts).

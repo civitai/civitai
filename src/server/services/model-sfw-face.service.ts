@@ -66,7 +66,11 @@ export async function getServedModelNames(
   site: ModelFaceSite,
   showSfwFace: boolean
 ): Promise<ServedModelNames> {
-  const served: ServedModelNames = { models: new Map(), versions: new Map(), neutral: new Set() };
+  const served = {
+    models: new Map<number, string>(),
+    versions: new Map<number, string>(),
+    neutral: new Set<number>(),
+  };
   const ids = [...new Set(modelIds)];
   // On .red a viewer browsing mature content gets every model's stored names.
   if (!ids.length || (site === 'red' && !showSfwFace)) return served;

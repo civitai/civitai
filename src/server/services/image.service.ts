@@ -5294,7 +5294,7 @@ export const getImageResources = async ({
     ownerSeesHeld,
   });
   const resources = await dbRead.$queryRaw<
-    (ImageResourceHelperModel & { sfwName: string | null })[]
+    (ImageResourceHelperModel & { sfwName: string | null; modelNsfw: boolean })[]
   >`
     SELECT
       irh."imageId",
@@ -5315,7 +5315,8 @@ export const getImageResources = async ({
       irh."modelType",
       irh."modelVersionBaseModel",
       irh."detected",
-      m."sfwName"
+      m."sfwName",
+      m."nsfw" AS "modelNsfw"
     FROM
       "ImageResourceHelper" irh
     JOIN "Model" m ON m.id = irh."modelId" AND m."status" = 'Published'

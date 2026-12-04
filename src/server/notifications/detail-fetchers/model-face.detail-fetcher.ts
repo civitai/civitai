@@ -39,7 +39,7 @@ export const modelFaceDetailFetcher = createDetailFetcher({
       const modelId = n.details.modelId as number;
       const modelName = served.models.get(modelId);
       if (!modelName) continue;
-      const details = { ...n.details, modelName };
+      const details: Record<string, unknown> = { ...n.details, modelName };
       const versionId = (details.versionId ?? details.modelVersionId) as number | undefined;
       for (const key of ['versionName', 'modelVersionName'] as const)
         if (typeof details[key] === 'string')

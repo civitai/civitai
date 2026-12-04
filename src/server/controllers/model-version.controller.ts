@@ -189,6 +189,7 @@ export const getVersionsByIdsHandler = ({
   getVersionsByIds({
     ...input,
     browsingLevel: getRequestBrowsingLevel(ctx),
+    site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     viewer: ownerOrModeratorViewer(ctx),
   });
 
