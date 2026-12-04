@@ -115,7 +115,7 @@ const handedBack = (reason: string) =>
     headers: { 'x-feed-go-served': 'node', 'x-feed-go-handback-reason': reason },
   });
 
-function dehydrated(ssg: ReturnType<ReturnType<typeof harness>['newSsg']>) {
+function dehydrated(ssg: { dehydrate: () => unknown }) {
   const state = superjson.deserialize(ssg.dehydrate() as never) as {
     queries: { dehydratedAt?: number; state: { dataUpdatedAt: number } }[];
   };
