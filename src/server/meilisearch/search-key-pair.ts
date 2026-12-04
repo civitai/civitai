@@ -95,8 +95,9 @@ export class SearchKeyPair {
    * no status when no response came. A 2xx, or a 4xx other than `invalid_api_key`, says the backend
    * knows the key, and the pair switches to it. A 5xx or no response says nothing about the key. Both
    * refused means the refusal was not about which key (a key that lacks the permission is refused
-   * with the same code), so the pair stays as it is and says so once, as `verify` does: not again
-   * until a key is accepted.
+   * with the same code), so the pair stays as it is and logs "Search backend refused both keys". It
+   * logs that once: `verify` shares the same once-flag, and only a key being accepted re-arms it (an
+   * accepted resend here, `accepted` on a first send, or a probe that answers 'ok').
    */
   resent(key: string, status: number | undefined, code: unknown) {
     if (key !== this.next && key !== this.current) return;
@@ -106,6 +107,16 @@ export class SearchKeyPair {
     } else if (status !== undefined && isInvalidApiKey(status, code)) {
       this.logBothRefused('request');
     }
+  }
+
+  /**
+   * A request sent with `key` on its first send was answered: the backend knows that key, so a later
+   * refusal of both keys is logged again. Re-arms that log only; it never switches the pair (the key
+   * sent first is the active one). Called on every request, so it only compares and assigns.
+   */
+  accepted(key: string | undefined) {
+    if (this.bothRefusedLogged && key !== undefined && (key === this.current || key === this.next))
+      this.bothRefusedLogged = false;
   }
 
   private logBothRefused(reason: 'request' | 'probe') {
@@ -124,7 +135,8 @@ export class SearchKeyPair {
    * Checks the active key with `probe`, at most once per SEARCH_KEY_VERIFY_INTERVAL_MS (with
    * `force`, SEARCH_KEY_FORCED_VERIFY_INTERVAL_MS), so a key the backend no longer knows is noticed
    * before it signs anything. Refused as unknown, the other key is probed and the pair switches to
-   * it if it is accepted. Both refused, the pair stays as it is and says so once. Callers that
+   * it if it is accepted. Both refused, the pair stays as it is and logs it once (the once-flag is
+   * shared with `resent`; an 'ok' probe re-arms it, as an accepted request does). Callers that
    * arrive while a check runs wait for it.
    */
   verify(

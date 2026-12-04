@@ -45,11 +45,11 @@ describe('SearchKeyPair.resent', () => {
     vi
       .mocked(logToAxiom)
       .mock.calls.filter(([entry]) => (entry as { type: string }).type === 'error');
-  const refusedBoth = (active: string) => ({
+  const refusedBoth = (active: string, reason = 'request') => ({
     type: 'error',
     name: 'search-key-pair',
     message: 'Search backend refused both keys',
-    payload: { pair: 'pair-a', active, reason: 'request' },
+    payload: { pair: 'pair-a', active, reason },
   });
 
   beforeEach(() => {
@@ -85,5 +85,36 @@ describe('SearchKeyPair.resent', () => {
     // Control: the same pair does report a double refusal, so the empty list above is not blind.
     keys.resent('old', 401, INVALID);
     expect(errors()).toEqual([[refusedBoth('next')]]);
+  });
+
+  it('a first send the backend accepts re-arms the log, with no resend in between', () => {
+    const keys = new SearchKeyPair('pair-a', 'old', 'new');
+    keys.resent('new', 401, INVALID);
+    // A key the pair does not hold proves nothing about the pair.
+    keys.accepted('stranger');
+    keys.accepted(undefined);
+    keys.resent('new', 403, INVALID);
+    expect(errors()).toEqual([[refusedBoth('current')]]);
+    // The backend takes the active key again: requests succeed on their first send.
+    keys.accepted('old');
+    expect(keys.key).toBe('old');
+    keys.resent('new', 401, INVALID);
+    expect(errors()).toEqual([[refusedBoth('current')], [refusedBoth('current')]]);
+    expect(vi.mocked(logToAxiom)).toHaveBeenCalledTimes(2);
+  });
+
+  it('the probe and the request path share one once-flag, and an ok probe re-arms both', async () => {
+    const keys = new SearchKeyPair('pair-a', 'old', 'new');
+    await keys.verify(backendKnowing(), { now: 0 });
+    // The probe already said so: the request path does not say it again.
+    keys.resent('new', 401, INVALID);
+    expect(errors()).toEqual([[refusedBoth('current', 'probe')]]);
+    // The active key is accepted by the next probe, so the next double refusal is logged.
+    await keys.verify(backendKnowing('old'), { now: SEARCH_KEY_VERIFY_INTERVAL_MS });
+    keys.resent('new', 401, INVALID);
+    expect(errors()).toEqual([
+      [refusedBoth('current', 'probe')],
+      [refusedBoth('current', 'request')],
+    ]);
   });
 });

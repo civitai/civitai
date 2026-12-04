@@ -177,7 +177,7 @@ const refusal = (error: unknown) => {
 /**
  * `httpClient` sending each request with the pair's active key. A request refused with
  * `invalid_api_key` is resent once with the other key (`SearchKeyPair`); every other error is
- * thrown as it came.
+ * thrown as it came. A first send that succeeds is reported with `accepted`.
  */
 export function withSearchKeyPair(httpClient: SearchHttpClient, keys: SearchKeyPair) {
   const send = (url: string, init: RequestInit, key: string | undefined) => {
@@ -188,7 +188,9 @@ export function withSearchKeyPair(httpClient: SearchHttpClient, keys: SearchKeyP
   return async function keyedSearchHttpClient(url: string, init: RequestInit = {}) {
     const key = keys.key;
     try {
-      return await send(url, init, key);
+      const answer = await send(url, init, key);
+      keys.accepted(key);
+      return answer;
     } catch (error) {
       const refused = refusal(error);
       const retry = refused && keys.retryKey(key, refused.status, refused.code);
