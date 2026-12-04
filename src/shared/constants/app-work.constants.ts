@@ -117,7 +117,10 @@ export function workResetConfirmMessage(app: string, version: string): string {
 export const WORK_RESET_CONFIRM_LABEL = 'Download and replace';
 /** The app also sleeps as a copy this one was not woken from: the reset will not touch either. */
 export const WORK_RESET_HAS_SLEEPING_COPY =
-  'This app also has a sleeping copy, which may hold work this one doesn’t. Nothing was changed: wake or delete it from the app switcher first.';
+  'This app also has a sleeping copy this one wasn’t woken from, which may hold work this one doesn’t, so nothing was changed.';
+/** The workspace changed between the export and the confirm (a reply still writing): stopped. */
+export const WORK_RESET_CHANGED =
+  'Your workspace changed while you were deciding, so nothing was deleted. Your download is from before the change; press again to replace it.';
 /** The sleeping apps could not be read before the reset: nothing was changed. */
 export const WORK_RESET_CHECK_FAILED =
   'Your sleeping apps couldn’t be checked, so nothing was changed. Try again.';

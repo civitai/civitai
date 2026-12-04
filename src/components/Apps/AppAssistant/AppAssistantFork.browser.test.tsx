@@ -945,6 +945,7 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
       .toEqual([
         'export',
         'save:tide-journal.zip',
+        'export',
         'remove:sbx-work00000011',
         'startWork',
         `seed:${WORK_SLUG}`,
@@ -985,6 +986,7 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
       .toEqual([
         'export',
         'save:tide-journal.zip',
+        'export',
         `forget:${WORK_SLUG}`,
         'remove:sbx-work00000011',
         'startWork',
@@ -1004,11 +1006,46 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
     await expect
       .element(page.getByTestId('app-work-reset-error'))
       .toHaveTextContent(
-        'This app also has a sleeping copy, which may hold work this one doesn’t. Nothing was changed: wake or delete it from the app switcher first.'
+        'This app also has a sleeping copy this one wasn’t woken from, which may hold work this one doesn’t, so nothing was changed.'
       );
     expect(m.events).toEqual([]);
     expect(m.deleteMine).not.toHaveBeenCalled();
     expect(m.removed).toEqual([]);
+  });
+
+  test('a lineage that names ANOTHER archive than the record holds stops the reset too', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
+    m.sleeping = [{ app: WORK_SLUG, sha256: 'e'.repeat(64) }];
+    m.sleepingListed = m.sleeping;
+    rememberLineage(null, 'sbx-work00000011', 'f'.repeat(64));
+    await mountWork(true);
+    await expect.element(drift()).toBeInTheDocument();
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await expect.element(page.getByTestId('app-work-reset-error')).toBeInTheDocument();
+    expect(m.events).toEqual([]);
+    expect(m.deleteMine).not.toHaveBeenCalled();
+    expect(m.removed).toEqual([]);
+  });
+
+  test('a workspace that changed while the confirm was open: nothing is deleted', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };
+    await mountWork();
+    await expect.element(drift()).toBeInTheDocument();
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await expect.element(confirmButton()).toBeInTheDocument();
+    // A reply writes to the workspace while the user reads the dialog.
+    exportFiles = { ...exportFiles, 'src/extra.ts': 'export const late = 1;\n' };
+    await userEvent.click(confirmButton());
+    await expect
+      .element(page.getByTestId('app-work-reset-error'))
+      .toHaveTextContent(
+        'Your workspace changed while you were deciding, so nothing was deleted. Your download is from before the change; press again to replace it.'
+      );
+    expect(m.events).toEqual(['export', 'save:tide-journal.zip', 'export']);
+    expect(m.removed).toEqual([]);
+    expect(m.workStarts).toEqual([]);
   });
 
   test('a download that fails stops the reset before anything is deleted', async () => {

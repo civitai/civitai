@@ -23,6 +23,7 @@ import {
   workLoadedPrompt,
   workNoticeText,
   workPausedNote,
+  WORK_RESET_CHANGED,
   WORK_RESET_CHECK_FAILED,
   WORK_RESET_EXPORT_FAILED,
   WORK_RESET_FAILED,
@@ -400,6 +401,7 @@ export function useAppWork({
    *      app's only real copy) stops the reset, as do records that cannot be read;
    *   2. the workspace is exported (a failure stops here);
    *   3. the user confirms, and the confirm click itself downloads the export as `<app>.zip`;
+   *      the workspace is exported again, and a source that moved meanwhile stops the reset;
    *   4. the record this copy was woken from, if any, is deleted (a failure stops here, the copy
    *      untouched), then the copy (a seeded create refuses an existing one);
    *   5. the version loads through the arrival's own decision, from fresh reads.
@@ -427,6 +429,21 @@ export function useAppWork({
           onConfirm: () => d.saveExport(blob, sandbox.app),
         });
         if (!confirmed) return;
+        // The download is the workspace as it was exported, before the user decided. A reply
+        // still writing to it meanwhile would make it older than what is about to be deleted:
+        // export again and stop, deleting nothing, if the source moved.
+        try {
+          const [before, after] = await Promise.all([
+            readExportedAppFiles(blob, sandbox.app).then((files) => sourceFingerprint(files)),
+            d
+              .exportApp(sandbox)
+              .then((again) => readExportedAppFiles(again, sandbox.app))
+              .then((files) => sourceFingerprint(files)),
+          ]);
+          if (before !== after) return setResetError(WORK_RESET_CHANGED);
+        } catch {
+          return setResetError(WORK_RESET_FAILED);
+        }
         if (record.kind === 'woken-from') {
           try {
             await d.forgetSleeping(sandbox.app, record.sha256);
