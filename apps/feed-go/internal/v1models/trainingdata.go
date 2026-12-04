@@ -41,7 +41,7 @@ var trainingDataListingSQL string
 // TRAINING_DATA_LISTING_RULES_VERSION (training-data-restricted.service.ts), which
 // feed-go-training-data-listing.parity.test.ts holds to the Node source it versions and to this
 // constant. Bump both when Node's decision changes, and port the change here in the same PR.
-const TrainingDataRulesVersion = 2
+const TrainingDataRulesVersion = 3
 
 // TrainingDataSQLHash is the rule set this build lists Training Data files by, as Node names its own
 // (trainingDataListingRulesId, header TrainingDataSQLHeader): the SHA-256 (hex) of
@@ -165,7 +165,8 @@ func trainingDataRowRefused(r map[string]any) bool {
 // trainingDataServableOnHost is trainingDataServableOnHost (src/shared/utils/training-data-visibility.ts)
 // over the row's `metadata -> 'nsfwLevel'` and `metadata -> 'fullyRated'` (jsonb, as JSON values):
 // any file on a red-capable host; elsewhere not one whose `fullyRated` is the boolean false, nor one
-// whose `nsfwLevel` is a number with a bit outside PG|PG-13 (`(level & ~sfwBrowsingLevelsFlag) === 0`,
+// whose `nsfwLevel` is a number with a bit outside PG|PG-13 (`!isAboveSfwLevel(level)`, whose bit test
+// `(level & ~sfwBrowsingLevelsFlag) !== 0` is in src/shared/constants/browsingLevel.constants.ts;
 // JS's 32-bit `&`). A level that is not a number is servable. A value of a type a jsonb read does not
 // produce falls back.
 func trainingDataServableOnHost(nsfwLevel, fullyRated any, redCapable bool) (bool, error) {
