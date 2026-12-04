@@ -50,15 +50,6 @@ describe.each<[string, () => SeqStore]>([
     expect(await g.accept('u', '5', 'r2')).toBe(false);
   });
 
-  it('refuses a seq that is not a decimal integer, without asking the store', async () => {
-    const g = new SeqGuard({
-      accept: async () => {
-        throw new Error('asked');
-      },
-    });
-    expect(await g.accept('u', '-1', 'r')).toBe(false);
-  });
-
   it('keeps each URN apart', async () => {
     const g = new SeqGuard(makeStore());
     expect(await g.accept('a', '5', 'r')).toBe(true);
@@ -66,10 +57,18 @@ describe.each<[string, () => SeqStore]>([
   });
 });
 
+it('SeqGuard refuses a seq that is not a decimal integer, without asking the store', async () => {
+  const g = new SeqGuard({
+    accept: async () => {
+      throw new Error('asked');
+    },
+  });
+  expect(await g.accept('u', '-1', 'r')).toBe(false);
+});
+
 describe('SeqGuard over the Postgres store, across restarts and pods', () => {
   it('a fresh guard over the same table still refuses the replayed lower seq', async () => {
     expect(await new SeqGuard(pgSeqStore(db)).accept('u', '7', 'r7')).toBe(true);
-    // A restart, or another pod: nothing carried over in process memory.
     const after = new SeqGuard(pgSeqStore(db));
     expect(await after.accept('u', '6', 'r6')).toBe(false);
     expect(await after.accept('u', '7', 'r-other')).toBe(false);
