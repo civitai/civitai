@@ -10,7 +10,6 @@ import { signalClient } from '~/utils/signal-client';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
-/** treeFarm2026 is on for everyone, not only testers: the event is launched. */
 export async function isTreeFarmLaunched() {
   const fliptKey = getFeatureFliptKey('treeFarm2026');
   return !!fliptKey && (await isFliptPublic(fliptKey));
@@ -43,7 +42,6 @@ const logSendError = (target: SignalMessages, error: unknown) =>
     payload: { target },
   });
 
-/** `placement` is the sticker listing's own view of the row, so the push shows what the listing does. */
 export function hungPush(hang: {
   treeId: number;
   ornaments: number;

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { constants } from '~/server/common/constants';
+import { SignalMessages } from '~/server/common/enums';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import {
   resetSteps as realSteps,
@@ -15,8 +16,11 @@ import {
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
-// The reset busts the line, which tells viewers over signals; answer that request here.
-vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 200 })));
+// The reset busts the line, which tells viewers over signals: the request is answered and kept here.
+const signalsSent = vi.fn<(url: string) => Promise<Response>>(
+  async () => new Response(null, { status: 200 })
+);
+vi.stubGlobal('fetch', signalsSent);
 
 /**
  * The reset before launch, on a real Postgres: what it selects, what it keeps, and the read-back
@@ -190,6 +194,7 @@ describe('resetTreeFarmPreview', () => {
   });
 
   it('a real run empties the open trees and unpublishes preview trees, keeping the ready buffer and live trees', async () => {
+    signalsSent.mockClear();
     const result = await resetTreeFarmPreview({
       moderatorId: MOD,
       dryRun: false,
@@ -197,6 +202,12 @@ describe('resetTreeFarmPreview', () => {
       steps: steps(),
     });
     expect(result.after?.unstampedTrees).toBe(0);
+    // Viewers on the line are told to re-read it.
+    await vi.waitFor(() =>
+      expect(signalsSent.mock.calls.map(([url]) => url)).toContainEqual(
+        expect.stringMatching(new RegExp(`/signals/${SignalMessages.TreeFarmLine}$`))
+      )
+    );
     expect(await rows(`SELECT id, status, "fullAt" FROM "EventTree" ORDER BY id`)).toEqual([
       { id: 1, status: 'shipped', fullAt: null },
       { id: 2, status: 'failed', fullAt: null },

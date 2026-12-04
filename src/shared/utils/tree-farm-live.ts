@@ -10,11 +10,7 @@ export const treeFarmLineTopic = (event: string, topicId: string) =>
     ? (`${SignalTopic.TreeFarm}:${event}:line` as const)
     : (`${SignalTopic.TreeFarm}:${event}:line:${topicId}` as const);
 
-/**
- * One ornament just hung: the placement exactly as the sticker listing shows it to anyone who did not
- * place it (no note text), and the tree's new fill. The note, the placer's name and the ornament's art
- * come from the hover card and the cosmetic reads, on demand.
- */
+/** One ornament just hung. The note, placer name and ornament art are not in the push; clients read them on demand. */
 export type TreeFarmHungPush = {
   event: string;
   treeId: number;
