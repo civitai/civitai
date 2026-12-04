@@ -430,11 +430,13 @@ export const imageRouter = router({
       const userId = ownerOrModeratorViewer(ctx)?.id;
       return { canAppeal: !!userId && (await canAppealOwnImage({ imageId: input.id, userId })) };
     }),
-  toggleImageFlag: moderatorProcedure
-    .input(toggleImageFlagSchema)
-    .mutation(({ input, ctx }) =>
-      toggleImageFlag({ ...input, csamReview: !!ctx.features?.csamReports })
-    ),
+  toggleImageFlag: moderatorProcedure.input(toggleImageFlagSchema).mutation(({ input, ctx }) =>
+    toggleImageFlag({
+      ...input,
+      csamReview: !!ctx.features?.csamReports,
+      moderatorId: ctx.user.id,
+    })
+  ),
   ownerFlagMinor: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)

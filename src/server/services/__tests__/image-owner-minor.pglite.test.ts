@@ -54,7 +54,7 @@ beforeEach(() => seed());
 const { ownerFlagImageMinor, requestImageMinorReview, getOwnerMinorReviewState } = await import(
   '~/server/services/image-owner-minor.service'
 );
-const { handleUnblockImages } = await import('~/server/services/image.service');
+const { handleUnblockImages, toggleImageFlag } = await import('~/server/services/image.service');
 
 const image = async () =>
   (
@@ -481,5 +481,20 @@ describe('an unblock out of the minor queue, end to end', () => {
     expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
       'BAD_REQUEST'
     );
+  });
+});
+
+describe("a moderator's minor toggle in the main app", () => {
+  it('logs the clear as a ruling, so the owner cannot send the image straight back', async () => {
+    await seed({ nsfwLevel: 8, minor: true });
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
+    await toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview: false, moderatorId: 5 });
+    expect(await log()).toEqual([{ userId: 5, activity: 'minor:false', details: null }]);
+    expect((await image()).minor).toBe(false);
+
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: false,
+    });
   });
 });

@@ -9442,7 +9442,8 @@ export const toggleImageFlag = async ({
   id,
   flag,
   csamReview,
-}: ToggleImageFlagInput & { csamReview: boolean }) => {
+  moderatorId,
+}: ToggleImageFlagInput & { csamReview: boolean; moderatorId: number }) => {
   // primary: the current value decides whether this toggle clears the flag.
   const image = await dbWrite.image.findUnique({
     where: { id },
@@ -9464,6 +9465,12 @@ export const toggleImageFlag = async ({
     if (clearing) await assertMayLoosenImages([id], { csamReview });
     throw throwNotFoundError();
   }
+  // A moderator's `minor:false` is a ruling on the flag: the owner minor cooldown reads it.
+  await trackModActivity(moderatorId, {
+    entityType: 'image',
+    entityId: id,
+    activity: `${flag}:${!clearing}`,
+  });
 
   return true;
 };
