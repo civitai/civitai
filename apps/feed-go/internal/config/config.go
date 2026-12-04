@@ -130,6 +130,11 @@ type Config struct {
 	// `model.getResourceSelect` on the public route (DESIGN.md §23). Off, every request there is the
 	// `resource-select-off` fallback, proxied to the Node app unchanged.
 	ResourceSelectServe bool
+	// ResourceSelectServeOfficialPin is FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN (default off): with
+	// ResourceSelectServe on, also serve the default browse's pinned first page, its official models
+	// read from Node's 60 s record cache (resourceselect.KeyOfficialPin; a miss is handed back). Off,
+	// that page is the `resource-select-official-pin` fallback.
+	ResourceSelectServeOfficialPin bool
 	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
 	// on the public route (DESIGN.md §24). Off, every request there is the `comment-section-off`
 	// fallback, proxied to the Node app unchanged.
@@ -925,6 +930,7 @@ func Load() (*Config, error) {
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
+		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),

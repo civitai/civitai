@@ -280,6 +280,7 @@ type Body = {
   downloadUrls: string[];
   isPromoted?: boolean;
   evictable?: boolean;
+  precision?: string | null;
 };
 
 async function run(
@@ -457,6 +458,35 @@ describe('GET /api/v1/model-versions/mini/[id] — isPromoted', () => {
     const { status, body } = await run([SAFETENSOR], {}, { isPromoted });
     expect(status).toBe(200);
     expect(body.isPromoted).toBe(isPromoted);
+  });
+});
+
+describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
+  it.each<[string, unknown, string | null]>([
+    ['the stored summary', { version: 1, precision: 'bf16' }, 'bf16'],
+    ['no stored summary', null, null],
+    ['a file the fill could not read', { version: 1, error: 'unsupported format' }, null],
+    [
+      'a file waiting to be read again',
+      { version: 1, error: 'not read yet', retryable: true, attempts: 0, retryAt: '2026-12-01' },
+      null,
+    ],
+    ['a summary stored under another version', { version: 2, precision: 'bf16' }, null],
+  ])('reports the precision from %s', async (_case, tensorSummary, expected) => {
+    const { status, body } = await run([{ ...SAFETENSOR, tensorSummary }]);
+    expect(status).toBe(200);
+    expect(body.precision).toBe(expected);
+  });
+
+  it('reports none for an epoch download, whose bytes the summary does not describe', async () => {
+    const { status, body } = await run(
+      [{ ...TRAINING_FILE, tensorSummary: { version: 1, precision: 'bf16' } }],
+      {},
+      { availability: 'Private' }
+    );
+    expect(status).toBe(200);
+    expect(body.downloadUrls[0]).toContain('/jobs/');
+    expect(body.precision).toBeNull();
   });
 });
 

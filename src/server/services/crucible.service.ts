@@ -96,10 +96,12 @@ import {
   CRUCIBLE_MAX_VOTES_PER_JUDGE_PER_ENTRY,
   CRUCIBLE_MODERATOR_RUNNING_FIELDS,
   CRUCIBLE_TAKEDOWN_CREATOR_FUNDS,
+  canChooseStartingImageMode,
   crucibleRankingsAreFinal,
   crucibleSupportsVideoSettings,
   hasCrucibleStarted,
   isCustomPrizeDistribution,
+  STARTING_IMAGE_ENFORCE_MOD_ONLY,
 } from '~/shared/constants/crucible.constants';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import { asOrdinal, formatDuration } from '~/utils/number-helpers';
@@ -698,6 +700,11 @@ export const createCrucible = async ({
   await assertRequiredModelsMakeContentType(allowedResources ?? [], contentType ?? MediaType.image);
   assertBaseModelsMakeContentType(allowedBaseModels, contentType ?? MediaType.image);
   await assertRequiredModelsAllowContentLevel(allowedResources ?? [], nsfwLevel);
+  if (
+    startingImages?.length &&
+    !canChooseStartingImageMode(startingImageMode, { isModerator, currentMode: null })
+  )
+    throw throwBadRequestError(STARTING_IMAGE_ENFORCE_MOD_ONLY);
 
   const now = new Date();
   const isScheduled = !!requestedStartAt && requestedStartAt > now;

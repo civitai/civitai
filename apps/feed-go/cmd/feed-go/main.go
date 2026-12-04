@@ -1188,14 +1188,17 @@ func run(log *slog.Logger) error {
 		StorylinesReader:   storylinesFlag,
 		RemixGalleryReader: remixGalleryFlag,
 		PersonalHotLead:    personalHotLead,
-		// model.getResourceSelect reads the search backend and the official-models cache (written only
-		// under FEED_GO_CACHE_WRITEBACK, as for model.getAll), nothing else.
+		// model.getResourceSelect reads the search backend, the official-models cache (written only
+		// under FEED_GO_CACHE_WRITEBACK, as for model.getAll) and, for the pinned first page, Node's
+		// official-pin record cache (never written here), nothing else.
 		ResourceSelect: &resourceselect.Deps{
 			Replica:          pool,
 			Search:           rawSearch,
 			Official:         sources.OfficialModels,
 			CoverageNext:     cfg.CoverageNext,
 			LoadingOpenToAll: cfg.LoadingOpenToAll,
+			ServeOfficialPin: cfg.ResourceSelectServeOfficialPin,
+			Pin:              &resourceselect.PackedPin{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 		},
 		ServeResourceSelect: cfg.ResourceSelectServe,
 		// commentv3.getSection reads the replica, the viewer's hidden-preferences hash and the user
@@ -1482,6 +1485,7 @@ func run(log *slog.Logger) error {
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
+		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,

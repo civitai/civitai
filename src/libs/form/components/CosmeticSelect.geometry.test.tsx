@@ -66,6 +66,9 @@ describe('CosmeticSelect onItemHover', () => {
     const outside = Array.from(document.querySelectorAll('button')).find(
       (b) => b.textContent === 'outside'
     )!;
+    // The pointer keeps its position across tests and files; an earlier one can leave it over a tile.
+    await userEvent.hover(outside);
+    onItemHover.mockClear();
     await userEvent.hover(tile);
     await userEvent.hover(outside);
     tile.focus();

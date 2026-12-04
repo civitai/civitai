@@ -1,3 +1,4 @@
+import type * as OrchestrationClient from '@civitai/orchestration-client';
 import { describe, expect, it, vi } from 'vitest';
 
 /**
@@ -9,6 +10,11 @@ import { describe, expect, it, vi } from 'vitest';
  * Mock preamble keeps only
  * the heavy DB/redis module graph inert so the module imports.
  */
+const orchestrator = vi.hoisted(() => ({ getWorkflow: vi.fn() }));
+vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof OrchestrationClient>()),
+  getWorkflow: orchestrator.getWorkflow,
+}));
 vi.mock('~/server/db/pgDb', () => ({ pgDbReadLong: {}, pgDbRead: {}, pgDbWrite: {} }));
 vi.mock('~/server/db/db-lag-helpers', () => ({
   getDbWithoutLag: vi.fn(),
@@ -80,6 +86,27 @@ describe('normalizeStepOutput — imageBackgroundRemoval', () => {
   });
 });
 
+describe('normalizeStepOutput — SD face fix and upscale', () => {
+  it('surfaces every face-fixed image', async () => {
+    const images = [
+      { id: 'f1', url: 'https://x/f1.png', available: true },
+      { id: 'f2', url: 'https://x/f2.png', available: true },
+    ];
+    const result = await normalize({ $type: 'imageFaceFix', output: { images } });
+
+    expect(result).toHaveLength(2);
+    expect(result[1]).toMatchObject({ ...images[1], type: 'image' });
+  });
+
+  it('surfaces the upscaled image', async () => {
+    const blob = { id: 'up', url: 'https://x/up.png', available: true };
+    const result = await normalize({ $type: 'imageUpscaler', output: { blob } });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ ...blob, type: 'image' });
+  });
+});
+
 describe('normalizeStepOutput — soniloAudioGen', () => {
   const AUDIO_BLOB = { id: 'blob-2', url: 'https://x/track.m4a', available: true };
 
@@ -138,5 +165,54 @@ describe('normalizeStepOutput — polyGen', () => {
     });
 
     expect(item).toMatchObject({ id: 'fbx', format: 'fbx', available: true, fbxModel: null });
+  });
+});
+
+// SD face fix and hires submit a hidden first pass, then one step per image with that image's seed.
+const image = (id: string, nsfwLevel: string) => ({
+  id,
+  url: `https://x/${id}.png`,
+  available: true,
+  nsfwLevel,
+});
+
+describe('a hidden first pass', () => {
+  it('does not make a yellow-Buzz unlock look like it releases something', async () => {
+    const { assertUnlockReleasesOutput } = await import('../orchestration-new.service');
+    orchestrator.getWorkflow.mockResolvedValue({
+      data: {
+        id: 'wf',
+        allowMatureContent: false,
+        nsfwLevel: 'x',
+        steps: [
+          {
+            $type: 'imageGen',
+            name: '$0',
+            metadata: { suppressOutput: true },
+            output: { images: [image('first-pass', 'x')] },
+          },
+          { $type: 'imageFaceFix', name: '$1', output: { images: [image('fixed', 'pg')] } },
+        ],
+      },
+    });
+
+    await expect(assertUnlockReleasesOutput({ token: 't', workflowId: 'wf' })).rejects.toThrow(
+      'Nothing in this generation needs unlocking yet.'
+    );
+  });
+});
+
+describe('a per-image face-fix step', () => {
+  it("shows its own image's seed, not the workflow's", async () => {
+    const { formatStepOutputs } = await import('../orchestration-new.service');
+    const { output } = formatStepOutputs({
+      $type: 'imageFaceFix',
+      name: '$3',
+      input: { seed: 102 },
+      metadata: { params: { seed: 100 } },
+      output: { images: [image('third', 'pg')] },
+    } as never);
+
+    expect(output[0]).toMatchObject({ id: 'third', seed: 102 });
   });
 });

@@ -7,6 +7,13 @@
 //     modelPricingFilterClause), the request getResourceSelectModels / lookupResourceSelectModel send
 //     (meiliSortFor, offset, limit), and transformModelHits.
 //
+//   - real: msgpackr. A pinned first page's official models come from officialPinRecordsCache, a
+//     createCachedObject (REDIS_KEYS.CACHES.RESOURCE_SELECT_OFFICIAL_PIN): each fixture holding `pin`
+//     stores per id the bytes that cache holds (`{ ...record, cachedAt }`, or the notFound marker),
+//     packed with the module-level `pack` the cache writer uses, and Node's answer is computed over
+//     what `unpack` reads back. The pin's per-request filter (hide-paid pricing, base model) is
+//     transcribed.
+//
 // Both transcriptions are checked against the running Node code in CI:
 // src/server/services/__tests__/resource-select.feed-go-golden.test.ts runs the real service, through
 // the real input schema, over each fixture's search response and requires the request it sends and the
@@ -17,12 +24,14 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { importDep } from './pack.mjs';
+import { importDep, mark, packMarked } from './pack.mjs';
 import { devalueBody } from './devalue-body.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, 'resource-select');
 const superjson = (await importDep('superjson')).default;
+const msgpackr = await importDep('msgpackr');
+const unpack = msgpackr.unpack ?? msgpackr.default.unpack;
 
 // ---- src/shared/utils/meili-filter.ts ------------------------------------------------------------
 const quote = (v) => (typeof v === 'string' ? `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : `${v}`);
@@ -113,6 +122,94 @@ const transform = (items) =>
     tags: item.tags.map((t) => t.id),
     images: item.images?.map((image) => ({ ...image, tags: oldTags(image.tags) })) ?? [],
   }));
+
+// ---- the official pin (getResourceSelectModels, officialPinRecordsCache) -------------------------
+const PIN_KEY = 'packed:caches:resource-select-official-pin';
+const CACHED_AT = new Date('2026-12-04T12:00:00.000Z');
+// versionSatisfiesPricingFilter (src/shared/search/model-pricing-filter.ts); GenerationFree is 3.
+const satisfiesPricing = (pricing, { hidePaid }) => (!hidePaid ? true : !pricing?.length ? true : pricing.includes(3));
+// The pin's per-request filter, over transformModelHits' records.
+const keepPinned = (input) => (m) => {
+  if (input.hidePaid && !m.versions.some((v) => satisfiesPricing(v.pricing, input))) return false;
+  const baseModels = input.resources.filter((r) => r.type === m.type).flatMap((r) => r.baseModels);
+  return baseModels.length === 0 || m.versions.some((v) => baseModels.includes(v.baseModel));
+};
+
+// A record as getModelSearchIndexRecords returns it: transformData's indexReadyRecords member (the
+// model row's own fields first, then the assigned ones, in that order), withheldStripped (no
+// sortMetrics, canGenerateNext, isOfficial, insight), then `images`. Real Dates, undefined where the
+// builder writes one (a category the model has none of, `cannotPromote` absent from meta).
+const pinVersion = (id, baseModel, pricing) => ({
+  id,
+  name: `v${id}`,
+  nsfwLevel: 1,
+  createdAt: new Date('2026-03-01T10:20:30.456Z'),
+  generatorLoaded: true,
+  trainedWords: ['official'],
+  baseModel,
+  baseModelType: 'Standard',
+  steps: null,
+  epochs: undefined,
+  clipSkip: 2,
+  generationCoverage: { covered: true, coveredNext: true },
+  turbo: false,
+  accelerator: null,
+  pricing,
+  metrics: { downloadCount: 1234, thumbsUpCount: 56, thumbsDownCount: 0, generationCount: null },
+  hashes: ['abc123'],
+  hashData: [{ hash: 'abc123', type: 'SHA256' }],
+  canGenerate: true,
+  canGenerateNext: true,
+  settings: { strength: 0.8, minStrength: -1 },
+});
+const pinRecord = (id, { type = 'Checkpoint', versions }) => ({
+  id,
+  name: `Official ${id} \u2014 "base"`,
+  sfwName: null,
+  coverImageId: id * 100,
+  sfwCoverImageId: null,
+  type,
+  nsfw: false,
+  nsfwLevel: [1, 2],
+  minor: false,
+  sfwOnly: false,
+  status: 'Published',
+  createdAt: new Date('2025-01-02T03:04:05.006Z'),
+  lastVersionAt: new Date('2026-03-01T10:20:30.456Z'),
+  publishedAt: new Date('2025-01-02T04:00:00.000Z'),
+  locked: false,
+  mode: null,
+  checkpointType: type === 'Checkpoint' ? 'Trained' : null,
+  availability: 'Public',
+  poi: false,
+  metrics: { commentCount: 3, thumbsUpCount: 900, downloadCount: 77000, collectedCount: 12, tippedAmountCount: null },
+  earlyAccessDeadline: null,
+  hasActivePaidAccess: false,
+  hasSfwFace: true,
+  lastVersionAtUnix: 1772360430456,
+  user: { id: 12042163, username: 'civitai', deletedAt: null, profilePicture: null, cosmetics: [] },
+  category: { id: undefined, name: undefined },
+  permissions: { allowNoCredit: true, allowCommercialUse: ['Image', 'RentCivit'], allowDerivatives: true, allowDifferentLicense: false, minor: false, sfwOnly: false },
+  version: { ...pinVersion(versions[0].id, versions[0].baseModel), pricing: undefined },
+  versions: versions.map((v) => pinVersion(v.id, v.baseModel, v.pricing)),
+  triggerWords: ['official'],
+  fileFormats: ['SafeTensor'],
+  hashes: ['abc123'],
+  tags: [{ id: 3, name: 'base model' }],
+  rank: { downloadCount: 77000, thumbsUpCount: 900, commentCount: 3, collectedCount: 12, tippedAmountCount: 0 },
+  hiddenMetrics: { downloads: false, buzz: false, generations: false },
+  canGenerate: true,
+  cannotPromote: undefined,
+  cosmetic: null,
+  images: [
+    { id: id * 100, url: '00000000-0000-4000-8000-0000000000aa', nsfwLevel: 1, width: 1024, height: 1024, hash: 'U00000fQfQfQfQfQfQfQfQfQfQfQ', type: 'image', createdAt: new Date('2025-01-02T03:05:00.000Z'), modelVersionId: versions[0].id, availability: 'Public', tags: [11, 12], hasMeta: true, onSite: false, postId: 9 },
+    { id: id * 100 + 1, url: '00000000-0000-4000-8000-0000000000ab', nsfwLevel: 2, width: 832, height: 1216, hash: null, type: 'image', createdAt: new Date('2025-01-02T03:06:00.000Z'), modelVersionId: versions[0].id, availability: 'Public', tags: undefined, hasMeta: false, onSite: true, postId: 9 },
+  ],
+});
+// The cache's entry for an id: the record with its `cachedAt` stamp, or the notFound marker the fill
+// writes for an id the lookup found nothing for (unpublished, or no version left).
+const pinEntry = (id, record) =>
+  record ? { ...record, cachedAt: CACHED_AT } : { id, notFound: true, cachedAt: CACHED_AT };
 
 // ---- the search documents (synthetic, shaped as models_v9 hits) ---------------------------------
 const hit = (id, over = {}) => ({
@@ -243,6 +340,49 @@ const specs = [
     hits: [hit(601)],
   },
   {
+    // Signed out, the default browse's first page: the official Checkpoints lead it, from the record
+    // cache. 10 matches a requested base model (kept), 11 is Flux only (filtered out), 12 is a notFound
+    // marker (left out); the LORA one is not of a requested type (neither read nor excluded). The
+    // stream excludes all three Checkpoints. A full page: next 2.
+    name: 'signed-out-all-pinned',
+    input: {
+      tab: 'all',
+      selectSource: 'generation',
+      limit: 2,
+      resources: [{ type: 'Checkpoint', baseModels: ['SDXL 1.0', 'Pony'] }],
+      canGenerate: true,
+    },
+    viewerId: null,
+    official: [{ id: 10, type: 'Checkpoint' }, { id: 20, type: 'LORA' }, { id: 11, type: 'Checkpoint' }, { id: 12, type: 'Checkpoint' }],
+    pin: {
+      10: pinRecord(10, { versions: [{ id: 1001, baseModel: 'Pony', pricing: [] }, { id: 1002, baseModel: 'SDXL 1.0', pricing: [3] }] }),
+      11: pinRecord(11, { versions: [{ id: 1101, baseModel: 'Flux.1 D', pricing: [] }] }),
+      12: null,
+    },
+    hits: [hit(101), hit(102)],
+  },
+  {
+    // Signed in, the first page with paid hidden, cursor 0: 30 has a free version (kept), 31 only a paid
+    // one (dropped), 40 is a LORA whose version carries no pricing (kept: the backfill's fail-open) and
+    // matches its Pony base model. One hit, no next page.
+    name: 'signed-in-all-pinned-hide-paid',
+    input: {
+      tab: 'all',
+      selectSource: 'generation',
+      cursor: 0,
+      resources: [{ type: 'Checkpoint' }, { type: 'LORA', baseModels: ['Pony'] }],
+      hidePaid: true,
+    },
+    viewerId: 1006,
+    official: [{ id: 30, type: 'Checkpoint' }, { id: 31, type: 'Checkpoint' }, { id: 40, type: 'LORA' }],
+    pin: {
+      30: pinRecord(30, { versions: [{ id: 3001, baseModel: 'Illustrious', pricing: [1] }, { id: 3002, baseModel: 'Illustrious', pricing: [0, 3] }] }),
+      31: pinRecord(31, { versions: [{ id: 3101, baseModel: 'SDXL 1.0', pricing: [1] }] }),
+      40: pinRecord(40, { type: 'LORA', versions: [{ id: 4001, baseModel: 'Pony', pricing: undefined }] }),
+    },
+    hits: [hit(701, { type: 'LORA' })],
+  },
+  {
     // Nothing found.
     name: 'signed-out-all-empty',
     input: { tab: 'all', selectSource: 'generation', query: 'nothing', resources: [{ type: 'Checkpoint' }] },
@@ -276,7 +416,7 @@ for (const spec of specs) {
     const query = input.query ?? '';
     const pin = input.tab === 'all' && !query && input.filterTypes.length === 0 && input.filterBaseModels.length === 0 && !input.filterLoaded && !input.filterTurbo && !input.tagName;
     const exclude = pin ? spec.official.filter((m) => input.resources.some((r) => r.type === m.type)).map((m) => m.id) : [];
-    if (pin && !input.cursor && exclude.length) throw new Error(`${spec.name}: the pinned first page is handed back, not generated`);
+    if (pin && !input.cursor && exclude.length && !spec.pin) throw new Error(`${spec.name}: a pinned first page needs its \`pin\` records`);
     const offset = input.cursor ?? 0;
     // resolveTabIds for the tabs these fixtures use.
     const tabIds = input.tab === 'liked' ? (user ? spec.bookmarks.modelIds : []) : input.tab === 'recent' ? (user ? input.restrictToIds ?? [] : []) : null;
@@ -284,7 +424,18 @@ for (const spec of specs) {
     request = { q: query, filter: filter ?? undefined, sort: meiliSortFor(input.sort), offset, limit: input.limit };
   }
   const meiliResponse = JSON.stringify({ hits: spec.hits, query: request.q, processingTimeMs: 3, limit: request.limit, offset: request.offset ?? 0, estimatedTotalHits: 1000 });
-  const items = transform(JSON.parse(meiliResponse).hits);
+  let items = transform(JSON.parse(meiliResponse).hits);
+  // The pin's ids, in getOfficialModelIds' order, read back from the cache bytes as Node's fetch reads
+  // them (`unpack`, `cachedAt` removed, a notFound marker left out).
+  const pinIds = spec.pin ? spec.official.filter((m) => input.resources.some((r) => r.type === m.type)).map((m) => m.id) : [];
+  const pinPacked = Object.fromEntries(pinIds.map((id) => [id, packMarked(mark(pinEntry(id, spec.pin[id])))]));
+  if (spec.pin && !input.cursor && pinIds.length) {
+    const records = pinIds
+      .map((id) => unpack(Buffer.from(pinPacked[id], 'base64')))
+      .filter((x) => !x.notFound)
+      .map(({ cachedAt, ...record }) => record);
+    items = [...transform(records).filter(keepPinned(input)), ...items];
+  }
   const nextCursor = !input.lookup && JSON.parse(meiliResponse).hits.length === input.limit ? (input.cursor ?? 0) + input.limit : undefined;
   const value = { items, nextCursor, coverageNext: true, member: true };
   const fixture = {
@@ -292,6 +443,11 @@ for (const spec of specs) {
     request: { input: JSON.stringify({ json: spec.input }), viewerId: spec.viewerId },
     official: spec.official,
     bookmarks: spec.bookmarks ?? null,
+    // officialPinRecordsCache's entries (key `${pin.key}:${id}`): the packed bytes, and the value they
+    // hold as JSON-with-markers (pack.mjs) for reading.
+    pin: spec.pin
+      ? { key: PIN_KEY, entries: pinIds.map((id) => ({ id, packed: pinPacked[id], value: mark(pinEntry(id, spec.pin[id])) })) }
+      : null,
     expect: {
       // As JSON.stringify writes it: an undefined member is dropped.
       search: JSON.parse(JSON.stringify(request)),
