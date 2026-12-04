@@ -245,6 +245,7 @@ describe('feed_transport measurement: transport tag follows the link the request
 
   it('measures exactly these procedures at these rates, each a Go-transport procedure', () => {
     expect([...FEED_TRANSPORT_SAMPLE_RATES].sort(([a], [b]) => a.localeCompare(b))).toEqual([
+      ['commentv3.getSection', 0.1],
       ['image.getImagesAsPostsInfinite', 1],
       ['image.getInfinite', 0.1],
       ['model.getAll', 1],
