@@ -309,6 +309,7 @@ src/server/services/__tests__/generation-coverage-failed-scan.pglite.test.ts
 src/server/services/__tests__/home-block-viewer-event-decorations.test.ts
 src/server/services/__tests__/image-metrics-swr.test.ts
 src/server/services/__tests__/image-metrics-timeout.test.ts
+src/server/services/__tests__/image-reader-viewer.call-site-ledger.test.ts
 src/server/services/__tests__/image-server-owned-columns.call-site-ledger.test.ts
 src/server/services/__tests__/license-sell-merge-split.test.ts
 src/server/services/__tests__/media-fetch-funnel-ledger.test.ts
