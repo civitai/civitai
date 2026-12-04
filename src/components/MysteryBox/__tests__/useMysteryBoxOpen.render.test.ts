@@ -173,7 +173,6 @@ describe('useMysteryBoxOpen', () => {
     expect(after.heldBoxItemIds).toEqual([]);
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
     for (const [key] of spies.setData.mock.calls) expect(key).toEqual({ event: 'birthday2026' });
-    // Every grant refreshes what the viewer holds.
     expect(spies.invalidateOrnaments).toHaveBeenCalled();
     expect(spies.invalidateCosmetics).toHaveBeenCalled();
     // A held birthday box still opens after that event: its hat must show in the Inventory's Hats tab.
