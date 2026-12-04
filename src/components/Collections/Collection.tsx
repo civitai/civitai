@@ -158,6 +158,7 @@ const ModelCollection = ({
         onSale: undefined,
         view: undefined,
         supportsGeneration: undefined,
+        downloadable: undefined,
         followed: undefined,
         hidden: undefined,
         fromPlatform: undefined,

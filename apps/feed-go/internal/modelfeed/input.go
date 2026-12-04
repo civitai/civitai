@@ -257,10 +257,11 @@ var unsupportedKeys = []string{
 	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
 	// Ports.Hidden) and follows, the new-creators board, id lists,
 	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
-	// published-date range, an availability filter, page-based paging, a price range.
+	// published-date range, an availability filter, page-based paging, a price range, the
+	// downloadable filter.
 	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
 	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
-	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax",
+	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax", "downloadable",
 }
 
 // UnsupportedInputKeys are the keys ParseWith falls back on (with every port off) as `input-<key>` (a copy; `ids` among them).

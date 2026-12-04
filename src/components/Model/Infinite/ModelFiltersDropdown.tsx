@@ -128,6 +128,7 @@ export function DumbModelFiltersDropdown({
       allowDerivatives: undefined,
       allowNoCredit: undefined,
       supportsGeneration: false,
+      downloadable: false,
       hidden: undefined,
       fileFormats: undefined,
       fromPlatform: false,
@@ -155,6 +156,7 @@ export function DumbModelFiltersDropdown({
         allowDerivatives: undefined,
         allowNoCredit: undefined,
         supportsGeneration: undefined,
+        downloadable: undefined,
         hidden: undefined,
         fileFormats: undefined,
         fromPlatform: undefined,
@@ -223,6 +225,7 @@ export function DumbModelFiltersDropdown({
     (mergedFilters.allowDerivatives ? 1 : 0) +
     (mergedFilters.allowNoCredit ? 1 : 0) +
     (mergedFilters.supportsGeneration ? 1 : 0) +
+    (mergedFilters.downloadable ? 1 : 0) +
     (mergedFilters.fromPlatform ? 1 : 0) +
     (mergedFilters.isFeatured ? 1 : 0) +
     (mergedFilters.hidden ? 1 : 0) +
@@ -381,6 +384,12 @@ export function DumbModelFiltersDropdown({
               <span>On-site Generation</span>
             </FilterChip>
           )}
+          <FilterChip
+            checked={mergedFilters.downloadable}
+            onChange={(checked) => patchPending({ downloadable: checked })}
+          >
+            <span>Download Available</span>
+          </FilterChip>
           <FilterChip
             checked={mergedFilters.fromPlatform}
             onChange={(checked) => patchPending({ fromPlatform: checked })}
