@@ -116,8 +116,8 @@ beforeAll(async () => {
     INSERT INTO "Image" (id, "postId") VALUES (109, 1);
     INSERT INTO "Model" (id, status, nsfw) VALUES (3, 'Published', true);
     INSERT INTO "ImageResourceHelper"
-      ("imageId", "modelVersionId", "modelVersionName", "modelId", "modelName") VALUES
-      (109, 32, 'Red version', 3, 'Red title');
+      ("imageId", "modelVersionId", "modelVersionName", "modelId", "modelName", name) VALUES
+      (109, 32, 'Red version', 3, 'Red title', 'Red title - Red version');
     INSERT INTO "ImageResourceHelper" ("imageId", "modelVersionId", "modelId", "modelName") VALUES
       (101, 11, 1, 'm'), (102, 11, 1, 'm'), (103, 11, 1, 'm'), (104, 11, 1, 'm'), (106, 11, 1, 'm'),
       (107, 11, 1, 'm'), (108, 11, 1, 'm');
@@ -278,8 +278,13 @@ describe('image.getResources: the names the model page serves', () => {
   it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
     const { resources, skip } = await read(false);
     expect(resources).toEqual([
-      expect.objectContaining({ modelName: 'LoRA on Civitai', modelVersionName: 'V1' }),
+      expect.objectContaining({
+        modelName: 'LoRA on Civitai',
+        modelVersionName: 'V1',
+        name: 'LoRA on Civitai - V1',
+      }),
     ]);
+    expect(JSON.stringify(resources)).not.toContain('Red');
     // The name depends on the viewer, so the edge does not replay it.
     expect(skip).toBe(true);
   });
@@ -288,7 +293,11 @@ describe('image.getResources: the names the model page serves', () => {
     dbMock.dbRead.model.findMany.mockResolvedValue([{ ...mature, nsfw: false }] as never);
     const { resources } = await read(false);
     expect(resources).toEqual([
-      expect.objectContaining({ modelName: 'Red title', modelVersionName: 'Red version' }),
+      expect.objectContaining({
+        modelName: 'Red title',
+        modelVersionName: 'Red version',
+        name: 'Red title - Red version',
+      }),
     ]);
   });
 });

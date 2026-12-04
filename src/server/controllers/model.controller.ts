@@ -130,7 +130,7 @@ import { getArticles } from '~/server/services/article.service';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
-import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
+import { getFilesByEntity } from '~/server/services/file.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
   bustMvCache,
@@ -209,15 +209,20 @@ import {
   resolveRequestBrowsingLevels,
 } from '~/server/utils/browsing-level';
 import {
+  apiModelFaceSite,
   hasCompleteSfwFace,
   modelFaceSite,
   resolveModelFace,
   neutralVersionText,
   servedModelFace,
   servedModelText,
+  servedVersionName,
   showsSfwFace,
   type ServedModelFace,
 } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
+import { servedModelFileName } from '~/utils/model-file-naming';
 import { getDisplayName, removeTags } from '~/utils/string-helpers';
 import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
@@ -1483,7 +1488,29 @@ export const getDownloadCommandHandler = async ({
       }
     }
 
-    const fileName = getDownloadFilename({ model, modelVersion, file, versionFiles: files });
+    // The .com face on a civitai.com host or for a caller in a restricted region, as the download route.
+    const showSfwFace =
+      modelFaceSite(getRequestBoardDomainColor(ctx.req)) === 'com' ||
+      (!!ctx.req && isRegionRestricted(getRegion(ctx.req)));
+    const served = await getServedModelNames(
+      [model.id],
+      apiModelFaceSite(showSfwFace),
+      showSfwFace
+    );
+    const modelName = served.models.get(model.id) ?? model.name;
+    const modelVersionName = servedVersionName(
+      served,
+      model.id,
+      modelVersion.id,
+      modelVersion.name
+    );
+    const nameFile = (f: (typeof files)[number]) =>
+      servedModelFileName(
+        { modelId: model.id, model, modelVersion, file: f, versionFiles: files },
+        served
+      );
+
+    const fileName = nameFile(file);
     const { url } = await resolveDownloadUrl(file.id, file.url, fileName, {
       caller: 'link',
       actor: resolveActorFor(ctx.user),
@@ -1496,8 +1523,8 @@ export const getDownloadCommandHandler = async ({
         type: model.type,
         hash: file.hashes[0].hash,
         name: fileName,
-        modelName: model.name,
-        modelVersionName: modelVersion.name,
+        modelName,
+        modelVersionName,
         // previewImage: modelVersion.images[0]?.image?.url,
         url,
       },
@@ -1508,20 +1535,15 @@ export const getDownloadCommandHandler = async ({
       const additionalFile = files.find((f) => f.type === type);
       if (!additionalFile) continue;
 
-      const additionalFileName = getDownloadFilename({
-        model,
-        modelVersion,
-        file: additionalFile,
-        versionFiles: files,
-      });
+      const additionalFileName = nameFile(additionalFile);
       commands.push({
         type: 'resources:add',
         resource: {
           type: resourceType,
           hash: additionalFile.hashes[0].hash,
           name: additionalFileName,
-          modelName: model.name,
-          modelVersionName: modelVersion.name,
+          modelName,
+          modelVersionName,
           url: (
             await resolveDownloadUrl(additionalFile.id, additionalFile.url, additionalFileName, {
               caller: 'link',

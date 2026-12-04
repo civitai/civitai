@@ -65,10 +65,12 @@ vi.mock('~/server/services/file.service', () => ({
   getFileForModelVersion: mockGetFileForModelVersion,
   getDownloadFilename: () => 'file.safetensors',
 }));
-// The restriction list is read from the environment at import; ZZ is restricted, US is not.
+// The restriction list and the hosts are read from the environment at import; ZZ is restricted, US is not.
 const region = vi.hoisted(() => {
   vi.stubEnv('REGION_RESTRICTION_CONFIG', 'ZZ:2000-01-01');
-  return { restricted: false };
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+  return { restricted: false, host: undefined as string | undefined };
 });
 vi.mock('~/server/services/user.service', () => ({
   bustUserDownloadsCache: vi.fn().mockResolvedValue(undefined),
@@ -160,6 +162,7 @@ async function download(route: (typeof ROUTES)[number], caller: Caller | null) {
     headers: {
       'user-agent': 'python-requests/2.31',
       'cf-ipcountry': region.restricted ? 'ZZ' : 'US',
+      ...(region.host ? { host: region.host } : {}),
       ...(caller?.context && !queryToken ? { authorization: 'Bearer the-key' } : {}),
     },
     socket: { remoteAddress: '203.0.113.7' },
@@ -279,22 +282,30 @@ describe.each(ROUTES)('%s under enforce', (...route) => {
   });
 });
 
-// The file is named by the caller's API levels, as API v1 advertises it (`servedModelFileName`).
+// The file is named by the .com face for a caller in a restricted region or on a civitai.com host,
+// as API v1 and the model page list it (`servedModelFileName`).
 describe.each(ROUTES)('%s names the file by the API face', (...route) => {
   afterEach(() => {
     region.restricted = false;
+    region.host = undefined;
   });
 
   it.each([
-    [false, false],
-    [true, true],
-  ])('a caller in a restricted region (%s) gets showSfwFace %s', async (restricted, expected) => {
-    region.restricted = restricted;
-    await download(route, { user: { id: OWNER_ID } });
-    expect(mockGetFileForModelVersion).toHaveBeenCalledWith(
-      expect.objectContaining({ showSfwFace: expected })
-    );
-  });
+    ['unrestricted', 'red', false],
+    ['restricted', 'red', true],
+    ['unrestricted', 'com', true],
+    ['restricted', 'com', true],
+  ] as const)(
+    'a caller in a %s region on the %s host gets showSfwFace %s',
+    async (where, site, expected) => {
+      region.restricted = where === 'restricted';
+      region.host = site === 'red' ? 'civitai.red' : 'civitai.com';
+      await download(route, { user: { id: OWNER_ID } });
+      expect(mockGetFileForModelVersion).toHaveBeenCalledWith(
+        expect.objectContaining({ showSfwFace: expected })
+      );
+    }
+  );
 });
 
 describe.each(ROUTES)('%s, a moderator', (...route) => {

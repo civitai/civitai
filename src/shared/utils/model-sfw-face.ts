@@ -184,6 +184,32 @@ export function withServedModelNames<T extends { modelId: number; modelName: str
   });
 }
 
+/**
+ * Image and post resource rows, which also carry the stored `Model - Version` string in `name`:
+ * a renamed model gets it rebuilt from the served pair. Rows with no model pass through.
+ */
+export function withServedResourceNames<
+  T extends {
+    modelId: number | null;
+    modelName: string | null;
+    modelVersionId: number;
+    modelVersionName: string | null;
+    name?: string | null;
+  }
+>(rows: T[], served: ServedModelNames): T[] {
+  if (!served.models.size) return rows;
+  return rows.map((row) => {
+    if (row.modelId == null || !served.models.has(row.modelId)) return row;
+    const [renamed] = withServedModelNames(
+      [{ ...row, modelId: row.modelId, modelName: row.modelName ?? '' }],
+      served,
+      { id: 'modelVersionId', name: 'modelVersionName' }
+    );
+    const name = [renamed.modelName, renamed.modelVersionName].filter(Boolean).join(' - ');
+    return { ...renamed, ...('name' in row ? { name } : {}) } as T;
+  });
+}
+
 /** Normalises a write that carries the face. Clearing the title turns the face off, description included. */
 export function normalizeSfwFaceInput(data: {
   sfwName?: string | null;

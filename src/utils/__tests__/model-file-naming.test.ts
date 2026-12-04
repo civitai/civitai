@@ -662,6 +662,17 @@ describe('servedModelFileName', () => {
     expect(servedModelFileName(spoofed, served({ neutral: true }))).toBe('LoRA');
   });
 
+  it("names a .com-face model's file from the face, not the creator's override", () => {
+    const named = servedModelFileName(naming, served({ name: 'Safe title' }));
+    expect(named).not.toContain('Red title');
+    expect(named).toBe(
+      servedModelFileName(
+        { ...naming, file: { ...naming.file, overrideName: null } },
+        served({ name: 'Safe title' })
+      )
+    );
+  });
+
   it('control: a model served under its stored names keeps the stored file name', () => {
     expect(servedModelFileName(naming, served({}))).toBe(
       servedModelFileName({ ...naming, modelId: 1 }, served({ neutral: true }))

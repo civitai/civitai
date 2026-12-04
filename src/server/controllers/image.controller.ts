@@ -66,7 +66,11 @@ import { holdLeavesImage } from '~/server/utils/held-level';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { filterImagesForViewer } from '~/server/utils/model-getall-images';
-import { modelFaceSite, showsSfwFace, withServedModelNames } from '~/shared/utils/model-sfw-face';
+import {
+  modelFaceSite,
+  showsSfwFace,
+  withServedResourceNames,
+} from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { readImageAppChip } from '~/server/services/blocks/image-app-chip.service';
 import { buildSearchActor } from '~/server/meilisearch/client';
@@ -1446,15 +1450,14 @@ export const getImageResourcesHandler = async ({
       modelFaceSite(getRequestBoardDomainColor(ctx.req)),
       showsSfwFace(getRequestBrowsingLevel(ctx))
     );
-    return withServedModelNames(
+    return withServedResourceNames(
       // The join on Model makes both non-null.
       resources.map(({ sfwName, modelNsfw, modelId, modelName, ...resource }) => ({
         ...resource,
         modelId: modelId as number,
         modelName: modelName as string,
       })),
-      served,
-      { id: 'modelVersionId', name: 'modelVersionName' }
+      served
     );
   } catch (error) {
     if (error instanceof TRPCError) throw error;
