@@ -1014,6 +1014,15 @@ type CrucibleVisibilityRow = {
   } | null;
 };
 
+/** Its text and cover passed their scans, and the cover is rated, out of review and not a ToS violation. */
+const isCrucibleScanClear = (crucible: Pick<CrucibleVisibilityRow, 'ingestion' | 'image'>) =>
+  crucible.ingestion === CrucibleIngestionStatus.Scanned &&
+  crucible.image?.ingestion === ImageIngestionStatus.Scanned &&
+  crucible.image.nsfwLevel !== 0 &&
+  crucible.image.nsfwLevel !== NsfwLevel.Blocked &&
+  crucible.image.needsReview == null &&
+  !crucible.image.tosViolation;
+
 /**
  * Until its text and cover pass their scans, while its cover is unrated or in review or marked a
  * ToS violation, only its creator and moderators see a crucible. List surfaces apply a stricter cover
@@ -1022,15 +1031,7 @@ type CrucibleVisibilityRow = {
 export const isCrucibleHiddenByScan = (
   crucible: Omit<CrucibleVisibilityRow, 'nsfwLevel' | 'textNsfw'>,
   { viewerId, isModerator }: CrucibleViewer
-) =>
-  !isModerator &&
-  crucible.userId !== viewerId &&
-  (crucible.ingestion !== CrucibleIngestionStatus.Scanned ||
-    crucible.image?.ingestion !== ImageIngestionStatus.Scanned ||
-    crucible.image.nsfwLevel === 0 ||
-    crucible.image.nsfwLevel === NsfwLevel.Blocked ||
-    crucible.image.needsReview != null ||
-    crucible.image.tosViolation);
+) => !isModerator && crucible.userId !== viewerId && !isCrucibleScanClear(crucible);
 
 /** A moderator's takedown hides the crucible from everyone else, its owner included. */
 export const isCrucibleTakenDownForViewer = (
@@ -1990,15 +1991,7 @@ export const getCrucibleDetail = async ({
   // For the page's notices to its managers: the cover passed the checks crucibleScannedSql requires
   // but fails a listing rule, so the crucible is left out of feeds. Never sent to anyone else.
   const stored = crucible.image;
-  const coverChecked =
-    (isModerator || userId === crucible.userId) &&
-    crucible.ingestion === CrucibleIngestionStatus.Scanned &&
-    !!stored &&
-    stored.ingestion === ImageIngestionStatus.Scanned &&
-    stored.nsfwLevel !== 0 &&
-    stored.nsfwLevel !== NsfwLevel.Blocked &&
-    stored.needsReview == null &&
-    !stored.tosViolation;
+  const coverChecked = isManager && !!stored && isCrucibleScanClear(crucible);
   const coverRestricted = coverChecked && isRestrictedImage(stored);
   const coverUnlisted = coverChecked && !coverRestricted && !isCrucibleCoverListed(stored);
   // A moderator sees a restricted or Blocked-rated image, but a review hold as the rule has it: a
@@ -6589,6 +6582,10 @@ export const getUserActiveCrucibles = async ({
               url: true,
               modelRestricted: true,
               userId: true,
+              blockedFor: true,
+              minor: true,
+              acceptableMinor: true,
+              poi: true,
               ...crucibleCoverScanSelect,
             },
           },
@@ -6671,6 +6668,10 @@ export const getUserActiveCrucibles = async ({
         imageUrl:
           !entry.crucible.image ||
           !isImageServable(entry.crucible.image, userId, servableView({ asOwner, asModerator })) ||
+          // As the by-id read withholds it: only the crucible's owner and moderators see an unlisted cover.
+          (!asModerator &&
+            entry.crucible.userId !== userId &&
+            !isCrucibleCoverListed(entry.crucible.image)) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

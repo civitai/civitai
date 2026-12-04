@@ -157,6 +157,37 @@ describe("the host's held cover on their active crucibles", () => {
   });
 });
 
+describe('an unlisted cover on the active crucibles of an entrant', () => {
+  const ENTRANT_ID = 777;
+  const coverFor = async (viewer: number, isModerator: boolean, poi: boolean) => {
+    dbMock.dbRead.crucibleEntry.findMany.mockResolvedValue([
+      {
+        id: 1,
+        position: 1,
+        crucibleId: CRUCIBLE_ID,
+        crucible: {
+          ...crucible(null),
+          image: { ...image(10, null), poi },
+          _count: { entries: 1 },
+        },
+      },
+    ] as never);
+    const [active] = await caller(viewer, isModerator, false).getUserActiveCrucibles({});
+    return active?.imageUrl;
+  };
+
+  // The by-id read withholds this cover from the same viewer (crucibleForViewer).
+  it('is withheld from an entrant, as on the crucible page', async () => {
+    expect(await coverFor(ENTRANT_ID, false, true)).toBeNull();
+    expect(await coverFor(ENTRANT_ID, false, false)).toBe('url-10');
+  });
+
+  it('is served to its owner and to moderators', async () => {
+    expect(await coverFor(HOST_ID, false, true)).toBe('url-10');
+    expect(await coverFor(MODERATOR_ID, true, true)).toBe('url-10');
+  });
+});
+
 describe("a crucible's starting images, as managed on its page", () => {
   const managed = async (id: number, isModerator: boolean) => {
     dbMock.dbRead.crucible.findUnique.mockResolvedValue(
