@@ -1,11 +1,13 @@
 import { dbKV } from '~/server/db/db-helpers';
 import { kyselyWrite } from '~/server/db/kyselyDb';
+import { sql } from 'kysely';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { registerCounterWithLabels } from '~/server/prom/client';
 import type { TensorSummaryFailure } from '~/server/services/tensor-metadata.service';
-import { storeTensorSummary } from '~/server/services/tensor-metadata.service';
+import { readRetryMarker, storeTensorSummary } from '~/server/services/tensor-metadata.service';
 import type { TensorSummaryFile } from '~/server/services/tensor-summary-fill.service';
 import {
+  hostFailure,
   readTensorSummary,
   tensorReadErrorMessage,
 } from '~/server/services/tensor-summary-fill.service';
@@ -20,8 +22,10 @@ import {
 } from '~/utils/model-tensor-metadata';
 import { createJob } from './job';
 
-// At most ten rounds of reads, each limited to 30 seconds, keeps a run well inside its lock.
+// Each run reads at most a backfill batch and a retry batch, every read limited to 30 seconds; the
+// two batches together keep a run inside its lock.
 const BATCH_SIZE = 200;
+const RETRY_BATCH_SIZE = 100;
 const CONCURRENCY = 20;
 // A run stops once at least this many reads have failed transiently and they are most of the reads
 // so far: the host is down, and the files are left for a later run instead of being marked.
@@ -29,15 +33,14 @@ const OUTAGE_MIN_FAILURES = 10;
 
 /**
  * Where the backfill has got to. `end` is the newest file id when it started; files after it are
- * filled when their scan finishes. Deleting the key starts a new pass over files still NULL, e.g.
- * after setting the retryable markers back to NULL.
+ * filled when their scan finishes. Deleting the key starts a new pass over files still NULL.
  */
 const BACKFILL_KEY = 'tensor-summary-backfill';
 type BackfillProgress = { cursor: number; end: number };
 
 /**
  * Files per outcome. A run that hits a host outage or stores bad markers still finishes without an
- * error. `deferred` counts files an outage left queued, `retryable` files marked for a later retry.
+ * error. `deferred` counts files an outage left as they were, `retryable` files marked for a retry.
  */
 export const tensorSummaryFillCounter = registerCounterWithLabels({
   name: 'tensor_summary_fill_files_total',
@@ -45,12 +48,17 @@ export const tensorSummaryFillCounter = registerCounterWithLabels({
   labelNames: ['result'] as const,
 });
 
-type QueuedFile = TensorSummaryFile & { type: string; modelType: string };
+type QueuedFile = TensorSummaryFile & {
+  type: string;
+  modelType: string;
+  tensorSummary: unknown;
+};
 export type TensorSummaryReader = (file: QueuedFile) => Promise<ModelTensorSummary>;
 
 /**
  * Backfills `ModelFile.tensorSummary` for the files that existed before scan-time filling, oldest
- * first, then does nothing. Only the files pricing reads precision from get one.
+ * first, and reads again the files whose retry marker is due. Only the files pricing reads
+ * precision from get one.
  */
 export const fillModelFileTensorSummaryJob = createJob(
   'fill-model-file-tensor-summary',
@@ -59,19 +67,30 @@ export const fillModelFileTensorSummaryJob = createJob(
     const progress =
       (await dbKV.get<BackfillProgress>(BACKFILL_KEY)) ??
       ({ cursor: 0, end: await newestFileId() } satisfies BackfillProgress);
-    if (progress.cursor >= progress.end) return { done: true };
-
-    const files = await queuedFilesQuery(progress).execute();
-    const result = await fillTensorSummaries(files, readTensorSummary, checkIfCanceled);
-    // An outage leaves its files queued, so the cursor waits for them.
-    if (!result.outage) {
-      const cursor = files.length < BATCH_SIZE ? progress.end : files[files.length - 1].id;
-      await dbKV.set(BACKFILL_KEY, { ...progress, cursor });
+    let backfill: Awaited<ReturnType<typeof fillTensorSummaries>> | { done: true } = { done: true };
+    if (progress.cursor < progress.end) {
+      const files = await queuedFilesQuery(progress).execute();
+      backfill = await fillTensorSummaries(files, readTensorSummary, checkIfCanceled);
+      await dbKV.set(BACKFILL_KEY, nextBackfillProgress(progress, files, backfill.outage));
     }
-    return result;
+
+    const due = await retryFilesQuery(new Date()).execute();
+    const retries = await fillTensorSummaries(due, readTensorSummary, checkIfCanceled);
+    return { backfill, retries };
   },
   { lockExpiration: 10 * 60 }
 );
+
+/** An outage leaves its files NULL, so the cursor waits for them; a short batch was the last. */
+export function nextBackfillProgress(
+  progress: BackfillProgress,
+  files: { id: number }[],
+  outage: boolean
+): BackfillProgress {
+  if (outage) return progress;
+  const cursor = files.length < BATCH_SIZE ? progress.end : files[files.length - 1].id;
+  return { ...progress, cursor };
+}
 
 async function newestFileId() {
   const { max } = await kyselyWrite
@@ -81,8 +100,8 @@ async function newestFileId() {
   return max ?? 0;
 }
 
-/** Scanned files after the cursor, up to the end, that pricing may read precision from. */
-export function queuedFilesQuery({ cursor, end }: BackfillProgress) {
+/** Scanned files pricing may read precision from. */
+function weightFilesQuery() {
   // primary: a replica behind by more than a minute would hand the next run the files this one wrote.
   return kyselyWrite
     .selectFrom('ModelFile as mf')
@@ -98,11 +117,9 @@ export function queuedFilesQuery({ cursor, end }: BackfillProgress) {
       'mf.dataPurged',
       'mf.replacedAt',
       'mf.scannedAt',
+      'mf.tensorSummary',
       'm.type as modelType',
     ])
-    .where('mf.id', '>', cursor)
-    .where('mf.id', '<=', end)
-    .where('mf.tensorSummary', 'is', null)
     .where('mf.scannedAt', 'is not', null)
     .where((eb) =>
       eb.or([
@@ -112,9 +129,29 @@ export function queuedFilesQuery({ cursor, end }: BackfillProgress) {
           eb('mf.type', 'in', [...CHECKPOINT_WEIGHT_FILE_TYPES]),
         ]),
       ])
-    )
+    );
+}
+
+/** Unread files after the cursor, up to the end. */
+export function queuedFilesQuery({ cursor, end }: BackfillProgress) {
+  return weightFilesQuery()
+    .where('mf.id', '>', cursor)
+    .where('mf.id', '<=', end)
+    .where('mf.tensorSummary', 'is', null)
     .orderBy('mf.id', 'asc')
     .limit(BATCH_SIZE);
+}
+
+/** Files whose retry marker is due. */
+export function retryFilesQuery(now: Date) {
+  return (
+    weightFilesQuery()
+      // Written as the retry index's predicate, with the literal, so the planner uses that index.
+      .where(sql<boolean>`mf."tensorSummary" ->> 'retryable' = 'true'`)
+      .where(sql`(mf."tensorSummary" ->> 'retryAt')::timestamptz`, '<', now)
+      .orderBy('mf.id', 'asc')
+      .limit(RETRY_BATCH_SIZE)
+  );
 }
 
 export async function fillTensorSummaries(
@@ -159,20 +196,26 @@ export async function fillTensorSummaries(
       } finally {
         finished++;
       }
-      await storeTensorSummary(file, result);
+      await storeTensorSummary(file, result, readRetryMarker(file.tensorSummary));
     }),
     CONCURRENCY
   );
 
   const outage = isOutage();
+  let retryable = 0;
   if (!outage) {
-    // A host failing on one file at a time: mark it so the cursor can move on, and say it can retry.
-    for (const { file, error } of transient)
-      await storeTensorSummary(file, { error: tensorReadErrorMessage(error), retryable: true });
+    // A host failing on one file at a time: mark it for a retry, or give up once it has failed often.
+    for (const { file, error } of transient) {
+      const failure = hostFailure(error, file.tensorSummary);
+      if ('retryable' in failure) retryable++;
+      else unreadable++;
+      await storeTensorSummary(file, failure, readRetryMarker(file.tensorSummary));
+    }
   }
   tensorSummaryFillCounter.inc({ result: 'stored' }, stored);
   tensorSummaryFillCounter.inc({ result: 'unreadable' }, unreadable);
-  tensorSummaryFillCounter.inc({ result: outage ? 'deferred' : 'retryable' }, transient.length);
+  tensorSummaryFillCounter.inc({ result: 'retryable' }, retryable);
+  if (outage) tensorSummaryFillCounter.inc({ result: 'deferred' }, transient.length);
   if (transient.length) {
     logToAxiom({
       type: 'warning',

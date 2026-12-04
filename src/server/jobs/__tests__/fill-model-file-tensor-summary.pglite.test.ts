@@ -2,11 +2,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { queuedFilesQuery } from '~/server/jobs/fill-model-file-tensor-summary';
+import { queuedFilesQuery, retryFilesQuery } from '~/server/jobs/fill-model-file-tensor-summary';
 import { storeTensorSummary } from '~/server/services/tensor-metadata.service';
 import type { ModelTensorSummary } from '~/utils/model-tensor-metadata';
 
-// The backfill's query and the conditional write, run against Postgres, so a dropped filter or a
+// The job's queries and the conditional write, run against Postgres, so a dropped filter or a
 // write guard that matches too much fails here.
 
 const MODEL_FILE = `
@@ -35,7 +35,11 @@ describe('the backfill query', () => {
         (7, 20, 'lora.safetensors', 'Model', now(), NULL),
         (8, 20, 'unet-on-a-lora.safetensors', 'UNet', now(), NULL),
         (9, 10, 'diffusion.safetensors', 'Diffusion Model', now(), NULL),
-        (10, 10, 'after-end.safetensors', 'Model', now(), NULL);
+        (10, 10, 'after-end.safetensors', 'Model', now(), NULL),
+        (11, 10, 'due.safetensors', 'Model', now(), '{"version": 1, "error": "503", "retryable": true, "attempts": 1, "retryAt": "2026-12-01T00:00:00Z"}'),
+        (12, 10, 'not-due.safetensors', 'Model', now(), '{"version": 1, "error": "503", "retryable": true, "attempts": 1, "retryAt": "2026-12-03T00:00:00Z"}'),
+        (13, 20, 'due-lora.safetensors', 'Model', now(), '{"version": 1, "error": "503", "retryable": true, "attempts": 1, "retryAt": "2026-12-01T00:00:00Z"}'),
+        (14, 10, 'unreadable.safetensors', 'Model', now(), '{"version": 1, "error": "bad header"}');
     `);
   });
   afterAll(() => db.close());
@@ -45,20 +49,28 @@ describe('the backfill query', () => {
     const { rows } = await db.query<{ id: number }>(sql, [...parameters]);
     expect(rows.map((r) => r.id)).toEqual([2, 6, 8, 9]);
   });
+
+  it('takes files in scope whose retry marker is due', async () => {
+    const { sql, parameters } = retryFilesQuery(new Date('2026-12-02T00:00:00Z')).compile();
+    const { rows } = await db.query<{ id: number }>(sql, [...parameters]);
+    expect(rows.map((r) => r.id)).toEqual([11]);
+  });
 });
 
 describe('storeTensorSummary', () => {
   const READ_AT = new Date('2026-12-01T00:00:00.000Z');
   const RESCANNED_AT = new Date('2026-12-02T00:00:00.000Z');
   const summary = { precision: 'bf16' } as unknown as ModelTensorSummary;
+  const marker = { version: 1, error: '503', retryable: true as const, attempts: 1, retryAt: 'x' };
   let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
   beforeAll(async () => {
     h = await startPglitePrisma(MODEL_FILE);
     await h.pg.query(
       `INSERT INTO "ModelFile" (id, "scannedAt", "tensorSummary") VALUES
-        (1, $1, NULL), (2, $1, '{"version": 1, "precision": "fp16"}'), (3, $2, NULL)`,
-      [READ_AT, RESCANNED_AT]
+        (1, $1, NULL), (2, $1, '{"version": 1, "precision": "fp16"}'), (3, $2, NULL),
+        (4, $1, $3)`,
+      [READ_AT, RESCANNED_AT, marker]
     );
     dbMock.dbWrite.modelFile.updateMany.mockImplementation((args) =>
       h.prisma.modelFile.updateMany(args)
@@ -89,9 +101,16 @@ describe('storeTensorSummary', () => {
     expect(await stored(3)).toBeNull();
   });
 
+  it('replaces the retry marker it read, and not one another writer has since replaced', async () => {
+    const stale = { ...marker, attempts: 2 };
+    expect(await storeTensorSummary({ id: 4, scannedAt: READ_AT }, summary, stale)).toBeNull();
+    expect(await stored(4)).toEqual(marker);
+
+    await storeTensorSummary({ id: 4, scannedAt: READ_AT }, summary, marker);
+    expect(await stored(4)).toEqual({ precision: 'bf16', version: 1 });
+  });
+
   it('skips a file deleted since it was read', async () => {
-    await expect(storeTensorSummary({ id: 99, scannedAt: READ_AT }, summary)).resolves.toBe(
-      undefined
-    );
+    await expect(storeTensorSummary({ id: 99, scannedAt: READ_AT }, summary)).resolves.toBeNull();
   });
 });

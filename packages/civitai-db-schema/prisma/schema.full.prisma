@@ -1559,6 +1559,7 @@ model ModelFile {
   hashes            ModelFileHash[]
   metadata          Json?
   headerData        Json?
+  // + a partial index on its retry markers, added via raw SQL migration
   tensorSummary     Json?
   visibility        ModelFileVisibility @default(Public)
   dataPurged        Boolean             @default(false)

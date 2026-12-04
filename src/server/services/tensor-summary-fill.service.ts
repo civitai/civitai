@@ -1,6 +1,9 @@
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
-import type { TensorSummaryFailure } from '~/server/services/tensor-metadata.service';
-import { storeTensorSummary } from '~/server/services/tensor-metadata.service';
+import type {
+  StoredTensorSummary,
+  TensorSummaryFailure,
+} from '~/server/services/tensor-metadata.service';
+import { readRetryMarker, storeTensorSummary } from '~/server/services/tensor-metadata.service';
 import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker';
 import type {
   FetchLike,
@@ -19,6 +22,10 @@ import {
 // URL pulls in the storage clients.
 
 const READ_TIMEOUT_MS = 30_000;
+// A file the host keeps failing on is read at most this many times, an hour apart, then stored as
+// unreadable.
+const MAX_READ_ATTEMPTS = 5;
+const RETRY_DELAY_MS = 60 * 60 * 1000;
 
 /** What a header read needs to know about a file. */
 export type TensorSummaryFile = {
@@ -91,11 +98,22 @@ export function tensorReadErrorMessage(error: unknown) {
   return (error instanceof Error ? error.message : String(error)).slice(0, 200);
 }
 
+const retryAt = () => new Date(Date.now() + RETRY_DELAY_MS).toISOString();
+
+/** A host failure: retryable until the file has used its attempts. */
+export function hostFailure(error: unknown, previous: unknown): TensorSummaryFailure {
+  const attempts = (readRetryMarker(previous)?.attempts ?? 0) + 1;
+  const message = tensorReadErrorMessage(error);
+  if (attempts >= MAX_READ_ATTEMPTS) return { error: message };
+  return { error: message, retryable: true, attempts, retryAt: retryAt() };
+}
+
 /**
- * Stores the summary of a file whose scan just finished, when it is one pricing reads. A host
- * failure leaves the column NULL, for the fill job to pick up.
+ * Reads and stores the summary of one file, when it is one pricing reads: after its scan finishes,
+ * or when a replaced file is restored. A retry marker goes on first, so a read cut short (a host
+ * failure, or the process stopping) leaves the file for the fill job to retry.
  */
-export async function fillTensorSummaryAfterScan(
+export async function fillTensorSummary(
   file: TensorSummaryFile & { type: string; modelType: string | null }
 ) {
   const format = inferTensorMetadataFormat({
@@ -104,12 +122,22 @@ export async function fillTensorSummaryAfterScan(
   });
   if (!storesTensorSummary({ modelType: file.modelType, fileType: file.type, format })) return;
 
+  const pending: StoredTensorSummary | null = await storeTensorSummary(file, {
+    error: 'not read yet',
+    retryable: true,
+    attempts: 0,
+    retryAt: retryAt(),
+  });
+  // Already filled, or the file changed since: nothing to do.
+  if (!pending) return;
+
   let result: ModelTensorSummary | TensorSummaryFailure;
   try {
     result = await readTensorSummary(file);
   } catch (error) {
-    if (isTransientTensorReadError(error)) return;
-    result = { error: tensorReadErrorMessage(error) };
+    result = isTransientTensorReadError(error)
+      ? hostFailure(error, pending)
+      : { error: tensorReadErrorMessage(error) };
   }
-  await storeTensorSummary(file, result);
+  await storeTensorSummary(file, result, pending);
 }

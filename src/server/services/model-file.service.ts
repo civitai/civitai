@@ -5,9 +5,10 @@ import type { ModelFileType } from '~/server/common/constants';
 import { purgeCache } from '~/server/cloudflare/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { dbKV } from '~/server/db/db-helpers';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
+import { fillTensorSummary } from '~/server/services/tensor-summary-fill.service';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import type {
@@ -756,7 +757,19 @@ export async function markFileReplaced({
 export async function restoreReplacedFile({ id }: { id: number }) {
   const file = await dbWrite.modelFile.findUnique({
     where: { id },
-    select: { id: true, replacedAt: true, dataPurged: true, metadata: true, modelVersionId: true },
+    select: {
+      id: true,
+      url: true,
+      name: true,
+      type: true,
+      sizeKB: true,
+      scannedAt: true,
+      replacedAt: true,
+      dataPurged: true,
+      metadata: true,
+      modelVersionId: true,
+      modelVersion: { select: { model: { select: { type: true } } } },
+    },
   });
   if (!file) throw throwNotFoundError();
   if (file.replacedAt == null) throw throwBadRequestError('File is not replaced');
@@ -774,10 +787,23 @@ export async function restoreReplacedFile({ id }: { id: number }) {
       replacedAt: null,
       visibility: priorVisibility,
       metadata: restMetadata as Prisma.InputJsonValue,
-      // The fill job marked the replaced file as no longer stored; queue it to be read again.
+      // The replaced file was marked as no longer stored; it is read again below.
       tensorSummary: Prisma.DbNull,
     },
   });
+  void fillTensorSummary({
+    ...file,
+    metadata: restMetadata,
+    replacedAt: null,
+    modelType: file.modelVersion.model.type,
+  }).catch((error) =>
+    logToAxiom({
+      type: 'warning',
+      ...safeError(error),
+      name: 'tensor-summary-after-restore',
+      fileId: id,
+    })
+  );
 
   await deleteFilesForModelVersionCache(file.modelVersionId);
   return { modelVersionId: file.modelVersionId };

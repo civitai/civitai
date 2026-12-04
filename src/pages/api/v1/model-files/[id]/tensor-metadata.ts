@@ -136,9 +136,9 @@ async function handler(
       fileType: file.type,
     });
 
-    // Stored by file id; auth is still re-checked per request above via getFileForModelVersion.
-    // The badge reads the summary on the row; the full analysis, with every tensor, is cached in
-    // redis for the expanded panel and for files whose summary isn't stored.
+    // Cached by file id; auth is still re-checked per request above via getFileForModelVersion.
+    // The badge reads the summary on the row for files pricing reads, and a small redis summary for
+    // the rest; the full analysis, with every tensor, is cached in redis for the expanded panel.
     //
     // A full read pays a brotli decompress and a synchronous msgpack unpack on the shared event
     // loop, so `getFullTensorAnalysisCached` holds the decoded analysis in a bounded per-pod LRU;
@@ -161,12 +161,17 @@ async function handler(
       );
 
     if (summaryOnly) {
-      let summary = readStoredTensorSummary(file.tensorSummary);
-      if (!summary) {
-        const { tensors, ...parsed } = await fetchFull();
-        summary = parsed;
-      }
-      // The fill job stores an estimate for every file, since the model's type can change later;
+      let summary =
+        readStoredTensorSummary(file.tensorSummary) ??
+        (await fetchThroughCache(
+          `${REDIS_KEYS.CACHES.TENSOR_METADATA_SUMMARY}:${id}`,
+          async () => {
+            const { tensors, ...rest } = await fetchFull();
+            return rest;
+          },
+          { ttl: CacheTTL.month }
+        ));
+      // The fill stores an estimate for every file, since the model's type can change later;
       // serve it only where it applies today.
       if (!estimateVram) summary = { ...summary, vramEstimate: null };
       res.setHeader('Cache-Control', TENSOR_METADATA_CACHE_CONTROL);

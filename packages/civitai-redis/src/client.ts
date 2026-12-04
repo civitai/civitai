@@ -3496,6 +3496,7 @@ const REDIS_KEYS_UNPREFIXED = {
     MODEL_VERSION_PUBLIC_DONATION_GOALS: 'packed:caches:model-version-public-donation-goals',
     IMAGE_TAGS: 'packed:caches:image-tags',
     TENSOR_METADATA: 'packed:caches:tensor-metadata',
+    TENSOR_METADATA_SUMMARY: 'packed:caches:tensor-metadata-summary',
     IMAGE_RESOURCES: 'packed:caches:image-resources',
     USER_DOWNLOADS: 'packed:caches:user-downloads:v2',
     // Legacy annual-sub-payment and reward rows, per user and query window.

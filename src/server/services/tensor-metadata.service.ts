@@ -43,10 +43,15 @@ import type { ModelTensorAnalysis, ModelTensorSummary } from '~/utils/model-tens
 // to NULL and resetting the backfill cursor (see the fill job), which reads only NULL rows.
 const TENSOR_SUMMARY_VERSION = 1;
 
-/** Why a file has no summary. `retryable` marks a read the host or network failed. */
-export type TensorSummaryFailure = { error: string; retryable?: true };
+/**
+ * Why a file has no summary. A file still being read, or whose read the host or network failed, is
+ * `retryable`: the fill job reads it again after `retryAt`, until `attempts` runs out.
+ */
+export type TensorSummaryFailure =
+  | { error: string }
+  | { error: string; retryable: true; attempts: number; retryAt: string };
 
-/** What the fill job wrote: the header's summary, or why the file has none. */
+/** What the fill wrote: the header's summary, or why the file has none. */
 export type StoredTensorSummary = { version: number } & (ModelTensorSummary | TensorSummaryFailure);
 
 function isCurrentTensorSummary(stored: unknown): stored is StoredTensorSummary {
@@ -58,31 +63,43 @@ function isCurrentTensorSummary(stored: unknown): stored is StoredTensorSummary 
   );
 }
 
-/** The summary on `ModelFile.tensorSummary`; null when the job hasn't read the file or couldn't. */
+/** The summary on `ModelFile.tensorSummary`; null when the file hasn't been read or couldn't be. */
 export function readStoredTensorSummary(stored: unknown): ModelTensorSummary | null {
   if (!isCurrentTensorSummary(stored) || 'error' in stored) return null;
   const { version: _version, ...summary } = stored;
   return summary;
 }
 
-/** The fill job found the file itself unreadable, not just its host down at the time. */
+/** A retry marker: the file is waiting to be read again. */
+export function readRetryMarker(stored: unknown) {
+  return isCurrentTensorSummary(stored) && 'retryable' in stored ? stored : null;
+}
+
+/** The file itself was found unreadable, not just its host down at the time. */
 export function isUnreadableTensorSummary(stored: unknown) {
-  return isCurrentTensorSummary(stored) && 'error' in stored && !stored.retryable;
+  return isCurrentTensorSummary(stored) && 'error' in stored && !('retryable' in stored);
 }
 
 /**
- * Writes only over NULL and only while the file is still on the scan that was read, so a second run
- * changes nothing, a file reset or rescanned mid-read stays queued, and a deleted file is skipped.
+ * Writes only over `replacing` (NULL by default) and only while the file is still on the scan that
+ * was read, so a second writer changes nothing, a file reset or rescanned mid-read keeps its state,
+ * and a deleted file is skipped. Returns what it stored, or null when the guard skipped the write.
  */
 export async function storeTensorSummary(
   file: { id: number; scannedAt: Date | null },
-  result: ModelTensorSummary | TensorSummaryFailure
-) {
+  result: ModelTensorSummary | TensorSummaryFailure,
+  replacing: StoredTensorSummary | null = null
+): Promise<StoredTensorSummary | null> {
   const stored: StoredTensorSummary = { ...result, version: TENSOR_SUMMARY_VERSION };
-  await dbWrite.modelFile.updateMany({
-    where: { id: file.id, scannedAt: file.scannedAt, tensorSummary: { equals: Prisma.DbNull } },
+  const { count } = await dbWrite.modelFile.updateMany({
+    where: {
+      id: file.id,
+      scannedAt: file.scannedAt,
+      tensorSummary: { equals: replacing ?? Prisma.DbNull },
+    },
     data: { tensorSummary: stored },
   });
+  return count ? stored : null;
 }
 
 const CACHE_NAME = 'tensor-metadata-full';

@@ -6,7 +6,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { fillTensorSummaryAfterScan } from '~/server/services/tensor-summary-fill.service';
+import { fillTensorSummary } from '~/server/services/tensor-summary-fill.service';
 import { dataForModelsCache } from '~/server/redis/caches';
 import { resourceDataCache } from '~/server/redis/resource-data.redis';
 import { REDIS_KEYS, REDIS_SYS_KEYS, redis, sysRedis } from '~/server/redis/client';
@@ -323,10 +323,10 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     });
   const failedScan = ranScan && hasFailedScan(written);
 
-  // Not awaited: the header read can take seconds, and a failure only leaves the summary empty,
-  // which the tensor-metadata badge covers with an on-demand read.
+  // Not awaited: the header read can take seconds. A read that doesn't finish leaves a retry marker
+  // for the fill job, and the tensor-metadata badge reads on demand meanwhile.
   if (ranScan && !failedScan)
-    void fillTensorSummaryAfterScan({
+    void fillTensorSummary({
       ...file,
       scannedAt: written.scannedAt,
       modelType: file.modelVersion?.model?.type ?? null,

@@ -21,6 +21,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  */
 
 const FULL_CACHE_NAME = 'packed:caches:tensor-metadata';
+const SUMMARY_CACHE_PREFIX = 'packed:caches:tensor-metadata-summary';
 const FILE_ID = 3057178;
 
 const analysis = {
@@ -114,6 +115,8 @@ async function invoke(query: Record<string, unknown>) {
 
 const fullCall = () =>
   fetchThroughCacheCalls.find((c) => c.key === `${FULL_CACHE_NAME}:${FILE_ID}`);
+const summaryCall = () =>
+  fetchThroughCacheCalls.find((c) => c.key === `${SUMMARY_CACHE_PREFIX}:${FILE_ID}`);
 
 describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the call site', () => {
   beforeEach(() => {
@@ -167,13 +170,22 @@ describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the c
     ).not.toBe(call.key);
   });
 
-  it('reaches the FULL cache (still named) when no summary is stored yet', async () => {
+  it('caches the summary of a file with none stored, uncompressed and unnamed', async () => {
+    const res = await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
+    expect(res.statusCode).toBe(200);
+
+    expect(summaryCall(), 'the endpoint fetched the SUMMARY cache').toBeDefined();
+    expect(summaryCall()!.options?.compress).toBeFalsy();
+    expect(
+      summaryCall()!.options?.cacheName,
+      'an uncompressed cache records no codec samples, so a label there would name nothing'
+    ).toBeUndefined();
+  });
+
+  it('reaches the FULL cache (still named) on a summary cache miss', async () => {
     await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
 
-    expect(
-      fullCall(),
-      'a file with no stored summary falls through to the full fetch'
-    ).toBeDefined();
+    expect(fullCall(), 'a summary cache miss falls through to the full fetch').toBeDefined();
     expect(fullCall()!.options?.cacheName).toBe(FULL_CACHE_NAME);
   });
 });

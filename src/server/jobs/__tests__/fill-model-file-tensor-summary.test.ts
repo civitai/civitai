@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { Prisma } from '@prisma/client';
 import {
   fillTensorSummaries,
+  nextBackfillProgress,
   tensorSummaryFillCounter,
   type TensorSummaryReader,
 } from '~/server/jobs/fill-model-file-tensor-summary';
 import {
-  fillTensorSummaryAfterScan,
+  fillTensorSummary,
   readHeaderSummary,
   readTensorSummary,
   resolveFailure,
@@ -33,6 +35,7 @@ const file = (id: number, overrides: Partial<QueuedFile> = {}): QueuedFile => ({
   dataPurged: false,
   replacedAt: null,
   scannedAt: SCANNED_AT,
+  tensorSummary: null,
   ...overrides,
 });
 
@@ -44,6 +47,17 @@ const writes = () =>
     id: args?.where?.id,
     tensorSummary: args?.data?.tensorSummary,
   }));
+const replaced = () =>
+  dbMock.dbWrite.modelFile.updateMany.mock.calls.map(
+    ([args]) => (args?.where?.tensorSummary as { equals: unknown }).equals
+  );
+const retryMarker = (error: string, attempts: number) => ({
+  error,
+  retryable: true,
+  attempts,
+  retryAt: expect.any(String),
+  version: 1,
+});
 
 describe('fillTensorSummaries', () => {
   beforeEach(() => {
@@ -67,12 +81,39 @@ describe('fillTensorSummaries', () => {
       expect.arrayContaining([
         { id: 1, tensorSummary: { ...SUMMARY, version: 1 } },
         { id: 2, tensorSummary: { error: badHeader, version: 1 } },
-        { id: 3, tensorSummary: { error: hostDown().message, retryable: true, version: 1 } },
+        { id: 3, tensorSummary: retryMarker(hostDown().message, 1) },
       ])
     );
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'stored' }, 1);
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'unreadable' }, 1);
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'retryable' }, 1);
+  });
+
+  it('reads a due file again over its retry marker, and gives up once it has failed too often', async () => {
+    const marker = (attempts: number) => ({
+      version: 1,
+      error: 'earlier failure',
+      retryable: true,
+      attempts,
+      retryAt: '2026-12-01T00:00:00.000Z',
+    });
+    const read: TensorSummaryReader = async () => {
+      throw hostDown();
+    };
+
+    const result = await fillTensorSummaries(
+      [file(1, { tensorSummary: marker(1) }), file(2, { tensorSummary: marker(4) })],
+      read
+    );
+
+    expect(result.outage).toBe(false);
+    expect(writes()).toEqual([
+      { id: 1, tensorSummary: retryMarker(hostDown().message, 2) },
+      { id: 2, tensorSummary: { error: hostDown().message, version: 1 } },
+    ]);
+    expect(replaced()).toEqual([marker(1), marker(4)]);
+    expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'retryable' }, 1);
+    expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'unreadable' }, 1);
   });
 
   it('treats a file the host says is gone as unreadable, not retryable', async () => {
@@ -125,21 +166,46 @@ describe('fillTensorSummaries', () => {
   });
 });
 
-describe('fillTensorSummaryAfterScan', () => {
+describe('fillTensorSummary', () => {
   beforeEach(() => {
     dbMock.dbWrite.modelFile.updateMany.mockReset().mockResolvedValue({ count: 1 });
   });
 
   it('stores nothing for a file pricing reads no precision from', async () => {
-    await fillTensorSummaryAfterScan(file(1, { modelType: 'LORA' }));
+    await fillTensorSummary(file(1, { modelType: 'LORA' }));
     expect(writes()).toEqual([]);
   });
 
-  it('marks a file in scope that can no longer be read', async () => {
-    await fillTensorSummaryAfterScan(file(1, { dataPurged: true }));
+  it('marks the file before reading it, then replaces the marker with the outcome', async () => {
+    await fillTensorSummary(file(1, { dataPurged: true }));
     expect(writes()).toEqual([
+      { id: 1, tensorSummary: retryMarker('not read yet', 0) },
       { id: 1, tensorSummary: { error: 'file no longer stored', version: 1 } },
     ]);
+    expect(replaced()).toEqual([Prisma.DbNull, writes()[0].tensorSummary]);
+  });
+
+  it('leaves a file already filled, or changed since, alone', async () => {
+    dbMock.dbWrite.modelFile.updateMany.mockResolvedValue({ count: 0 });
+    await fillTensorSummary(file(1, { dataPurged: true }));
+    expect(writes()).toHaveLength(1);
+  });
+});
+
+describe('nextBackfillProgress', () => {
+  const progress = { cursor: 0, end: 1000 };
+  const batch = (length: number) => Array.from({ length }, (_, i) => ({ id: i + 1 }));
+
+  it('moves to the last file of a full batch', () => {
+    expect(nextBackfillProgress(progress, batch(200), false)).toEqual({ cursor: 200, end: 1000 });
+  });
+
+  it('jumps to the end after a short batch', () => {
+    expect(nextBackfillProgress(progress, batch(3), false)).toEqual({ cursor: 1000, end: 1000 });
+  });
+
+  it('holds during an outage, so the files left NULL are read again', () => {
+    expect(nextBackfillProgress(progress, batch(200), true)).toBe(progress);
   });
 });
 
