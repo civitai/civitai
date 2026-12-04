@@ -16,10 +16,6 @@ import (
 type V1Models struct {
 	// BaseURL is NEXTAUTH_URL, the Node app's getBaseUrl(): the `[id]` body's download URL prefix.
 	BaseURL string
-	// ResponseCacheTTL is the `[id]` origin cache's logical TTL Node reads it with: CacheTTL.sm (180 s)
-	// where the Node pods run with IS_DATAPACKET, which FEED_GO_MODEL_RESPONSE_CACHE mirrors (default
-	// on); 0 = not read.
-	ResponseCacheTTL time.Duration
 	// Serve is FEED_GO_SERVE_V1_MODELS (default off): compute `GET /api/v1/models` and
 	// `/api/v1/models/{id}` on the public listener. Off, every request there is proxied to FallbackURL.
 	Serve bool
@@ -89,6 +85,14 @@ type V1Models struct {
 	// route, an Authorization header with no token part is decided by the cookies as resolveSession
 	// decides it, instead of handed back (`v1-models-key-none`). It reads nothing new.
 	ServeKeyNone bool
+	// ServeBearerWithCookie is FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a request whose Authorization header carries a token
+	// (auth.ListHeaderBearer) and also a session cookie is decided as the same request without the
+	// cookie, instead of handed back (`v1-models-session-cookie`): resolveSession reads no cookie once
+	// readRequestBearerToken gave a token. A `?token=` beside a session cookie is still handed back (it
+	// may be the webhook token, which is no bearer). Needs FEED_GO_V1_MODELS_SERVE_CREDENTIAL (Validate):
+	// the key is read only with that switch.
+	ServeBearerWithCookie bool
 	// ServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off): on the PUBLIC
 	// `GET /api/v1/models` route, a query naming the caller's own `hidden`, `followed` or `favorites`
 	// list is answered for that caller (DESIGN.md §16.16) instead of handed back
@@ -373,6 +377,8 @@ func LoadV1Models() V1Models {
 		// The list's bearers that stand for no session, and an Authorization header with no token.
 		ServeKeyProvider: boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", false),
 		ServeKeyNone:     boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_NONE", false),
+		// The list's Authorization tokens sent beside a session cookie, decided as the token alone.
+		ServeBearerWithCookie: boolEnv("FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE", false),
 		// The list's own lists (hidden, followed, favorites), for the caller they belong to.
 		ServeOwnList: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
 		// The favorites list sorted Recently Added (the CollectionItem join), with ServeOwnList.
@@ -459,9 +465,6 @@ func LoadV1Models() V1Models {
 	c.CircuitTripThreshold = positiveIntEnv("MEILI_CIRCUIT_TRIP_THRESHOLD", 0)
 	c.CircuitWindow = time.Duration(positiveIntEnv("MEILI_CIRCUIT_WINDOW_SECONDS", 0)) * time.Second
 	c.CircuitCooldown = time.Duration(positiveIntEnv("MEILI_CIRCUIT_COOLDOWN_SECONDS", 0)) * time.Second
-	if boolEnv("FEED_GO_MODEL_RESPONSE_CACHE", true) {
-		c.ResponseCacheTTL = 180 * time.Second
-	}
 	return c
 }
 
@@ -519,6 +522,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ServeKeyProvider && !c.ServeCredential {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no provider token")
+	}
+	if c.ServeBearerWithCookie && !c.ServeCredential {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no key sent with a session cookie")
 	}
 	if c.ServeOAuthKey && !c.ServeCredential {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no OAuth key")

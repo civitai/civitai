@@ -3049,6 +3049,11 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   BLOCKS: {
     REGISTRY: 'packed:caches:block-registry',
+    /**
+     * When the orchestrator first answered NOT_FOUND for a final attempt's workflow; value epoch ms.
+     * Suffix `:<attemptId>`.
+     */
+    RECIPE_RUNNER_WORKFLOW_GONE: 'blocks:recipe-runner-workflow-gone',
     TOKEN_RATE_LIMIT: 'blocks:token-rate-limit',
     // Per-blockInstanceId revocation marker; block-scope middleware 403s when present.
     // TTL is MAX_BLOCK_TOKEN_LIFETIME_SECONDS — the longest token it must outlive
@@ -3140,6 +3145,12 @@ const REDIS_KEYS_UNPREFIXED = {
     // FORKABLE APPS: per-user fork starts in one window
     // (`system:blocks:fork-rate-limit:${userId}:${windowSeconds}`).
     FORK_RATE_LIMIT: 'system:blocks:fork-rate-limit',
+    // "WORK ON THIS APP": per-user work-seed starts in one window
+    // (`system:blocks:work-rate-limit:${userId}:${windowSeconds}`).
+    WORK_RATE_LIMIT: 'system:blocks:work-rate-limit',
+    // "WORK ON THIS APP": a version's source fingerprint, by publish-request id (its bytes never
+    // change): `system:blocks:work-fingerprint:${publishRequestId}`.
+    WORK_FINGERPRINT: 'system:blocks:work-fingerprint',
     // New-submission moderator alerts per submitter per UTC hour
     // (`system:blocks:review-submission-alerts:${userId}:${YYYY-MM-DDTHH}`).
     REVIEW_SUBMISSION_ALERTS: 'system:blocks:review-submission-alerts',
@@ -3464,7 +3475,6 @@ const REDIS_KEYS_UNPREFIXED = {
     EDGE_CACHED: 'packed:caches:edge-cache',
     TAGGED_CACHE: 'packed:caches:tagged-cache',
     DATA_FOR_MODEL: 'packed:caches:data-for-model-2',
-    PUBLIC_MODEL_RESPONSE: 'packed:caches:public-model-response',
     BLOCKED_USERS: 'packed:caches:blocked-users',
     BLOCKED_BY_USERS: 'packed:caches:blocked-by-users',
     BASIC_USERS: 'packed:caches:basic-users',

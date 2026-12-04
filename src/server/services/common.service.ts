@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { Availability } from '~/shared/utils/prisma/enums';
-import { isPaidAccessActive } from '@civitai/buzz';
+import { isPaidAccessActive, isPermanentGate } from '@civitai/buzz';
 import { EntityAccessPermission } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { REVOCATIONS_KEY } from '~/server/services/model-version-access.service';
@@ -44,6 +44,7 @@ export const hasEntityAccess = async ({
   userId,
   permissions,
   ignorePaidAccess,
+  ignorePermanentPaidAccess,
 }: {
   entityType: SupportedAvailabilityResources;
   entityIds: number[];
@@ -52,6 +53,8 @@ export const hasEntityAccess = async ({
   permissions?: number;
   /** Treat a paid version as open: for acts the purchase does not gate (reviews), never downloads. */
   ignorePaidAccess?: boolean;
+  /** Gate only on a timed Early Access window: for comments, which a paid download does not gate. */
+  ignorePermanentPaidAccess?: boolean;
 }): Promise<UserEntityAccessStatus[]> => {
   if (!entityIds.length) {
     return [];
@@ -163,7 +166,9 @@ export const hasEntityAccess = async ({
     const now = new Date();
     for (const id of entityIds) {
       const row = paid[id];
-      if (row && isPaidAccessActive(row, now)) paidGatedIds.add(id);
+      if (!row || !isPaidAccessActive(row, now)) continue;
+      if (ignorePermanentPaidAccess && isPermanentGate(row)) continue;
+      paidGatedIds.add(id);
     }
   }
   const isOpenAccess = (entityId: number, availability: Availability) =>

@@ -20,6 +20,9 @@ import {
 import {
   getAppListingDetailSchema,
   getForkSessionSchema,
+  getWorkTargetSchema,
+  toWorkListingRef,
+  workListingRefSchema,
   listAllListingsForModerationSchema,
   listAppListingsSchema,
   listListingForksSchema,
@@ -2545,6 +2548,52 @@ export const appListingsRouter = router({
     );
     return getForkSessionForUser({ userId: ctx.user.id, forkSlug: input.forkSlug });
   }),
+
+  /**
+   * WORK ON THIS APP — the version the caller would open in App Assistant with "Work on this app"
+   * (`resolveWorkTarget`): the team's newest submit, for the owner and accepted editors only.
+   * `null` for anyone else (identical to a missing listing), with the `app-blocks-work-on-app`
+   * flag off, or when App Assistant refuses the caller.
+   */
+  getWorkTarget: protectedProcedure.input(getWorkTargetSchema).query(async ({ ctx, input }) => {
+    const { isAppBlocksWorkEnabled } = await import('~/server/services/app-blocks-flag');
+    if (!(await isAppBlocksWorkEnabled({ user: ctx.user }))) return null;
+    const { getAppAssistantRefusal } = await import(
+      '~/server/services/app-assistant/app-assistant.service'
+    );
+    if (await getAppAssistantRefusal({ user: ctx.user, req: ctx.req })) return null;
+    const [{ resolveWorkTarget }, { dbRead }] = await Promise.all([
+      import('~/server/services/blocks/app-work-target.service'),
+      import('~/server/db/client'),
+    ]);
+    return resolveWorkTarget(dbRead, { ...toWorkListingRef(input), userId: ctx.user.id });
+  }),
+
+  /**
+   * WORK ON THIS APP — build and stage the seed App Assistant creates the caller's workspace copy
+   * of the app from (`startAppWork`). Every gate lives there: App Assistant access, the
+   * `app-blocks-work-on-app` flag, the team check (NOT_FOUND for anyone else), the per-user rate
+   * limit. Writes nothing.
+   */
+  startWork: protectedProcedure.input(workListingRefSchema).mutation(async ({ ctx, input }) => {
+    const { startAppWork } = await import('~/server/services/blocks/app-work-start.service');
+    return startAppWork({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
+  }),
+
+  /**
+   * WORK ON THIS APP — the source fingerprint of the version the caller would load, for the App
+   * Assistant page's drift check on a `?work=` arrival (`getWorkFingerprint`). `null` for anyone
+   * `getWorkTarget` answers `null`.
+   */
+  getWorkFingerprint: protectedProcedure
+    .use(rateLimit(usageLimits('apps.work-fingerprints')))
+    .input(workListingRefSchema)
+    .query(async ({ ctx, input }) => {
+      const { getWorkFingerprint } = await import(
+        '~/server/services/blocks/app-work-start.service'
+      );
+      return getWorkFingerprint({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
+    }),
 
   /** Per-listing public detail, by EXACTLY ONE of slug or id (approved only). */
   getAppDetail: publicProcedure

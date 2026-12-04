@@ -878,10 +878,8 @@ export const removeBlockedImages = createJob(
     // writer in by default and silently. It is "retract only where a human takedown decision on
     // THIS SPECIFIC IMAGE is affirmatively on record", and the record is `ModActivity`.
     //
-    // `ModActivity` has three writers, all server-side and none reachable from a request body:
-    // `trackModActivity` here, `recordModActivity` in the moderator app, and the auth hub's own
-    // copy, which only ever writes `entityType: 'impersonate'`. Nothing a client submits reaches
-    // it — which is the second reason it is used here rather than an `Image.metadata` marker:
+    // Every `ModActivity` writer is server-side and sets its own activity and actor; none takes
+    // them from a client, so unlike an `Image.metadata` marker it cannot be forged:
     // `Image.metadata` is a `z.record(z.string(), z.any())` that `createImage` spreads verbatim
     // into the row, so a marker stored there is writable by the image's own uploader, in EITHER
     // polarity. Under a positive discriminator the forgeable direction would be worse than the

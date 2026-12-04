@@ -1,4 +1,4 @@
-import type { KohyaTrainingInputWritable } from '@civitai/orchestration-client';
+import type { KohyaTrainingInput, KohyaTrainingInputWritable } from '@civitai/orchestration-client';
 import { baseModelSupportsClipSkip } from '@civitai/shared/basemodel.constants';
 import { KOHYA_SDXL_ECOSYSTEMS } from '@civitai/shared/training-kohya-replay';
 import {
@@ -11,7 +11,7 @@ import {
 export type KohyaInput = Omit<KohyaTrainingInputWritable, 'usesStepPricing'>;
 export type KohyaOptions = Partial<
   Pick<
-    KohyaInput,
+    KohyaTrainingInput,
     | 'numRepeats'
     | 'enableBucket'
     | 'clipSkip'

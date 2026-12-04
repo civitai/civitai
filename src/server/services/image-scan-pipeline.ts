@@ -1,5 +1,6 @@
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
 import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
+import { RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { ownerIngestionSignalData } from '~/server/common/image-block-marker';
 import type { TagType } from '~/shared/utils/prisma/enums';
@@ -13,7 +14,6 @@ import {
 import {
   BlockedReason,
   BlocklistType,
-  NotificationCategory,
   NsfwLevel,
   SearchIndexUpdateQueueAction,
   SignalMessages,
@@ -101,7 +101,7 @@ import {
   submitShadowSexualPromptScan,
 } from '~/server/services/shadow-sexual-prompt.service';
 import { evaluateRules } from '~/server/utils/mod-rules';
-import { createNotification } from '~/server/services/notification.service';
+import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import { decreaseDate } from '~/utils/date-helpers';
 import { getIsImageBlocked } from '~/server/services/blocked-image-hash';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
@@ -990,7 +990,7 @@ export async function resolveScanOutcome({
       imageId: image.id,
       userId: image.userId,
       reason: modRule?.ruleReason,
-      log,
+      logName: log.name,
       type: image.type,
     });
 
@@ -1376,57 +1376,15 @@ async function evaluateImageModRules(
   };
 
   if (appliedRule.action === ModerationRuleAction.Block) {
-    result.ingestion = ImageIngestionStatus.Blocked;
-    result.nsfwLevel = NsfwLevel.Blocked;
-    result.blockedFor = BlockedReason.Moderated;
-    result.needsReview = null;
+    result.ingestion = RULE_BLOCK_STATE.ingestion;
+    result.nsfwLevel = RULE_BLOCK_STATE.nsfwLevel;
+    result.blockedFor = RULE_BLOCK_STATE.blockedFor;
+    result.needsReview = RULE_BLOCK_STATE.needsReview;
   } else if (appliedRule.action === ModerationRuleAction.Hold) {
     result.needsReview = 'modRule';
   }
 
   return result;
-}
-
-async function notifyImageAutoBlocked({
-  imageId,
-  userId,
-  reason,
-  log,
-  type,
-}: {
-  imageId: number;
-  userId: number;
-  reason?: string | null;
-  log: ScanLog;
-  type?: string;
-}) {
-  if (isFeedbackCaptureOwner(userId)) return;
-  await createNotification({
-    category: NotificationCategory.System,
-    key: `image-block:${imageId}`,
-    type: 'system-message',
-    userId,
-    details: {
-      message: `One of your ${
-        type === 'audio' ? 'songs' : 'images'
-      } has been blocked due to a moderation rule violation${
-        reason ? ` by the following reason: ${reason}` : ''
-      }. If you believe this is a mistake, you can appeal this decision.`,
-      url: `/images/${imageId}`,
-    },
-  }).catch((error) =>
-    logToAxiom({
-      name: log.name,
-      type: 'error',
-      message: 'Could not create notification when blocking image',
-      data: {
-        imageId,
-        error: error.message,
-        cause: error.cause,
-        stack: error.stack,
-      },
-    })
-  );
 }
 
 // Post-update side effects

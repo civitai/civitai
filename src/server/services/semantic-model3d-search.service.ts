@@ -15,6 +15,7 @@ import {
   queryVerdictLevel,
   refusedTextCandidates,
   resolveSemanticBrowsingLevel,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   MAX_HITS_PER_USER,
@@ -60,15 +61,18 @@ export async function eligibleModel3DIds(ids: number[], browsingLevel: number) {
 
 export async function searchSemanticModels3D({
   input,
-  user,
+  user: sessionUser,
+  asModerator = false,
   track,
   candidateSource = searchServiceCandidates,
 }: {
   input: SemanticModel3DSearchInput;
   user?: SessionUser;
+  asModerator?: boolean;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedModel3D[],
     nextCursor: undefined,

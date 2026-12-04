@@ -5,6 +5,7 @@ import { semanticModel3DSearchSchema } from '~/server/schema/semantic-model3d-se
 import { searchSemanticModels3D } from '~/server/services/semantic-model3d-search.service';
 import { isFlagProtected, publicProcedure, router } from '~/server/trpc';
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 export const semanticModel3DSearchRouter = router({
   search: publicProcedure
@@ -16,7 +17,12 @@ export const semanticModel3DSearchRouter = router({
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {
       const started = Date.now();
-      const result = await searchSemanticModels3D({ input, user: ctx.user, track: ctx.track });
+      const result = await searchSemanticModels3D({
+        input,
+        user: ctx.user,
+        asModerator: actsAsModerator(ctx),
+        track: ctx.track,
+      });
       const latencyMs = Date.now() - started;
 
       if (!input.cursor) {

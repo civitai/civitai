@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { storageStatePath } from './preview-fixtures';
 
 /**
  * HTTP-level regression guard for `/api/og` (Open Graph preview cards) against a
@@ -17,7 +18,14 @@ import { expect, test } from '@playwright/test';
  * optimizer's sharp init blocks the SVG loader next/og needs (see
  * src/tests/api/og.image-optimizer-sharp.test.ts). The old warmup is in this file's
  * history: `git log -S CANDIDATE_WIDTHS -- tests/preview-og.spec.ts`.
+ *
+ * SIGNED IN: on a preview `/api/og` sits behind the preview access gate
+ * (`withPreviewApiGate`), which answers an anonymous caller 403. Every request here
+ * goes through `page.request`, which carries the `gold` storage state's session
+ * cookie (the bare `request` fixture is a separate context without it).
  */
+
+test.use({ storageState: storageStatePath('gold') });
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -33,7 +41,8 @@ function expectOgPng(body: Buffer, headers: Record<string, string>) {
   expect(body.byteLength, 'PNG byte length').toBeGreaterThan(1024);
 }
 
-test('/api/og renders a PNG for a missing entity (FallbackCard path)', async ({ request }) => {
+test('/api/og renders a PNG for a missing entity (FallbackCard path)', async ({ page }) => {
+  const request = page.request;
   // Deliberately DB-independent: no such model, so the handler renders the
   // generic card. No fixtures, no seeded ids, nothing to rot.
   const resp = await request.get(`/api/og?type=model&id=999999999&cb=${bust()}`);
@@ -43,7 +52,8 @@ test('/api/og renders a PNG for a missing entity (FallbackCard path)', async ({ 
   expectOgPng(body, resp.headers());
 });
 
-test('/api/og renders a PNG for a real model (OgCard path)', async ({ request }) => {
+test('/api/og renders a PNG for a real model (OgCard path)', async ({ page }) => {
+  const request = page.request;
   // The card branch is separate code from the fallback branch, so cover it too —
   // but discover the id rather than pinning one, since a preview can point at
   // either the dev or the prod database.
@@ -62,7 +72,8 @@ test('/api/og renders a PNG for a real model (OgCard path)', async ({ request })
   expectOgPng(body, resp.headers());
 });
 
-test('/api/og rejects a malformed query with 400, not 500', async ({ request }) => {
+test('/api/og rejects a malformed query with 400, not 500', async ({ page }) => {
+  const request = page.request;
   const resp = await request.get(`/api/og?type=nonsense&id=abc&cb=${bust()}`);
   expect(resp.status()).toBe(400);
 });

@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'http';
 import { siteCookieHeader, siteCookieJar } from '@civitai/auth';
 import { getUserContentSettings } from '~/server/services/user.service';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { pageRenderAuthContext } from '~/server/auth/page-render-auth-context';
 import { getTosMeta } from '~/server/services/content.service';
 import { getCurrentAnnouncements } from '~/server/services/announcement.service';
 import { getNavBanners } from '~/server/services/nav-banner.service';
@@ -337,6 +338,16 @@ export function settingsBootstrapRequest(
 }
 
 /**
+ * The bootstrap request for a page render: `settingsBootstrapRequest` with the page-render context, so
+ * the API half of the preview gate does not judge the render by the bootstrap's `/api/` URL
+ * (`pageRenderAuthContext`). The page-data endpoints are real API requests and keep
+ * `settingsBootstrapRequest`.
+ */
+function settingsBootstrapRenderRequest(request: BootstrapSourceRequest): AuthArgs['req'] {
+  return settingsBootstrapRequest(request, { context: pageRenderAuthContext() });
+}
+
+/**
  * The bootstrap for a page that is being server-rendered, with no HTTP request to ourselves.
  *
  * It answers exactly what `_app`'s old `fetch` of `SETTINGS_BOOTSTRAP_PATH` at the internal
@@ -364,7 +375,7 @@ export async function resolveSettingsBootstrapForRender(
 ): Promise<unknown> {
   // Every other request field the bootstrap reads is the page's own, unchanged: `fetch`
   // forwarded `authorization` and `cookie` as-is.
-  const req = settingsBootstrapRequest(request);
+  const req = settingsBootstrapRenderRequest(request);
   const res = {
     getHeader: () => undefined,
     setHeader: () => undefined,

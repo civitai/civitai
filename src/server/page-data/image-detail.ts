@@ -7,6 +7,7 @@ import {
 import { STORYLINE_CHAPTER_PARAM } from '~/components/Storyline/storyline-mode.utils';
 import type { getServerProxySSGHelpers } from '~/server/utils/server-side-helpers';
 import type { Session } from '~/types/session';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { isNumber } from '~/utils/type-guards';
 
 type Ssg = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
@@ -20,6 +21,8 @@ type ImageDetailResolverArgs = {
    * which only the content reads (the client fetches it after mount). Never set by the endpoint.
    */
   deferred?: boolean;
+  /** The request's evaluated flags: `generationDataRequiresLogin` skips the generation data. */
+  features?: { generationDataRequiresLogin?: boolean } | null;
 };
 
 /** The page's image id, or `null` when the URL's is not a number (the page is then a 404). */
@@ -71,9 +74,16 @@ export type ImageDetailMainImage = {
  * (an image the viewer cannot get is a page without one, not a 404).
  *
  * Start all four prefetches (three under `deferred`) synchronously, in the page's `trpcState`
- * order: the dehydrated query order must match the page's.
+ * order: the dehydrated query order must match the page's. For a signed-out viewer while
+ * `generationDataRequiresLogin` is on, the second is `image.getPublicProcessData`.
  */
-export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageDetailResolverArgs):
+export function startImageDetailPageData({
+  ctx,
+  ssg,
+  session,
+  deferred,
+  features,
+}: ImageDetailResolverArgs):
   | { notFound: true }
   | {
       mainImage: Promise<ImageDetailMainImage>;
@@ -83,7 +93,14 @@ export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageD
   if (id === null) return { notFound: true };
 
   const image = readImageDetailImage({ id, ssg });
-  const generationData = deferred ? undefined : ssg?.image.getGenerationData.prefetch({ id });
+  // With `generationDataRequiresLogin` on, a signed-out viewer is refused the generation data and
+  // reads only its public part (tools, techniques, external source, remix sources), so that is what
+  // is prefetched for them: the cards that read it render on the server as they do today.
+  const generationData = deferred
+    ? undefined
+    : generationDataSignInRequired({ signedIn: !!session?.user, features })
+    ? ssg?.image.getPublicProcessData.prefetch({ id })
+    : ssg?.image.getGenerationData.prefetch({ id });
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
   const hidden = ssg?.hiddenPreferences.getHidden.prefetch();
 

@@ -568,6 +568,8 @@ async function postToSearch(
 
   const apiKey = keys.key;
   let res = await send(apiKey);
+  // A 401/403 does not re-arm the both-refused log, whatever its code: that would need the body.
+  if (res.status < 500 && res.status !== 401 && res.status !== 403) keys.accepted(apiKey);
   if (keys.rotating && (res.status === 401 || res.status === 403)) {
     // A key the backend no longer knows: resent once with the other one (search-key-pair.ts).
     const refusalCode = (r: Response) =>

@@ -151,7 +151,7 @@ const guardState = () =>
 
 const readsCounter = registerCounterWithLabels({
   name: 'image_metrics_guard_reads_total',
-  help: 'Guarded image-metrics ClickHouse reads (image-metrics-ssr-guard), by mode and outcome: ok, timeout and error ran; breaker_open and bulkhead_full were rejected without reaching ClickHouse',
+  help: 'Guarded image-metrics ClickHouse reads (image-metrics-ssr-guard), by mode and outcome: ok, timeout and error ran; breaker_open and bulkhead_full were rejected without reaching ClickHouse; cache_only was a signed-out client read served from the cache alone (image-metrics-anon-guard)',
   labelNames: ['mode', 'outcome'] as const,
 });
 
@@ -168,19 +168,46 @@ export type GuardedReadResult<T> =
   | { ok: true; value: T }
   | { ok: false; outcome: Exclude<GuardedReadOutcome, 'ok'>; error?: unknown };
 
-const abortSignalStore = new AsyncLocalStorage<AbortSignal>();
+/**
+ * The per-query cap a `fill` read sends with `image-metrics-fill-query-cap` on. ClickHouse refuses a
+ * query (TOO_MANY_SIMULTANEOUS_QUERIES) when its login already runs this many, counting every query
+ * of the login, while a query without it keeps the login's profile cap. So fill reads stop at 24
+ * running per server and the rest of the profile's cap stays free for server renders and the
+ * login's other clients. Must stay within the login's SET constraint, [1, 64].
+ */
+export const FILL_MAX_CONCURRENT_QUERIES_FOR_USER = 24;
+
+type GuardedReadContext = {
+  signal: AbortSignal;
+  clickhouseSettings?: Record<string, number>;
+};
+
+const guardedReadStore = new AsyncLocalStorage<GuardedReadContext>();
 
 /**
  * `client` with the running guarded read's abort signal on every query, so a read the guard gives
- * up on closes its HTTP request. Outside a guarded read it passes every query through unchanged.
+ * up on closes its HTTP request. With `sendsSettings`, also its ClickHouse settings (the fill read's
+ * per-query cap) merged over the query's own: only for the dedicated metrics login, whose profile
+ * allows that SET; another login may refuse it. Outside a guarded read it passes every query
+ * through unchanged.
  */
-export function withGuardedReadAbortSignal(client: IClickhouseClient): IClickhouseClient {
+export function withGuardedReadAbortSignal(
+  client: IClickhouseClient,
+  { sendsSettings = false }: { sendsSettings?: boolean } = {}
+): IClickhouseClient {
   return {
     query: (params) => {
-      const signal = abortSignalStore.getStore();
-      return client.query(
-        signal && !params.abort_signal ? { ...params, abort_signal: signal } : params
-      );
+      const context = guardedReadStore.getStore();
+      if (!context) return client.query(params);
+      return client.query({
+        ...params,
+        ...(params.abort_signal ? {} : { abort_signal: context.signal }),
+        ...(sendsSettings && context.clickhouseSettings
+          ? {
+              clickhouse_settings: { ...params.clickhouse_settings, ...context.clickhouseSettings },
+            }
+          : {}),
+      });
     },
   };
 }
@@ -222,7 +249,11 @@ export async function runGuardedImageMetricsRead<T>(
   const controller = new AbortController();
   let work: Promise<T>;
   try {
-    work = abortSignalStore.run(controller.signal, read);
+    const clickhouseSettings =
+      mode === 'fill' && imageMetricsFillQueryCapEnabled()
+        ? { max_concurrent_queries_for_user: FILL_MAX_CONCURRENT_QUERIES_FOR_USER }
+        : undefined;
+    work = guardedReadStore.run({ signal: controller.signal, clickhouseSettings }, read);
   } catch (error) {
     work = Promise.reject(error);
   }
@@ -260,3 +291,20 @@ const guardGate = createCachedFlagGate(readGuardFlag);
 
 /** `image-metrics-ssr-guard`, read at most once per 5s per process; unknown or a throw reads as OFF. */
 export const imageMetricsGuardEnabled = () => guardGate();
+
+const fillQueryCapGate = createCachedFlagGate(
+  readFliptSwitch(() => FLIPT_FEATURE_FLAGS.IMAGE_METRICS_FILL_QUERY_CAP)
+);
+
+/** `image-metrics-fill-query-cap`, read at most once per 5s per process; unknown or a throw reads as OFF. */
+export const imageMetricsFillQueryCapEnabled = () => fillQueryCapGate();
+
+const readAnonGuardFlag = readFliptSwitch(() => FLIPT_FEATURE_FLAGS.IMAGE_METRICS_ANON_GUARD);
+const anonGuardGate = createCachedFlagGate(readAnonGuardFlag);
+
+/** `image-metrics-anon-guard`, read at most once per 5s per process; unknown or a throw reads as OFF. */
+export const imageMetricsAnonGuardEnabled = () => anonGuardGate();
+
+/** A signed-out client read answered from the metrics cache alone (`image-metrics-anon-guard`). */
+export const countCacheOnlyImageMetricsRead = () =>
+  readsCounter.inc({ mode: 'fill', outcome: 'cache_only' });

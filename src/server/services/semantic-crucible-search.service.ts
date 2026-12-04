@@ -8,6 +8,7 @@ import {
   withRefusal,
   type QueryRefusal,
   type QueryTracker,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   auditedTextCandidates,
@@ -39,7 +40,8 @@ const searchServiceCandidates = searchServiceSource('crucibles', {
 
 export async function searchSemanticCrucibles({
   input,
-  user,
+  user: sessionUser,
+  asModerator = false,
   isGreen,
   browsingLevelCap,
   track,
@@ -47,12 +49,14 @@ export async function searchSemanticCrucibles({
 }: {
   input: SemanticCrucibleSearchInput;
   user?: SessionUser;
+  asModerator?: boolean;
   isGreen: boolean;
   /** The site's cap (requestDomainBrowsingLevelCap); undefined on an uncapped site. */
   browsingLevelCap: number | undefined;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedCrucible[],
     nextCursor: undefined,

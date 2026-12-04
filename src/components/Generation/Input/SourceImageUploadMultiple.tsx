@@ -2265,6 +2265,7 @@ export async function uploadOrchestratorImage(
         url: src,
         ...originalSize,
         available: true,
+        blockedReason: null,
         pickReadFailure: false,
         reads: reads(),
         type: 'image',

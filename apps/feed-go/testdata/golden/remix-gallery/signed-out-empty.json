@@ -1,0 +1,71 @@
+{
+  "name": "signed-out-empty",
+  "request": {
+    "host": "red.example.test",
+    "input": "{\"json\":{\"imageIds\":[900,901]}}",
+    "viewerId": null
+  },
+  "storylines": "everyone",
+  "redis": {
+    "hosts": {
+      "packed:caches:remix-gallery-hosts:900": {
+        "value": {
+          "hostId": 900,
+          "notFound": true,
+          "cachedAt": {
+            "$date": "2026-12-03T10:00:00.000Z"
+          }
+        },
+        "packed": "3gADpmhvc3RJZM0DhKhub3RGb3VuZMOoY2FjaGVkQXTW/2sRPaA="
+      },
+      "packed:caches:remix-gallery-hosts:901": {
+        "value": {
+          "hostId": 901,
+          "notFound": true,
+          "cachedAt": {
+            "$date": "2026-12-03T10:00:00.000Z"
+          }
+        },
+        "packed": "3gADpmhvc3RJZM0Dhahub3RGb3VuZMOoY2FjaGVkQXTW/2sRPaA="
+      }
+    },
+    "hiddenPrefs": null
+  },
+  "expect": {
+    "level": 1,
+    "statements": [
+      {
+        "name": "storylines",
+        "sql": "\n    WITH listed AS (\n      SELECT st.id AS \"storylineId\", st.title, st.\"sparkImageId\" AS \"hostId\", u.username,\n        row_number() OVER (PARTITION BY st.\"sparkImageId\" ORDER BY st.id DESC) AS rn,\n        count(*) OVER (PARTITION BY st.\"sparkImageId\") AS total\n      FROM \"Storyline\" st\n      JOIN \"Image\" h ON h.id = st.\"sparkImageId\"\n      JOIN \"User\" u ON u.id = st.\"userId\"\n      JOIN \"StorylineChapter\" rc ON rc.\"storylineId\" = st.id AND rc.depth = 0\n      LEFT JOIN \"Post\" rp ON rp.id = rc.\"postId\"\n      LEFT JOIN \"User\" ru ON ru.id = rp.\"userId\"\n      WHERE st.\"sparkImageId\" = ANY($1::int[])\n        AND st.\"tosViolation\" = false\n        AND u.\"bannedAt\" IS NULL AND u.\"deletedAt\" IS NULL\n        AND (rp.id IS NOT NULL AND rc.\"removedAt\" IS NULL\n  AND rp.\"tosViolation\" = false AND ru.\"bannedAt\" IS NULL AND ru.\"deletedAt\" IS NULL\n  AND rp.\"nsfwLevel\" NOT IN (0, 32) AND rp.\"publishedAt\" < now())\n        AND ((SELECT (CASE WHEN lv.l = 0 OR lv.f = 0 THEN lv.l WHEN (lv.l & ~(lv.f - 1)) = 0 THEN lv.f ELSE lv.l & ~(lv.f - 1) END)\n  FROM (SELECT COALESCE(NULLIF(NULLIF(rp.\"nsfwLevel\", 0), 32), st.\"maxNsfwLevel\") AS l,\n    COALESCE(st.\"moderatorNsfwLevel\", st.\"nsfwLevel\") AS f) lv) & $2::int) <> 0\n        AND st.\"userId\" <> ALL($3::int[])\n        AND NOT EXISTS (\n          SELECT 1 FROM \"UserEngagement\" blk\n          WHERE blk.type = 'Block'\n            AND ((blk.\"userId\" = h.\"userId\" AND blk.\"targetUserId\" = st.\"userId\")\n              OR (blk.\"userId\" = st.\"userId\" AND blk.\"targetUserId\" = h.\"userId\"))\n        )\n        AND \n        COALESCE(\n          (SELECT s.mode FROM \"PlacementSpace\" s\n            WHERE s.surface = $4 AND s.\"entityType\" = 'image'\n              AND s.\"entityId\" = st.\"sparkImageId\"),\n          (SELECT s.mode FROM \"PlacementSpace\" s\n            JOIN \"Image\" hp ON hp.id = st.\"sparkImageId\"\n            WHERE s.surface = $5 AND s.\"entityType\" = 'post'\n              AND s.\"entityId\" = hp.\"postId\"),\n          (SELECT s.mode FROM \"PlacementSpace\" s\n            JOIN \"Image\" hu ON hu.id = st.\"sparkImageId\"\n            WHERE s.surface = $6 AND s.\"entityType\" = 'user'\n              AND s.\"entityId\" = hu.\"userId\"),\n          $7\n        ) <> 'off'\n    )\n    SELECT l.\"storylineId\", l.title, l.\"hostId\", l.username, l.total, pv.previews\n    FROM listed l\n    JOIN \"Storyline\" st ON st.id = l.\"storylineId\"\n    CROSS JOIN LATERAL (\n      SELECT COALESCE(jsonb_agg(\n        jsonb_build_object('url', f.url, 'type', f.type, 'nsfwLevel', f.\"nsfwLevel\")\n        ORDER BY f.depth, f.\"chapterId\"), '[]'::jsonb) AS previews\n      FROM (\n        SELECT * FROM (\n          SELECT DISTINCT ON (c.id) c.id AS \"chapterId\", c.depth, i.url, i.type, i.\"nsfwLevel\"\n          FROM \"StorylineChapter\" c\n          JOIN \"Post\" p ON p.id = c.\"postId\"\n          JOIN \"User\" cu ON cu.id = p.\"userId\"\n          JOIN \"Image\" i ON i.\"postId\" = p.id\n          WHERE c.\"storylineId\" = st.id\n            AND c.\"removedAt\" IS NULL\n            AND p.\"tosViolation\" = false\n            AND cu.\"bannedAt\" IS NULL AND cu.\"deletedAt\" IS NULL\n            AND p.\"userId\" <> ALL($8::int[])\n            AND (p.\"nsfwLevel\" & ~((CASE WHEN st.\"minorByScan\" THEN LEAST(st.\"maxNsfwLevel\", $9) ELSE st.\"maxNsfwLevel\" END) * 2 - 1)) = 0\n            AND (i.\"nsfwLevel\" & ~((CASE WHEN st.\"minorByScan\" THEN LEAST(st.\"maxNsfwLevel\", $10) ELSE st.\"maxNsfwLevel\" END) * 2 - 1)) = 0\n        AND p.\"publishedAt\" IS NOT NULL\n        AND p.\"publishedAt\" < now()\n        AND p.\"availability\" != $11::\"Availability\"\n        AND i.ingestion = 'Scanned'\n        AND i.\"needsReview\" IS NULL\n        AND NOT i.\"tosViolation\"\n        AND NOT i.minor\n        AND NOT i.\"acceptableMinor\"\n        AND NOT i.poi\n        AND (i.\"nsfwLevel\" & $12) != 0\n        AND i.\"nsfwLevel\" != 0\n        AND ((i.\"nsfwLevel\" & $13) = 0 OR NOT i.\"modelRestricted\")\n        AND (\n          i.\"nsfwLevel\" <= $14\n          OR NOT EXISTS (\n            SELECT 1 FROM \"Image\" h WHERE h.id = l.\"hostId\" AND ((\"h\".minor OR \"h\".\"acceptableMinor\" OR \"h\".\"needsReview\" = 'minor') IS TRUE)\n          )\n        )\n        AND (\n          COALESCE(\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              WHERE s.surface = $15 AND s.\"entityType\" = 'image'\n                AND s.\"entityId\" = l.\"hostId\"),\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              JOIN \"Image\" hp ON hp.id = l.\"hostId\"\n              WHERE s.surface = $16 AND s.\"entityType\" = 'post'\n                AND s.\"entityId\" = hp.\"postId\"),\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              JOIN \"Image\" hu ON hu.id = l.\"hostId\"\n              WHERE s.surface = $17 AND s.\"entityType\" = 'user'\n                AND s.\"entityId\" = hu.\"userId\"),\n            $18\n          ) = 'any'\n          OR i.\"nsfwLevel\" <= (SELECT h.\"nsfwLevel\" FROM \"Image\" h WHERE h.id = l.\"hostId\")\n        )\n          ORDER BY c.id, i.index NULLS LAST, i.id\n        ) firsts\n        ORDER BY depth, \"chapterId\"\n        LIMIT $19\n      ) f\n    ) pv\n    WHERE l.rn <= $20\n    ORDER BY l.\"hostId\", l.rn\n  ",
+        "args": [
+          [
+            900,
+            901
+          ],
+          1,
+          [],
+          "remixGallery",
+          "remixGallery",
+          "remixGallery",
+          "review",
+          [],
+          2,
+          2,
+          "Private",
+          1,
+          60,
+          2,
+          "remixGallery",
+          "remixGallery",
+          "remixGallery",
+          "atOrBelow",
+          5,
+          4
+        ],
+        "rows": []
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{}]\"}}"
+  }
+}

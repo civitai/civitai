@@ -236,7 +236,7 @@ const STATE_BY_STATUS: Record<WorkflowStatus, RunState> = {
 
 /** Missing fields are valid when reading older or foreign workflows. */
 type TrainingStepInput = Partial<
-  Omit<AiToolkitTrainingInput, 'engine' | 'optimizerType' | 'lrScheduler'>
+  Omit<AiToolkitTrainingInput, 'engine' | 'ecosystem' | 'optimizerType' | 'lrScheduler'>
 > &
   Partial<
     Omit<
@@ -245,6 +245,7 @@ type TrainingStepInput = Partial<
     >
   > & {
     engine?: string;
+    ecosystem?: string;
     optimizerType?: AiToolkitTrainingInput['optimizerType'] | KohyaTrainingInput['optimizerType'];
     lrScheduler?: AiToolkitTrainingInput['lrScheduler'] | KohyaTrainingInput['lrScheduler'];
     /** Base checkpoint AIR, when the run pinned one. */

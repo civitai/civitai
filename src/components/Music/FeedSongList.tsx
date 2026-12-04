@@ -2,7 +2,7 @@ import { IconPlayerPause, IconPlayerPlay } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext } from 'react';
-import { useImagesContext } from '~/components/Image/Providers/ImagesProvider';
+import { ImagesProvider, useImagesContext } from '~/components/Image/Providers/ImagesProvider';
 import { Tooltip } from '~/components/MantineOverlays';
 import type { SongImage, SongList } from '~/components/MusicPlayer/PostSong';
 import { playSongFromList, SongMenuItems } from '~/components/MusicPlayer/PostSong';
@@ -12,6 +12,7 @@ import {
 } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import type { PlayerSongCover } from '~/server/services/post.service';
 import type { SongGenreTagIds } from '~/server/services/song-genre.service';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
@@ -27,6 +28,27 @@ const SongListNameContext = createContext<string | undefined>(undefined);
 /** Names the list the songs of the feed below play from ("Next from <name>"). */
 export function SongListNameProvider({ name, children }: { name?: string; children: ReactNode }) {
   return <SongListNameContext.Provider value={name}>{children}</SongListNameContext.Provider>;
+}
+
+/** A standalone row of songs, played as the list `name` ("Next from <name>"). */
+export function SongListProviders({
+  name,
+  songs,
+  children,
+}: {
+  name: string;
+  songs: ImagesInfiniteModel[];
+  children: ReactNode;
+}) {
+  return (
+    <SongListNameProvider name={name}>
+      <FeedSongsProvider images={songs}>
+        <ImagesProvider images={songs} hideHatTurf>
+          {children}
+        </ImagesProvider>
+      </FeedSongsProvider>
+    </SongListNameProvider>
+  );
 }
 
 const SongCoversContext = createContext<Map<number, PlayerSongCover> | null>(null);

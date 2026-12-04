@@ -201,6 +201,26 @@ export const siteUsageLimitDefs = [
     ...listed('image:updateAccetableMinor'),
   },
   {
+    // Each flag reindexes the image and busts shared caches.
+    id: 'images.owner-minor-flags',
+    area: 'images',
+    kind: 'abuse',
+    label: 'Own images flagged as minor per hour',
+    window: rolling(HOUR),
+    base: 30,
+    ...listed('image:ownerFlagMinor'),
+  },
+  {
+    // Each request puts an image in front of a moderator.
+    id: 'images.minor-review-requests',
+    area: 'images',
+    kind: 'abuse',
+    label: 'Minor flag review requests per day',
+    window: rolling(DAY),
+    base: 5,
+    ...listed('image:requestMinorReview'),
+  },
+  {
     // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
     id: 'models.gallery-hidden-users',
     area: 'models',
