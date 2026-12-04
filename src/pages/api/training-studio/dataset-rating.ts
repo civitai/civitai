@@ -51,6 +51,7 @@ export default AuthedEndpoint(
       if (!global.allowed) {
         // The claim already took this user's slot: a refusal for everyone must not use it up.
         await record.refund();
+        await reportGlobalCap(global.retryAfterSeconds);
         res.setHeader('Retry-After', String(global.retryAfterSeconds));
         return res.status(429).json({
           error: 'Dataset rating is unavailable until tomorrow.',
@@ -104,6 +105,27 @@ async function reportDailyCap(user: SessionUser, req: NextApiRequest) {
       message: 'user reached the dataset rating daily cap',
       userId: user.id,
       payload: { count: usage?.used ?? null },
+    });
+  } catch {
+    // The refusal stands whether or not the signal is recorded.
+  }
+}
+
+/** Every user's rating is off until the window resets: once per window, so it can alert. Fails open,
+ *  unlike the cap: with Redis down the cap refuses everyone, and that must alert too. */
+async function reportGlobalCap(retryAfterSeconds: number) {
+  try {
+    const first = await checkFixedWindow(
+      `${STUDIO_DATASET_RATING_GLOBAL_LIMIT.key}:exhausted`,
+      1,
+      Math.max(1, retryAfterSeconds)
+    );
+    if (!first.allowed) return;
+    logToAxiom({
+      name: 'training-studio-dataset-rating-global-cap',
+      type: 'error',
+      message: 'dataset rating refused for every user: site-wide daily limit reached or Redis down',
+      payload: { max: STUDIO_DATASET_RATING_GLOBAL_LIMIT.max, retryAfterSeconds },
     });
   } catch {
     // The refusal stands whether or not the signal is recorded.

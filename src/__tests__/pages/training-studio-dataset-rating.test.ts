@@ -146,6 +146,46 @@ describe('POST /api/training-studio/dataset-rating', () => {
     expect(globalCap.check).toHaveBeenCalledWith(key, max, windowSeconds, { failOpen: false });
   });
 
+  it('the all-users daily cap running out logs one error per window, however many refusals follow', async () => {
+    const counts = new Map<string, number>();
+    globalCap.check.mockImplementation(async (key: string, max: number) => {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return key === 'training-studio:dataset-rating:global'
+        ? { allowed: false, retryAfterSeconds: 3600 }
+        : { allowed: counts.get(key)! <= max, retryAfterSeconds: 3600 };
+    });
+    expect((await call(body([item(1)]))).statusCode).toBe(429);
+    expect((await call(body([item(2)]))).statusCode).toBe(429);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+    expect(loggingMock.logToAxiom.mock.calls[0]![0]).toMatchObject({
+      name: 'training-studio-dataset-rating-global-cap',
+      type: 'error',
+    });
+  });
+
+  it('with Redis down the cap refuses everyone, and that still logs the error', async () => {
+    globalCap.check.mockImplementation(
+      async (_key: string, _max: number, window: number, opts?: { failOpen?: boolean }) =>
+        opts?.failOpen === false ? { allowed: false, retryAfterSeconds: window } : { allowed: true }
+    );
+    expect((await call(body([item(1)]))).statusCode).toBe(429);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+    expect(loggingMock.logToAxiom.mock.calls[0]![0]).toMatchObject({
+      name: 'training-studio-dataset-rating-global-cap',
+    });
+  });
+
+  it('the all-users refusal stands when its alert cannot be recorded', async () => {
+    globalCap.check.mockImplementation(async (key: string) => {
+      if (key.endsWith(':exhausted')) throw new Error('redis down');
+      return { allowed: false, retryAfterSeconds: 3600 };
+    });
+    const res = await call(body([item(1)]));
+    expect(res.statusCode).toBe(429);
+    expect(service.rate).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['off or matching no rule', null],
     ['an unknown variant', 'control'],
