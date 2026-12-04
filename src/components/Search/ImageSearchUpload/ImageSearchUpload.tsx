@@ -54,7 +54,8 @@ export function ImageSearchUpload() {
   const [sourceKind, setSourceKind] = useState<string | null>('image');
   const [sourceId, setSourceId] = useState('');
   const source = parseSource(sourceKind, sourceId);
-  // A file dropped on the search bar waits here until the item it starts from is filled in.
+  // A file dropped here or on the search bar before the item it starts from is filled in waits here
+  // for that item and an explicit Search.
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const took = useRef(false);
   useEffect(() => {
@@ -79,13 +80,21 @@ export function ImageSearchUpload() {
           label={sourceKind === 'case' ? 'Case reference' : 'ID'}
           value={sourceId}
           onChange={(e) => setSourceId(e.currentTarget.value)}
-          error={sourceId.trim() && !source ? 'Enter a valid ID' : undefined}
+          error={
+            sourceId.trim() && !source
+              ? 'Enter a valid ID'
+              : pendingFile && !source
+              ? 'Enter the item you started from to search with your image.'
+              : undefined
+          }
           w={220}
         />
       </Group>
       {pendingFile && (
         <Group gap="sm">
-          <Text size="sm">Enter the item you started from, then search with your image.</Text>
+          <Text size="sm">
+            Ready to search with <strong>{pendingFile.name}</strong>
+          </Text>
           <Button
             size="compact-sm"
             disabled={!source || busy}
@@ -100,13 +109,18 @@ export function ImageSearchUpload() {
         </Group>
       )}
       <Dropzone
-        onDrop={([file]) => file && source && void start(file, source)}
+        onDrop={([file]) => {
+          if (!file) return;
+          if (!source) return setPendingFile(file);
+          setPendingFile(null);
+          void start(file, source);
+        }}
         accept={SEARCH_UPLOAD_ACCEPT}
         maxSize={CONSUMER_BLOB_MAX_UPLOAD_BYTES}
         maxFiles={1}
         multiple={false}
         loading={busy}
-        disabled={busy || !source}
+        disabled={busy}
       >
         <Group justify="center" gap="md" mih={120} className="pointer-events-none">
           <IconPhotoUp size={40} stroke={1.5} />

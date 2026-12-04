@@ -7,6 +7,10 @@ import type {
 } from '~/server/schema/user-profile.schema';
 import { customShowcaseKey, customShowcaseKeyPrefix } from '~/server/schema/user-profile.schema';
 import type { UserOverview, UserWithProfile } from '~/types/router';
+import { MediaType } from '~/shared/utils/prisma/enums';
+
+/** Media the image sections show; songs have the Music section. */
+export const PROFILE_IMAGE_MEDIA_TYPES = [MediaType.image, MediaType.video];
 
 // Used to determine which sections are enabled by default when the user does not have them
 // on the profile items' list. This is used such that when we add a new section, if we want to enforce
@@ -24,6 +28,8 @@ export const defaultProfileSectionStatus: Record<ProfileSectionType, boolean> = 
   // Renders nothing until the creator has earned something, so it can be on for everyone.
   creatorJourney: true,
   recent: true,
+  // Renders nothing for a creator with no songs.
+  music: true,
 } as const;
 
 export const profileSectionLabels: Record<ProfileSectionType, string> = {
@@ -37,6 +43,7 @@ export const profileSectionLabels: Record<ProfileSectionType, string> = {
   onSale: 'On sale',
   creatorJourney: 'Creator Journey',
   recent: 'Most recent',
+  music: 'Music',
 } as const;
 export const isCustomShowcaseKey = (key: string): key is CustomShowcaseKey =>
   key.startsWith(customShowcaseKeyPrefix);
@@ -88,6 +95,7 @@ export const shouldDisplayUserNullState = ({
   userWithProfile,
   showcaseSections = [],
   withRecentSection = false,
+  withMusicSection = false,
 }: {
   overview?: Partial<UserOverview>;
   userWithProfile: UserWithProfile;
@@ -95,13 +103,15 @@ export const shouldDisplayUserNullState = ({
   showcaseSections?: ShowcaseSectionSchema[];
   /** Only when the viewer has the `profileRedesign` flag: otherwise it renders nothing. */
   withRecentSection?: boolean;
+  /** Only when the viewer has the `music` flag: otherwise it renders nothing. */
+  withMusicSection?: boolean;
 }) => {
   if (userWithProfile.bannedAt) return true;
   const userSections = (userWithProfile?.profile?.profileSectionsSettings ??
     []) as ProfileSectionSchema[];
 
   const sections = getAllAvailableProfileSections(userSections, showcaseSections).filter(
-    (s) => withRecentSection || s.key !== 'recent'
+    (s) => (withRecentSection || s.key !== 'recent') && (withMusicSection || s.key !== 'music')
   );
   const sectionEnabled = sections.find((s) => s.enabled);
 
@@ -125,7 +135,8 @@ export const shouldDisplayUserNullState = ({
     (overview?.articleCount === 0 || !someSectionEnabled(['popularArticles'])) &&
     ((overview?.imageCount === 0 && overview?.videoCount === 0 && overview?.articleCount === 0) ||
       !someSectionEnabled(['recent'])) &&
-    (!overview?.hasReceivedReviews || !someSectionEnabled(['recentReviews']))
+    (!overview?.hasReceivedReviews || !someSectionEnabled(['recentReviews'])) &&
+    (!overview?.audioCount || !someSectionEnabled(['music']))
   );
 };
 

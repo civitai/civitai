@@ -1,4 +1,5 @@
 import { createAccessTokenJwtVerifier } from '@civitai/auth';
+import { isImageIdClaim, USER_ID_SUB_RE } from '@civitai/auth/token-claims';
 import { env } from '~/env/server';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import {
@@ -9,8 +10,8 @@ import {
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // A hub access token minted by the session token exchange for ONE moderator endpoint: the endpoint's
-// exact URL as `aud`, one client as `client_id`, a user as `sub`, ModerationImageRating, no `act`, no
-// block binding, and a lifetime of at most 60 s. Only an endpoint whose definition opts in
+// exact URL as `aud`, one client as `client_id`, a user as `sub`, ModerationImageRating, one image as
+// `image_id`, no `act`, no block binding, and a lifetime of at most 60 s. Only an endpoint whose definition opts in
 // (`defineModeratorEndpoint`'s `exchange`) reads one; every other bearer path refuses a JWT. Each token
 // is used once: its `jti` is claimed after every other check, just before the write.
 
@@ -26,10 +27,9 @@ export const EXCHANGE_TOKEN_MAX_LIFETIME_S = 60;
 /** How long a used `jti` is remembered: past any token's life plus clock skew. */
 export const EXCHANGE_JTI_TTL_S = 300;
 const JTI_CLAIM_TIMEOUT_MS = 1000;
-const USER_ID_RE = /^[1-9][0-9]{0,15}$/;
 
 export type ExchangeTokenCheck =
-  | { ok: true; userId: number; jti: string; scope: bigint }
+  | { ok: true; userId: number; jti: string; scope: bigint; imageId: number }
   | { ok: false; status: 401 | 503; error: string };
 
 type VerifyJwt = ReturnType<typeof createAccessTokenJwtVerifier>;
@@ -75,9 +75,13 @@ export async function checkModeratorExchangeToken(
   }
   if (!payload) return refused;
   const { sub, exp, iat, jti } = payload;
-  const { client_id: clientId, act } = payload as { client_id?: unknown; act?: unknown };
+  const {
+    client_id: clientId,
+    act,
+    image_id: imageId,
+  } = payload as { client_id?: unknown; act?: unknown; image_id?: unknown };
   // Also refuses a service token, whose `sub` is its client id.
-  if (typeof sub !== 'string' || !USER_ID_RE.test(sub)) return refused;
+  if (typeof sub !== 'string' || !USER_ID_SUB_RE.test(sub)) return refused;
   if (clientId !== opts.clientId) return refused;
   if (act !== undefined) return refused;
   if (blockBindingOf(payload as Record<string, unknown>).kind !== 'none') return refused;
@@ -86,7 +90,8 @@ export async function checkModeratorExchangeToken(
   if (typeof exp !== 'number' || typeof iat !== 'number') return refused;
   if (exp - iat > EXCHANGE_TOKEN_MAX_LIFETIME_S) return refused;
   if (typeof jti !== 'string' || !jti) return refused;
-  return { ok: true, userId: Number(sub), jti, scope };
+  if (!isImageIdClaim(imageId)) return refused;
+  return { ok: true, userId: Number(sub), jti, scope, imageId };
 }
 
 /**
@@ -96,7 +101,7 @@ export async function checkModeratorExchangeToken(
  */
 export async function claimExchangeJti(jti: string): Promise<'claimed' | 'replay' | 'unavailable'> {
   // On the system Redis, not the cache cluster: the cache can evict a key before its expiry, and a token
-  // accepted a second time could rate any image, since it names none.
+  // accepted a second time could rate its image again.
   const key = `${REDIS_SYS_KEYS.RETOOL_ENDPOINT.EXCHANGE_JTI}:${jti}` as const;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

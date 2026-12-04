@@ -24,17 +24,14 @@ import { assertGenerationLicenseAccepted } from '~/server/services/generation-li
 import { dbWrite } from '~/server/db/client';
 import type {
   ImageBackgroundRemovalModel,
-  ImageBackgroundRemovalStepTemplate,
-  PreprocessImageInput,
-  PreprocessImageStepTemplate,
-  WorkflowCost,
-  WorkflowStepTemplate,
-} from '@civitai/orchestration-client';
-// The pinned @civitai/orchestration-client predates preprocessVideo; this comes from
-// orchestration-client.
-import type {
+  ImageBackgroundRemovalStepTemplateWritable,
   Priority as DownloadPriority,
-  PreprocessVideoStepTemplate,
+  PreprocessImageInputWritable,
+  PreprocessImageStepTemplateWritable,
+  VideoInterpolationStepTemplateWritable,
+  VideoUpscalerStepTemplateWritable,
+  WorkflowCost,
+  WorkflowStepTemplateWritable,
 } from '@civitai/orchestration-client';
 import type { DownloadPreparation } from '~/shared/orchestrator/download-preparation';
 import {
@@ -42,7 +39,10 @@ import {
   BOOST_REQUIRED_MESSAGE,
   normalizePreparation,
 } from '~/shared/orchestrator/download-preparation';
-import { createVideoPreprocessStep } from './handlers/video-preprocess.handler';
+import {
+  createVideoPreprocessStep,
+  type VideoPreprocessData,
+} from './handlers/video-preprocess.handler';
 import { collectStepWarnings } from './step-warnings';
 import type { GenerationData, LooseGenerationData } from './form-graph/types';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
@@ -269,18 +269,14 @@ export type WhatIfOptions = {
 };
 
 /**
- * Step input returned by step creators.
- * Based on WorkflowStepTemplate with required $type and input.
- * Allows optional overrides for priority and metadata at the creator level.
+ * Step input returned by step creators. `input` is `unknown` here, so each
+ * creator annotates its step with its `…StepTemplateWritable` type.
  *
  * Step creators that need per-step source metadata (e.g., upscale, remove-bg,
  * or chained workflows) should call `buildResolvedSource` and set the
  * `resolvedSource` field so the wrapper uses pre-computed source metadata.
  */
-type StepInput = Omit<WorkflowStepTemplate, 'priority'> & {
-  // orchestration-client steps (preprocessVideo, ming, qwen) carry its wider
-  // Priority, which adds 'idle'
-  priority?: WorkflowStepTemplate['priority'] | DownloadPriority;
+type StepInput = Omit<WorkflowStepTemplateWritable, 'input'> & {
   input: unknown;
   /** Pre-computed source metadata from step creators via `buildResolvedSource`. */
   resolvedSource?: { metadata: Record<string, unknown>; imageMetadata: string };
@@ -931,7 +927,9 @@ function refuseGatedSelection(data: GenerationData, externalCtx: GenerationCtx) 
 /**
  * Handle vid2vid:interpolate workflow
  */
-function createVideoInterpolationInput(data: LooseGenerationData): StepInput {
+function createVideoInterpolationInput(
+  data: LooseGenerationData
+): VideoInterpolationStepTemplateWritable {
   if (!data.video?.url) {
     throw throwBadRequestError('Video URL is required for video interpolation');
   }
@@ -948,7 +946,7 @@ function createVideoInterpolationInput(data: LooseGenerationData): StepInput {
 /**
  * Handle vid2vid:upscale workflow
  */
-function createVideoUpscaleInput(data: LooseGenerationData): StepInput {
+function createVideoUpscaleInput(data: LooseGenerationData): VideoUpscalerStepTemplateWritable {
   const { video, scaleFactor, videoUpscaler } = data;
 
   if (!video?.url) {
@@ -1029,14 +1027,14 @@ function createImageRemoveBackgroundInput(
     throw throwBadRequestError('Image URL is required for background removal');
   }
 
-  const step = {
+  const step: ImageBackgroundRemovalStepTemplateWritable = {
     $type: 'imageBackgroundRemoval',
     input: {
       image: sourceImage.url,
       format: 'png',
       model: data.backgroundRemovalModel as ImageBackgroundRemovalModel | undefined,
     },
-  } as ImageBackgroundRemovalStepTemplate as StepInput;
+  };
 
   if (!sourceCtx) return step;
   return { ...step, resolvedSource: buildResolvedSource(sourceImage.url, sourceCtx) };
@@ -1066,12 +1064,9 @@ async function createImagePreprocessInput(
     kind: data.preprocessKind,
     image: sourceImage.url,
     resolution: data.preprocessResolution,
-  }) as unknown as PreprocessImageInput;
+  }) as unknown as PreprocessImageInputWritable;
 
-  const step: StepInput = {
-    $type: 'preprocessImage',
-    input,
-  } as PreprocessImageStepTemplate as StepInput;
+  const step: PreprocessImageStepTemplateWritable = { $type: 'preprocessImage', input };
 
   if (!sourceCtx) return step;
   return { ...step, resolvedSource: buildResolvedSource(sourceImage.url, sourceCtx) };
@@ -1137,7 +1132,7 @@ async function createStepInputs(
       break;
 
     case 'vid2vid:preprocess':
-      rawResult = createVideoPreprocessStep(data as never) as StepInput;
+      rawResult = createVideoPreprocessStep(data as VideoPreprocessData);
       break;
 
     case 'img2img:avatar':
@@ -1350,7 +1345,7 @@ export async function createWorkflowStepsFromGraph({
   /** The requester's `music` flag (`GenerationHandlerCtx.canUseMusic`). */
   canUseMusic?: boolean;
 }): Promise<{
-  steps: WorkflowStepTemplate[];
+  steps: WorkflowStepTemplateWritable[];
   workflowMetadata?: Record<string, unknown>;
   /**
    * Extra workflow tags this assembly contributed (e.g. `wildcards` when the
@@ -1581,7 +1576,7 @@ export async function createWorkflowStepsFromGraph({
             ...((step.metadata as object) ?? {}),
             ...(remixOfId != null ? { remixOfId } : {}),
           } as object),
-    })) as WorkflowStepTemplate[];
+    })) as WorkflowStepTemplateWritable[];
 
     // Build workflow-level metadata — the form input snapshot for workflow-level
     // replay. `params.snippets` rides along automatically because it's a
@@ -1668,7 +1663,7 @@ export async function createWorkflowStepsFromGraphInput({
   isGreen?: boolean;
   inputGate: GenerationInputGate;
 }): Promise<{
-  steps: WorkflowStepTemplate[];
+  steps: WorkflowStepTemplateWritable[];
   workflowMetadata?: Record<string, unknown>;
   capOutput: boolean;
 }> {
@@ -2566,8 +2561,7 @@ export type StepMetadataTransformation = {
 
 const readPreparation = (step: WorkflowStep) =>
   normalizePreparation((step as { preparation?: unknown }).preparation);
-const readDownloadPriority = (workflow: Workflow) =>
-  (workflow as { downloadPriority?: DownloadPriority | null }).downloadPriority ?? undefined;
+const readDownloadPriority = (workflow: Workflow) => workflow.downloadPriority ?? undefined;
 
 /** Normalized workflow step */
 export interface NormalizedStep {

@@ -38,7 +38,11 @@ CREATE TABLE "User" (
   username           citext UNIQUE,
   image              text,
   "deletedAt"        timestamp(3),
-  "profilePictureId" integer UNIQUE
+  "profilePictureId" integer UNIQUE,
+  -- source: placement.getRemixGalleryCardSummaries' storylines (internal/remixgallery/sql.go).
+  "bannedAt"         timestamp(3),
+  -- source: placement.getRemixGalleryVisibility's owner score (internal/remixgallery/visibility_sql.go).
+  meta               jsonb DEFAULT '{}'
 );
 
 CREATE TABLE "Post" (
@@ -51,7 +55,10 @@ CREATE TABLE "Post" (
   metadata         jsonb,
   availability     "Availability" NOT NULL DEFAULT 'Public',
   -- source: image.getInfinite's pending view (pendingViewerSQL, internal/feed/query.go).
-  "collectionId"   integer
+  "collectionId"   integer,
+  -- source: placement.getRemixGalleryCardSummaries' storylines (internal/remixgallery/sql.go).
+  "nsfwLevel"      integer NOT NULL DEFAULT 0,
+  "tosViolation"   boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE "Image" (
@@ -276,7 +283,13 @@ CREATE TABLE "Placement" (
   "targetId"   integer NOT NULL,
   data         jsonb NOT NULL DEFAULT '{}',
   status       text NOT NULL,
-  "resolvedAt" timestamp(3)
+  "resolvedAt" timestamp(3),
+  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  "placerId"   integer NOT NULL DEFAULT 0,
+  amount       integer NOT NULL DEFAULT 0,
+  free         boolean NOT NULL DEFAULT false,
+  "createdAt"  timestamp(3) NOT NULL DEFAULT now(),
+  "expiresAt"  timestamp(3)
 );
 
 -- model.getAll (internal/modelfeed).
@@ -423,4 +436,150 @@ CREATE TABLE "UserHubSource" (
   exclude    boolean NOT NULL DEFAULT false,
   "groupKey" integer,
   UNIQUE ("hubId", type, "targetId")
+);
+
+-- placement.getRemixGalleryCardSummaries (internal/remixgallery). "Placement" is above.
+CREATE TYPE "UserEngagementType" AS ENUM ('Follow', 'Hide', 'Block');
+
+CREATE TABLE "PlacementSpace" (
+  id           integer PRIMARY KEY,
+  surface      text NOT NULL,
+  "entityType" text NOT NULL,
+  "entityId"   integer NOT NULL,
+  mode         text NOT NULL,
+  settings     jsonb,
+  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  price        integer,
+  "freeSlots"  integer
+);
+
+-- placement.getRemixGalleryVisibility: the placement config, and the owner's subscriptions
+-- (internal/remixgallery/visibility_sql.go).
+CREATE TABLE "KeyValue" (
+  key   text PRIMARY KEY,
+  value jsonb NOT NULL
+);
+
+CREATE TYPE "PaymentProvider" AS ENUM ('Stripe', 'Paddle', 'Civitai');
+
+CREATE TABLE "Product" (
+  id          text PRIMARY KEY,
+  active      boolean NOT NULL,
+  name        text NOT NULL,
+  description text,
+  metadata    jsonb NOT NULL,
+  provider    "PaymentProvider" NOT NULL DEFAULT 'Stripe'
+);
+
+CREATE TABLE "Price" (
+  id              text PRIMARY KEY,
+  active          boolean NOT NULL,
+  currency        text NOT NULL,
+  "unitAmount"    integer,
+  interval        text,
+  "intervalCount" integer
+);
+
+CREATE TABLE "CustomerSubscription" (
+  id                   text PRIMARY KEY,
+  "userId"             integer NOT NULL,
+  "buzzType"           text NOT NULL DEFAULT 'yellow',
+  metadata             jsonb NOT NULL,
+  status               text NOT NULL,
+  "priceId"            text NOT NULL,
+  "productId"          text NOT NULL,
+  "cancelAtPeriodEnd"  boolean NOT NULL,
+  "cancelAt"           timestamp(3),
+  "canceledAt"         timestamp(3),
+  "currentPeriodStart" timestamp(3) NOT NULL,
+  "currentPeriodEnd"   timestamp(3) NOT NULL,
+  "createdAt"          timestamp(3) NOT NULL,
+  "endedAt"            timestamp(3)
+);
+
+CREATE TABLE "UserEngagement" (
+  "userId"       integer NOT NULL,
+  "targetUserId" integer NOT NULL,
+  type           "UserEngagementType" NOT NULL,
+  PRIMARY KEY ("userId", "targetUserId")
+);
+
+CREATE TABLE "Storyline" (
+  id                   integer PRIMARY KEY,
+  "userId"             integer NOT NULL,
+  title                varchar(255) NOT NULL,
+  "maxNsfwLevel"       integer NOT NULL,
+  "tosViolation"       boolean NOT NULL DEFAULT false,
+  "minorByScan"        boolean NOT NULL DEFAULT false,
+  "nsfwLevel"          integer NOT NULL DEFAULT 0,
+  "moderatorNsfwLevel" integer,
+  "sparkImageId"       integer
+);
+
+CREATE TABLE "StorylineChapter" (
+  id            integer PRIMARY KEY,
+  "storylineId" integer NOT NULL,
+  "postId"      integer UNIQUE,
+  "userId"      integer NOT NULL,
+  depth         integer NOT NULL,
+  "removedAt"   timestamp(3)
+);
+
+-- source: commentv3.getSection's image visibility (assertImageVisibleToViewer's statement,
+-- internal/commentv3/visibility.go): the postless image's article and bounty gates, the report-listed
+-- rule and the service-deal copies.
+CREATE TYPE "ArticleStatus" AS ENUM ('Draft', 'Published', 'Unpublished', 'UnpublishedViolation', 'Processing');
+CREATE TYPE "ArticleIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked', 'Error', 'Rescan');
+
+CREATE TABLE "Article" (
+  id            integer PRIMARY KEY,
+  "coverId"     integer UNIQUE,
+  "bannerId"    integer UNIQUE,
+  "publishedAt" timestamp(3),
+  ingestion     "ArticleIngestionStatus" NOT NULL DEFAULT 'Pending',
+  "userId"      integer NOT NULL,
+  availability  "Availability" NOT NULL DEFAULT 'Public',
+  status        "ArticleStatus" NOT NULL DEFAULT 'Draft'
+);
+
+CREATE TABLE "ImageConnection" (
+  "imageId"    integer NOT NULL,
+  "entityId"   integer NOT NULL,
+  "entityType" text NOT NULL,
+  PRIMARY KEY ("imageId", "entityType", "entityId")
+);
+
+CREATE TABLE "Bounty" (
+  id           integer PRIMARY KEY,
+  "userId"     integer,
+  availability "Availability" NOT NULL DEFAULT 'Public'
+);
+
+CREATE TABLE "BountyEntry" (
+  id         integer PRIMARY KEY,
+  "userId"   integer,
+  "bountyId" integer NOT NULL
+);
+
+CREATE TABLE "CsamReport" (
+  id       integer PRIMARY KEY,
+  "userId" integer,
+  images   jsonb NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE "ServiceDealFileEntry" (
+  id        integer PRIMARY KEY,
+  "imageId" integer,
+  "scanKey" text
+);
+
+CREATE TABLE "ServiceDealFile" (
+  id        integer PRIMARY KEY,
+  "imageId" integer,
+  "scanKey" text
+);
+
+CREATE TABLE "ServiceDealReviewImage" (
+  "reviewId" integer NOT NULL,
+  "imageId"  integer NOT NULL UNIQUE
 );

@@ -203,6 +203,7 @@ import type {
 } from '~/server/schema/blocks/workflow.schema';
 import { getClientSafeError } from '~/server/trpc/client-safe-error';
 import type { Context } from '~/server/createContext';
+import { appBlocksAuthorAccount, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 import type { OutputUnlockDeps } from '~/server/services/blocks/block-output-unlock.service';
 import {
   allowMatureContentForCeiling,
@@ -523,6 +524,11 @@ import {
   type RunnerSubmit,
 } from '~/server/services/blocks/runner-submit.service';
 import {
+  reserveDelegateAttempt,
+  alarmDuplicateDelegateWorkflow,
+  transitionDelegateAttempt,
+} from '~/server/services/blocks/delegate-ledger.service';
+import {
   MEDIA_UPLOAD_BATCH_DISABLED_ERROR,
   MEDIA_UPLOAD_BATCH_MAX_BYTES,
   MEDIA_UPLOAD_BATCH_MAX_ITEMS,
@@ -577,6 +583,26 @@ const recordSubmitFailures = middleware(async ({ next }) => {
 });
 
 /**
+ * The App Blocks opt-in bits: outside `Full`, and granted only to a client allowed them
+ * (`civitai login`).
+ */
+const APP_BLOCKS_OPT_IN_SCOPES = TokenScope.AppBlocksSubmit | TokenScope.AppBlocksDevTunnel;
+
+/**
+ * The account the blocks router's App Blocks flags are evaluated for. A scoped token withholds
+ * moderator status from `ctx.user`; for a first-party credential (a browser session, a full-scope
+ * personal key, or a token carrying an App Blocks opt-in bit) the flags read the account instead,
+ * as the author gate does.
+ */
+function flagAccount(ctx: Context & { user: SessionUser }): SessionUser;
+function flagAccount(ctx: Context): SessionUser | undefined;
+function flagAccount(ctx: Context) {
+  const firstParty =
+    isSessionOrFullUserKey(ctx) || (ctx.tokenScope & APP_BLOCKS_OPT_IN_SCOPES) !== 0n;
+  return firstParty ? appBlocksAuthorAccount(ctx) : ctx.user;
+}
+
+/**
  * H-2: every blocks router procedure gates on the Flipt flag. When the
  * substrate is dark:
  *   - listForModel returns an empty array (existing public callers see
@@ -585,14 +611,9 @@ const recordSubmitFailures = middleware(async ({ next }) => {
  *
  * The check runs first thing so a flag flip can shut the substrate down
  * without redeploying.
- *
- * H2: evaluated with the request user's context (`ctx.user`) so the live
- * `moderators`-segmented Flipt flag resolves ON for a moderator and OFF for a
- * non-mod / anon caller — same eval the client gate uses. `ctx.user` is the
- * server-side session user, so `isModerator` can't be spoofed by the client.
  */
 const enforceAppBlocksFlag = middleware(async ({ ctx, next, type }) => {
-  if (await isAppBlocksEnabled({ user: ctx.user })) return next();
+  if (await isAppBlocksEnabled({ user: flagAccount(ctx) })) return next();
   if (type === 'query') {
     // listForModel and friends — return empty rather than throw, so callers
     // that always render the slot don't surface an error.
@@ -1749,6 +1770,8 @@ type BlockBuzzReservation = {
   consent: { total: number; key: string; cap: number; userId: number; appBlockId: string } | null;
   /** A recipe runner's attempt in the ledger; `state` is where this submit last moved it. */
   runner?: RunnerLeg;
+  /** A delegate agent's attempt in its ledger, still `reserved` until the submit resolves. */
+  delegate?: { attemptId: string };
 };
 type RunnerLeg = {
   attemptId: string;
@@ -1807,8 +1830,19 @@ async function reserveBlockBuzzSpendForClaims(
   claims: BlockTokenClaims,
   userId: number,
   cost: number,
-  runner?: RunnerSubmit
+  runner?: RunnerSubmit,
+  /** A delegate submit's orchestrator external id: a same-key retry replaces its `unknown` attempt. */
+  delegateExternalId?: string
 ): Promise<BlockBuzzReservation> {
+  if (claims.mintOrigin === 'delegate') {
+    const leg = await reserveDelegateLeg(claims, userId, cost, delegateExternalId);
+    try {
+      return { ...(await reservePlatformAndConsentLegs(claims, userId, cost)), delegate: leg };
+    } catch (e) {
+      await moveDelegateLeg(leg, 'refunded');
+      throw e;
+    }
+  }
   if (claims.mintOrigin !== 'runner') return reservePlatformAndConsentLegs(claims, userId, cost);
   if (!runner) refuseRunnerSubmit(claims.runId, 'kind');
   const leg = await reserveRunnerLeg(claims, userId, cost, runner);
@@ -1883,6 +1917,154 @@ async function refundRunnerLeg(leg: RunnerLeg): Promise<boolean> {
     logRunnerLedgerError('refund', leg.attemptId, error);
     return false;
   }
+}
+
+/**
+ * Reserve the delegate agent's spend in its ledger, the authority for the user's offline cap on
+ * that client, under the consent row lock so parallel submits sum. Refuses FORBIDDEN with a reason
+ * code; a database error throws SERVICE_UNAVAILABLE.
+ */
+async function reserveDelegateLeg(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number,
+  externalId: string | undefined
+): Promise<{ attemptId: string }> {
+  const clientId = claims.delegateClientId;
+  if (!clientId) throw new TRPCError({ code: 'FORBIDDEN', message: 'delegate submit refused' });
+  let result: Awaited<ReturnType<typeof reserveDelegateAttempt>>;
+  try {
+    result = await reserveDelegateAttempt(await ledgerDb(), {
+      userId,
+      clientId,
+      appBlockId: claims.appBlockId,
+      amount: Math.ceil(cost),
+      now: new Date(),
+      externalId,
+    });
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: 'reserve', clientId },
+      error: safeError(error),
+    });
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'delegate ledger unavailable' });
+  }
+  if (!result.ok) {
+    logToAxiom({
+      name: 'block-delegate-request',
+      type: 'info',
+      payload: {
+        outcome: 'refused',
+        reason: result.refusal,
+        clientId,
+        appBlockId: claims.appBlockId,
+        jti: claims.jti,
+      },
+    });
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: ${result.refusal}`,
+    });
+  }
+  return { attemptId: result.attemptId };
+}
+
+/**
+ * Move a still-`reserved` delegate attempt. True only when this call moved it; never throws (a
+ * failed move leaves the attempt counting against the cap, the safe side, and the reconciler
+ * alarms on it).
+ */
+async function moveDelegateLeg(
+  leg: { attemptId: string },
+  to: 'refunded' | 'unknown' | 'submitted',
+  patch: { workflowId?: string; externalId?: string } = {}
+): Promise<boolean> {
+  try {
+    return await transitionDelegateAttempt(await ledgerDb(), leg.attemptId, 'reserved', to, patch);
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: to, attemptId: leg.attemptId },
+      error: safeError(error),
+    });
+    return false;
+  }
+}
+
+/**
+ * A delegate submit makes one orchestrator attempt: the ledger counts the one workflow a call
+ * returns, and a retried 5xx could create a second it never sees. The agent's own keyed retry
+ * reserves again in full.
+ */
+function delegateSubmitAttempts(reservation: BlockBuzzReservation): { maxAttempts?: number } {
+  return reservation.delegate ? { maxAttempts: 1 } : {};
+}
+
+/** After a resolved submit: the delegate attempt names its workflow, for the reconciler. */
+async function markDelegateSubmitted(
+  reservation: BlockBuzzReservation,
+  workflowId: string | null | undefined,
+  externalId: string
+): Promise<void> {
+  // No id: the attempt stays `reserved`, still counted, and the reconciler alarms on it.
+  if (!reservation.delegate || !workflowId) return;
+  const { attemptId } = reservation.delegate;
+  if (!(await moveDelegateLeg(reservation.delegate, 'submitted', { workflowId, externalId })))
+    return;
+  try {
+    await alarmDuplicateDelegateWorkflow(await ledgerDb(), { attemptId, workflowId });
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: 'duplicate_check', attemptId },
+      error: safeError(error),
+    });
+  }
+}
+
+type DelegateRefundOutcome = { outcome: 'ambiguous'; externalId: string };
+
+/**
+ * A delegate agent submits only what an app's own page flow submits without a viewer's click:
+ * text-to-image and an unconfirmed step. A confirmed quote, a training run, a custom Comfy graph or
+ * a multi-step workflow is refused before anything is priced or reserved. The idempotency key is
+ * required, so a retried submit collapses onto its workflow instead of charging again.
+ */
+function assertDelegateSubmitAllowed(body: BlockWorkflowBody, idempotencyKey: string | undefined) {
+  const allowed =
+    body.kind === 'textToImage' ||
+    (body.kind === 'step' && !(isPassThroughStepBody(body) && body.quoteId !== undefined));
+  if (!allowed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: kind ${body.kind} is not available to an agent`,
+    });
+  }
+  if (!idempotencyKey) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'delegate submit refused: idempotencyKey is required',
+    });
+  }
+}
+
+/**
+ * How a failed submit leaves the delegate attempt: a throw after the orchestrator call started that
+ * is not a definite refusal may have created a workflow, so the attempt stays counted (`unknown`).
+ * A 408 is a timeout, not a refusal, so it stays counted too.
+ */
+function delegateSubmitOutcome(
+  e: unknown,
+  sent: boolean,
+  externalId: string
+): DelegateRefundOutcome | undefined {
+  const definite =
+    isDefiniteOrchestratorSubmitRefusal(e) && getOrchestratorSubmitFailure(e)?.status !== 408;
+  return sent && !definite ? { outcome: 'ambiguous', externalId } : undefined;
 }
 
 /**
@@ -2054,12 +2236,24 @@ async function reservePlatformAndConsentLegs(
  */
 async function refundBlockBuzzReservation(
   reservation: BlockBuzzReservation,
-  cost: number
+  cost: number,
+  delegateOutcome?: DelegateRefundOutcome
 ): Promise<boolean> {
   if (reservation.runner) {
     // Only the writer that moves the attempt to refunded refunds the Redis legs; a failed move
     // leaves both counting (the safe side).
     if (!(await refundRunnerLeg(reservation.runner))) return false;
+  }
+  if (reservation.delegate) {
+    if (delegateOutcome) {
+      // Possibly charged: keeps counting against the offline cap until the reconciler settles it.
+      // The Redis legs refund as for any page token.
+      await moveDelegateLeg(reservation.delegate, 'unknown', {
+        externalId: delegateOutcome.externalId,
+      });
+    } else if (!(await moveDelegateLeg(reservation.delegate, 'refunded'))) {
+      return false;
+    }
   }
   await refundBlockBuzzSpend(reservation.key, cost);
   if (reservation.consent) await refundBlockBuzzSpend(reservation.consent.key, cost);
@@ -2580,6 +2774,37 @@ async function withGenerationSourceBounds<T>(
 }
 
 /**
+ * The body of `persistGenerationSource`, shared with the delegate REST route
+ * (`/api/v1/blocks/generation-sources/persist`), which has no session: the caller has verified the
+ * token and bound `userId` to its subject. A delegate token's client is recorded on the row.
+ */
+export async function persistGenerationSourceForToken(
+  claims: BlockTokenClaims,
+  userId: number,
+  input: { workflowId: string; imageIndex: number },
+  ctx?: Context
+) {
+  await assertAppBlocksEnabledForTokenUser(userId);
+  return withGenerationSourceBounds(claims, userId, async () => {
+    const { persistBlockGenerationSource } = await import(
+      '~/server/services/blocks/block-generation-source.service'
+    );
+    return persistBlockGenerationSource({
+      userId,
+      appId: claims.appId,
+      appBlockId: claims.appBlockId,
+      workflowId: input.workflowId,
+      imageIndex: input.imageIndex,
+      ceiling: await resolveBlockOutputRules(claims),
+      // Lazily, so the durable ownership row is checked before an orchestrator token is minted.
+      getWorkflow: async (workflowId) =>
+        getWorkflow({ token: await getOrchestratorToken(userId, ctx), path: { workflowId } }),
+      delegateClientId: claims.mintOrigin === 'delegate' ? claims.delegateClientId : undefined,
+    });
+  });
+}
+
+/**
  * `persistUploadedGenerationSource`'s bounds: a pool and an hourly bucket of its own, the same
  * sizes as `persistGenerationSource`'s and separate from them.
  */
@@ -2682,6 +2907,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const modelId = await resolveModelIdFromBlockInstance(input.blockInstanceId);
       await assertCanManageBlocks(ctx, modelId);
       // B3: forward modelId so the write pins on (blockInstanceId, modelId).
@@ -2703,6 +2929,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       // Post kill_per_model_installs: the per-model-pinned shape lives on
       // block_user_subscriptions (block_instance_id is UNIQUE there for
       // pinned rows).
@@ -2736,6 +2963,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockInstanceId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const sub = await dbWrite.blockUserSubscription.findUnique({
         where: { blockInstanceId: input.blockInstanceId },
         select: { appBlockId: true, slotId: true, targetModelIds: true },
@@ -2841,9 +3069,9 @@ export const blocksRouter = router({
   startDevTunnel: appDeveloperProcedure
     // Scope gate: an OAuth token (the `civitai login` token the civitai-cli mints)
     // may open a dev tunnel ONLY if it carries the opt-in AppBlocksDevTunnel bit.
-    // NOTE: enforceTokenScope (trpc.ts) EARLY-RETURNS for `ctx.tokenScope === TokenScope.Full`,
-    // so a Full-scope PERSONAL API key still passes regardless of this meta — this is the
-    // no-regression guarantee. Do NOT "tighten" enforceTokenScope to also gate Full keys here.
+    // NOTE: enforceTokenScope skips the scope check for a session or a Full-scope PERSONAL
+    // API key, so those still pass regardless of this meta — this is the no-regression
+    // guarantee. A Full OAuth token or system key must carry the bit like any scoped token.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     // Shared with the server runner's start endpoint, so the two accept the same input.
@@ -2856,7 +3084,7 @@ export const blocksRouter = router({
       const { authorizeDevTunnelStart, devTunnelRefusalError } = await import(
         '~/server/services/blocks/dev-tunnel-access.service'
       );
-      const gate = await authorizeDevTunnelStart(ctx.user, input.blockId);
+      const gate = await authorizeDevTunnelStart(flagAccount(ctx), input.blockId);
       if (!gate.ok) throw devTunnelRefusalError(gate.refusal);
       const { startDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
       try {
@@ -2894,7 +3122,7 @@ export const blocksRouter = router({
    */
   stopDevTunnel: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(
@@ -2910,7 +3138,7 @@ export const blocksRouter = router({
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { stopDevTunnel, stopDevTunnelForUserBlock } = await import(
@@ -2928,14 +3156,14 @@ export const blocksRouter = router({
    */
   devTunnelStatus: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockId: z.string().min(1).max(64) }))
     .query(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { getActiveDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
@@ -2961,7 +3189,7 @@ export const blocksRouter = router({
     .query(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { getDevTunnelDnsReadiness } = await import(
@@ -4241,6 +4469,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { setSubscriptionPinnedVersion } = await import(
         '~/server/services/blocks/user-app-surface.service'
       );
@@ -5140,6 +5369,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { revokeStorageImportGrant } = await import(
         '~/server/services/apps/storage-import-grant.service'
       );
@@ -5728,6 +5958,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ subscriptionId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       await BlockRegistry.deleteSubscription({
         subscriptionId: input.subscriptionId,
         userId: ctx.user!.id,
@@ -5821,7 +6052,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitDelegate: true });
       if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
@@ -6947,23 +7178,7 @@ export const blocksRouter = router({
         });
       }
       assertBlockSubjectIsSessionUser(userId, ctx.user.id);
-      await assertAppBlocksEnabledForTokenUser(userId);
-      return withGenerationSourceBounds(claims, userId, async () => {
-        const { persistBlockGenerationSource } = await import(
-          '~/server/services/blocks/block-generation-source.service'
-        );
-        return persistBlockGenerationSource({
-          userId,
-          appId: claims.appId,
-          appBlockId: claims.appBlockId,
-          workflowId: input.workflowId,
-          imageIndex: input.imageIndex,
-          ceiling: await resolveBlockOutputRules(claims),
-          // Lazily, so the durable ownership row is checked before an orchestrator token is minted.
-          getWorkflow: async (workflowId) =>
-            getWorkflow({ token: await getOrchestratorToken(userId, ctx), path: { workflowId } }),
-        });
-      });
+      return persistGenerationSourceForToken(claims, userId, input, ctx);
     }),
 
   /**
@@ -8018,7 +8233,7 @@ export const blocksRouter = router({
     // TOKEN subject below, not the `enforceAppBlocksFlag` middleware's ctx.user.
     .input(z.object({ blockToken: z.string().min(1), body: blockWorkflowBodySchema }))
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitDelegate: true });
       if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
@@ -8270,7 +8485,10 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitRunner: true });
+      const claims = await authorizeBlockBridgeToken(input.blockToken, {
+        admitRunner: true,
+        admitDelegate: true,
+      });
       let runner: RunnerSubmit | undefined;
       if (claims.mintOrigin === 'runner') {
         runner = await prepareRunnerSubmit({
@@ -8281,6 +8499,9 @@ export const blocksRouter = router({
         });
       } else if (input.runnerSlots !== undefined) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'runnerSlots needs a runner token' });
+      }
+      if (claims.mintOrigin === 'delegate') {
+        assertDelegateSubmitAllowed(input.body, input.idempotencyKey);
       }
       ctx.blockSubmitTelemetry.appBlockIdLabel = submitFailureAppBlockLabel(claims);
       // Above every `kind` branch: each returns early, and nothing is resolved or reserved yet.
@@ -8641,7 +8862,7 @@ export const blocksRouter = router({
       //
       // Priced off the whatIf's `cost.base` / `cost.variable`, for the same reason
       // the realized ones below are read off the raw response: the block-facing
-      // cost is `{ total, authorFee? }` and never itemises the base (see the
+      // cost is `{ total, authorFee?, quoted? }` and never itemises the base (see the
       // disclosure boundary on `BlockWorkflowSnapshot.cost.authorFee`).
       // Fail-closed behind the flag and non-throwing — an unavailable quote is
       // simply no fee.
@@ -8776,7 +8997,13 @@ export const blocksRouter = router({
       // (no money moved → a genuine retry must be allowed to re-run) then re-throw.
       let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
       try {
-        reservation = await reserveBlockBuzzSpendForClaims(claims, userId, cost);
+        reservation = await reserveBlockBuzzSpendForClaims(
+          claims,
+          userId,
+          cost,
+          undefined,
+          blockExternalId
+        );
       } catch (e) {
         if (genClaimKey) await releaseGenIdempotency(genClaimKey);
         throw e;
@@ -8992,7 +9219,7 @@ export const blocksRouter = router({
       // Hoisted for the same reason as `realizedTransactions` above: the
       // per-generation author-fee observation needs the orchestrator's BASE cost,
       // and it is NOT reachable from `snapshot`. 🔴 The block-facing WIRE shape is
-      // `{ total, authorFee? }` — the author's own fee is itemised by decision, and
+      // `{ total, authorFee?, quoted? }` — the author's own fee is itemised by decision, and
       // every other component, the base included, stays folded into `total`; no
       // further breakdown field without a new decision (see the disclosure
       // boundary on `BlockWorkflowSnapshot.cost.authorFee`). So the base is read
@@ -9051,6 +9278,8 @@ export const blocksRouter = router({
       // rare the case is — cap-priced generations were measured at 0.94% of App
       // Blocks traffic (5 of 532, all one app). It belongs in slice 3's sizing.
       let realizedPriceIsCap: boolean | null = null;
+      // Set just before the orchestrator call: a throw after it may have created the workflow.
+      let delegateSent = false;
       try {
         // Daily-boost autoclaim. Cost cleared the install's budget cap; check
         // whether the user's actual spendable Buzz can pay for it. If they're
@@ -9082,6 +9311,7 @@ export const blocksRouter = router({
             appBlockId: claims.appBlockId,
             isGreen,
           });
+        delegateSent = true;
         const submitted = await submitWorkflow({
           token,
           body: {
@@ -9101,7 +9331,9 @@ export const blocksRouter = router({
             // never creates a workflow, and must never occupy a dedupe slot).
             externalId: blockExternalId,
           },
+          ...delegateSubmitAttempts(reservation),
         });
+        await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
         // #3520: fold in any checkpoint the graph silently swapped during the
         // validation inside `createBlockTextToImageStep` above.
         snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims), {
@@ -9114,7 +9346,11 @@ export const blocksRouter = router({
         // No resolved submit → undo the reservation (net-equivalent to the old
         // "only record after a resolved submit" behavior) and propagate. Refund
         // against the pinned key, not a re-derived one (midnight-UTC race).
-        await refundBlockBuzzReservation(reservation, cost);
+        await refundBlockBuzzReservation(
+          reservation,
+          cost,
+          delegateSubmitOutcome(e, delegateSent, blockExternalId)
+        );
         // G8 — mirror the daily refund for the per-app aggregate reservation so a
         // failed submit doesn't permanently burn the app's daily ceiling.
         // Best-effort; present only for non-dev tokens.
@@ -9926,7 +10162,7 @@ export const blocksRouter = router({
    * NO `.meta({ requiredScope })` — deliberate, and NOT an oversight left behind by
    * the getMyAppAnalytics annotation below. No CLI command calls this proc (nor
    * `getMyApps`), so it is reached only by the web panel, which is session-authed and
-   * therefore takes enforceTokenScope's Full early-return regardless. Annotate it the
+   * therefore skips enforceTokenScope's check regardless. Annotate it the
    * day something token-authed needs it — at which point AppBlocksSubmit is the
    * consistent choice, for the reasons spelled out on getMyAppAnalytics.
    *
@@ -10030,11 +10266,10 @@ export const blocksRouter = router({
     //   - NOT AppBlocksDevTunnel: that bit means "open an on-site dev tunnel" (its
     //     consent label is literally "Open on-site dev tunnels"). Reusing it would
     //     force analytics readers to grant tunnel-opening, and vice versa.
-    // A Full personal API key still passes — enforceTokenScope early-returns on
-    // `ctx.tokenScope === TokenScope.Full` — and createContext defaults a session (the
-    // web /apps/revenue panel) to Full.
+    // A Full personal API key and a session (the web /apps/revenue panel) still pass —
+    // enforceTokenScope skips the check for both (`isSessionOrFullUserKey`).
     //
-    // 🔴 That early return is EXACT EQUALITY, so the no-regression claim is CONDITIONAL,
+    // 🔴 That skip needs a scope EXACTLY Full, so the no-regression claim is CONDITIONAL,
     // not universal: a mask that is a strict SUPERSET of Full but lacks bit 25 (e.g.
     // `Full|AppBlocksDevTunnel` = 100663295) passed before and is FORBIDDEN now.
     //
@@ -10712,7 +10947,7 @@ export const blocksRouter = router({
    *   - TOKEN SCOPE: this proc is `.meta({ requiredScope: AppBlocksSubmit })` (below),
    *     because the CLI drives it. getMyAppRepo is deliberately NOT annotated — it is
    *     web-only (AuthorViaGit / git-access.ts), so it is session-authed and takes
-   *     enforceTokenScope's Full early-return regardless.
+   *     skips enforceTokenScope's check regardless.
    *   - INTENT: pull/sync here vs push instructions there.
    *   - COLLABORATOR PERMISSION: `read` here vs `write` there (see the note at the
    *     addCollaborator call below).
@@ -10737,7 +10972,7 @@ export const blocksRouter = router({
     // reports that failure as "not permitted (are you the app owner, and is Apps enabled
     // for your account?)", which sends the developer looking for an ownership problem
     // they do not have. A Full personal API key is unaffected (enforceTokenScope
-    // early-returns on Full).
+    // skips the check for it).
     //
     // 🔴 But NOT the same STAKE, so the bit choice is argued separately here rather than
     // inherited. Analytics is a pure read; this proc MINTS A CREDENTIAL — it lazily
@@ -13186,7 +13421,9 @@ async function estimateStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz },
+      // `quoted` is the orchestrator's GENERATION quote, un-floored and without the
+      // fee — so an app can tell the price from the reservation when the floor wins.
+      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quotedBuzz },
     },
   };
 }
@@ -13544,7 +13781,13 @@ async function submitStepWorkflow(opts: {
   // redis error; release the claim first.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, reserveBuzz);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      reserveBuzz,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -13692,13 +13935,19 @@ async function submitStepWorkflow(opts: {
         ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
         externalId: blockExternalId,
       },
+      ...delegateSubmitAttempts(reservation),
     });
+    await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
     snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
     realizedTransactions = submitted.transactions;
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, reserveBuzz);
+    await refundBlockBuzzReservation(
+      reservation,
+      reserveBuzz,
+      delegateSubmitOutcome(e, true, blockExternalId)
+    );
     if (appSpendReserve) {
       const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
       await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
@@ -13821,7 +14070,9 @@ async function submitStepWorkflow(opts: {
           // deliberately has no deny path, so a consent budget that this pushes over
           // its cap simply binds on the NEXT submit rather than retroactively refusing
           // one that already billed.
-          await reserveBlockBuzzSpendForClaims(claims, userId, capOverage);
+          // The platform and consent legs only: a delegate attempt is settled to the actual charge
+          // by its reconciler, and a runner token never reaches this arm.
+          await reservePlatformAndConsentLegs(claims, userId, capOverage);
         } catch {
           /* best-effort correction — a lost one under-counts by the overage only */
         }
@@ -14192,7 +14443,10 @@ async function estimatePassThroughStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total },
+      // `total` is the RESERVATION (`max(maxBuzz, quote)`); `quoted` is the quote on
+      // its own, `null` when there is none (mint failed, or the whatif was
+      // rejected, unpriced or unavailable).
+      cost: { total, quoted: quotedBuzz },
       ...(stepQuote ? { stepQuote } : {}),
       ...budgetFields,
     },
@@ -14500,7 +14754,13 @@ async function submitPassThroughStepWorkflow(opts: {
   // (2) Reserve the CEILING against the per-user cumulative cap.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, ceiling);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      ceiling,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -14646,13 +14906,19 @@ async function submitPassThroughStepWorkflow(opts: {
         ...outputRestrictions(capOutput, allowMatureContent),
         externalId: blockExternalId,
       },
+      ...delegateSubmitAttempts(reservation),
     });
+    await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
     snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
     realizedTransactions = submitted.transactions;
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, ceiling);
+    await refundBlockBuzzReservation(
+      reservation,
+      ceiling,
+      delegateSubmitOutcome(e, true, blockExternalId)
+    );
     if (appSpendReserve) {
       const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
       await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
@@ -15042,7 +15308,8 @@ async function estimateMultiStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz },
+      // quoted: the workflow's generation quote, without the fee (== total - authorFee; no floor on this kind).
+      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quote.quotedBuzz },
       ...estimateBudgetFields(shownBuzz, workflowCeiling),
     },
   };
@@ -15206,7 +15473,13 @@ async function submitMultiStepWorkflow(opts: {
   // (2) Reserve against the per-user cumulative cap.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, reserveBuzz);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      reserveBuzz,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;

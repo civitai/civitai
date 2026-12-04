@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
 import { isThisAiRouter } from '~/server/routers/is-this-ai.router';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -36,9 +35,8 @@ beforeEach(() => {
   flipt.isFliptSync.mockReset().mockImplementation(() => null);
   redisMock.redis.packed.get.mockResolvedValue(null);
   redisMock.redis.packed.set.mockResolvedValue(undefined as never);
-  // The account standing and token lookup a status read makes before the service.
+  // The account standing a protected procedure reads.
   dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
-  redisMock.sysRedis.hGet.mockResolvedValue(encodeOwnedToken(USER.id, 'token') as never);
 });
 
 describe('isThisAi router', () => {

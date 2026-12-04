@@ -23,6 +23,7 @@ import { logAxiomError, logToAxiom } from './axiom';
 import { recordLikenessRequest } from './mod-activity';
 import { appealResolutionEmail } from './emails/appeal-resolution.email';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
+import { ruleBlockNotice } from '@civitai/shared/rule-hold-review';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 
 /**
@@ -597,6 +598,26 @@ export async function notifyImageTosViolation(image: {
   }
 }
 
+/** Tells the owner a moderation rule blocked their image, as the main app's scan does
+ *  (`notifyImageAutoBlocked`): here for a lift that applies the rule's Block. Best-effort. */
+export async function notifyImageRuleBlocked(image: {
+  imageId: number;
+  ownerId: number;
+  reason?: string | null;
+  type?: string | null;
+}): Promise<void> {
+  if (isFeedbackCaptureOwner(image.ownerId)) return;
+  try {
+    await getNotifications().createNotification({
+      ...ruleBlockNotice({ imageId: image.imageId, reason: image.reason, type: image.type }),
+      category: NotificationCategory.System,
+      userId: image.ownerId,
+    });
+  } catch {
+    // onFailure already logged; best-effort.
+  }
+}
+
 export async function applyVisibilitySideEffects(
   imageId: number,
   postId: number | null
@@ -827,6 +848,8 @@ export async function emailAppealResolution(input: {
   username: string;
   approved: boolean;
   imageIds: number[];
+  /** Of `imageIds`, those an approval left under a rule's review. */
+  keptForReviewIds?: number[];
   /** The appellant's user id, carried by the email's tracked links. */
   userId?: number;
 }): Promise<void> {
@@ -839,6 +862,11 @@ export async function emailAppealResolution(input: {
         to: input.to,
         username: input.username,
         approved: input.approved,
+        keptForReview: input.keptForReviewIds?.length
+          ? input.keptForReviewIds.length === input.imageIds.length
+            ? 'all'
+            : 'some'
+          : undefined,
         items: input.imageIds.map((id) => ({
           url: `${base(id)}/images/${id}`,
           label: `Image #${id}`,

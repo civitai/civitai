@@ -107,6 +107,8 @@ export interface AccessTokenJwtClaims {
    * `civitai_viewer_browsing_level` ({@link BLOCK_EXCHANGE_TOKEN_KIND}). Absent, none is.
    */
   block?: BlockExchangeBinding;
+  /** A session-exchange token's one image: the resource acts on this image only. */
+  image_id?: number;
   /** RFC 9396: what a payment voucher lets its audience take from `sub`, once. */
   authorization_details?: BuzzPaymentAuthorization[];
 }
@@ -243,6 +245,7 @@ export function createSessionSigner(config: SessionSignerConfig = {}): SessionSi
             civitai_viewer_browsing_level: claims.block.viewerBrowsingLevel,
           }
         : {}),
+      ...(claims.image_id !== undefined ? { image_id: claims.image_id } : {}),
       ...(claims.authorization_details
         ? { authorization_details: claims.authorization_details.map((detail) => ({ ...detail })) }
         : {}),

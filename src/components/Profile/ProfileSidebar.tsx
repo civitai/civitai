@@ -29,7 +29,6 @@ import clsx from 'clsx';
 import React, { useMemo, useState } from 'react';
 import { TipBuzzButton } from '~/components/Buzz/TipBuzzButton';
 import { ChatUserButton } from '~/components/Chat/ChatUserButton';
-import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -40,18 +39,18 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserContextMenu } from '~/components/Profile/UserContextMenu';
-import { SidebarBackgroundArt } from '~/components/Profile/SidebarBackgroundArt';
+import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
+import {
+  ProfileSidebarAvatar,
+  ProfileSidebarName,
+  sidebarAvatarPaddingTop,
+} from '~/components/Profile/ProfileSidebarHead';
+import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
+import { SidebarBackgroundLayer } from '~/components/Profile/SidebarBackgroundArt';
 import { UserStats } from '~/components/Profile/UserStats';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
-import { Username } from '~/components/User/Username';
-import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import {
-  avatarHatOverhang,
-  isShowcaseHatShowing,
-} from '~/components/Cosmetics/EventDecoration/AvatarHat';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants } from '~/server/common/constants';
-import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { AlertWithIcon } from '../AlertWithIcon/AlertWithIcon';
@@ -118,7 +117,7 @@ const mapSize: Record<
 export function ProfileSidebar({ username, className }: { username: string; className?: string }) {
   const router = useRouter();
   const colorScheme = useComputedColorScheme('dark');
-  const isMobile = useContainerSmallerThan('sm');
+  const { isMobile, wideRedesign: redesign } = useProfileRedesignLayout();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const showEventCosmetics = useShowEventCosmetics();
@@ -131,8 +130,6 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const [showAllBadges, setShowAllBadges] = useState<boolean>(false);
   const [enlargedBadge, setEnlargedBadge] = useState<number | null>(null);
   const sizeOpts = mapSize[isMobile ? 'mobile' : 'desktop'];
-  // Mobile renders this inside ProfileHeader with its own action row, so only desktop changes.
-  const redesign = !!features.profileRedesign && !isMobile;
   const avatarSize = redesign ? constants.profile.sidebarAvatarSize : sizeOpts.avatar;
   const [mainBuzzColor] = useAvailableBuzz();
   const buzzColorConfig = useBuzzCurrencyConfig(mainBuzzColor);
@@ -162,7 +159,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
   const { profile, stats } = user;
   const shouldDisplayStats = stats && !!Object.values(stats).find((stat) => stat !== 0);
-  const equippedCosmetics = user?.cosmetics.filter((c) => !!c.equippedAt);
+  const avatarUser = withEquippedCosmetics(user);
+  const equippedCosmetics = avatarUser.cosmetics;
   const sidebarBackground = redesign
     ? equippedCosmetics.find((c) => c.cosmetic.type === CosmeticType.SidebarBackground)?.cosmetic
     : undefined;
@@ -253,7 +251,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
   const ChatBtn = ({ label }: { label?: string }) => (
     <ChatUserButton
-      user={{ ...user, cosmetics: equippedCosmetics }}
+      user={avatarUser}
       label={label}
       size={sizeOpts.button}
       color="success.9"
@@ -314,29 +312,15 @@ export function ProfileSidebar({ username, className }: { username: string; clas
     </AlertWithIcon>
   );
 
-  // The sidebar scrolls, so it clips a showcase hat reaching above the avatar unless it makes room.
-  const hatRoom =
-    showEventCosmetics && isShowcaseHatShowing(user.showcaseHat)
-      ? avatarHatOverhang(user.showcaseHat, avatarSize)
-      : 0;
-  // Redesign: a hat gets just enough room for itself and its drop shadow, never less than the
-  // no-hat padding. Never undefined: dropping the inline padding-top beside a `var()` padding
-  // shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
-  const hatPaddingTop = !hatRoom
-    ? 'md'
-    : redesign
-    ? `max(var(--mantine-spacing-md), ${hatRoom + 4}px)`
-    : `calc(var(--mantine-spacing-md) + ${hatRoom}px)`;
+  const avatarPaddingTop = sidebarAvatarPaddingTop({
+    user: avatarUser,
+    avatarSize,
+    redesign,
+    showEventCosmetics,
+  });
 
   const avatar = (
-    <UserAvatar
-      avatarSize={avatarSize}
-      user={{ ...user, cosmetics: equippedCosmetics }}
-      size={sizeOpts.username}
-      // Oversized radius to make it always a circle
-      radius={1000}
-      withShowcaseHat
-    />
+    <ProfileSidebarAvatar user={avatarUser} avatarSize={avatarSize} size={sizeOpts.username} />
   );
   const rankBadge = <RankBadge rank={user.rank} size={sizeOpts.rankBadge} withTitle />;
   const identity = (
@@ -346,10 +330,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       maw={redesign ? '100%' : undefined}
       ta={redesign ? 'center' : undefined}
     >
-      <Username {...user} cosmetics={equippedCosmetics} size="xl" />
-      <Text c="dimmed" size="sm">
-        Joined {formatDate(user.createdAt)}
-      </Text>
+      <ProfileSidebarName user={avatarUser} />
       {memorial && (
         <Group mt={4}>
           <MemorialBadge />
@@ -408,15 +389,13 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       className={clsx(className, redesign && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
-      pt={hatPaddingTop ?? constants.profile.sidebarAvatarTop}
+      pt={avatarPaddingTop ?? constants.profile.sidebarAvatarTop}
       pos={redesign ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
     >
       {sidebarBackground && (
-        <SidebarBackgroundArt
+        <SidebarBackgroundLayer
           data={sidebarBackground.data as SidebarBackgroundCosmetic['data']}
-          className="absolute inset-x-0 top-0 -z-10"
-          style={{ height: constants.profile.sidebarArtHeight }}
         />
       )}
       {redesign ? (

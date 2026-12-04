@@ -951,3 +951,12 @@ describe('without pageProps.shell nothing of the shell runs', () => {
     expect(commits[0].consent).toEqual({ required: true, allowed: false, consent: 'rejected' });
   });
 });
+
+describe('"Apply my filters" for a signed-in viewer', () => {
+  // Policy pin: matches the server's absent-cookie default (resolveHiddenPreferenceExclusions).
+  it('is on until the viewer turns it off, so the tags they hid are hidden', async () => {
+    const { disableHidden: _, ...settings } = SETTINGS;
+    await render(fullRenderPageProps(payload({ settings })));
+    expect(last().disableHidden).toBe(false);
+  });
+});

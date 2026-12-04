@@ -1,8 +1,8 @@
 /**
  * Canonical Civitai App-Blocks CLI commands + ecosystem links — the SINGLE
- * source within civitai-web for the submit CTA (`CliSubmitCta`), the get-started
- * page's toolkit links (`GetStartedBody`) and the agent prompt (`AgentOnboardingCard`).
- * `/apps/build` itself shows no CLI commands any more.
+ * source within civitai-web for the submit CTA (`CliSubmitCta`) and the agent
+ * prompt (`AgentOnboardingCard`). `/apps/build` itself shows no CLI commands any
+ * more, and its pitch (`GetStartedBody`) no longer links the developer toolkit.
  *
  * SOURCE OF TRUTH is the `civitai/cli` repo (its README "## Quickstart" +
  * `internal/cmd/app_init.go` printed next-steps). The CLI exposes no
@@ -15,8 +15,6 @@
 // No request-access link: the /apps/build pitch opens an in-page form (AppAccessRequestPanel).
 
 export const CIVITAI_CLI_GITHUB_URL = 'https://github.com/civitai/cli';
-export const BLOCKS_REACT_NPM_URL = 'https://www.npmjs.com/package/@civitai/blocks-react';
-export const APP_SDK_NPM_URL = 'https://www.npmjs.com/package/@civitai/app-sdk';
 
 // --- Install ---
 /**

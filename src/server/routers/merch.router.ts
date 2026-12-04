@@ -1,7 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import { claimMerchByKeySchema } from '~/server/schema/merch.schema';
 import { claimMerchOrderByKey } from '~/server/services/merch.service';
+import { rateLimit } from '~/server/middleware.trpc';
 import { protectedProcedure, router } from '~/server/trpc';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 const toTRPCError = (error: unknown) =>
   new TRPCError({
@@ -10,11 +12,14 @@ const toTRPCError = (error: unknown) =>
   });
 
 export const merchRouter = router({
-  claimByKey: protectedProcedure.input(claimMerchByKeySchema).mutation(async ({ input, ctx }) => {
-    try {
-      return await claimMerchOrderByKey({ userId: ctx.user.id, key: input.key });
-    } catch (error) {
-      throw toTRPCError(error);
-    }
-  }),
+  claimByKey: protectedProcedure
+    .use(rateLimit(usageLimits('merch.claim-attempts')))
+    .input(claimMerchByKeySchema)
+    .mutation(async ({ input, ctx }) => {
+      try {
+        return await claimMerchOrderByKey({ userId: ctx.user.id, key: input.key });
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
 });

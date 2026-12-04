@@ -9,7 +9,8 @@ import { ReportStatus } from '~/shared/utils/prisma/enums';
 export const exchange = {
   path: '/api/mod/image/set-nsfw-level',
   clientId: 'knights',
-  oneItem: (input: { items: unknown[] }) => input.items.length === 1,
+  actsOnlyOn: (input: { items: { imageId: number }[] }, imageId: number) =>
+    input.items.length === 1 && input.items[0].imageId === imageId,
 };
 
 export default defineModeratorEndpoint('image.setNsfwLevel', {

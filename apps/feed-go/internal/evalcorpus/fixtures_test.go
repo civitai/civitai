@@ -78,13 +78,14 @@ var (
 		"as-posts": EndpointAsPosts, "infinite": EndpointInfinite, "model-getall": EndpointModelGetAll,
 		"v1-models": EndpointV1ModelsID, "v1-models-headers": EndpointV1ModelsID,
 	}
-	otherDirs = []string{"devalue", "metrics", "model-assoc", "model-getall-zod", "profanity-unicode", "region-blocked", "site-search", "site-search-refusal", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "zod-errors"}
+	otherDirs = []string{"comment-section", "comment-section-route", "devalue", "home-block", "home-block-viewer", "metrics", "model-assoc", "model-getall-zod", "profanity-mask", "profanity-unicode", "region-blocked", "resource-select", "remix-gallery", "remix-visibility", "site-search", "site-search-refusal", "user-creator", "v1-filenames", "v1-images", "v1-images-input", "v1-models-input", "v1-models-malformed", "zod-errors"}
 )
 
 // goldenMinSigned is, per directory, how many fixtures at least must get a signature (the counts on
-// the day this test was written: a fixture removed by mistake shows up here).
+// the day this test was written: a fixture removed by mistake shows up here). v1-models lost the three
+// origin-cache fixtures and their header case on purpose (the cache is removed; DESIGN.md §20.7).
 var goldenMinSigned = map[string]int{
-	"as-posts": 35, "infinite": 150, "model-getall": 70, "v1-models": 13, "v1-models-headers": 5,
+	"as-posts": 35, "infinite": 150, "model-getall": 70, "v1-models": 10, "v1-models-headers": 4,
 }
 
 var sigRE = regexp.MustCompile(`^[0-9a-f]{16}$`)

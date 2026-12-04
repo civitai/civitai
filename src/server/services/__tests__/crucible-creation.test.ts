@@ -21,6 +21,7 @@ import type * as NotificationService from '~/server/services/notification.servic
 import { dbMock, loggingMock } from '~/__tests__/mocks';
 import { CrucibleSort, NotificationCategory } from '~/server/common/enums';
 import { imageNotRestrictedWhere } from '~/server/common/image-visibility';
+import { crucibleCoverListedWhere } from '~/server/services/crucible-visibility.sql';
 import { createCrucibleInputSchema } from '~/server/schema/crucible.schema';
 
 // `~/server/db/client` and `~/server/redis/client` are registered globally by the setup file
@@ -479,7 +480,7 @@ describe('createCrucible — resource requirements', () => {
     expect(crucibleCreate).toHaveBeenCalled();
   });
 
-  it('lets a video crucible require the hidden YuE2 base and a YuE2 checkpoint', async () => {
+  it('lets a video crucible require YuE2 and a YuE2 checkpoint', async () => {
     modelVersionFindMany.mockResolvedValue([{ baseModel: 'YuE2' }]);
     expect(createCrucibleInputSchema.shape.allowedBaseModels.safeParse(['YuE2']).success).toBe(
       true
@@ -759,21 +760,13 @@ describe('getCrucibles — browsing level', () => {
     expect(levels.image.nsfwLevel.in).toEqual(levels.nsfwLevel.in);
   });
 
-  it('lists only crucibles whose text and cover passed their scans, the cover out of review, not a ToS violation and not restricted by its base model, level or not', async () => {
+  it('lists only scanned crucibles, applying the shared cover rule and the base-model restriction, level or not', async () => {
     for (const browsingLevel of [undefined, 1]) {
       const where = await whereFor({ browsingLevel });
       expect(where.AND[0].AND[0]).toEqual({
         ingestion: CrucibleIngestionStatus.Scanned,
         image: {
-          AND: [
-            {
-              ingestion: ImageIngestionStatus.Scanned,
-              nsfwLevel: { notIn: [0, 32] },
-              needsReview: null,
-              tosViolation: false,
-            },
-            imageNotRestrictedWhere(),
-          ],
+          AND: [crucibleCoverListedWhere, imageNotRestrictedWhere()],
         },
       });
     }

@@ -1,6 +1,5 @@
-import { CacheTTL } from '~/server/common/constants';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { domainServableLevels } from '~/server/utils/browsing-level';
-import type { RateLimit } from '~/server/middleware.trpc';
 import { rateLimit } from '~/server/middleware.trpc';
 import { guardedProcedure, isFlagProtected, protectedProcedure, router } from '~/server/trpc';
 import {
@@ -27,14 +26,11 @@ import {
 const gated = guardedProcedure.use(isFlagProtected('creatorServices'));
 const attachGated = gated.use(isFlagProtected('creatorServicesAttachments'));
 
-/**
- * Per user, across deals. The per-deal file cap counts only files still attached, so removing one
- * frees its place; this bounds how often a place can be refilled.
- */
-export const serviceDealAttachmentRateLimits: RateLimit[] = [
-  { limit: 30, period: CacheTTL.hour },
-  { limit: 100, period: CacheTTL.day },
-];
+/** Per user, across deals. */
+export const serviceDealAttachmentRateLimits = usageLimits(
+  'service-deals.attachments-hourly',
+  'service-deals.attachments-daily'
+);
 
 export const creatorServiceDealFileRouter = router({
   requestUpload: gated

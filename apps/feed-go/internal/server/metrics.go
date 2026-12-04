@@ -654,7 +654,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
 				m.TRPCEntry.WithLabelValues(e, entry, sess)
@@ -756,10 +756,20 @@ var computeFallbackReasons = []string{"deadline", "canceled", "panic"}
 // the request alone does not decide (so not RequestFallbackReasons, nor the request-determined class an
 // external consumer subtracts): an API key's scope, which is key state, decides them. On
 // image.getInfinite, a malformed envelope on the refused-Origin path with a scoped key
-// (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS): seeded so the switch's first such
-// hand-back is an increase from 0.
+// (originKeyEnvelope, FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS), and the same shape on model.getAll
+// (FEED_GO_GETALL_SERVE_CREDENTIAL): seeded so the switch's first such hand-back is an increase from 0.
 var keyStateFallbackReasons = map[string][]string{
-	EndpointInfinite: {"infinite-key-scope-envelope"},
+	EndpointInfinite:    {"infinite-key-scope-envelope"},
+	EndpointModelGetAll: {"getall-key-scope-envelope"},
+}
+
+// viewerStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
+// that the session's viewer (signed in, moderator, key user) decides with the input, not the request
+// alone: on model.getAll, a `pending` page whose image read the review-hold rule changes
+// (modelfeed.ReasonPendingHeld, FEED_GO_GETALL_HANDBACK_PENDING_HELD). Seeded so the switch's first
+// such hand-back is an increase from 0.
+var viewerStateFallbackReasons = map[string][]string{
+	EndpointModelGetAll: {modelfeed.ReasonPendingHeld},
 }
 
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
@@ -799,6 +809,9 @@ func RequestFallbackReasons() map[string][]string {
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",
+		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
+		// string JS Number may read otherwise (modelfeed.priceBound).
+		"input-price-invalid", "input-price-unread",
 	}, prefixed("input-", modelfeed.UnsupportedInputKeys()))
 	v1Models := sortedUnion(policy, v1, []string{
 		"v1-models-session-cookie", "v1-models-etag", "v1-models-query-encoding", "v1-models-authed-only",
@@ -832,14 +845,33 @@ func RequestFallbackReasons() map[string][]string {
 		"input-unknown-key", "search-index", "search-rate-limit-ip", "search-profanity",
 		"search-method-method", "search-method-path", "search-method-body", "search-method-conditional",
 	})
+	// homeBlock.getHomeBlock (homeblock.go): the tRPC policy, the bearer forms, the verified-crawler
+	// header, and the input's envelope, schema and stripped keys (homeblock.ParseInput).
+	homeBlock := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// placement.getRemixGalleryCardSummaries (remixgallery.go): the same set (remixgallery.ParseCardsInput).
+	remixCards := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// placement.getRemixGalleryVisibility (remixvisibility.go): the same set (remixgallery.ParseVisibilityInput).
+	remixVisibility := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// model.getResourceSelect (resourceselect.go): the same set (resourceselect.Parse).
+	resourceSelect := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// commentv3.getSection (commentv3.go): the same set (commentv3.ParseInput).
+	commentSection := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// user.getCreator (usercreator.go): the same set (usercreator.ParseInput).
+	userCreator := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	return map[string][]string{
-		EndpointAsPosts:     asPosts,
-		EndpointInfinite:    infinite,
-		EndpointModelGetAll: modelGetAll,
-		EndpointV1Models:    v1Models,
-		EndpointV1ModelsID:  v1ModelsID,
-		EndpointV1Images:    v1Images,
-		EndpointSearch:      search,
+		EndpointAsPosts:         asPosts,
+		EndpointInfinite:        infinite,
+		EndpointModelGetAll:     modelGetAll,
+		EndpointV1Models:        v1Models,
+		EndpointV1ModelsID:      v1ModelsID,
+		EndpointV1Images:        v1Images,
+		EndpointSearch:          search,
+		EndpointHomeBlock:       homeBlock,
+		EndpointResourceSelect:  resourceSelect,
+		EndpointRemixCards:      remixCards,
+		EndpointCommentSection:  commentSection,
+		EndpointRemixVisibility: remixVisibility,
+		EndpointUserCreator:     userCreator,
 	}
 }
 
@@ -861,16 +893,17 @@ func prefixed(prefix string, keys []string) []string {
 	return out
 }
 
-// cachedEndpoint reports whether endpoint can answer from the origin response cache (served_cached,
-// match_cached): the single-model route only (v1models.Answer.Cached).
+// cachedEndpoint reports whether endpoint's served_cached / match_cached series are seeded: the
+// single-model route only. Its origin response cache is no longer read (DESIGN.md §20.7), so they stay 0.
 func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 
 // emptyReachable reports whether endpoint can count a trivial answer (served_empty, match_empty) in
-// mode: never on as-posts or site-search, whose computes do not mark one, and on the single-model route
+// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility or user-creator, whose computes do not mark one, and on the single-model route
 // only in the shadow, as its trivial answer is the not-found body, which the public route answers as
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
-	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && (endpoint != EndpointV1ModelsID || mode == "shadow")
+	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator &&
+		(endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
 // outcomeReachable reports whether the mode's path can count outcome for endpoint.
@@ -938,6 +971,11 @@ func (m *Metrics) seedOutcomes() {
 			m.Fallbacks.WithLabelValues(e, "serve", r)
 		}
 	}
+	for e, reasons := range viewerStateFallbackReasons {
+		for _, r := range reasons {
+			m.Fallbacks.WithLabelValues(e, "serve", r)
+		}
+	}
 	for _, e := range Endpoints {
 		for _, o := range RequestOutcomes {
 			if outcomeReachable(e, "shadow", o) {
@@ -961,9 +999,11 @@ func (m *Metrics) seedOutcomes() {
 }
 
 // ServedEndpoints are the endpoints with a public route (each takes its serve slot from the one
-// shared pool): the three tRPC procedures, the two REST model routes, the REST images route and site
-// search.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
+// shared pool): the three tRPC feed procedures, the two REST model routes, the REST images route, site
+// search, homeBlock.getHomeBlock, model.getResourceSelect, placement.getRemixGalleryCardSummaries,
+// commentv3.getSection, placement.getRemixGalleryVisibility and user.getCreator. Not every one is in
+// Endpoints: those last six have no shadow, so no shadow series.
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator}
 
 // ErrorModes are the `mode` values of feed_go_errors_total: a compute error on the public route, in a
 // shadow sample, in a Go-first probe or on the SSR serve endpoint (ModeSSR), and a fallback-proxy
@@ -975,13 +1015,13 @@ var ErrorModes = []string{"serve", "shadow", "probe", "proxy", ModeSSR}
 const EndpointUnknown = "unknown"
 
 // ObserveError counts err on feed_go_errors_total by its fallback.Class. A nil err is not counted, a
-// mode outside ErrorModes is dropped and an endpoint outside Endpoints is EndpointUnknown, so every
+// mode outside ErrorModes is dropped and an endpoint outside Endpoints and ServedEndpoints is EndpointUnknown, so every
 // label comes from a closed set.
 func (m *Metrics) ObserveError(endpoint, mode string, err error) {
 	if err == nil || !slices.Contains(ErrorModes, mode) {
 		return
 	}
-	if !slices.Contains(Endpoints, endpoint) {
+	if !slices.Contains(Endpoints, endpoint) && !slices.Contains(ServedEndpoints, endpoint) {
 		endpoint = EndpointUnknown
 	}
 	m.Errors.WithLabelValues(endpoint, mode, fallback.Class(err)).Inc()

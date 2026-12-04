@@ -423,30 +423,7 @@ const list = (query, headers = {}) => ({
   fx('detail-vae-hidden-metrics', detail(5003), w);
 }
 
-// 4. A fresh origin-cache entry: Node serves it as stored, without building.
-{
-  const w = baseWorld();
-  w.responseCache['packed:caches:public-model-response:v2:5004:31'] = {
-    data: {
-      id: 5004,
-      name: 'Cached Model',
-      type: 'Checkpoint',
-      creator: { username: 'artist_one', image: null },
-      tags: ['style'],
-      modelVersions: [
-        {
-          id: 6031,
-          name: 'v1',
-          publishedAt: date('2026-05-04T09:00:00.000Z'),
-          files: [{ id: 7031, name: 'cached.safetensors', type: 'Model', sizeKB: 1.5 }],
-          downloadUrl: 'https://site.example.test/api/download/models/6031',
-        },
-      ],
-    },
-    cachedAt: NOW_MS - 60_000,
-  };
-  fx('detail-origin-cache-hit', detail(5004), w);
-}
+// 4. (Removed: the origin-cache fixture. The Go service no longer reads that cache; DESIGN.md §20.7.)
 
 // 5. A minor model: its showcase held to its gallery level; a taken-down model in the list form is
 // separate (7).
@@ -518,57 +495,7 @@ fx('detail-training-data-red-host', detail(5006, { host: RED_HOST }), trainingDa
   fx('detail-training-data-all-refused', detail(5016), w);
 }
 
-// 6c. A cached `[id]` body goes through the listing too (the origin cache keys on neither the host
-// nor a restriction placed since); a cached body without versions gains `modelVersions: []`.
-{
-  const w = baseWorld();
-  w.trainingData.push(
-    {
-      id: 7072,
-      modelVersionId: 6071,
-      virusScanResult: 'Success',
-      nsfwLevel: 1,
-      fullyRated: true,
-      restricted: true,
-    },
-    {
-      id: 7073,
-      modelVersionId: 6071,
-      virusScanResult: 'Success',
-      nsfwLevel: 1,
-      fullyRated: true,
-      restricted: false,
-    }
-  );
-  w.responseCache['packed:caches:public-model-response:v2:5026:31'] = {
-    data: {
-      id: 5026,
-      name: 'Cached Dataset Model',
-      modelVersions: [
-        {
-          id: 6071,
-          name: 'v1',
-          files: [
-            { id: 7071, name: 'model.safetensors', type: 'Model', sizeKB: 1.5 },
-            { id: 7072, name: 'held.zip', type: 'Training Data', sizeKB: 2, metadata: {} },
-            { id: 7073, name: 'shared.zip', type: 'Training Data', sizeKB: 3, metadata: {} },
-          ],
-        },
-        { id: 6072, name: 'v2', images: [] },
-      ],
-    },
-    cachedAt: NOW_MS - 60_000,
-  };
-  fx('detail-training-data-cached', detail(5026), w);
-}
-{
-  const w = baseWorld();
-  w.responseCache['packed:caches:public-model-response:v2:5036:31'] = {
-    data: { id: 5036, name: 'Cached Without Versions' },
-    cachedAt: NOW_MS - 60_000,
-  };
-  fx('detail-origin-cache-no-versions', detail(5036), w);
-}
+// 6c. (Removed: the two cached-body fixtures, for the same reason as 4.)
 
 // 6c'. Not found: Node answers `res.status(404).json({ error })` (expect.status). With no row from
 // the model statement feed-go may answer that 404 itself (FEED_GO_V1_MODELS_ANSWER_NOT_FOUND); with

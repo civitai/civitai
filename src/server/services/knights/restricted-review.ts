@@ -5,6 +5,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import {
   KNIGHTS_NSFW_LEVEL_QUESTION,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
+  type KnightsSourcesConfig,
 } from '@civitai/shared/new-order';
 import { NsfwLevel } from '~/server/common/enums';
 import {
@@ -209,6 +210,42 @@ export async function queueRestrictedReviewBacklog(
     else result.refused[outcome.reason] = (result.refused[outcome.reason] ?? 0) + 1;
   }
   return result;
+}
+
+export type RestrictedReviewDripResult =
+  | { skipped: 'unreadable' | 'off' | 'no-drip' }
+  | ({ open: number } & RestrictedReviewBacklogResult);
+
+/**
+ * The backlog's hourly slice: tops the open restricted-review items (any origin) up to `restrictedReviewDrip` with the
+ * newest R candidates. It adds nothing once that many are open, but does not cap what other paths queue.
+ */
+export async function runRestrictedReviewDrip(
+  db: Kysely<DB>,
+  { config, now }: { config: KnightsSourcesConfig | null; now: Date }
+): Promise<RestrictedReviewDripResult> {
+  if (!config) return { skipped: 'unreadable' };
+  if (!config.enabled) return { skipped: 'off' };
+  const drip = config.restrictedReviewDrip ?? 0;
+  if (drip <= 0) return { skipped: 'no-drip' };
+  const row = await db
+    .selectFrom('KnightsQueueItem')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('source', '=', KNIGHTS_SOURCE_RESTRICTED_REVIEW)
+    .where('status', '=', 'Open')
+    .executeTakeFirst();
+  const open = Number(row?.n ?? 0);
+  const room = drip - open;
+  if (room <= 0) return { open, selected: 0, enqueued: 0, duplicate: 0, refused: {} };
+  return {
+    open,
+    ...(await queueRestrictedReviewBacklog(db, {
+      level: NsfwLevel.R,
+      limit: room,
+      dryRun: false,
+      now,
+    })),
+  };
 }
 
 export type CloseRestrictedReviewResult = {

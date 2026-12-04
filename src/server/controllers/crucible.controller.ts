@@ -29,6 +29,7 @@ import type {
   ToggleCrucibleFollowInput,
 } from '~/server/schema/crucible.schema';
 import { crucibleListSelect } from '~/server/selectors/crucible.selector';
+import { isCrucibleImageWithheld } from '~/server/services/crucible-visibility.sql';
 import {
   assertCanJudgeCrucible,
   getCrucibleCreateEligibility,
@@ -39,8 +40,7 @@ import { setCrucibleStartingImages } from '~/server/services/crucible-starting-i
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { logToAxiom } from '~/server/logging/client';
 import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
-import { actsAsModerator } from '~/server/utils/image-media-visibility';
-import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { actsAsModerator, credentialViewer } from '~/server/utils/image-media-visibility';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
 import {
   checkCrucibleEntryEligibility,
@@ -79,10 +79,12 @@ import {
 } from '~/server/services/crucible.service';
 
 /** Bounded for a `notIn`; on overflow the viewer's own block list is dropped first. */
-const getBlockedCreatorIds = async (user: Context['user']) => {
-  const { blockedBy, blocked } = await getBlockLists(user);
+const getBlockedCreatorIds = async (ctx: Context) => {
+  const { blockedBy, blocked } = await getBlockLists(credentialViewer(ctx));
   return boundExcludedUserIds([], blockedBy, blocked);
 };
+
+const blockedCreatorIdsFor = (ctx: Context) => getAllBlockedCreatorIds(credentialViewer(ctx));
 
 export const getInfiniteCruciblesHandler = async ({
   input,
@@ -91,33 +93,52 @@ export const getInfiniteCruciblesHandler = async ({
   input: GetCruciblesInfiniteSchema;
   ctx: Context;
 }) => {
-  const excludedUserIds = await getBlockedCreatorIds(ctx.user);
+  const excludedUserIds = await getBlockedCreatorIds(ctx);
   const { items, nextCursor } = await getCrucibles({
     input,
     select: crucibleListSelect,
     excludedUserIds,
-    isModerator: ctx.user?.isModerator ?? false,
+    isModerator: actsAsModerator(ctx),
     viewerId: ctx.user?.id,
     isGreen: !!ctx.features?.isGreen,
+    ownRowsExempt: isSessionOrFullUserKey(ctx),
   });
   return { items: await withEntryCounts(items), nextCursor };
 };
 
-/** The images' review fields decide visibility on the server; they never reach the client. */
+type CheckedImageFields = {
+  needsReview?: unknown;
+  tosViolation?: unknown;
+  blockedFor?: unknown;
+  minor?: unknown;
+  acceptableMinor?: unknown;
+  poi?: unknown;
+};
+
+/** The images' review and cover fields decide visibility on the server; they never reach the client. */
+const withoutCheckedFields = <I extends CheckedImageFields>({
+  needsReview: _review,
+  tosViolation: _tos,
+  blockedFor: _blocked,
+  minor: _minor,
+  acceptableMinor: _acceptable,
+  poi: _poi,
+  ...image
+}: I) => image;
+
 const withoutCoverReview = <
-  I extends { needsReview?: unknown; tosViolation?: unknown },
-  H extends { needsReview?: unknown },
+  I extends CheckedImageFields,
+  H extends CheckedImageFields,
   T extends { image: I | null; heroImage?: H | null }
 >(
   crucible: T | null
 ) => {
   if (!crucible) return crucible;
   const heroImage = crucible.heroImage
-    ? (({ needsReview: _review, ...hero }) => hero)(crucible.heroImage)
+    ? withoutCheckedFields(crucible.heroImage)
     : crucible.heroImage;
   if (!crucible.image) return { ...crucible, heroImage } as T & { image: null };
-  const { needsReview: _review, tosViolation: _tos, ...image } = crucible.image;
-  return { ...crucible, image, heroImage };
+  return { ...crucible, image: withoutCheckedFields(crucible.image), heroImage };
 };
 
 export const getCrucibleByIdHandler = async (args: {
@@ -137,7 +158,7 @@ const crucibleForViewer = async ({
     userId: ctx.user?.id,
     isModerator: actsAsModerator(ctx),
     asOwner: isSessionOrFullUserKey(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
   const viewer = { viewerId: ctx.user?.id, isModerator: actsAsModerator(ctx) };
   if (crucible && isCrucibleTakenDownForViewer(crucible, viewer)) {
@@ -157,15 +178,25 @@ const crucibleForViewer = async ({
   // On green a non-SFW crucible is returned so the page can point to the mature site; its adult
   // text stays off green.
   const canPreview = actsAsModerator(ctx) || crucible?.userId === ctx.user?.id;
-  // A background image that hasn't passed its scan, has no rating or is held for review falls back
-  // to the cover for everyone else.
-  const withheldHero =
-    !!crucible?.heroImage &&
-    (crucible.heroImage.ingestion !== ImageIngestionStatus.Scanned ||
-      crucible.heroImage.nsfwLevel === 0 ||
-      crucible.heroImage.needsReview != null) &&
-    !canPreview;
-  const served = crucible && withheldHero ? { ...crucible, heroImage: null } : crucible;
+  // The crucible still shows; a withheld background falls back to the cover.
+  const withheld = (image: Parameters<typeof isCrucibleImageWithheld>[0] | null | undefined) =>
+    !!crucible &&
+    !!image &&
+    isCrucibleImageWithheld(image, {
+      ownerId: crucible.userId,
+      viewerId: ctx.user?.id,
+      isModerator: actsAsModerator(ctx),
+    });
+  const withheldHero = withheld(crucible?.heroImage);
+  const withheldCover = withheld(crucible?.image);
+  const served =
+    crucible && (withheldHero || withheldCover)
+      ? {
+          ...crucible,
+          ...(withheldHero ? { heroImage: null } : {}),
+          ...(withheldCover ? { image: null, imageId: null } : {}),
+        }
+      : crucible;
   if (served && ctx.features?.isGreen && served.textNsfw && !canPreview)
     return { ...served, name: 'Crucible', description: null };
   return served;
@@ -199,9 +230,9 @@ export const getCrucibleEntriesHandler = async ({
     ...input,
     userId: ctx.user?.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: !!ctx.user?.isModerator,
+    isModerator: actsAsModerator(ctx),
     seesEntrants: actsAsModerator(ctx),
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -217,9 +248,9 @@ export const getRequiredModelsHandler = async ({
     browsingLevel: input.browsingLevel,
     viewer: {
       viewerId: ctx.user?.id,
-      isModerator: !!ctx.user?.isModerator,
+      isModerator: actsAsModerator(ctx),
       isGreen: !!ctx.features?.isGreen,
-      blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+      blockedCreatorIds: await blockedCreatorIdsFor(ctx),
     },
   });
 
@@ -234,9 +265,9 @@ export const getMinVotesToPlaceHandler = async ({
     crucibleId: input.id,
     viewer: {
       viewerId: ctx.user.id,
-      isModerator: !!ctx.user.isModerator,
+      isModerator: actsAsModerator(ctx),
       isGreen: !!ctx.features?.isGreen,
-      blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+      blockedCreatorIds: await blockedCreatorIdsFor(ctx),
     },
   });
 
@@ -251,8 +282,8 @@ export const createEntryPostHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    isModerator: actsAsModerator(ctx),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -266,8 +297,8 @@ export const checkEntryEligibilityHandler = async ({
   return checkCrucibleEntryEligibility({
     ...input,
     userId: ctx.user.id,
-    isModerator: ctx.user.isModerator,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    isModerator: actsAsModerator(ctx),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -282,8 +313,8 @@ export const submitEntryHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    isModerator: actsAsModerator(ctx),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -299,8 +330,8 @@ export const getJudgingPairHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    isModerator: actsAsModerator(ctx),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
   return blindJudgingPair(pair);
@@ -317,8 +348,8 @@ export const getJudgingProgressHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    isModerator: actsAsModerator(ctx),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
 export const getJudgingStatusesHandler = async ({
@@ -332,8 +363,8 @@ export const getJudgingStatusesHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    isModerator: actsAsModerator(ctx),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
 export const submitVoteHandler = async ({
@@ -347,7 +378,7 @@ export const submitVoteHandler = async ({
   return submitVote({
     ...input,
     userId: ctx.user.id,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 };
 
@@ -450,9 +481,9 @@ export const getCrucibleStartingImagesHandler = async ({
   getCrucibleStartingImagesForViewer({
     ...input,
     userId: ctx.user?.id,
-    isModerator: !!ctx.user?.isModerator,
+    isModerator: actsAsModerator(ctx),
     isGreen: !!ctx.features?.isGreen,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });
 
 export const setCrucibleStartingImagesHandler = ({
@@ -478,8 +509,8 @@ export const getUserCrucibleStatsHandler = async ({ ctx }: { ctx: ProtectedConte
 export const getUserActiveCruciblesHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getUserActiveCrucibles({
     userId: ctx.user.id,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
-    site: { isGreen: !!ctx.features?.isGreen, isModerator: !!ctx.user.isModerator },
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
+    site: { isGreen: !!ctx.features?.isGreen, isModerator: actsAsModerator(ctx) },
     asOwner: isSessionOrFullUserKey(ctx),
     asModerator: actsAsModerator(ctx),
   });
@@ -492,7 +523,7 @@ export const getFeaturedCrucibleHandler = async ({
   input: GetFeaturedCrucibleSchema;
   ctx: Context;
 }) => {
-  const excludedUserIds = await getBlockedCreatorIds(ctx.user);
+  const excludedUserIds = await getBlockedCreatorIds(ctx);
   return getFeaturedCrucible({
     excludedUserIds,
     browsingLevel: input.browsingLevel,
@@ -511,8 +542,8 @@ export const getJudgesCountHandler = async ({
   const count = await getCrucibleJudgesCount({
     crucibleId: input.crucibleId,
     viewer: {
-      isModerator: !!ctx.user?.isModerator,
-      blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+      isModerator: actsAsModerator(ctx),
+      blockedCreatorIds: await blockedCreatorIdsFor(ctx),
     },
   });
 
@@ -536,7 +567,7 @@ export const getJudgingSuggestionsHandler = async ({
   input: GetJudgingSuggestionsSchema;
   ctx: ProtectedContext;
 }) => {
-  const excludedUserIds = await getBlockedCreatorIds(ctx.user);
+  const excludedUserIds = await getBlockedCreatorIds(ctx);
   return getJudgingSuggestions({
     ...input,
     userId: ctx.user.id,
@@ -555,6 +586,6 @@ export const toggleCrucibleFollowHandler = async ({
   toggleCrucibleFollow({
     ...input,
     userId: ctx.user.id,
-    isModerator: ctx.user.isModerator,
-    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+    isModerator: actsAsModerator(ctx),
+    blockedCreatorIds: await blockedCreatorIdsFor(ctx),
   });

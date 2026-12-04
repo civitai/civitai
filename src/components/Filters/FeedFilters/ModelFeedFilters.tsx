@@ -71,6 +71,7 @@ export function ModelFeedFilters({ ...groupProps }: GroupProps) {
         size="compact-sm"
         isFeed
         showPublishedRange
+        showTagFilter
         filters={filters}
         setFilters={setFilters}
       />

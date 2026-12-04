@@ -21,6 +21,10 @@ type SiteSearch struct {
 	// uses. Only the public route calls the backend (the shadow reshapes the response Node recorded).
 	Host   string
 	APIKey string
+	// APIKeyNext is APIKey's value once the backend's master key is rotated: SEARCH_TOKEN_API_KEY_NEXT
+	// when APIKey is SEARCH_TOKEN_API_KEY, else SEARCH_API_KEY_NEXT. Set, the client uses whichever of
+	// the two the backend accepts (sitesearch.Client.SetNextAPIKey). Unset = APIKey only.
+	APIKeyNext string
 	// FastDecode (FEED_GO_SEARCH_FAST_DECODE), AcceptBrotli (FEED_GO_SEARCH_ACCEPT_BR) and HTTP1
 	// (FEED_GO_SEARCH_HTTP1) are the backend call's transport switches (sitesearch.ClientOptions), each
 	// default off.
@@ -41,6 +45,9 @@ type SiteSearch struct {
 	// index's metadata with (`GET /indexes/<uid>`; the backend's indexes.get action), on the same Host.
 	// Unset or blank, the check reads with APIKey, the key the search calls use. Nothing else reads it.
 	MetadataAPIKey string
+	// MetadataAPIKeyNext is FEED_GO_SEARCH_METADATA_API_KEY_NEXT: MetadataAPIKey's value once the
+	// backend's master key is rotated, used as APIKeyNext is. Unset = MetadataAPIKey only.
+	MetadataAPIKeyNext string
 	// ServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site, a search the
 	// profanity check refuses (verdict profane) is answered here with the Node app's 422 refusal,
 	// after the rate limit counted it as Node does, instead of handed back (`search-profanity`). An
@@ -106,14 +113,17 @@ type SiteSearch struct {
 // LoadSiteSearch reads the SiteSearch settings from the environment.
 func LoadSiteSearch() SiteSearch {
 	key, ok := os.LookupEnv("SEARCH_TOKEN_API_KEY")
+	keyNext := os.Getenv("SEARCH_TOKEN_API_KEY_NEXT")
 	if !ok {
 		key = os.Getenv("SEARCH_API_KEY")
+		keyNext = os.Getenv("SEARCH_API_KEY_NEXT")
 	}
 	return SiteSearch{
 		Serve:       boolEnv("FEED_GO_SERVE_SEARCH", false),
 		FallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_FALLBACK_URL")),
 		Host:        strings.TrimSpace(os.Getenv("NEXT_PUBLIC_SEARCH_HOST")),
 		APIKey:      key,
+		APIKeyNext:  keyNext,
 
 		FastDecode:      boolEnv("FEED_GO_SEARCH_FAST_DECODE", false),
 		AcceptBrotli:    boolEnv("FEED_GO_SEARCH_ACCEPT_BR", false),
@@ -134,6 +144,7 @@ func LoadSiteSearch() SiteSearch {
 		StripUnknownKeys:        boolEnv("FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", false),
 		AnswerBanned:            boolEnv("FEED_GO_SEARCH_ANSWER_BANNED", false),
 		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
+		MetadataAPIKeyNext:      strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT")),
 	}
 }
 

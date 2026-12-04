@@ -76,7 +76,7 @@ beforeEach(async () => {
       PRIMARY KEY ("entityType", "entityId", "type"));
     CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
     CREATE FUNCTION update_nsfw_levels_new(ids INTEGER[]) RETURNS VOID LANGUAGE SQL AS $$ SELECT $$;
-    CREATE TABLE "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT NOT NULL);
+    CREATE TABLE "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
     CREATE TABLE "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
     INSERT INTO "ModerationRule" VALUES (1, 'Block');
     CREATE TABLE "UserStrike" ("userId" INTEGER, points INTEGER, status TEXT, "voidedAt" TIMESTAMP, "expiresAt" TIMESTAMP);

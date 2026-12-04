@@ -53,3 +53,23 @@ export function showRequestReviewFor({
 }): boolean {
   return isOwner && !isModerator && violation && !underReview;
 }
+
+export type GenerationOnlyNotice = 'owner' | 'moderator' | 'viewer';
+
+/**
+ * Whether the download section is hidden, and which Generation-Only notice to show. `isDownloadable`
+ * already applies the usage-control rule per viewer, so `downloadsDisabled` only picks the notice.
+ */
+export function getDownloadAvailability({
+  isDownloadable,
+  downloadsDisabled,
+  isOwner,
+}: {
+  isDownloadable: boolean;
+  downloadsDisabled: boolean;
+  isOwner: boolean;
+}): { hideDownload: boolean; notice: GenerationOnlyNotice | null } {
+  const hideDownload = !isDownloadable;
+  if (!downloadsDisabled) return { hideDownload, notice: null };
+  return { hideDownload, notice: isDownloadable ? (isOwner ? 'owner' : 'moderator') : 'viewer' };
+}

@@ -19,6 +19,8 @@ export type UsageLimitRow = {
   window?: UsageLimitWindow | null;
   nextAt: string | null;
   resetAt: string | null;
+  /** `more`: under "More limits" on the Usage page. Unset reads as shown. */
+  display?: 'shown' | 'more';
 };
 
 export type UsageLimitTone = 'ok' | 'warn' | 'full' | 'exempt';

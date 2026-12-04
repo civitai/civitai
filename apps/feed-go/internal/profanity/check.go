@@ -205,6 +205,11 @@ func (c *Checker) filter(ctx context.Context) (*Filter, string) {
 	default:
 		return nil, ReasonFlag
 	}
+	return c.filterFor(ctx, on)
+}
+
+// filterFor is the filter Node enforces with the flag in the state on, shared for ShareInterval.
+func (c *Checker) filterFor(ctx context.Context, on bool) (*Filter, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()

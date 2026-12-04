@@ -381,6 +381,15 @@ export const serverSchema = z
     // of silently disabling the guard (withTimeoutFallback passes through unbounded
     // when ms<=0 → the exact multi-minute hang this exists to prevent, with no signal).
     CLICKHOUSE_IMAGE_METRICS_TIMEOUT_MS: z.coerce.number().int().positive().default(3000),
+    // With `image-metrics-ssr-guard` on (`~/server/services/image-metrics-guard`): the ClickHouse
+    // budget for an image page's SERVER render. Past it the page renders with stats unknown and
+    // the browser fills them in (`image.getStats`). Other callers keep the budget above.
+    CLICKHOUSE_IMAGE_METRICS_SSR_TIMEOUT_MS: z.coerce.number().int().positive().default(150),
+    // Same flag: per-process caps on concurrent ClickHouse metric reads for the image page's
+    // server render, and for the browser's fill-in and client image reads. A read past the cap is
+    // not queued: it answers stats unknown at once.
+    IMAGE_METRICS_SSR_MAX_CONCURRENT: z.coerce.number().int().positive().default(4),
+    IMAGE_METRICS_FILL_MAX_CONCURRENT: z.coerce.number().int().positive().default(16),
     // Per-read deadline for the settings bootstrap (`settings-bootstrap.service`), which
     // `_app` reads on every SSR render and `/api/user/settings` serves. Must stay well under
     // `APP_SETTINGS_FETCH_TIMEOUT_MS` (8s, the whole-bootstrap render ceiling): a result the
@@ -667,6 +676,11 @@ export const serverSchema = z
     // search through /api/search).
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
+    // The values SEARCH_API_KEY and SEARCH_TOKEN_API_KEY take after the backend's master key is
+    // rotated (the uids stay the same). Set, each client uses whichever of the two the backend
+    // accepts (`search-key-pair.ts`). Unset = the one key only.
+    SEARCH_API_KEY_NEXT: z.string().optional(),
+    SEARCH_TOKEN_API_KEY_NEXT: z.string().optional(),
     // Server-only address of the search backend for /api/search's own calls, for a deployment where
     // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
     // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
@@ -1217,6 +1231,14 @@ export const serverSchema = z
     FEATURE_PAGES_SIGNER_URL: z.url().optional(),
     FEATURE_PAGES_CLIENT_ID: z.string().optional(),
     FEATURE_PAGES_CLIENT_SECRET: z.string().optional(),
+    // The data platform's signed author erasures: its JWKS (https) and the key ids it may sign with
+    // (comma list). Either unset: the erasure endpoint answers 503. The cap is new erasures per hour.
+    FEATURE_PAGES_ERASE_JWKS_URL: z
+      .url()
+      .refine((u) => u.startsWith('https://'), 'must be https')
+      .optional(),
+    FEATURE_PAGES_ERASE_KIDS: commaDelimitedStringArray().default([]),
+    FEATURE_PAGES_ERASE_HOURLY_CAP: z.coerce.number().int().positive().default(20),
     // The recipe runner's writes to data.civitai.com's recipe-runs app (runs, verdicts): the internal
     // route's URL and the runner's own service client, whose token the hub at AUTH_JWT_ISSUER mints.
     // Any of the four unset: the runner makes no data calls.
@@ -1431,6 +1453,10 @@ export const serverSchema = z
     // unset, behaviour is identical to single-secret. Pairs with the talos-side
     // APPS_TEKTON_TRIGGER_SECRET_NEXT to complete the three-secret rotation.
     FORGEJO_WEBHOOK_SECRET_NEXT: z.string().optional(),
+    // Internal minter for per-developer Forgejo push tokens: used when BOTH are
+    // set, otherwise the password path is used.
+    FORGEJO_TOKEN_MINTER_URL: z.string().url().optional(),
+    FORGEJO_TOKEN_MINTER_SECRET: z.string().optional(),
     BLOCK_BUILD_CALLBACK_SECRET: z.string().optional(),
     BLOCK_BUILD_CALLBACK_SECRET_NEXT: z.string().optional(),
     APPS_TEKTON_TRIGGER_URL: z.string().url().optional(),
