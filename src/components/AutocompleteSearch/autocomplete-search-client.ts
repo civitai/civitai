@@ -11,11 +11,9 @@ import { withUserHydration } from '~/components/Search/userHydration';
 type SearchClient = NonNullable<InstantSearchProps['searchClient']>;
 
 /**
- * The header bar's search client: `meilisearch` behind the routed indexes (images, articles,
- * comics, songs) and user hydration. Wrapped so a Meili outage degrades to empty results instead of
- * an uncaught `MeiliSearchCommunicationError`; on fallback it flips the autocomplete availability
- * flag so the dropdown shows its "Error" item (the swallowed error never reaches
- * `useInstantSearch().status`, so the dropdown can't key off that).
+ * Wrapped so a Meili outage degrades to empty results instead of an uncaught
+ * `MeiliSearchCommunicationError`. On fallback it flips the autocomplete availability flag so the
+ * dropdown shows its "Error" item (the swallowed error never reaches `useInstantSearch().status`).
  */
 export function createAutocompleteSearchClient(
   meilisearch: SearchClient,

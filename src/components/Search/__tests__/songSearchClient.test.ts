@@ -122,3 +122,13 @@ describe('song hits in the dropdown', () => {
     ).toEqual([]);
   });
 });
+
+describe('song search query length', () => {
+  it('cuts a long query to what the server accepts', async () => {
+    const search = vi.fn(async () => ({ ids: [], hits: [] }));
+    const searchSongs = createSongSearch({ search: search as unknown as SongSearch });
+    await searchSongs(SONGS_SEARCH_INDEX, params({ query: 'a'.repeat(150) }));
+    expect(search).toHaveBeenCalledTimes(1);
+    expect((search.mock.calls[0] as unknown as [{ query: string }])[0].query).toHaveLength(100);
+  });
+});

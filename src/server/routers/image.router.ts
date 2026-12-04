@@ -143,7 +143,6 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   });
 });
 
-// TODO.cleanup - remove unused router methods
 /** Who a song search searches for: the same viewer on both song procedures. */
 const songSearchViewer = (ctx: MediaCredentialViewer) => ({
   features: ctx.features,
@@ -152,6 +151,7 @@ const songSearchViewer = (ctx: MediaCredentialViewer) => ({
   servableLevels: requestServableLevels(ctx),
 });
 
+// TODO.cleanup - remove unused router methods
 export const imageRouter = router({
   moderate: moderatorProcedure.input(imageModerationSchema).mutation(moderateImageHandler),
   delete: verifiedProcedure
