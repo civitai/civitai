@@ -1,7 +1,7 @@
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { int4Id, parseForm } from '../query';
-import { AppealRestoreRefusedError, APPEAL_RESTORE_REFUSED } from '../image-moderation.service';
+import { AppealRestoreRefusedError } from '../image-moderation.service';
 import { WITHHELD_REFUSED } from '$lib/held-media';
 import { holdsCsamReview } from '../held-media';
 import { classifyAppeal } from '$lib/tickets/appeals';
@@ -122,8 +122,7 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
           csamReview: holdsCsamReview(event.locals.user),
         });
       } catch (e) {
-        if (e instanceof AppealRestoreRefusedError)
-          return fail(409, { error: APPEAL_RESTORE_REFUSED });
+        if (e instanceof AppealRestoreRefusedError) return fail(409, { error: e.refusal });
         throw e;
       }
       if (!closed) return fail(409, { error: DECIDED });

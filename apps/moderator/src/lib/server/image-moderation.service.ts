@@ -1150,11 +1150,41 @@ export type AppealDecision = 'Approved' | 'Rejected';
 export const APPEAL_RESTORE_REFUSED =
   'This image is removed, and approving its appeal cannot put it back. The appeal is still pending: reject it, or restore the image explicitly.';
 
-/** An approval refused because the image is `HELD_IMAGE`: the appeal stays Pending. */
+export const APPEAL_RULE_BLOCKED =
+  "This image's moderation rule is set to Block, so approving its appeal applied that block instead of restoring the image. The appeal is still pending.";
+
+/** An approval refused because the image is `HELD_IMAGE`: the appeal stays Pending. `refusal` is the
+ *  moderator's copy. */
 export class AppealRestoreRefusedError extends Error {
+  readonly refusal: string = APPEAL_RESTORE_REFUSED;
   constructor(readonly imageId: number) {
     super(`Image ${imageId} is removed, and approving its appeal cannot put it back`);
   }
+}
+
+/** An approval whose lift applied the image's rule Block instead: the appeal stays Pending. */
+export class AppealRuleBlockedError extends AppealRestoreRefusedError {
+  override readonly refusal = APPEAL_RULE_BLOCKED;
+}
+
+/** Puts an approval that restored nothing back to Pending, unresolved. Logs a failed revert, which
+ *  leaves the appeal Approved. */
+function reopenApprovedAppeal(appealId: number, imageId: number) {
+  return dbWrite
+    .updateTable('Appeal')
+    .set({ status: 'Pending', resolvedBy: null, resolvedAt: null })
+    .where('id', '=', appealId)
+    .where('status', '=', 'Approved')
+    .execute()
+    .then(
+      () => undefined,
+      (e: Error) =>
+        console.error('[resolveImageAppeal] revert to Pending failed', {
+          appealId,
+          imageId,
+          error: e.message,
+        })
+    );
 }
 
 /**
@@ -1345,6 +1375,7 @@ export async function resolveImageAppeal({
   let restored = false;
   let written = false;
   let ruleBlocked = false;
+  let restoredNothing = false;
   let keptForReview = false;
   // An appeal verdict never reaches an image under the moderator-only review flag; that flag's own
   // queue decides it.
@@ -1376,6 +1407,9 @@ export async function resolveImageAppeal({
       .executeTakeFirst();
     written = !!row;
     ruleBlocked = !!row?.ruleBlocked;
+    restoredNothing = appealApprovalRestoredNothing({ lifted: written, ruleBlocked });
+    // Back to Pending before anything below can fail, so no approval stands for an image not restored.
+    if (restoredNothing) await reopenApprovedAppeal(appeal.id, imageId);
     // The owner hears of an applied rule Block as of one at scan.
     if (ruleBlocked && row)
       await notifyImageRuleBlocked({
@@ -1408,22 +1442,17 @@ export async function resolveImageAppeal({
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'delete' });
   }
 
-  // Restored nothing: back to Pending, with no refund and no notice, even if the revert fails.
-  if (approved && appealApprovalRestoredNothing({ lifted: written, ruleBlocked })) {
-    if (written) await applyVisibilitySideEffects(imageId, img?.postId ?? null);
-    await dbWrite
-      .updateTable('Appeal')
-      .set({ status: 'Pending', resolvedBy: null, resolvedAt: null })
-      .where('id', '=', appeal.id)
-      .where('status', '=', 'Approved')
-      .execute()
-      .catch((e: Error) =>
-        console.error('[resolveImageAppeal] revert to Pending failed', {
-          appealId: appeal.id,
+  // Restored nothing: the appeal is Pending again, with no refund and no notice.
+  if (restoredNothing) {
+    if (ruleBlocked) {
+      await applyVisibilitySideEffects(imageId, img?.postId ?? null).catch((e: Error) =>
+        console.error('[resolveImageAppeal] visibility effects failed', {
           imageId,
           error: e.message,
         })
       );
+      throw new AppealRuleBlockedError(imageId);
+    }
     throw new AppealRestoreRefusedError(imageId);
   }
 

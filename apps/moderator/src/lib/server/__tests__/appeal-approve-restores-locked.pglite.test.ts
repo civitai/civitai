@@ -68,8 +68,14 @@ vi.mock('../thumbnail-cache', async (importOriginal) => ({
 }));
 vi.mock('../clickhouse', () => ({ getClickhouse: () => ({ query: chQuery, insert: chInsert }) }));
 
-const { acceptImage, acceptCsamReviewedImage, resolveImageAppeal, AppealRestoreRefusedError } =
-  await import('../image-moderation.service');
+const {
+  acceptImage,
+  acceptCsamReviewedImage,
+  resolveImageAppeal,
+  AppealRestoreRefusedError,
+  AppealRuleBlockedError,
+  APPEAL_RULE_BLOCKED,
+} = await import('../image-moderation.service');
 const { updateImageNsfwLevel } = await import('../image-nsfw-level');
 const { resolveIngestionError, rescanStuckImages } = await import('../ingestion.service');
 const { WithheldImageError } = await import('../withheld-write');
@@ -540,6 +546,13 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
           [IMAGE_ID]
         )
       ).rows[0];
+    const appealState = async () =>
+      (
+        await db.query<{ status: string; resolvedAt: Date | null }>(
+          `SELECT status, "resolvedAt" FROM "Appeal" WHERE "entityId" = $1`,
+          [IMAGE_ID]
+        )
+      ).rows;
     const ruleNotices = () =>
       vi.mocked(notifyImageRuleBlocked).mock.calls.map(([notice]) => notice.imageId);
     beforeEach(() => vi.mocked(notifyImageRuleBlocked).mockClear());
@@ -590,9 +603,11 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       await live();
       vi.mocked(refundAppealFee).mockClear();
       vi.mocked(notifyAppealResolved).mockClear();
-      const { emailAppealResolution } = await import('../image-moderation-effects');
-      vi.mocked(emailAppealResolution).mockClear();
-      await expect(approve()).rejects.toBeInstanceOf(AppealRestoreRefusedError);
+      const refusal = await approve().catch((e: unknown) => e);
+      expect(refusal).toBeInstanceOf(AppealRuleBlockedError);
+      expect((refusal as InstanceType<typeof AppealRuleBlockedError>).refusal).toBe(
+        APPEAL_RULE_BLOCKED
+      );
       expect(await blockState()).toEqual({
         ingestion: 'Blocked',
         blockedFor: 'moderated',
@@ -600,15 +615,20 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
         needsReview: 'appeal',
         metadata: BLOCKED_BY_RULE,
       });
-      const appeal = await db.query<{ status: string; resolvedAt: Date | null }>(
-        `SELECT status, "resolvedAt" FROM "Appeal" WHERE "entityId" = $1`,
-        [IMAGE_ID]
-      );
-      expect(appeal.rows).toEqual([{ status: 'Pending', resolvedAt: null }]);
+      expect(await appealState()).toEqual([{ status: 'Pending', resolvedAt: null }]);
       expect(refundAppealFee).not.toHaveBeenCalled();
       expect(notifyAppealResolved).not.toHaveBeenCalled();
-      expect(emailAppealResolution).not.toHaveBeenCalled();
+      // Nothing was approved, so the hash stays on the blocklist.
+      expect(unblocklisted()).toEqual([]);
       expect(ruleNotices()).toEqual([IMAGE_ID]);
+    });
+
+    it('an approval that applies the Block leaves the appeal Pending when a later step fails', async () => {
+      await withRule(BLOCK, 'appeal');
+      await live();
+      vi.mocked(notifyImageRuleBlocked).mockRejectedValueOnce(new Error('notify down'));
+      await expect(approve()).rejects.toThrow('notify down');
+      expect(await appealState()).toEqual([{ status: 'Pending', resolvedAt: null }]);
     });
 
     it("accepting the rule's own review on a live row lifts it", async () => {

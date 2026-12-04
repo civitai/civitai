@@ -35,7 +35,6 @@ import {
   CsamReviewImageError,
   ConfirmedSongHoldError,
   AppealRestoreRefusedError,
-  APPEAL_RESTORE_REFUSED,
   resolveImageAppeal,
   sendBulkAppealEmails,
 } from '$lib/server/image-moderation.service';
@@ -865,8 +864,7 @@ export const imageQueueActions = {
         csamReview: holdsCsamReview(locals.user),
       });
     } catch (e) {
-      if (e instanceof AppealRestoreRefusedError)
-        return fail(409, { error: APPEAL_RESTORE_REFUSED, imageId });
+      if (e instanceof AppealRestoreRefusedError) return fail(409, { error: e.refusal, imageId });
       throw e;
     }
     if (!closed)
@@ -922,7 +920,7 @@ export const imageQueueActions = {
     if (typeof reason === 'string') return fail(400, { error: reason });
     const withheld = await withheldRefusal(locals.user, imageIds);
     if (withheld) return fail(403, { error: withheld });
-    const refused: number[] = [];
+    const refused: AppealRestoreRefusedError[] = [];
     const closed = await Promise.all(
       imageIds.map((imageId) =>
         resolveImageAppeal({
@@ -934,7 +932,7 @@ export const imageQueueActions = {
           csamReview: holdsCsamReview(locals.user),
         }).catch((e) => {
           if (!(e instanceof AppealRestoreRefusedError)) throw e;
-          refused.push(imageId);
+          refused.push(e);
           return undefined;
         })
       )
@@ -942,7 +940,9 @@ export const imageQueueActions = {
     await sendBulkAppealEmails(closedAppellants(imageIds, closed), status === 'Approved');
     if (refused.length)
       return fail(409, {
-        error: `${APPEAL_RESTORE_REFUSED} Not approved: ${refused.join(', ')}.`,
+        error: `${[...new Set(refused.map((r) => r.refusal))].join(' ')} Not approved: ${refused
+          .map((r) => r.imageId)
+          .join(', ')}.`,
       });
     return { success: true };
   },
