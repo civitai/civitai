@@ -12,10 +12,13 @@ import { ModelUsageControl } from '~/shared/utils/prisma/enums';
 import { articleReadSelect, canReadArticle } from '~/server/services/article-read';
 import { canViewBounty } from '~/server/services/bounty-visibility';
 import { getUsersBlockingViewer } from '~/server/services/user-preferences.service';
-import { parseKey } from '~/utils/s3-utils';
 import { hasFailedScan } from '~/server/utils/failed-scan';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { resolveDownloadUrl, safeDecodeURIComponent } from '~/utils/delivery-worker';
+import {
+  deliveryKeyCandidates,
+  resolveDownloadUrl,
+  safeDecodeURIComponent,
+} from '~/utils/delivery-worker';
 import type { ResolveAttribution } from '~/utils/resolve-attribution';
 import type { NameableFile, NameableModel, NameableVersion } from '~/utils/model-file-naming';
 import { resolveModelFileName } from '~/utils/model-file-naming';
@@ -230,9 +233,12 @@ export const getFileWithPermission = async ({
       });
       if (!entry) return null;
       if (!isModerator && !canViewBounty(entry.bounty, viewer)) return null;
-      if (await blockedBy(entry.bounty.userId)) return null;
-      // Someone who awarded this entry keeps what they paid for, even if the entrant blocks them later.
-      if ((await blockedBy(entry.userId)) && !(await awardedEntry(entry.bountyId, file.entityId)))
+      // The entrant and anyone who awarded the entry keep it, whoever blocks them later.
+      if (
+        ((await blockedBy(entry.bounty.userId)) || (await blockedBy(entry.userId))) &&
+        userId !== entry.userId &&
+        !(await awardedEntry(entry.bountyId, file.entityId))
+      )
         return null;
 
       const bountyEntryFiles = await getBountyEntryFilteredFiles({
@@ -295,18 +301,12 @@ const UPLOAD_KEY = new RegExp(
   's'
 );
 
-/** The storage keys the delivery worker would try for `url`, as `getDownloadUrl` derives them. */
-function deliveryKeys(url: string) {
-  const { key } = parseKey(url);
-  return [safeDecodeURIComponent(key), key];
-}
-
 /**
  * Whether `url`'s key reads as the same path raw, decoded and decoded again, with no `.`/`..`,
  * empty or `\` segment.
  */
 function deliveryKeyIsCanonical(url: string) {
-  const [decoded, raw] = deliveryKeys(url);
+  const [decoded, raw] = deliveryKeyCandidates(url);
   const again = safeDecodeURIComponent(decoded);
   if (decoded.split('/').length !== again.split('/').length) return false;
   return [raw, decoded, again]
@@ -319,7 +319,7 @@ function deliveryKeyIsCanonical(url: string) {
  * undefined when it names anything else.
  */
 function keyOwner(url: string, layout: RegExp) {
-  for (const key of deliveryKeys(url)) {
+  for (const key of deliveryKeyCandidates(url)) {
     const match = layout.exec(key);
     if (!match) continue;
     const [, ownedKey, userId, legacyUserId, modelVersionId] = match;
@@ -338,7 +338,10 @@ async function findModelFileForKey(url: string) {
   // A stored url may carry the name encoded or not, whichever form the attachment's url used.
   const lastSegment = (key: string) => key.slice(key.lastIndexOf('/') + 1);
   const names = [
-    ...new Set([...deliveryKeys(url).map(lastSegment), encodeURIComponent(lastSegment(owner.key))]),
+    ...new Set([
+      ...deliveryKeyCandidates(url).map(lastSegment),
+      encodeURIComponent(lastSegment(owner.key)),
+    ]),
   ];
   const candidates = await dbRead.modelFile.findMany({
     where: {

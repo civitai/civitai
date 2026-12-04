@@ -94,6 +94,7 @@ beforeEach(() => {
   attached('Article');
 });
 
+// Read rules for attachment downloads: civitai/civitai#11674.
 describe('getFileWithPermission for an article', () => {
   it.each<[string, Viewer]>([
     ['signed out', {}],
@@ -145,6 +146,7 @@ describe('getFileWithPermission for an article', () => {
   });
 });
 
+// Read rules for attachment downloads: civitai/civitai#11674.
 describe('getFileWithPermission for a bounty', () => {
   beforeEach(() => attached('Bounty'));
 
@@ -174,6 +176,7 @@ describe('getFileWithPermission for a bounty', () => {
   });
 });
 
+// Read rules for attachment downloads: civitai/civitai#11674.
 describe('getFileWithPermission for a bounty entry', () => {
   it("serves an entry's unlocked file", async () => {
     bountyEntry('Public');
@@ -195,6 +198,16 @@ describe('getFileWithPermission for a bounty entry', () => {
     expect(await read({ userId: OWNER })).toBeNull();
   });
 
+  it('keeps serving the entry to its entrant and an awarding benefactor when the bounty owner blocks them', async () => {
+    bountyEntry('Public');
+    blockedBy(OWNER);
+    expect(await read({ userId: ENTRANT })).toEqual(file('BountyEntry'));
+    dbMock.dbRead.bountyBenefactor.findUnique.mockResolvedValue({ awardedToId: 7 } as never);
+    expect(await read({ userId: STRANGER })).toEqual(file('BountyEntry'));
+    dbMock.dbRead.bountyBenefactor.findUnique.mockResolvedValue({ awardedToId: 8 } as never);
+    expect(await read({ userId: STRANGER })).toBeNull();
+  });
+
   it("refuses an entry on the owner's Private bounty without the owner's view (a scoped key)", async () => {
     bountyEntry('Private');
     expect(await read({ userId: OWNER, ownerView: false })).toBeNull();
@@ -210,6 +223,7 @@ describe('getFileWithPermission for a bounty entry', () => {
   });
 });
 
+// Read rules for attachment downloads: civitai/civitai#11674.
 describe('getFileWithPermission for a file stored where model files live', () => {
   afterEach(() => vi.unstubAllGlobals());
   const MODEL_KEY = 'model/40/weights.0123456789abcdef0123456789abcdef.safetensors';
