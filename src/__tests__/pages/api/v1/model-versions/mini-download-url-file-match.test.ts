@@ -60,7 +60,12 @@ const {
 
 vi.mock('~/server/db/client', () => ({
   dbWrite: { $queryRaw: mockQueryRaw },
-  dbRead: { $queryRaw: mockQueryRaw },
+  // The served-name read: no model here has a face of its own.
+  dbRead: {
+    $queryRaw: mockQueryRaw,
+    model: { findMany: async () => [] },
+    modelVersion: { findMany: async () => [] },
+  },
 }));
 
 vi.mock('~/server/services/generation/generation.service', () => ({
@@ -1243,7 +1248,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   });
 
   it('flag on: the lower-case sha256 url first, the id url as the fallback', async () => {
-    mockIsFlipt.mockResolvedValue(true);
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
 
     const { body } = await run([SAFETENSOR], { modelFileId: String(SAFETENSOR.id) });
 
@@ -1266,7 +1271,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   });
 
   it("flag on, no file named: hashes the file the response describes, chosen by the caller's preferences", async () => {
-    mockIsFlipt.mockResolvedValue(true);
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
     currentUser.value = { id: OTHER_USER_ID, filePreferences: GGUF_PREFERENCES };
 
     const { body } = await run([SAFETENSOR, GGUF]);
@@ -1277,7 +1282,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   });
 
   it('flag on, api host: both urls drop /api/ for the api host', async () => {
-    mockIsFlipt.mockResolvedValue(true);
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
 
     const { body } = await run([SAFETENSOR], { modelFileId: '101' }, {}, 'api.civitai.com');
 
@@ -1286,7 +1291,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   });
 
   it('flag on: a placeholder all-zero sha256 keeps the id url alone', async () => {
-    mockIsFlipt.mockResolvedValue(true);
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
 
     const { body } = await run([{ ...SAFETENSOR, hashes: { SHA256: '0'.repeat(64) } }], {
       modelFileId: '101',
@@ -1320,7 +1325,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   ] as const)(
     'flag on: %s keeps the id url alone, since the hash route would not serve it',
     async (_, files, versionOverrides, asOwner) => {
-      mockIsFlipt.mockResolvedValue(true);
+      mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
       currentUser.value = asOwner ? { id: OWNER_ID } : { id: OTHER_USER_ID, isModerator: true };
 
       const { status, body } = await run(
@@ -1352,7 +1357,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   });
 
   it('flag on: a file with no sha256 keeps the id url alone', async () => {
-    mockIsFlipt.mockResolvedValue(true);
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
 
     const { body } = await run([{ ...SAFETENSOR, hashes: {} }], { modelFileId: '101' });
 
@@ -1360,7 +1365,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   });
 
   it('flag on: the private training-epoch url is untouched', async () => {
-    mockIsFlipt.mockResolvedValue(true);
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
     currentUser.value = { id: OWNER_ID };
 
     const { body } = await run(
@@ -1375,7 +1380,7 @@ describe('content-hash download url (download-hash-urls flag)', () => {
   // A public training file on a private version still takes the epoch arm, so only the epoch
   // guards keep the hash url off it: the trainingResults check and the private-version term.
   it('flag on: a public training file on a private version gets the epoch url alone', async () => {
-    mockIsFlipt.mockResolvedValue(true);
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'download-hash-urls');
     currentUser.value = { id: OWNER_ID };
 
     const { body } = await run(
