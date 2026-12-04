@@ -815,11 +815,11 @@ const GONE_MARKER_TTL_S = 24 * 60 * 60;
  */
 export async function noteWorkflowGone(attemptId: string, now: number): Promise<number | null> {
   try {
-    const { sysRedis, REDIS_SYS_KEYS } = await import('~/server/redis/client');
-    const key = `${REDIS_SYS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const;
-    const set = await sysRedis.set(key, String(now), { NX: true, EX: GONE_MARKER_TTL_S });
+    const { redis, REDIS_KEYS } = await import('~/server/redis/client');
+    const key = `${REDIS_KEYS.BLOCKS.RECIPE_RUNNER_WORKFLOW_GONE}:${attemptId}` as const;
+    const set = await redis.set(key, String(now), { NX: true, EX: GONE_MARKER_TTL_S });
     if (set === 'OK') return now;
-    const stored = Number(await sysRedis.get(key));
+    const stored = Number(await redis.get(key));
     return Number.isFinite(stored) && stored > 0 ? stored : null;
   } catch (error) {
     logToAxiom({
