@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { sourceFingerprint, stableManifestJson } from '~/shared/utils/app-source-fingerprint';
+import {
+  allFilesDigest,
+  sourceFingerprint,
+  stableManifestJson,
+} from '~/shared/utils/app-source-fingerprint';
 
 /**
  * "Work on this app" drift: the server fingerprints a version's files, the App Assistant page its
@@ -91,6 +95,27 @@ describe('sourceFingerprint', () => {
     const a = await sourceFingerprint(files({ 'block.manifest.json': '{ not json' }));
     const b = await sourceFingerprint(files({ 'block.manifest.json': '{ not json ' }));
     expect(a).not.toBe(b);
+  });
+});
+
+describe('allFilesDigest', () => {
+  const file = (path: string, content: string) => ({ path, content: enc(content) });
+
+  it('moves when a file is renamed, its bytes unchanged', async () => {
+    expect(await allFilesDigest([file('src/a.ts', 'same\n')])).not.toBe(
+      await allFilesDigest([file('src/b.ts', 'same\n')])
+    );
+  });
+
+  it('moves when a file the fingerprint leaves out changes', async () => {
+    expect(await allFilesDigest([file('scratch/probe.ts', 'one\n')])).not.toBe(
+      await allFilesDigest([file('scratch/probe.ts', 'two\n')])
+    );
+  });
+
+  it('does not depend on the order the files come in', async () => {
+    const list = [file('src/a.ts', 'a\n'), file('Dockerfile', 'FROM x\n')];
+    expect(await allFilesDigest(list)).toBe(await allFilesDigest([...list].reverse()));
   });
 });
 
