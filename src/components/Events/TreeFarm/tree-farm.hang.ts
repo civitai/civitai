@@ -58,21 +58,34 @@ export function useRefreshAfterHang(trees: TreeFarmTree[]) {
 
 /**
  * The draft draws its ornament from the player's owned cosmetics. One claimed after they were last
- * read is missing, and drafting it would draw nothing, so read them again first; false (with an
- * error shown) if it is still missing, e.g. replica lag.
+ * read is missing, and drafting it would draw nothing, so read them again first; false (after
+ * `onMissing`) if it is still missing, e.g. replica lag.
  */
+export async function ensureOrnamentOwned(
+  cosmeticId: number,
+  ownedIds: number[],
+  refetchOwnedIds: () => Promise<number[]>,
+  onMissing: () => void
+) {
+  if (ownedIds.includes(cosmeticId)) return true;
+  if ((await refetchOwnedIds()).includes(cosmeticId)) return true;
+  onMissing();
+  return false;
+}
+
 export function useEnsureOrnamentOwned() {
   const { sticker } = useOwnedSticker({ includeOrnaments: true });
   const { refetch } = useQueryUserCosmetics();
-  return async (cosmeticId: number) => {
-    if (sticker.some((s) => s.id === cosmeticId)) return true;
-    const { data } = await refetch();
-    if (resolveOwnedStickers(data?.sticker ?? [], true).some((s) => s.id === cosmeticId))
-      return true;
-    showErrorNotification({
-      title: 'Ornament not ready',
-      error: new Error('We could not load your ornament. Reload the page and try again.'),
-    });
-    return false;
-  };
+  return (cosmeticId: number) =>
+    ensureOrnamentOwned(
+      cosmeticId,
+      sticker.map((s) => s.id),
+      async () =>
+        resolveOwnedStickers((await refetch()).data?.sticker ?? [], true).map((s) => s.id),
+      () =>
+        showErrorNotification({
+          title: 'Ornament not ready',
+          error: new Error('We could not load your ornament. Reload the page and try again.'),
+        })
+    );
 }

@@ -1,7 +1,7 @@
 import { MutationObserver, QueryClient } from '@tanstack/react-query';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
-import { isTreeHang, startHang } from '../tree-farm.hang';
+import { ensureOrnamentOwned, isTreeHang, startHang } from '../tree-farm.hang';
 import type { TreeFarmTree } from '../tree-farm.types';
 import { defaultSpot } from '../tree-farm.utils';
 
@@ -54,5 +54,27 @@ describe('isTreeHang', () => {
     expect(await place(KEY, 5, [77])).toBe(false);
     expect(await place([['placement', 'remove']], 77, [77])).toBe(false);
     expect(await place(KEY, 77, [77], true)).toBe(false);
+  });
+});
+
+describe('ensureOrnamentOwned', () => {
+  it('is true without re-reading when the ornament is already owned', async () => {
+    const refetch = vi.fn(async () => [] as number[]);
+    const onMissing = vi.fn();
+    expect(await ensureOrnamentOwned(5, [5], refetch, onMissing)).toBe(true);
+    expect(refetch).not.toHaveBeenCalled();
+    expect(onMissing).not.toHaveBeenCalled();
+  });
+
+  it('re-reads a missing ornament and is true once it shows up', async () => {
+    const onMissing = vi.fn();
+    expect(await ensureOrnamentOwned(5, [], async () => [5], onMissing)).toBe(true);
+    expect(onMissing).not.toHaveBeenCalled();
+  });
+
+  it('reports and is false when it is still missing after the re-read', async () => {
+    const onMissing = vi.fn();
+    expect(await ensureOrnamentOwned(5, [], async () => [], onMissing)).toBe(false);
+    expect(onMissing).toHaveBeenCalledOnce();
   });
 });
