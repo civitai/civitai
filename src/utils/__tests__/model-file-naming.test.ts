@@ -651,10 +651,10 @@ describe('servedModelFileName', () => {
     neutral: new Set(over.neutral ? [9] : []),
   });
 
-  it('names a neutral model\'s file by its type alone, override included', () => {
-    expect(
-      servedModelFileName(naming, served({ name: 'LoRA on Civitai', neutral: true }))
-    ).toBe('LoRA.safetensors');
+  it("names a neutral model's file by its type alone, override included", () => {
+    expect(servedModelFileName(naming, served({ name: 'LoRA on Civitai', neutral: true }))).toBe(
+      'LoRA.safetensors'
+    );
   });
 
   it('control: a model served under its stored names keeps the stored file name', () => {

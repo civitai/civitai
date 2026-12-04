@@ -624,7 +624,9 @@ async function getMediaGenerationData({
     .then((data) => weightImageResources(data, imageResources))
     // Redirect any cover resources to their alias target (carrying the image's
     // recorded strength) before the data is used for the remix.
-    .then((data) => swapGenerationAliases(data, { user, generation, withPreview, browsingLevel, site }));
+    .then((data) =>
+      swapGenerationAliases(data, { user, generation, withPreview, browsingLevel, site })
+    );
   const baseModel = getBaseModelFromResources(
     allResources.map((x) => ({ modelType: x.model.type, baseModel: x.baseModel }))
   );
