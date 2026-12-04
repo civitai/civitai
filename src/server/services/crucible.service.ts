@@ -2000,7 +2000,6 @@ export const getCrucibleDetail = async ({
     stored.needsReview == null &&
     !stored.tosViolation;
   const coverRestricted = coverChecked && isRestrictedImage(stored);
-  // Its reason is deliberately not named to the manager.
   const coverUnlisted = coverChecked && !coverRestricted && !isCrucibleCoverListed(stored);
   // A moderator sees a restricted or Blocked-rated image, but a review hold as the rule has it: a
   // minor hold, never a csam one.
