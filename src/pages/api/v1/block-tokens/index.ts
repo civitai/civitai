@@ -22,6 +22,10 @@ import {
   handleRunnerMint,
   isRunnerMintRequest,
 } from '~/server/services/blocks/runner-mint-handler';
+import {
+  handleDelegateMint,
+  isDelegateMintRequest,
+} from '~/server/services/blocks/delegate-mint-handler';
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { BlockRegistry } from '~/server/services/block-registry.service';
@@ -1218,6 +1222,8 @@ const blockTokensHandler = withAxiom(async function handler(
   // A recipe runner's mint takes its own path, before the per-IP limit: one runner address
   // serves many users, and it authenticates with its OAuth token, never a session.
   if (isRunnerMintRequest(req.body)) return handleRunnerMint(req, res);
+  // A delegate agent's mint likewise: its OAuth token names the client, the client's binding the app.
+  if (isDelegateMintRequest(req.body)) return handleDelegateMint(req, res);
 
   const parsed = requestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {

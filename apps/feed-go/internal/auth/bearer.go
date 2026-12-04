@@ -123,6 +123,10 @@ const (
 	ScopeClientCredentialsOnly int64 = 1<<28 | 1<<30
 	// ScopeRunnerOnly is RUNNER_ONLY_SCOPES: RunnerMint.
 	ScopeRunnerOnly int64 = 1 << 33
+	// ScopeDelegateOnly is DELEGATE_ONLY_SCOPES: BlockDelegate.
+	ScopeDelegateOnly int64 = 1 << 35
+	// scopeMintOnly: the bits whose token Node resolves only at a mint that opts in; here, nowhere.
+	scopeMintOnly = ScopeClientCredentialsOnly | ScopeRunnerOnly | ScopeDelegateOnly
 )
 
 // ApiKeyType values (packages/civitai-db-schema/src/enums.ts) this service tells apart.
@@ -436,8 +440,8 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	if err != nil {
 		return nil, err
 	}
-	// Unlike the Node app, nothing here opts in to a client-credentials or runner token.
-	if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	// Unlike the Node app, nothing here opts in to a client-credentials, runner or delegate token.
+	if apiKey.scope&scopeMintOnly != 0 {
 		return nil, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
@@ -620,7 +624,7 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 		return nil, fallback.New("bearer-key-cache-shape")
 	}
 	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ, uncacheable: uncacheableRow}
-	if scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	if scope&scopeMintOnly != 0 {
 		return out, nil // refused before the lastUsedAt write
 	}
 	// claimLastUsedWrite: no write while the cached lastUsedAt is within the hour; otherwise the app
