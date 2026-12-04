@@ -322,7 +322,7 @@ export const toggleReactionHandler = async ({
       if (entityId) {
         const [access] = await hasEntityAccess({
           userId: ctx.user.id,
-          isModerator: ctx.user.isModerator,
+          isModerator: actsAsModerator(ctx),
           entityType: 'Post',
           entityIds: [entityId],
         });
@@ -336,7 +336,7 @@ export const toggleReactionHandler = async ({
     const result = await toggleReaction({
       ...input,
       userId: ctx.user.id,
-      isModerator: ctx.user.isModerator,
+      isModerator: actsAsModerator(ctx),
       onEventPoints,
     });
     // Positive checks: 'noop' and 'ignored' wrote nothing, so they emit nothing.

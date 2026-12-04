@@ -68,7 +68,6 @@ export async function searchSemanticModels3D({
 }: {
   input: SemanticModel3DSearchInput;
   user?: SessionUser;
-  /** `actsAsModerator(ctx)`. */
   asModerator?: boolean;
   track?: QueryTracker;
   candidateSource?: CandidateSource;

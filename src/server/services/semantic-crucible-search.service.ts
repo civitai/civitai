@@ -49,7 +49,6 @@ export async function searchSemanticCrucibles({
 }: {
   input: SemanticCrucibleSearchInput;
   user?: SessionUser;
-  /** `actsAsModerator(ctx)`. */
   asModerator?: boolean;
   isGreen: boolean;
   /** The site's cap (requestDomainBrowsingLevelCap); undefined on an uncapped site. */
