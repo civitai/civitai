@@ -20,7 +20,7 @@ export type SearchUploadScan =
       minorDetected: boolean;
       childDetected: boolean;
       faceScan: SearchUploadFaceScan;
-      /** Passed on the human recognizer's no-person label alone, with no age check. */
+      /** The age classifier skipped the image for no person and the human recognizer agreed; no age check ran. */
       noHuman: boolean;
     };
 
