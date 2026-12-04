@@ -1,10 +1,9 @@
-import { Button, Text } from '@mantine/core';
+import { Button, SimpleGrid, Text } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
-import { EventItemGrid } from '~/components/Events/ScoredEvent/EventItemCard';
 import { EventJoinHero } from '~/components/Events/ScoredEvent/EventHowItWorks';
 import type { EventStep } from '~/components/Events/ScoredEvent/EventHowItWorks';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
@@ -17,10 +16,9 @@ import {
   useTreeFarmMine,
   useTreeFarmStarters,
 } from './tree-farm.data';
-import { startHangAndReveal, useEnsureOrnamentOwned } from './tree-farm.hang';
 import { TreeFarmOrnamentCard } from './TreeFarmOrnamentCard';
-import { firstOpenTree, orderOrnaments } from './tree-farm.utils';
-import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
+import { orderOrnaments } from './tree-farm.utils';
+import type { TreeFarmStarter } from './tree-farm.types';
 import { TREE_CAPACITY, TREE_FARM_ART } from './tree-farm.types';
 
 const SWATCH: Record<string, string> = {
@@ -49,20 +47,8 @@ const label = (v: string) => v.replace(/-/g, ' ');
 
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
-export function TreeFarmOrnamentsSection({
-  trees,
-  signedIn,
-}: {
-  trees: TreeFarmTree[];
-  signedIn: boolean;
-}) {
+export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
   const { data: mine } = useTreeFarmMine();
-  const { canPlay } = useTreeFarmAccess();
-  const open = firstOpenTree(trees);
-  const ensureOwned = useEnsureOrnamentOwned();
-  const hang = async (cosmeticId: number) => {
-    if (open && (await ensureOwned(cosmeticId))) startHangAndReveal(open, cosmeticId);
-  };
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   const cards = signedIn && !needsStarter;
@@ -79,17 +65,19 @@ export function TreeFarmOrnamentsSection({
           <StarterPicker />
         </div>
       ) : cards ? (
-        <EventItemGrid testId="my-ornaments-grid">
+        <SimpleGrid
+          cols={{ base: 3, xs: 4, sm: 5, md: 6 }}
+          spacing="sm"
+          data-testid="my-ornaments-grid"
+        >
           {orderOrnaments(mine.ornaments).map((o) => (
             <TreeFarmOrnamentCard
               key={o.cosmeticId}
               ornament={o}
-              canHang={canPlay && !!open}
               resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
-              onHang={() => hang(o.cosmeticId)}
             />
           ))}
-        </EventItemGrid>
+        </SimpleGrid>
       ) : (
         <LoginRedirect reason="perform-action">
           <Button radius="xl" className="self-start">

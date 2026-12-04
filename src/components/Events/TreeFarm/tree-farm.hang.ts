@@ -20,14 +20,6 @@ export function startHang(tree: TreeFarmTree, cosmeticId: number) {
 
 export const treeElementId = (tree: TreeFarmTree) => `tree-farm-tree-${tree.treeId}`;
 
-/** Starts a hang from outside the line (the ornaments section) and brings the tree into view. */
-export function startHangAndReveal(tree: TreeFarmTree, cosmeticId: number) {
-  startHang(tree, cosmeticId);
-  document
-    .getElementById(treeElementId(tree))
-    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-}
-
 /** A finished sticker placement on one of these tree images. */
 export function isTreeHang(event: MutationCacheNotifyEvent, treeImageIds: ReadonlySet<number>) {
   if (event.type !== 'updated' || event.action.type !== 'success') return false;

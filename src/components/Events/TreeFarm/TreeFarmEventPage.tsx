@@ -88,7 +88,7 @@ export function TreeFarmEventPage() {
               <TreeFarmGoalCard goal={goal} />
             </div>
           </header>
-          <TreeFarmOrnamentsSection trees={line.trees} signedIn={signedIn} />
+          <TreeFarmOrnamentsSection signedIn={signedIn} />
           {ownsOrnament && (
             <div className="flex flex-col gap-4">
               <TreeFarmHangHint />

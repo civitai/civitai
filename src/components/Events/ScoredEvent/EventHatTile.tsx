@@ -18,7 +18,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
  * team-tinted fill; then a foil border of the team colour and gold over a fill that shades from the
  * team colour to gold. Every tier above the second keeps the foil.
  */
-function tierStyle(tier: number, color: string): CSSProperties | undefined {
+export function tierStyle(tier: number, color: string): CSSProperties | undefined {
   if (tier === 0) return undefined;
   const tint = (c: string, pct: number) => `color-mix(in srgb, ${c} ${pct}%, var(--tile-bg))`;
   // Custom properties, read by the TIERED classes: they beat the theme's dark: border and fill.
@@ -38,7 +38,7 @@ function tierStyle(tier: number, color: string): CSSProperties | undefined {
   } as CSSProperties;
 }
 
-const TIERED =
+export const TIERED =
   '![border-color:var(--tier-border)] ![background:var(--tier-bg)] [box-shadow:var(--tier-shadow)]';
 
 /**

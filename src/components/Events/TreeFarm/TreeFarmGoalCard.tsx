@@ -1,15 +1,16 @@
 import { Text } from '@mantine/core';
-import { IconGift, IconTree } from '@tabler/icons-react';
+import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
+import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
 
 /**
- * The next community-goal reward and how close the farm is to it. Sits on a dark hero or banner;
- * the reward slot has a fixed height so a square badge, a wide background and a text nameplate
- * all fit without a square crop.
+ * The next community-goal reward and how close the farm is to it. The hero behind it can be bright
+ * sky, so the reward slot has its own dark backing (a glowing nameplate is unreadable on blue), and
+ * a fixed height so a square badge, a wide background and a text nameplate fit without a crop.
  */
 export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; className?: string }) {
   const { next, fraction } = goalProgress(goal.treesShipped, goal.milestones);
@@ -26,7 +27,7 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
       )}
     >
       <div className="flex items-center gap-4">
-        <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden [&>div]:!w-auto [&_img]:max-h-16 [&_img]:w-auto [&_img]:object-contain">
+        <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black/55 px-2 ring-1 ring-inset ring-white/10 [&>div]:!w-auto [&_img]:max-h-14 [&_img]:w-auto [&_img]:object-contain">
           {reward ? (
             <CosmeticSample cosmetic={reward as never} size="md" sampleText={sampleName} />
           ) : (
@@ -60,7 +61,7 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
             style={{ width: `${Math.max(pct, 3)}%` }}
           />
           <div className="relative flex h-full items-center gap-2 px-3 text-sm font-semibold [text-shadow:0_1px_2px_rgb(0_0_0/0.6)]">
-            <IconTree size={16} aria-hidden />
+            <IconTreeFarmPine size={16} aria-hidden className="text-yellow-4" />
             {target === null
               ? `${goal.treesShipped} trees shipped`
               : `${goal.treesShipped} / ${target} trees shipped`}

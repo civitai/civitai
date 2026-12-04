@@ -1,5 +1,5 @@
 import { Button, Text } from '@mantine/core';
-import { IconCheck, IconGift, IconTree, IconTruckDelivery } from '@tabler/icons-react';
+import { IconCheck, IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useRef } from 'react';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
@@ -9,6 +9,7 @@ import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
+import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal, TreeFarmMilestone, TreeFarmMyMilestone } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
@@ -39,7 +40,7 @@ export function TreeFarmGoalSection({
     onError: (error) =>
       showErrorNotification({ title: 'Unable to claim', error: new Error(error.message) }),
   });
-  const { next, remaining } = goalProgress(goal.treesShipped, goal.milestones);
+  const { next } = goalProgress(goal.treesShipped, goal.milestones);
   const targets = goal.milestones.flatMap((m) => (m.at === null ? [] : [m.at]));
   const railMax = Math.max(1, ...targets);
   const railPct = Math.min(100, (goal.treesShipped / railMax) * 100);
@@ -54,7 +55,11 @@ export function TreeFarmGoalSection({
       />
       <div className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-4 @sm:p-5')}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <IconTree size={32} aria-hidden className="shrink-0 text-green-300" />
+          <IconTreeFarmPine
+            size={44}
+            aria-hidden
+            className="shrink-0 text-yellow-4 drop-shadow-[0_2px_4px_rgb(0_0_0/0.5)]"
+          />
           <div className="text-5xl font-semibold leading-none tracking-tight">
             {goal.treesShipped}
             {next?.at != null && (
@@ -62,13 +67,6 @@ export function TreeFarmGoalSection({
             )}
             {next?.at == null && <span className="ml-2 text-2xl text-gray-300">trees shipped</span>}
           </div>
-          <div className="flex-1" />
-          {remaining != null && remaining > 0 && (
-            <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-base font-semibold">
-              <IconTruckDelivery size={22} aria-hidden />
-              {remaining} {remaining === 1 ? 'tree' : 'trees'} to go
-            </span>
-          )}
         </div>
         <Rail pct={railPct} milestones={goal.milestones} railMax={railMax} />
         <div className="flex flex-col gap-2">
