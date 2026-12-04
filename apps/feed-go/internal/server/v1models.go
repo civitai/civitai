@@ -84,9 +84,8 @@ const SampleCredentialHeader = "x-feed-go-credential" //nolint:gosec // G101: a 
 
 // SyntheticV1ModelsRequest rebuilds the REST request a v1-models sample describes: its path and raw
 // query string as Node received them, and the forwarded headers. It is marked as a sample
-// (withSampled): its verified-crawler header is the app's own decision, and `[id]` reads the origin
-// cache as a sample does (v1models.NodeBuiltWindow). A credential description (SampleCredentialHeader)
-// goes on its context, not its headers.
+// (withSampled): its verified-crawler header is the app's own decision. A credential description
+// (SampleCredentialHeader) goes on its context, not its headers.
 func SyntheticV1ModelsRequest(ctx context.Context, req ShadowRequest) (*http.Request, error) {
 	ctx = withSampled(auth.WithRedactedCredentials(ctx))
 	if v, ok := req.Headers[SampleCredentialHeader]; ok {
@@ -131,7 +130,7 @@ func v1ModelsAnswer(ans *v1models.Answer) (*computed, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, cached: ans.Cached, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent, notFoundWhy: ans.NotFoundWhy}, nil
+	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent, notFoundWhy: ans.NotFoundWhy}, nil
 }
 
 // sampledRequest reports whether r was rebuilt from a Node sample (withSampled): `[id]` then reads the

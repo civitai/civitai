@@ -77,7 +77,7 @@ func (s *Server) computeRemixCards(ctx context.Context, r *http.Request) (*compu
 	if r.Method != http.MethodGet {
 		return nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		return nil, fallback.Wrap("input-envelope", err)
 	}

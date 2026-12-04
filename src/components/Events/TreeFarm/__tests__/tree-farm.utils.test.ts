@@ -4,7 +4,6 @@ import {
   defaultSpot,
   formatCountdown,
   goalProgress,
-  nextOrnament,
   orderOrnaments,
   ornamentTray,
   secondsUntil,
@@ -61,13 +60,6 @@ describe('tree tray', () => {
       { cosmeticId: 3, hungToday: true },
     ],
   };
-  it('drops the starter first, then any ready one, then nothing', () => {
-    expect(nextOrnament(mine)).toBe(2);
-    expect(
-      nextOrnament({ ...mine, ornaments: [{ cosmeticId: 2, hungToday: true }, mine.ornaments[0]] })
-    ).toBe(1);
-    expect(nextOrnament({ ...mine, ornaments: [{ cosmeticId: 2, hungToday: true }] })).toBeNull();
-  });
   it('lists owned ornaments and marks the spent ones', () => {
     const tray = ornamentTray(mine);
     expect([...tray.ids]).toEqual([1, 2, 3]);

@@ -90,6 +90,11 @@ async function applyCommentV3TextScan(args: ApplyArgs) {
     (r): r is PromiseRejectedResult => r.status === 'rejected'
   );
   if (failed) throw failed.reason;
+  if (args.outcome.triggeredLabels.length) return;
+  const { clearFpScanAfterVerdict } = await import(
+    '~/server/services/feature-pages/mirror.service'
+  );
+  await clearFpScanAfterVerdict(args.entityId);
 }
 
 export const scamModerationAdapters = Object.fromEntries(

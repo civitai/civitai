@@ -33,7 +33,7 @@ export function useTreeFarmAccess({ enabled = true } = {}) {
   };
 }
 
-const EMPTY_LINE: TreeFarmLine = { capacity: 20, treesShipped: 0, trees: [] };
+const EMPTY_LINE: TreeFarmLine = { capacity: 20, liveTopic: null, treesShipped: 0, trees: [] };
 export function useTreeFarmLine() {
   const browsingLevel = useBrowsingLevelDebounced();
   const query = trpc.treeFarm.getLine.useQuery({ browsingLevel }, { refetchInterval: 15_000 });

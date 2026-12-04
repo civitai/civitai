@@ -1,38 +1,35 @@
 import type {
-  AceStepAudioStepTemplate,
-  ChatCompletionStepTemplate,
-  MiniMaxMusic3StepTemplate,
-  ComfyStepTemplate,
-  ImageGenStepTemplate,
-  PreprocessImageStepTemplate,
-  PromptEnhancementStepTemplate,
-  VideoGenStepTemplate,
-  VideoInterpolationStepTemplate,
-} from '@civitai/orchestration-client';
-import type {
-  ImageGenStepTemplate as OrchestrationImageGenStepTemplate,
-  PreprocessVideoStepTemplate,
-  SoniloAudioGenStepTemplate,
-  YuE2StepTemplate,
+  AceStepAudioStepTemplateWritable,
+  ChatCompletionStepTemplateWritable,
+  ComfyStepTemplateWritable,
+  ImageGenStepTemplateWritable,
+  MiniMaxMusic3StepTemplateWritable,
+  Model3dPreviewStepTemplateWritable,
+  PolyGenStepTemplateWritable,
+  PreprocessImageStepTemplateWritable,
+  PreprocessVideoStepTemplateWritable,
+  PromptEnhancementStepTemplateWritable,
+  SoniloAudioGenStepTemplateWritable,
+  VideoGenStepTemplateWritable,
+  VideoInterpolationStepTemplateWritable,
+  YuE2StepTemplateWritable,
 } from '@civitai/orchestration-client';
 
 export type StepInput =
-  | ComfyStepTemplate
-  | ImageGenStepTemplate
-  | VideoGenStepTemplate
-  | VideoInterpolationStepTemplate
-  | AceStepAudioStepTemplate
-  | MiniMaxMusic3StepTemplate
-  | YuE2StepTemplate
-  | SoniloAudioGenStepTemplate
-  | ChatCompletionStepTemplate
-  | PromptEnhancementStepTemplate
-  | PreprocessImageStepTemplate
-  // Sourced from @civitai/orchestration-client: the pinned @civitai/orchestration-client
-  // predates preprocessVideo and has no equivalent type.
-  | PreprocessVideoStepTemplate
-  // Ming and Qwen build theirs from orchestration-client, whose Priority adds 'idle'
-  | OrchestrationImageGenStepTemplate;
+  | ComfyStepTemplateWritable
+  | ImageGenStepTemplateWritable
+  | VideoGenStepTemplateWritable
+  | VideoInterpolationStepTemplateWritable
+  | AceStepAudioStepTemplateWritable
+  | MiniMaxMusic3StepTemplateWritable
+  | YuE2StepTemplateWritable
+  | SoniloAudioGenStepTemplateWritable
+  | ChatCompletionStepTemplateWritable
+  | PromptEnhancementStepTemplateWritable
+  | PreprocessImageStepTemplateWritable
+  | PreprocessVideoStepTemplateWritable
+  | PolyGenStepTemplateWritable
+  | Model3dPreviewStepTemplateWritable;
 
 export type { GenerationHandlerCtx } from '../orchestration-new.service';
 export { defineHandler } from './handler-factory';
