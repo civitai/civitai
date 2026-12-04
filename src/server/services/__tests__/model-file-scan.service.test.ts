@@ -492,6 +492,33 @@ describe('model-file-scan.service', () => {
       );
     });
 
+    it('reads no tensor summary for a file whose scan found danger', async () => {
+      setupFileFound({
+        ...baseFile,
+        name: 'a.safetensors',
+        metadata: { format: 'SafeTensor' },
+        dataPurged: true,
+        replacedAt: null,
+      } as typeof baseFile);
+      mockDbWrite.modelFile.update.mockResolvedValue({
+        scannedAt: new Date(),
+        pickleScanResult: ScanResultCode.Success,
+        virusScanResult: ScanResultCode.Danger,
+      });
+      mockDbWrite.modelFile.updateMany.mockResolvedValue({ count: 1 });
+
+      await applyScanOutcome({
+        fileId: 1,
+        virusScan: { result: ScanResultCode.Danger, message: 'found' },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const summaryWrites = mockDbWrite.modelFile.updateMany.mock.calls.filter(
+        ([args]) => args?.data && 'tensorSummary' in args.data
+      );
+      expect(summaryWrites).toEqual([]);
+    });
+
     it('does NOT advance scannedAt for hash-only or metadata-only updates', async () => {
       setupFileFound();
 

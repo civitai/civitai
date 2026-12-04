@@ -1,5 +1,6 @@
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import type {
+  RetryMarker,
   StoredTensorSummary,
   TensorSummaryFailure,
 } from '~/server/services/tensor-metadata.service';
@@ -106,6 +107,12 @@ export function tensorReadErrorMessage(error: unknown) {
 }
 
 const retryAt = () => new Date(Date.now() + RETRY_DELAY_MS).toISOString();
+
+/** The same retry marker, due an hour on. */
+export function postponed(marker: RetryMarker): TensorSummaryFailure {
+  const { version: _version, ...failure } = marker;
+  return { ...failure, retryAt: retryAt() };
+}
 
 /** A host failure: retryable until the file has used its attempts. */
 export function hostFailure(error: unknown, previous: unknown): TensorSummaryFailure {

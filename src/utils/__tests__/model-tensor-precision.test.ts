@@ -25,10 +25,21 @@ describe('getWeightPrecision', () => {
   ])('a file mostly in %s next to %s is %s', (dtype, otherDtype, expected) => {
     expect(
       getWeightPrecision([
-        tensor('blocks.0.weight', dtype, 900),
         tensor('blocks.0.scale', otherDtype, 100),
+        tensor('blocks.0.weight', dtype, 900),
       ])
     ).toBe(expected);
+  });
+
+  it('goes by bytes, not by how many tensors have the dtype', () => {
+    expect(
+      getWeightPrecision([
+        tensor('blocks.0.norm', 'F32', 10),
+        tensor('blocks.1.norm', 'F32', 10),
+        tensor('blocks.2.norm', 'F32', 10),
+        tensor('blocks.0.weight', 'BF16', 900),
+      ])
+    ).toBe('bf16');
   });
 
   it('judges an all-in-one checkpoint by its diffusion model alone', () => {

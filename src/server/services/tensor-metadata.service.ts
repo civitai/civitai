@@ -76,8 +76,14 @@ export function readStoredTensorSummary(stored: unknown): ModelTensorSummary | n
 }
 
 /** A retry marker: the file is waiting to be read again. */
-export function readRetryMarker(stored: unknown) {
-  return isCurrentTensorSummary(stored) && 'retryable' in stored ? stored : null;
+export type RetryMarker = Extract<TensorSummaryFailure, { retryable: true }> & { version: number };
+
+function isRetryMarker(stored: StoredTensorSummary): stored is RetryMarker {
+  return 'retryable' in stored;
+}
+
+export function readRetryMarker(stored: unknown): RetryMarker | null {
+  return isCurrentTensorSummary(stored) && isRetryMarker(stored) ? stored : null;
 }
 
 /** The file itself was found unreadable, not just its host down at the time. */

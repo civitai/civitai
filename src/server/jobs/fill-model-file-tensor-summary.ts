@@ -12,6 +12,7 @@ import {
 import type { TensorSummaryFile } from '~/server/services/tensor-summary-fill.service';
 import {
   hostFailure,
+  postponed,
   readTensorSummary,
   tensorReadErrorMessage,
 } from '~/server/services/tensor-summary-fill.service';
@@ -78,7 +79,7 @@ export const fillModelFileTensorSummaryJob = createJob(
     if (progress.cursor < progress.end) {
       const files = await queuedFilesQuery(progress).execute();
       backfill = await fillTensorSummaries(files, readTensorSummary, checkIfCanceled, {
-        stopOnOutage: (progress.stalledRuns ?? 0) < MAX_STALLED_RUNS,
+        stopOnOutage: stopsOnOutage(progress),
       });
       await dbKV.set(BACKFILL_KEY, nextBackfillProgress(progress, files, backfill.outage));
     }
@@ -89,6 +90,11 @@ export const fillModelFileTensorSummaryJob = createJob(
   },
   { lockExpiration: 10 * 60 }
 );
+
+/** Whether an outage still holds the backfill, or it has stalled too long and moves on. */
+export function stopsOnOutage(progress: BackfillProgress) {
+  return (progress.stalledRuns ?? 0) < MAX_STALLED_RUNS;
+}
 
 /** An outage leaves its files NULL, so the cursor waits for them; a short batch was the last. */
 export function nextBackfillProgress(
@@ -220,12 +226,14 @@ export async function fillTensorSummaries(
   const outage = isOutage();
   let retryable = 0;
   let deferred = 0;
-  // Mark each failure for a retry an hour on, or give up once it has failed often. In an outage a
-  // file not yet marked stays NULL for the cursor to come back to.
+  // Mark each failure for a retry an hour on, or give up once it has failed often. An outage is not
+  // the file's fault: a marked file is pushed back without spending an attempt, and one not yet
+  // marked stays NULL for the cursor to come back to.
   for (const { file, error } of transient) {
     const marker = readRetryMarker(file.tensorSummary);
-    if (outage && !marker) {
+    if (outage) {
       deferred++;
+      if (marker) await storeTensorSummary(file, postponed(marker), marker);
       continue;
     }
     const failure = hostFailure(error, marker);

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import {
   fillTensorSummaries,
   nextBackfillProgress,
+  stopsOnOutage,
   tensorSummaryFillCounter,
   type TensorSummaryReader,
 } from '~/server/jobs/fill-model-file-tensor-summary';
@@ -145,7 +146,7 @@ describe('fillTensorSummaries', () => {
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'deferred' }, reads);
   });
 
-  it('in an outage, still pushes back a file already marked, so it is not read every run', async () => {
+  it('in an outage, pushes back a file already marked without spending an attempt', async () => {
     const marker = {
       version: 1,
       error: 'earlier failure',
@@ -162,9 +163,13 @@ describe('fillTensorSummaries', () => {
 
     expect(result.outage).toBe(true);
     expect(writes().length).toBeGreaterThan(0);
-    expect(writes().every((w) => (w.tensorSummary as { attempts: number }).attempts === 2)).toBe(
-      true
-    );
+    expect(
+      writes().every(
+        (w) =>
+          (w.tensorSummary as { attempts: number; retryAt: string }).attempts === 1 &&
+          (w.tensorSummary as { retryAt: string }).retryAt > marker.retryAt
+      )
+    ).toBe(true);
   });
 
   it('marks every failure once the backfill has stalled on the same files too long', async () => {
@@ -257,6 +262,11 @@ describe('nextBackfillProgress', () => {
       end: 1000,
       stalledRuns: 0,
     });
+  });
+
+  it('stops holding for an outage after enough stalled runs', () => {
+    expect(stopsOnOutage({ ...progress, stalledRuns: 29 })).toBe(true);
+    expect(stopsOnOutage({ ...progress, stalledRuns: 30 })).toBe(false);
   });
 
   it('holds during an outage, so the files left NULL are read again', () => {

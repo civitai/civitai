@@ -136,7 +136,6 @@ async function handler(
       fileType: file.type,
     });
 
-    // Cached by file id; auth is still re-checked per request above via getFileForModelVersion.
     const fetchFull = () =>
       getFullTensorAnalysisCached(id, () =>
         fetchThroughCache(
