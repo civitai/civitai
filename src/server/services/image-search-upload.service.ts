@@ -324,7 +324,7 @@ const NO_SOURCE_ALERT_REASONS: ReadonlySet<SearchUploadRefusal> = new Set([
   'blocked',
   'blob-blocked',
 ]);
-/** `scan-incomplete`: the sweep could not reach a verdict in time, so it alerts rather than drop it. */
+/** `scan-incomplete`: by the sweep deadline, decide() kept throwing or the record was gone. */
 type NoSourceAlertReason = SearchUploadRefusal | 'scan-incomplete';
 export const NO_SOURCE_ALERT_TITLE = 'Upload search refusal (no source)';
 const NO_SOURCE_ALERT_READ_DAYS = 7;
@@ -482,8 +482,9 @@ function parseSweepEntry(member: string): NoSourceSweepEntry | undefined {
 
 /**
  * Decides every no-source upload the uploader has not, so a refusal is kept and alerted without a
- * poll. Oldest first, at most one batch a run. An upload with no verdict by the deadline, or whose
- * record is gone, is alerted as `scan-incomplete`: only the run that removes its entry alerts it.
+ * poll. Oldest first, at most one batch a run. A scan still pending past the scan timeout is refused
+ * `timed-out` by decide(), which does not alert. `scan-incomplete` fires only when decide() is still
+ * throwing at the deadline, or the record is gone; only the run that removes its entry alerts it.
  */
 export async function sweepNoSourceUploads(now = Date.now()) {
   const due = now - NO_SOURCE_SWEEP_GRACE_MS;
