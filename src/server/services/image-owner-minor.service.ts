@@ -47,9 +47,9 @@ const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
       AND q."createdAt" > now() - interval '1 day'
   ) < ${getUsageLimitDef('images.minor-review-requests').base}`;
 
-/** A review request also needs a flagged image that is in no review queue and had no moderator
- *  ruling on the flag within the cooldown. Every failed condition gives the owner the same answer,
- *  so the refusal never says which one held. */
+/** A review request also needs a flagged image that is in no review queue, had no moderator ruling
+ *  on the flag within the cooldown, and an owner with daily queue budget left. Every failed
+ *  condition gives the owner the same answer, so the refusal never says which one held. */
 const requestableSql = (userId: number) => Prisma.sql`
   "Image".minor AND "Image"."needsReview" IS NULL
   AND ${notRuledRecentlySql}

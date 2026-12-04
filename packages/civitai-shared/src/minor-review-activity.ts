@@ -19,36 +19,36 @@ export const OWNER_MINOR_FLAG_ACTIVITY = 'minor:true';
 export const OWNER_MINOR_REVIEW_ACTIVITY = 'requestMinorReview';
 /** `details.by` on a row the image's owner wrote, not a moderator. */
 export const OWNER_ACTOR = 'owner';
-/**
- * SQL: the ModActivity row aliased `alias` is a moderator's ruling on an image's minor flag, through
- * any door: the minor queue's accept, a moderator's own `minor:false` or `minor:true`, or the main
- * app's unblock out of the minor queue. Rows an owner wrote never count.
- */
-export const minorRuledSql = (alias: string) => `(
-  ${alias}.activity IN (${MINOR_RULED_ACTIVITIES.map((a) => `'${a}'`).join(', ')})
-  OR (${alias}.activity IN ('minor:false', '${OWNER_MINOR_FLAG_ACTIVITY}')
-    AND ${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}')
-  OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}')
-)`;
-
 /** SQL: the ModActivity row aliased `alias` was not written by an image's owner. */
 export const notOwnerWrittenSql = (alias: string) =>
   `${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}'`;
 
 /**
- * SQL: the ModActivity row aliased `alias` is a moderator's ruling that lets the image's minor flag be
- * cleared: `minorRuledSql` without a moderator's `minor:true`, which affirms the flag rather than
- * deciding it may go.
+ * SQL: the ModActivity row aliased `alias` is a moderator's ruling that let the image's minor flag go:
+ * the minor queue's clear or a moderator's own `minor:false`. A ruling that kept the flag (a kept
+ * accept, a moderator's `minor:true`, an unblock out of the minor queue, whose row does not say
+ * whether it cleared) releases nothing: the moderator clears the flag explicitly.
  */
 const minorReleasedSql = (alias: string) => `(
-  ${alias}.activity IN (${MINOR_RULED_ACTIVITIES.map((a) => `'${a}'`).join(', ')})
+  ${alias}.activity = '${MINOR_CLEARED_ACTIVITY}'
   OR (${alias}.activity = 'minor:false' AND ${notOwnerWrittenSql(alias)})
+)`;
+
+/**
+ * SQL: the ModActivity row aliased `alias` is a moderator's ruling on an image's minor flag, through
+ * any door: a release (`minorReleasedSql`), the minor queue's kept accept, a moderator's own
+ * `minor:true`, or the main app's unblock out of the minor queue. Rows an owner wrote never count.
+ */
+export const minorRuledSql = (alias: string) => `(
+  ${minorReleasedSql(alias)}
+  OR ${alias}.activity = '${MINOR_KEPT_ACTIVITY}'
+  OR (${alias}.activity = '${OWNER_MINOR_FLAG_ACTIVITY}' AND ${notOwnerWrittenSql(alias)})
   OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}')
 )`;
 
 /**
  * SQL: the image aliased `imageAlias`, at any rating, is flagged minor by its owner's own
- * `minor:true`, with no ruling since that lets the flag be cleared. A model's minor lift keeps it.
+ * `minor:true`, with no release (`minorReleasedSql`) since. A model's minor lift keeps it.
  */
 export const ownerSelfFlagHeldSql = (imageAlias: string) => `(
   ${imageAlias}.minor AND EXISTS (

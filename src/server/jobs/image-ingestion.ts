@@ -880,8 +880,8 @@ export const removeBlockedImages = createJob(
     //
     // `ModActivity` writers are all server-side (`trackModActivity`, the moderator app, the auth
     // hub, and `image-owner-minor.service`, which writes no takedown activity), and none lets a
-    // client choose a row's activity or actor — the second reason it is used here rather than an
-    // `Image.metadata` marker:
+    // client choose a row's activity or actor, so unlike an `Image.metadata` marker it cannot be
+    // forged:
     // `Image.metadata` is a `z.record(z.string(), z.any())` that `createImage` spreads verbatim
     // into the row, so a marker stored there is writable by the image's own uploader, in EITHER
     // polarity. Under a positive discriminator the forgeable direction would be worse than the

@@ -157,11 +157,19 @@ describe("a plain Accept on the owner's own minor flag", () => {
     expect(rows.map((r) => r.activity)).toContain('clearMinor');
   });
 
-  it('is refused no longer once a moderator has ruled since the flag', async () => {
+  it('is refused no longer once a moderator has cleared the flag since', async () => {
     await db.exec(`INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId")
-      VALUES (${MOD}, 'minorQueueAccept', 'image', ${SELF_FLAGGED_R})`);
+      VALUES (${MOD}, 'clearMinor', 'image', ${SELF_FLAGGED_R})`);
     await accept(SELF_FLAGGED_R);
     expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: false, needsReview: null });
+  });
+
+  // A kept accept (at PG, before the image was rated R) upheld the flag: it releases nothing.
+  it('stays refused after an earlier accept that kept the flag', async () => {
+    await db.exec(`INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId")
+      VALUES (${MOD}, 'minorQueueAccept', 'image', ${SELF_FLAGGED_R})`);
+    await expect(accept(SELF_FLAGGED_R)).rejects.toBeInstanceOf(OwnerSelfFlaggedMinorError);
+    expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: true, needsReview: 'minor' });
   });
 
   // A moderator's minor:true affirms the flag (the queue's set-flag correction, a bulk confirm); it

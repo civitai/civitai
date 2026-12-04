@@ -3028,10 +3028,8 @@ export async function applyModelFlagSideEffects({
       // binding one parameter per image id blows past Postgres' 65535 parameter limit.
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
-      // A lift leaves `minor` on an image withheld from moderators without the CSAM grant (their
-      // review keeps it) and on one its owner flagged that no moderator has let go
-      // (`ownerSelfFlagHeldSql`), whoever lifts the model. Setting `minor` and writing `poi` stay
-      // unguarded.
+      // Whoever lifts the model, `minor` stays on withheld images and on owner self-flags no
+      // moderator has released. Setting `minor` and writing `poi` stay unguarded.
       const minorWrite = !syncMinor
         ? Prisma.sql`false`
         : after.minor

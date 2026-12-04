@@ -196,13 +196,15 @@ const QUEUED = 900; // in the CSAM queue: withheld
 const ON_BLOCKED_FILE = 901; // shares its file with a row blocked for a list naming CSAM: withheld
 const CLEAN = 902; // R-rated, flagged by the model sync alone
 const OWNER_FLAGGED = 903; // R-rated, its owner's own minor:true, no ruling since
-const OWNER_RULED = 904; // R-rated, its owner's own minor:true, then a moderator's ruling
+const OWNER_RULED = 904; // R-rated, its owner's own minor:true, then the minor queue's clear
 // Any user who can see a version may post to it, so the sync reaches other users' images too.
 const OTHER_USERS = 905; // on another user's post on the version, flagged by the sync alone
 const OTHER_USERS_OWNER_FLAGGED = 906; // on another user's post, its owner's own minor:true
 const OWNER_FLAGGED_PG = 907; // PG, its owner's own minor:true, no ruling since
 const OWNER_AFFIRMED = 908; // its owner's own minor:true, then a moderator's minor:true
 const OWNER_CLEARED = 909; // its owner's own minor:true, then a moderator's minor:false
+const OWNER_KEPT = 910; // PG, its owner's own minor:true, then the minor queue's accept that kept it
+const OWNER_RESTORED = 911; // its owner's own minor:true, then an unblock out of the minor queue
 
 /** Runs the image UPDATE the call made against a gallery on version 100, with the withheld rule's tables. */
 async function galleryAfterUpdate(minor: boolean) {
@@ -229,25 +231,30 @@ async function galleryAfterUpdate(minor: boolean) {
         (${CLEAN}, 'key-c', NULL, $1, 1), (${OWNER_FLAGGED}, 'key-d', NULL, $1, 1),
         (${OWNER_RULED}, 'key-e', NULL, $1, 1), (${OTHER_USERS}, 'key-f', NULL, $1, 3),
         (${OTHER_USERS_OWNER_FLAGGED}, 'key-g', NULL, $1, 3), (${OWNER_AFFIRMED}, 'key-i', NULL, $1, 1),
-        (${OWNER_CLEARED}, 'key-j', NULL, $1, 1)`,
+        (${OWNER_CLEARED}, 'key-j', NULL, $1, 1), (${OWNER_RESTORED}, 'key-l', NULL, $1, 1)`,
       [minor]
     );
     await db.exec(`UPDATE "Image" SET "userId" = 8 WHERE "postId" = 3`);
     await db.query(
-      `INSERT INTO "Image" (id, url, minor, "postId", "nsfwLevel") VALUES (${OWNER_FLAGGED_PG}, 'key-h', $1, 1, 1)`,
+      `INSERT INTO "Image" (id, url, minor, "postId", "nsfwLevel") VALUES
+        (${OWNER_FLAGGED_PG}, 'key-h', $1, 1, 1), (${OWNER_KEPT}, 'key-k', $1, 1, 1)`,
       [minor]
     );
     await db.exec(`
       INSERT INTO "ModActivity" VALUES
         ('image', ${OWNER_FLAGGED}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
         ('image', ${OWNER_RULED}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
-        ('image', ${OWNER_RULED}, 'minorQueueAccept', NULL, '2026-01-02'),
+        ('image', ${OWNER_RULED}, 'clearMinor', NULL, '2026-01-02'),
         ('image', ${OTHER_USERS_OWNER_FLAGGED}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
         ('image', ${OWNER_FLAGGED_PG}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
         ('image', ${OWNER_AFFIRMED}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
         ('image', ${OWNER_AFFIRMED}, 'minor:true', NULL, '2026-01-02'),
         ('image', ${OWNER_CLEARED}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
-        ('image', ${OWNER_CLEARED}, 'minor:false', NULL, '2026-01-02');
+        ('image', ${OWNER_CLEARED}, 'minor:false', NULL, '2026-01-02'),
+        ('image', ${OWNER_KEPT}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
+        ('image', ${OWNER_KEPT}, 'minorQueueAccept', NULL, '2026-01-02'),
+        ('image', ${OWNER_RESTORED}, 'minor:true', '{"by":"owner"}', '2026-01-01'),
+        ('image', ${OWNER_RESTORED}, 'review', '{"queue":"minor"}', '2026-01-02');
     `);
     // Off the gallery, on another post.
     await db.exec(
@@ -430,8 +437,8 @@ describe('applyModelFlagSideEffects — image propagation', () => {
 
 describe('applyModelFlagSideEffects — a gallery image withheld from moderators', () => {
   // Mutants this catches: the lift writing minor: false on every row (no guard), the guard also
-  // stopping the set, an owner's self-flag lost to the lift (at PG, or after a moderator's affirming
-  // minor:true), and the guard keeping one a moderator ruled may go.
+  // stopping the set, an owner's self-flag lost to the lift (at PG, or after a ruling that kept it: a
+  // moderator's minor:true, a kept accept, an unblock), and the guard keeping one a moderator cleared.
   it('🔴 keeps minor on a withheld or owner-held image when the model is lifted, and clears it on a clean one', async () => {
     await applyModelFlagSideEffects({
       before: { ...baseBefore, minor: true },
@@ -448,6 +455,8 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [OWNER_FLAGGED_PG]: true,
       [OWNER_AFFIRMED]: true,
       [OWNER_CLEARED]: false,
+      [OWNER_KEPT]: true,
+      [OWNER_RESTORED]: true,
     });
   });
 
@@ -464,6 +473,8 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [OWNER_FLAGGED_PG]: true,
       [OWNER_AFFIRMED]: true,
       [OWNER_CLEARED]: true,
+      [OWNER_KEPT]: true,
+      [OWNER_RESTORED]: true,
     });
   });
 });
