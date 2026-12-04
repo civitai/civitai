@@ -2,7 +2,7 @@ import { CompactSign, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
-import '~/__tests__/mocks/redis.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import '~/__tests__/mocks/logging.mock';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -92,35 +92,35 @@ describe('recording an erasure', () => {
     const a = (await seed('mine')).comment.sourceId;
     const b = (await seed('also mine')).comment.sourceId;
     const other = (await seed('theirs', { userId: OTHER })).comment.sourceId;
-    const before = await mirrorRow(a);
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET "pushedState" = 'hidden' WHERE "commentId" = $1`,
+      [b]
+    );
+    const prior = { [a]: 'visible', [b]: 'hidden' };
 
     expect(await record(AUTHOR)).toEqual({ recorded: 'new', marked: 2 });
     expect((await mirrorRow(a)).pushedState).toBe('erased');
     expect((await mirrorRow(b)).pushedState).toBe('erased');
     expect((await mirrorRow(other)).pushedState).toBe('visible');
-    expect((await erasure(AUTHOR)).priorStates).toEqual({
-      [a]: before.pushedState,
-      [b]: before.pushedState,
-    });
+    expect((await erasure(AUTHOR)).priorStates).toEqual(prior);
 
     const erasedAt = (await mirrorRow(a)).updatedAt;
     expect(await record(AUTHOR)).toEqual({ recorded: 'existing', marked: 0 });
     expect((await mirrorRow(a)).updatedAt).toEqual(erasedAt);
-    expect((await erasure(AUTHOR)).priorStates).toEqual({
-      [a]: before.pushedState,
-      [b]: before.pushedState,
-    });
+    expect((await erasure(AUTHOR)).priorStates).toEqual(prior);
   });
 
   it('a repeat marks a row the first call left behind, keeping the earlier prior states', async () => {
     const a = (await seed('mine')).comment.sourceId;
     await record(AUTHOR);
     const late = (await seed('written after')).comment.sourceId;
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET "pushedState" = 'hidden' WHERE "commentId" = $1`,
+      [late]
+    );
     expect(await record(AUTHOR)).toEqual({ recorded: 'existing', marked: 1 });
     expect((await mirrorRow(late)).pushedState).toBe('erased');
-    expect(Object.keys((await erasure(AUTHOR)).priorStates).sort()).toEqual(
-      [String(a), String(late)].sort()
-    );
+    expect((await erasure(AUTHOR)).priorStates).toEqual({ [a]: 'visible', [late]: 'hidden' });
   });
 
   it('records an author with no comments, and refuses new authors past the hourly cap', async () => {
@@ -134,7 +134,7 @@ describe('recording an erasure', () => {
 });
 
 describe('the endpoint', () => {
-  const call = async (method: string, body?: unknown) => {
+  const call = async (method: string, body?: unknown, via = handler) => {
     let status = 0;
     let payload: unknown;
     const res = {
@@ -151,7 +151,7 @@ describe('the endpoint', () => {
       },
       setHeader: vi.fn(),
     };
-    await handler({ method, body, headers: {} } as never, res as never);
+    await via({ method, body, headers: {} } as never, res as never);
     return { status, payload };
   };
   const sign = (over: Record<string, unknown> = {}, kid = KID) =>
@@ -169,7 +169,12 @@ describe('the endpoint', () => {
       .sign(keys.privateKey);
 
   beforeEach(() => {
-    envMock.set({ FEATURE_PAGES_ERASE_JWKS_URL: JWKS_URL, FEATURE_PAGES_ERASE_KIDS: [KID] });
+    envMock.set({
+      FEATURE_PAGES_ERASE_JWKS_URL: JWKS_URL,
+      FEATURE_PAGES_ERASE_KIDS: [KID],
+      FEATURE_PAGES_ERASE_HOURLY_CAP: 20,
+    });
+    redisMock.redis.del.mockClear();
     // The platform's key set, served at the configured URL only.
     vi.stubGlobal(
       'fetch',
@@ -191,6 +196,10 @@ describe('the endpoint', () => {
       payload: { userId: AUTHOR, recorded: 'new' },
     });
     expect((await mirrorRow(c)).pushedState).toBe('erased');
+    // The author's cached platform handle is forgotten with the erasure.
+    expect(redisMock.redis.del).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`feature-pages-viewer-handle:${AUTHOR}$`))
+    );
     expect(await call('POST', { jws })).toEqual({
       status: 200,
       payload: { userId: AUTHOR, recorded: 'existing' },
@@ -231,6 +240,36 @@ describe('the endpoint', () => {
       status: 503,
       payload: { error: 'rate_capped' },
     });
+    expect(redisMock.redis.del).not.toHaveBeenCalled();
+  });
+
+  it('503 keys_unavailable when the key set is unreachable, so the platform retries', async () => {
+    const jws = await sign();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      })
+    );
+    // A fresh module, so no key set is cached from an earlier test.
+    vi.resetModules();
+    const fresh = (await import('~/pages/api/webhooks/feature-pages-author-erase')).default;
+    expect(await call('POST', { jws }, fresh as never)).toEqual({
+      status: 503,
+      payload: { error: 'keys_unavailable' },
+    });
+  });
+
+  it('503 not_configured while the erasure table is not migrated', async () => {
+    await q(`ALTER TABLE "FeaturePageAuthorErasure" RENAME TO "FeaturePageAuthorErasure_away"`);
+    try {
+      expect(await call('POST', { jws: await sign() })).toEqual({
+        status: 503,
+        payload: { error: 'not_configured' },
+      });
+    } finally {
+      await q(`ALTER TABLE "FeaturePageAuthorErasure_away" RENAME TO "FeaturePageAuthorErasure"`);
+    }
   });
 });
 
@@ -340,5 +379,24 @@ describe('the scan clear', () => {
     expect(await mirror.runFpSweep()).toMatchObject({ cleared: 1, clearedLate: 1 });
     expect(await cleared(id)).toBe(true);
     expect(await mirror.runFpSweep()).toMatchObject({ cleared: 0, clearedLate: 0 });
+  });
+
+  it('a failed backstop clear does not fail the sweep', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    await verdict(id);
+    await q(`UPDATE "CommentV3" SET "updatedAt" = now() - interval '31 minutes' WHERE id = $1`, [
+      id,
+    ]);
+    await q(`CREATE FUNCTION fp_refuse_clear() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'lock timeout'; END $$`);
+    await q(`CREATE TRIGGER fp_refuse_clear BEFORE UPDATE OF "scanClearVersion"
+      ON "FeaturePageCommentMirror" FOR EACH ROW EXECUTE FUNCTION fp_refuse_clear()`);
+    try {
+      expect(await mirror.runFpSweep()).toMatchObject({ cleared: 0, clearedLate: 0 });
+    } finally {
+      await q(`DROP TRIGGER fp_refuse_clear ON "FeaturePageCommentMirror"`);
+      await q(`DROP FUNCTION fp_refuse_clear()`);
+    }
+    expect(await cleared(id)).toBe(false);
   });
 });

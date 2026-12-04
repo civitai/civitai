@@ -770,8 +770,10 @@ async function clearMissedFpScans(
     const cleared = await clearFpScans(kyselyWrite, items);
     return { cleared: cleared.length, clearedLate: cleared.filter((c) => c.late).length };
   } catch (error) {
-    if (!isMissingColumnError(error)) throw error;
-    log('warning', 'scan clear skipped: column not migrated', { job: 'sweep' });
+    // A backstop failure must not cost the sweep its requeue and heartbeat.
+    if (isMissingColumnError(error))
+      log('warning', 'scan clear skipped: column not migrated', { job: 'sweep' });
+    else log('error', 'scan clear failed', { job: 'sweep', error: (error as Error).message });
     return { cleared: 0, clearedLate: 0 };
   }
 }

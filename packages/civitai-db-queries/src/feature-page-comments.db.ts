@@ -445,7 +445,7 @@ export async function readFpMirrorVersion(db: Kysely<DB>, commentId: number) {
 }
 
 /** Minutes after its text was written that a clean comment still uncleared is an alert. */
-export const FP_SCAN_CLEAR_ALERT_MINUTES = 30;
+const FP_SCAN_CLEAR_ALERT_MINUTES = 30;
 
 /**
  * Records each comment's text version as cleared, when the mirror row is still at `version` (an
