@@ -3,7 +3,6 @@ import {
   KNIGHTS_GAME_SETTINGS,
   KNIGHTS_SOURCES_DEFAULT_MAX_OPEN,
   KNIGHTS_SOURCES_MAX_OPEN_LIMIT,
-  KNIGHTS_YESNO_DEFAULT_SHARE,
   type KnightsGameSettingKey,
   type KnightsGameSettings,
   type KnightsSourcesConfig,
@@ -46,7 +45,6 @@ export const numberDefault = (key: NumberKey) => showNumber(KNIGHTS_GAME_SETTING
 /** The default as it would be typed in the box, whose addon already shows the unit. */
 export const numberPlaceholder = (key: NumberKey) => numberText(KNIGHTS_GAME_SETTINGS[key].default);
 
-export const YESNO_DEFAULT_PERCENT = rateToPercent(KNIGHTS_YESNO_DEFAULT_SHARE);
 export const MAX_OPEN_LABEL = 'Knights queue: max open items';
 export const MAX_OPEN_DEFAULT = KNIGHTS_SOURCES_DEFAULT_MAX_OPEN.toLocaleString('en-US');
 
@@ -141,8 +139,8 @@ export type Draft = {
     enabled: boolean;
     sfw: string;
     nsfw: string;
-    /** The yes/no share as a percentage; blank keeps what is stored, `reset` removes it. */
-    yesNo: { text: string; reset: boolean };
+    /** On, off, or the Knights default: Knights only checks the stored share against 0. */
+    yesNo: ToggleChoice;
     /** The open-item cap; blank keeps what is stored. */
     maxOpen: string;
   };
@@ -168,10 +166,7 @@ export function seedDraft(settings: SourcesSettings): Draft {
       enabled: config.enabled,
       sfw: stored ? rateToPercent(config.sfwRate) : '',
       nsfw: stored ? rateToPercent(config.nsfwRate) : '',
-      yesNo: {
-        text: config.yesNoShare === undefined ? '' : rateToPercent(config.yesNoShare),
-        reset: false,
-      },
+      yesNo: yesNoChoice(config.yesNoShare),
       maxOpen: config.maxOpen === undefined ? '' : String(config.maxOpen),
     },
     numbers: Object.fromEntries(
@@ -198,15 +193,12 @@ function numberChange(
   return rate === null ? trimmed : String(rate);
 }
 
-/** What the yes/no box would post: a 0-1 share as text, `clear`, or null when unchanged (a blank box keeps the share). */
-function yesNoChange(settings: SourcesSettings, draft: Draft): string | 'clear' | null {
-  const saved = settings.config.yesNoShare;
-  const { text, reset } = draft.sources.yesNo;
-  if (reset) return saved === undefined ? null : 'clear';
-  const trimmed = text.trim();
-  if (trimmed === '' || trimmed === (saved === undefined ? '' : rateToPercent(saved))) return null;
-  return trimmed;
-}
+// Knights only checks the share against 0 (the rating/yes-no burst rhythm sets how often), so any stored share above 0 is on.
+const yesNoChoice = (share: number | undefined): ToggleChoice =>
+  share === undefined ? 'default' : share > 0 ? 'on' : 'off';
+
+const yesNoChange = (settings: SourcesSettings, draft: Draft): ToggleChoice | null =>
+  draft.sources.yesNo === yesNoChoice(settings.config.yesNoShare) ? null : draft.sources.yesNo;
 
 /** What the cap box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored cap). */
 const maxOpenChange = (settings: SourcesSettings, draft: Draft): string | null => {
@@ -227,7 +219,7 @@ function sourceChanges(settings: SourcesSettings, draft: Draft) {
   ];
 }
 
-const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', MAX_OPEN_LABEL, 'Yes/no share'];
+const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', MAX_OPEN_LABEL, 'Yes/no questions'];
 
 export function changedSettingLabels(settings: SourcesSettings, draft: Draft): string[] {
   return [
@@ -252,8 +244,7 @@ export function sourcesFormData(settings: SourcesSettings, draft: Draft): FormDa
   form.set('sfwPercent', draft.sources.sfw.trim());
   form.set('nsfwPercent', draft.sources.nsfw.trim());
   const yesNo = yesNoChange(settings, draft);
-  if (yesNo === 'clear') form.set('yesNoDefault', 'true');
-  else if (yesNo !== null) form.set('yesNoPercent', yesNo);
+  if (yesNo !== null) form.set('yesNo', yesNo);
   const maxOpen = maxOpenChange(settings, draft);
   if (maxOpen !== null) form.set('maxOpen', maxOpen);
   return form;
@@ -328,12 +319,13 @@ export function changeSummary(
   moved('NSFW rate', before?.nsfwRate, after.nsfwRate, (v) => `${rateToPercent(v)}%`);
   if (before?.yesNoShare !== after.yesNoShare && (before || after.yesNoShare !== undefined)) {
     const show = (v: number | undefined) =>
-      v === undefined ? defaultLabel(`${YESNO_DEFAULT_PERCENT}%`) : `${rateToPercent(v)}%`;
-    parts.push(
-      before
-        ? `Yes/no share: ${show(before.yesNoShare)} to ${show(after.yesNoShare)}`
-        : `Yes/no share: ${show(after.yesNoShare)}`
-    );
+      v === undefined ? defaultLabel('On') : v > 0 ? 'On' : 'Off';
+    if (!before || show(before.yesNoShare) !== show(after.yesNoShare))
+      parts.push(
+        before
+          ? `Yes/no questions: ${show(before.yesNoShare)} to ${show(after.yesNoShare)}`
+          : `Yes/no questions: ${show(after.yesNoShare)}`
+      );
   }
   if (before?.modTagReview !== after.modTagReview && (before || after.modTagReview !== undefined)) {
     const show = (v: boolean | undefined) => (v ? 'on' : 'off');

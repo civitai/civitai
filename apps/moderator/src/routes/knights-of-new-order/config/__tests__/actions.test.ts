@@ -103,24 +103,15 @@ describe('Knights of New Order sources config action', () => {
     expect(save).toHaveBeenCalledTimes(2);
   });
 
-  it('saves a yes/no percentage as the stored 0-1 share', async () => {
+  it.each([
+    ['on', 1],
+    ['off', 0],
+    ['default', null],
+  ])('stores yes/no %s as a share of %j', async (yesNo, yesNoShare) => {
     save.mockResolvedValueOnce({ ok: true, changed: true });
-    await actions.save(
-      formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNoPercent: '35' })
-    );
+    await actions.save(formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo }));
     expect(save).toHaveBeenCalledWith(
-      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare: 0.35 },
-      77
-    );
-  });
-
-  it('sends null for a yes/no reset, so the stored share is removed', async () => {
-    save.mockResolvedValueOnce({ ok: true, changed: true });
-    await actions.save(
-      formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNoDefault: 'true' })
-    );
-    expect(save).toHaveBeenCalledWith(
-      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare: null },
+      { enabled: true, sfwRate: 0.05, nsfwRate: 0.05, yesNoShare },
       77
     );
   });
@@ -131,11 +122,9 @@ describe('Knights of New Order sources config action', () => {
     expect(save).toHaveBeenCalledWith({ enabled: true, sfwRate: 0.05, nsfwRate: 0.05 }, 77);
   });
 
-  it.each(['150', 'on', ''])('refuses a yes/no percentage of %j without saving', async (text) => {
+  it.each(['35', 'yes', ''])('refuses a yes/no value of %j without saving', async (yesNo) => {
     expect(
-      await actions.save(
-        formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNoPercent: text })
-      )
+      await actions.save(formEvent({ enabled: 'true', sfwPercent: '5', nsfwPercent: '5', yesNo }))
     ).toMatchObject({ status: 400 });
     expect(save).not.toHaveBeenCalled();
   });

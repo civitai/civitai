@@ -72,7 +72,7 @@ describe('seedDraft and changeCount', () => {
       enabled: true,
       sfw: '50',
       nsfw: '25',
-      yesNo: { text: '40', reset: false },
+      yesNo: 'on',
       maxOpen: '',
     });
     expect(draft.numbers.hiddenCheckRate).toEqual({ text: '5', reset: false });
@@ -80,18 +80,6 @@ describe('seedDraft and changeCount', () => {
     expect(draft.toggles.shopDisabled).toBe('on');
     expect(draft.toggles.apprenticeSmites).toBe('default');
     expect(changeCount(seed, draft)).toBe(0);
-  });
-
-  it('seeds the yes/no box with the stored share as a percentage, blank when none is stored', () => {
-    expect(seedDraft(settings({})).sources.yesNo).toEqual({ text: '', reset: false });
-    expect(seedDraft(settings({ yesNoShare: 0 })).sources.yesNo).toEqual({
-      text: '0',
-      reset: false,
-    });
-    expect(seedDraft(settings({ yesNoShare: 0.35 })).sources.yesNo).toEqual({
-      text: '35',
-      reset: false,
-    });
   });
 
   it('starts the rate boxes empty when nothing is stored', () => {
@@ -105,7 +93,7 @@ describe('seedDraft and changeCount', () => {
     });
     const draft = seedDraft(seed);
     draft.sources.sfw = '60';
-    draft.sources.yesNo = { text: '', reset: true };
+    draft.sources.yesNo = 'default';
     draft.numbers.hiddenCheckProbationShare.reset = true;
     draft.numbers.hiddenCheckRate.text = '9';
     draft.toggles.apprenticeSmites = 'off';
@@ -118,7 +106,7 @@ describe('seedDraft and changeCount', () => {
     const draft = seedDraft(seed);
     draft.numbers.hiddenCheckRate.reset = true;
     draft.numbers.hiddenCheckProbationShare.text = ' 10 ';
-    draft.sources.yesNo = { text: '', reset: true };
+    draft.sources.yesNo = 'default';
     expect(changeCount(seed, draft)).toBe(0);
     draft.numbers.hiddenCheckProbationShare.text = '  ';
     expect(changeCount(seed, draft)).toBe(0);
@@ -144,19 +132,17 @@ describe('form data', () => {
     });
   });
 
-  it('posts a typed yes/no percentage, and a reset as a request for the default', () => {
+  it('seeds yes/no from the stored share (any share above 0 is on) and posts only a change', () => {
+    expect(seedDraft(settings({ yesNoShare: 0.4 })).sources.yesNo).toBe('on');
+    expect(seedDraft(settings({ yesNoShare: 0 })).sources.yesNo).toBe('off');
+    expect(seedDraft(settings()).sources.yesNo).toBe('default');
     const seed = settings({ yesNoShare: 0.4 });
     const draft = seedDraft(seed);
-    draft.sources.yesNo = { text: ' 35 ', reset: false };
-    expect(entries(sourcesFormData(seed, draft))).toEqual({
-      enabled: 'true',
-      sfwPercent: '50',
-      nsfwPercent: '25',
-      yesNoPercent: '35',
-    });
-    draft.sources.yesNo = { text: '', reset: true };
-    expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNoDefault: 'true' });
-    expect(entries(sourcesFormData(seed, draft))).not.toHaveProperty('yesNoPercent');
+    expect(sourcesFormData(seed, draft)).toBeNull();
+    draft.sources.yesNo = 'off';
+    expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNo: 'off' });
+    draft.sources.yesNo = 'default';
+    expect(entries(sourcesFormData(seed, draft))).toMatchObject({ yesNo: 'default' });
   });
 
   it('posts the open-item cap only when it changed, and counts it as a change', () => {
@@ -258,19 +244,19 @@ describe('changeSummary', () => {
     ).toBe('Skill check rate: Default (5%) to 10%; Probation share: 20% to Default (0%)');
   });
 
-  it('names a yes/no change by its share, and an unset share by its default', () => {
+  it('names a yes/no change as on or off, and an unset share by its default', () => {
     expect(
       changeSummary(
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0.3 },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0 }
       )
-    ).toBe('Yes/no share: 30% to 0%');
+    ).toBe('Yes/no questions: On to Off');
     expect(
       changeSummary(
         { enabled: true, sfwRate: 1, nsfwRate: 0.3, yesNoShare: 0 },
         { enabled: true, sfwRate: 1, nsfwRate: 0.3 }
       )
-    ).toBe('Yes/no share: 0% to Default (70%)');
+    ).toBe('Yes/no questions: Off to Default (On)');
   });
 
   it('describes a first save and an unchanged record', () => {

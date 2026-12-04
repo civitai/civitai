@@ -31,7 +31,6 @@
     TOGGLE_ROWS,
     type NumberKey,
     type ToggleKey,
-    YESNO_DEFAULT_PERCENT,
   } from './config-draft';
   import ConfirmSaveDialog from './ConfirmSaveDialog.svelte';
   import type { ToggleChoice } from './game-form';
@@ -74,7 +73,6 @@
     sfw: sourcesTouched ? percentError(draft.sources.sfw, true) : null,
     nsfw: sourcesTouched ? percentError(draft.sources.nsfw, true) : null,
     maxOpen: maxOpenError(draft.sources.maxOpen),
-    yesNo: draft.sources.yesNo.reset ? null : percentError(draft.sources.yesNo.text, false),
     ...Object.fromEntries(
       (Object.keys(NUMBER_ROWS) as NumberKey[]).map((key) => [
         key,
@@ -133,7 +131,6 @@
     !draft.numbers[key].reset && draft.numbers[key].text.trim() !== '';
   const setNumber = (key: NumberKey, text: string) => (draft.numbers[key] = { text, reset: false });
   const resetNumber = (key: NumberKey) => (draft.numbers[key] = { text: '', reset: true });
-  const yesNoCustom = $derived(!draft.sources.yesNo.reset && draft.sources.yesNo.text.trim() !== '');
   const isToggle = (key: KnightsGameSettingKey): key is ToggleKey =>
     KNIGHTS_GAME_SETTINGS[key].kind === 'toggle';
   const setToggle = (key: ToggleKey, value: string) => {
@@ -277,22 +274,26 @@
     <Card.Content>
       <SettingRow
         id="cfg-yesno"
-        label="Yes/no share"
-        description="Share of feed slots that offer Knights and above a yes/no question. 0% turns them off."
-        custom={yesNoCustom}
+        label="Yes/no questions"
+        description="Knights and above get bursts of yes/no questions between ratings. Off, none are served (Paladin tag review has its own switch)."
+        custom={draft.sources.yesNo !== 'default'}
         env="KNIGHTS_YESNO_SHARE"
-        defaultValue="{YESNO_DEFAULT_PERCENT}%"
-        error={errors.yesNo}
-        onreset={() => (draft.sources.yesNo = { text: '', reset: true })}
+        defaultValue="On"
       >
-        <NumberInput
-          id="cfg-yesno"
-          unit="%"
-          placeholder={YESNO_DEFAULT_PERCENT}
-          value={draft.sources.yesNo.text}
-          invalid={Boolean(errors.yesNo)}
-          oninput={(value) => (draft.sources.yesNo = { text: value, reset: false })}
-        />
+        <ToggleGroup
+          type="single"
+          size="sm"
+          variant="outline"
+          aria-labelledby="cfg-yesno-label"
+          value={draft.sources.yesNo}
+          onValueChange={(value) => {
+            if (value) draft.sources.yesNo = value as ToggleChoice;
+          }}
+        >
+          <ToggleGroupItem value="default" class="min-w-16">Default (On)</ToggleGroupItem>
+          <ToggleGroupItem value="on" class="min-w-16">On</ToggleGroupItem>
+          <ToggleGroupItem value="off" class="min-w-16">Off</ToggleGroupItem>
+        </ToggleGroup>
       </SettingRow>
       <Separator />
       {@render rows(['yesNoPlayerDefault'])}

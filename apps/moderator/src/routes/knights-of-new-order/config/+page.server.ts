@@ -35,9 +35,8 @@ const sourcesForm = z.object({
   enabled: z.enum(['true', 'false']).transform((value) => value === 'true'),
   sfwPercent: percent('The SFW rate'),
   nsfwPercent: percent('The NSFW rate'),
-  // Absent keeps the stored share; `yesNoDefault` removes it so Knights falls back to its default.
-  yesNoPercent: percent('The yes/no share').optional(),
-  yesNoDefault: z.literal('true').optional(),
+  // Absent keeps the stored share; on/off store 1/0, default removes it (Knights only checks the share against 0).
+  yesNo: z.enum(['on', 'off', 'default']).optional(),
   // A blank or absent box leaves the stored cap as it is; the service checks the range.
   maxOpen: z
     .string()
@@ -86,11 +85,9 @@ export const actions: Actions = {
           sfwRate: input.sfwPercent,
           nsfwRate: input.nsfwPercent,
           ...(input.maxOpen === undefined ? {} : { maxOpen: input.maxOpen }),
-          ...(input.yesNoDefault
-            ? { yesNoShare: null }
-            : input.yesNoPercent === undefined
+          ...(input.yesNo === undefined
             ? {}
-            : { yesNoShare: input.yesNoPercent }),
+            : { yesNoShare: input.yesNo === 'default' ? null : input.yesNo === 'on' ? 1 : 0 }),
         },
         locals.user.id
       );
