@@ -27,8 +27,7 @@ import {
 } from '~/utils/model-tensor-metadata';
 import { createJob } from './job';
 
-// Each run reads at most a backfill batch and a retry batch, every read limited to 30 seconds; the
-// two batches together keep a run inside its lock.
+// Batch sizes are bounded so both batches finish inside the job's lock.
 const BATCH_SIZE = 200;
 const RETRY_BATCH_SIZE = 100;
 const CONCURRENCY = 20;
@@ -186,7 +185,8 @@ export async function fillTensorSummaries(
       }),
     });
   const files = queued.filter(inScope);
-  // A file marked due by type alone, or no longer in scope: without this it is selected every run.
+  // The retry query selects by type, so a marker on a file out of scope by format would be picked
+  // every run.
   for (const file of queued) {
     const marker = readRetryMarker(file.tensorSummary);
     if (marker && !inScope(file)) await clearRetryMarker(file, marker);
@@ -229,9 +229,8 @@ export async function fillTensorSummaries(
   const outage = isOutage();
   let retryable = 0;
   let deferred = 0;
-  // Mark each failure for a retry an hour on, or give up once it has failed often. An outage is not
-  // the file's fault: a marked file is pushed back without spending an attempt, and one not yet
-  // marked stays NULL for the cursor to come back to.
+  // An outage is not the file's fault: a marked file is pushed back without spending an attempt,
+  // and an unmarked one stays NULL for the cursor to come back to.
   for (const { file, error } of transient) {
     const marker = readRetryMarker(file.tensorSummary);
     if (outage) {

@@ -23,8 +23,7 @@ import {
 // URL pulls in the storage clients.
 
 const READ_TIMEOUT_MS = 30_000;
-// A file the host keeps failing on is read at most this many times, an hour apart, then stored as
-// unreadable.
+// After this many failed reads the file is stored as host-failed.
 const MAX_READ_ATTEMPTS = 5;
 const RETRY_DELAY_MS = 60 * 60 * 1000;
 // Outage pushbacks a file takes before one counts as an attempt: files that keep failing in a way
@@ -111,7 +110,7 @@ export function tensorReadErrorMessage(error: unknown) {
 
 const retryAt = () => new Date(Date.now() + RETRY_DELAY_MS).toISOString();
 
-/** The same retry marker, due an hour on, until it has been pushed back too often. */
+/** The same retry marker pushed back, until it has been pushed back MAX_POSTPONEMENTS times. */
 export function postponed(error: unknown, marker: RetryMarker): TensorSummaryFailure {
   const postponements = (marker.postponements ?? 0) + 1;
   if (postponements >= MAX_POSTPONEMENTS) return hostFailure(error, marker);
@@ -148,7 +147,6 @@ export async function fillTensorSummary(
     attempts: 0,
     retryAt: busy ? new Date().toISOString() : retryAt(),
   });
-  // Already filled, or the file changed since: nothing to do. Busy: due now for the fill job.
   if (!pending || busy) return;
 
   inlineReads++;
