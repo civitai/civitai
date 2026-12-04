@@ -48,14 +48,35 @@ import type { Session } from '~/types/session';
  * (this file is imported by pages). A served prefetch is not a Node resolver call, so it is absent
  * from `civitai_app_ssr_prefetch_calls_total`.
  *
+ * A plain query's prefetch (`prefetchQuery`: today `user.getCreator`, DESIGN.md §26.5) takes the same
+ * serving path to `/internal/serve/<procedure>`, each procedure behind a default-off Flipt flag of its
+ * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip: feed-go serves only answers
+ * that are the same for every viewer it serves.
+ *
  * 🔴 The forwarded session cookie is a bearer credential: `FEED_GO_SHADOW_URL` must be feed-go's
  * in-cluster internal listener, never a public hostname.
  */
 
 type FeedGoSsrCallOutcome = SsrPrefetchMetrics.FeedGoSsrCallOutcome;
+type FeedGoSsrPrefetchProcedure = SsrPrefetchMetrics.FeedGoSsrPrefetchProcedure;
 type FeedGoSsrPrefetchOutcome = SsrPrefetchMetrics.FeedGoSsrPrefetchOutcome;
 
-export const FEED_GO_SSR_SERVE_INFINITE_PATH = '/internal/serve/image.getInfinite';
+export const FEED_GO_SSR_SERVE_PATH_PREFIX = '/internal/serve/';
+export const FEED_GO_SSR_SERVE_INFINITE_PATH = `${FEED_GO_SSR_SERVE_PATH_PREFIX}image.getInfinite`;
+
+/**
+ * The plain-query procedures a page may prefetch through feed-go (`prefetchQuery`), each with the
+ * default-off Flipt flag that serves it (per request entity, as `feed-go-ssr-prefetch-infinite`).
+ */
+export const SSR_QUERY_PROCEDURES = {
+  'user.getCreator': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_USER_CREATOR,
+} as const;
+export type SsrQueryProcedure = keyof typeof SSR_QUERY_PROCEDURES;
+
+/** feed-go's SSR serve URL for `procedure`, beside the image.getInfinite endpoint `infiniteUrl`. */
+export function ssrServeUrl(infiniteUrl: string, procedure: string): string {
+  return new URL(FEED_GO_SSR_SERVE_PATH_PREFIX + procedure, infiniteUrl).toString();
+}
 /** feed-go's answer header naming who answered (`go`: served; `node`: handed back). */
 export const FEED_GO_SERVED_BY_HEADER = 'x-feed-go-served';
 /** feed-go's hand-back reason header. */
@@ -150,10 +171,31 @@ export type PrefetchImageInfiniteArgs<TInput> = {
   input: TInput;
 };
 
+/**
+ * A plain query's server-side helper (`ssg.user.getCreator`): its own `prefetch` (off) and
+ * `queryOptions` (the key and Node's `queryFn`).
+ */
+export type SsrQueryHelper = {
+  prefetch(input: never): Promise<void>;
+  queryOptions(input: never): { queryKey: unknown; queryFn?: unknown };
+};
+
+export type PrefetchQueryArgs<TInput> = {
+  procedure: SsrQueryProcedure;
+  /** The page's helpers' query client, where `dehydrateSsgState` reads the query. */
+  queryClient: { prefetchQuery(options: never): Promise<void> };
+  helper: SsrQueryHelper;
+  req: SsrPrefetchRequest;
+  session?: Pick<Session, 'user'> | null;
+  input: TInput;
+};
+
 export type FeedGoSsrPrefetchDeps = {
   config: FeedGoSsrPrefetchConfig;
   /** The `feed-go-ssr-prefetch-infinite` flag for an entity. */
   enabled: (entityId: string) => boolean;
+  /** A plain-query procedure's flag (SSR_QUERY_PROCEDURES) for an entity. Absent: off. */
+  queryEnabled?: (procedure: SsrQueryProcedure, entityId: string) => boolean;
   /**
    * Posts a parity prefetch's shadow sample (production: `sampleFeedGoShadowSsrPrefetch`, loaded
    * lazily): the forwarded request, the raw tRPC input, Node's value, the rate it was drawn at.
@@ -163,8 +205,19 @@ export type FeedGoSsrPrefetchDeps = {
   random?: () => number;
   /** Milliseconds clock for the call duration (production: `performance.now`). */
   now?: () => number;
-  record?: (outcome: FeedGoSsrPrefetchOutcome, req: SsrPrefetchRequest, reason?: string) => void;
-  observeCall?: (outcome: FeedGoSsrCallOutcome, req: SsrPrefetchRequest, seconds: number) => void;
+  /** `procedure` is the prefetched procedure (image.getInfinite when the call does not say). */
+  record?: (
+    outcome: FeedGoSsrPrefetchOutcome,
+    req: SsrPrefetchRequest,
+    reason?: string,
+    procedure?: FeedGoSsrPrefetchProcedure
+  ) => void;
+  observeCall?: (
+    outcome: FeedGoSsrCallOutcome,
+    req: SsrPrefetchRequest,
+    seconds: number,
+    procedure?: FeedGoSsrPrefetchProcedure
+  ) => void;
 };
 
 /** The page query string of a request target, as `req.query` would hold it. */
@@ -187,14 +240,23 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
   const shadow = deps.shadow ?? (() => undefined);
   const record = deps.record ?? (() => undefined);
   const observeCall = deps.observeCall ?? (() => undefined);
+  const queryEnabled = deps.queryEnabled ?? (() => false);
   let inFlight = 0;
 
-  /** POST one prefetch to feed-go and read its answer. Never throws. */
-  async function ask(body: string, req: SsrPrefetchRequest): Promise<FeedGoSsrAnswer> {
+  /**
+   * POST one prefetch to feed-go (`url`: the image.getInfinite endpoint unless given) and read its
+   * answer. Never throws.
+   */
+  async function ask(
+    body: string,
+    req: SsrPrefetchRequest,
+    url: string = config.url!,
+    procedure?: FeedGoSsrPrefetchProcedure
+  ): Promise<FeedGoSsrAnswer> {
     const started = now();
     const answer = await (async (): Promise<FeedGoSsrAnswer> => {
       try {
-        const res = await doFetch(config.url!, {
+        const res = await doFetch(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body,
@@ -222,7 +284,8 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
         return { outcome: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'error' };
       }
     })();
-    observeCall(answer.outcome, req, (now() - started) / 1000);
+    if (procedure) observeCall(answer.outcome, req, (now() - started) / 1000, procedure);
+    else observeCall(answer.outcome, req, (now() - started) / 1000);
     return answer;
   }
 
@@ -324,7 +387,85 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     );
   }
 
-  return { prefetchImageInfinite, ask, inFlight: () => inFlight };
+  /**
+   * A page's plain query prefetch (`ssg.<procedure>.prefetch(input)`), asking feed-go first when the
+   * procedure's flag says so (SSR_QUERY_PROCEDURES). The query is built from tRPC's own
+   * `queryOptions` for the same input and fetched by the same `queryClient.prefetchQuery`, so the key,
+   * the cached value and the dehydrate step are the helper's; only its `queryFn` asks feed-go first.
+   * Every way out that is not a served answer runs Node's resolver (see the module doc). No parity
+   * sample and no bot-cache skip: feed-go serves only answers that are the same for every viewer it
+   * serves. Resolves when the query has settled; never rejects for a feed-go failure.
+   */
+  async function prefetchQuery<TInput>({
+    procedure,
+    queryClient,
+    helper,
+    req,
+    session,
+    input,
+  }: PrefetchQueryArgs<TInput>): Promise<void> {
+    const plain = () => helper.prefetch(input as never);
+    if (!config.url) return plain();
+    const note = (outcome: FeedGoSsrPrefetchOutcome, reason?: string) =>
+      record(outcome, req, reason, procedure);
+
+    let forwarded: ForwardedRequestLike;
+    let options: { queryKey: unknown; queryFn?: unknown };
+    let url: string;
+    let rawInput: string;
+    try {
+      forwarded = { headers: req.headers, query: queryOf(req.url) };
+      if (hasApiCredential(forwarded)) {
+        note('skipped_credential');
+        return plain();
+      }
+      if (!queryEnabled(procedure, ssrRolloutEntityId(session, random))) {
+        note('flag_off');
+        return plain();
+      }
+      options = helper.queryOptions(input as never);
+      url = ssrServeUrl(config.url, procedure);
+      // The raw tRPC `input` as the web client sends it (feed-go's trpc.ParseInput reads this).
+      rawInput = JSON.stringify(superjson.serialize(input));
+    } catch {
+      return plain();
+    }
+    const nodeQueryFn = options.queryFn;
+    if (typeof nodeQueryFn !== 'function') return plain();
+    const node = (context: unknown) => (nodeQueryFn as (context: unknown) => unknown)(context);
+
+    const served = async (context: unknown) => {
+      if (inFlight >= config.maxInFlight) {
+        note('overload');
+        return node(context);
+      }
+      inFlight++;
+      let answer: FeedGoSsrAnswer;
+      try {
+        answer = await ask(
+          JSON.stringify({ input: rawInput, headers: pickShadowHeaders(forwarded) }),
+          req,
+          url,
+          procedure
+        );
+      } finally {
+        inFlight--;
+      }
+      note(answer.outcome, 'reason' in answer ? answer.reason : undefined);
+      if (answer.outcome === 'served') return answer.value;
+      return node(context);
+    };
+
+    return withSsrPrefetchSpan(
+      procedure,
+      'prefetch',
+      input,
+      () => queryClient.prefetchQuery({ ...options, queryFn: served } as never),
+      'feed-go'
+    );
+  }
+
+  return { prefetchImageInfinite, prefetchQuery, ask, inFlight: () => inFlight };
 }
 
 export type FeedGoSsrPrefetch = ReturnType<typeof createFeedGoSsrPrefetch>;
@@ -349,15 +490,17 @@ function getInstance(): FeedGoSsrPrefetch {
     config: readFeedGoSsrPrefetchConfig(),
     enabled: (entityId) =>
       isFliptSync(FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_INFINITE, entityId) === true,
+    queryEnabled: (procedure, entityId) =>
+      isFliptSync(SSR_QUERY_PROCEDURES[procedure], entityId) === true,
     // The shadow sampler pulls prom-client, so it is loaded only when a sample is posted.
     shadow: (req, input, value, sampledAt) =>
       void import('~/server/trpc/feed-go-shadow')
         .then((m) => m.sampleFeedGoShadowSsrPrefetch(req, input, value, sampledAt))
         .catch(() => undefined),
-    record: (outcome, req, reason) =>
-      withMetrics((m) => m.recordFeedGoSsrPrefetch('image.getInfinite', outcome, req, reason)),
-    observeCall: (outcome, req, seconds) =>
-      withMetrics((m) => m.observeFeedGoSsrCall('image.getInfinite', outcome, req, seconds)),
+    record: (outcome, req, reason, procedure = 'image.getInfinite') =>
+      withMetrics((m) => m.recordFeedGoSsrPrefetch(procedure, outcome, req, reason)),
+    observeCall: (outcome, req, seconds, procedure = 'image.getInfinite') =>
+      withMetrics((m) => m.observeFeedGoSsrCall(procedure, outcome, req, seconds)),
   });
   return instance;
 }
@@ -375,4 +518,30 @@ export function prefetchImageInfiniteForSsr<TInput>(
   args: PrefetchImageInfiniteArgs<TInput>
 ): Promise<void> {
   return getInstance().prefetchImageInfinite(args);
+}
+
+/** The page helpers a `user.getCreator` prefetch uses: the helper and its query client. */
+export type SsrUserCreatorHelpers = {
+  queryClient: PrefetchQueryArgs<unknown>['queryClient'];
+  user: { getCreator: SsrQueryHelper };
+};
+
+/**
+ * A page's `user.getCreator` prefetch: `ssg.user.getCreator.prefetch(input)`, or the same query
+ * answered by feed-go behind `feed-go-ssr-prefetch-user-creator` (default off: exactly `prefetch`).
+ */
+export function prefetchUserCreatorForSsr<TInput>(args: {
+  ssg: SsrUserCreatorHelpers;
+  req: SsrPrefetchRequest;
+  session?: Pick<Session, 'user'> | null;
+  input: TInput;
+}): Promise<void> {
+  return getInstance().prefetchQuery({
+    procedure: 'user.getCreator',
+    queryClient: args.ssg.queryClient,
+    helper: args.ssg.user.getCreator,
+    req: args.req,
+    session: args.session,
+    input: args.input,
+  });
 }
