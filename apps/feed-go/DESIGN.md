@@ -1094,6 +1094,20 @@ them (`sampleParity` runs only for `served` / `served_empty`): the envelope's me
 for a primitive `json` (400 for the app's 500), are known divergences (§13.7 does not apply; §14.7,
 §15.7) that no compare flags.
 
+#### A nested `undefined` annotation (`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED`, default off)
+
+`trpc.DecodeEnvelope` applies only a top-level superjson `undefined` (the key removed). A nested one
+(`tags.1`, `a.b`) is not applied: the value at that path is read as it is. The app sets that member to
+undefined, so where the value is not null (superjson writes null for an undefined member, which the
+parsers already read as the app reads its undefined) this service reads something the app does not:
+`{"tags":[1,2]}` annotated `tags.1` is `[1, undefined]` there (a required entry: its 400).
+
+With the switch on (`trpc.DecodeOptions.HandBackNestedUndefined`, read by every tRPC route through
+`Server.parseTRPCInput`), such an input is refused: branch `annotation`, not one the app certainly
+refuses, so it is the `input-envelope` hand-back on every route that reads a tRPC input, with
+`FEED_GO_TRPC_ANSWER_MALFORMED` on or off. Over a null, or at a path that does not resolve, it is read
+as before. Off, nothing differs from before the switch.
+
 ## 7. Parity first: shadow mode
 
 Nothing is served from Go until the comparator says it matches. In shadow mode Node keeps serving

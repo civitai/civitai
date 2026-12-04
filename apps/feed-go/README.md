@@ -105,6 +105,10 @@ fallback; DESIGN.md §14.13), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
+`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED` (default off) hands back, on every tRPC route, an input whose
+nested superjson `undefined` annotation lies over a value that is not null (the `input-envelope`
+fallback, detail `annotation`); off, a nested annotation is not applied and the value is read as it is
+(DESIGN.md §6.3.1).
 `FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS` (default off; needs the primary open) reads a
 `GET /api/v1/images` `username` the replica misses on the primary, as Node reads dbWrite next: a user
 there is the creator scope, none is the feed path's empty page and the legacy path's 404 `User not

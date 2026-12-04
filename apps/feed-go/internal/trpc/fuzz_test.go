@@ -19,18 +19,18 @@ func FuzzDecodeEnvelope(f *testing.F) {
 	f.Add([]byte(`{"json":{"modelId":7,"cursor":null},"meta":{"values":{"cursor":["undefined"]},"v":1}}`))
 	f.Add([]byte(`{"json":null}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		out, err := DecodeEnvelope(raw)
+		out, err := DecodeEnvelope(raw, DecodeOptions{})
 		if err == nil {
 			if out == nil {
-				t.Fatalf("DecodeEnvelope(%q) = nil map, nil error", raw)
+				t.Fatalf("DecodeEnvelope(%q, DecodeOptions{}) = nil map, nil error", raw)
 			}
 			var top map[string]json.RawMessage
 			if json.Unmarshal(raw, &top) != nil || top == nil {
-				t.Fatalf("DecodeEnvelope(%q) accepted a non-object", raw)
+				t.Fatalf("DecodeEnvelope(%q, DecodeOptions{}) accepted a non-object", raw)
 			}
 			body, ok := top["json"]
 			if !ok || len(body) == 0 || body[0] != '{' {
-				t.Fatalf("DecodeEnvelope(%q) accepted an input without an object under an exact \"json\" key", raw)
+				t.Fatalf("DecodeEnvelope(%q, DecodeOptions{}) accepted an input without an object under an exact \"json\" key", raw)
 			}
 			// `meta` and `values` are read case-sensitively, as superjson reads them.
 			var meta, values map[string]json.RawMessage
@@ -39,14 +39,14 @@ func FuzzDecodeEnvelope(f *testing.F) {
 					var typ []any
 					if json.Unmarshal(ann, &typ) == nil && len(typ) > 0 && typ[0] == "undefined" {
 						if _, ok := out[path]; ok {
-							t.Fatalf("DecodeEnvelope(%q) kept %q, annotated undefined", raw, path)
+							t.Fatalf("DecodeEnvelope(%q, DecodeOptions{}) kept %q, annotated undefined", raw, path)
 						}
 					}
 				}
 			}
 		}
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/image.getImagesAsPostsInfinite?input="+url.QueryEscape(string(raw)), nil)
-		got, gerr := ParseInput(r)
+		got, gerr := ParseInput(r, DecodeOptions{})
 		if (err == nil) != (gerr == nil) || !reflect.DeepEqual(out, got) {
 			t.Fatalf("ParseInput = %v, %v; DecodeEnvelope = %v, %v (raw %q)", got, gerr, out, err, raw)
 		}
