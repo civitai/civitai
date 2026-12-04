@@ -887,8 +887,8 @@ func prefixed(prefix string, keys []string) []string {
 	return out
 }
 
-// cachedEndpoint reports whether endpoint can answer from the origin response cache (served_cached,
-// match_cached): the single-model route only (v1models.Answer.Cached).
+// cachedEndpoint reports whether endpoint's served_cached / match_cached series are seeded: the
+// single-model route only. Its origin response cache is no longer read (DESIGN.md §20.7), so they stay 0.
 func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 
 // emptyReachable reports whether endpoint can count a trivial answer (served_empty, match_empty) in

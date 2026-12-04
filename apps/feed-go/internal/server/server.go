@@ -869,8 +869,9 @@ type computed struct {
 	// modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses); "" = not reported. The body's
 	// comparison result, and the headers' for the tRPC feeds, are also counted under it.
 	viewerClass string
-	// cached: the answer is a cached response body read as Node read it (v1models.Answer.Cached), no
-	// build. Recorded as outcome served_cached and result match_cached, apart for the same reason.
+	// cached: the answer is a cached response body, no build. Recorded as outcome served_cached and
+	// result match_cached, apart for the same reason. No compute sets it since the `[id]` origin
+	// response cache read was dropped (DESIGN.md §20.7); replays carry it through as before.
 	cached bool
 	// notFound: the `/api/v1/models/[id]` not-found body, which Node answers with a 404
 	// (v1models.Answer.NotFound). Compared in the shadow. The public route writes it as Node's 404 only
@@ -1993,7 +1994,7 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) {
+	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}

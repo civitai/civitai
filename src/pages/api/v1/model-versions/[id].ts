@@ -312,7 +312,7 @@ export async function prepareModelVersionResponse(
   const listed = await trainingDataListing(dbRead, [{ id: version.id, files }], { redCapable });
 
   // Creator Controls: gate the version download count (public API — no owner/mod
-  // bypass wired here, matching buildPublicModelResponse). The base query doesn't
+  // bypass wired here, matching the public model API). The base query doesn't
   // carry meta/owner, so fetch the privacy inputs directly.
   const { kyselyRead } = await loadKyselyDb();
   let privacy = await readModelVersionPrivacyViaKysely(kyselyRead, version.id);

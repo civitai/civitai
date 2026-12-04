@@ -29,6 +29,8 @@ export type TreeFarmTree = {
 
 export type TreeFarmLine = {
   capacity: typeof TREE_CAPACITY;
+  /** Signals topic for live hangs and ships; null when the preview topic cannot be keyed. */
+  liveTopic: string | null;
   treesShipped: number;
   trees: TreeFarmTree[];
 };
