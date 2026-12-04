@@ -79,30 +79,66 @@ describe('redact', () => {
   });
 });
 
-describe('failedStepDetail', () => {
-  it('keeps the error and drops the media url, name and embedding', () => {
-    const detail = failedStepDetail({
-      name: '458769',
-      status: 'failed',
-      input: { imageUrl: 'https://edge.example/key/x.jpeg' },
-      output: { embedding: [0.5, 0.25] },
-      reason: 'download failed for https://edge.example/key/x.jpeg (bucket/abc-123/x.jpeg)',
-    } as Parameters<typeof failedStepDetail>[0]);
-    expect(detail).toBe(
-      '{"status":"failed","reason":"download failed for <url> (<path>)","output":{}}'
+// SEC, 2026-12-04: an allow-list, not a deny-list, so a field nobody thought of cannot reach the log.
+describe('failedStepDetail (allow-list)', () => {
+  const step = (fields: Record<string, unknown>) =>
+    failedStepDetail({ name: '458769', status: 'failed', ...fields } as Parameters<
+      typeof failedStepDetail
+    >[0]);
+
+  it('prints only status and the error strings, dropping input, name, output and jobs', () => {
+    expect(
+      step({
+        input: { imageUrl: 'https://edge.example/key/x.jpeg' },
+        output: { embedding: [0.5], error: 'nested output error' },
+        jobs: [{ reason: 'nested job reason' }],
+        error: 'timed out',
+        startedAt: 'anything',
+      })
+    ).toBe('{"status":"failed","error":"timed out"}');
+  });
+
+  it('drops an allowed key whose value is not a string', () => {
+    expect(step({ error: { url: 'https://edge.example/k' }, reason: ['a/b'] })).toBe(
+      '{"status":"failed"}'
+    );
+  });
+
+  it('masks a percent-encoded url', () => {
+    expect(step({ reason: 'fetch failed: https%3A%2F%2Fedge.example%2Fkey%2Fx.jpeg (404)' })).toBe(
+      '{"status":"failed","reason":"fetch failed: <enc> (404)"}'
+    );
+  });
+
+  it('masks a bare uuid file name', () => {
+    expect(step({ message: 'cannot decode 0f8fad5b-d9cb-469f-a165-70867728950e.jpeg' })).toBe(
+      '{"status":"failed","message":"cannot decode <id>.jpeg"}'
+    );
+  });
+
+  it('masks a bare host', () => {
+    expect(step({ error: 'getaddrinfo ENOTFOUND image.civitai.com' })).toBe(
+      '{"status":"failed","error":"getaddrinfo ENOTFOUND <name>"}'
+    );
+  });
+
+  it('masks a backslash path and a long token', () => {
+    expect(step({ error: 'open C:\\cache\\abc failed, key AbCdEfGhIjKlMnOpQrSt' })).toBe(
+      '{"status":"failed","error":"open <path> failed, key <id>"}'
     );
   });
 });
 
-describe('failedWorkflowDetail', () => {
+describe('failedWorkflowDetail (allow-list)', () => {
   // Desk, 2026-12-04: a failure reason may sit on the workflow rather than the step.
-  it('keeps workflow-level errors and drops the steps and any path', () => {
+  it('prints the workflow status and reason, and nothing of its id, steps or other fields', () => {
     const detail = failedWorkflowDetail({
       id: 'wf-1',
       status: 'failed',
       steps: [{ name: '1', input: { imageUrl: 'https://edge.example/k/x.jpeg' } }],
-      errors: ['no currency for bucket/key/x.jpeg'],
+      reason: 'no currency for bucket/key/x.jpeg',
+      errors: ['image.civitai.com'],
     } as Parameters<typeof failedWorkflowDetail>[0]);
-    expect(detail).toBe('{"id":"wf-1","status":"failed","errors":["no currency for <path>"]}');
+    expect(detail).toBe('{"status":"failed","reason":"no currency for <path>"}');
   });
 });

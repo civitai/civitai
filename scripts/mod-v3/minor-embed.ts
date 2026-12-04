@@ -24,7 +24,7 @@
  */
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import pg from 'pg';
 
 const DIMENSIONS = 256;
@@ -33,11 +33,21 @@ const MODEL = 'wemm-2b';
 const IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
 /** Desk, 2026-12-04: this is a diagnostic build, so no run of it may send more than 3 steps in total. */
 export const MAX_TOTAL_STEPS = 3;
+/**
+ * Steps this build has sent, counted across every run whatever its --out, so a fresh --out cannot reset the
+ * limit. The path is fixed: a box without its folder refuses to send rather than creating one.
+ */
+export const DIAG_MARKER = 'D:/mod-v3-minor/work/diag-steps.json';
+/** An absent marker starts at 1: the probe at 444ffd74 already sent one step under this limit. */
+const DIAG_SEED = 1;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
-const arg = (name: string, fallback?: string) => {
-  const i = process.argv.indexOf(name);
-  return i === -1 ? fallback : process.argv[i + 1];
+export const arg = (name: string, fallback?: string, argv = process.argv) => {
+  const i = argv.indexOf(name);
+  if (i === -1) return fallback;
+  const value = argv[i + 1];
+  if (value === undefined || value.startsWith('--')) throw new Error(`${name} needs a value`);
+  return value;
 };
 const num = (name: string, fallback?: number) => {
   const v = Number(arg(name) ?? fallback);
@@ -178,25 +188,50 @@ export function pickTodo(ids: number[], done: Set<number>, pick?: string) {
   return ids.filter((id) => !done.has(id) && (!picked || picked.includes(id)));
 }
 
-/** What a failed step says about itself, without its input (the media url), name or embedding. */
-export function failedStepDetail(step: Step | undefined) {
-  if (!step) return 'no step in the workflow';
-  const { input: _input, name: _name, output, ...rest } = step;
-  const kept = output ? { ...rest, output: { ...output, embedding: undefined } } : rest;
-  return scrubbed(kept);
+/**
+ * Only these fields of a failed step or workflow are printed, and only when they are strings; everything else
+ * (input, name, output, jobs[], any nested object) is dropped unread.
+ */
+const DETAIL_KEYS = ['status', 'error', 'reason', 'message'] as const;
+
+/** Masks anything in a printed string that could carry part of a media url, key, host or id. */
+export const masked = (text: string) =>
+  redact(text)
+    .replace(/[^\s"',()]*%[0-9A-Fa-f]{2}[^\s"',()]*/g, '<enc>')
+    .replace(/[^\s"',()]*[\\/][^\s"',()]*/g, '<path>')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>')
+    .replace(/[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*/g, '<name>')
+    .replace(/[\w-]{16,}/g, '<id>')
+    .slice(0, 300);
+
+function detail(value: object | undefined) {
+  const kept: Record<string, string> = {};
+  for (const key of DETAIL_KEYS) {
+    const v = (value as Record<string, unknown> | undefined)?.[key];
+    if (typeof v === 'string') kept[key] = masked(v);
+  }
+  return JSON.stringify(kept);
 }
 
-/** A workflow's own fields (its steps dropped), for when a step failed and the reason may sit on the workflow. */
-export function failedWorkflowDetail(wf: Workflow) {
-  const { steps: _steps, ...rest } = wf;
-  return scrubbed(rest);
-}
+export const failedStepDetail = (step: Step | undefined) =>
+  step ? detail(step) : 'no step in the workflow';
+export const failedWorkflowDetail = (wf: Workflow) => detail(wf);
 
-// Anything path-like goes too, so no part of a media url or key reaches the log.
-const scrubbed = (value: unknown) =>
-  redact(value)
-    .replace(/[^\s"',:()]*\/[^\s"',()]*/g, '<path>')
-    .slice(0, 500);
+/** Counts `n` more steps against MAX_TOTAL_STEPS in the marker, or throws without writing. */
+export function reserveDiagSteps(n: number, marker = DIAG_MARKER) {
+  if (!existsSync(dirname(marker)))
+    throw new Error(`${dirname(marker)} is missing: this build sends only from the desk`);
+  const steps: unknown = existsSync(marker)
+    ? JSON.parse(readFileSync(marker, 'utf8')).steps
+    : DIAG_SEED;
+  if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 0)
+    throw new Error(`${marker} is unreadable: refusing to send`);
+  if (steps + n > MAX_TOTAL_STEPS)
+    throw new Error(
+      `${steps} steps already sent by this build; ${n} more would pass its ${MAX_TOTAL_STEPS}-step limit`
+    );
+  writeFileSync(marker, JSON.stringify({ steps: steps + n }));
+}
 
 async function main() {
   const setsPath = arg('--sets');
@@ -335,6 +370,7 @@ async function main() {
       }
       // Minted before the batch is counted, so a mint failure leaves no id pending.
       const token = await bearer();
+      reserveDiagSteps(items.length);
       // Counted and marked before the POST: a submit that is accepted but whose answer is lost is still paid for.
       sent += items.length;
       writeFileSync(sentPath, JSON.stringify({ sent }));
