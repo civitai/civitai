@@ -68,6 +68,9 @@ export const createStableDiffusionInput = defineHandler<
   const workflow = data.workflow ?? 'txt2img';
   const sourceImage = data.images?.[0];
   const pass = passOf(workflow);
+  // Hidden passes are shown only when a later pass fails, so a non-member's png/webp there is
+  // almost always a format fee for output they never see.
+  const hiddenFormat = ctx.user.isMember ? data.outputFormat : 'jpeg';
 
   const userResources = data.resources ?? [];
   const draft = workflow === DRAFT_WORKFLOW ? getSdDraftMode(data.ecosystem) : undefined;
@@ -164,6 +167,7 @@ export const createStableDiffusionInput = defineHandler<
       image,
       model: DEFAULT_UPSCALER_AIR,
       scale: target.width / source.width,
+      outputFormat: hiddenFormat,
     };
     const upscaleIndex = push({
       $type: 'imageUpscaler',
@@ -189,6 +193,7 @@ export const createStableDiffusionInput = defineHandler<
       ...size,
       seed,
       quantity,
+      outputFormat: hiddenFormat,
     };
     const generateIndex = push({
       $type: 'imageGen',
