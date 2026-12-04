@@ -376,10 +376,35 @@ describe('the scan clear', () => {
       `UPDATE "FeaturePageCommentMirror" SET "contentAt" = now() - interval '31 minutes' WHERE "commentId" = $1`,
       [id]
     );
-    // Fewer candidates than a pass takes: the cursor wraps, which is what ends the backfill.
-    expect(await mirror.runFpSweep()).toMatchObject({ cleared: 1, clearedLate: 1, wrapped: true });
+    expect(await mirror.runFpSweep()).toMatchObject({ cleared: 1, clearedLate: 1 });
     expect(await cleared(id)).toBe(true);
     expect(await mirror.runFpSweep()).toMatchObject({ cleared: 0, clearedLate: 0 });
+  });
+
+  it('the backfill walks every row in pages and counts each by why it was or was not cleared', async () => {
+    const done = (await seed('cleared already')).comment.sourceId;
+    const clean = (await seed('clean', { scanned: false })).comment.sourceId;
+    const unscanned = (await seed('no verdict yet', { scanned: false })).comment.sourceId;
+    const flagged = (await seed('a scam link', { scanned: false })).comment.sourceId;
+    const banned = (await seed('theirs', { userId: OTHER, scanned: false })).comment.sourceId;
+    await verdict(clean);
+    await verdict(flagged, ['scam']);
+    await verdict(banned);
+    await q(`UPDATE "User" SET "bannedAt" = now() WHERE id = $1`, [OTHER]);
+
+    // Pages of two, so the cursor crosses pages; nothing here is old enough for the sweep.
+    expect(await mirror.backfillFpScanClears({ batch: 2 })).toEqual({
+      cleared: 1,
+      alreadyCleared: 1,
+      unsettled: 1,
+      notClean: 1,
+      notCleared: 1,
+    });
+    expect(await cleared(done)).toBe(true);
+    expect(await cleared(clean)).toBe(true);
+    expect(await cleared(unscanned)).toBe(false);
+    expect(await cleared(flagged)).toBe(false);
+    expect(await cleared(banned)).toBe(false);
   });
 
   it('a failed backstop clear does not fail the sweep', async () => {

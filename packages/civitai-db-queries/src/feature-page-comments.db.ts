@@ -520,6 +520,31 @@ export function readFpScanCandidates(
   );
 }
 
+/** Live mirror rows after `after` in comment id order, with the verdict row of their text. */
+export function readFpClearBatch(
+  db: Kysely<DB>,
+  { after, limit }: { after: number; limit: number }
+) {
+  return rows<{
+    commentId: number;
+    version: number;
+    scanClearVersion: number | null;
+    scanStatus: string | null;
+    scanContentHash: string | null;
+    textScan: 'pending' | 'not clean' | 'clean';
+  }>(
+    db,
+    `SELECT m."commentId", m.version, m."scanClearVersion", em.status::text AS "scanStatus",
+            em."contentHash" AS "scanContentHash", ${fpTextScan('em')} AS "textScan"
+     FROM "FeaturePageCommentMirror" m
+     JOIN "CommentV3" c ON c.id = m."commentId"
+     LEFT JOIN "EntityModeration" em ON em."entityType" = 'CommentV3' AND em."entityId" = m."commentId"
+     WHERE m."commentId" > $1 AND c."deletedAt" IS NULL AND m."goneCause" IS NULL
+     ORDER BY m."commentId" LIMIT $2`,
+    [after, limit]
+  );
+}
+
 /** Counts a re-queued scan against the hash it was for; a new hash starts the count again. */
 export async function recordFpScanAttempt(db: Kysely<DB>, commentId: number, hash: string) {
   await rows(

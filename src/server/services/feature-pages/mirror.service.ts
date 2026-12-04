@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   clearFpRestricted,
   clearFpScans,
+  readFpClearBatch,
   countFpOverduePushes,
   countFpOverdueRestrictions,
   countFpStuckRows,
@@ -778,6 +779,36 @@ async function clearMissedFpScans(
   }
 }
 
+/**
+ * One pass over every live mirror row in comment id order, on its own cursor: records as cleared
+ * each whose current text has a finished clean scan, and counts the rest by why. Runs once, after
+ * the scanClearVersion column is applied.
+ */
+export async function backfillFpScanClears({ batch = 500 }: { batch?: number } = {}) {
+  const counts = { cleared: 0, alreadyCleared: 0, unsettled: 0, notClean: 0, notCleared: 0 };
+  for (let after = 0; ; ) {
+    const page = await readFpClearBatch(kyselyWrite, { after, limit: batch });
+    if (!page.length) return counts;
+    after = page[page.length - 1].commentId;
+    const hashes = await currentScanContentHashes(
+      'CommentV3',
+      page.map((r) => r.commentId)
+    );
+    const items: { commentId: number; version: number; hash: string }[] = [];
+    for (const r of page) {
+      const hash = hashes.get(r.commentId);
+      if (r.scanClearVersion === r.version) counts.alreadyCleared++;
+      else if (!hash || !finishedFor(r.scanStatus, r.scanContentHash, hash)) counts.unsettled++;
+      else if (r.textScan !== 'clean') counts.notClean++;
+      else items.push({ commentId: r.commentId, version: r.version, hash });
+    }
+    const cleared = (await clearFpScans(kyselyWrite, items)).length;
+    counts.cleared += cleared;
+    // Author out of standing, or the text changed since the read.
+    counts.notCleared += items.length - cleared;
+  }
+}
+
 /** What the frame shows: shown on civitai, and pushed to the platform as shown. */
 export async function isFpCommentShown(commentId: number) {
   const [row] = await readFpMirrorFacts(kyselyWrite, [commentId]);
@@ -855,10 +886,9 @@ export async function runFpMirror() {
 /**
  * The sweep (not behind the mirror flag): re-queues the scans of live rows with no verdict for
  * their current text, clears the clean ones the verdict path missed, and logs what the alerts
- * watch. `backfill`: a late clear is expected, not an alert. `wrapped`: the cursor is back at the
- * first row.
+ * watch.
  */
-export async function runFpSweep({ backfill = false }: { backfill?: boolean } = {}) {
+export async function runFpSweep() {
   if (!(await fpMirrorTableExists(kyselyWrite))) return notMigrated('sweep');
   const after = (await dbKV.get<number>(SWEEP_CURSOR_KEY, 0)) ?? 0;
   const candidates = await readFpScanCandidates(kyselyWrite, {
@@ -920,15 +950,13 @@ export async function runFpSweep({ backfill = false }: { backfill?: boolean } = 
     subjectWaitMinutes: subjects.oldestMinutes,
   };
   log(
-    restrictionsOverdue ||
-      subjects.oldestMinutes > SUBJECT_WAIT_ALERT_MINUTES ||
-      (clearedLate && !backfill)
+    restrictionsOverdue || subjects.oldestMinutes > SUBJECT_WAIT_ALERT_MINUTES || clearedLate
       ? 'error'
       : 'info',
     'heartbeat',
     { job: 'sweep', ...counts }
   );
-  return { ...counts, wrapped: cursor === 0 };
+  return counts;
 }
 
 /** What the readback says the platform shows for one urn. */
