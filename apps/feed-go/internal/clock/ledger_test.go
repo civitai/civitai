@@ -35,6 +35,7 @@ var wantNowReads = map[string]int{
 	"modelfeed/featured.go":            1, // the featured-models entry's staleness
 	"modelfeed/personal_lead_page1.go": 1, // the personal-lead candidate list's staleness
 	"modelfeed/serve.go":               1, // model.getAll's time filters
+	"remixgallery/cards.go":            1, // the hosts write-back's cachedAt (writeHosts, behind FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK)
 	"server/server.go":                 1, // regionMatches: every dated region rule
 	"server/commentv3.go":              1, // commentv3.getSection: the showcase window (commentv3.ShowcaseMayBeLive)
 	"v1models/build.go":                1, // /api/v1/models time filters
