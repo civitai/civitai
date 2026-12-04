@@ -2268,6 +2268,7 @@ export const removeAllContent = async ({
       Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
     ),
   });
+  // Locked models included: the weights lock never blocks a moderator's removal.
   await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;

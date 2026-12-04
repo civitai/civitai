@@ -3557,7 +3557,7 @@ export const addLinkedComponent = async (
   if (input.replaceFileId != null) {
     const replaceFile = await dbRead.modelFile.findUnique({
       where: { id: input.replaceFileId },
-      select: { modelVersionId: true, type: true },
+      select: { modelVersionId: true, type: true, modelVersion: { select: { flags: true } } },
     });
     if (!replaceFile || replaceFile.modelVersionId !== input.id)
       throw new TRPCError({
@@ -3571,6 +3571,13 @@ export const addLinkedComponent = async (
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'Cannot replace a primary model or training-data file',
+      });
+    // A replaced file is purged after 30 days. The lock never blocks a moderator's removal.
+    if (!isModerator && isWeightsLocked(replaceFile.modelVersion.flags))
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message:
+          "This version's weights are locked, so its files can't be replaced until a moderator unlocks them.",
       });
   }
 

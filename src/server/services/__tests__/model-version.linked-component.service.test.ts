@@ -68,6 +68,7 @@ vi.mock('~/server/services/paid-access.service', () => ({
 }));
 
 import { addLinkedComponent } from '~/server/services/model-version.service';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 const mockDbRead = dbMock.dbRead;
@@ -186,7 +187,17 @@ describe('addLinkedComponent with targetFileId', () => {
 
 describe('addLinkedComponent with replaceFileId (dedup / byte reclaim)', () => {
   // replaceFileId is a component file living on the edited version (id 10).
-  const replaceFile = { id: 888, name: 'old.vae', modelVersionId: 10, type: 'VAE' };
+  const replaceFile = {
+    id: 888,
+    name: 'old.vae',
+    modelVersionId: 10,
+    type: 'VAE',
+    modelVersion: { flags: 0 },
+  };
+  const lockedReplaceFile = {
+    ...replaceFile,
+    modelVersion: { flags: ModelVersionFlag.WeightsLocked },
+  };
 
   const findUniqueByFile = (files: Record<number, unknown>) =>
     mockDbRead.modelFile.findUnique.mockImplementation(({ where }: { where: { id: number } }) =>
@@ -232,6 +243,29 @@ describe('addLinkedComponent with replaceFileId (dedup / byte reclaim)', () => {
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       expect(mockMarkReplaced).not.toHaveBeenCalled();
     }
+  });
+
+  it("🔴 refuses the owner's replace while the edited version's weights are locked", async () => {
+    findUniqueByFile({ 555: ownFile, 888: { ...lockedReplaceFile } });
+
+    await expect(
+      addLinkedComponent({ ...baseInput, targetFileId: 555, replaceFileId: 888 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockMarkReplaced).not.toHaveBeenCalled();
+    expect(mockDbWrite.recommendedResource.create).not.toHaveBeenCalled();
+  });
+
+  it("does not refuse a moderator's replace on a locked version", async () => {
+    findUniqueByFile({ 555: ownFile, 888: { ...lockedReplaceFile } });
+
+    await addLinkedComponent({
+      ...baseInput,
+      isModerator: true,
+      targetFileId: 555,
+      replaceFileId: 888,
+    });
+
+    expect(mockMarkReplaced).toHaveBeenCalledWith({ fileId: 888, recommendedResourceId: 1 });
   });
 
   it('rejects a targetVersionId that does not match the targetFileId parent version', async () => {
