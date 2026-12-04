@@ -142,7 +142,6 @@ const IO_CALL_NAMES = new Set([
   'getUserSettings',
   'bustCache',
   'bustMvCache',
-  'invalidateManyImageExistence',
   // email
   'sendEmail',
 ]);

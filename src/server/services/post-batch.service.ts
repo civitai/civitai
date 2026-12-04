@@ -14,7 +14,14 @@ import { withPostScheduleLock } from '~/server/services/post-schedule-lock';
 import { logToAxiom } from '~/server/logging/client';
 import { trpcSlowLogThresholdMs } from '~/server/logging/trpc-slow-log';
 import { ModelStatus } from '~/shared/utils/prisma/enums';
-import { sysRedis, type RedisKeyTemplateSys } from '~/server/redis/client';
+import {
+  redis,
+  REDIS_KEYS,
+  sysRedis,
+  type RedisKeyTemplateCache,
+  type RedisKeyTemplateSys,
+} from '~/server/redis/client';
+import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
 import { getDailyPostLimit } from '~/server/services/usage-limit-config.service';
 import type { ScheduleBatchInput, ValidateBatchScheduleInput } from '~/server/schema/post.schema';
 import { addImageTechniques, addImageTools, deleteImages } from '~/server/services/image.service';
@@ -127,8 +134,9 @@ const IDEMPOTENCY_TTL_SECONDS = 60 * 60;
 /** How long a created post is recognised when an attempt to create it is repeated. */
 const RETRY_WINDOW_SECONDS = 6 * 60 * 60;
 
-const createdPostKey = (userId: number, clientKey: string) =>
-  `post-batch:created:${userId}:${clientKey}` as RedisKeyTemplateSys;
+// On the cache client: losing a marker early only means a retry is matched by its first upload.
+const createdPostKey = (userId: number, clientKey: string): RedisKeyTemplateCache =>
+  `${REDIS_KEYS.POST_BATCH.CREATED}:${userId}:${clientKey}`;
 
 /**
  * The posts in `posts` that an earlier attempt already created, by index. A call can outlive the
@@ -147,9 +155,16 @@ async function findAlreadyCreated(
 ): Promise<Map<number, { postId: number; publishedAt: Date }>> {
   const found = new Map<number, { postId: number; publishedAt: Date }>();
 
+  // A cache that cannot answer counts as no marker: the first-upload match below still applies.
   const recorded = await Promise.all(
-    posts.map((post) =>
-      post.clientKey ? sysRedis.get(createdPostKey(user.id, post.clientKey)) : null
+    posts.map(({ clientKey }) =>
+      clientKey
+        ? clusterCacheGuard.readOr(
+            'post-batch.findAlreadyCreated',
+            () => redis.get(createdPostKey(user.id, clientKey)),
+            null
+          )
+        : null
     )
   );
   const keyedIds = new Map<number, number>();
@@ -302,7 +317,7 @@ async function runScheduleBatch({
       steps.created++;
       created.push({ postId, publishedAt: post.publishedAt.toISOString() });
       if (post.clientKey)
-        await sysRedis
+        await redis
           .set(createdPostKey(user.id, post.clientKey), String(postId), {
             EX: RETRY_WINDOW_SECONDS,
           })

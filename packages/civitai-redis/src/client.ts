@@ -2571,7 +2571,6 @@ export const REDIS_SYS_KEYS = {
   },
   DOWNLOAD: {
     LIMITS: 'download:limits',
-    COUNT: 'download:count',
   },
   GENERATION: {
     LIMITS: 'generation:limits',
@@ -2988,9 +2987,6 @@ export const REDIS_SYS_KEYS = {
      */
     REGION_WARNING: 'system:content:region-warning',
   },
-  CACHES: {
-    IMAGE_EXISTS: 'feed:image:exists',
-  },
   WEBHOOKS: {
     MODEL_FILE_SCAN_PROCESSED: 'webhooks:model-file-scan:processed',
     // Civitai AIR checkouts already sent to AIR — `webhooks:stripe:air-notified:${checkoutSessionId}`.
@@ -3042,6 +3038,14 @@ export const REDIS_SYS_KEYS = {
 const REDIS_KEYS_UNPREFIXED = {
   POST_INTENT: {
     RATE_LIMIT: 'post-intent:rate-limit',
+  },
+  POST_BATCH: {
+    /**
+     * `<prefix>:<userId>:<clientKey>` → the id of the post a scheduled-batch attempt created, EX 6h,
+     * so a retry of that attempt gets the post back. Losing it early falls back to matching the
+     * post's first upload (post-batch.service.ts `findAlreadyCreated`).
+     */
+    CREATED: 'post-batch:created',
   },
   STICKER_AUTO_TRACK: {
     // Suffix `:<userId>:<UTC day>`.
@@ -3214,6 +3218,10 @@ const REDIS_KEYS_UNPREFIXED = {
     DEV_TUNNEL_USER: 'system:blocks:dev-tunnel',
   },
   DOWNLOAD: {
+    /**
+     * `<prefix>:<userKey>`: the download limiter's per-user count, EX 1h. Seeded from
+     * `fetchDownloadCount` on a miss, then INCRBY per counted download (rate-limiting.ts).
+     */
     COUNT: 'download:count',
     /*
       Use: requests for one file by one user in the last day, so repeats of a file (a resumed

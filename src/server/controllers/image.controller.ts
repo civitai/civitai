@@ -35,7 +35,6 @@ import {
   getAllImagesIndex,
   getImagesForModelVersionCache,
   getPostDetailByImageId,
-  invalidateManyImageExistence,
   queueImageSearchIndexUpdate,
   setVideoThumbnail,
   updateImageAcceptableMinor,
@@ -362,7 +361,6 @@ export const setTosViolationHandler = async ({
 
     await clearReviewFlagsOnBlock([id]);
     await keepPendingAppealFlags([id]);
-    await invalidateManyImageExistence([id]);
     await refreshProfilePicturesForImages([id]);
 
     // A moderator block outranks an account-deletion grace block; leaving the grace breadcrumbs on

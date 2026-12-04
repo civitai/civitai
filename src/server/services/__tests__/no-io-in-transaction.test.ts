@@ -194,12 +194,12 @@ ruleTester.run('no-io-in-transaction', rule, {
         { messageId: 'ioInTx', data: { name: 'bustUserSettings' } },
       ],
     },
-    // The live shape from bountyEntry.service.ts (`deleteBountyEntry`): a tx.*
-    // call and a Redis call in one array. Both arms in one fixture — the tx.*
+    // A tx.* call and a Redis call in one array (the shape `deleteBountyEntry` in
+    // bountyEntry.service.ts once had). Both arms in one fixture — the tx.*
     // operand must stay unreported while its neighbour is reported.
     {
-      code: `async function f(){ await db.$transaction(async (tx) => { await Promise.all([tx.image.deleteMany({}), invalidateManyImageExistence(ids)]); }); }`,
-      errors: [{ messageId: 'ioInTx', data: { name: 'invalidateManyImageExistence' } }],
+      code: `async function f(){ await db.$transaction(async (tx) => { await Promise.all([tx.image.deleteMany({}), bustCache(ids)]); }); }`,
+      errors: [{ messageId: 'ioInTx', data: { name: 'bustCache' } }],
     },
     // The other three combinators. `race`/`any` still start every operand inside
     // the transaction — settling early does not cancel the losers.

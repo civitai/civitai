@@ -8,7 +8,7 @@ import {
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
-import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { getFileForModelVersion } from '~/server/services/file.service';
 import { bustUserDownloadsCache } from '~/server/services/user.service';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
@@ -48,7 +48,9 @@ const schema = z.object({
 });
 
 const downloadLimiter = createLimiter({
-  counterKey: REDIS_SYS_KEYS.DOWNLOAD.COUNT,
+  // The count is recomputed from fetchCount on a miss, so it is a cache.
+  counterStore: 'cache',
+  counterKey: REDIS_KEYS.DOWNLOAD.COUNT,
   limitKey: REDIS_SYS_KEYS.DOWNLOAD.LIMITS,
   // Extracted to ~/server/utils/download-count so the key-shape validation that
   // makes this query safe to build has a test of its own.
