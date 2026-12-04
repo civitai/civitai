@@ -61,6 +61,10 @@ export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
 const FIRST_TARGET_DEFAULT = 50;
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
+/** The roster's sorts: the two boards, and distinct ornaments owned. */
+export type TreeFarmRosterSort = 'owned' | TreeFarmBoard;
+const ROSTER_STATS = ['owned', 'ornaments', 'trees'] as const;
+const ROSTER_PAGE_MAX = 48;
 
 const BOARD_TTL_S = 10 * 60;
 const BOARD_LIMIT = 100;
@@ -71,6 +75,7 @@ export function boardKeys() {
   return {
     ornaments: `${root}:ornaments` as const,
     trees: `${root}:trees` as const,
+    owned: `${root}:owned` as const,
     goal: `${root}:goal` as const,
   };
 }
@@ -156,6 +161,42 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
   GROUP BY p."placerId"
 `;
 
+/**
+ * Ornaments kept off every player's shelf and owned count: withheld from the shop, or rated off the
+ * trees, as getShowcaseOrnaments hides them.
+ */
+async function hiddenOrnamentIds(ids: number[]) {
+  if (!ids.length) return [];
+  const [cosmetics, withheld] = await Promise.all([
+    cosmeticCache.fetch(ids, { bypassLocal: true }),
+    getWithheldCosmeticIds(ids),
+  ]);
+  return ids.filter(
+    (id) =>
+      withheld.has(id) || Flags.intersects(cosmetics[id]?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK)
+  );
+}
+
+const ornamentIdsSql = () => Prisma.sql`
+  SELECT c.id FROM "Cosmetic" c WHERE c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+`;
+
+/**
+ * Per player: the distinct Tree Farm ornaments they hold, from any source. UserCosmetic has no
+ * cosmeticId index, so this scans it (about 1.8M rows in 2026-12); fine on the replica every 2
+ * minutes, and `tree-farm-boards-slow` says when it is not.
+ */
+export const ownedRowsSql = (hidden: number[]) => Prisma.sql`
+  SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
+  FROM "UserCosmetic" uc
+  JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+  JOIN "User" u ON u.id = uc."userId"
+  WHERE c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+    AND c.id <> ALL(${hidden}::int[])
+    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+  GROUP BY uc."userId"
+`;
+
 async function readCounts() {
   // Replica lag is fine for a rebuilt board.
   return dbRead.$transaction(
@@ -163,7 +204,11 @@ async function readCounts() {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
       const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql());
       const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(await keptOffOrnamentIds(tx)));
-      return { treesShipped: goal?.shipped ?? 0, rows };
+      const ornamentIds = (await tx.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
+      const owned = await tx.$queryRaw<{ userId: number; owned: number }[]>(
+        ownedRowsSql(await hiddenOrnamentIds(ornamentIds))
+      );
+      return { treesShipped: goal?.shipped ?? 0, rows, owned };
     },
     { timeout: 60_000 }
   );
@@ -182,8 +227,16 @@ async function writeBoard(key: string, members: { score: number; value: string }
   await multi.exec();
 }
 
-async function writeBoards(rows: BoardRow[], treesShipped: number) {
+async function writeBoards(
+  rows: BoardRow[],
+  owned: { userId: number; owned: number }[],
+  treesShipped: number
+) {
   const keys = boardKeys();
+  await writeBoard(
+    keys.owned,
+    owned.map((row) => ({ score: row.owned, value: String(row.userId) }))
+  );
   await writeBoard(
     keys.ornaments,
     rows.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
@@ -397,8 +450,8 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   if (!(await gates.machineryOn())) return { skipped: 'machinery off' };
 
   const started = Date.now();
-  const { treesShipped, rows } = await readCounts();
-  await writeBoards(rows, treesShipped);
+  const { treesShipped, rows, owned } = await readCounts();
+  await writeBoards(rows, owned, treesShipped);
   const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
@@ -468,6 +521,123 @@ export async function getTreeFarmLeaderboard({
       };
     }),
   };
+}
+
+/**
+ * One page of the roster: every player on the `sort` board, best first, each with their showcase
+ * ornament, their three counts and the ornaments they hold. Redis boards from the job, plus the
+ * users' own rows (by userId, the UserCosmetic key) for the shelf.
+ */
+export async function getTreeFarmRoster({
+  sort,
+  cursor = 0,
+  limit = 24,
+  onDegraded,
+}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number } & Degraded) {
+  const keys = boardKeys();
+  const take = Math.min(Math.max(limit, 1), ROSTER_PAGE_MAX);
+  const page = await readOrEmpty(
+    'tree-farm-roster-read',
+    {
+      entries: [] as { score: number; value: string }[],
+      total: 0,
+      above: 0,
+      stats: ROSTER_STATS.map(() => [] as (number | null)[]),
+      updatedAt: null as Date | null,
+    },
+    async () => {
+      const [entries, total, goal] = await Promise.all([
+        redis.zRangeWithScores(keys[sort], cursor, cursor + take - 1, { REV: true }),
+        redis.zCard(keys[sort]),
+        redis.get(keys.goal),
+      ]);
+      const members = entries.map((entry) => entry.value);
+      const [above, ...stats] = await Promise.all([
+        entries.length ? redis.zCount(keys[sort], `(${entries[0].score}`, '+inf') : 0,
+        ...ROSTER_STATS.map((stat) =>
+          members.length ? redis.zmScore(keys[stat], members) : Promise.resolve([])
+        ),
+      ]);
+      return {
+        entries,
+        total,
+        above,
+        stats,
+        updatedAt: goal ? (new Date(JSON.parse(goal).updatedAt) as Date | null) : null,
+      };
+    },
+    { onDegraded }
+  );
+  if (!page.updatedAt) onDegraded?.();
+
+  const userIds = page.entries.map((entry) => Number(entry.value));
+  const [userMap, showcase, shelves] = await Promise.all([
+    readOrEmpty(
+      'tree-farm-roster-users',
+      new Map() as Awaited<ReturnType<typeof getEventUserMap>>,
+      () => getEventUserMap(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-roster-showcase',
+      new Map() as Awaited<ReturnType<typeof getShowcaseOrnaments>>,
+      () => getShowcaseOrnaments(userIds),
+      { onDegraded }
+    ),
+    readOrEmpty(
+      'tree-farm-roster-shelves',
+      new Map() as Awaited<ReturnType<typeof getOwnedOrnaments>>,
+      () => getOwnedOrnaments(userIds),
+      { onDegraded }
+    ),
+  ]);
+  const [owned, ornaments, trees] = page.stats;
+  // Competition rank, continued from the players above this page.
+  let rank = page.above;
+  const next = cursor + page.entries.length;
+  return {
+    updatedAt: page.updatedAt,
+    total: page.total,
+    nextCursor: next < page.total ? next : null,
+    items: page.entries.map((entry, index) => {
+      if (index === 0 || entry.score !== page.entries[index - 1].score)
+        rank = page.above + index + 1;
+      const userId = Number(entry.value);
+      return {
+        rank,
+        userId,
+        user: userMap.get(userId) ?? null,
+        showcase: showcase.get(userId) ?? null,
+        owned: owned[index] ?? 0,
+        ornaments: ornaments[index] ?? 0,
+        trees: trees[index] ?? 0,
+        shelf: shelves.get(userId) ?? [],
+      };
+    }),
+  };
+}
+
+/** Each user's Tree Farm ornaments, oldest first, without the ones every shelf hides. */
+export async function getOwnedOrnaments(userIds: number[]) {
+  const shelves = new Map<number, TreeFarmShowcaseOrnament[]>();
+  if (!userIds.length) return shelves;
+  const rows = await dbRead.$queryRaw<
+    { userId: number; cosmeticId: number; name: string; url: string | null }[]
+  >`
+    SELECT uc."userId", c.id AS "cosmeticId", c.name, c.data ->> 'url' AS url
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ANY(${userIds}::int[])
+      AND c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+    GROUP BY uc."userId", c.id
+    ORDER BY uc."userId", min(uc."obtainedAt"), c.id
+  `;
+  const hidden = new Set(await hiddenOrnamentIds([...new Set(rows.map((r) => r.cosmeticId))]));
+  for (const { userId, cosmeticId, name, url } of rows) {
+    if (!url || hidden.has(cosmeticId)) continue;
+    shelves.set(userId, [...(shelves.get(userId) ?? []), { cosmeticId, name, url }]);
+  }
+  return shelves;
 }
 
 /** Each user's picked showcase ornament that they still hold. */

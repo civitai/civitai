@@ -7,6 +7,7 @@ import {
   getMyTreeFarmRanks,
   getTreeFarmGoal,
   getTreeFarmLeaderboard,
+  getTreeFarmRoster,
   setTreeFarmMilestoneTarget,
   TREE_FARM_RUNG_IDS,
 } from '~/server/events/tree-farm/boards.service';
@@ -61,6 +62,21 @@ export const treeFarmBoardProcedures = {
     .query(async ({ ctx, input }) => {
       await assertReadable(ctx);
       return getTreeFarmLeaderboard({ ...input, onDegraded: () => skipEdgeCache(ctx) });
+    }),
+  // The celebration roster: every player, sorted by one of their three counts. Same for every viewer.
+  getRoster: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(
+      z.object({
+        sort: z.enum(['owned', 'ornaments', 'trees']),
+        cursor: z.number().int().min(0).max(10_000).default(0),
+        limit: z.number().int().min(1).max(48).default(24),
+      })
+    )
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(async ({ ctx, input }) => {
+      await assertReadable(ctx);
+      return getTreeFarmRoster({ ...input, onDegraded: () => skipEdgeCache(ctx) });
     }),
   getMyRanks: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

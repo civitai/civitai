@@ -6,6 +6,8 @@ import { NsfwLevel } from '~/server/common/enums';
 import {
   getMyTreeFarmRanks,
   getTreeFarmLeaderboard,
+  getOwnedOrnaments,
+  getTreeFarmRoster,
   refreshTreeFarmBoards,
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
@@ -40,12 +42,15 @@ const SCHEMA = `
     id serial PRIMARY KEY, surface text NOT NULL, "targetType" text NOT NULL, "targetId" int NOT NULL,
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
   );
+  CREATE TYPE "CosmeticType" AS ENUM ('Badge', 'Sticker');
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type "CosmeticType" NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "UserCosmetic" (
     "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
+    "obtainedAt" timestamp(3) NOT NULL DEFAULT now(),
     PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
@@ -118,6 +123,10 @@ function installFakeBoardRedis() {
   });
   r.zRangeWithScores.mockImplementation(async (key: string, start: number, stop: number) =>
     sorted(key).slice(start, stop + 1)
+  );
+  r.zCard.mockImplementation(async (key: string) => zsets.get(key)?.size ?? 0);
+  r.zmScore.mockImplementation(async (key: string, members: string[]) =>
+    members.map((m) => zsets.get(key)?.get(m) ?? null)
   );
   r.zScore.mockImplementation(
     async (key: string, value: string) => zsets.get(key)?.get(value) ?? null
@@ -311,5 +320,82 @@ describe('board reads', () => {
     const onDegraded = vi.fn();
     expect((await getTreeFarmLeaderboard({ board: 'ornaments', onDegraded })).rows).toEqual([]);
     expect(onDegraded).toHaveBeenCalled();
+  });
+});
+
+describe('the roster', () => {
+  const [O1, O2, RATED, O4] = [91, 92, 93, 94];
+  const ornament = (id: number) => ({
+    id,
+    name: `o${id}`,
+    type: 'Sticker',
+    data: { event: EVENT, ornament: true, url: `o${id}.png` },
+    source: 'Event',
+    flags: id === RATED ? CosmeticFlag.SfwPlacementsOnly : 0,
+  });
+  const roster = async (sort: 'owned' | 'ornaments' | 'trees', cursor?: number, limit?: number) => {
+    const page = await getTreeFarmRoster({ sort, cursor, limit });
+    return {
+      ...page,
+      items: page.items.map(({ rank, userId, owned, ornaments, trees }) => ({
+        rank,
+        userId,
+        stats: [owned, ornaments, trees],
+      })),
+    };
+  };
+
+  beforeEach(async () => {
+    for (const id of [O1, O2, RATED, O4])
+      await h.pg.query(
+        `INSERT INTO "Cosmetic" (id, name, type, source, data) VALUES ($1, $2, 'Sticker', 'Event', $3)`,
+        [id, `o${id}`, JSON.stringify(ornament(id).data)]
+      );
+    // User 1 holds O2 twice (two claim keys): one ornament. A rated one is never counted or shown.
+    await h.pg.exec(`
+      INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "claimKey", "obtainedAt") VALUES
+        (1, ${O1}, 'claimed', '2026-12-10'), (1, ${O2}, 'claimed', '2026-12-11'),
+        (1, ${O2}, 'box', '2026-12-12'),
+        (2, ${O4}, 'claimed', '2026-12-10'), (2, ${O1}, 'claimed', '2026-12-11'),
+        (2, ${O2}, 'claimed', '2026-12-12'), (2, ${RATED}, 'claimed', '2026-12-13')
+    `);
+    dbMock.dbRead.cosmetic.findMany.mockResolvedValue([O1, O2, RATED, O4].map(ornament) as never);
+    dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([] as never);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+  });
+
+  it('sorts by ornaments owned, with every count', async () => {
+    const page = await roster('owned');
+    expect(page.items.map((i) => [i.rank, i.userId, i.stats])).toEqual([
+      [1, 2, [3, 3, 1]],
+      [2, 1, [2, 3, 1]],
+    ]);
+    expect([page.total, page.nextCursor]).toEqual([2, null]);
+  });
+
+  // Alone: inside the roster read, the user lookup this schema cannot serve drops the shared
+  // harness connection under the shelf query, at random.
+  it("lists each player's ornaments oldest first, without a rated one", async () => {
+    const shelves = await getOwnedOrnaments([1, 2, 3]);
+    expect([1, 2, 3].map((id) => shelves.get(id)?.map((o) => o.cosmeticId))).toEqual([
+      [O1, O2],
+      [O4, O1, O2],
+      undefined,
+    ]);
+  });
+
+  it('sorts by ornaments placed, counting a player who owns none as 0', async () => {
+    expect((await roster('ornaments')).items.map((i) => [i.rank, i.userId, i.stats])).toEqual([
+      [1, 2, [3, 3, 1]],
+      [1, 1, [2, 3, 1]],
+      [3, 3, [0, 1, 1]],
+    ]);
+  });
+
+  it('ranks a later page from the players above it', async () => {
+    const page = await roster('ornaments', 1, 1);
+    expect(page.items.map((i) => [i.rank, i.userId])).toEqual([[1, 1]]);
+    expect(page.nextCursor).toBe(2);
+    expect((await roster('ornaments', 2, 1)).nextCursor).toBeNull();
   });
 });

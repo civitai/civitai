@@ -57,6 +57,14 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 | `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
 | `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
 
+## Celebration roster
+
+`treeFarm.getRoster` pages every player, sorted by ornaments owned, ornaments placed or trees helped
+ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
+The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
+Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
+left out of the count and the shelf. Players excluded from leaderboards are not listed.
+
 ## Community goal milestones
 
 A ladder of claimable cosmetics (`TREE_FARM_MILESTONES` in `boards.service.ts`), unlocked in order as
