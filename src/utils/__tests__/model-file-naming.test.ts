@@ -657,6 +657,23 @@ describe('servedModelFileName', () => {
     );
   });
 
+  it("gives each file on a neutral model's version its own name", () => {
+    const full = { id: 1, name: 'a.safetensors', type: 'Model', metadata: { size: 'full' } };
+    const pruned = { id: 2, name: 'b.safetensors', type: 'Model', metadata: { size: 'pruned' } };
+    const plain = { id: 3, name: 'c.safetensors', type: 'Model', metadata: {} };
+    const config = { id: 4, name: 'c.yaml', type: 'Config', metadata: {} };
+    const versionFiles = [full, pruned, plain, config];
+    const names = versionFiles.map((file) =>
+      servedModelFileName({ ...naming, file, versionFiles }, served({ neutral: true }))
+    );
+    expect(names).toEqual([
+      'LoRA_full.safetensors',
+      'LoRA_pruned.safetensors',
+      'LoRA_3.safetensors',
+      'LoRA Config.yaml',
+    ]);
+  });
+
   it("drops a neutral file's extension when the stored one is not plain", () => {
     const spoofed = { ...naming, file: { ...naming.file, name: 'x.safe"ten‮sors%0d' } };
     expect(servedModelFileName(spoofed, served({ neutral: true }))).toBe('LoRA');

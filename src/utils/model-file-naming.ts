@@ -328,6 +328,34 @@ export function sanitizeOverrideName(value: string | null | undefined, storedNam
 }
 
 /**
+ * A neutral model's file named by its type alone, unique among the files it sits beside: a name
+ * another file on the version shares takes the file's variant suffix, or else its id.
+ */
+function neutralVersionFileName({
+  model,
+  file,
+  versionFiles,
+}: Parameters<typeof resolveModelFileName>[0]) {
+  const typeName = getDisplayName(model.type);
+  const named = (f: NameableFile) => neutralFileName(f.name, f.type, typeName);
+  const isFile = (f: NameableFile) => f === file || (file.id != null && f.id === file.id);
+  const others = (versionFiles ?? []).filter((f) => !isFile(f));
+  const name = named(file);
+  const taken = (candidate: string, peers: NameableFile[], nameOf: (f: NameableFile) => string) =>
+    peers.some((f) => fileNameKey(nameOf(f)) === fileNameKey(candidate));
+  if (!taken(name, others, named)) return name;
+
+  const clashing = others.filter((f) => fileNameKey(named(f)) === fileNameKey(name));
+  const withSuffix = (f: NameableFile) => {
+    const suffix = variantSuffix(f);
+    return suffix ? insertBeforeExtension(named(f), suffix) : named(f);
+  };
+  const suffixed = withSuffix(file);
+  if (suffixed !== name && !taken(suffixed, clashing, withSuffix)) return suffixed;
+  return file.id != null ? insertBeforeExtension(name, String(file.id)) : name;
+}
+
+/**
  * `resolveModelFileName` for a reader `served` names models for: a neutral model's file is named
  * by its type alone, as `neutralVersionText` names it. A model served under its .com face drops the
  * override: the file keeps its uploaded name, and a generic or trainer-blob name is built against
@@ -337,10 +365,7 @@ export function servedModelFileName(
   { modelId, ...naming }: Parameters<typeof resolveModelFileName>[0] & { modelId: number },
   served: ServedModelNames
 ) {
-  if (served.neutral.has(modelId))
-    return headerSafeName(
-      neutralFileName(naming.file.name, naming.file.type, getDisplayName(naming.model.type))
-    );
+  if (served.neutral.has(modelId)) return headerSafeName(neutralVersionFileName(naming));
   const name = served.models.get(modelId);
   if (!name) return resolveModelFileName(naming);
   const unOverridden = <F extends NameableFile>(f: F): F => ({ ...f, overrideName: null });
