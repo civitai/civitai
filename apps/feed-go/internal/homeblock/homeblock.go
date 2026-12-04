@@ -45,6 +45,12 @@ type Deps struct {
 	Prefix string
 	// Now is the clock the system-metadata entry's freshness is read against (nil: clock.Now).
 	Now func() time.Time
+	// ServeUserCollections is FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS (default off): a user's own
+	// Collection block whose collection getCollectionBlockAudience finds `shared` without the viewer
+	// (Public, or Unlisted and owned by the block's owner) is answered from the shared entry, the
+	// collection read from the replica. Off, every user's own Collection block is the
+	// `home-block-collection-audience` hand-back, as before.
+	ServeUserCollections bool
 }
 
 // Request is one parsed call.
@@ -176,15 +182,21 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 //   - a clone's metadata (resolveSource): `home-block-source-miss`, `home-block-source-stale`,
 //     `home-block-source-failed`, `home-block-source-decode`;
 //   - `home-block-metadata`: a metadata that is not an object (Node reads a row's null as `{}`);
-//   - `home-block-gated`: a `featureFlag` member (any value: isHomeBlockGated tests `!== undefined`) or
-//     an Event block: canViewHomeBlock decides per viewer, and the controller keeps it off the edge;
+//   - `home-block-event`: an Event block (its access is the event's own, getEventAccess, not ported);
+//   - `home-block-gated`: a `featureFlag` member (any value: isHomeBlockGated tests `!== undefined`):
+//     canViewHomeBlock decides it per viewer through Flipt and the controller keeps the answer off the
+//     edge, so it is handed back for every viewer, signed in or not;
 //   - `home-block-announcement` (the controller keeps it off the edge), `home-block-cosmetic-shop` (its
 //     entry is a section, read with a rotation and never measured a hit), `home-block-type` (Social has
 //     no identifier, and any other type is unknown here);
-//   - `home-block-collection-audience`: a Collection block neither owned by the system user nor a clone
-//     of a system block. Only blockUserId -1 (a system block, or `fromSystem`) is `shared` whatever the
-//     viewer without a read (getCollectionBlockAudience); a user's own block reads the collection, and
-//     can be answered for one viewer only;
+//   - a user's own Collection block (getCollectionBlockAudience, blockUserId the row's owner; a system
+//     block or a clone of one, blockUserId -1, is `shared` without a read): with ServeUserCollections
+//     on, the collection's `read` and owner are read from the replica, and `shared` (Public, or
+//     Unlisted owned by the block's owner) is answered from the shared entry; handed back:
+//     `home-block-collection-audience` (the switch off), `home-block-collection-miss` (no row on the
+//     replica: Node asks the primary), `home-block-collection-failed`, `home-block-collection-viewer`
+//     (the audience depends on the viewer: Node reads their permissions, then builds the block for them
+//     alone or answers NOT_FOUND);
 //   - `home-block-identifier`: no identifier, or one this service does not spell as Node's String() does;
 //   - `home-block-cache-failed` (Node reads a failed read as a miss and builds the block),
 //     `home-block-cache-miss` (Node builds and writes the entry: never done here),
@@ -213,10 +225,20 @@ func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 	} else if metadata, err = rowMetadata(r.metadata); err != nil {
 		return nil, err
 	}
-	if _, flagged := metadata.Get("featureFlag"); flagged || r.typ == "Event" {
+	if r.typ == "Event" {
+		return nil, fallback.New("home-block-event")
+	}
+	if _, flagged := metadata.Get("featureFlag"); flagged {
 		return nil, fallback.New("home-block-gated")
 	}
-	identifier, err := blockIdentifier(r, metadata, fromSystem)
+	shared := fromSystem || r.userID == -1
+	if r.typ == "Collection" && !shared {
+		if err := d.collectionShared(ctx, r, metadata); err != nil {
+			return nil, err
+		}
+		shared = true
+	}
+	identifier, err := blockIdentifier(r, metadata, shared)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +269,63 @@ func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 		"userId", float64(r.userID),
 		"sourceId", sourceID,
 	)))
+}
+
+// sqlCollection is getCollectionBlockAudience's read (`dbRead.collection.findUnique`, select read and
+// userId), on the replica.
+const sqlCollection = `SELECT "read"::text, "userId" FROM "Collection" WHERE "id" = $1`
+
+// collectionShared is getCollectionBlockAudience for a user's own Collection block, or the hand-back
+// (see Serve): nil when the audience is `shared` whoever the viewer is.
+func (d *Deps) collectionShared(ctx context.Context, r homeBlockRow, metadata jspack.Obj) error {
+	if !d.ServeUserCollections {
+		return fallback.New("home-block-collection-audience")
+	}
+	id, err := collectionID(metadata)
+	if err != nil {
+		return err
+	}
+	if id > math.MaxInt32 {
+		return fallback.New("home-block-identifier")
+	}
+	rows, err := d.Replica.Query(ctx, sqlCollection, int(id))
+	if err != nil {
+		return fallback.Wrap("home-block-collection-failed", err)
+	}
+	defer rows.Close()
+	var read string
+	var owner int
+	found := false
+	if rows.Next() {
+		if err := rows.Scan(&read, &owner); err != nil {
+			return fallback.Wrap("home-block-collection-failed", err)
+		}
+		found = true
+	}
+	if err := rows.Err(); err != nil {
+		return fallback.Wrap("home-block-collection-failed", err)
+	}
+	if !found {
+		return fallback.New("home-block-collection-miss")
+	}
+	if read == "Public" || (read == "Unlisted" && owner == r.userID) {
+		return nil
+	}
+	return fallback.New("home-block-collection-viewer")
+}
+
+// collectionID is metadata.collection?.id when it is a positive integer within float64's exact range
+// (the audience's and the identifier's `!id`, spelled as String() spells it), else the
+// `home-block-identifier` hand-back.
+func collectionID(metadata jspack.Obj) (int64, error) {
+	collection, _ := metadata.Get("collection")
+	o, _ := collection.(jspack.Obj)
+	id, _ := o.Get("id")
+	n, isNum := id.(float64)
+	if !isNum || n != math.Trunc(n) || n < 1 || n > 1<<53 {
+		return 0, fallback.New("home-block-identifier")
+	}
+	return int64(n), nil
 }
 
 // keySystemMetadata is REDIS_KEYS.CACHES.HOME_BLOCKS_SYSTEM: getSystemBlockMetadata's fetchThroughCache
@@ -331,9 +410,9 @@ func rowMetadata(text *string) (jspack.Obj, error) {
 }
 
 // blockIdentifier is getHomeBlockIdentifier for the types this service answers (`sourceId ?? id`, or
-// the resolved collection id), after getCollectionBlockAudience's shared case for a Collection
-// (blockUserId: fromSystem ? -1 : the row's userId).
-func blockIdentifier(r homeBlockRow, metadata jspack.Obj, fromSystem bool) (string, error) {
+// the resolved collection id); shared is whether a Collection's audience is known `shared` (a system
+// block, a clone of one, or collectionShared).
+func blockIdentifier(r homeBlockRow, metadata jspack.Obj, shared bool) (string, error) {
 	switch r.typ {
 	case "Announcement":
 		return "", fallback.New("home-block-announcement")
@@ -347,19 +426,14 @@ func blockIdentifier(r homeBlockRow, metadata jspack.Obj, fromSystem bool) (stri
 	case "FeaturedModelVersion":
 		return featuredModelsKey, nil
 	case "Collection":
-		if !fromSystem && r.userID != -1 {
+		if !shared {
 			return "", fallback.New("home-block-collection-audience")
 		}
-		collection, _ := metadata.Get("collection")
-		o, _ := collection.(jspack.Obj)
-		id, _ := o.Get("id")
-		n, isNum := id.(float64)
-		// metadata.collection?.id, truthy (the audience's and the identifier's `!id`), spelled as String()
-		// spells it: a positive integer within float64's exact range only.
-		if !isNum || n != math.Trunc(n) || n < 1 || n > 1<<53 {
-			return "", fallback.New("home-block-identifier")
+		n, err := collectionID(metadata)
+		if err != nil {
+			return "", err
 		}
-		return strconv.FormatInt(int64(n), 10), nil
+		return strconv.FormatInt(n, 10), nil
 	}
 	return "", fallback.Newf("home-block-type", "%s", fallback.Token(r.typ))
 }
