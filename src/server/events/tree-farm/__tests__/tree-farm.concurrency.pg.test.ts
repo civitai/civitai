@@ -36,6 +36,8 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
 
 const { placeOrnament } = await import('~/server/events/tree-farm/tree-farm.service');
 const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
+const { createStickerPlacement } = await import('~/server/services/sticker-placement.service');
+const { SignalMessages } = await import('~/server/common/enums');
 const { TREE_CAPACITY, TREE_FARM_2026_EVENT: EVENT } = await import(
   '~/shared/constants/treefarm2026.constants'
 );
@@ -219,6 +221,48 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
       )
     ).toBe(TREE_CAPACITY);
     expect((await sql.query(`SELECT status FROM "EventTree"`)).rows[0].status).toBe('full');
+  });
+
+  it('keeps a committed hang when its live push throws', async () => {
+    const imageId = await treeWith(0, 0);
+
+    const placed = await placeOrnament({
+      placerId: 1,
+      imageId,
+      data: { ...pose, cosmeticId: ORNAMENT },
+      hasTrack: false,
+      onHung: () => {
+        throw new Error('signals down');
+      },
+    });
+
+    expect(placed).toMatchObject({ status: 'approved', ornaments: 1 });
+    expect(
+      await count(`SELECT count(*) AS n FROM "Placement" WHERE id = ${placed.placementId}`)
+    ).toBe(1);
+  });
+
+  it('pushes a hang placed through createStickerPlacement to the line, once', async () => {
+    const imageId = await treeWith(0, 0);
+    const sent = vi.fn<(url: string) => Promise<Response>>(
+      async () => new Response(null, { status: 200 })
+    );
+    vi.stubGlobal('fetch', sent);
+    try {
+      const place = () =>
+        createStickerPlacement({ placerId: 1, imageId, data: { ...pose, cosmeticId: ORNAMENT } });
+      await place();
+      // The same ornament again today is refused, and a refused hang pushes nothing.
+      await expect(place()).rejects.toThrow("You've already hung that ornament today");
+
+      await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(sent.mock.calls.map(([url]) => url)).toEqual([
+        expect.stringMatching(new RegExp(`/signals/${SignalMessages.TreeFarmHung}$`)),
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('lets one player hang one ornament once a day, even on two trees at once', async () => {
