@@ -504,6 +504,12 @@ const ROUTES: Record<string, RouteSpec> = {
     body: { body: WORKFLOW_BODY },
     scope: 'ai:write:budgeted',
   },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    load: () => import('~/pages/api/v1/blocks/generation-sources/persist'),
+    method: 'POST',
+    body: { workflowId: 'wf_1', imageIndex: 0 },
+    scope: 'ai:write:budgeted',
+  },
   'src/pages/api/v1/blocks/workflows/poll.ts': {
     load: () => import('~/pages/api/v1/blocks/workflows/poll'),
     method: 'POST',
@@ -6803,6 +6809,162 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
         'consent-lookup:{"userId":42,"appBlockId":"apb_claim"}',
         'hydrate:42',
       ],
+      ['ai:write:budgeted']
+    ),
+  },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    // Every admitted cell is a page token, never a delegate one, so the handler refuses it.
+    'no bearer': X(401, { error: 'Delegate block token required' }, false, [], [], null),
+    'wrong method, no bearer': X(405, { error: 'Method not allowed' }, false, [], [], null),
+    'non-JWT bearer (OAuth tokens off)': X(
+      401,
+      { error: 'Delegate block token required' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'runtime flag off, valid JWT': X(
+      401,
+      { error: 'Delegate block token required' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'bad JWT': X(401, { error: 'invalid block token' }, false, [], [], null),
+    revoked: X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'not approved': X(
+      403,
+      { error: 'app block is not approved', code: 'app_not_approved' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'revoked AND not approved': X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'missing scope': X(
+      403,
+      { error: 'missing required scope: ai:write:budgeted', code: 'insufficient_scope' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'token carries an unknown scope': X(
+      403,
+      { error: 'unknown scope: made:up:scope', code: 'context_binding' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'anonymous subject': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      [],
+      ['ai:write:budgeted']
+    ),
+    'ai:write:budgeted without a positive buzzBudget': X(
+      403,
+      { error: 'ai:write:budgeted requires positive buzzBudget claim', code: 'context_binding' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'rate limited': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'hub OAuth token': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_hubrow"}'],
+      ['ai:write:budgeted']
+    ),
+    'missing approval row': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'approval row read throws': X(
+      503,
+      { error: 'app block status unavailable' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent revoked for the route scope': X(
+      403,
+      { error: 'consent revoked for scope: ai:write:budgeted', code: 'consent_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent marker unavailable': X(
+      503,
+      {
+        error: 'permission state is temporarily unavailable — retry shortly',
+        code: 'permission_state_unavailable',
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent marker unavailable AND not approved': X(
+      503,
+      {
+        error: 'permission state is temporarily unavailable — retry shortly',
+        code: 'permission_state_unavailable',
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'dev token, no approval row': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'private-run token, row not approved': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
       ['ai:write:budgeted']
     ),
   },

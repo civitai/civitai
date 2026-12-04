@@ -169,6 +169,8 @@ export async function persistBlockGenerationSource(input: {
   ceiling: BlockOutputRules;
   /** The request budget; {@link GENERATION_SOURCE_DEADLINE_MS} unless a test shortens it. */
   budgetMs?: number;
+  /** The delegate agent client keeping this source, recorded on the row it writes. */
+  delegateClientId?: string;
 }): Promise<PersistedGenerationSource> {
   return withinGenerationSourceBudget(input.budgetMs, (budget) =>
     persistWithin({ ...input, ...budget })
@@ -210,6 +212,7 @@ async function persistWithin(input: {
   ceiling: BlockOutputRules;
   deadline: number;
   signal: AbortSignal;
+  delegateClientId?: string;
 }): Promise<PersistedGenerationSource> {
   // Ownership (the durable user + app + workflow row), the app tag, a FINISHED workflow, and the
   // host allowlist, in that order, before anything is fetched. Slots keep the indexes the app saw.
@@ -263,6 +266,7 @@ async function persistWithin(input: {
     height: output.height,
     deadline: input.deadline,
     signal: input.signal,
+    delegateClientId: input.delegateClientId,
   });
 }
 
@@ -283,6 +287,7 @@ async function keepGenerationSource(input: {
   height: number | null;
   deadline: number;
   signal: AbortSignal;
+  delegateClientId?: string;
 }): Promise<PersistedGenerationSource> {
   const { userId, appId, ref, deadline, signal } = input;
   const existing = await findBlockGenerationSourceImage({ userId, appId, ref });
@@ -303,6 +308,7 @@ async function keepGenerationSource(input: {
       appId,
       ref,
       signal,
+      delegateClientId: input.delegateClientId,
     });
     image = {
       imageId: written.imageId,

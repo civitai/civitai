@@ -230,6 +230,7 @@ func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 		"/api/trpc/model.getAll":                   "model-getall",
 		"/api/trpc/image.getInfinite":              "infinite",
 		"/api/trpc/homeBlock.getHomeBlock":         "home-block",
+		"/api/trpc/model.getResourceSelect":        "resource-select",
 		"/api/trpc/image.getInfinite,model.getAll": "",
 		"/api/trpc/model.getById":                  "",
 		"/api/trpc-go/image.getInfinite":           "",

@@ -14,6 +14,7 @@ import {
   CLIENT_CREDENTIALS_ONLY_SCOPES,
   readApiKeyScope,
   RUNNER_ONLY_SCOPES,
+  DELEGATE_ONLY_SCOPES,
   SESSION_EXCHANGE_ONLY_SCOPES,
   TokenScopePresets,
 } from '~/shared/constants/token-scope.constants';
@@ -30,6 +31,8 @@ export type BearerTokenOptions = {
   allowClientCredentialsOnly?: boolean;
   /** Accept a recipe-runner token. Only the runner mint passes this (guard `no-runner-mint-bearer-outside-mint`). */
   allowRunnerMint?: boolean;
+  /** Accept a delegate agent token. Only the delegate mint passes this (guard `no-delegate-mint-bearer-outside-mint`). */
+  allowDelegateMint?: boolean;
 };
 
 /**
@@ -136,6 +139,7 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     return null;
   }
   if (!options.allowRunnerMint && (tokenScope & RUNNER_ONLY_SCOPES) !== 0n) return null;
+  if (!options.allowDelegateMint && (tokenScope & DELEGATE_ONLY_SCOPES) !== 0n) return null;
   if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)
