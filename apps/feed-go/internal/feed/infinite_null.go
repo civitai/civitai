@@ -2,6 +2,10 @@ package feed
 
 import (
 	"errors"
+	"slices"
+	"strconv"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
 // The null reading of image.getInfinite (FEED_GO_INFINITE_NULL_PARITY, server.Server.InfiniteNullParity),
@@ -67,5 +71,66 @@ func NullRefusedPath(err error) (string, bool) {
 // decides by the domain cap. Read before ParseInfiniteWith: a refused null is the schema's 400 whatever
 // else the input holds.
 func InfiniteNullRefused(m map[string]any) (levelNull string, err error) {
-	return "", nil
+	// Key order, so the path named is the same whatever the map's order.
+	keys := mapKeys(m)
+	slices.Sort(keys)
+	for _, k := range keys {
+		v := m[k]
+		if !imagesSchema.Has(k) {
+			continue // stripped by zod, whatever its value
+		}
+		if path := nullPath(k, v); path != "" {
+			if levelKeys[k] {
+				if levelNull == "" || k == "browsingLevel" {
+					levelNull = k
+				}
+				continue
+			}
+			return "", nullRefusal{fallback.NewfSafe("input-invalid", "null", "a null the schema refuses"), path}
+		}
+	}
+	return levelNull, nil
+}
+
+// nullPath is the path of the first null in key k's value v the schema refuses ("" = none): v itself
+// (but on nullAcceptedKeys), an entry of a list key, or an entry of `hubExcludedSources` or its
+// required `type` / `targetId`. A value of another shape is left to the readers (any refusal of theirs
+// is the same 400; a null is the one they read as absent).
+func nullPath(k string, v any) string {
+	if v == nil {
+		if nullAcceptedKeys[k] {
+			return ""
+		}
+		return k
+	}
+	list, isList := v.([]any)
+	if !isList {
+		return ""
+	}
+	if k == "hubExcludedSources" {
+		for i, e := range list {
+			if e == nil {
+				return k + "." + strconv.Itoa(i)
+			}
+			entry, isObj := e.(map[string]any)
+			if !isObj {
+				continue
+			}
+			for _, f := range []string{"targetId", "type"} {
+				if fv, ok := entry[f]; ok && fv == nil {
+					return k + "." + strconv.Itoa(i) + "." + f
+				}
+			}
+		}
+		return ""
+	}
+	if !slices.Contains(nullRefusedLists, k) {
+		return ""
+	}
+	for i, e := range list {
+		if e == nil {
+			return k + "." + strconv.Itoa(i)
+		}
+	}
+	return ""
 }
