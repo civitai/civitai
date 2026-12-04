@@ -7,6 +7,7 @@ import { useSignalConnection, useSignalTopic } from '~/components/Signals/Signal
 import { SignalMessages } from '~/server/common/enums';
 import type { TreeFarmHungPush, TreeFarmLinePush } from '~/shared/utils/tree-farm-live';
 import { readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
@@ -70,6 +71,7 @@ export function useTreeFarmLive({
 }) {
   const queryClient = useQueryClient();
   const utils = trpc.useUtils();
+  const viewerId = useCurrentUser()?.id;
   // Latest callbacks without re-registering the signal handlers on every render.
   const callbacks = useRef({ onHung, onLine });
   callbacks.current = { onHung, onLine };
@@ -80,6 +82,10 @@ export function useTreeFarmLive({
     (raw: unknown) => {
       const push = readHungPush(raw, TREE_FARM_EVENT);
       if (!push) return;
+      // The viewer's own hang from another tab: only the tab that hung it ran the
+      // mutation, so this one still offers the ornament as ready to hang.
+      if (viewerId != null && push.placement.placerId === viewerId)
+        void utils.treeFarm.getMine.invalidate();
       const lineKey = getQueryKey(trpc.treeFarm.getLine);
       const onLine = queryClient
         .getQueriesData({ queryKey: lineKey, exact: false })
@@ -103,7 +109,7 @@ export function useTreeFarmLive({
       }
       callbacks.current.onHung?.(push);
     },
-    [queryClient]
+    [queryClient, utils, viewerId]
   );
 
   const handleLine = useCallback(
