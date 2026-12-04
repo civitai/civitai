@@ -270,7 +270,7 @@ describe('a placed sticker over a video', () => {
     expect(box().hasAttribute(DECORATION_HIT_ATTR)).toBe(true);
   });
 
-  test('a pending sticker is marked too: its approve and decline buttons are separate, unmarked controls', async () => {
+  test('a pending sticker is marked too, so its select-by-click box (crowded mode) is click-through in the strip; its approve and decline buttons are unmarked', async () => {
     const { box } = await render(path, 0, { ...placed, isPending: true, status: 'Pending' });
     expect(box().hasAttribute(DECORATION_HIT_ATTR)).toBe(true);
   });

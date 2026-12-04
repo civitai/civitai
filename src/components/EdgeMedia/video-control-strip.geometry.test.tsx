@@ -107,6 +107,29 @@ describe('decorations over a video control strip', () => {
     expect(underHat()).toBe(hit);
   });
 
+  test('a marked box that grows into the strip after mount (an image loading) lets the pointer through, with no pointer move', async () => {
+    await show({ guarded: true, videoBottomBelowHat: VIDEO_CONTROL_STRIP_PX + 80 });
+    const root = document.querySelector('[data-testid="video"]')!.parentElement!;
+    const video = root.querySelector('video')!.getBoundingClientRect();
+    const box = document.createElement('div');
+    box.setAttribute(DECORATION_HIT_ATTR, '');
+    Object.assign(box.style, {
+      position: 'fixed',
+      pointerEvents: 'auto',
+      left: `${video.left + 10}px`,
+      width: '40px',
+      top: `${video.bottom - 100}px`,
+      height: '0px',
+    });
+    root.append(box);
+    await settle();
+    box.style.height = '96px';
+    await settle();
+    expect(document.elementFromPoint(video.left + 30, video.bottom - 10)).toBe(
+      root.querySelector('video')
+    );
+  });
+
   test('a hat above the strip stays clickable', async () => {
     await show({ guarded: true, videoBottomBelowHat: VIDEO_CONTROL_STRIP_PX + 80 });
     expect(underHat()).toBe(document.querySelector(`[${DECORATION_HIT_ATTR}]`));

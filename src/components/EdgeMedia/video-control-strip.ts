@@ -38,10 +38,10 @@ export function passDecorationsThroughControlStrip(container: HTMLElement) {
 }
 
 /**
- * Keeps `passDecorationsThroughControlStrip` current for the element in `ref`: when it or its
- * contents resize or change, and (rAF-throttled) as the pointer moves, which catches a sticker
- * that moved on its own track. Touch has no hover, so pointerdown (capture) and the layout
- * observers cover a tap.
+ * Keeps `passDecorationsThroughControlStrip` current for the element in `ref`: when it, its
+ * contents or any decoration hit area resizes (a sticker's box grows when its image loads), and
+ * (rAF-throttled) as the pointer moves. Touch has no hover, so a tap is covered by the observers
+ * alone; a sticker gliding into the strip on a recorded track is not tracked frame by frame.
  */
 export function useVideoControlStrip(ref: RefObject<HTMLElement | null>, mounted = true) {
   // `mounted`: false while the caller renders nothing, so the effect re-runs once `ref` is attached.
@@ -56,7 +56,13 @@ export function useVideoControlStrip(ref: RefObject<HTMLElement | null>, mounted
     run();
     const resize = new ResizeObserver(run);
     resize.observe(container);
-    const mutation = new MutationObserver(run);
+    const watchHits = () =>
+      container.querySelectorAll(`[${DECORATION_HIT_ATTR}]`).forEach((hit) => resize.observe(hit));
+    watchHits();
+    const mutation = new MutationObserver(() => {
+      watchHits();
+      run();
+    });
     mutation.observe(container, { childList: true, subtree: true });
     container.addEventListener('pointermove', run, { passive: true });
     container.addEventListener('pointerdown', run, { passive: true, capture: true });
