@@ -400,6 +400,7 @@ describe('saveItemInCollections with an existing closed-contest membership', () 
           modelId: MODEL_ID,
           type: 'Model',
           userId: USER_ID,
+          ownerView: true,
           collections: [{ collectionId: OWN_COLLECTION_ID }],
           removeFromCollectionIds: [],
         },

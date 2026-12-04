@@ -126,6 +126,7 @@ function mixedSave(contestIds: number[], itemKey: 'imageId' | 'postId' = 'imageI
     input: {
       [itemKey]: 42,
       userId: SUBMITTER_ID,
+      ownerView: true,
       canAccessUserChallenges: true,
       collections: targets.map((c) => ({ collectionId: c.id })),
       removeFromCollectionIds: [],
@@ -225,7 +226,12 @@ describe('bulkSaveItems — submission notification', () => {
     mockDbWrite.collectionItem.count.mockResolvedValue(2);
     await expect(
       bulkSaveItems({
-        input: { collectionId: COLLECTION_ID, imageIds: [42], userId: SUBMITTER_ID },
+        input: {
+          collectionId: COLLECTION_ID,
+          imageIds: [42],
+          userId: SUBMITTER_ID,
+          ownerView: true,
+        },
         permissions: reviewPermissions(),
       })
     ).rejects.toThrow('maximum number');
@@ -241,7 +247,12 @@ describe('bulkSaveItems — submission notification', () => {
   it('accepts two distinct entries when a bulk request repeats an image', async () => {
     arrangeCollection({ metadata: { maxItemsPerUser: 2 } });
     await bulkSaveItems({
-      input: { collectionId: COLLECTION_ID, imageIds: [42, 42, 43], userId: SUBMITTER_ID },
+      input: {
+        collectionId: COLLECTION_ID,
+        imageIds: [42, 42, 43],
+        userId: SUBMITTER_ID,
+        ownerView: true,
+      },
       permissions: reviewPermissions(),
     });
     expect(mockDbWrite.collectionItem.createMany).toHaveBeenCalledWith({
