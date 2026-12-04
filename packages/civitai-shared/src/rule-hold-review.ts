@@ -107,10 +107,11 @@ const APPEAL_KEEPS_UNDER_BLOCK_RULE = [RULE_HOLD_REVIEW, ...KEPT_ABOVE_RULE_HOLD
 
 /**
  * Whether a lift of the "Image" row aliased `image` (an alias, or `"Image"`) leaves it under its
- * rule's Hold: it carries the keys of a rule whose current action is Hold, and the review being
- * cleared, if any, is not the Hold's own (unless `settlesAppeal`). A decision lifts only what it
- * reviewed, so clearing any other review, the CSAM review included, keeps the Hold. A rule since
- * deleted or edited away from Hold keeps nothing.
+ * rule's Hold: it carries the keys of a rule whose current action is Hold, or Block when the row is
+ * a Blocked row the rule did not block (for an appeal, also a live row under the Hold's own review
+ * or one above it), and the review being cleared, if any, is not the Hold's own (unless
+ * `settlesAppeal`). A decision lifts only what it reviewed, so clearing any other review, the CSAM
+ * review included, keeps the Hold. A rule since deleted, or edited to anything else, keeps nothing.
  */
 export function ruleHoldKeptSql(
   image: string,

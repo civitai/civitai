@@ -495,6 +495,44 @@ describe('handleUnblockImages and a rule-Blocked row sharing a pHash with a rest
   });
 });
 
+describe('handleUnblockImages when a follow-up of a committed lift rejects', () => {
+  it('still takes the restored pHash off the blocklist, then rethrows', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(queueComicsForPanelImages).mockRejectedValueOnce(new Error('comics queue down'));
+    mockFindMany.mockResolvedValue([
+      {
+        id: 7,
+        userId: 1,
+        postId: null,
+        pHash: 777777n,
+        nsfwLevel: 32,
+        blockedFor: 'moderated',
+        needsReview: null,
+      },
+    ] as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    let liftReads = 0;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (!/AS "keptBlocked"/.test(strings.join('?'))) return passthrough(strings, ...values);
+      liftReads++;
+      return Promise.resolve([{ id: 7, keptBlocked: false, ruleBlocked: false, ruleReason: null }]);
+    }) as never);
+    try {
+      await expect(
+        handleUnblockImages({ csamReview: true, ids: [7], moderatorId: 2 } as any)
+      ).rejects.toThrow('comics queue down');
+
+      expect(liftReads).toBe(1);
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.length).toBeGreaterThan(0);
+      expect(disables.some((sql) => sql.includes('777777'))).toBe(true);
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
 describe('handleUnblockImages over more than one chunk', () => {
   it('keeps a hash a rule-Blocked row in one chunk shares with a restored row in another', async () => {
     vi.clearAllMocks();
