@@ -277,6 +277,17 @@ describe('release', () => {
     expect(scripts).toEqual([RELEASE_SCRIPT]);
     expect(calls.eval).toEqual([[...budgetKeys(DEF.name, '2027-05-31'), '5']]);
   });
+
+  it('swallows a failed release: the budget expires with its day', async () => {
+    const { deps } = fakes({
+      evalScript: async () => {
+        throw new Error('redis down');
+      },
+    });
+    await expect(
+      defineV3Producer(DEF, deps).release({ day: '2027-05-31', spend: 5 })
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe('callbackOpen', () => {

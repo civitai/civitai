@@ -78,6 +78,7 @@ export function inV3Sample(producer: string, subjectKey: string, samplePercent: 
 }
 
 // Both keys share a hash tag, so the script runs on one cluster slot. 0 = reserved, 1 = row cap, 2 = spend cap.
+// Not takeClusterWindowCount: both caps are checked before either counter moves.
 export const RESERVE_SCRIPT = `
 local rows = tonumber(redis.call('GET', KEYS[1]) or '0')
 local spent = tonumber(redis.call('GET', KEYS[2]) or '0')
