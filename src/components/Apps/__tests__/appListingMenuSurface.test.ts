@@ -20,8 +20,8 @@ import {
  * 🔴 WHAT IT THEREFORE CANNOT SEE, stated rather than implied: it renders nothing. It
  * cannot tell you that the card's action row is 138px wide, that the menu trigger is
  * absent from the DOM, or that `useAppListingMenuGates` actually consults this module
- * — only that the policy says what it should and that both call sites spell a
- * surface. The rendered claims are made in `AppListingCard.browser.test.tsx` and
+ * — only that the policy says what it should, that the deleted hook stays deleted,
+ * and which modules render the menu. The rendered claims are made in `AppListingCard.browser.test.tsx` and
  * `AppListingDetailBody.browser.test.tsx`.
  */
 describe('the listing menu surface policy', () => {
@@ -133,9 +133,9 @@ describe('the listing menu surface policy', () => {
      * 🔴 A LEDGER, NOT A SPOT CHECK. The browser tests cover the two known call
      * sites; this is a claim about the SET. A third surface — a recents rail tile, a
      * modal header — that renders this menu without appearing here is the case those
-     * cannot see, and it is the case where the wrong default would do damage. The prop is required precisely so `tsc` stops such a call site, and
-     * this fails when the set GROWS or SHRINKS so the decision is re-made rather
-     * than inherited.
+     * cannot see, and it is the case where the wrong default would do damage. The
+     * prop is required precisely so `tsc` stops such a call site, and this fails when
+     * the set GROWS or SHRINKS so the decision is re-made rather than inherited.
      */
     it('exactly two modules render AppListingActionsMenu', () => {
       // 🔴 THE WHOLE OF `src`, NOT THIS DIRECTORY. A ledger scoped to the folder the
