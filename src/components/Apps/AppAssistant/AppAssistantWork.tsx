@@ -184,13 +184,31 @@ export function useAppWork({
     setProblem(null);
     setCreating(true);
     try {
-      if (deleteName) await d.sandboxes.remove.mutateAsync(deleteName);
+      // An EMPTY sandbox a seeded create left goes first; one already gone is done. Any other
+      // failure stops here, with Try again, rather than deciding past it.
+      const removeEmpty = async (name: string) => {
+        try {
+          await d.sandboxes.remove.mutateAsync(name);
+          return true;
+        } catch (error) {
+          if (error instanceof SandboxApiError && error.status === 404) return true;
+          fail(serverRefusal(null), name);
+          return false;
+        }
+      };
+      if (deleteName && !(await removeEmpty(deleteName))) return;
       const shown = { app: t.slug, version: t.version, state: t.state, notice: t.notice };
       const listed = await d.sandboxes.list.refetch();
       const list = listed.data;
       if (listed.isError || !list) return fail(serverRefusal(null));
       // (a) In the workspace: open it as it is, starting it if it is paused.
-      const existing = list.find((s) => s.app === t.slug);
+      let existing = list.find((s) => s.app === t.slug);
+      // A copy whose files never arrived is EMPTY, never the team's copy: it goes, and the
+      // decision carries on as if it had not been there.
+      if (existing?.state === 'seed_lost') {
+        if (!(await removeEmpty(existing.name))) return;
+        existing = undefined;
+      }
       if (existing) {
         setArrival({ ...shown, fresh: false });
         d.onOpened(existing, false);
@@ -208,7 +226,10 @@ export function useAppWork({
           setArrival({ ...shown, fresh: false });
           d.onOpened(sandbox, false);
         } catch (error) {
-          fail(seedProblem(error));
+          // A wake whose seeded create did not apply left an EMPTY sandbox: Try again deletes it.
+          const empty =
+            error instanceof SandboxSeedNotAppliedError ? error.sandbox?.name ?? null : null;
+          fail(seedProblem(error), empty);
         }
         return;
       }

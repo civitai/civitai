@@ -86,6 +86,7 @@ const m = vi.hoisted(() => ({
   sleepingListed: [] as Array<{ app: string }>,
   sleepingReadFails: 0,
   wakeFails: 0,
+  removeError: null as unknown,
 }));
 
 vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
@@ -176,6 +177,7 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
     suspend: { mutate: vi.fn(), isPending: false, error: null },
     remove: {
       mutateAsync: async (name: string) => {
+        if (m.removeError) throw m.removeError;
         m.removed.push(name);
         m.list = m.list.filter((s) => s.name !== name);
       },
@@ -295,6 +297,7 @@ beforeEach(async () => {
   m.sleepingListed = [];
   m.sleepingReadFails = 0;
   m.wakeFails = 0;
+  m.removeError = null;
   router.query = { fork: FORK_SLUG };
   router.pathname = '/apps/build';
   router.push.mockClear();
@@ -729,6 +732,27 @@ describe('"Work on this app": never a copy over a sleeping one (fresh reads, Try
     await userEvent.click(page.getByRole('button', { name: 'Try again' }));
     await expect.poll(() => m.seedCalls.length).toBe(2);
     expect(m.removed).toEqual(['sbx-work00000022']);
+  });
+
+  test('an EMPTY copy (seed_lost) in the list is deleted and the version loaded, never opened', async () => {
+    m.list = [sandbox('sbx-work00000024', { app: WORK_SLUG, state: 'seed_lost' })];
+    await mountWork();
+    await expect.poll(() => m.seedCalls).toEqual([{ app: WORK_SLUG, seed: WORK_SEED }]);
+    expect(m.removed).toEqual(['sbx-work00000024']);
+  });
+
+  test('an empty app already gone (404) by the time of Try again still lets it load', async () => {
+    m.seedResult = {
+      error: new SandboxSeedNotAppliedError(
+        sandbox('sbx-work00000025', { app: WORK_SLUG, state: 'starting' })
+      ),
+    };
+    m.removeError = new SandboxApiError('gone', 404, 'not_found');
+    await mountWork();
+    await expect.element(problemBox()).toBeInTheDocument();
+    m.seedResult = { sandbox: sandbox('sbx-work00000026', { app: WORK_SLUG }) };
+    await userEvent.click(page.getByRole('button', { name: 'Try again' }));
+    await expect.poll(() => m.seedCalls.length).toBe(2);
   });
 
   test('a fresh copy says which running app it paused', async () => {
