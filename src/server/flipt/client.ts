@@ -910,6 +910,18 @@ export enum FLIPT_FEATURE_FLAGS {
   // serves traffic.
   IMAGE_METRICS_ANON_GUARD = 'image-metrics-anon-guard',
 
+  // On, with `image-metrics-ssr-guard` also on: every ClickHouse query of a guarded `fill` image
+  // metrics read (the client's own image reads and the browser's fill-in, `image.getStats`) sends
+  // max_concurrent_queries_for_user=24, so ClickHouse refuses it once the login already runs 24
+  // queries on that server. Server renders and every other reader keep the login's profile cap.
+  // A refused read is served from the metrics cache, as any failed guarded read is. Off (and
+  // unknown, or a client that has not initialised): no setting is sent. Kill: disable.
+  //
+  // 🔴 BOOLEAN ONLY, global: evaluated with no entityId, at most once per 5s per process
+  // (`createCachedFlagGate`). The key must exist in flag state (enabled: false) before this code
+  // serves traffic.
+  IMAGE_METRICS_FILL_QUERY_CAP = 'image-metrics-fill-query-cap',
+
   // On, with CLICKHOUSE_DOWNLOADS_HOST and CLICKHOUSE_DOWNLOADS_USERNAME set: the user-downloads
   // cache lookup reads the dedicated downloads replica (`~/server/services/downloads-clickhouse`).
   // Kill: disable.

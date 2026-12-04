@@ -4519,7 +4519,7 @@ let _imageMetricServiceDedicated: MetricService | null = null;
 const getImageMetricService = () => {
   if (readsDedicatedImageMetricsClickhouse(clickhouseMetrics !== undefined))
     return (_imageMetricServiceDedicated ??= new MetricService(
-      withGuardedReadAbortSignal(clickhouseMetrics as IClickhouseClient),
+      withGuardedReadAbortSignal(clickhouseMetrics as IClickhouseClient, { sendsSettings: true }),
       redis as unknown as IRedisClient
     ));
   return (_imageMetricService ??= new MetricService(
