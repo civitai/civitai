@@ -15,7 +15,9 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import type { ResolveAttribution } from '~/utils/resolve-attribution';
 import type { NameableFile, NameableModel, NameableVersion } from '~/utils/model-file-naming';
-import { resolveModelFileName } from '~/utils/model-file-naming';
+import { resolveModelFileName, servedModelFileName } from '~/utils/model-file-naming';
+import { apiModelFaceSite } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { removeEmpty } from '~/utils/object-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
@@ -222,6 +224,7 @@ export const getFileForModelVersion = async ({
   direct,
   attribution,
   redCapable,
+  showSfwFace = false,
 }: {
   modelVersionId: number;
   type?: ModelFileType;
@@ -250,6 +253,8 @@ export const getFileForModelVersion = async ({
    * resolver for attribution only. Required so every caller names itself.
    */
   attribution: ResolveAttribution;
+  /** Whether the caller is served only safe levels: names the file by .com's face, as API v1 does. */
+  showSfwFace?: boolean;
   /** Whether the request's host serves mature content (`isRedCapableHost`). When false, a
    *  Training Data file rated above PG13 or not fully rated is not-found for anyone but its owner
    *  or a moderator. */
@@ -378,6 +383,7 @@ export const getFileForModelVersion = async ({
             noAuth,
             attribution,
             redCapable,
+            showSfwFace,
           })
         : undefined;
       // A storage failure stays uncacheable rather than reading as a missing file.
@@ -430,12 +436,15 @@ export const getFileForModelVersion = async ({
     versionFiles = (await readFiles({ modelVersionId })) as FileResult[];
   }
 
-  const filename = getDownloadFilename({
-    model: modelVersion.model,
-    modelVersion,
-    file,
-    versionFiles,
-  });
+  const served = await getServedModelNames(
+    [modelVersion.model.id],
+    apiModelFaceSite(showSfwFace),
+    showSfwFace
+  );
+  const filename = servedModelFileName(
+    { modelId: modelVersion.model.id, model: modelVersion.model, modelVersion, file, versionFiles },
+    served
+  );
   try {
     const { url, urlExpiryDate } = await resolveDownloadUrl(file.id, file.url, filename, {
       direct,

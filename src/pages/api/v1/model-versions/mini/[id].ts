@@ -35,7 +35,8 @@ import { getConsumerBlobId, shouldRefreshBlobUrl } from '~/shared/orchestrator/b
 import { getEpochJobAndFileName, getPrimaryFile } from '~/server/utils/model-helpers';
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { servedModelFileName } from '~/utils/model-file-naming';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type {
@@ -64,7 +65,7 @@ import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { apiModelFaceSite, servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable } from '~/shared/constants/model-version-flags.constants';
@@ -366,10 +367,13 @@ async function handler(
     !Flags.intersects(modelVersion.nsfwLevel, servedLevel)
   )
     return modelNotFound(res);
-  const modelName = resolveModelFace(
-    { name: modelVersion.modelName, sfwName: modelVersion.sfwName },
-    showsSfwFace(servedLevel)
-  ).name;
+  const showSfwFace = showsSfwFace(servedLevel);
+  const served = await getServedModelNames(
+    [modelVersion.modelId],
+    apiModelFaceSite(showSfwFace),
+    showSfwFace
+  );
+  const modelName = served.models.get(modelVersion.modelId) ?? modelVersion.modelName;
 
   const files = await dbWrite.$queryRaw<FileRow[]>`
     SELECT 
@@ -849,7 +853,12 @@ async function handler(
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
-    versionName: modelVersion.versionName,
+    versionName: servedVersionName(
+      served,
+      modelVersion.modelId,
+      modelVersion.id,
+      modelVersion.versionName
+    ),
     modelName,
     userId: modelVersion.modelUserId,
     baseModel: modelVersion.baseModel,
@@ -859,12 +868,16 @@ async function handler(
     fileType: targetFile.type,
     // Same name the download route serves, not the stored targetFile.name.
     fileName: safeDecodeURIComponent(
-      getDownloadFilename({
-        model: { name: modelVersion.modelName, type: modelVersion.type },
-        modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
-        file: targetFile,
-        versionFiles: files,
-      })
+      servedModelFileName(
+        {
+          modelId: modelVersion.modelId,
+          model: { name: modelVersion.modelName, type: modelVersion.type },
+          modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
+          file: targetFile,
+          versionFiles: files,
+        },
+        served
+      )
     ),
     // nullable - hashes (all available hash types)
     hashes: targetFile.hashes,

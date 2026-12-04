@@ -1,7 +1,8 @@
 import { constants } from '~/server/common/constants';
 import type { ModelFileType } from '~/server/common/constants';
 import { ModelType } from '~/shared/utils/prisma/enums';
-import { filenamize, replaceInsensitive } from '~/utils/string-helpers';
+import { filenamize, getDisplayName, replaceInsensitive } from '~/utils/string-helpers';
+import { neutralFileName, type ServedModelNames } from '~/shared/utils/model-sfw-face';
 
 export type NameableModel = { name: string; type: ModelType };
 export type NameableVersion = { name: string; trainedWords?: string[] };
@@ -327,4 +328,18 @@ export function sanitizeOverrideName(value: string | null | undefined, storedNam
   base = kept.replace(/[\s.]+$/, '');
 
   return base ? `${base}${ext}` : null;
+}
+
+/**
+ * `resolveModelFileName` for a reader `served` names models for: a neutral model's file is named
+ * by its type alone, as `neutralVersionText` names it.
+ */
+export function servedModelFileName(
+  { modelId, ...naming }: Parameters<typeof resolveModelFileName>[0] & { modelId: number },
+  served: ServedModelNames
+) {
+  if (served.neutral.has(modelId))
+    return neutralFileName(naming.file.name, naming.file.type, getDisplayName(naming.model.type));
+  const name = served.models.get(modelId);
+  return resolveModelFileName(name ? { ...naming, model: { ...naming.model, name } } : naming);
 }

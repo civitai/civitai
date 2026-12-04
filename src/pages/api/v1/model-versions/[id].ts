@@ -8,7 +8,8 @@ import * as z from 'zod';
 
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { isProd } from '~/env/other';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { servedModelFileName } from '~/utils/model-file-naming';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import {
   createModelFileDownloadUrl,
   createSerializedFileDownloadUrl,
@@ -35,7 +36,14 @@ import { reduceToBasicFileMetadata } from '~/server/services/model-file.service'
 import type { Session } from '~/types/session';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  apiModelFaceSite,
+  neutralVersionText,
+  resolveModelFace,
+  servedVersionName,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { getDisplayName } from '~/utils/string-helpers';
 import { apiBrowsingLevel } from '~/server/utils/browsing-level';
 import {
   hasCuratedShowcase,
@@ -262,7 +270,7 @@ export async function prepareModelVersionResponse(
   images?: AsyncReturnType<typeof getImagesForModelVersion>,
   // `null` means known-ungated; only `undefined` self-fetches.
   paidAccess?: PublicPaidAccessDto | null,
-  // The .com face, as the API v1 model list resolves it: for a caller served only safe levels.
+  // Whether the caller is served only safe levels, which gives it .com's model face.
   showSfwFace = false,
   // `isRedCapableHost` of the request: decides which training datasets are offered.
   redCapable = false,
@@ -279,10 +287,22 @@ export async function prepareModelVersionResponse(
     sfwOnly,
     ...storedModel
   } = modelRow;
-  const withSfwFace = showSfwFace && storedModel.sfwName != null;
-  const model = resolveModelFace(storedModel, withSfwFace);
+  const modelId = storedVersion.modelId;
+  const served = await getServedModelNames([modelId], apiModelFaceSite(showSfwFace), showSfwFace);
+  const servedName = served.models.get(modelId);
+  const model = {
+    ...resolveModelFace(storedModel, false),
+    ...(servedName != null && { name: servedName }),
+  };
   // A .com face has no per-version description; the .red one is not shown in its place.
-  const version = withSfwFace ? { ...storedVersion, description: null } : storedVersion;
+  let version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
+  if (served.neutral.has(modelId)) {
+    const [{ files: _files, ...neutral }] = neutralVersionText(
+      [{ ...version, files: [] }],
+      getDisplayName(model.type)
+    );
+    version = { ...neutral, name: servedVersionName(served, modelId, version.id, version.name) };
+  }
   const vae = !!vaeId ? await getVaeFiles({ vaeIds: [vaeId] }) : [];
   files.push(...vae);
   const castedFiles = files as Array<
@@ -361,13 +381,17 @@ export async function prepareModelVersionResponse(
             metadata: reduceToBasicFileMetadata(metadata),
             hashes: hashesAsObject(hashes),
             name: safeDecodeURIComponent(
-              // The stored name, so the advertised name matches the file the download route serves.
-              getDownloadFilename({
-                model: storedModel,
-                modelVersion: version,
-                file,
-                versionFiles: castedFiles,
-              })
+              // Named as the download route names it, so the advertised name is the one served.
+              servedModelFileName(
+                {
+                  modelId,
+                  model: storedModel,
+                  modelVersion: storedVersion,
+                  file,
+                  versionFiles: castedFiles,
+                },
+                served
+              )
             ),
             primary: primaryFile.id === file.id,
             // Pin the URL to THIS file — see the matching note in

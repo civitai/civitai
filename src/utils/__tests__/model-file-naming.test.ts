@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ModelType } from '~/shared/utils/prisma/enums';
 import {
+  servedModelFileName,
   editorFileName,
   GENERIC_FILE_BASENAMES,
   isGenericFileName,
@@ -634,5 +635,32 @@ describe('editorFileName', () => {
     expect(
       editorFileName({ name: 'model.safetensors', downloadName: 'realisticVision_v1.safetensors' })
     ).toBe('model.safetensors');
+  });
+});
+
+describe('servedModelFileName', () => {
+  const naming = {
+    modelId: 9,
+    model: { name: 'Red title', type: ModelType.LORA },
+    modelVersion: { name: 'Red v1' },
+    file: { name: 'red_title_v1.safetensors', overrideName: 'Red title', type: 'Model' },
+  };
+  const served = (over: { name?: string; neutral?: boolean }) => ({
+    models: new Map(over.name ? [[9, over.name]] : []),
+    versions: new Map<number, string>(),
+    neutral: new Set(over.neutral ? [9] : []),
+  });
+
+  it('names a neutral model\'s file by its type alone, override included', () => {
+    expect(
+      servedModelFileName(naming, served({ name: 'LoRA on Civitai', neutral: true }))
+    ).toBe('LoRA.safetensors');
+  });
+
+  it('control: a model served under its stored names keeps the stored file name', () => {
+    expect(servedModelFileName(naming, served({}))).toBe(
+      servedModelFileName({ ...naming, modelId: 1 }, served({ neutral: true }))
+    );
+    expect(servedModelFileName(naming, served({}))).toBe('Red title');
   });
 });

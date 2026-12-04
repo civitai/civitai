@@ -10,6 +10,8 @@ import {
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import { getFileForModelVersion } from '~/server/services/file.service';
+import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { bustUserDownloadsCache } from '~/server/services/user.service';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
@@ -86,7 +88,7 @@ function logSchemaRejection(error: z.ZodError, repaired: boolean) {
 
 type GateArgs = Omit<
   Parameters<typeof getFileForModelVersion>[0],
-  'user' | 'direct' | 'attribution' | 'redCapable'
+  'user' | 'direct' | 'attribution' | 'redCapable' | 'showSfwFace'
 >;
 type FileResult = Awaited<ReturnType<typeof getFileForModelVersion>>;
 /** `getFileForModelVersion` with this request's caller and host already applied. */
@@ -298,6 +300,7 @@ export function createModelDownloadHandler(
             direct,
             attribution: { caller: 'download-route', actor: resolveActorFor(user) },
             redCapable: isRedCapableHost(req.headers.host),
+            showSfwFace: showsSfwFace(apiBrowsingLevel(req)),
           });
         const { fileResult, modelVersionId } = await request.pick(gate, user);
 

@@ -6,7 +6,8 @@ import {
   PostgresQueryCompiler,
   type DatabaseConnection,
 } from 'kysely';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as RegionBlocking from '~/server/utils/region-blocking';
 import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope, TokenScopePresets } from '~/shared/constants/token-scope.constants';
 
@@ -64,6 +65,11 @@ vi.mock('~/server/auth/get-server-auth-session', () => ({
 vi.mock('~/server/services/file.service', () => ({
   getFileForModelVersion: mockGetFileForModelVersion,
   getDownloadFilename: () => 'file.safetensors',
+}));
+const region = vi.hoisted(() => ({ restricted: false }));
+vi.mock('~/server/utils/region-blocking', async (importOriginal) => ({
+  ...(await importOriginal<typeof RegionBlocking>()),
+  isRegionRestricted: () => region.restricted,
 }));
 vi.mock('~/server/services/user.service', () => ({
   bustUserDownloadsCache: vi.fn().mockResolvedValue(undefined),
@@ -269,6 +275,24 @@ describe.each(ROUTES)('%s under enforce', (...route) => {
     ).toBe('https://storage.example/draft');
     expect((await download(route, { user: { id: OWNER_ID } })).served).toBe(
       'https://storage.example/draft'
+    );
+  });
+});
+
+// The file is named by the caller's API levels, as API v1 advertises it (`servedModelFileName`).
+describe.each(ROUTES)('%s names the file by the API face', (...route) => {
+  afterEach(() => {
+    region.restricted = false;
+  });
+
+  it.each([
+    [false, false],
+    [true, true],
+  ])('a caller in a restricted region (%s) gets showSfwFace %s', async (restricted, expected) => {
+    region.restricted = restricted;
+    await download(route, { user: { id: OWNER_ID } });
+    expect(mockGetFileForModelVersion).toHaveBeenCalledWith(
+      expect.objectContaining({ showSfwFace: expected })
     );
   });
 });

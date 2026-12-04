@@ -223,6 +223,14 @@ export type ModelFaceSite = 'com' | 'red';
 /** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`neutralModelName`). */
 export type ServedModelFace = 'face' | 'own' | 'neutral';
 
+/**
+ * The public API serves by its caller's levels, not by host: .com's rules for a caller held to
+ * safe levels, the stored names otherwise.
+ */
+export function apiModelFaceSite(showSfwFace: boolean): ModelFaceSite {
+  return showSfwFace ? 'com' : 'red';
+}
+
 /** Only a host resolved as red-capable is .red; an unknown host gets .com's answer. */
 export function modelFaceSite(color: string | undefined): ModelFaceSite {
   return color === 'red' ? 'red' : 'com';
