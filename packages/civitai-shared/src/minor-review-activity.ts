@@ -21,12 +21,13 @@ export const OWNER_MINOR_REVIEW_ACTIVITY = 'requestMinorReview';
 export const OWNER_ACTOR = 'owner';
 /**
  * SQL: the ModActivity row aliased `alias` is a moderator's ruling on an image's minor flag, through
- * any door: the minor queue's accept, a moderator's own `minor:false`, or the main app's unblock out of
- * the minor queue. Rows an owner wrote never count.
+ * any door: the minor queue's accept, a moderator's own `minor:false` or `minor:true`, or the main
+ * app's unblock out of the minor queue. Rows an owner wrote never count.
  */
 export const minorRuledSql = (alias: string) => `(
   ${alias}.activity IN (${MINOR_RULED_ACTIVITIES.map((a) => `'${a}'`).join(', ')})
-  OR (${alias}.activity = 'minor:false' AND ${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}')
+  OR (${alias}.activity IN ('minor:false', '${OWNER_MINOR_FLAG_ACTIVITY}')
+    AND ${alias}.details->>'by' IS DISTINCT FROM '${OWNER_ACTOR}')
   OR (${alias}.activity = 'review' AND ${alias}.details->>'queue' = '${MINOR_REVIEW_QUEUE}')
 )`;
 

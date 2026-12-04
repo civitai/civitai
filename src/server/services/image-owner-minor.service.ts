@@ -38,9 +38,8 @@ const notRuledRecentlySql = Prisma.sql`NOT EXISTS (
       AND ma."createdAt" > now() - ${Prisma.raw(`interval '${MINOR_REVIEW_COOLDOWN_DAYS} days'`)}
   )`;
 
-/** The owner's ModActivity rows that sent an image to the minor queue in the last day, by request
- *  or by a flag that queued, stay under the review-request cap: one budget for both doors. A repeat
- *  request on the same image counts again. Read under the owner's lock (applyOwnerMinor). */
+/** Owner's queued flags and review requests in the last day share one budget (the review-request
+ *  cap). Read under applyOwnerMinor's lock. */
 const ownerQueueBudgetLeftSql = (userId: number) => Prisma.sql`(
     SELECT count(*) FROM "ModActivity" q
     WHERE q."userId" = ${userId} AND q.details->>'by' = ${OWNER_ACTOR} AND q.details->>'queued' = 'true'
@@ -57,14 +56,8 @@ const requestableSql = (userId: number) => Prisma.sql`
   AND ${ownerQueueBudgetLeftSql(userId)}`;
 
 /**
- * The one decision for both owner actions: which rows the write may touch, whether it sends the
- * image to the queue (`queues`, read on the row before the write), and what it sets (`set`, which
- * reads `queues` as `before.queues`).
- * A flag sets `minor` and, on an image rated above PG-13 that no queue holds, also sends it to the
- * minor review queue (the minor rule outranks the rating; a moderator rules on the pair). It never
- * replaces a `needsReview` another queue set, and within the cooldown after a moderator ruled on the
- * flag, or once the owner's daily queue budget is spent, it sets the flag without queueing. A
- * request only sends the image to that queue.
+ * The minor rule outranks the rating, so a flag on a >PG-13 image queues it unless another queue
+ * holds it, a moderator ruled within the cooldown, or the daily budget is spent.
  */
 export function ownerMinorWrite(action: OwnerMinorAction, userId: number) {
   if (action === 'flag')

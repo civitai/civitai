@@ -272,6 +272,23 @@ describe('owner requests a review of the minor flag', () => {
       requested: true,
     });
   });
+
+  // A moderator setting the flag is a ruling too, whichever moderator door logged it (the main app's
+  // toggle and the moderator app's bulk set both write `minor:true` with no `details.by`).
+  it('waits 7 days after a moderator set the flag', async () => {
+    const flagged = (daysAgo: number) =>
+      holder.db.exec(`DELETE FROM "ModActivity";
+        INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", "createdAt")
+        VALUES (5, 'image', 'minor:true', ${IMAGE}, now() - interval '${daysAgo} days')`);
+    await flagged(6);
+    expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
+      'BAD_REQUEST'
+    );
+    await flagged(8);
+    await expect(requestImageMinorReview({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      requested: true,
+    });
+  });
 });
 
 // Policy: a moderator's clear also blocks a re-request for 7 days.
@@ -645,7 +662,7 @@ describe("an owner's writes take turns on the budget", () => {
     const text = (q: unknown) => (Array.isArray(q) ? q.join('?') : '');
     const tx = {
       $executeRaw: (q: TemplateStringsArray, ...v: unknown[]) => {
-        if (text(q).includes('pg_advisory_xact_lock') && v.includes(OWNER)) onTx.push('lock');
+        if (text(q).includes('pg_advisory_xact_lock')) onTx.push(`lock ${v.join(',')}`);
         return dbMock.dbWrite.$executeRaw(q, ...v);
       },
       $queryRaw: (q: TemplateStringsArray, ...v: unknown[]) => {
@@ -656,6 +673,6 @@ describe("an owner's writes take turns on the budget", () => {
     dbMock.dbWrite.$transaction.mockImplementationOnce((async (cb: (t: typeof tx) => unknown) =>
       cb(tx)) as never);
     await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
-    expect(onTx).toEqual(['lock', 'write']);
+    expect(onTx).toEqual([`lock ${0x4f4d0001},${OWNER}`, 'write']);
   });
 });

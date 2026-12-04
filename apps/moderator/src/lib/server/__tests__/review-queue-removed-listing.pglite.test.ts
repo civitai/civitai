@@ -141,6 +141,14 @@ describe('the "Owner asked for review" chip on the minor queue', () => {
     expect(await asked()).toEqual([4]);
   });
 
+  it("does not show on an owner request older than a moderator's own minor flag", async () => {
+    await db.exec(`DELETE FROM "ModActivity"`);
+    await logged('requestMinorReview', 30);
+    expect(await asked()).toEqual([4]);
+    await logged('minor:true', 20);
+    expect(await asked()).toEqual([]);
+  });
+
   it("shows on the owner's own minor flag, which also withdraws plain Accept until a ruling", async () => {
     await db.exec(`DELETE FROM "ModActivity"; UPDATE "Image" SET minor = TRUE WHERE id = 4`);
     const card = async () => {
