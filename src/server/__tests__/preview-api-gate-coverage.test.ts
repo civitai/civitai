@@ -129,6 +129,7 @@ const UNGATED: Record<string, Reason> = {
   'pages/api/webhooks/clickup.ts': 'service',
   'pages/api/webhooks/coinbase.ts': 'service',
   'pages/api/webhooks/emerchantpay.ts': 'service',
+  'pages/api/webhooks/feature-pages-author-erase.ts': 'service',
   'pages/api/webhooks/hq.ts': 'service',
   'pages/api/webhooks/nowpayments.ts': 'service',
   'pages/api/webhooks/paddle.ts': 'service',

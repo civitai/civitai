@@ -6,6 +6,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { memo, useEffect } from 'react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { RankChip } from '~/components/Events/Leaderboard/EventLeaderboard';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import type { RosterModalHat } from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
 import RosterHatsModal from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
@@ -49,12 +50,6 @@ const SHELF_SLOTS = { narrow: 8, wide: 10 };
 // Podium mini row: 6 slots on a card 220px or wider, 4 below.
 const MINI_SLOTS = { narrow: 4, wide: 6 };
 
-const MEDALS: Record<number, { background: string; color: string }> = {
-  1: { background: 'linear-gradient(135deg, #ffe066, #f59f00)', color: '#2b1d00' },
-  2: { background: 'linear-gradient(135deg, #f1f3f5, #adb5bd)', color: '#212529' },
-  3: { background: 'linear-gradient(135deg, #f4a261, #b5651d)', color: '#2a1300' },
-};
-
 // The podium hero: wider than tall, so the three cards stay a card's height, not a poster's.
 const HERO = '!aspect-[5/4]';
 
@@ -91,24 +86,6 @@ function useLiveWhileVisible(topicId: string, onVisible: RosterCardContext['onVi
     return () => onVisible(topicId, false);
   }, [topicId, inView, onVisible]);
   return { ref, inView };
-}
-
-export function RankChip({ rank, className }: { rank: number; className?: string }) {
-  const medal = MEDALS[rank];
-  return (
-    <span
-      className={clsx(
-        'inline-flex h-[30px] min-w-[38px] items-center justify-center rounded-full px-2 text-sm font-extrabold tabular-nums',
-        !medal && 'border border-solid border-dark-4 bg-dark-5 text-white',
-        className
-      )}
-      style={medal}
-      data-testid="roster-rank"
-    >
-      <span className="opacity-55">#</span>
-      {rank}
-    </span>
-  );
 }
 
 export function NewBadge({ className }: { className?: string }) {

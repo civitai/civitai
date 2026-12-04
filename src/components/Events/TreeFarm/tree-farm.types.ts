@@ -29,13 +29,25 @@ export type TreeFarmTree = {
 
 export type TreeFarmLine = {
   capacity: typeof TREE_CAPACITY;
+  /** Signals topic for live hangs and ships; null when the preview topic cannot be keyed. */
+  liveTopic: string | null;
   treesShipped: number;
   trees: TreeFarmTree[];
 };
 
+export type TreeFarmMyOrnament = {
+  cosmeticId: number;
+  name: string;
+  url: string | null;
+  shape: string | null;
+  color: string | null;
+  tier: string | null;
+  hungToday: boolean;
+};
+
 export type TreeFarmMine = {
   starterCosmeticId: number | null;
-  ornaments: { cosmeticId: number; hungToday: boolean }[];
+  ornaments: TreeFarmMyOrnament[];
   readyToday: number;
   nextResetAt: Date;
 };
@@ -80,6 +92,8 @@ export type SkyBlend = { from: SkyBand; to: SkyBand; blend: number };
 export const TREE_FARM_ART = {
   hero: 'bcbf8217-9cd7-4961-8067-30c7ce91f6bb',
   home: 'ad87f140-179c-4771-914c-89fcfae4bc47',
+  /** Home slice scene; not a sky band, so it stays out of the crossfade. */
+  homeSlice: '0f51c61f-8fdd-4b5f-8766-af13851b89b9',
   og: '12edfa87-5b44-401d-99ac-e510d2878c9f',
   starter: '3c8af7c3-d271-4257-954a-005285b98ff4',
 } as const;

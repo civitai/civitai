@@ -2580,6 +2580,21 @@ export const appListingsRouter = router({
     return startAppWork({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
   }),
 
+  /**
+   * WORK ON THIS APP — the source fingerprint of the version the caller would load, for the App
+   * Assistant page's drift check on a `?work=` arrival (`getWorkFingerprint`). `null` for anyone
+   * `getWorkTarget` answers `null`.
+   */
+  getWorkFingerprint: protectedProcedure
+    .use(rateLimit(usageLimits('apps.work-fingerprints')))
+    .input(workListingRefSchema)
+    .query(async ({ ctx, input }) => {
+      const { getWorkFingerprint } = await import(
+        '~/server/services/blocks/app-work-start.service'
+      );
+      return getWorkFingerprint({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
+    }),
+
   /** Per-listing public detail, by EXACTLY ONE of slug or id (approved only). */
   getAppDetail: publicProcedure
     .use(enforceAppListingsReadFlag)
