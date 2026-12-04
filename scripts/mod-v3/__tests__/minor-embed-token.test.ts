@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clientCredentials, redact } from '../minor-embed';
+import { clientCredentials, failedStepDetail, redact } from '../minor-embed';
 
 // Desk, 2026-12-04: the run uses a service client whose tokens live 15 minutes, so it must re-mint itself.
 const opts = {
@@ -76,5 +76,20 @@ describe('redact', () => {
     const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl';
     const out = redact(`{"error":"unauthorized","auth":"Bearer opaque-tok","echo":"${jwt}"}`);
     expect(out).toBe('{"error":"unauthorized","auth":"Bearer <token>","echo":"<jwt>"}');
+  });
+});
+
+describe('failedStepDetail', () => {
+  it('keeps the error and drops the media url, name and embedding', () => {
+    const detail = failedStepDetail({
+      name: '458769',
+      status: 'failed',
+      input: { imageUrl: 'https://edge.example/key/x.jpeg' },
+      output: { embedding: [0.5, 0.25] },
+      reason: 'download failed for https://edge.example/key/x.jpeg (bucket/abc-123/x.jpeg)',
+    } as Parameters<typeof failedStepDetail>[0]);
+    expect(detail).toBe(
+      '{"status":"failed","reason":"download failed for <url> (<path>)","output":{}}'
+    );
   });
 });

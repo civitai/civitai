@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { embedIds, moneyOrCallbacks } from '../minor-embed';
+import { embedIds, moneyOrCallbacks, pickTodo } from '../minor-embed';
 
 // Desk, 2026-12-03: train_scan stays out of this run's embed (data minimisation); the list must be exact.
 const csv = [
@@ -49,5 +49,18 @@ describe('moneyOrCallbacks (the exit-4 guard)', () => {
       moneyOrCallbacks({ currencies: [], transactions: { list: [] }, callbacks: [] })
     ).toBeNull();
     expect(moneyOrCallbacks({})).toBeNull();
+  });
+});
+
+describe('pickTodo', () => {
+  // Desk, 2026-12-04: a probe on a chosen recent id as a control, so one bad old id can't decide it.
+  it('sends only the picked ids that are not done', () => {
+    expect(pickTodo([1, 2, 3, 4], new Set([2]), '4,2')).toEqual([4]);
+    expect(pickTodo([1, 2, 3], new Set([2]))).toEqual([1, 3]);
+  });
+
+  it('refuses a picked id that is not on the embed list', () => {
+    expect(() => pickTodo([1, 2, 3], new Set(), '3,9')).toThrow('not on the embed list');
+    expect(() => pickTodo([1, 2, 3], new Set(), '3,')).toThrow('not on the embed list');
   });
 });

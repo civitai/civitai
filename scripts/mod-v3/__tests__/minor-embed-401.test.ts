@@ -53,7 +53,7 @@ describe('minor-embed on a 401', () => {
         'tsx',
         script,
         ...['--sets', join(dir, 'sets.csv'), '--out', out, '--token-env', 'TEST_TOKEN'],
-        ...['--max-steps', '10', '--sleep-ms', '0'],
+        ...['--max-steps', '3', '--sleep-ms', '0'],
       ],
       {
         env: {
@@ -78,5 +78,38 @@ describe('minor-embed on a 401', () => {
     );
     expect(JSON.parse(readFileSync(join(out, 'sent.json'), 'utf8'))).toEqual({ sent: 2 });
     expect(stderr).not.toContain(ECHOED);
+  }, 60_000);
+});
+
+describe('minor-embed step limit', () => {
+  // Desk, 2026-12-04: the diagnostic build may never send more than 3 steps, whatever the command says.
+  it('refuses a --max-steps over the build limit before reading anything', async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        script,
+        '--sets',
+        '/nonexistent.csv',
+        '--out',
+        '/nonexistent',
+        '--max-steps',
+        '4',
+      ],
+      {
+        env: {
+          NODE_ENV: 'test',
+          PATH: process.env.PATH,
+          DATABASE_URL: 'postgres://none:1/x',
+          NEXT_PUBLIC_IMAGE_LOCATION: 'https://images.invalid',
+        },
+      }
+    );
+    let stderr = '';
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    const status = await new Promise((done) => child.on('exit', done));
+    expect(stderr).toContain("--max-steps 4 is over this build's 3-step limit");
+    expect(status).toBe(1);
   }, 60_000);
 });

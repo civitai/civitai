@@ -6,13 +6,14 @@
  *   DATABASE_URL=<replica> ORCHESTRATOR_ENDPOINT=<url> NEXT_PUBLIC_IMAGE_LOCATION=<edge base> \
  *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors \
  *     (--token-env <NAME> | --client-env <ID_NAME>,<SECRET_NAME> --token-url <url> --resource <uri>) \
- *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run] [--only-sets eval,train --expect-ids N]
+ *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run] [--only-sets eval,train --expect-ids N] [--only-ids a,b]
  *
  * --client-env mints client_credentials tokens itself and re-mints before expiry; the secret is read from the env.
  * A failed mint before a batch stops the run (exit 1) with nothing marked; a failed re-mint while polling, or any
  * 401, stops it with that batch's ids left `pending` (never re-sent).
  *
  * --only-sets embeds only the rows of those sets; --expect-ids refuses to start unless the list holds exactly N ids.
+ * --only-ids a,b sends only those ids (each must be on the list), for a probe on chosen images.
  *
  * --max-steps is the cost cap over every run (sent.json): reaching it stops with exit 5. A later run resumes from
  * ids.i32 and never re-sends an id it marked pending, so a batch lost to a crash is not paid for twice.
@@ -30,6 +31,8 @@ const DIMENSIONS = 256;
 const MODEL = 'wemm-2b';
 /** The image variant vector-sync embeds (apps/event-engine/src/vector-sync/embedder.ts), so vectors match the index's. */
 const IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
+/** Desk, 2026-12-04: this is a diagnostic build, so no run of it may send more than 3 steps in total. */
+export const MAX_TOTAL_STEPS = 3;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
 const arg = (name: string, fallback?: string) => {
@@ -71,6 +74,7 @@ export function workflowBody(items: { imageId: number; url: string }[]) {
 type Step = {
   name?: string;
   status?: string;
+  input?: unknown;
   output?: { embedding?: number[]; precision?: string };
 };
 export type Workflow = {
@@ -166,6 +170,25 @@ export function clientCredentials(
   };
 }
 
+/** The ids this run sends: those not done, narrowed to `pick` when given. A picked id off the list refuses. */
+export function pickTodo(ids: number[], done: Set<number>, pick?: string) {
+  const picked = pick?.split(',').map(Number);
+  if (picked?.some((id) => !Number.isInteger(id) || id <= 0 || !ids.includes(id)))
+    throw new Error('--only-ids names an id that is not on the embed list: refusing to start');
+  return ids.filter((id) => !done.has(id) && (!picked || picked.includes(id)));
+}
+
+/** What a failed step says about itself, without its input (the media url), name or embedding. */
+export function failedStepDetail(step: Step | undefined) {
+  if (!step) return 'no step in the workflow';
+  const { input: _input, name: _name, output, ...rest } = step;
+  const kept = output ? { ...rest, output: { ...output, embedding: undefined } } : rest;
+  // Anything path-like goes too, so no part of a media url or key reaches the log.
+  return redact(kept)
+    .replace(/[^\s"',:()]*\/[^\s"',()]*/g, '<path>')
+    .slice(0, 500);
+}
+
 async function main() {
   const setsPath = arg('--sets');
   const out = arg('--out') && resolve(arg('--out')!);
@@ -173,6 +196,8 @@ async function main() {
   const [clientIdEnv, clientSecretEnv] = arg('--client-env')?.split(',') ?? [];
   const steps = num('--steps', 32) || 1;
   const maxSteps = num('--max-steps');
+  if (maxSteps > MAX_TOTAL_STEPS)
+    throw new Error(`--max-steps ${maxSteps} is over this build's ${MAX_TOTAL_STEPS}-step limit`);
   const sleepMs = num('--sleep-ms', 1000);
   const waitS = num('--wait-s', 60);
   const dryRun = process.argv.includes('--dry-run');
@@ -224,7 +249,7 @@ async function main() {
   const done = new Set<number>(existsSync(idPath) ? Array.from(readIds()) : []);
   for (const l of readFileSync(failPath, 'utf8').trim().split(/\r?\n/).slice(1))
     done.add(Number(l.split(',')[0]));
-  const todo = ids.filter((id) => !done.has(id));
+  const todo = pickTodo(ids, done, arg('--only-ids'));
   console.error(
     `${ids.length} ids, ${done.size} done or failed, ${todo.length} to go, cap ${maxSteps} steps`
   );
@@ -329,6 +354,7 @@ async function main() {
       const okIds: number[] = [];
       const vecs: number[] = [];
       let failed = '';
+      let detailed = 0;
       for (const { imageId: id } of items) {
         const step = byName.get(String(id));
         const emb = step?.output?.embedding;
@@ -339,10 +365,12 @@ async function main() {
         ) {
           okIds.push(id);
           vecs.push(...emb);
-        } else
+        } else {
           failed += `${id},${
             step?.status === 'succeeded' ? 'malformed' : step?.status ?? 'missing'
           }\n`;
+          if (detailed++ < 10) console.error(`step ${id} not ok: ${failedStepDetail(step)}`);
+        }
       }
       appendFileSync(idPath, Buffer.from(Int32Array.from(okIds).buffer));
       appendFileSync(vecPath, Buffer.from(Float32Array.from(vecs).buffer));
