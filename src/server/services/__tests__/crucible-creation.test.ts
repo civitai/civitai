@@ -1086,6 +1086,21 @@ describe('createCrucible — starting images', () => {
     expect(crucibleCreate).not.toHaveBeenCalled();
   });
 
+  it('refuses a creator choosing to remove entries, before any money moves', async () => {
+    await expect(
+      createCrucible(input({ startingImages: [startingImage], startingImageMode: 'enforce' }))
+    ).rejects.toThrow('Only moderators');
+    expect(crucibleCreate).not.toHaveBeenCalled();
+    expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
+  });
+
+  it('lets a moderator create a crucible that removes entries', async () => {
+    await createCrucible(
+      input({ startingImages: [startingImage], startingImageMode: 'enforce', isModerator: true })
+    );
+    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('enforce');
+  });
+
   it('stores no check mode without starting images', async () => {
     await createCrucible(input({ startingImageMode: 'enforce' }));
     expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBeNull();
@@ -1095,10 +1110,10 @@ describe('createCrucible — starting images', () => {
     dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('db down'));
 
     await expect(
-      createCrucible(input({ startingImages: [startingImage], startingImageMode: 'enforce' }))
+      createCrucible(input({ startingImages: [startingImage], startingImageMode: 'flag' }))
     ).rejects.toThrow('db down');
 
-    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('enforce');
+    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('flag');
     expect(crucibleDelete).toHaveBeenCalledWith({ where: { id: 1 } });
     expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
   });

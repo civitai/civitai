@@ -130,6 +130,14 @@ import { getArticles } from '~/server/services/article.service';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
+import {
+  getModelVersionAccessPermissions,
+  getModelVersionsAccessPermissions,
+} from '~/server/services/model-version-access.service';
+import {
+  holdsDownloadGrant,
+  isVersionDownloadableFor,
+} from '~/shared/utils/model-version-download';
 import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
@@ -398,6 +406,16 @@ export const getModelHandler = async ({
       userId: ctx.user?.id,
     });
 
+    const heldPermissionsByVersion =
+      ctx.user &&
+      !isOwner &&
+      filteredVersions.some((x) => x.usageControl !== ModelUsageControl.Download)
+        ? await getModelVersionsAccessPermissions(
+            ctx.user.id,
+            filteredVersions.map((x) => x.id)
+          )
+        : new Map<number, number>();
+
     const monetizationByVersion = await getViewerMonetization({
       versions: filteredVersions.map((x) => ({
         id: x.id,
@@ -481,7 +499,12 @@ export const getModelHandler = async ({
       const earlyAccessDeadline = paidAccessGated ? paidAccess?.endsAt ?? undefined : undefined;
 
       const entityAccessForVersion = entityAccess.find((x) => x.entityId === version.id);
-      const isDownloadable = version.usageControl === ModelUsageControl.Download || isOwner;
+      const viewerHoldsDownload = holdsDownloadGrant(heldPermissionsByVersion.get(version.id) ?? 0);
+      const isDownloadable = isVersionDownloadableFor({
+        usageControl: version.usageControl,
+        isOwnerOrMod: isOwner,
+        holdsDownload: viewerHoldsDownload,
+      });
       const canDownload =
         isDownloadable &&
         !isVersionWeightsLocked(version) &&
@@ -560,6 +583,7 @@ export const getModelHandler = async ({
         paidAccess: toModelVersionPaidAccessDto(paidAccess, sale),
         donationGoal: eaDonationGoal ? { goalAmount: eaDonationGoal.goalAmount } : null,
         canDownload,
+        viewerHoldsDownload,
         canGenerate,
         // Raw flags are mod-only — they also carry payout/licensing state that
         // isn't public. `...version` spreads the real value in, so overwrite it
@@ -1420,8 +1444,17 @@ export const getDownloadCommandHandler = async ({
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
+    const isOwnerOrMod = isOwner || !!ctx.user?.isModerator;
     const isDownloadable =
-      modelVersion.usageControl === ModelUsageControl.Download || isOwner || ctx.user?.isModerator;
+      modelVersion.usageControl === ModelUsageControl.Download ||
+      isOwnerOrMod ||
+      isVersionDownloadableFor({
+        usageControl: modelVersion.usageControl,
+        isOwnerOrMod,
+        holdsDownload: holdsDownloadGrant(
+          await getModelVersionAccessPermissions(ctx.user.id, modelVersion.id)
+        ),
+      });
 
     if (!isDownloadable) {
       throw throwAuthorizationError();

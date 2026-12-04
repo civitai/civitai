@@ -65,13 +65,13 @@ export function getDownloadAvailability({
   isDownloadable,
   downloadsDisabled,
   isOwner,
-  isModerator = false,
+  isModerator,
   weightsLocked = false,
 }: {
   isDownloadable: boolean;
   downloadsDisabled: boolean;
   isOwner: boolean;
-  isModerator?: boolean;
+  isModerator: boolean;
   weightsLocked?: boolean;
 }): { hideDownload: boolean; notice: GenerationOnlyNotice | null } {
   if (weightsLocked)
@@ -81,5 +81,5 @@ export function getDownloadAvailability({
     };
   const hideDownload = !isDownloadable;
   if (!downloadsDisabled) return { hideDownload, notice: null };
-  return { hideDownload, notice: isDownloadable ? (isOwner ? 'owner' : 'moderator') : 'viewer' };
+  return { hideDownload, notice: isOwner ? 'owner' : isModerator ? 'moderator' : 'viewer' };
 }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CommonService from '~/server/services/common.service';
 import type * as DeliveryWorker from '~/utils/delivery-worker';
 import type * as UserService from '~/server/services/user.service';
@@ -316,5 +316,30 @@ describe('model.getDownloadCommand on a weights-locked version', () => {
     givenModel({}, 'Generation');
 
     expect((await call(MODERATOR))?.commands).toHaveLength(1);
+  });
+});
+
+// With no paid gate, hasEntityAccess grants everyone, so the viewer's own grant row decides.
+// Policy: civitai/civitai#11653.
+describe('model.getDownloadCommand on a Generation-only version', () => {
+  const grantRow = dbMock.dbWrite.entityAccess.findUnique;
+  afterEach(() => grantRow.mockReset());
+
+  it('gives a past buyer whose grant carries the download bit the command', async () => {
+    givenModel({}, 'Generation');
+    grantRow.mockResolvedValue({ permissions: 3 } as never);
+
+    expect((await call(OTHER_USER))?.commands).toHaveLength(1);
+  });
+
+  it.each([
+    ['no grant', null],
+    ['a generation-only grant', { permissions: 1 }],
+  ])('refuses a signed-in non-owner with %s', async (_label, row) => {
+    givenModel({}, 'Generation');
+    grantRow.mockResolvedValue(row as never);
+
+    await expect(call(OTHER_USER)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
   });
 });
