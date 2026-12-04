@@ -6,6 +6,7 @@ import {
   goalProgress,
   groupByOrnamentTier,
   orderOrnaments,
+  ornamentTierRank,
   ornamentTray,
   secondsUntil,
 } from '../tree-farm.utils';
@@ -136,5 +137,23 @@ describe('groupByOrnamentTier', () => {
       item(3, 500, 'rare'),
     ]);
     expect(groups.map((g) => g.items.map((i) => i.id))).toEqual([[3], [2], [1]]);
+  });
+});
+
+describe('ornamentTierRank', () => {
+  it('dresses an owned ornament at the level its tier has on the shelf', () => {
+    const shelf = groupByOrnamentTier(
+      ['legendary', 'uncommon', 'rare'].map((tier, i) => ({
+        id: i,
+        unitAmount: 100,
+        cosmetic: { data: { tier } },
+      }))
+    );
+    for (const { tier, rank } of shelf) expect(ornamentTierRank(tier)).toBe(rank);
+    expect(ornamentTierRank('Rare')).toBe(2);
+  });
+
+  it('leaves a starter with no tier plain', () => {
+    expect(ornamentTierRank(null)).toBe(0);
   });
 });

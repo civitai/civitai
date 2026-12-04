@@ -1,4 +1,7 @@
 import { Container } from '@mantine/core';
+import { dialogStore } from '~/components/Dialog/dialogStore';
+import EventVideoModal from '~/components/Events/ScoredEvent/EventVideoModal';
+import { HeroVideoButton } from '~/components/Events/ScoredEvent/HeroVideoButton';
 import { ShowEventHomeBlock } from '~/components/HomeBlocks/ShowEventHomeBlock';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -23,7 +26,7 @@ import {
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
 import { useTreeFarmLive } from './tree-farm-live';
-import { TREE_FARM_EVENT } from './tree-farm.types';
+import { TREE_FARM_EVENT, TREE_FARM_HERO_VIDEO } from './tree-farm.types';
 
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
@@ -72,6 +75,15 @@ export function TreeFarmEventPage() {
                   background:
                     'linear-gradient(to right, var(--mantine-color-indigo-9) 35%, color-mix(in srgb, var(--mantine-color-indigo-9) 80%, transparent) 50%, transparent 70%)',
                 }}
+              />
+              <HeroVideoButton
+                video={TREE_FARM_HERO_VIDEO}
+                onClick={() =>
+                  dialogStore.trigger({
+                    component: EventVideoModal,
+                    props: { video: TREE_FARM_HERO_VIDEO },
+                  })
+                }
               />
             </div>
             <div className="relative z-[1] flex flex-col gap-4 p-5 @md:max-w-[55%] @md:p-8">

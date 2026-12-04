@@ -30,8 +30,6 @@ const render = async (props: React.ComponentProps<typeof TreeFarmOrnamentCard>) 
 };
 const status = () =>
   container.querySelector('[data-testid="my-ornament-status"]')?.getAttribute('aria-label');
-const tier = () =>
-  container.querySelector('[data-testid="my-ornament"]')?.getAttribute('data-tier');
 
 beforeEach(() => {
   container = document.createElement('div');
@@ -53,12 +51,5 @@ describe('TreeFarmOrnamentCard', () => {
   it('marks a hung ornament Hung today', async () => {
     await render({ ornament: ornament(true), resetLabel: 'Dec 5' });
     expect(status()).toBe('Hung today');
-  });
-
-  it('dresses the card by tier like the shop, and a starter with no tier stays plain', async () => {
-    await render({ ornament: ornament(false, 'Rare'), resetLabel: '' });
-    expect(tier()).toBe('2');
-    await render({ ornament: ornament(false, null), resetLabel: '' });
-    expect(tier()).toBe('0');
   });
 });

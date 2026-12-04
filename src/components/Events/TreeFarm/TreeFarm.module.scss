@@ -50,7 +50,7 @@
   }
 }
 
-// ::before, so the hung ornaments (positioned later) stay on top of it.
+// The sheen is a ::before so later-positioned hung ornaments paint above it.
 .treeImage {
   position: relative;
   border-radius: var(--mantine-radius-lg);
@@ -73,7 +73,7 @@
   }
 }
 
-// A soft light that follows the pointer across a card; --spot-x/--spot-y come from the pointer.
+// --spot-x/--spot-y are set by the card's onMouseMove (TreeFarmLineSection).
 .spotlight::after {
   content: '';
   position: absolute;

@@ -96,6 +96,9 @@ export type { SkyBand };
 /** The shape of the backend's skyBlendAt(): draw `from`, then `to` over it at opacity `blend`. */
 export type SkyBlend = { from: SkyBand; to: SkyBand; blend: number };
 
+/** The ornament tile colour, shared by the shop shelf and owned cards so a tier dresses the same. */
+export const TREE_FARM_TIER_COLOR = 'var(--mantine-color-red-5)';
+
 /** Key art on the image CDN. */
 export const TREE_FARM_ART = {
   hero: '96fff4a0-08cf-4a2d-a638-9ea6df43c7cf',
@@ -106,6 +109,13 @@ export const TREE_FARM_ART = {
   starter: '3c8af7c3-d271-4257-954a-005285b98ff4',
   shippedEmpty: 'bc963d6b-cefb-406e-8636-527c7fa4057b',
 } as const;
+
+/** The music video the hero's Watch button opens; `duration` is the file's own length in seconds. */
+export const TREE_FARM_HERO_VIDEO = {
+  id: 'e57ed769-27fe-4cf2-bd5d-808682e9da58',
+  title: 'Holiday Tree Farm',
+  duration: 35.029,
+};
 
 /** Header and banner art per band, pixel-aligned so a crossfade only changes the light. */
 export const SKY_ART: Record<SkyBand, { hero: string; home: string }> = {

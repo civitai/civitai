@@ -4,13 +4,9 @@ import { IconCheck, IconGift, IconSparkles } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { TIERED, tierStyle } from '~/components/Events/ScoredEvent/EventHatTile';
-import type { TreeFarmMyOrnament } from './tree-farm.types';
+import { TREE_FARM_TIER_COLOR, type TreeFarmMyOrnament } from './tree-farm.types';
 import { ornamentTierRank } from './tree-farm.utils';
 
-/** The shelf's tile colour, so an owned ornament wears the same tier dress it had for sale. */
-const TIER_COLOR = 'var(--mantine-color-red-5)';
-
-/** One of your ornaments: its art, its tier border, and whether it hung today. Hanging is on the line. */
 export function TreeFarmOrnamentCard({
   ornament,
   resetLabel,
@@ -24,14 +20,13 @@ export function TreeFarmOrnamentCard({
   return (
     <div
       data-testid="my-ornament"
-      data-tier={tier}
       className={clsx(
         'flex flex-col gap-1.5 rounded-lg border-2 border-solid border-gray-3 p-1.5 [--tile-bg:white]',
         'dark:border-dark-4 dark:[--tile-bg:var(--mantine-color-dark-6)]',
         'bg-[var(--tile-bg)]',
         tier > 0 && TIERED
       )}
-      style={tierStyle(tier, TIER_COLOR)}
+      style={tierStyle(tier, TREE_FARM_TIER_COLOR)}
     >
       <div className="relative grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
         {ornament.url ? (
