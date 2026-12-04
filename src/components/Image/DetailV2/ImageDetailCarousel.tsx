@@ -1,3 +1,4 @@
+import { useVideoControlStrip } from '~/components/EdgeMedia/video-control-strip';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { useLocalStorage } from '@mantine/hooks';
 import { useState, useEffect, useRef, createContext, useContext } from 'react';
@@ -257,6 +258,8 @@ export function ImageDetailCarousel({
   const ref = useResizeObserver<HTMLDivElement>(() => {
     embla?.reInit();
   });
+  // Decorations leave a video's bottom strip to its controls.
+  useVideoControlStrip(ref);
 
   if (!slideCount) return null;
 

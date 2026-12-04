@@ -1,3 +1,4 @@
+import { DECORATION_HIT_ATTR } from '~/components/EdgeMedia/video-control-strip';
 import { stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
 import { Button } from '@mantine/core';
 import { IconEye, IconEyeOff } from '@tabler/icons-react';
@@ -611,6 +612,8 @@ export function StickerPlacementOverlay({
                     },
                   }
                 : null)}
+              // Over a video the controls' strip takes the pointer back (video-control-strip.ts).
+              {...(interactive ? { [DECORATION_HIT_ATTR]: '' } : null)}
               className={clsx(
                 'absolute',
                 interactive && 'pointer-events-auto',
