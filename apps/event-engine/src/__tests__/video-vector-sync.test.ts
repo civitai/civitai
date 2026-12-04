@@ -488,24 +488,35 @@ describe('backfill --no-embed', () => {
   });
 
   test('a --no-embed write refuses a collection that does not exist, before creating it', async () => {
+    const { config } = await import('@/config');
+    const url = config.postgres.connectionString;
     let bootstrapped = false;
-    const store = (exists: boolean) => ({
-      exists: async () => exists,
-      bootstrap: async () => {
-        bootstrapped = true;
-      },
-    });
     const run = (exists: boolean) =>
       runBackfill(
-        { ...videoDomain, store: () => store(exists) } as unknown as Parameters<
-          typeof runBackfill
-        >[0],
+        {
+          ...videoDomain,
+          store: () => ({
+            exists: async () => exists,
+            bootstrap: async () => {
+              bootstrapped = true;
+            },
+          }),
+          // The first step after the guard and the (unconnected) pool: stop the run there.
+          rejected: async () => {
+            throw new Error('past the guard');
+          },
+        } as unknown as Parameters<typeof runBackfill>[0],
         parseBackfillArgs(['--to', '10', '--confirm', '--no-embed'])
       );
-    await expect(run(false)).rejects.toThrow('this one does not exist');
-    expect(bootstrapped).toBe(false);
-    // Control: an existing collection passes the guard (and then fails on the test's missing database).
-    await expect(run(true)).rejects.not.toThrow('this one does not exist');
+    try {
+      config.postgres.connectionString = 'postgres://test@127.0.0.1:1/none';
+      await expect(run(false)).rejects.toThrow('this one does not exist');
+      expect(bootstrapped).toBe(false);
+      // Control: an existing collection passes the guard.
+      await expect(run(true)).rejects.toThrow('past the guard');
+    } finally {
+      config.postgres.connectionString = url;
+    }
   });
 
   test('without the flag, a write run still needs embedding on', async () => {
