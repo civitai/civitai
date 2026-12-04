@@ -791,7 +791,8 @@ export async function restoreReplacedFile({ id }: { id: number }) {
       replacedAt: null,
       visibility: priorVisibility,
       metadata: restMetadata as Prisma.InputJsonValue,
-      // The replaced file was marked as no longer stored; it is read again below.
+      // A fill that ran while replaced stored a 'file no longer stored' error; clear it so the file
+      // is read again below.
       tensorSummary: Prisma.DbNull,
     },
   });
