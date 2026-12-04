@@ -3528,7 +3528,7 @@ export const addLinkedComponent = async (
   } else {
     // No explicit file requested — auto-pick the primary by modelFileOrder priority.
     const files = await dbRead.modelFile.findMany({
-      where: { modelVersionId: input.targetVersionId },
+      where: { modelVersionId: input.targetVersionId, deletedAt: null },
       select: { id: true, name: true, sizeKB: true, type: true, metadata: true },
     });
 

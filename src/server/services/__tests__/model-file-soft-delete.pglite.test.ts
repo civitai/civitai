@@ -13,6 +13,8 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { getMyTrainingModelsHandler } from '~/server/controllers/model.controller';
+import { getLinkedFileData } from '~/server/services/linked-file-data.service';
+import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
 import { buildDeletedFilesQuery, processDeletedFiles } from '~/server/jobs/purge-replaced-files';
 import {
   deleteFile,
@@ -29,6 +31,7 @@ const SCHEMA = `
     mode text
   );
   CREATE TYPE "ModelUploadType" AS ENUM ('Created', 'Trained');
+  CREATE TYPE "ScanResultCode" AS ENUM ('Pending', 'Success', 'Danger', 'Error');
   CREATE TABLE "ModelVersion" (
     id int PRIMARY KEY, "modelId" int, "trainingStatus" text, "uploadType" "ModelUploadType",
     name text, "trainingDetails" jsonb, status "ModelStatus" DEFAULT 'Draft',
@@ -39,8 +42,8 @@ const SCHEMA = `
     id int PRIMARY KEY, "modelVersionId" int, url text, name text, "overrideName" text, type text,
     metadata jsonb, "sizeKB" float8 DEFAULT 1, visibility text DEFAULT 'Public',
     "dataPurged" bool DEFAULT false, "replacedAt" timestamp(3), "deletedAt" timestamp(3),
-    "pickleScanResult" text DEFAULT 'Success', "pickleScanMessage" text,
-    "virusScanResult" text DEFAULT 'Success', "virusScanMessage" text, "scannedAt" timestamp(3),
+    "pickleScanResult" "ScanResultCode" DEFAULT 'Success', "pickleScanMessage" text,
+    "virusScanResult" "ScanResultCode" DEFAULT 'Success', "virusScanMessage" text, "scannedAt" timestamp(3),
     "createdAt" timestamp(3) DEFAULT now()
   );
   CREATE TABLE "ModelFileHash" ("fileId" int, type text, hash text);
@@ -82,6 +85,7 @@ beforeAll(async () => {
   const { dbWrite, dbRead } = dbMock;
   dbWrite.modelFile.findFirst.mockImplementation((a) => h.prisma.modelFile.findFirst(a));
   dbRead.modelFile.findMany.mockImplementation((a) => h.prisma.modelFile.findMany(a));
+  dbWrite.modelFile.count.mockImplementation((a) => h.prisma.modelFile.count(a));
   dbWrite.modelFile.findMany.mockImplementation((a) => h.prisma.modelFile.findMany(a));
   dbRead.modelVersion.findMany.mockImplementation((a) => h.prisma.modelVersion.findMany(a));
   dbRead.modelVersion.count.mockImplementation((a) => h.prisma.modelVersion.count(a));
@@ -158,6 +162,18 @@ describe('a deleted file is gone from owner and public reads', () => {
     const byId = await listDownloadFiles(kysely, { modelVersionId: 10 });
     expect(byType.map((f) => f.id)).toEqual([1]);
     expect(byId.map((f) => f.id)).toEqual([1]);
+  });
+
+  it("a linking version's view of its linked file", async () => {
+    const links = [1, 2].map((fileId) => ({ fileId, modelVersionId: 10 }));
+    expect([...(await getLinkedFileData(links)).keys()]).toEqual([1]);
+  });
+
+  it("the publish check's count of files that failed their scan", async () => {
+    await h.pg.exec(`UPDATE "ModelFile" SET "virusScanResult" = 'Danger' WHERE id = 2`);
+    await expect(assertNoFailedScanFiles({ id: 10 })).resolves.toBeUndefined();
+    await h.pg.exec(`UPDATE "ModelFile" SET "virusScanResult" = 'Danger' WHERE id = 1`);
+    await expect(assertNoFailedScanFiles({ id: 10 })).rejects.toThrow();
   });
 
   it('the model page read', async () => {
