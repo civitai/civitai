@@ -672,6 +672,11 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-grace-marker-lift',
     sites: 1,
   },
+  // The SET fragment is ownerMinorWrite's, which writes only `minor` and `needsReview`.
+  'src/server/services/image-owner-minor.service.ts#applyOwnerMinor': {
+    decision: 'no-metadata',
+    sites: 1,
+  },
   // A moderator's block drops a moderation rule's keys: the removal is the moderator's now.
   'src/server/services/image.service.ts#writeModeratorBlock': {
     decision: 'raw-server-keys',

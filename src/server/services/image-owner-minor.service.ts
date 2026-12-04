@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import {
+  MINOR_REVIEW_QUEUE,
   minorRuledSql,
   OWNER_ACTOR,
   OWNER_MINOR_FLAG_ACTIVITY,
@@ -26,8 +27,6 @@ export const MINOR_REVIEW_UNAVAILABLE =
   "This image can't be sent for review now. It may not be flagged, may already be waiting for a moderator, or was reviewed recently.";
 
 export type OwnerMinorAction = 'flag' | 'requestReview';
-
-const MINOR_QUEUE = 'minor';
 
 /** Every owner action: their own scanned and rated image, not removed or blocked, not a song. A
  *  scan still to come would decide the image's review on its own signals, not this flag. */
@@ -81,13 +80,13 @@ export function ownerMinorWrite(action: OwnerMinorAction, userId: number) {
         WHEN "needsReview" IS NULL AND "nsfwLevel" > ${NsfwLevel.PG13}
           AND ${notRuledRecentlySql}
           AND ${ownerQueueBudgetLeftSql(userId)}
-        THEN ${MINOR_QUEUE}
+        THEN ${MINOR_REVIEW_QUEUE}
         ELSE "needsReview" END`,
       activity: OWNER_MINOR_FLAG_ACTIVITY,
     };
   return {
     where: requestableSql(userId),
-    set: Prisma.sql`"needsReview" = ${MINOR_QUEUE}`,
+    set: Prisma.sql`"needsReview" = ${MINOR_REVIEW_QUEUE}`,
     activity: OWNER_MINOR_REVIEW_ACTIVITY,
   };
 }
@@ -100,8 +99,11 @@ async function applyOwnerMinor(action: OwnerMinorAction, imageId: number, userId
   const [row] = await dbWrite.$queryRaw<Written[]>`
     WITH written AS (
       UPDATE "Image" SET ${write.set}, "updatedAt" = now()
+      -- The row as it was: an image some other door already queued is not queued by the owner.
+      FROM (SELECT "needsReview" AS "wasNeedsReview" FROM "Image" WHERE id = ${imageId}) before
       WHERE ${ownerImageSql(imageId, userId)} AND ${write.where}
-      RETURNING id, "postId", "needsReview" = ${MINOR_QUEUE} AS queued
+      RETURNING id, "postId",
+        before."wasNeedsReview" IS NULL AND "needsReview" = ${MINOR_REVIEW_QUEUE} AS queued
     ), logged AS (
       INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
       SELECT ${userId}, 'image', ${write.activity}, id,

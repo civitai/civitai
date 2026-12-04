@@ -177,6 +177,19 @@ describe('owner flags their image as minor', () => {
     await ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER });
     expect(await image()).toEqual({ minor: true, needsReview: 'poi' });
   });
+
+  // Only an image the owner's flag sent to the queue spends a slot of their daily queue budget.
+  it('does not count as queueing an image already in the minor queue', async () => {
+    await seed({ nsfwLevel: 8, needsReview: 'minor' });
+    await expect(ownerFlagImageMinor({ imageId: IMAGE, userId: OWNER })).resolves.toEqual({
+      flagged: true,
+      queued: false,
+    });
+    expect(await image()).toEqual({ minor: true, needsReview: 'minor' });
+    expect(await log()).toEqual([
+      { userId: OWNER, activity: 'minor:true', details: { by: 'owner', queued: false } },
+    ]);
+  });
 });
 
 describe('owner requests a review of the minor flag', () => {
