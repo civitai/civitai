@@ -258,7 +258,6 @@ export async function withExternalFetch<T>(
 
 /** True while `generationDataRequiresLogin` is on and this browser is signed out, for an image or video. */
 export function mediaGenerationDataNeedsSignIn(type: string) {
-  // The flag first: off (the default), nothing else is read.
   if (!isGenerationDataRequiresLogin() || !isMediaGenerationDataType(type)) return false;
   return generationDataSignInRequired({
     signedIn: isAuthedBrowser(),
@@ -298,9 +297,6 @@ export const useGenerationGraphStore = create<GenerationGraphState>()(
       openSequence: 0,
 
       open: async (input, options) => {
-        // `generationDataRequiresLogin`: an image's or video's generation data is for signed-in
-        // users only, so a signed-out viewer is sent to sign in rather than to a request the
-        // server would refuse. Nothing else changes: the panel and any in-flight open are untouched.
         if (input && mediaGenerationDataNeedsSignIn(input.type)) {
           openLoginHere('image-gen');
           return;

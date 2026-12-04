@@ -104,8 +104,9 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
 
 /**
  * `generationDataRequiresLogin`: while the flag is on, an edge-cached read whose answer depends on
- * whether the caller is signed in skips the shared cache. The request's own cache settings are
- * changed in place, since the response headers are built from them.
+ * whether the caller is signed in skips the shared cache. Changed in place, as
+ * `keepAnswerOutOfEdgeCache` does: the response headers are built from the request's own cache
+ * settings, so a copy would leave a signed-out answer edge-cached.
  */
 const skipEdgeCacheWhileGenerationDataGated = middleware(({ ctx, next }) => {
   if (!ctx.cache || !generationDataGateActive(ctx.features)) return next();
@@ -126,7 +127,6 @@ export const articleRouter = router({
         // Uncached per viewer, so a flagged viewer may see decorations before launch.
         eventDecorationViewer: eventViewerOf(ctx),
       });
-      // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
       const withheld = generationDataSignInRequired({
         signedIn: !!ctx.user,
         features: ctx.features,
@@ -149,7 +149,6 @@ export const articleRouter = router({
     .use(edgeCacheIt({ ttl: CacheTTL.sm }))
     .query(async ({ ctx }) => {
       const news = await getCivitaiNews();
-      // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
       if (!generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features }))
         return news;
       return {
@@ -202,8 +201,7 @@ export const articleRouter = router({
       if (gate.withheld) throw throwNotFoundError(`No article with id ${input.id}`);
       if (gate.regionDependent) keepAnswerOutOfEdgeCache(ctx);
       // `generationDataRequiresLogin`: no cover or banner prompt or settings for a signed-out
-      // viewer. A signed-out answer is edge-cached per URL for signed-out viewers only
-      // (createContext), who all read the same flag for the site.
+      // viewer.
       const withheld = generationDataSignInRequired({
         signedIn: !!ctx.user,
         features: ctx.features,

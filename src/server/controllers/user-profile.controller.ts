@@ -133,7 +133,6 @@ export const getUserProfileHandler = async ({
       }
     }
 
-    // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
     const withheld = generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features });
     const profile = withheld && user.profile ? withoutProfileCoverMeta(user.profile) : user.profile;
     return { ...user, profile, showcaseHat: await getShowcaseHatForUser(user.id) };

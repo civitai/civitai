@@ -1393,11 +1393,8 @@ if (typeof window === 'undefined') {
 }
 
 /**
- * The Flipt context for an evaluation. With the request's `host`, it carries `domain`: the site's
- * color from `getRequestBoardDomainColor`, so a segment can stage a flag by site. Any of `green`,
- * `blue` or `red`: a red-capable host (civitai.red and its alias today) is `red`, any other host
- * its own color (civitai.com is `green`; a host configured only as blue would be `blue`). Omitted
- * when the host resolves to no color.
+ * `domain` is the site's color from getRequestBoardDomainColor (green|blue|red); omitted when the
+ * host resolves to no color.
  */
 export function buildFliptContext(user?: SessionUser, host?: string): Record<string, string> {
   const domain = host ? getRequestBoardDomainColor({ headers: { host } }) : undefined;

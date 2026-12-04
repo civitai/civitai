@@ -206,6 +206,7 @@ describe('Generation data with generationDataRequiresLogin', () => {
       expect(container.textContent).toContain('a lighthouse at dusk');
     });
     expect(container.querySelector('[data-testid="generation-data-sign-in"]')).toBeNull();
+    expect(enabledOf(fullQuery).length).toBeGreaterThan(0);
     expect(enabledOf(fullQuery).every((enabled) => enabled === true)).toBe(true);
   });
 
@@ -224,7 +225,9 @@ describe('Generation data with generationDataRequiresLogin', () => {
     });
     expect(container.textContent).toContain('Inpainting');
     expect(container.textContent).toContain('Studio');
+    expect(enabledOf(fullQuery).length).toBeGreaterThan(0);
     expect(enabledOf(fullQuery).every((enabled) => enabled === false)).toBe(true);
+    expect(enabledOf(publicQuery).length).toBeGreaterThan(0);
     expect(enabledOf(publicQuery).every((enabled) => enabled === true)).toBe(true);
   });
 
@@ -238,7 +241,9 @@ describe('Generation data with generationDataRequiresLogin', () => {
       expect(container.textContent).toContain('Upscaler');
     });
     expect(container.textContent).toContain('Studio');
+    expect(enabledOf(fullQuery).length).toBeGreaterThan(0);
     expect(enabledOf(fullQuery).every((enabled) => enabled === true)).toBe(true);
+    expect(enabledOf(publicQuery).length).toBeGreaterThan(0);
     expect(enabledOf(publicQuery).every((enabled) => enabled === false)).toBe(true);
   });
 });

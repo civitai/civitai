@@ -328,7 +328,6 @@ export const getCollectionByIdHandler = async ({
       collection: {
         ...collection,
         // The header's review badge moderates from the raw state.
-        // `generationDataRequiresLogin`: no cover prompt or settings for a signed-out viewer.
         image:
           coverShown && collection.image
             ? imageForViewer(
