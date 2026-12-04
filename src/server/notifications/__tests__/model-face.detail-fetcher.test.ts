@@ -77,6 +77,7 @@ describe('model face on notifications', () => {
     ['new-model-version', { modelId: 7, modelName: 'Red title', versionName: 'v2' }],
     ['featured-model', { modelId: 7, modelName: 'Red title' }],
     ['new-mention', { mentionedIn: 'model', modelId: 7, modelName: 'Red title', username: 'u' }],
+    ['model-text-scan-flagged', { modelId: 7, modelName: 'Red title', label: 'poi' }],
   ])(
     'renders the .com title in a %s notification for a reader who gets the face',
     async (type, details) => {

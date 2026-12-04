@@ -206,6 +206,13 @@ describe('mini/[id] by region', () => {
     expect(elsewhere.body).toMatchObject({ modelName: 'Red Name', versionName: 'v1' });
   });
 
+  // Until the version's level is restamped after the model is marked mature.
+  it('never shared-caches an SFW version on a mature model with no civitai.com name', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({ sfwName: null })] as never);
+    const { cacheControl } = await call({ ...versionRow(PG | PG13), modelNsfw: true }, false);
+    expect(cacheControl).toBe(NO_STORE);
+  });
+
   it('control: an SFW version with no civitai.com name keeps the public cache in both regions', async () => {
     for (const restricted of [false, true]) {
       const { statusCode, cacheControl } = await call(versionRow(PG | PG13), restricted);

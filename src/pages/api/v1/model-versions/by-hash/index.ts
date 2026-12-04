@@ -108,7 +108,9 @@ export default PublicEndpoint(
       browsingLevel !== allBrowsingLevelsFlag ||
       files.some(
         (file) =>
-          isPrivateModelVersion(file.modelVersion) || file.modelVersion.model.sfwName != null
+          isPrivateModelVersion(file.modelVersion) ||
+          file.modelVersion.model.sfwName != null ||
+          file.modelVersion.model.nsfw
       ) ||
       variesByRegion.some(Boolean) ||
       (await hasCuratedShowcase(modelVersionIds))

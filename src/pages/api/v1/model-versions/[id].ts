@@ -389,6 +389,8 @@ export async function prepareModelVersionResponse(
           .filter((file) => file.visibility === ModelFileVisibility.Public && listed(file))
           .map(({ hashes, url, visibility, metadata, modelVersionId, ...file }) => ({
             ...file,
+            // The face check never read a creator's override; `name` is the served one.
+            ...(served.models.has(modelId) ? { overrideName: null } : {}),
             metadata: reduceToBasicFileMetadata(metadata),
             hashes: hashesAsObject(hashes),
             name: safeDecodeURIComponent(
@@ -488,6 +490,7 @@ export async function resModelVersionDetails(
     isPrivateModelVersion(modelVersion) ||
     browsingLevel !== allBrowsingLevelsFlag ||
     modelVersion.model.sfwName != null ||
+    modelVersion.model.nsfw ||
     (await showcaseVariesByRegion(modelVersion.nsfwLevel, images)) ||
     (await hasCuratedShowcase([modelVersion.id]))
   )

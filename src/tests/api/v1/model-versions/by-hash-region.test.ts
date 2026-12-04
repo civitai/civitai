@@ -154,4 +154,11 @@ describe('GET /api/v1/model-versions/by-hash/[hash] by region', () => {
     expect(restricted.statusCode).toBe(200);
     expect(elsewhere.cacheControl).toMatch(/^public, s-maxage=3600/);
   });
+
+  // Until the version's level is restamped after the model is marked mature.
+  it('never shared-caches an SFW version of a mature model', async () => {
+    const row = version(PG | PG13);
+    const { elsewhere } = await bothRegions({ ...row, model: { ...row.model, nsfw: true } });
+    expect(elsewhere.cacheControl).not.toMatch(/public|s-maxage/);
+  });
 });

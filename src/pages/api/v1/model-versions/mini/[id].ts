@@ -155,6 +155,7 @@ type VersionRow = {
   ownerBannedAt: Date | null;
   nsfwLevel: number;
   sfwName: string | null;
+  modelNsfw: boolean;
   modelDeletedAt: Date | null;
 };
 type FileRow = {
@@ -235,6 +236,7 @@ async function handler(
       m."deletedAt" AS "modelDeletedAt",
       mv."nsfwLevel",
       m."sfwName",
+      m.nsfw AS "modelNsfw",
       pa."endsAt" AS "earlyAccessEndsAt",
       mv."requireAuth",
       mv."usageControl",
@@ -352,11 +354,11 @@ async function handler(
     }
   }
 
-  // Above SFW, unrated, or with a civitai.com name, the answer depends on the caller's region, which
-  // the shared cache does not key on.
+  // Above SFW, unrated, with a civitai.com name or on a mature model, the answer depends on the
+  // caller's region, which the shared cache does not key on.
   const withinSfw =
     !!modelVersion.nsfwLevel && Flags.hasFlag(sfwBrowsingLevelsFlag, modelVersion.nsfwLevel);
-  if (!withinSfw || modelVersion.sfwName != null)
+  if (!withinSfw || modelVersion.sfwName != null || modelVersion.modelNsfw)
     res.setHeader('Cache-Control', 'private, no-store');
   // A restricted region is served the levels /api/v1/model-versions/[id] serves it (unrated fails
   // closed), with the civitai.com name. The orchestrator, on its verified service token, is exempt:

@@ -456,6 +456,11 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
       mockModelFindMany.mockResolvedValue([
         { id: 77, name: 'Model 77', type: 'Checkpoint', nsfw: true, sfwName: 'Com title', ...face },
       ]);
+      const version = modelVersion();
+      version.model.sfwName = 'Com title';
+      for (const file of version.files)
+        Object.assign(file, { overrideName: 'Model 77 by its creator.safetensors' });
+      mockFileFindFirst.mockResolvedValue({ modelVersion: version });
       region.restricted = true;
       const res = await invokeByHash();
 
@@ -463,6 +468,7 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
       expect(res.body.trainedWords).toEqual([]);
       expect(res.body.files.length).toBeGreaterThan(0);
       for (const file of res.body.files) expect(file.name).toMatch(/^Checkpoint( |\.)/);
+      expect(JSON.stringify(res.body.files)).not.toContain('Model 77');
     });
 
     it('shows everyone else the stored listing, also kept out of the shared cache', async () => {

@@ -780,7 +780,12 @@ const getModelVersionGenerationData = async ({
     const vaeMap = await getLinkedVaeIds([checkpoint.id]);
     const vaeVersionId = vaeMap.get(checkpoint.id);
     if (vaeVersionId) {
-      const [vae] = await getResourceData([vaeVersionId], { user, generation });
+      const [vae] = await getResourceData([vaeVersionId], {
+        user,
+        generation,
+        browsingLevel,
+        site,
+      });
       if (vae) resources.push(asResourceValue(vae));
     }
   }
@@ -1600,6 +1605,8 @@ export async function getResourceData(
       name: servedNames
         ? servedVersionName(servedNames, ownerModel.id, item.id, item.name)
         : item.name,
+      // A neutral model's trigger words are not served, as `neutralVersionText` drops them.
+      ...(servedNames?.neutral.has(ownerModel.id) ? { trainedWords: [] } : {}),
       model,
       // Merged in after the cache read (see mergePaidAccess) from PaidAccess — NOT stored in the 1h
       // resourceDataCache, whose TTL would serve stale gating terms after a config change.

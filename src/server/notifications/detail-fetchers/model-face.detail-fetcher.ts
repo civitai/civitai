@@ -9,6 +9,7 @@ import { minorFlagNotifications } from '~/server/notifications/minor-flag.notifi
 import { reactionNotifications } from '~/server/notifications/reaction.notifications';
 import { reviewNotifications } from '~/server/notifications/review.notifications';
 import { unpublishNotifications } from '~/server/notifications/unpublish.notifications';
+import { textScanFlagNotifications } from '~/server/notifications/text-scan-flag.notifications';
 
 /**
  * Renders a model's served name, and its version's, at read time. The names are stored when the
@@ -25,6 +26,7 @@ export const modelFaceDetailFetcher = createDetailFetcher({
     ...Object.keys(reactionNotifications),
     ...Object.keys(unpublishNotifications),
     ...Object.keys(minorFlagNotifications),
+    ...Object.keys(textScanFlagNotifications),
   ],
   fetcher: async (notifications, { site, showSfwFace }) => {
     const named = notifications.filter(
