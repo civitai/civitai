@@ -34,13 +34,16 @@ const CONCURRENCY = 20;
 // A run stops once at least this many reads have failed transiently and they are most of the reads
 // so far: the host is down, and the files are left for a later run instead of being marked.
 const OUTAGE_MIN_FAILURES = 10;
+// After this many backfill runs in a row stopped by an outage, the batch's failures are marked for a
+// retry and the cursor moves on: files that keep failing that way are not a host outage.
+const MAX_STALLED_RUNS = 30;
 
 /**
  * Where the backfill has got to. `end` is the newest file id when it started; files after it are
  * filled when their scan finishes. Deleting the key starts a new pass over files still NULL.
  */
 const BACKFILL_KEY = 'tensor-summary-backfill';
-type BackfillProgress = { cursor: number; end: number };
+type BackfillProgress = { cursor: number; end: number; stalledRuns?: number };
 
 /**
  * Files per outcome. A run that hits a host outage or stores bad markers still finishes without an
@@ -74,7 +77,9 @@ export const fillModelFileTensorSummaryJob = createJob(
     let backfill: Awaited<ReturnType<typeof fillTensorSummaries>> | { done: true } = { done: true };
     if (progress.cursor < progress.end) {
       const files = await queuedFilesQuery(progress).execute();
-      backfill = await fillTensorSummaries(files, readTensorSummary, checkIfCanceled);
+      backfill = await fillTensorSummaries(files, readTensorSummary, checkIfCanceled, {
+        stopOnOutage: (progress.stalledRuns ?? 0) < MAX_STALLED_RUNS,
+      });
       await dbKV.set(BACKFILL_KEY, nextBackfillProgress(progress, files, backfill.outage));
     }
 
@@ -91,9 +96,9 @@ export function nextBackfillProgress(
   files: { id: number }[],
   outage: boolean
 ): BackfillProgress {
-  if (outage) return progress;
+  if (outage) return { ...progress, stalledRuns: (progress.stalledRuns ?? 0) + 1 };
   const cursor = files.length < BATCH_SIZE ? progress.end : files[files.length - 1].id;
-  return { ...progress, cursor };
+  return { ...progress, cursor, stalledRuns: 0 };
 }
 
 async function newestFileId() {
@@ -161,7 +166,8 @@ export function retryFilesQuery(now: Date) {
 export async function fillTensorSummaries(
   queued: QueuedFile[],
   read: TensorSummaryReader,
-  checkIfCanceled: () => void = () => undefined
+  checkIfCanceled: () => void = () => undefined,
+  { stopOnOutage = true }: { stopOnOutage?: boolean } = {}
 ) {
   // GGUF and other formats carry no precision pricing reads; they are left NULL.
   const inScope = (file: QueuedFile) =>
@@ -184,7 +190,8 @@ export async function fillTensorSummaries(
   let stored = 0;
   let unreadable = 0;
   const transient: { file: QueuedFile; error: unknown }[] = [];
-  const isOutage = () => transient.length >= OUTAGE_MIN_FAILURES && transient.length * 2 > finished;
+  const isOutage = () =>
+    stopOnOutage && transient.length >= OUTAGE_MIN_FAILURES && transient.length * 2 > finished;
 
   await limitConcurrency(
     files.map((file) => async () => {
@@ -212,19 +219,24 @@ export async function fillTensorSummaries(
 
   const outage = isOutage();
   let retryable = 0;
-  if (!outage) {
-    // A host failing on one file at a time: mark it for a retry, or give up once it has failed often.
-    for (const { file, error } of transient) {
-      const failure = hostFailure(error, file.tensorSummary);
-      if ('retryable' in failure) retryable++;
-      else unreadable++;
-      await storeTensorSummary(file, failure, readRetryMarker(file.tensorSummary));
+  let deferred = 0;
+  // Mark each failure for a retry an hour on, or give up once it has failed often. In an outage a
+  // file not yet marked stays NULL for the cursor to come back to.
+  for (const { file, error } of transient) {
+    const marker = readRetryMarker(file.tensorSummary);
+    if (outage && !marker) {
+      deferred++;
+      continue;
     }
+    const failure = hostFailure(error, marker);
+    if ('retryable' in failure) retryable++;
+    else unreadable++;
+    await storeTensorSummary(file, failure, marker);
   }
   tensorSummaryFillCounter.inc({ result: 'stored' }, stored);
   tensorSummaryFillCounter.inc({ result: 'unreadable' }, unreadable);
   tensorSummaryFillCounter.inc({ result: 'retryable' }, retryable);
-  if (outage) tensorSummaryFillCounter.inc({ result: 'deferred' }, transient.length);
+  tensorSummaryFillCounter.inc({ result: 'deferred' }, deferred);
   if (transient.length) {
     logToAxiom({
       type: 'warning',

@@ -26,6 +26,11 @@ const READ_TIMEOUT_MS = 30_000;
 // unreadable.
 const MAX_READ_ATTEMPTS = 5;
 const RETRY_DELAY_MS = 60 * 60 * 1000;
+// The summary comes from the uploader's own header and is stored durably, so it is bounded.
+const MAX_SUMMARY_BYTES = 8 * 1024;
+// Reads started by scan webhooks at once on a pod; past it a file is left due for the fill job.
+const MAX_INLINE_READS = 10;
+let inlineReads = 0;
 
 /** What a header read needs to know about a file. */
 export type TensorSummaryFile = {
@@ -91,6 +96,8 @@ export async function readHeaderSummary({
     signal: fetchTimeoutSignal(READ_TIMEOUT_MS),
     fetchImpl,
   });
+  if (JSON.stringify(summary).length > MAX_SUMMARY_BYTES)
+    throw new Error('header summary too large');
   return summary;
 }
 
@@ -122,15 +129,17 @@ export async function fillTensorSummary(
   });
   if (!storesTensorSummary({ modelType: file.modelType, fileType: file.type, format })) return;
 
+  const busy = inlineReads >= MAX_INLINE_READS;
   const pending: StoredTensorSummary | null = await storeTensorSummary(file, {
     error: 'not read yet',
     retryable: true,
     attempts: 0,
-    retryAt: retryAt(),
+    retryAt: busy ? new Date().toISOString() : retryAt(),
   });
-  // Already filled, or the file changed since: nothing to do.
-  if (!pending) return;
+  // Already filled, or the file changed since: nothing to do. Busy: due now for the fill job.
+  if (!pending || busy) return;
 
+  inlineReads++;
   let result: ModelTensorSummary | TensorSummaryFailure;
   try {
     result = await readTensorSummary(file);
@@ -138,6 +147,8 @@ export async function fillTensorSummary(
     result = isTransientTensorReadError(error)
       ? hostFailure(error, pending)
       : { error: tensorReadErrorMessage(error) };
+  } finally {
+    inlineReads--;
   }
   await storeTensorSummary(file, result, pending);
 }

@@ -137,8 +137,6 @@ async function handler(
     });
 
     // Cached by file id; auth is still re-checked per request above via getFileForModelVersion.
-    // The badge reads the summary on the row for files pricing reads, and a small redis summary for
-    // the rest; the full analysis, with every tensor, is cached in redis for the expanded panel.
     const fetchFull = () =>
       getFullTensorAnalysisCached(id, () =>
         fetchThroughCache(

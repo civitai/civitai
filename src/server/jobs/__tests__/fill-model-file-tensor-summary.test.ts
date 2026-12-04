@@ -145,6 +145,40 @@ describe('fillTensorSummaries', () => {
     expect(tensorSummaryFillCounter.inc).toHaveBeenCalledWith({ result: 'deferred' }, reads);
   });
 
+  it('in an outage, still pushes back a file already marked, so it is not read every run', async () => {
+    const marker = {
+      version: 1,
+      error: 'earlier failure',
+      retryable: true,
+      attempts: 1,
+      retryAt: '2026-12-01T00:00:00.000Z',
+    };
+    const read: TensorSummaryReader = async () => {
+      throw hostDown();
+    };
+    const files = Array.from({ length: 20 }, (_, i) => file(i + 1, { tensorSummary: marker }));
+
+    const result = await fillTensorSummaries(files, read);
+
+    expect(result.outage).toBe(true);
+    expect(writes().length).toBeGreaterThan(0);
+    expect(writes().every((w) => (w.tensorSummary as { attempts: number }).attempts === 2)).toBe(
+      true
+    );
+  });
+
+  it('marks every failure once the backfill has stalled on the same files too long', async () => {
+    const read: TensorSummaryReader = async () => {
+      throw hostDown();
+    };
+    const files = Array.from({ length: 20 }, (_, i) => file(i + 1));
+
+    const result = await fillTensorSummaries(files, read, undefined, { stopOnOutage: false });
+
+    expect(result.outage).toBe(false);
+    expect(writes()).toHaveLength(20);
+  });
+
   it('leaves files pricing reads no precision from untouched', async () => {
     let reads = 0;
     const read: TensorSummaryReader = async () => {
@@ -210,15 +244,26 @@ describe('nextBackfillProgress', () => {
   const batch = (length: number) => Array.from({ length }, (_, i) => ({ id: i + 1 }));
 
   it('moves to the last file of a full batch', () => {
-    expect(nextBackfillProgress(progress, batch(200), false)).toEqual({ cursor: 200, end: 1000 });
+    expect(nextBackfillProgress(progress, batch(200), false)).toEqual({
+      cursor: 200,
+      end: 1000,
+      stalledRuns: 0,
+    });
   });
 
   it('jumps to the end after a short batch', () => {
-    expect(nextBackfillProgress(progress, batch(3), false)).toEqual({ cursor: 1000, end: 1000 });
+    expect(nextBackfillProgress(progress, batch(3), false)).toEqual({
+      cursor: 1000,
+      end: 1000,
+      stalledRuns: 0,
+    });
   });
 
   it('holds during an outage, so the files left NULL are read again', () => {
-    expect(nextBackfillProgress(progress, batch(200), true)).toBe(progress);
+    expect(nextBackfillProgress(progress, batch(200), true)).toEqual({
+      ...progress,
+      stalledRuns: 1,
+    });
   });
 });
 
@@ -274,6 +319,34 @@ describe('readHeaderSummary', () => {
     expect(summary).toMatchObject({ format: 'SafeTensor', tensorCount: 1, precision: 'bf16' });
     expect(summary.vramEstimate).not.toBeNull();
     expect(summary).not.toHaveProperty('tensors');
+  });
+
+  it('refuses a header whose summary is too large to store', async () => {
+    const big = JSON.stringify({
+      [`model.diffusion_model.${'w'.repeat(10_000)}`]: {
+        dtype: 'BF16',
+        shape: [2, 2],
+        data_offsets: [0, 8],
+      },
+    });
+    const file = new Uint8Array(8 + big.length + 8);
+    new DataView(file.buffer).setBigUint64(0, BigInt(big.length), true);
+    file.set(new TextEncoder().encode(big), 8);
+    const bigHost = (async (_url: string, init?: RequestInit) => {
+      const [, start, end] = /bytes=(\d+)-(\d+)/.exec(
+        String(new Headers(init?.headers).get('Range'))
+      )!;
+      return new Response(file.slice(Number(start), Number(end) + 1), { status: 206 });
+    }) as typeof fetch;
+
+    const failure = await readHeaderSummary({
+      url: 'https://storage.test/1',
+      format: 'SafeTensor',
+      sizeKB: 20,
+      fetchImpl: bigHost,
+    }).catch((e) => e);
+    expect(failure).toEqual(new Error('header summary too large'));
+    expect(isTransientTensorReadError(failure)).toBe(false);
   });
 
   it('treats a host that answers with a page as down, not the file as unreadable', async () => {
