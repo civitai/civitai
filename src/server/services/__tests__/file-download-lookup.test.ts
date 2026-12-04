@@ -372,6 +372,73 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
     expect(result.status).toBe('success');
   });
 
+  // A version that turned Generation-only after people bought permanent download access. With no
+  // PaidAccess gate, `hasEntityAccess` grants every bit to every viewer, so only the viewer's own
+  // EntityAccess row can tell a buyer apart.
+  describe('a Generation-only version with past download buyers', () => {
+    const grantRow = dbMock.dbWrite.entityAccess.findUnique;
+    const signedIn = { id: 1234, isModerator: false };
+
+    beforeEach(() => {
+      grantRow.mockReset();
+      versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Generation' }));
+      hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: 3 }]);
+      resolveDownloadUrlMock.mockResolvedValue({
+        url: 'https://cdn/ok',
+        urlExpiryDate: new Date(),
+      });
+    });
+    afterEach(() => grantRow.mockReset());
+
+    it('serves a buyer whose grant carries the download bit', async () => {
+      grantRow.mockResolvedValue({ permissions: 3 });
+
+      const result = await getFileForModelVersion({ modelVersionId: 1, user: signedIn });
+
+      expect(result.status).toBe('success');
+      expect(grantRow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            accessToId_accessToType_accessorId_accessorType: {
+              accessToId: 1,
+              accessToType: 'ModelVersion',
+              accessorId: 1234,
+              accessorType: 'User',
+            },
+          },
+        })
+      );
+    });
+
+    it.each([
+      ['no grant row', null],
+      ['a generation-only grant', { permissions: 1 }],
+      ['a grant a moderator revoked', { permissions: 0 }],
+    ])('refuses a signed-in user with %s', async (_label, row) => {
+      grantRow.mockResolvedValue(row);
+
+      const result = await getFileForModelVersion({ modelVersionId: 1, user: signedIn });
+
+      expect(result.status).toBe('downloads-disabled');
+    });
+
+    it('refuses an anonymous visitor without reading any grant', async () => {
+      const result = await getFileForModelVersion({ modelVersionId: 1 });
+
+      expect(result.status).toBe('downloads-disabled');
+      expect(grantRow).not.toHaveBeenCalled();
+    });
+
+    it('refuses a download-grant holder on an InternalGeneration version', async () => {
+      versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'InternalGeneration' }));
+      grantRow.mockResolvedValue({ permissions: 3 });
+
+      const result = await getFileForModelVersion({ modelVersionId: 1, user: signedIn });
+
+      expect(result.status).toBe('downloads-disabled');
+    });
+  });
+
   // --- Unpublished models: the review path ---------------------------------
   // Moderators review unpublished models constantly (takedowns, TOS checks) and need the actual
   // file to decide. The publish-state gate must keep answering them — and the owner — with the

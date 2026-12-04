@@ -30,6 +30,11 @@ import {
 } from '~/server/services/hot-reads-6.reads';
 import type { DownloadFilesWhere } from '@civitai/db-queries/hot-reads-6';
 import { hasEntityAccess } from './common.service';
+import { getModelVersionAccessPermissions } from './model-version-access.service';
+import {
+  holdsDownloadGrant,
+  isVersionDownloadableFor,
+} from '~/shared/utils/model-version-download';
 import { trainingDataShareRestricted } from './training-data-restricted.service';
 import { trainingDataServableOnHost } from '~/shared/utils/training-data-visibility';
 import {
@@ -298,8 +303,16 @@ export const getFileForModelVersion = async ({
 
   if (!canDownload) return { status: 'not-found' };
 
-  if (modelVersion?.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
-    return { status: 'downloads-disabled' };
+  if (modelVersion.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
+    const heldPermissions = userId
+      ? await getModelVersionAccessPermissions(userId, modelVersion.id)
+      : 0;
+    const downloadable = isVersionDownloadableFor({
+      usageControl: modelVersion.usageControl,
+      isOwnerOrMod: false,
+      holdsDownload: holdsDownloadGrant(heldPermissions),
+    });
+    if (!downloadable) return { status: 'downloads-disabled' };
   }
 
   const requireAuth = modelVersion.requireAuth || !env.UNAUTHENTICATED_DOWNLOAD;
