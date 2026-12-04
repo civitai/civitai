@@ -57,10 +57,14 @@ var minorRuleSites = map[string]minorRuleSite{
 		"getCoverImages' locate step (post, version, model of a cover id), and the community-cover guard (ids only, to decide a fallback; it serves no image); the cover itself is read from the showcase cache"},
 	"internal/hydrate/meta.go": {1, 0, 0,
 		"the meta of images a filtered read already chose"},
+	"internal/commentv3/sql.go": {2, 0, 0,
+		"fallbackUserImageColumn (profile-picture-fallback.sql.ts): whether a comment author's User.image names their own held upload, ids only; it serves no image row, and Node's column does not apply the rule"},
 	"internal/hydrate/users.go": {1, 0, 0,
 		"profile pictures: Node's profile-picture reads do not apply the rule"},
 	"internal/hydrate/images.go": {2, 0, 0,
 		"video thumbnails of videos a filtered read already chose"},
+	"internal/remixgallery/sql.go": {9, 0, 0,
+		"placement.getRemixGalleryCardSummaries' reads (getRemixEntrySummaries, getSparkStorylineSummaries and their host fragments): Node's remix-gallery reads do not apply the rule; they drop minor and acceptableMinor entries outright and hold a minor host's entries to PG-13"},
 }
 
 // The relationship between the module's image reads and the minor content rule, as a ledger: every

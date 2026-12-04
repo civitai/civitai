@@ -141,6 +141,28 @@ export const SUBMIT_UNREACHABLE = 'Civitai could not be reached. Try again in a 
 export { cliLeavesOut };
 
 /**
+ * The app's files from its export, with paths relative to the app's root: the export holds them
+ * under the app folder (`<app>/…`), which is taken off; an export with `block.manifest.json` at its
+ * root is read as it is. Every file the export holds; callers drop what they leave out.
+ */
+export async function readExportedAppFiles(
+  exported: Blob,
+  app: string
+): Promise<Array<{ path: string; content: Uint8Array }>> {
+  const { default: JSZip } = await import('jszip');
+  const source = await JSZip.loadAsync(await exported.arrayBuffer());
+  const prefix = source.files[MANIFEST_FILE] ? '' : `${app}/`;
+  const files: Array<{ path: string; content: Uint8Array }> = [];
+  for (const [path, entry] of Object.entries(source.files)) {
+    if (entry.dir || !path.startsWith(prefix)) continue;
+    const rel = path.slice(prefix.length);
+    if (!rel) continue;
+    files.push({ path: rel, content: await entry.async('uint8array') });
+  }
+  return files;
+}
+
+/**
  * The bundle `civitai app submit` would send, from the app's export: a submission holds the app's
  * files at the root, less what `cliLeavesOut` drops. The export holds them under the app folder
  * (`<app>/…`), which is taken off; an export with `block.manifest.json` at its root is used as it is.
@@ -151,15 +173,10 @@ export { cliLeavesOut };
  */
 export async function submitBundleFromExport(exported: Blob, app: string): Promise<PreparedSubmit> {
   const { default: JSZip } = await import('jszip');
-  const source = await JSZip.loadAsync(await exported.arrayBuffer());
   const out = new JSZip();
-  const prefix = source.files[MANIFEST_FILE] ? '' : `${app}/`;
   let manifestText: string | null = null;
-  for (const [path, entry] of Object.entries(source.files)) {
-    if (entry.dir || !path.startsWith(prefix)) continue;
-    const rel = path.slice(prefix.length);
-    if (!rel || cliLeavesOut(rel)) continue;
-    const bytes = await entry.async('uint8array');
+  for (const { path: rel, content: bytes } of await readExportedAppFiles(exported, app)) {
+    if (cliLeavesOut(rel)) continue;
     if (rel === MANIFEST_FILE) manifestText = new TextDecoder().decode(bytes);
     out.file(rel, bytes);
   }

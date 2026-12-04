@@ -275,12 +275,20 @@ export async function countOrnaments(client: Pick<typeof dbWrite, '$queryRaw'>, 
 export const shipsAt = (fullAt: Date | null) =>
   fullAt ? new Date(fullAt.getTime() + TREE_LOAD_IN_MS) : null;
 
-/** The viewer's ornaments of this event and which of them already hung today. */
+const str = (v: unknown) => (typeof v === 'string' ? v : null);
+
+/** The viewer's ornaments of this event, with what a card draws, and which already hung today. */
 export async function getMyTreeFarm(userId: number) {
   const rows = await dbWrite.$queryRaw<
-    { cosmeticId: number; starter: boolean; hungToday: boolean }[]
+    {
+      cosmeticId: number;
+      name: string;
+      data: Record<string, unknown> | null;
+      starter: boolean;
+      hungToday: boolean;
+    }[]
   >`
-    SELECT DISTINCT ON (c.id) c.id AS "cosmeticId",
+    SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
       uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
       EXISTS (
         SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
@@ -296,7 +304,15 @@ export async function getMyTreeFarm(userId: number) {
   nextResetAt.setUTCHours(24, 0, 0, 0);
   return {
     starterCosmeticId: rows.find((r) => r.starter)?.cosmeticId ?? null,
-    ornaments: rows.map(({ cosmeticId, hungToday }) => ({ cosmeticId, hungToday })),
+    ornaments: rows.map(({ cosmeticId, name, data, hungToday }) => ({
+      cosmeticId,
+      name,
+      url: str(data?.url),
+      shape: str(data?.shape),
+      color: str(data?.color),
+      tier: str(data?.tier),
+      hungToday,
+    })),
     readyToday: rows.filter((r) => !r.hungToday).length,
     nextResetAt,
   };

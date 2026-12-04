@@ -38,6 +38,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
+	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
@@ -406,6 +407,19 @@ type Server struct {
 	// public route. Off, every request there is the `home-block-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeHomeBlock bool
+	// RemixGallery serves the public `placement.getRemixGalleryCardSummaries` route with ServeRemixCards
+	// (remixgallery.go); nil = every request there is the `remix-gallery-unconfigured` fallback.
+	RemixGallery *remixgallery.Deps
+	// ServeRemixCards is FEED_GO_REMIX_GALLERY_SERVE_CARDS (default off): compute
+	// `placement.getRemixGalleryCardSummaries` on the public route. Off, every request there is the
+	// `remix-gallery-cards-off` fallback (proxied to the Node app) before anything is computed or a
+	// serve slot taken.
+	ServeRemixCards bool
+	// StorylinesReader and RemixGalleryReader read the `storylines` and `remix-gallery` Flipt flags
+	// per viewer (remixStorylines); nil = every card-summaries request is the
+	// `remix-gallery-flag-unknown` fallback.
+	StorylinesReader   UserFlagReader
+	RemixGalleryReader UserFlagReader
 	// ResourceSelect serves the public `model.getResourceSelect` route with ServeResourceSelect
 	// (resourceselect.go); nil = every request there is the `resource-select-unconfigured` fallback.
 	ResourceSelect *resourceselect.Deps
@@ -765,6 +779,8 @@ type Server struct {
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
 	computeHomeBlockFn func(context.Context, *http.Request) (*computed, error)
+	// computeRemixCardsFn replaces computeRemixCards (tests only).
+	computeRemixCardsFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).
 	computeResourceSelectFn func(context.Context, *http.Request) (*computed, error)
 }

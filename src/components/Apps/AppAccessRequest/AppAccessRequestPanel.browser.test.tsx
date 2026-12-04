@@ -9,7 +9,8 @@ import type * as ToursProviderMod from '~/components/Tours/ToursProvider';
 
 /**
  * "Request access" on the `/apps/build` pitch, through the REAL panel and its REAL inline form:
- * one click sends a request (the answer is optional), the form validates against the server's own
+ * the big Request access button opens the form in place (sending nothing), one Submit then sends
+ * a request (the answer is optional), the form validates against the server's own
  * schema, a request the server approved on the spot reloads the page into the build surface (or,
  * sent here from an `/apps` page, navigates back to it), and
  * the viewer sees what became of their request — including that an approval is real: the approved
@@ -115,8 +116,16 @@ const render = () => renderWithProviders(ui());
 
 const whatToBuild = () => page.getByTestId('app-access-what-to-build');
 const form = () => page.getByTestId('app-access-request-form');
-/** Whether the form's text box holds focus — what the deep link does for an eligible viewer. */
+/** Whether the form's text box holds focus — what opening the form does. */
 const textBoxFocused = () => document.activeElement?.id === 'app-access-what-to-build';
+/** The big call to action (also the signed-out button). Literal on purpose: a rename must fail here. */
+const bigButton = () => page.getByTestId('app-access-request-button');
+const submitButton = () => page.getByRole('button', { name: 'Submit request' });
+/** Click the big button and wait for the form it gives way to. */
+async function openForm() {
+  await bigButton().click();
+  await expect.element(whatToBuild()).toBeInTheDocument();
+}
 
 beforeEach(() => {
   mocks.user = { id: 42, username: 'lena_paints', isModerator: false };
@@ -140,10 +149,29 @@ beforeEach(() => {
 });
 
 describe('AppAccessRequestPanel — a first request', () => {
-  test('🔴 ONE click sends a request: the answer is optional and an empty box is sent as empty', async () => {
+  test('🔴 the big button opens the form in place, focused, and SENDS NOTHING', async () => {
     render();
+    await expect.element(bigButton()).toHaveTextContent('Request access');
+    // Before the click: the big button only — no form on the page.
+    expect(form().elements()).toHaveLength(0);
+
+    await bigButton().click();
+    await expect.element(whatToBuild()).toBeInTheDocument();
+    // It gave way to the form: the big button is gone, the text box holds focus.
+    expect(bigButton().elements()).toHaveLength(0);
+    await vi.waitFor(() => expect(textBoxFocused()).toBe(true));
+    // An example to start from, not a requirement.
+    expect(whatToBuild().element().getAttribute('placeholder')).toMatch(/^e\.g\. /);
+    // Opening is not requesting: nothing sent, the request tracking has not fired.
+    expect(mocks.submitted).toEqual([]);
+    expect(mocks.onRequest).not.toHaveBeenCalled();
+  });
+
+  test('🔴 ONE Submit sends a request: the answer is optional and an empty box is sent as empty', async () => {
+    render();
+    await openForm();
     await expect.element(whatToBuild()).toHaveValue('');
-    await page.getByRole('button', { name: 'Request access' }).click();
+    await submitButton().click();
 
     await vi.waitFor(() => expect(mocks.submitted).toHaveLength(1));
     expect(mocks.submitted[0]).toEqual({ whatToBuild: '' });
@@ -152,13 +180,13 @@ describe('AppAccessRequestPanel — a first request', () => {
 
   test('what the person writes is sent, short answers included', async () => {
     render();
-    await expect.element(whatToBuild()).toBeInTheDocument();
+    await openForm();
     await userEvent.fill(whatToBuild().element() as HTMLElement, IDEA);
-    await page.getByRole('button', { name: 'Request access' }).click();
+    await submitButton().click();
     await vi.waitFor(() => expect(mocks.submitted).toEqual([{ whatToBuild: IDEA }]));
 
     await userEvent.fill(whatToBuild().element() as HTMLElement, 'a game');
-    await page.getByRole('button', { name: 'Request access' }).click();
+    await submitButton().click();
     await vi.waitFor(() => expect(mocks.submitted).toHaveLength(2));
     expect(mocks.submitted[1]).toEqual({ whatToBuild: 'a game' });
   });
@@ -166,7 +194,8 @@ describe('AppAccessRequestPanel — a first request', () => {
   test('🔴 approved on the spot: the page RELOADS into the build surface', async () => {
     mocks.submitResult = 'approved';
     render();
-    await page.getByRole('button', { name: 'Request access' }).click();
+    await openForm();
+    await submitButton().click();
     await vi.waitFor(() => expect(router.reload).toHaveBeenCalledTimes(1));
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
@@ -180,7 +209,8 @@ describe('AppAccessRequestPanel — a first request', () => {
     mocks.submitResult = 'approved';
     router.query = { returnTo: '/apps/run/sketch-pad?from=share' };
     render();
-    await page.getByRole('button', { name: 'Request access' }).click();
+    await openForm();
+    await submitButton().click();
     await vi.waitFor(() =>
       expect(mocks.navigate.mock.calls).toEqual([['/apps/run/sketch-pad?from=share']])
     );
@@ -193,7 +223,8 @@ describe('AppAccessRequestPanel — a first request', () => {
     mocks.submitResult = 'approved';
     router.query = { returnTo: '//evil.example/apps' };
     render();
-    await page.getByRole('button', { name: 'Request access' }).click();
+    await openForm();
+    await submitButton().click();
     await vi.waitFor(() => expect(router.reload).toHaveBeenCalledTimes(1));
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
@@ -202,7 +233,8 @@ describe('AppAccessRequestPanel — a first request', () => {
     mocks.submitResult = 'pending';
     router.query = { returnTo: '/apps/store' };
     render();
-    await page.getByRole('button', { name: 'Request access' }).click();
+    await openForm();
+    await submitButton().click();
     await vi.waitFor(() => expect(mocks.invalidated).toEqual(['getMine']));
     expect(router.reload).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
@@ -212,8 +244,9 @@ describe('AppAccessRequestPanel — a first request', () => {
     mocks.submitPending = true;
     mocks.submitError = { message: 'Your request is waiting for review.' };
     render();
+    await openForm();
     await expect
-      .element(page.getByTestId('app-access-request-button'))
+      .element(page.getByTestId('app-access-request-submit'))
       .toHaveAttribute('data-loading', 'true');
     await expect
       .element(page.getByTestId('app-access-submit-error'))
@@ -231,7 +264,9 @@ describe('AppAccessRequestPanel — the viewer’s request status', () => {
     await expect
       .element(page.getByText('A moderator will review your request.'))
       .toBeInTheDocument();
+    // Neither the big button nor the form: there is nothing to request while one is open.
     expect(page.getByRole('button').elements()).toHaveLength(0);
+    expect(bigButton().elements()).toHaveLength(0);
     expect(form().elements()).toHaveLength(0);
   });
 
@@ -265,7 +300,11 @@ describe('AppAccessRequestPanel — the viewer’s request status', () => {
     };
     render();
     await expect.element(page.getByText('Not approved', { exact: true })).toBeInTheDocument();
+    // As before the big-button redesign: the form is already open, no big button in front of
+    // it, and it does not steal focus on load.
     await expect.element(whatToBuild()).toHaveValue('');
+    expect(bigButton().elements()).toHaveLength(0);
+    expect(textBoxFocused()).toBe(false);
     await page.getByRole('button', { name: 'Request access again' }).click();
     await vi.waitFor(() => expect(mocks.submitted).toEqual([{ whatToBuild: '' }]));
   });
@@ -300,10 +339,11 @@ describe('AppAccessRequestPanel — the /apps/build?request-access=1 deep link',
     );
   };
 
-  test('🔴 an eligible viewer gets the form focused, and the param is dropped', async () => {
+  test('🔴 an eligible viewer gets the form OPENED and focused, and the param is dropped', async () => {
     withParam();
     render();
     await vi.waitFor(() => expect(textBoxFocused()).toBe(true));
+    expect(bigButton().elements()).toHaveLength(0);
     expectParamDropped();
     // Not a click, so nothing is sent and the click's tracking does not fire.
     expect(mocks.submitted).toEqual([]);
@@ -399,9 +439,10 @@ describe('AppAccessRequestPanel — the /apps/build?request-access=1 deep link',
     expect(router.replace).not.toHaveBeenCalled();
   });
 
-  test('without the param, nothing is focused and the URL is left alone', async () => {
+  test('without the param, the form stays closed, nothing is focused and the URL is left alone', async () => {
     render();
     await expect.element(page.getByTestId('app-access-request-button')).toBeInTheDocument();
+    expect(form().elements()).toHaveLength(0);
     expect(textBoxFocused()).toBe(false);
     expect(router.replace).not.toHaveBeenCalled();
   });

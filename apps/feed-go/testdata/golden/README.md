@@ -251,6 +251,30 @@ non-ASCII text under an allow entry outside ASCII) to hand it back. Regenerate a
 bump, a list edit, a `MARKUP_REGEX` change or a Node upgrade, and after regenerating
 `profanity-unicode/`.
 
+## `comment-section/`
+
+`comment-section/` holds commentv3's section read (`read.service.ts`: `getCommentSection`,
+`countSectionComments`, `getCommentLock`; `internal/commentv3`). `seed.sql` is the read tests'
+fixture, the CommentV3 migrations and the rows every case reads (an article's deep tree with ToS
+removals, tombstones and an excluded author; an image with timed and same-millisecond comments and a
+deleted pinned one; a model with hidden comments and a locked topic). `cases.json` lists, per case,
+the viewer and options, every statement the read service sent (its text in `statements`, its
+parameters and the rows PGlite returned) and the answer, or the error. Masking is off throughout: a
+blocked word may not be written into this public repository (`profanity-mask/` holds the mask).
+`gen-comment-section.mjs` writes both from the app's real code (the cases and the seed are
+`src/server/services/commentv3/__tests__/feed-go-section-golden.ts`):
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-comment-section.mjs   # from the repo root
+```
+
+`src/server/__tests__/feed-go-comment-section.test.ts` runs every case again in the app's tests, so
+a change to the read service's statements or its page assembly fails there until the golden is
+regenerated. `internal/commentv3/golden_test.go` answers each statement Go sends with the recorded
+rows, matched by text (whitespace aside) and parameters, and requires every recorded statement sent
+once and the same answer (Node's "bad cursor" is a hand-back); `integration_test.go` runs the cases
+on real Postgres over `seed.sql`.
+
 ## `profanity-unicode/`
 
 `profanity-unicode/cases.json` holds the site-search profanity check past ASCII
@@ -314,6 +338,20 @@ spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each name
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
+```
+
+## remix-gallery
+
+`remix-gallery/` holds `placement.getRemixGalleryCardSummaries` (DESIGN.md §22): per fixture the
+request, the hosts-cache entries and hidden-preferences fields (msgpackr bytes), the statements Node
+sends with their arguments and the rows the replica answers, and Node's answer as superjson and
+devalue bodies. `gen-remix-gallery.mjs` writes it; its statement text and row assembly are
+transcriptions, checked in CI against the real service by
+`src/server/services/__tests__/remix-gallery-card-summaries.feed-go-golden.test.ts`.
+`internal/server/remixgallery_golden_test.go` holds feed-go to the same bytes and statements.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-remix-gallery.mjs
 ```
 
 ## resource-select
