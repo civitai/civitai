@@ -394,6 +394,21 @@ transcriptions, checked in CI against the real service by
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-remix-gallery.mjs
 ```
 
+## remix-visibility
+
+`remix-visibility/` holds `placement.getRemixGalleryVisibility` (DESIGN.md §25): per fixture the
+request, the hosts-cache entry (msgpackr bytes), the statements Node sends with their arguments, their
+pool (primary or replica) and the rows each answers, and Node's answer as superjson and devalue bodies.
+`gen-remix-visibility.mjs` writes it; its statements and value are transcriptions, checked in CI
+against the real service by
+`src/server/services/__tests__/remix-gallery-visibility.feed-go-golden.test.ts`.
+`internal/server/remixvisibility_golden_test.go` holds feed-go to the same bytes and statements, except
+those marked `nodeOnly` (the reserved counts Node reads and shows to nobody), which it must not send.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-remix-visibility.mjs
+```
+
 ## resource-select
 
 `resource-select/` holds `model.getResourceSelect` (DESIGN.md §23): per fixture the input, the

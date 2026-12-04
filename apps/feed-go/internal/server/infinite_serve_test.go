@@ -231,6 +231,7 @@ func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 		"/api/trpc/image.getInfinite":                      "infinite",
 		"/api/trpc/homeBlock.getHomeBlock":                 "home-block",
 		"/api/trpc/placement.getRemixGalleryCardSummaries": "remix-gallery-cards",
+		"/api/trpc/placement.getRemixGalleryVisibility":    "remix-gallery-visibility",
 		"/api/trpc/image.getInfinite,model.getAll":         "",
 		"/api/trpc/model.getById":                          "",
 		"/api/trpc-go/image.getInfinite":                   "",

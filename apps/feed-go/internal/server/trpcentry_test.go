@@ -85,7 +85,7 @@ func TestPublicMuxCountsTRPCEntry(t *testing.T) {
 		seen[w.endpoint+"/"+w.entry+"/"+w.session] = true
 	}
 	total := 0.0
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility} {
 		for _, entry := range []string{"trpc-go", "node-path"} {
 			for _, sess := range []string{"cookie", "none"} {
 				v, ok := metricValue(t, reg, "feed_go_trpc_entry_total", map[string]string{"feed_endpoint": e, "entry": entry, "session": sess})
