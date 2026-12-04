@@ -183,6 +183,7 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import {
   assertFileTypeChangeAllowed,
   assertFormatChangeAllowed,
@@ -1682,9 +1683,13 @@ export const deleteVersionById = async ({
 
   const version = await dbWrite.$transaction(async (tx) => {
     // Locked, so a run can't enter a locked status between this check and the delete.
-    const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null }[]>`
-      SELECT "trainingStatus" FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
+    const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null; flags: number }[]>`
+      SELECT "trainingStatus", flags FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
     `;
+    if (run && isWeightsLocked(run.flags))
+      throw throwBadRequestError(
+        "This version's weights are locked, so it can't be deleted. Contact a moderator."
+      );
     if (
       !isModerator &&
       run?.trainingStatus &&
@@ -3786,9 +3791,10 @@ export const mergeVersions = async ({
           name: string;
           trainingStatus: TrainingStatus | null;
           baseModel: string;
+          flags: number;
         } & PublishState)[]
       >`
-        SELECT id, name, status, "trainingStatus", "baseModel", "publishedAt", "initialPublishedAt"
+        SELECT id, name, status, "trainingStatus", "baseModel", "publishedAt", "initialPublishedAt", flags
         FROM "ModelVersion"
         WHERE id IN (${Prisma.join([targetVersionId, ...sourceVersionIds])})
         ORDER BY id
@@ -3797,6 +3803,11 @@ export const mergeVersions = async ({
       if (runs.length !== new Set([targetVersionId, ...sourceVersionIds]).size)
         throw throwNotFoundError('One or more versions to merge no longer exist.');
       baseModelByVersion = new Map(runs.map((r) => [r.id, r.baseModel]));
+      const weightsLocked = runs.find((r) => isWeightsLocked(r.flags));
+      if (weightsLocked)
+        throw throwBadRequestError(
+          `Version "${weightsLocked.name}" has its weights locked, so it can't be merged. Contact a moderator.`
+        );
       const sourceRuns = runs.filter((r) => sourceVersionIds.includes(r.id));
       const lockedSource = sourceRuns.find(
         (r) => r.trainingStatus && versionRemovalLockedTrainingStatuses.includes(r.trainingStatus)

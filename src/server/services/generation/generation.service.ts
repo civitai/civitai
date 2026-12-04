@@ -1128,17 +1128,34 @@ export async function setEvictable({
 export async function setWeightsLocked({
   id,
   locked,
+  userId,
   isModerator,
-}: SetWeightsLockedInput & { isModerator?: boolean }) {
+}: SetWeightsLockedInput & { userId: number; isModerator?: boolean }) {
   if (!isModerator) throw throwAuthorizationError();
-  const flags = await updateModelVersionFlags(
-    id,
-    locked
-      ? Prisma.sql`flags | ${ModelVersionFlag.WeightsLocked}`
-      : Prisma.sql`flags & ~(${ModelVersionFlag.WeightsLocked}::int)`
-  );
+  const bit = ModelVersionFlag.WeightsLocked;
+  // One statement, so the flag and its ModActivity row commit together or not at all: no lock
+  // change goes unaudited. `prior` locks the row and reads the state the change starts from.
+  const [updated] = await dbWrite.$queryRaw<{ modelId: number; flags: number }[]>(Prisma.sql`
+    WITH prior AS (
+      SELECT flags AS "priorFlags" FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
+    ), updated AS (
+      UPDATE "ModelVersion"
+      SET flags = ${locked ? Prisma.sql`flags | ${bit}` : Prisma.sql`flags & ~(${bit}::int)`}
+      FROM prior
+      WHERE id = ${id}
+      RETURNING "modelId", flags, "priorFlags"
+    ), audit AS (
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      SELECT ${userId}::int, 'modelVersion', 'setWeightsLocked', ${id}::int,
+        jsonb_build_object('from', ("priorFlags" & ${bit}::int) <> 0, 'to', (flags & ${bit}::int) <> 0)
+      FROM updated
+    )
+    SELECT "modelId", flags FROM updated
+  `);
+  if (!updated) throw throwNotFoundError(`No model version with id ${id}`);
+  await bustMvCache(id, updated.modelId);
   await bustWeightsLockedStorageKeys();
-  return { id, weightsLocked: isWeightsLocked(flags) };
+  return { id, weightsLocked: isWeightsLocked(updated.flags) };
 }
 
 export async function setAdditionalResourceFeeWaived({

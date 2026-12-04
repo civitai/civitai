@@ -111,7 +111,8 @@ const refuse = (error: GenerationFetchRefusal): GenerationFetchResult => ({ ok: 
  * `getFileForModelVersion`.
  *
  * For a user or public principal, a generation-only (download-disabled) file is allowed and nothing
- * else is looser; a weights-locked version is refused. A provider principal is served what generation is served (see
+ * else is looser, and a weights-locked version is refused. A provider principal is served what
+ * generation is served (see
  * `ProviderFetchPrincipal`). For everyone, the owner included, deleted, taken-down and archived
  * models, failed scans and POI models are refused, and nobody is treated as a moderator.
  *

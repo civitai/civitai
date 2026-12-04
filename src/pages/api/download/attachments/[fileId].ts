@@ -6,6 +6,7 @@ import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getDownloadUrl } from '~/utils/delivery-worker';
 import { getLoginLink } from '~/utils/login-helpers';
 import { getFileWithPermission } from '~/server/services/file.service';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { Tracker } from '~/server/clickhouse/client';
 import { handleLogError, isClientAbortError } from '~/server/utils/errorHandling';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
@@ -127,6 +128,15 @@ export default PublicEndpoint(
     // } catch (error) {
     //   return res.status(500).json({ error: 'Invalid database operation', cause: error });
     // }
+
+    // An attachment never serves a weights-locked version's stored file. Fails closed.
+    let locked: boolean;
+    try {
+      locked = await isWeightsLockedStorageKey(file.url);
+    } catch {
+      return res.status(503).json({ error: 'Try again later' });
+    }
+    if (locked) return forbidden(req, res);
 
     try {
       // Use delivery worker directly — File table records are not synced to

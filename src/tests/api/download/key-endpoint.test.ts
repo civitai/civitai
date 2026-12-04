@@ -449,6 +449,17 @@ describe('/api/download/[...key] — a weights-locked file', () => {
     );
   });
 
+  it('refuses the locked file under any spelling of its key that the resolver accepts', async () => {
+    for (const key of [
+      ['file:', 'model', '99', 'locked.safetensors'],
+      ['https:', 'host', 'model', '99', 'locked.safetensors'],
+      ['model', '99', 'locked%2Esafetensors'],
+    ]) {
+      expect((await download(key))._getStatusCode()).toBe(403);
+    }
+    expect(mockGetDownloadUrl).not.toHaveBeenCalled();
+  });
+
   it('reads the locked set from the database when the cache cannot be read', async () => {
     redisMock.redis.packed.get.mockRejectedValueOnce(new Error('cache down'));
     expect((await download(lockedKey))._getStatusCode()).toBe(403);

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 /** A Training Studio publish leaves a `Training Data` row whose URL is the trained model;
  *  resolving it would serve weights labelled as training data. */
@@ -126,5 +127,20 @@ describe('trainingData.resolve', () => {
     await expect(resolve.handler({ modelVersionId: 124 }, actor)).resolves.toMatchObject({
       url: 'https://signed/url',
     });
+  });
+
+  it('refuses any row on a weights-locked version, and signs nothing', async () => {
+    findMany.mockResolvedValue([
+      row({
+        url: ZIP_URL,
+        metadata: {},
+        modelVersion: { meta: null, flags: ModelVersionFlag.WeightsLocked, model: { meta: null } },
+      }),
+    ]);
+
+    await expect(resolve.handler({ modelVersionId: 3407557 }, actor)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
   });
 });

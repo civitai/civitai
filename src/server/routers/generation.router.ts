@@ -175,7 +175,7 @@ export const generationRouter = router({
   setWeightsLocked: moderatorProcedure
     .input(setWeightsLockedSchema)
     .mutation(({ input, ctx }) =>
-      setWeightsLocked({ ...input, isModerator: ctx.user.isModerator })
+      setWeightsLocked({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
     ),
   setAdditionalResourceFeeWaived: moderatorProcedure
     .input(setAdditionalResourceFeeWaivedSchema)

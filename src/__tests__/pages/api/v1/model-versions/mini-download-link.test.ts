@@ -407,6 +407,20 @@ describe('mini/[id] on a weights-locked version', () => {
     expect(headers['cache-control']).toBe('private, no-store');
   });
 
+  it('hands the allowlisted key the epoch url of a locked run, and the owner none', async () => {
+    const epochUrl =
+      'https://orchestration.example/v2/consumer/jobs/j1/assets/epoch-10.safetensors';
+    const trainingResults = { epochs: [{ epoch_number: 10, model_url: epochUrl }] };
+    const epochArm = {
+      row: { ...locked, availability: 'Private' } as Partial<typeof baseRow>,
+      file: { metadata: { format: 'SafeTensor', trainingResults } },
+    };
+    const service = await call({ authorization: 'Bearer orch-key', ...epochArm });
+    expect(service.body?.downloadUrls).toEqual([epochUrl]);
+    const owner = await call({ authorization: 'Bearer owner-key', ...epochArm });
+    expect(JSON.stringify(owner.body)).not.toContain(epochUrl);
+  });
+
   it.each([
     ['a moderator', 'Bearer mod-key'],
     ['the owner', 'Bearer owner-key'],

@@ -55,6 +55,7 @@ import {
   assertVersionAcceptsNewUpload,
 } from '~/server/utils/model-file-replace';
 import { assertClientFileUrlAllowed } from '~/server/utils/model-file-url-bound';
+import { bustWeightsLockedStorageKeysForVersion } from '~/server/services/weights-lock.service';
 import {
   cappedStudioDatasetVisibility,
   isStudioDataset,
@@ -173,6 +174,8 @@ export async function getFilesForModelVersionCache(modelVersionIds: number[]) {
 }
 export async function deleteFilesForModelVersionCache(modelVersionId: number) {
   await filesForModelVersionCache.bust(modelVersionId);
+  // Every file write lands here, so a file added to a weights-locked version is locked at once.
+  await bustWeightsLockedStorageKeysForVersion(modelVersionId);
 }
 
 /** A new Training Data zip starts unrated, so it is not served before its scan rates it. */

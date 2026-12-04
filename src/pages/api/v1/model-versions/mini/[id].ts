@@ -809,9 +809,13 @@ async function handler(
     status: modelVersion.status,
     model: { status: modelVersion.modelStatus, mode: modelVersion.modelMode },
   };
+  // A locked version's url goes only to the generation service, which fetches it as a provider.
+  const withholdLockedUrl =
+    weightsLocked && !(await isGenerationServiceCaller(req, isScopeRefused));
   const withholdEpochUrl =
     !!trainingResults &&
-    (weightsLocked || (!user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated))));
+    (withholdLockedUrl ||
+      (!user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated))));
 
   // The stored url was signed once, at publish, and is signed again here for a caller it is served
   // to. Each refresh also extends the blob's life on the orchestrator, so never for a withheld url.
@@ -850,10 +854,6 @@ async function handler(
     results.data.downloadLink === '1' && !trainingResults
       ? await providerDownloadLink(req, modelVersion.id, targetFile.id, isScopeRefused)
       : undefined;
-
-  // A locked version's url goes only to the generation service, which fetches it as a provider.
-  const withholdLockedUrl =
-    weightsLocked && !(await isGenerationServiceCaller(req, isScopeRefused));
 
   const includeModeration = receivesMiniModeration(req, user);
   const data = {

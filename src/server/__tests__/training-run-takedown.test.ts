@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as OrchestratorToken from '~/server/orchestrator/get-orchestrator-token';
 
@@ -30,12 +31,13 @@ const PUBLISHED: ModelState = { status: 'Published', mode: null };
 const TAKEN_DOWN: ModelState = { status: 'Published', mode: 'TakenDown' };
 const DELETED: ModelState = { status: 'Deleted', mode: null };
 
-function givenModel(state: ModelState) {
+function givenModel(state: ModelState, { flags = 0 } = {}) {
   // The model's state comes back only when the read selects it, as in prod.
   dbMock.dbWrite.modelVersion.findFirst.mockImplementation((async (args: {
-    select?: { model?: { select?: { mode?: boolean; status?: boolean } } };
+    select?: { flags?: boolean; model?: { select?: { mode?: boolean; status?: boolean } } };
   }) => ({
     id: 1284593,
+    ...(args.select?.flags ? { flags } : {}),
     status: 'Published',
     trainingStatus: 'InReview',
     trainingDetails: { baseModel: 'krea2' },
@@ -148,5 +150,28 @@ describe('/api/download/training/[modelVersionId] on a taken-down model', () => 
     await downloadEpoch(MODERATOR);
 
     expect(fetch).toHaveBeenCalledWith(EPOCH_URL, expect.anything());
+  });
+});
+
+describe('a weights-locked version', () => {
+  const locked = () => givenModel(PUBLISHED, { flags: ModelVersionFlag.WeightsLocked });
+
+  it('resolves its run for no one, moderators included', async () => {
+    locked();
+    await expect(resolve(OWNER)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(resolve(MODERATOR)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('serves no epoch from the download route', async () => {
+    locked();
+    for (const user of [OWNER, MODERATOR]) {
+      expect((await downloadEpoch(user)).statusCode).toBeGreaterThanOrEqual(400);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('still resolves a run that is not locked', async () => {
+    givenModel(PUBLISHED);
+    await expect(resolve(OWNER)).resolves.toBeDefined();
   });
 });
