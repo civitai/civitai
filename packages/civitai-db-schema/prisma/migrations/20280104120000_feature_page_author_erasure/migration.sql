@@ -1,6 +1,7 @@
 -- Feature Pages: authors the data platform has erased, and the text version a clean scan cleared.
--- The sweep fills scanClearVersion (no SQL backfill). The code tolerates the column missing, but
--- the moderator unhide reads it: apply BEFORE deploying the code.
+-- scanClearVersion is filled by the verdict path and the sweep, plus
+-- scripts/feature-pages/backfill-scan-clear.ts for existing rows (no SQL backfill). The moderator
+-- unhide reads it: apply BEFORE deploying the code.
 -- Expects 20271129120000_feature_page_mirror_lift to be applied already.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
