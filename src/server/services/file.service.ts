@@ -302,8 +302,8 @@ const UPLOAD_KEY = new RegExp(
 );
 
 /**
- * Whether `url`'s key reads as the same path raw, decoded and decoded again, with no `.`/`..`,
- * empty or `\` segment.
+ * Whether `url`'s key has no `.`/`..`, empty or `\` segment raw, decoded or decoded again, and
+ * gains no `/` when decoded a second time.
  */
 function deliveryKeyIsCanonical(url: string) {
   const [decoded, raw] = deliveryKeyCandidates(url);
