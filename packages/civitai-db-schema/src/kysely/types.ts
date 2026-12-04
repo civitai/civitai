@@ -5638,6 +5638,12 @@ export type RatingReview = {
   resolvedTextHash: string | null;
   createdAt: Generated<Timestamp>;
 };
+export type RecipeRunSeq = {
+  urn: string;
+  seq: string;
+  rev: string;
+  updatedAt: Generated<Timestamp>;
+};
 export type RecommendedResource = {
   id: Generated<number>;
   resourceId: number;
@@ -7658,6 +7664,7 @@ export type DB = {
   QuestionRank: QuestionRank;
   QuestionReaction: QuestionReaction;
   RatingReview: RatingReview;
+  RecipeRunSeq: RecipeRunSeq;
   RecommendedResource: RecommendedResource;
   RedeemableCode: RedeemableCode;
   ReferralAttribution: ReferralAttribution;

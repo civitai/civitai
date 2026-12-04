@@ -1,4 +1,6 @@
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { type Kysely, sql } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
 import { sortedKeyJson } from '~/server/registry-adapter/release';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 
@@ -31,7 +33,8 @@ export type OriginCode =
   | 'kid_pending'
   | 'unknown_kid'
   | 'bad_signature'
-  | 'stale_seq';
+  | 'stale_seq'
+  | 'seq_unavailable';
 export type OriginResult = { ok: true; seq: string } | { ok: false; code: OriginCode };
 
 /** A record as the relay serves it: what is signed, plus `meta`. */
@@ -197,28 +200,83 @@ export class JwksFetcher implements KeySet {
 export const SEQ_PATTERN = /^\d{1,40}$/;
 
 /**
+ * Per URN, the highest `seq` accepted and its `rev`. `accept` is one compare-and-set: it records `seq`
+ * when it is higher than the stored one (or the URN is new) and answers true then, or when `seq` and
+ * `rev` equal the stored pair; otherwise false. It throws when it cannot answer.
+ */
+export interface SeqStore {
+  accept(urn: string, seq: string, rev: string): Promise<boolean>;
+}
+
+/**
+ * The guard in Postgres (`RecipeRunSeq`), so a restart or another pod still refuses a replayed lower
+ * seq. Postgres rather than the cache Redis, which may evict a key and with it the guard. One
+ * statement: the upsert advances only on a higher seq, and an equal seq with the same rev is read back
+ * from the row as it stood before the statement, so the common re-read writes nothing.
+ */
+export function pgSeqStore(db: Kysely<DB>): SeqStore {
+  return {
+    async accept(urn, seq, rev) {
+      const row = await db
+        .with('advanced', (qb) =>
+          qb
+            .insertInto('RecipeRunSeq')
+            .values({ urn, seq, rev })
+            .onConflict((oc) =>
+              oc
+                .column('urn')
+                .doUpdateSet({ seq, rev, updatedAt: sql`now()` })
+                .where('RecipeRunSeq.seq', '<', seq)
+            )
+            .returning('urn')
+        )
+        .selectNoFrom((eb) =>
+          eb
+            .or([
+              eb.exists(eb.selectFrom('advanced').select('urn')),
+              eb.exists(
+                eb
+                  .selectFrom('RecipeRunSeq')
+                  .select('urn')
+                  .where('urn', '=', urn)
+                  .where('seq', '=', seq)
+                  .where('rev', '=', rev)
+              ),
+            ])
+            .as('ok')
+        )
+        .executeTakeFirstOrThrow();
+      return row.ok === true;
+    },
+  };
+}
+
+/** In process memory only, so a restart forgets it. For tests and one-off tools, never the runner. */
+export function memorySeqStore(): SeqStore {
+  const top = new Map<string, { seq: bigint; rev: string }>();
+  return {
+    async accept(urn, seqText, rev) {
+      const seq = BigInt(seqText);
+      const t = top.get(urn);
+      if (t && (seq < t.seq || (seq === t.seq && rev !== t.rev))) return false;
+      if (!t || seq > t.seq) top.set(urn, { seq, rev });
+      return true;
+    },
+  };
+}
+
+/**
  * Per URN, the highest `seq` accepted; a lower one is refused, and an equal one only for the same
  * `rev` (two versions never share a seq). Seqs compare as integers, not strings, so `9` < `10` whatever
- * their width. It lives in process memory only, so a restart forgets it: persisting it is a go-live
- * gate before the runner's flag turns on.
+ * their width. `accept` throws when the store cannot answer: the record is then neither accepted nor
+ * refused, and the read is incomplete.
  */
 export class SeqGuard {
-  private readonly top = new Map<string, { seq: bigint; rev: string }>();
-  constructor(private readonly maxUrns = 50_000) {}
+  constructor(private readonly store: SeqStore) {}
 
-  accept(urn: string, seqText: string, rev: string) {
+  async accept(urn: string, seqText: string, rev: string) {
     if (!SEQ_PATTERN.test(seqText)) return false;
-    const seq = BigInt(seqText);
-    const t = this.top.get(urn);
-    if (t && seq < t.seq) return false;
-    if (t && seq === t.seq && rev !== t.rev) return false;
-    if (!t || seq > t.seq) {
-      this.top.delete(urn);
-      this.top.set(urn, { seq, rev });
-      // Oldest first out, so the map stays bounded in a long-lived process.
-      if (this.top.size > this.maxUrns) this.top.delete(this.top.keys().next().value as string);
-    }
-    return true;
+    return this.store.accept(urn, BigInt(seqText).toString(), rev);
   }
 }
 
@@ -268,8 +326,15 @@ export async function verifyOrigin(
     ok = false;
   }
   if (!ok) return fail('bad_signature');
-  if (seqs && !seqs.accept(entity.urn, signing.seq, JSON.stringify(entity.rev)))
-    return fail('stale_seq');
+  if (seqs) {
+    let fresh: boolean;
+    try {
+      fresh = await seqs.accept(entity.urn, signing.seq, JSON.stringify(entity.rev));
+    } catch {
+      return fail('seq_unavailable');
+    }
+    if (!fresh) return fail('stale_seq');
+  }
   return { ok: true, seq: signing.seq };
 }
 

@@ -1,8 +1,10 @@
 import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import type { KeySet, RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 import {
   JwksFetcher,
+  pgSeqStore,
   SeqGuard,
   verifyOrigin,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
@@ -293,7 +295,8 @@ async function getRecords(
       }
       if (checked.code === 'kid_pending') pending.add(urn);
       else refused += 1;
-      if (checked.code === 'keys_unavailable') complete = false;
+      if (checked.code === 'keys_unavailable' || checked.code === 'seq_unavailable')
+        complete = false;
       logToAxiom({
         name: 'recipe-runs-read',
         type: 'error',
@@ -314,7 +317,10 @@ async function getRecords(
   return { records, complete, pending };
 }
 
-const defaultOrigin: OriginCheck = { keys: new JwksFetcher(), seqs: new SeqGuard() };
+const defaultOrigin: OriginCheck = {
+  keys: new JwksFetcher(),
+  seqs: new SeqGuard(pgSeqStore(kyselyWrite)),
+};
 
 let warnedUnconfigured = false;
 

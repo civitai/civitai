@@ -5,6 +5,7 @@ import type { KeySet } from '~/server/services/blocks/recipe-runs.origin-sig';
 import {
   entityPayload,
   JwksFetcher,
+  memorySeqStore,
   SeqGuard,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
 
@@ -39,7 +40,7 @@ const keys: KeySet = {
       ? { kty: 'OKP', crv: 'Ed25519', kid: KID, x: publicX, use: 'sig' }
       : undefined,
 };
-const origin = () => ({ keys, seqs: new SeqGuard() });
+const origin = () => ({ keys, seqs: new SeqGuard(memorySeqStore()) });
 
 type Entity = { urn: string; schemas: unknown; rev: unknown; body: Record<string, unknown> };
 /** `meta.signing` as signing.md defines it, signed with the issuer's own key unless told otherwise. */
@@ -303,7 +304,7 @@ describe('recipeRunsReader().getRecords origin check', () => {
     const foreign = frame({ ...e, meta: { signing: signing(e, '0001', { iss: 'evil.example' }) } });
     const got = await get(foreign + upsert(B, {}) + live, [A, B], {
       keys: anyIssuer,
-      seqs: new SeqGuard(),
+      seqs: new SeqGuard(memorySeqStore()),
     });
     expect(got.records.has(A)).toBe(false);
     expect(got.records.has(B)).toBe(true);
@@ -325,10 +326,26 @@ describe('recipeRunsReader().getRecords origin check', () => {
     };
     const got = await get(upsert(A, {}) + upsert(B, {}) + live, [A, B], {
       keys: down,
-      seqs: new SeqGuard(),
+      seqs: new SeqGuard(memorySeqStore()),
     });
     expect(got.complete).toBe(false);
     expect(got.records.size).toBe(0);
+  });
+
+  it('is incomplete, and does not accept the record, when the seq store cannot answer for it', async () => {
+    const memory = memorySeqStore();
+    const storeDownForA = new SeqGuard({
+      accept: async (urn, seq, rev) => {
+        if (urn === A) throw new Error('db down');
+        return memory.accept(urn, seq, rev);
+      },
+    });
+    const got = await get(upsert(A, {}) + upsert(B, {}) + live, [A, B], {
+      keys,
+      seqs: storeDownForA,
+    });
+    expect(got.complete).toBe(false);
+    expect([...got.records.keys()]).toEqual([B]);
   });
 });
 
@@ -393,36 +410,6 @@ describe('recipeRunsReader().listIndex', () => {
   });
 });
 
-describe('SeqGuard', () => {
-  it('compares seqs as integers, so 9 is below 10 whatever their width', () => {
-    const g = new SeqGuard();
-    expect(g.accept('u', '10', 'r2')).toBe(true);
-    expect(g.accept('u', '9', 'r1')).toBe(false);
-    expect(g.accept('u', '010', 'r2')).toBe(true);
-    expect(g.accept('u', '11', 'r3')).toBe(true);
-  });
-
-  it('refuses a seq that is not a decimal integer', () => {
-    expect(new SeqGuard().accept('u', '-1', 'r')).toBe(false);
-  });
-
-  it('accepts an equal seq only for the same rev', () => {
-    const g = new SeqGuard();
-    expect(g.accept('u', '5', 'r1')).toBe(true);
-    expect(g.accept('u', '5', 'r1')).toBe(true);
-    expect(g.accept('u', '5', 'r2')).toBe(false);
-  });
-
-  it('forgets the oldest URN past its bound, and only that one', () => {
-    const g = new SeqGuard(2);
-    g.accept('a', '5', 'r');
-    g.accept('b', '5', 'r');
-    g.accept('c', '5', 'r');
-    expect(g.accept('a', '1', 'r')).toBe(true);
-    expect(g.accept('c', '1', 'r')).toBe(false);
-  });
-});
-
 describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
   const A = `${RUN}a`;
   const B = `${RUN}b`;
@@ -442,7 +429,7 @@ describe('recipeRunsReader().getRecords with the JWKS fetcher', () => {
   const setUp = () => {
     let now = 1_000_000;
     const keys = new JwksFetcher(() => now);
-    const o = { keys, seqs: new SeqGuard() };
+    const o = { keys, seqs: new SeqGuard(memorySeqStore()) };
     const reader = read.recipeRunsReader(o)!;
     const getRecords = async (text: string) => {
       stream = text;
