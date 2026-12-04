@@ -124,9 +124,7 @@
                 {#each row.history as h, i (i)}
                   <li>
                     {h.activity} · {dateTime(h.at)}
-                    {#if h.byOwner}
-                      · owner
-                    {:else if h.moderatorId}
+                    {#if h.moderatorId}
                       · <a href={userLookupUrl(h.moderatorId)} class={LINK_CLASS}>moderator</a>
                     {/if}
                   </li>

@@ -308,7 +308,6 @@
   userId: number;
   username: string | null;
   profilePicture?: boolean | null;
-  ownerAskedReview?: boolean;
   capture?: FeedbackCaptureStamp | null;
   modelRestricted: boolean;
   coverOf?: { songId: number; title: string | null } | null;
@@ -344,9 +343,6 @@
     {#if item.profilePicture}
       <Badge class="shrink-0 bg-indigo-500/15 text-indigo-400">Avatar</Badge>
     {/if}
-    {#if item.ownerAskedReview}
-      <Badge class="shrink-0 bg-amber-500/15 text-amber-400">Owner asked for review</Badge>
-    {/if}
   </div>
   {/if}
   <MatureRestrictedBadge restricted={item.modelRestricted} />
@@ -354,8 +350,7 @@
 
 <!-- Accept / Remove for the review queues, Unaction / Remove for the reported one. A `reportId`
      couples the report status (accept → Unactioned, block → Actioned). `minor` adds the "Accept +
-     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
-     except on an R+ image its owner flagged, where only "Accept + clear minor" is offered. -->
+     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side). -->
 <!-- When the image is a Model3D's @unique thumbnail: link the parent + one-click unpublish it. -->
 {#snippet model3dAffordance(item: { model3d: { id: number; name: string; status: string } | null })}
   {#if item.model3d}

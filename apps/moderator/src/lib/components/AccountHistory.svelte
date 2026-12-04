@@ -143,7 +143,7 @@
               {:else}
                 {a.entityType}{a.entityId ? ` #${a.entityId}` : ''}
               {/if}
-              {#if a.byOwner}· owner{:else if a.moderatorUsername}· {a.moderatorUsername}{/if}
+              {#if a.moderatorUsername}· {a.moderatorUsername}{/if}
               · {dateTime(a.createdAt)}
             </span>
           </li>

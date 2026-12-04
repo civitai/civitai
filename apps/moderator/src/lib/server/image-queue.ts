@@ -31,7 +31,6 @@ import {
   dismissUserFromCsamQueue,
   RemovedImageNotRestorableError,
   ImageChangedError,
-  OwnerSelfFlaggedMinorError,
   ModeratorRemovedImageError,
   CsamReviewImageError,
   ConfirmedSongHoldError,
@@ -369,8 +368,6 @@ export function parseResolutionReason(form: FormData, status: ResolutionVerdict<
 }
 
 const IMAGE_CHANGED = 'This image changed since this page loaded. Reload and try again.';
-const OWNER_SELF_FLAGGED =
-  'Its owner flagged this image as showing a minor. Clear the flag explicitly ("Accept + clear minor" on the minor queue), or remove it.';
 
 /** The review flag a card showed, posted with its accept: '' is no flag; absent, nothing to check. */
 function shownFlag(value: FormDataEntryValue | null): string | null | undefined {
@@ -477,7 +474,6 @@ export async function acceptImagesWithReports(
   const shown = shownFlags(form.get('needsReviewByImage'));
   const refused: number[] = [];
   const changed: number[] = [];
-  const selfFlagged: number[] = [];
   const removed: number[] = [];
   const underCsamReview: number[] = [];
   const confirmedSongs: number[] = [];
@@ -497,10 +493,6 @@ export async function acceptImagesWithReports(
       }).catch((e) => {
         if (e instanceof ImageChangedError) {
           changed.push(imageId);
-          return undefined;
-        }
-        if (e instanceof OwnerSelfFlaggedMinorError) {
-          selfFlagged.push(imageId);
           return undefined;
         }
         if (e instanceof ModeratorRemovedImageError) {
@@ -544,13 +536,7 @@ export async function acceptImagesWithReports(
     ...(notMoved && { notMoved }),
   };
   // A partial batch moves no other report: the refused images' reports stay open.
-  if (
-    refused.length ||
-    underCsamReview.length ||
-    confirmedSongs.length ||
-    changed.length ||
-    selfFlagged.length
-  )
+  if (refused.length || underCsamReview.length || confirmedSongs.length || changed.length)
     return fail(409, {
       ...notice,
       error: [
@@ -560,8 +546,7 @@ export async function acceptImagesWithReports(
           underCsamReview.length -
           confirmedSongs.length -
           removed.length -
-          changed.length -
-          selfFlagged.length
+          changed.length
         } of ${imageIds.length} accepted.`,
         reportIds.length ? `No ${closedReportIds.length ? 'other ' : ''}report was moved.` : '',
         refused.length ? `Not accepted (${REMOVED_REASON}): ${refused.join(', ')}.` : '',
@@ -574,11 +559,6 @@ export async function acceptImagesWithReports(
           : '',
         changed.length
           ? `Not accepted (changed since this page loaded; reload): ${changed.join(', ')}.`
-          : '',
-        selfFlagged.length
-          ? `Not accepted (flagged minor by their owner; clear the flag explicitly on the minor queue, or remove): ${selfFlagged.join(
-              ', '
-            )}.`
           : '',
       ]
         .filter(Boolean)
@@ -719,8 +699,6 @@ export const imageQueueActions = {
           imageId,
         });
       if (e instanceof ImageChangedError) return fail(409, { error: IMAGE_CHANGED, imageId });
-      if (e instanceof OwnerSelfFlaggedMinorError)
-        return fail(409, { error: OWNER_SELF_FLAGGED, imageId });
       throw e;
     }
     if (reportId)

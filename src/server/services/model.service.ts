@@ -6,7 +6,6 @@ import { PLATFORM_REVENUE_SOURCES_SQL } from '@civitai/buzz';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
-import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { queueModelCollectionsReindex } from '~/server/services/collection-index-sync';
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
@@ -3020,15 +3019,13 @@ export async function applyModelFlagSideEffects({
       // binding one parameter per image id blows past Postgres' 65535 parameter limit.
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
-      // Whoever lifts the model, `minor` stays on withheld images and on owner self-flags no
-      // moderator has released. Setting `minor` and writing `poi` stay unguarded.
+      // A lift leaves `minor` on an image withheld from moderators without the CSAM grant: their
+      // review keeps it, whoever lifts the model. Setting `minor` and writing `poi` stay unguarded.
       const minorWrite = !syncMinor
         ? Prisma.sql`false`
         : after.minor
         ? Prisma.sql`true`
-        : Prisma.sql`NOT ${Prisma.raw(
-            moderatorWithheldSql('i', { csamReview: false })
-          )} AND NOT ${Prisma.raw(ownerSelfFlagHeldSql('i'))}`;
+        : Prisma.sql`NOT ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}`;
       const updatedImages = !syncImageFlags
         ? []
         : await dbWrite.$queryRaw<{ id: number }[]>`

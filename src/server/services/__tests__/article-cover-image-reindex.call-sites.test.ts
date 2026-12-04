@@ -145,9 +145,6 @@ describe("a moderator's minor flag write", () => {
     if (!holder.db) {
       holder.db = new PGlite();
       await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
-      await holder.db
-        .exec(`CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
-        activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());`);
     }
     await holder.db.exec(
       `DELETE FROM "Image"; INSERT INTO "Image" (id) VALUES (${IMAGE_ID}), (89);`
@@ -165,7 +162,7 @@ describe("a moderator's minor flag write", () => {
 
   it('queues the models and articles of a toggled image', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor', moderatorId: 1 });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor' });
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledTimes(1);
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ minorImageIds: [IMAGE_ID] });
   });
@@ -173,7 +170,7 @@ describe("a moderator's minor flag write", () => {
   it('queues nothing for a poi flag write (control)', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ poi: false } as never);
     await updateImagesFlag({ ids: [IMAGE_ID], flag: 'poi', value: true });
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi', moderatorId: 1 });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi' });
     expect(queueDocumentsForImageMinorChanges).not.toHaveBeenCalled();
     expect(queueArticlesAndComicsForImages).not.toHaveBeenCalled();
   });

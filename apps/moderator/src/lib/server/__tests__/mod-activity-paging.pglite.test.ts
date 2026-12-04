@@ -24,7 +24,7 @@ const { getModActivityPage, getModActivitySummary } = await import('../user-acco
 const SCHEMA = `
 CREATE TABLE "ModActivity" (
   "id" INTEGER PRIMARY KEY, "activity" TEXT NOT NULL, "entityType" TEXT, "entityId" INTEGER,
-  "createdAt" TIMESTAMP(3) NOT NULL, "userId" INTEGER, "details" JSONB
+  "createdAt" TIMESTAMP(3) NOT NULL, "userId" INTEGER
 );
 CREATE TABLE "Image" ("id" INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL);
 CREATE TABLE "Model" ("id" INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL);
@@ -120,29 +120,6 @@ describe('moderator activity pages', () => {
 
   it('keep opposite flag decisions apart', async () => {
     expect(await walk({ bucket: 'enforcement', activity: 'minor:true' }, 2)).toEqual([8]);
-  });
-
-  // The account history caps at 100 rows: rows the owner wrote must never displace a moderator's.
-  it("leave out the owner's own minor flags and review requests, newer or not", async () => {
-    await db.exec(`INSERT INTO "ModActivity" VALUES
-      (40, 'minor:true', 'image', 101, TIMESTAMP '2026-10-01 02:00:00', ${SUBJECT}, '{"by":"owner"}'),
-      (41, 'requestMinorReview', 'image', 101, TIMESTAMP '2026-10-01 02:01:00', ${SUBJECT}, '{"by":"owner"}')`);
-    const page = await getModActivityPage({ userId: SUBJECT, bucket: 'enforcement' }, 2);
-    expect(page.rows.map((r) => r.id)).toEqual([7, 5]);
-    expect(await walk({ bucket: 'enforcement' }, 3)).toEqual(ENFORCEMENT);
-    const minor = (await getModActivitySummary(SUBJECT, 'enforcement')).find(
-      (c) => c.activity === 'minor:true'
-    );
-    expect(minor?.count).toBe(1);
-  });
-
-  it("label the owner's own rows as the owner's where ratings show them", async () => {
-    await db.exec(`INSERT INTO "ModActivity" VALUES
-      (40, 'minor:true', 'image', 101, TIMESTAMP '2026-10-01 02:00:00', ${SUBJECT}, '{"by":"owner"}'),
-      (41, 'requestMinorReview', 'image', 101, TIMESTAMP '2026-10-01 02:01:00', ${SUBJECT}, '{"by":"owner"}')`);
-    const rows = (await getModActivityPage({ userId: SUBJECT }, 100)).rows;
-    expect(rows.filter((r) => r.byOwner).map((r) => r.id)).toEqual([41, 40]);
-    expect(rows.find((r) => r.id === 7)?.byOwner).toBe(false);
   });
 
   it('filter by the entity the action was taken on', async () => {

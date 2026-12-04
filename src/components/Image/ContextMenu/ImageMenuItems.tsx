@@ -39,7 +39,6 @@ import type { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { CollectionType, CosmeticEntity } from '~/shared/utils/prisma/enums';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useToggleImageFlag } from '~/components/Image/hooks/useToggleImageFlag';
-import { OwnerMinorMenuItems } from '~/components/Image/OwnerMinor/OwnerMinor';
 import { useImageContextMenuContext } from '~/components/Image/ContextMenu/ImageContextMenuProvider';
 import { useImageContext } from '~/components/Image/ImageProvider';
 import { isMoreLikeThisVisible, moreLikeThisHref } from '~/components/Image/MoreLikeThisButton';
@@ -246,7 +245,6 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
             </Menu.Item>
           )}
 
-          {isOwner && isImage && <OwnerMinorMenuItems imageId={imageId} minor={!!image.minor} />}
           {!disableDelete && (
             <Menu.Item
               color="red"

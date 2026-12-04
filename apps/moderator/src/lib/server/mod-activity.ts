@@ -1,5 +1,4 @@
-import { sql, type Kysely } from 'kysely';
-import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
+import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import type { ReviewTier } from '@civitai/shared/review-batch';
 import {
@@ -165,8 +164,6 @@ export type ModActivityRow = {
   createdAt: Date;
   moderatorId: number | null;
   moderatorUsername: string | null;
-  /** The entity's owner wrote it (an owner's own minor flag or review request), not a moderator. */
-  byOwner: boolean;
 };
 
 /**
@@ -187,7 +184,6 @@ export async function getModActivityFor(
   const rows = await dbRead
     .selectFrom('ModActivity')
     .select(['id', 'activity', 'entityType', 'entityId', 'createdAt', 'userId'])
-    .select(sql<boolean>`NOT ${sql.raw(notOwnerWrittenSql('"ModActivity"'))}`.as('byOwner'))
     .where('entityType', '=', entityType)
     .where('entityId', 'in', entityIds)
     .orderBy('createdAt', 'desc')

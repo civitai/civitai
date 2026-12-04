@@ -277,8 +277,7 @@ describe('toggleImageFlag, a moderator clearing minor', () => {
   beforeEach(() => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
   });
-  const clear = (csamReview: boolean) =>
-    toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview, moderatorId: 1 });
+  const clear = (csamReview: boolean) => toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview });
 
   it('leaves the flag when the image is withheld before the UPDATE', async () => {
     const before = await row();

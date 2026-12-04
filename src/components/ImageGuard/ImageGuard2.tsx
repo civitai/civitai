@@ -1,5 +1,4 @@
 import type { BadgeProps } from '@mantine/core';
-import { OwnerMinorFlagLabel } from '~/components/Image/OwnerMinor/OwnerMinor';
 import { Alert, Badge, Button, Text } from '@mantine/core';
 import { IconEye, IconEyeOff } from '@tabler/icons-react';
 import clsx from 'clsx';
@@ -293,13 +292,7 @@ function BlurToggle({
   const isOwner = isViewer(currentUser, userId);
   const ownerCanSeeFlag = isOwner && !needsReview;
   const showImageFlag = (currentUser?.isModerator || ownerCanSeeFlag) && imageFlag;
-  const imageFlagRight = !showImageFlag ? undefined : isOwner && imageFlag === 'Minor' ? (
-    <OwnerMinorFlagLabel imageId={imageId}>
-      <ImageFlagSection label={imageFlag} />
-    </OwnerMinorFlagLabel>
-  ) : (
-    <ImageFlagSection label={imageFlag} />
-  );
+  const imageFlagRight = showImageFlag ? <ImageFlagSection label={imageFlag} /> : undefined;
   const imageFlagStyles = showImageFlag ? { section: imageFlagRightSectionStyles } : undefined;
 
   const isOwnerOrModerator = currentUser?.isModerator || (userId && currentUser?.id === userId);

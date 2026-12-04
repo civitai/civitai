@@ -1,7 +1,6 @@
 import { NotificationCategory } from '@civitai/notifications';
 import { sql } from 'kysely';
 import { csamBlockedForSql } from '@civitai/shared/retracted-media-tier';
-import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
 import { z } from 'zod';
 import { dbRead, dbWrite } from './db';
 import { refundAppealFee } from './image-moderation-effects';
@@ -125,7 +124,6 @@ export async function getRemovedAppeals({
     ? await dbRead
         .selectFrom('ModActivity')
         .select(['entityType', 'entityId', 'activity', 'userId', 'createdAt'])
-        .select(sql<boolean>`NOT ${sql.raw(notOwnerWrittenSql('"ModActivity"'))}`.as('byOwner'))
         .where('entityId', 'in', [...new Set(page.map((r) => r.entityId))])
         .where('entityType', 'in', [...new Set(page.map((r) => r.entityType.toLowerCase()))])
         .orderBy('createdAt', 'asc')
@@ -144,12 +142,7 @@ export async function getRemovedAppeals({
       hasFee: buzzTransactionId != null,
       history: history
         .filter((h) => h.entityId === row.entityId && h.entityType === row.entityType.toLowerCase())
-        .map((h) => ({
-          activity: h.activity,
-          moderatorId: h.byOwner ? null : h.userId,
-          byOwner: h.byOwner,
-          at: h.createdAt,
-        })),
+        .map((h) => ({ activity: h.activity, moderatorId: h.userId, at: h.createdAt })),
     })),
   };
 }

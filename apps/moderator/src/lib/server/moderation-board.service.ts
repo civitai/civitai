@@ -1,5 +1,4 @@
 import { sql } from '@civitai/db/kysely';
-import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
 import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-review';
 import {
   activityLabel,
@@ -116,8 +115,6 @@ export async function getRecentModActivity(): Promise<QueueActivity[]> {
     .select(['ma.entityType', 'ma.activity', 'ma.createdAt', 'u.username'])
     .where('ma.userId', '>', AUTOMATED_USER_ID)
     .where('ma.activity', 'not like', HIDDEN_ACTIVITY_PREFIX)
-    // An image's owner logs their own minor flag and review request; neither is moderator work.
-    .where(sql.raw<boolean>(notOwnerWrittenSql('ma')))
     .orderBy('ma.createdAt', 'desc')
     .limit(RECENT_ACTIVITY_ROWS)
     .execute();

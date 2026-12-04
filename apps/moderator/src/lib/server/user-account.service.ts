@@ -1,5 +1,4 @@
 import { sql, type RawBuilder } from '@civitai/db/kysely';
-import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
 import { BOX_OPENING_REWARD_STATUS, MOD_GRANT_SOURCE_PREFIX } from '@civitai/shared/mystery-box';
 import { dbRead } from './db';
 import type { FpCommentState } from '$lib/fp-comment';
@@ -924,8 +923,6 @@ export type ModActivityRow = {
   createdAt: Date;
   moderatorId: number | null;
   moderatorUsername: string | null;
-  /** The entity's owner wrote it (an owner's own minor flag or review request), not a moderator. */
-  byOwner: boolean;
 };
 
 const ACTIVITY_CONTENT = [
@@ -983,13 +980,7 @@ function activitySources({ userId, bucket, activity, entityType, before }: ModAc
   const family = !!activity && isFamilyGroup(activity);
   return sources.map((qb) =>
     qb
-      .$if(bucket === 'enforcement', (q) =>
-        q
-          .where('ma.activity', 'not in', RATING_ACTIVITIES)
-          // An owner's own minor flag or review request is not enforcement: unfiltered, an owner
-          // could push every moderator action off the capped history the next strike is decided on.
-          .where(sql.raw<boolean>(notOwnerWrittenSql('ma')))
-      )
+      .$if(bucket === 'enforcement', (q) => q.where('ma.activity', 'not in', RATING_ACTIVITIES))
       .$if(bucket === 'rating', (q) => q.where('ma.activity', 'in', RATING_ACTIVITIES))
       .$if(!!activity, (q) =>
         q.where((eb) =>
@@ -1081,7 +1072,6 @@ async function readModActivity(
             'ma.userId',
           ])
           .select(sql<string>`to_char(ma."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS')`.as('cursorAt'))
-          .select(sql<boolean>`NOT ${sql.raw(notOwnerWrittenSql('ma'))}`.as('byOwner'))
           .orderBy('ma.createdAt', 'desc')
           .orderBy('ma.id', 'desc')
           .limit(limit)

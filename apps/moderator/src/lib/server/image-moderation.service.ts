@@ -20,11 +20,6 @@ import {
   recordLikenessRequest,
   recordModActivity,
 } from './mod-activity';
-import {
-  MINOR_CLEARED_ACTIVITY,
-  MINOR_KEPT_ACTIVITY,
-  ownerSelfFlagUnruledSql,
-} from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
 import { upsertTagsOnImageNew } from './tags-on-image.service';
 import {
@@ -292,18 +287,6 @@ export class RemovedImageNotRestorableError extends Error {
   }
 }
 
-/** A plain accept out of the minor queue that would clear the owner's own minor flag unseen. */
-export class OwnerSelfFlaggedMinorError extends Error {
-  constructor(readonly imageId: number) {
-    super(
-      `Image ${imageId} was flagged minor by its owner: clear the flag explicitly ("Accept + clear minor" on the minor queue) or remove it`
-    );
-  }
-}
-
-/** Refuses a plain minor-queue accept of an image under `ownerSelfFlagUnruledSql`. */
-const OWNER_SELF_FLAG_UNRULED = sql<boolean>`${sql.raw(ownerSelfFlagUnruledSql('"Image"'))}`;
-
 /** An accept refused because the image's review flag is no longer the one its page showed. */
 export class ImageChangedError extends Error {
   constructor(readonly imageId: number) {
@@ -452,9 +435,6 @@ async function acceptImageUnder(
           qb.where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
         )
         .$if(!restoreRemoved, (qb) => qb.where(NOT_FLAG_ONLY_REMAINING))
-        .$if(nr === 'minor' && !removeMinorFlag, (qb) =>
-          qb.where(sql<boolean>`NOT ${OWNER_SELF_FLAG_UNRULED}`)
-        )
         // A stale accept would lift an image whose child-safety case keeps a moderator's pending delete.
         .$if(checksShown, (qb) =>
           qb.where('needsReview', 'is not distinct from', shownNeedsReview ?? null)
@@ -495,15 +475,6 @@ async function acceptImageUnder(
       if (now && now.needsReview !== shownNeedsReview) throw new ImageChangedError(imageId);
     }
     if (restoreRemoved) throw new ImageNotRestoredError(imageId);
-    if (nr === 'minor' && !removeMinorFlag) {
-      const selfFlagged = await dbWrite
-        .selectFrom('Image')
-        .select('id')
-        .where('id', '=', imageId)
-        .where(OWNER_SELF_FLAG_UNRULED)
-        .executeTakeFirst();
-      if (selfFlagged) throw new OwnerSelfFlaggedMinorError(imageId);
-    }
     const confirmed = await dbWrite
       .selectFrom('Image')
       .select('id')
@@ -592,7 +563,7 @@ async function acceptImageUnder(
       userId,
       entityType: 'image',
       entityId: imageId,
-      activity: updated.wasMinor && !updated.minor ? MINOR_CLEARED_ACTIVITY : MINOR_KEPT_ACTIVITY,
+      activity: updated.wasMinor && !updated.minor ? 'clearMinor' : 'minorQueueAccept',
     });
 
   await applyAcceptSideEffects(img, imageId, userId);

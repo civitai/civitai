@@ -99,11 +99,7 @@ vi.mock('~/env/client', () => ({
 }));
 
 import { rateLimit } from '../middleware.trpc';
-import {
-  ownerFlagMinorRateLimits,
-  requestMinorReviewRateLimits,
-  updateImageAcceptableMinorRateLimits,
-} from '~/server/schema/image.schema';
+import { updateImageAcceptableMinorRateLimits } from '~/server/schema/image.schema';
 import { getUsageLimitDef, usageLimits } from '~/shared/constants/usage-limits';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -342,69 +338,13 @@ describe("rateLimit — an image's acceptable-minor flag changes", () => {
   });
 });
 
-describe("rateLimit — an owner's minor-flag review requests", () => {
-  const rule = { limit: getUsageLimitDef('images.minor-review-requests').base };
-  const attempts = (n: number) => Array.from({ length: n }, (_, i) => Date.now() - 1000 * (i + 1));
-  const request = (prior: number) => {
-    rateLimit(requestMinorReviewRateLimits, undefined, { onlyCountSuccess: true });
-    mockHGet.mockResolvedValue(attempts(prior));
-    const next = vi.fn(async () => ({ ok: true }));
-    const ctx = { ...baseCtx, user: { id: 42, isModerator: false } };
-    return capturedHandler.handler!({ ...baseArg, ctx, path: 'image.requestMinorReview', next });
-  };
-
-  it('admits an owner up to the daily limit and refuses the next', async () => {
-    await expect(request(rule.limit - 1)).resolves.toEqual({ ok: true });
-    const refused = await request(rule.limit).catch((e: unknown) => e);
-    expect((refused as TRPCError).code).toBe('TOO_MANY_REQUESTS');
-  });
-});
-
-describe("rateLimit — an owner's own-image minor flags", () => {
-  const rule = { limit: getUsageLimitDef('images.owner-minor-flags').base };
-  const attempts = (n: number) => Array.from({ length: n }, (_, i) => Date.now() - 1000 * (i + 1));
-  const flag = (prior: number) => {
-    rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true });
-    mockHGet.mockResolvedValue(attempts(prior));
-    const next = vi.fn(async () => ({ ok: true }));
-    const ctx = { ...baseCtx, user: { id: 42, isModerator: false } };
-    return capturedHandler.handler!({ ...baseArg, ctx, path: 'image.ownerFlagMinor', next });
-  };
-
-  it('admits an owner up to the hourly limit and refuses the next', async () => {
-    await expect(flag(rule.limit - 1)).resolves.toEqual({ ok: true });
-    const refused = await flag(rule.limit).catch((e: unknown) => e);
-    expect((refused as TRPCError).code).toBe('TOO_MANY_REQUESTS');
-  });
-});
-
-// A built procedure's middlewares carry no identity to find a limit by, so the wiring is read from
-// the router source.
-describe('the owner minor procedures are rate limited', () => {
-  const router = () =>
-    readFileSync(join(process.cwd(), 'src/server/routers/image.router.ts'), 'utf8');
-  it.each([
-    ['ownerFlagMinor', 'ownerFlagMinorRateLimits'],
-    ['requestMinorReview', 'requestMinorReviewRateLimits'],
-  ])('image.%s uses %s, counting only successes', (name, limits) => {
-    const source = router();
-    const procedure = source.slice(source.indexOf(`${name}:`)).split('.mutation(')[0];
-    expect(procedure).toContain(
-      `.use(rateLimit(${limits}, undefined, { onlyCountSuccess: true }))`
-    );
-  });
-});
-
 describe('rateLimit — an entry with its own bucket', () => {
   it('counts every procedure using the entry in that bucket, which /me/limits reads', async () => {
     rateLimit(usageLimits('account.email-changes'));
     const next = vi.fn(async () => ({ ok: true }));
     const ctx = { ...baseCtx, user: { id: 42, isModerator: false } };
     await capturedHandler.handler!({ ...baseArg, ctx, path: 'other.procedure', next });
-    expect(mockHGet).toHaveBeenCalledWith(
-      expect.stringMatching(/:user:requestEmailChange$/),
-      'user:42'
-    );
+    expect(mockHGet).toHaveBeenCalledWith(expect.stringMatching(/:user:requestEmailChange$/), 'user:42');
   });
 
   it('refuses, when the router loads, a sharedKey that is not the entry bucket', () => {

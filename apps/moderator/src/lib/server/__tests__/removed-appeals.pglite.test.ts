@@ -60,8 +60,7 @@ CREATE TABLE "ModActivity" (
   "activity" TEXT NOT NULL,
   "entityType" TEXT,
   "entityId" INTEGER,
-  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
-  "details" JSONB
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
 );
 `;
 
@@ -139,20 +138,6 @@ describe('getRemovedAppeals', () => {
     expect(image.history.map((h) => h.activity)).toEqual(['review']);
     expect(image.history[0]).toMatchObject({ moderatorId: 50 });
     expect(items.find((i) => i.id === 12)!.history).toEqual([]);
-  });
-
-  it("labels the owner's own minor flag as the owner's, never as a moderator's", async () => {
-    await db.exec(`INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId", "createdAt", "details")
-      VALUES (1, 'minor:true', 'image', 101, '2026-09-02 10:00', '{"by":"owner"}')`);
-    try {
-      const { items } = await getRemovedAppeals({ limit: 10, withheld: none });
-      expect(items.find((i) => i.id === 11)!.history).toMatchObject([
-        { activity: 'review', moderatorId: 50, byOwner: false },
-        { activity: 'minor:true', moderatorId: null, byOwner: true },
-      ]);
-    } finally {
-      await db.exec(`DELETE FROM "ModActivity" WHERE "activity" = 'minor:true'`);
-    }
   });
 
   it('says when there are more than the page shows', async () => {

@@ -641,9 +641,6 @@ describe('the advisory locks have exactly one call site', () => {
   // first statement of every transaction that reads or writes its watermark or backfill progress:
   // the hourly count, recount, pause and each backfill step. The only advisory lock in those
   // transactions; it then takes ModelVersionMetric row locks in ascending id order.
-  // image-owner-minor takes one per owner (0x4f4d0001) as the first statement of an owner's minor
-  // flag write, around the daily budget read and the Image update; the only advisory lock in its
-  // transaction.
   const ALLOWED = [
     // Tree Farm: its own lock classes (0x74ee0010/11), each taken first in its transaction.
     'events/tree-farm/line.service.ts',
@@ -663,7 +660,6 @@ describe('the advisory locks have exactly one call site', () => {
     'services/creator-service-deal-review-publish.ts',
     'services/free-placement.service.ts',
     'services/game-frame-report.service.ts',
-    'services/image-owner-minor.service.ts',
     'services/item-holder-lock.ts',
     'services/membership-gift-comp.service.ts',
     'services/model-version-gift.service.ts',

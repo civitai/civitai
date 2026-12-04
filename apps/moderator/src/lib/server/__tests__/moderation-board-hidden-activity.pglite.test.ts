@@ -34,11 +34,9 @@ beforeAll(async () => {
     CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "username" TEXT, "isModerator" BOOLEAN);
     CREATE TABLE "ModActivity" (
       "id" SERIAL PRIMARY KEY, "userId" INTEGER, "activity" TEXT NOT NULL, "entityType" TEXT,
-      "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), "details" JSONB
+      "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
     );
-    INSERT INTO "User" VALUES (5, 'reviewer', true), (6, 'other-mod', true), (9, 'owner', false);
-    INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId", "details") VALUES
-      (9, 'minor:true', 'image', 8, '{"by": "owner"}');
+    INSERT INTO "User" VALUES (5, 'reviewer', true), (6, 'other-mod', true);
     INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId") VALUES
       (5, 'preservedFile:served', 'preservedFile:0123456789abcdef', 1),
       (5, 'preservedFile:verdict-not', 'preservedFile:0123456789abcdef', 1),
@@ -48,8 +46,7 @@ beforeAll(async () => {
 afterAll(async () => db?.close());
 
 describe('the moderation board', () => {
-  // An owner's own minor flag is not moderator work.
-  it('leaves preserved-file rows and owner-logged rows out of recent activity', async () => {
+  it('leaves preserved-file rows out of recent activity', async () => {
     const rows = await getRecentModActivity();
     expect(rows.map((r) => r.moderator)).toEqual(['other-mod']);
   });
