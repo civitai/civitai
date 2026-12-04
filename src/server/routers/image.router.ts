@@ -10,7 +10,6 @@ import {
   isSessionOrFullUserKey,
   ownerOrModeratorViewer,
 } from '~/server/auth/full-user-credential';
-import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { canSeeSongs } from '~/server/services/image-visibility.service';
 import { getSongPeaks } from '~/server/services/song-peaks.service';
 import * as z from 'zod';
