@@ -50,8 +50,6 @@
   }
 }
 
-// The tree picture sits on its card like a feed card's content frame sits on the feed: a lit top
-// edge, a shaded lower one and a drop shadow. Drawn on the picture itself, so no card in a card.
 // ::before, so the hung ornaments (positioned later) stay on top of it.
 .treeImage {
   position: relative;
