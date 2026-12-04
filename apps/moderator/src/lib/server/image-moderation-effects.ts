@@ -23,6 +23,7 @@ import { logAxiomError, logToAxiom } from './axiom';
 import { recordLikenessRequest } from './mod-activity';
 import { appealResolutionEmail } from './emails/appeal-resolution.email';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
+import { ruleBlockNotice } from '@civitai/shared/rule-hold-review';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 
 /**
@@ -594,6 +595,26 @@ export async function notifyImageTosViolation(image: {
   } catch {
     // onFailure already logged; best-effort.
     return false;
+  }
+}
+
+/** Tells the owner a moderation rule blocked their image, as the main app's scan does
+ *  (`notifyImageAutoBlocked`): here for a lift that applies the rule's Block. Best-effort. */
+export async function notifyImageRuleBlocked(image: {
+  imageId: number;
+  ownerId: number;
+  reason?: string | null;
+  type?: string | null;
+}): Promise<void> {
+  if (isFeedbackCaptureOwner(image.ownerId)) return;
+  try {
+    await getNotifications().createNotification({
+      ...ruleBlockNotice({ imageId: image.imageId, reason: image.reason, type: image.type }),
+      category: NotificationCategory.System,
+      userId: image.ownerId,
+    });
+  } catch {
+    // onFailure already logged; best-effort.
   }
 }
 

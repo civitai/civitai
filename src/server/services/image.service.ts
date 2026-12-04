@@ -105,6 +105,7 @@ import {
   liftedNsfwLevelSql,
   liftedNsfwLevelLockedSql,
   liftKeptBlockedSql,
+  liftAppliedRuleBlockSql,
   csamBlockedSql,
   liftableByUnblock,
   liftableByUnblockSql,
@@ -314,6 +315,7 @@ import {
 import type { ImageModActivity } from '~/server/services/moderator.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { createNotification } from '~/server/services/notification.service';
+import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import {
   queueComicsForPanelImages,
   updateModel3DNsfwLevelForThumbnailImage,
@@ -1488,6 +1490,7 @@ export async function handleUnblockImages({
       nsfwLevel: true,
       blockedFor: true,
       needsReview: true,
+      type: true,
     },
   });
   // A CSAM block or a CSAM review flag is lifted only through the moderator CSAM review. Re-read on
@@ -1506,6 +1509,7 @@ export async function handleUnblockImages({
     : new Set<number>();
   const images = found.filter((image) => liftableByUnblock(image) && !csamIds.has(image.id));
   const kept: number[] = [];
+  const ruleBlockedAll: number[] = [];
   const restoredAll: number[] = [];
   const liftedAll: typeof images = [];
   await Limiter().process(images, async (images) => {
@@ -1520,7 +1524,9 @@ export async function handleUnblockImages({
     const imageTagsForReview = await getImagTagsForReviewByImageIds(ids);
     const written = await Promise.all(
       Object.entries(grouped).map(
-        ([needsReview, groupedIds]) => dbWrite.$queryRaw<{ id: number; keptBlocked: boolean }[]>`
+        ([needsReview, groupedIds]) => dbWrite.$queryRaw<
+          { id: number; keptBlocked: boolean; ruleBlocked: boolean; ruleReason: string | null }[]
+        >`
           UPDATE "Image" SET
             "needsReview" = ${reviewKeyAfterSql('human', liftedNeedsReviewSql)},
             "blockedFor" = ${liftedBlockedForSql},
@@ -1539,7 +1545,8 @@ export async function handleUnblockImages({
           WHERE id IN (${Prisma.join(groupedIds)})
             AND ${liftableByUnblockSql}
             AND ${notWithheld}
-          RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked";
+          RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
+            ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason";
         `
       )
     );
@@ -1550,6 +1557,8 @@ export async function handleUnblockImages({
     const keptIds = new Set(rows.filter((row) => row.keptBlocked).map((row) => row.id));
     const restoredIds = rows.filter((row) => !row.keptBlocked).map((row) => row.id);
     const writtenIds = new Set(rows.map((row) => row.id));
+    const ruleBlocked = rows.filter((row) => row.ruleBlocked);
+    ruleBlockedAll.push(...ruleBlocked.map((row) => row.id));
     const lifted = images.filter((image) => writtenIds.has(image.id));
     const liftedIds = lifted.map((image) => image.id);
     liftedAll.push(...lifted);
@@ -1594,6 +1603,20 @@ export async function handleUnblockImages({
       // (where the standard re-queue lives) isn't on this code path —
       // re-queue here so the search index re-evaluates visibility.
       queueComicsForPanelImages(liftedIds),
+      // The owner hears of an applied rule Block as of one at scan.
+      ...ruleBlocked.map((row) => {
+        const image = lifted.find(({ id }) => id === row.id);
+        return (
+          image &&
+          notifyImageAutoBlocked({
+            imageId: image.id,
+            userId: image.userId,
+            reason: row.ruleReason,
+            logName: 'unblock-images',
+            type: image.type,
+          })
+        );
+      }),
     ]);
     // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
     if (postIds.length) await bustCachesForPosts(postIds);
@@ -1618,8 +1641,10 @@ export async function handleUnblockImages({
   });
 
   // Resolve any pending appeals for images that were in appeal review
+  // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
+  const ruleBlockedSet = new Set(ruleBlockedAll);
   const appealImageIds = liftedAll
-    .filter((img) => img.needsReview === 'appeal')
+    .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
     .map((img) => img.id);
 
   if (appealImageIds.length > 0) {

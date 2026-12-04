@@ -19,6 +19,33 @@ export const RULE_BLOCK_STATE = {
   needsReview: null,
 } as const;
 
+/**
+ * The owner's notice for a rule Block, sent by the scan and by a lift that applies the Block. One key
+ * per image, so a row blocked twice gets one notice. Callers add the System category.
+ */
+export function ruleBlockNotice({
+  imageId,
+  reason,
+  type,
+}: {
+  imageId: number;
+  reason?: string | null;
+  type?: string | null;
+}) {
+  return {
+    key: `image-block:${imageId}`,
+    type: 'system-message',
+    details: {
+      message: `One of your ${
+        type === 'audio' ? 'songs' : 'images'
+      } has been blocked due to a moderation rule violation${
+        reason ? ` by the following reason: ${reason}` : ''
+      }. If you believe this is a mistake, you can appeal this decision.`,
+      url: `/images/${imageId}`,
+    },
+  } as const;
+}
+
 /** Written beside an appeal approval whose image the lift kept under {@link RULE_HOLD_REVIEW}. */
 export const APPEAL_KEPT_FOR_REVIEW_ACTIVITY = 'appealKeptForReview';
 
@@ -105,9 +132,12 @@ export function ruleBlockAppliedSql(image: string): string {
     AND ${ruleActionSql(i, 'Block')})`;
 }
 
-/** The metadata keys a lift strips from the "Image" row aliased `image`: the rule's, unless its Hold is kept. */
+/** The metadata keys a lift strips from the "Image" row aliased `image`: the rule's, unless its Hold is
+ *  kept or its Block applied. */
 export function liftedRuleKeysSql(image: string, lift: RuleHoldLift = {}): string {
-  return `(CASE WHEN ${ruleHoldKeptSql(image, lift)} THEN ARRAY[]::text[]
+  return `(CASE WHEN ${ruleHoldKeptSql(image, lift)} OR ${ruleBlockAppliedSql(
+    image
+  )} THEN ARRAY[]::text[]
     ELSE ARRAY['ruleId', 'ruleReason']::text[] END)`;
 }
 

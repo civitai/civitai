@@ -14,6 +14,7 @@ import {
   liftedNsfwLevelSql,
   liftedNsfwLevelLockedSql,
   liftKeptBlockedSql,
+  liftAppliedRuleBlockSql,
   liftableByUnblockSql,
 } from '~/server/common/image-visibility';
 import {
@@ -63,6 +64,7 @@ import {
 } from '~/server/services/nsfwLevels.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { createNotification } from '~/server/services/notification.service';
+import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import { bustCachesForPosts } from '~/server/services/post.service';
 import { moderationActionEmail } from '~/server/email/templates';
 import { logToAxiom } from '~/server/logging/client';
@@ -2070,6 +2072,10 @@ export async function settleResolvedAppeals(
             pHash: bigint | null;
             needsReview?: string | null;
             keptBlocked?: boolean;
+            ruleBlocked?: boolean;
+            ruleReason?: string | null;
+            userId?: number;
+            type?: string;
           };
           const [updated] = approved
             ? await dbWrite.$queryRaw<Written[]>`
@@ -2083,7 +2089,9 @@ export async function settleResolvedAppeals(
                 WHERE id = ${appeal.entityId}
                   AND ${liftableByUnblockSql}
                   AND ${notWithheld}
-                RETURNING "postId", "pHash", "needsReview", ${liftKeptBlockedSql} AS "keptBlocked"
+                RETURNING "postId", "pHash", "needsReview", ${liftKeptBlockedSql} AS "keptBlocked",
+                  ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
+                  "userId", type::text AS type
               `
             : await dbWrite.$queryRaw<Written[]>`
                 UPDATE "Image"
@@ -2099,6 +2107,15 @@ export async function settleResolvedAppeals(
 
           const restored = approved && !updated.keptBlocked;
           if (approved && !restored) await restartBlockedImageDeleteClock([appeal.entityId]);
+          // The owner hears of an applied rule Block as of one at scan.
+          if (updated.ruleBlocked && updated.userId != null)
+            await notifyImageAutoBlocked({
+              imageId: appeal.entityId,
+              userId: updated.userId,
+              reason: updated.ruleReason,
+              logName: 'appeal-approve',
+              type: updated.type,
+            });
           if (restored && updated.needsReview === RULE_HOLD_REVIEW) {
             keptForReviewIds.add(appeal.id);
             // Best-effort: the log must not stop the rest of the lift.

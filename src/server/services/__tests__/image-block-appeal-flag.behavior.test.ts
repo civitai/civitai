@@ -108,7 +108,8 @@ beforeAll(async () => {
       "postId" int,
       "pHash" bigint,
       "updatedAt" timestamp(3),
-      metadata jsonb
+      metadata jsonb,
+      type text NOT NULL DEFAULT 'image'
     );
     CREATE TABLE "Track" ("imageId" int PRIMARY KEY, "coverImageId" int UNIQUE, genre text);
     -- Enums as in prod, so a literal outside the enum fails here too.
@@ -991,14 +992,133 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     expect(appeal.rows).toEqual([{ status: 'Approved' }]);
   });
 
-  it('an approved appeal lifts as before under a rule edited away from Hold', async () => {
+  // The edit records the Hold it replaced, so the block cannot be told to be the rule's own.
+  it('an approved appeal puts a row under a rule tightened from Hold to Block back under review', async () => {
     await withRule(APPEALED, HOLD, 'appeal');
     await holder.db.query(`UPDATE "ModerationRule" SET action = 'Block' WHERE id = $1`, [HOLD]);
+    await holder.db.query(
+      `INSERT INTO "ModerationRuleVersion" ("ruleId", action) VALUES ($1, 'Hold')`,
+      [HOLD]
+    );
     await approve();
     expect(await row(APPEALED)).toEqual({
-      needsReview: null,
+      needsReview: 'modRule',
       ingestion: 'Scanned',
-      metadata: { keep: 1 },
+      metadata: KEPT,
+    });
+  });
+
+  describe('under a rule whose current action is Block', () => {
+    const BLOCKED_BY_RULE = { ruleId: BLOCK, ruleReason: 'held', keep: 1 };
+    const live = (id: number) =>
+      holder.db.query(
+        `UPDATE "Image" SET ingestion = 'Scanned', "blockedFor" = NULL, "nsfwLevel" = 4 WHERE id = $1`,
+        [id]
+      );
+    const blockState = async (id: number) =>
+      (
+        await holder.db.query(
+          `SELECT ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata FROM "Image" WHERE id = $1`,
+          [id]
+        )
+      ).rows[0];
+    const ruleNotices = () =>
+      createNotification.mock.calls
+        .map(([input]) => (input as { key: string }).key)
+        .filter((key) => key.startsWith('image-block:'));
+
+    it('an unblock of a live row out of another review applies the Block and tells the owner', async () => {
+      await withRule(FLAGGED, BLOCK, 'minor');
+      await handleUnblockImages({ csamReview: true, ids: [FLAGGED], moderatorId: 2 } as never);
+      expect(await blockState(FLAGGED)).toEqual({
+        ingestion: 'Blocked',
+        blockedFor: 'moderated',
+        nsfwLevel: 32,
+        needsReview: null,
+        metadata: BLOCKED_BY_RULE,
+      });
+      expect(ruleNotices()).toEqual([`image-block:${FLAGGED}`]);
+    });
+
+    it('an unblock of a live row under appeal applies the Block and leaves the appeal pending', async () => {
+      await live(APPEALED);
+      await withRule(APPEALED, BLOCK, 'appeal');
+      await handleUnblockImages({ csamReview: true, ids: [APPEALED], moderatorId: 2 } as never);
+      expect(await blockState(APPEALED)).toEqual({
+        ingestion: 'Blocked',
+        blockedFor: 'moderated',
+        nsfwLevel: 32,
+        needsReview: 'appeal',
+        metadata: BLOCKED_BY_RULE,
+      });
+      const pending = await holder.db.query(
+        `SELECT 1 FROM "Appeal" WHERE "entityId" = $1 AND status = 'Pending'`,
+        [APPEALED]
+      );
+      expect(pending.rows).toHaveLength(1);
+    });
+
+    it('an approved appeal on a live row applies the Block and tells the owner', async () => {
+      await live(APPEALED);
+      await withRule(APPEALED, BLOCK, 'appeal');
+      await approve();
+      expect(await blockState(APPEALED)).toEqual({
+        ingestion: 'Blocked',
+        blockedFor: 'moderated',
+        nsfwLevel: 32,
+        needsReview: null,
+        metadata: BLOCKED_BY_RULE,
+      });
+      expect(ruleNotices()).toEqual([`image-block:${APPEALED}`]);
+    });
+
+    it("an unblock approving the rule's own review on a live row lifts it", async () => {
+      await withRule(FLAGGED, BLOCK, 'modRule');
+      await handleUnblockImages({ csamReview: true, ids: [FLAGGED], moderatorId: 2 } as never);
+      expect(await blockState(FLAGGED)).toEqual({
+        ingestion: 'Scanned',
+        blockedFor: null,
+        nsfwLevel: 4,
+        needsReview: null,
+        metadata: { keep: 1 },
+      });
+      expect(ruleNotices()).toEqual([]);
+    });
+
+    it('an unblock of a row the rule itself blocked lifts it', async () => {
+      await withRule(DECIDED, BLOCK, null);
+      await unblock();
+      expect(await row(DECIDED)).toEqual({
+        needsReview: null,
+        ingestion: 'Scanned',
+        metadata: { keep: 1 },
+      });
+      expect(ruleNotices()).toEqual([]);
+    });
+
+    it('an unblock of a row blocked while the rule was a Hold puts it back under review', async () => {
+      await withRule(DECIDED, BLOCK, null);
+      await holder.db.query(
+        `INSERT INTO "ModerationRuleVersion" ("ruleId", action) VALUES ($1, 'Hold')`,
+        [BLOCK]
+      );
+      await unblock();
+      expect(await row(DECIDED)).toEqual({
+        needsReview: 'modRule',
+        ingestion: 'Scanned',
+        metadata: BLOCKED_BY_RULE,
+      });
+    });
+
+    it('an unblock of a row blocked by something other than the rule puts it back under review', async () => {
+      await withRule(DECIDED, BLOCK, null);
+      await holder.db.query(`UPDATE "Image" SET "blockedFor" = 'tos' WHERE id = $1`, [DECIDED]);
+      await unblock();
+      expect(await row(DECIDED)).toEqual({
+        needsReview: 'modRule',
+        ingestion: 'Scanned',
+        metadata: BLOCKED_BY_RULE,
+      });
     });
   });
 
