@@ -36,10 +36,11 @@ export function passDecorationsThroughControlStrip(container: HTMLElement) {
  * contents resize or change, and (rAF-throttled) as the pointer moves, which catches a sticker
  * that moved on its own track. Touch has no hover, so the layout passes are what cover a tap.
  */
-export function useVideoControlStrip(ref: RefObject<HTMLElement | null>) {
+export function useVideoControlStrip(ref: RefObject<HTMLElement | null>, mounted = true) {
+  // `mounted`: false while the caller renders nothing, so the effect re-runs once `ref` is attached.
   useEffect(() => {
     const container = ref.current;
-    if (!container) return;
+    if (!mounted || !container) return;
     let frame = 0;
     const run = () => {
       cancelAnimationFrame(frame);
@@ -59,5 +60,5 @@ export function useVideoControlStrip(ref: RefObject<HTMLElement | null>) {
       container.removeEventListener('pointermove', run);
       container.removeEventListener('pointerdown', run, { capture: true });
     };
-  }, [ref]);
+  }, [ref, mounted]);
 }

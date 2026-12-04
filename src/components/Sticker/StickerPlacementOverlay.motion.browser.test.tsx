@@ -269,4 +269,9 @@ describe('a placed sticker over a video', () => {
     const { box } = await render(path);
     expect(box().hasAttribute(DECORATION_HIT_ATTR)).toBe(true);
   });
+
+  test('a pending sticker is marked too: its approve and decline buttons are separate, unmarked controls', async () => {
+    const { box } = await render(path, 0, { ...placed, isPending: true, status: 'Pending' });
+    expect(box().hasAttribute(DECORATION_HIT_ATTR)).toBe(true);
+  });
 });

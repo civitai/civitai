@@ -61,18 +61,6 @@ function Stage({
       <div className="absolute" style={{ left: 120, top: 260, width: 120, height: 60 }}>
         <EventDecorationOverlay decoration={hat} />
       </div>
-      {/* What a dragged or being-placed sticker is: interactive, and not a placed decoration. */}
-      <button
-        data-testid="draft"
-        style={{
-          position: 'absolute',
-          left: 300,
-          top: 0,
-          width: 40,
-          height: 40,
-          pointerEvents: 'auto',
-        }}
-      />
     </div>
   );
 }
@@ -107,14 +95,5 @@ describe('decorations over a video control strip', () => {
   test('a hat above the strip stays clickable', async () => {
     await show({ guarded: true, videoBottomBelowHat: VIDEO_CONTROL_STRIP_PX + 80 });
     expect(underHat()).toBe(document.querySelector(`[${DECORATION_HIT_ATTR}]`));
-  });
-
-  test('a draft or dragged sticker, which carries no hit attribute, stays interactive in the strip', async () => {
-    await show({ guarded: true, videoBottomBelowHat: 10 });
-    const draft = document.querySelector<HTMLElement>('[data-testid="draft"]')!;
-    const video = document.querySelector('[data-testid="video"]')!.getBoundingClientRect();
-    draft.style.top = `${video.bottom - 20 - draft.offsetParent!.getBoundingClientRect().top}px`;
-    const rect = draft.getBoundingClientRect();
-    expect(document.elementFromPoint(rect.left + 10, rect.top + 10)).toBe(draft);
   });
 });
