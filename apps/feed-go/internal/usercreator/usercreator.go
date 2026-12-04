@@ -11,12 +11,15 @@ package usercreator
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strconv"
 
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
 // KeyUserCreator is REDIS_KEYS.CACHES.USER_CREATOR (packages/civitai-redis/src/client.ts): one entry
@@ -103,7 +106,34 @@ var errInvalid = fallback.New("input-invalid")
 //   - no `id` is ReasonNoID;
 //   - an `id` other than SystemUserID that is not a positive int4 is ReasonID.
 func ParseInput(raw map[string]any) (int, error) {
-	return 0, fallback.New("user-creator-not-ported")
+	for k := range raw {
+		if !inputKeys[k] && !transportKeys[k] {
+			return 0, fallback.Newf("input-unknown-key", "%s", k)
+		}
+	}
+	if _, has := raw["username"]; has {
+		return 0, fallback.New(ReasonUsername)
+	}
+	if v, has := raw["leaderboardId"]; has {
+		if _, ok := v.(string); !ok {
+			return 0, errInvalid
+		}
+	}
+	v, has := raw["id"]
+	if !has {
+		return 0, fallback.New(ReasonNoID)
+	}
+	id, ok := number(v)
+	if !ok {
+		return 0, errInvalid
+	}
+	if id == SystemUserID {
+		return SystemUserID, nil
+	}
+	if id != math.Trunc(id) || id < 1 || id > math.MaxInt32 {
+		return 0, fallback.New(ReasonID)
+	}
+	return int(id), nil
 }
 
 // number is a JSON number's value (trpc.ParseInput reads numbers as json.Number).
@@ -140,5 +170,49 @@ func Key(id int) string {
 // The entry's age is not read: with no stale-while-revalidate, Node serves an entry for as long as
 // Redis keeps it.
 func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
-	return nil, fallback.New("user-creator-not-ported")
+	if req.ID == SystemUserID {
+		return nil, nil
+	}
+	if req.ShowcaseMayBeLive {
+		return nil, fallback.New(ReasonShowcaseWindow)
+	}
+	raw, err := d.Cache.Get(ctx, d.Prefix+Key(req.ID)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, fallback.New(ReasonCacheMiss)
+	}
+	if err != nil {
+		return nil, fallback.Wrap(ReasonCacheFailed, err)
+	}
+	decoded, err := jspack.DecodeBigInt(raw)
+	if err != nil {
+		return nil, fallback.Wrap(ReasonCacheDecode, err)
+	}
+	entry, isObj := decoded.(jspack.Obj)
+	if !isObj {
+		return nil, fallback.Newf(ReasonCacheDecode, "a %T entry", decoded)
+	}
+	if v, _ := entry.Get("notFound"); jspack.Truthy(v) {
+		return nil, fallback.New(ReasonCacheNotFound)
+	}
+	if v, _ := entry.Get("debounce"); jspack.Truthy(v) {
+		return nil, fallback.New(ReasonCacheDebounce)
+	}
+	if v, _ := entry.Get("id"); v != float64(req.ID) {
+		return nil, fallback.Newf(ReasonCacheID, "%v under %d", v, req.ID)
+	}
+	record := make(jspack.Obj, 0, len(entry))
+	for _, kv := range entry {
+		if kv.K != "cachedAt" {
+			record = append(record, kv)
+		}
+	}
+	w, err := jspack.Wire(record)
+	if err != nil {
+		return nil, fallback.Newf(ReasonValue, "%s", err.Error())
+	}
+	out := w.(superjson.Object)
+	out.Set("showcaseHat", nil)
+	out.Set("excludeFromLeaderboards", false)
+	out.Set("excludeFromEventPoints", false)
+	return out, nil
 }
