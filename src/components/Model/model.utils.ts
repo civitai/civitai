@@ -56,7 +56,8 @@ export const modelQueryParamSchema = z
     user: z.string(),
     username: usernameSchema.transform(postgresSlugify),
     tagname: z.string(),
-    tag: z.string(),
+    // A repeated `?tag=` is several tags, all required.
+    tag: z.union([z.string(), z.string().array()]),
     favorites: booleanString(),
     hidden: booleanString(),
     archived: booleanString(),
@@ -211,7 +212,7 @@ export const useModelBrowseFilters = () => {
   );
 
   // `tag` lives in the URL only, like the category chips that set it, so it never sticks.
-  const setFilters = (next: Partial<ModelFilterSchema> & { tag?: string }) => {
+  const setFilters = (next: Partial<ModelFilterSchema> & { tag?: string | string[] }) => {
     // A key absent from `next` keeps its value: the dropdown's Clear leaves the sort alone.
     const browse: Partial<ModelBrowseFilters> = { ...filters };
     const storeOnly: Partial<ModelFilterSchema> = {};

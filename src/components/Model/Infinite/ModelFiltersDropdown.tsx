@@ -22,6 +22,7 @@ import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { ModelTagFilter } from '~/components/Model/Infinite/ModelTagFilter';
+import { modelFeedTagNames } from '~/shared/utils/model-feed-tags';
 import { useModelQueryParams } from '~/components/Model/model.utils';
 import {
   COMMERCIAL_USE_FILTERS,
@@ -213,7 +214,7 @@ export function DumbModelFiltersDropdown({
   const filterLength =
     (mergedFilters.types?.length ?? 0) +
     (mergedFilters.baseModels?.length ?? 0) +
-    (showTagFilter && mergedFilters.tag ? 1 : 0) +
+    (showTagFilter ? modelFeedTagNames({ tag: mergedFilters.tag }).length : 0) +
     (mergedFilters.status?.length ?? 0) +
     (showCheckpointType && mergedFilters.checkpointType ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.earlyAccess ? 1 : 0) +
@@ -526,7 +527,7 @@ export function DumbModelFiltersDropdown({
       </Stack>
       {showTagFilter && (
         <Stack gap={0}>
-          <Divider label="Tag" className="text-sm font-bold" mb={4} />
+          <Divider label="Tags" className="text-sm font-bold" mb={4} />
           <ModelTagFilter value={mergedFilters.tag} onChange={(tag) => patchPending({ tag })} />
         </Stack>
       )}
@@ -673,5 +674,5 @@ type Props = Omit<ButtonProps, 'onClick' | 'children' | 'rightIcon'> & {
   showTagFilter?: boolean;
 };
 
-/** The dropdown's filters, plus the URL's `tag` where the picker shows. */
-type ModelFilterState = Partial<ModelFilterSchema> & { tag?: string };
+/** The dropdown's filters, plus the URL's `tag` (one name or several) where the picker shows. */
+type ModelFilterState = Partial<ModelFilterSchema> & { tag?: string | string[] };
