@@ -1051,7 +1051,6 @@ func run(log *slog.Logger) error {
 				ServeOwnUsername: mc.ServeOwnUsername,
 				// FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a favorites list sorted Recently Added.
 				ServeOwnListRecent: mc.ServeOwnListRecent,
-				ResponseCacheTTL:   mc.ResponseCacheTTL,
 				Production:         true,
 				RedHosts:           v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
 
