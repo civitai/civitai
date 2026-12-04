@@ -68,13 +68,19 @@ export function liftedRuleKeysSql(image: string, lift: RuleHoldLift = {}): strin
 /**
  * `needsReview` for the "Image" row aliased `image` once a moderator lifts it (an unblock or an
  * approved appeal), before the owner-deleted case: the higher of a kept Hold and the review a grace
- * block recorded, when lifting does not settle that one, else none.
+ * block recorded, when lifting does not settle that one, else none. An approved appeal also keeps a
+ * stored review that ranks above the Hold: an unblock that settles a pending appeal lifts the row
+ * twice, and the first lift has already put back the review the grace block recorded.
  */
 export function reviewKeptWhenLiftedSql(image: string, lift: RuleHoldLift = {}): string {
   const i = imageAlias(image);
   const prior = `${i}."metadata"->>'${GRACE_PRIOR_NEEDS_REVIEW_KEY}'`;
+  const storedAboveHold = lift.settlesAppeal
+    ? `
+  WHEN ${i}."needsReview" IN (${textList(KEPT_ABOVE_RULE_HOLD)}) THEN ${i}."needsReview"`
+    : '';
   return `(CASE
-  WHEN ${prior} IN (${textList(KEPT_ABOVE_RULE_HOLD)}) THEN ${prior}
+  WHEN ${prior} IN (${textList(KEPT_ABOVE_RULE_HOLD)}) THEN ${prior}${storedAboveHold}
   WHEN ${ruleHoldKeptSql(image, lift)} THEN '${RULE_HOLD_REVIEW}'
   WHEN ${prior} IN (${textList(REVIEWS_KEPT_WHEN_LIFTED)}) THEN ${prior}
 END)`;

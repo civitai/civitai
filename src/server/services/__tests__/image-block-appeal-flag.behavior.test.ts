@@ -1050,6 +1050,27 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     });
   });
 
+  // The unblock's lift puts the recorded minor review back and drops the record; the appeal's second
+  // lift must keep that review, not replace it with the Hold's lower one.
+  it('an unblock that settles a pending appeal keeps a recorded minor review over the Hold', async () => {
+    await holder.db.query(`DELETE FROM "Appeal" WHERE "entityId" = $1 AND status <> 'Pending'`, [
+      APPEALED,
+    ]);
+    await graceBlocked(APPEALED, 'minor');
+    await holder.db.query(`UPDATE "Image" SET "needsReview" = 'appeal' WHERE id = $1`, [APPEALED]);
+    await handleUnblockImages({ csamReview: true, ids: [APPEALED], moderatorId: 2 } as never);
+    const appeal = await holder.db.query<{ status: string }>(
+      `SELECT status FROM "Appeal" WHERE "entityId" = $1`,
+      [APPEALED]
+    );
+    expect(appeal.rows).toEqual([{ status: 'Approved' }]);
+    expect(await row(APPEALED)).toEqual({
+      needsReview: 'minor',
+      ingestion: 'Scanned',
+      metadata: KEPT,
+    });
+  });
+
   // The appellant is told the image gets one more review before it shows, and the log says so beside
   // the approval. Delete these and an appellant whose image stays hidden reads "restored".
   describe('the appellant of an approval the Hold keeps is told it gets one more review', () => {
