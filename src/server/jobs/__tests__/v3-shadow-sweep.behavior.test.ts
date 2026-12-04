@@ -255,10 +255,4 @@ describe('sweepV3Shadow', () => {
     await expect(sweepV3Shadow(deps(hoursAgo(47)))).resolves.toMatchObject({ erased: 0 });
     await expect(sweepV3Shadow(deps(hoursAgo(49)))).rejects.toThrow(/over 48h ago/);
   });
-
-  it('passes a run whose last success was a day ago', async () => {
-    await expect(sweepV3Shadow(deps(new Date(NOW.getTime() - DAY)))).resolves.toMatchObject({
-      erased: 0,
-    });
-  });
 });

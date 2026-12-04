@@ -92,10 +92,6 @@ export type V3Prediction = {
   detail?: Record<string, unknown>;
 };
 
-/**
- * Records one prediction through `submit_predictions`, only while the subject routes to 'general'. 'restricted' =
- * it routes anywhere else and nothing was written.
- */
 export type V3SubmitResult = {
   status: 'recorded' | 'duplicate' | 'rejected' | 'restricted';
   error: string | null;
@@ -104,6 +100,10 @@ export type V3SubmitResult = {
 /** submit_prediction's refusal of a V3 question on a subject not routed to 'general'. */
 const V3_RESTRICTED_ERROR = 'submit_prediction: V3 subject is restricted';
 
+/**
+ * Records one prediction through `submit_predictions`, only while the subject routes to 'general'. 'restricted' =
+ * it routes anywhere else and nothing was written.
+ */
 export async function submitV3Prediction(db: Kysely<DB>, p: V3Prediction): Promise<V3SubmitResult> {
   const item = JSON.stringify({ ...p, predictedAt: p.predictedAt.toISOString() });
   const { rows } = await sql<{

@@ -1,7 +1,6 @@
-// Undo one V3 shadow producer run on one surface: deletes every prediction it recorded under one sourceRef, from label_store (in
-// batches of 5000, through label_store.delete_predictions) and from the V3 ClickHouse table, then reads both back
-// until they hold none of its rows. Exits 1 if either still does after 10 minutes (a ClickHouse DELETE completes
-// asynchronously).
+// Undo one V3 shadow producer run: deletes every prediction recorded under one sourceRef from label_store and the
+// V3 ClickHouse table, then reads both back until empty. Exits 1 if rows remain after 10 minutes (a ClickHouse
+// DELETE completes asynchronously).
 //
 // Usage (dry run: counts only, deletes nothing):
 //   V3_UNDO_DATABASE_URL=postgres://...primary... \

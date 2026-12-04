@@ -5,9 +5,9 @@
 -- after its label_store row. The moderator Lab reads it; nothing user-facing does.
 --
 -- No userId or ownerHash, by design: rows are deleted by sourceRef (a run's undo, scripts/v3-shadow-undo.ts) and by
--- (subjectType, subjectId) (the label store sweep in src/server/jobs/appeal-decision-records.ts, for subjects that
--- fail the allow-list later, are erased with their owner, or whose label_store rows expired). Deletes are
--- asynchronous mutations; read with FINAL (or argMax) when counting.
+-- (subjectType, subjectId) (the nightly sweepV3Shadow in src/server/jobs/v3-shadow-sweep.ts, for subjects that fail
+-- the allow-list later or are erased with their owner; expiry is the TTL's). Deletes are asynchronous mutations;
+-- read with FINAL (or argMax) when counting.
 
 CREATE TABLE IF NOT EXISTS default.v3ShadowPredictions
 (
