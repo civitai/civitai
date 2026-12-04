@@ -4,8 +4,13 @@
  * only into the submit body: never written, printed or logged (errors are printed with urls replaced).
  *
  *   DATABASE_URL=<replica> ORCHESTRATOR_ENDPOINT=<url> NEXT_PUBLIC_IMAGE_LOCATION=<edge base> \
- *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors --token-env <NAME> \
+ *   pnpm exec tsx scripts/mod-v3/minor-embed.ts --sets <dir>/sets.csv --out <dir>/vectors \
+ *     (--token-env <NAME> | --client-env <ID_NAME>,<SECRET_NAME> --token-url <url> --resource <uri>) \
  *     --max-steps N [--steps 32] [--sleep-ms 1000] [--wait-s 60] [--dry-run] [--only-sets eval,train --expect-ids N]
+ *
+ * --client-env mints client_credentials tokens itself and re-mints before expiry; the secret is read from the env.
+ * A failed mint before a batch stops the run (exit 1) with nothing marked; a failed re-mint while polling, or any
+ * 401, stops it with that batch's ids left `pending` (never re-sent).
  *
  * --only-sets embeds only the rows of those sets; --expect-ids refuses to start unless the list holds exactly N ids.
  *
@@ -108,10 +113,56 @@ export function embedIds(csv: string, { only, expect }: { only?: string[]; expec
   return ids;
 }
 
+type TokenResponse = { access_token?: unknown; expires_in?: unknown };
+
+/** A bearer source that mints with client_credentials and re-mints once less than `marginS` of the token is left. */
+export function clientCredentials(
+  opts: {
+    tokenUrl: string;
+    clientId: string;
+    clientSecret: string;
+    resource: string;
+    marginS: number;
+  },
+  fetchImpl: typeof fetch = fetch,
+  now: () => number = Date.now
+) {
+  let token = '';
+  let expiresAt = 0;
+  return async () => {
+    if (token && now() < expiresAt - opts.marginS * 1000) return token;
+    token = '';
+    const basic = Buffer.from(
+      `${encodeURIComponent(opts.clientId)}:${encodeURIComponent(opts.clientSecret)}`
+    ).toString('base64');
+    const res = await fetchImpl(opts.tokenUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basic}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ grant_type: 'client_credentials', resource: opts.resource }),
+      cache: 'no-store',
+    });
+    // The body is not echoed: an error response could carry the request back.
+    if (!res.ok) throw new Error(`token mint failed: HTTP ${res.status}`);
+    const { access_token, expires_in } = (await res.json()) as TokenResponse;
+    if (typeof access_token !== 'string' || !access_token || typeof expires_in !== 'number')
+      throw new Error('token mint returned no access_token/expires_in');
+    // A token that expires inside the margin would be re-minted on every request.
+    if (expires_in <= opts.marginS)
+      throw new Error(`token lives ${expires_in}s, under the ${opts.marginS}s re-mint margin`);
+    token = access_token;
+    expiresAt = now() + expires_in * 1000;
+    return token;
+  };
+}
+
 async function main() {
   const setsPath = arg('--sets');
   const out = arg('--out') && resolve(arg('--out')!);
   const tokenEnv = arg('--token-env');
+  const [clientIdEnv, clientSecretEnv] = arg('--client-env')?.split(',') ?? [];
   const steps = num('--steps', 32) || 1;
   const maxSteps = num('--max-steps');
   const sleepMs = num('--sleep-ms', 1000);
@@ -121,8 +172,32 @@ async function main() {
   const base = process.env.NEXT_PUBLIC_IMAGE_LOCATION?.replace(/\/$/, '');
   if (!setsPath || !out || !process.env.DATABASE_URL || !base?.startsWith('https://'))
     throw new Error('--sets, --out, DATABASE_URL and an https NEXT_PUBLIC_IMAGE_LOCATION required');
-  if (!dryRun && (!tokenEnv || !process.env[tokenEnv] || !endpoint))
-    throw new Error('--token-env naming a set variable, and ORCHESTRATOR_ENDPOINT, required');
+  if (!dryRun && !endpoint) throw new Error('ORCHESTRATOR_ENDPOINT required');
+  const clientId = clientIdEnv && process.env[clientIdEnv];
+  const clientSecret = clientSecretEnv && process.env[clientSecretEnv];
+  const tokenUrl = arg('--token-url');
+  const resource = arg('--resource');
+  const useClient = !!(clientIdEnv || clientSecretEnv);
+  if (!dryRun && (tokenEnv ? useClient || !process.env[tokenEnv] : !useClient))
+    throw new Error('exactly one of --token-env (naming a set variable) or --client-env required');
+  if (
+    !dryRun &&
+    useClient &&
+    !(clientId && clientSecret && tokenUrl?.startsWith('https://') && resource)
+  )
+    throw new Error(
+      '--client-env naming two set variables, an https --token-url and --resource required'
+    );
+  // Margin covers the longest single request (a ?wait= poll) plus slack, so no token expires mid-request.
+  const bearer = useClient
+    ? clientCredentials({
+        tokenUrl: tokenUrl!,
+        clientId: clientId as string,
+        clientSecret: clientSecret as string,
+        resource: resource!,
+        marginS: waitS + 60,
+      })
+    : async () => process.env[tokenEnv!] ?? '';
 
   const ids = embedIds(readFileSync(setsPath, 'utf8'), {
     only: arg('--only-sets')?.split(','),
@@ -155,12 +230,13 @@ async function main() {
   const request = async (
     method: 'GET' | 'POST',
     path: string,
+    token: string,
     body?: unknown
   ): Promise<Workflow> => {
     const res = await fetch(`${endpoint}${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${process.env[tokenEnv!]}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -215,11 +291,13 @@ async function main() {
         console.log(JSON.stringify(shown, null, 2));
         return;
       }
+      // Minted before the batch is counted, so a mint failure leaves no id pending.
+      const token = await bearer();
       // Counted and marked before the POST: a submit that is accepted but whose answer is lost is still paid for.
       sent += items.length;
       writeFileSync(sentPath, JSON.stringify({ sent }));
       appendFileSync(failPath, items.map((it) => `${it.imageId},pending\n`).join(''));
-      let wf = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, body);
+      let wf = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, token, body);
       workflows++;
       console.error(`workflow ${wf.id} submitted (${items.length} steps, ${sent} total)`);
       if (workflows === 1)
@@ -234,7 +312,8 @@ async function main() {
       while (!TERMINAL.has(String(wf.status))) {
         wf = await request(
           'GET',
-          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`
+          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`,
+          await bearer()
         );
       }
       if (carriesMoney(wf, 'when terminal')) return;
