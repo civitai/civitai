@@ -101,6 +101,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeRemixVisibilityFn: compute,
 		ServeUserCreator:         true,
 		computeUserCreatorFn:     compute,
+		ServeStorylinePosts:      true,
+		computeStorylinePostsFn:  compute,
 	}
 	return s, computes, up
 }

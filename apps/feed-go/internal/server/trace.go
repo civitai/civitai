@@ -131,6 +131,8 @@ func PublicEndpoint(path string) string {
 		return EndpointCommentSection
 	case ProcedureUserCreator:
 		return EndpointUserCreator
+	case ProcedureStorylinePosts:
+		return EndpointStorylinePosts
 	}
 	return ""
 }

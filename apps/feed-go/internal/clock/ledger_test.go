@@ -39,6 +39,7 @@ var wantNowReads = map[string]int{
 	"server/server.go":                 1, // regionMatches: every dated region rule
 	"server/commentv3.go":              1, // commentv3.getSection: the showcase window (commentv3.ShowcaseMayBeLive)
 	"server/usercreator.go":            1, // user.getCreator: the showcase window (commentv3.ShowcaseMayBeLive)
+	"server/storylineposts.go":         1, // storyline.getForPosts: chapter 1's publication (getStorylineRootHiddenReason)
 	"v1models/build.go":                1, // /api/v1/models time filters
 }
 

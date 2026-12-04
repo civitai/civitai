@@ -43,6 +43,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
+	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
@@ -424,7 +425,8 @@ type Server struct {
 	ServeRemixVisibility bool
 	// StorylinesReader and RemixGalleryReader read the `storylines` and `remix-gallery` Flipt flags
 	// per viewer (remixStorylines); nil = every card-summaries request is the
-	// `remix-gallery-flag-unknown` fallback.
+	// `remix-gallery-flag-unknown` fallback. StorylinesReader is also storyline.getForPosts' flag
+	// (storylinesOn); nil there = the `storyline-posts-flag-unknown` fallback.
 	StorylinesReader   UserFlagReader
 	RemixGalleryReader UserFlagReader
 	// ResourceSelect serves the public `model.getResourceSelect` route with ServeResourceSelect
@@ -442,6 +444,14 @@ type Server struct {
 	// public route. Off, every request there is the `user-creator-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeUserCreator bool
+	// StorylinePosts serves the public `storyline.getForPosts` route with ServeStorylinePosts
+	// (storylineposts.go); nil (or no Replica, or no resolver) = every request there is the
+	// `storyline-posts-unconfigured` fallback. It reads the `storylines` flag through StorylinesReader.
+	StorylinePosts *storylineposts.Deps
+	// ServeStorylinePosts is FEED_GO_SERVE_STORYLINE_POSTS (default off): compute `storyline.getForPosts`
+	// on the public route. Off, every request there is the `storyline-posts-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServeStorylinePosts bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
 	CommentSection *commentv3.Deps
@@ -811,6 +821,8 @@ type Server struct {
 	computeCommentSectionFn func(context.Context, *http.Request) (*computed, error)
 	// computeUserCreatorFn replaces computeUserCreator (tests only).
 	computeUserCreatorFn func(context.Context, *http.Request) (*computed, error)
+	// computeStorylinePostsFn replaces computeStorylinePosts (tests only).
+	computeStorylinePostsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
 	computeRemixVisibilityFn func(context.Context, *http.Request) (*computed, error)
 	// computeResourceSelectFn replaces computeResourceSelect (tests only).

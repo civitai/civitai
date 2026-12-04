@@ -36,24 +36,25 @@ import (
 func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// serve: 13 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
+	// serve: 14 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
 	// - served_empty on as-posts, v1-models-id, site-search, home-block, resource-select,
-	// remix-gallery-cards, comment-section, remix-gallery-visibility and user-creator; shadow: 8
-	// endpoints x the same 4, + v1-models-id served_cached, - served_empty on as-posts and site-search;
-	// + region_blocked on the 12 public routes that answer it (serve only; site-search hands it back);
-	// + feed_unavailable on infinite (serve only); + not_found on v1-models-id (serve only);
-	// + fixed_answer on the 13 public routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 13*4+1-9+8*4+1-2+12+1+1+13 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 102", n)
+	// remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator and storyline-posts;
+	// shadow: 8 endpoints x the same 4, + v1-models-id served_cached, - served_empty on as-posts and
+	// site-search; + region_blocked on the 13 public routes that answer it (serve only; site-search hands
+	// it back); + feed_unavailable on infinite (serve only); + not_found on v1-models-id (serve only);
+	// + fixed_answer on the 14 public routes (serve only; site-search's is the profanity refusal).
+	if n := testutil.CollectAndCount(m.Requests); n != 14*4+1-10+8*4+1-2+13+1+1+14 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 107", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator"}
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "storyline-posts"}
 	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block,
-	// resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility and user-creator.
-	all := append([]string{"model-associated"}, served[:len(served)-6]...)
+	// resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator and
+	// storyline-posts.
+	all := append([]string{"model-associated"}, served[:len(served)-7]...)
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "storyline-posts" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -96,6 +97,9 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 		{"feed_endpoint": "user-creator", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "user-creator", "mode": "shadow", "outcome": "served"},
 		{"feed_endpoint": "user-creator", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "storyline-posts", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "storyline-posts", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "storyline-posts", "mode": "shadow", "outcome": "fallback"},
 	} {
 		if _, found := metricValue(t, reg, "feed_go_requests_total", l); found {
 			t.Errorf("requests%v exists, but its path cannot count it", l)
@@ -222,14 +226,14 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
 	// (TestViewerStateFallbackReasonsAreSeeded).
-	const want = 13*5 + 8*3 + 4*3 + 303 + 2 + 1
+	const want = 14*5 + 8*3 + 4*3 + 314 + 2 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "storyline-posts"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -379,6 +383,11 @@ var wantRequestFallbackReasons = map[string][]string{
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
 	},
+	EndpointStorylinePosts: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
 }
 
 // The request-determined fallback reasons exist at 0 on a fresh registry, for mode serve on their
@@ -397,8 +406,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 303 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 303", total)
+	if total != 314 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 314", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -443,6 +452,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointCommentSection, "input-ids"},     // model.getAll's input, not this one's
 		{EndpointUserCreator, "bearer-token"},     // the tRPC routes: API keys not configured
 		{EndpointUserCreator, "input-ids"},        // model.getAll's input, not this one's
+		{EndpointStorylinePosts, "bearer-token"},  // the tRPC routes: API keys not configured
+		{EndpointStorylinePosts, "input-ids"},     // model.getAll's input, not this one's
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {

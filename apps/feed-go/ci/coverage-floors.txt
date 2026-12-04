@@ -53,6 +53,8 @@ internal/searchkey 96
 internal/server 93
 internal/shadow 95
 internal/sitesearch 70
+# storylineposts: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/storylineposts 85
 internal/superjson 97
 internal/sysredis 88
 internal/tracing 92
