@@ -160,7 +160,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
         {contentLocked ? (
           <>
             <Text fw={600}>{name}</Text>
-            {artOk && (
+            {showPreview && (
               <Stack gap={6}>
                 <Divider label="Preview" labelPosition="left" />
                 <CosmeticPreview cosmetic={previewCosmetic} />

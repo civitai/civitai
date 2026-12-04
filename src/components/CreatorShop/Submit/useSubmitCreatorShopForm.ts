@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useDebouncedValue } from '@mantine/hooks';
 import { useQueryBuzz } from '~/components/Buzz/useBuzz';
 import type { CreatorShopManageItem } from '~/components/CreatorShop/creator-shop.util';
@@ -57,7 +57,7 @@ export function useSubmitCreatorShopForm({
   const isEdit = !!item;
   const currentUser = useCurrentUser();
   const { submitItem, updateItem } = useMutateCreatorShop();
-  const { uploadToCF, files, resetFiles } = useCFImageUpload();
+  const { uploadToCF, resetFiles } = useCFImageUpload();
 
   const [type, setTypeState] = useState<CreatorCosmeticType>(
     item?.cosmetic?.type && isCreatorCosmeticType(item.cosmetic?.type)
@@ -235,12 +235,20 @@ export function useSubmitCreatorShopForm({
     isEdit || (submissionFee !== undefined && feeAccountBalance >= submissionFee);
 
   const maxSize = constants.mediaUpload.maxImageFileSize;
-  const uploading = !!files[0] && files[0].progress < 100;
+  // Owned by the drop sequence, not read off `files`: the tracker appends a stale
+  // drop's upload too, and one that fails after a reset would pin it below 100%.
+  const [uploading, setUploading] = useState(false);
   const allChecksPassed = checks.length > 0 && checks.every((c) => c.passed);
   // Existing art (edit, not replaced) is trusted; new art must pass its checks.
   const artOk = !!imageId && (isEdit && !artReplaced ? true : allChecksPassed);
 
+  // Bumped by every drop and every art reset, so a slow validate/upload for art
+  // the creator has since replaced (or a type switch) can't write its result.
+  const dropSeq = useRef(0);
+
   const clearArt = () => {
+    dropSeq.current++;
+    setUploading(false);
     if (localUrl) URL.revokeObjectURL(localUrl);
     setLocalUrl(null);
     setImageId(null);
@@ -259,22 +267,29 @@ export function useSubmitCreatorShopForm({
   const handleDrop = async (dropped: File[]) => {
     const file = dropped[0];
     if (!file) return;
+    const seq = ++dropSeq.current;
+    const isStale = () => seq !== dropSeq.current;
     setArtReplaced(true);
     // Show the selected image immediately — even if it fails the checks below.
     if (localUrl) URL.revokeObjectURL(localUrl);
     setLocalUrl(URL.createObjectURL(file));
     setImageId(null);
     const result = await validateCosmeticImage(file, type, maxSize);
+    if (isStale()) return;
     setChecks(result.checks);
     if (!result.allRequiredPassed) return;
+    setUploading(true);
     try {
       const uploaded = await uploadToCF(file, undefined, { allowAnimatedWebP: supportsAnimated });
-      setAnimated(supportsAnimated && (await isAnimatedImage(file)));
+      const isAnimated = supportsAnimated && (await isAnimatedImage(file));
+      if (isStale()) return;
+      setUploading(false);
+      setAnimated(isAnimated);
       setImageId(uploaded.id);
     } catch (error) {
-      // Clear the stuck tracked file so `uploading` flips back to false —
-      // otherwise the preview spins forever and Replace stays disabled. Keeps
-      // localUrl so the creator still sees their pick and can re-drop.
+      if (isStale()) return;
+      // Keeps localUrl so the creator still sees their pick and can re-drop.
+      setUploading(false);
       resetFiles();
       const err = error instanceof Error ? error : new Error('Could not upload your artwork');
       // getDataFromFile already toasts its own preprocess failures (then returns
