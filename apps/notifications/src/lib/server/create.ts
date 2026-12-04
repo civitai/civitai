@@ -15,6 +15,19 @@ export type CreateNotificationResult = {
 };
 
 /**
+ * The users among `userIds` with a UserNotificationSettings row for `type`. Treats that row as an
+ * opt-out, which is wrong for opt-in types (base.notifications.ts), where it means subscribed.
+ */
+export async function getOptedOutUserIds(userIds: number[], type: string): Promise<Set<number>> {
+  const rows = await queryWithRetry<{ userId: number }>(
+    mainDbRead(),
+    `SELECT "userId" FROM "UserNotificationSettings" WHERE "userId" = ANY($1::int[]) AND "type" = $2`,
+    [userIds, type]
+  );
+  return new Set(rows.map((r) => r.userId));
+}
+
+/**
  * Resolve the recipient set, drop users who opted out of this notification `type`, and UPSERT the
  * PendingNotification queue row. A failure is logged and rethrown, so the route answers 503 and the
  * producer's client retries: the upsert is keyed on `key` and merges recipients, so a retry of a write
@@ -30,14 +43,8 @@ export async function createNotification(
   if (recipients.length === 0) return { queued: 0 };
 
   try {
-    // Opt-out filter: a row in UserNotificationSettings for (userId, type) means the user disabled it.
     // The -1 sentinel is never a real user and is always dropped (matches the monolith).
-    const settingsRows = await queryWithRetry<{ userId: number }>(
-      mainDbRead(),
-      `SELECT "userId" FROM "UserNotificationSettings" WHERE "userId" = ANY($1::int[]) AND "type" = $2`,
-      [recipients, data.type]
-    );
-    const disabled = new Set(settingsRows.map((r) => r.userId));
+    const disabled = await getOptedOutUserIds(recipients, data.type);
     const targets = recipients.filter((id) => id !== -1 && !disabled.has(id));
     if (targets.length === 0) return { queued: 0 };
 

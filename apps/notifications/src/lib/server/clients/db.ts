@@ -45,12 +45,14 @@ export const { write: notifDbWrite, read: notifDbRead } = createClients({
 });
 
 let _mainRead: AugmentedPool | undefined;
-/** Primary-DB read pool — used only for the userNotificationSettings opt-out filter. */
+/** Main-DB read pool: opt-out settings, notice recipients and push subscriptions. */
 export function mainDbRead(): AugmentedPool {
   return (_mainRead ??= createPool({
     connectionString: process.env.DATABASE_REPLICA_URL ?? '',
     label: 'main-read',
     applicationName: 'notif-main-read',
+    // Per connection, not at startup: a PgBouncer in front rejects a startup statement_timeout.
+    perConnectionStatementTimeout: 30_000,
     log: log('main-read'),
   }));
 }

@@ -8,10 +8,18 @@ import type * as EnvModule from '../env';
  * unread (already counted) — read off the real upsert, not a canned response.
  */
 
+const h = vi.hoisted(() => ({
+  state: { client: null as unknown, optedOut: [] as number[] },
+}));
+
 vi.mock('../lib/server/clients/db', () => ({
-  notifDbWrite: () => ({}),
+  notifDbWrite: () => ({ connect: async () => h.state.client }),
   notifDbRead: () => ({}),
-  mainDbRead: () => ({}),
+  mainDbRead: () => ({
+    cancellableQuery: async () => ({
+      result: async () => h.state.optedOut.map((userId) => ({ userId })),
+    }),
+  }),
 }));
 vi.mock('../lib/server/clients/axiom', () => ({
   logToAxiom: vi.fn(async () => undefined),
@@ -23,7 +31,7 @@ vi.mock('../env', async (importOriginal) => ({
   pushEnabled: false,
 }));
 
-const { handleDebounce } = await import('./poll-loop');
+const { create, handleDebounce } = await import('./poll-loop');
 
 const NOTIFICATION = 42;
 const UNREAD = 11;
@@ -38,7 +46,8 @@ beforeAll(async () => {
       id serial PRIMARY KEY, type text NOT NULL, key text NOT NULL UNIQUE, category text, details jsonb
     );
     CREATE TABLE "PendingNotification" (
-      id serial PRIMARY KEY, "claimedAt" timestamp, "nextSendAt" timestamp, "debounceSeconds" int
+      id serial PRIMARY KEY, "claimedAt" timestamp, "nextSendAt" timestamp, "debounceSeconds" int,
+      users int[] NOT NULL DEFAULT '{}', "lastTriggered" timestamp
     );
     CREATE TABLE "UserNotification" (
       id bigserial PRIMARY KEY, "notificationId" int NOT NULL REFERENCES "Notification"(id),
@@ -50,15 +59,50 @@ beforeAll(async () => {
 });
 afterAll(() => db.close());
 beforeEach(async () => {
+  h.state.optedOut = [];
+  h.state.client = pgClient();
   await db.exec(`
     TRUNCATE "UserNotification", "Notification", "PendingNotification" RESTART IDENTITY CASCADE;
     INSERT INTO "Notification" (id, type, key, category, details)
       VALUES (${NOTIFICATION}, 'collection-update', 'collection:1', 'Update', '{}');
-    INSERT INTO "PendingNotification" (id, "debounceSeconds") VALUES (7, 60);
+    INSERT INTO "PendingNotification" (id, "debounceSeconds", users, "claimedAt")
+      VALUES (7, 60, '{${UNREAD},${READ},${NEW}}', now());
     INSERT INTO "UserNotification" ("notificationId", "userId", viewed)
       VALUES (${NOTIFICATION}, ${UNREAD}, false), (${NOTIFICATION}, ${READ}, true);
   `);
 });
+
+/** A checked-out client over the PGlite instance; `before` runs ahead of each statement it is handed. */
+function pgClient(before?: (sql: string) => Promise<unknown>) {
+  return {
+    query: async (sql: string) => {
+      await before?.(sql);
+      return db.query(sql);
+    },
+    on: () => undefined,
+    removeListener: () => undefined,
+    release: () => undefined,
+  };
+}
+
+async function pendingUsers() {
+  const { rows } = await db.query<{ users: number[] }>(
+    `SELECT users FROM "PendingNotification" WHERE id = 7`
+  );
+  return [...rows[0]!.users].sort((a, b) => a - b);
+}
+
+/** The row as the worker's claim would return it now. */
+async function claimed() {
+  return { ...row, users: await pendingUsers() };
+}
+
+async function userNotifications() {
+  const { rows } = await db.query<{ userId: number; viewed: boolean }>(
+    `SELECT "userId", viewed FROM "UserNotification" ORDER BY "userId"`
+  );
+  return rows;
+}
 
 const row = {
   id: 7,
@@ -104,5 +148,64 @@ describe('handleDebounce re-surface', () => {
       { userId: READ, viewed: false },
       { userId: NEW, viewed: false },
     ]);
+  });
+});
+
+describe('debounced recipients after a send', () => {
+  it('drops a recipient the next trigger does not re-add', async () => {
+    await handleDebounce(await claimed(), db as never);
+    expect(await pendingUsers()).toEqual([]);
+
+    await db.exec(`
+      UPDATE "UserNotification" SET viewed = true, "createdAt" = '2026-01-01';
+      UPDATE "PendingNotification" SET users = '{${NEW}}' WHERE id = 7;
+    `);
+    await handleDebounce(await claimed(), db as never);
+
+    const { rows } = await db.query(
+      `SELECT "userId", viewed, "createdAt" = '2026-01-01' AS "createdAtKept"
+         FROM "UserNotification" ORDER BY "userId"`
+    );
+    expect(rows).toEqual([
+      { userId: UNREAD, viewed: true, createdAtKept: true },
+      { userId: READ, viewed: true, createdAtKept: true },
+      { userId: NEW, viewed: false, createdAtKept: false },
+    ]);
+  });
+
+  it('keeps a recipient added while the send runs, and removes the ones it sent to', async () => {
+    const LATE = 44;
+    const client = pgClient(async (sql) => {
+      if (sql.includes('INSERT INTO "UserNotification"'))
+        await db.query(`UPDATE "PendingNotification" SET users = users || ${LATE} WHERE id = 7`);
+    });
+
+    await handleDebounce(await claimed(), client as never);
+
+    expect(await pendingUsers()).toEqual([LATE]);
+  });
+
+  it('does not notify a recipient who opted out after being queued', async () => {
+    h.state.optedOut = [NEW];
+
+    await create(await claimed());
+
+    expect((await userNotifications()).map((u) => u.userId)).toEqual([UNREAD, READ]);
+    expect(await pendingUsers()).toEqual([]);
+  });
+
+  it('leaves the notification untouched when every recipient opted out', async () => {
+    h.state.optedOut = [UNREAD, READ, NEW];
+    await db.exec(`UPDATE "UserNotification" SET viewed = true`);
+
+    const ret = await create(await claimed());
+
+    expect(ret).toEqual([]);
+    const { rows } = await db.query<{ details: unknown }>(
+      `SELECT details FROM "Notification" WHERE id = ${NOTIFICATION}`
+    );
+    expect(rows[0]!.details).toEqual({});
+    expect((await userNotifications()).every((u) => u.viewed)).toBe(true);
+    expect(await pendingUsers()).toEqual([]);
   });
 });
