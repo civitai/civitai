@@ -78,6 +78,16 @@ function bountyEntry(bountyAvailability: string, url = ATTACHMENT) {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  for (const mock of [
+    versionRead,
+    listDownloadFiles,
+    dbMock.dbRead.modelFile.findMany,
+    dbMock.dbRead.$queryRaw,
+    dbMock.dbRead.bounty.findUnique,
+    dbMock.dbRead.bountyEntry.findUnique,
+  ])
+    mock.mockReset();
   blockedBy();
   attached('Article');
 });
@@ -144,6 +154,11 @@ describe('getFileWithPermission for a bounty', () => {
     expect(await read({ userId: OWNER })).toEqual(file('Bounty'));
   });
 
+  it("refuses the owner's Private bounty file without the owner's view (a scoped key)", async () => {
+    bounty({ availability: 'Private', userId: OWNER });
+    expect(await read({ userId: OWNER, ownerView: false })).toBeNull();
+  });
+
   it('serves a missing bounty to moderators only', async () => {
     bounty(null);
     expect(await read({ userId: STRANGER })).toBeNull();
@@ -167,6 +182,11 @@ describe('getFileWithPermission for a bounty entry', () => {
     bountyEntry('Private');
     expect(await read({ userId: STRANGER })).toBeNull();
     expect(await read({ userId: MOD, isModerator: true })).toEqual(file('BountyEntry'));
+  });
+
+  it("refuses an entry on the owner's Private bounty without the owner's view (a scoped key)", async () => {
+    bountyEntry('Private');
+    expect(await read({ userId: OWNER, ownerView: false })).toBeNull();
   });
 
   it.each([
@@ -198,16 +218,29 @@ describe('getFileWithPermission for a file stored where model files live', () =>
     }
   });
 
-  /** The entry's file is also model file 55 on a published version of ENTRANT's model. */
-  function entryOfModelFile(mode: string | null) {
-    bountyEntry('Public', `${B2}/${MODEL_KEY}`);
-    dbMock.dbRead.modelFile.findMany.mockResolvedValue([
-      {
-        id: 55,
-        url: `https://civitai-modelfiles.s3.us-west-004.backblazeb2.com/${MODEL_KEY}`,
-        modelVersionId: 5,
-      },
-    ] as never);
+  const MODEL_FILE_URL = `https://civitai-modelfiles.s3.us-west-004.backblazeb2.com/${MODEL_KEY}`;
+  type FileWhere = {
+    OR: { url: { endsWith: string } }[];
+    modelVersionId?: number;
+    modelVersion?: { model: { userId: number } };
+  };
+
+  /**
+   * An entry by ENTRANT whose file is stored at `url`, while model file 55 sits at MODEL_FILE_URL on
+   * version 5 of ENTRANT's model. The model file read answers only a query scoped to that owner or
+   * version, as the database would.
+   */
+  function entryOfModelFile(
+    url: string,
+    version: Record<string, unknown> = {},
+    modelFileUrl = MODEL_FILE_URL
+  ) {
+    bountyEntry('Public', url);
+    dbMock.dbRead.modelFile.findMany.mockImplementation((async ({ where }: { where: FileWhere }) =>
+      (where.modelVersion?.model.userId === ENTRANT || where.modelVersionId === 5) &&
+      where.OR.some(({ url }) => modelFileUrl.endsWith(url.endsWith))
+        ? [{ id: 55, url: modelFileUrl, modelVersionId: 5 }]
+        : []) as never);
     versionRead.mockResolvedValue({
       id: 5,
       status: 'Published',
@@ -223,46 +256,67 @@ describe('getFileWithPermission for a file stored where model files live', () =>
       modelPublishedAt: new Date('2026-01-01'),
       modelStatus: 'Published',
       modelUserId: ENTRANT,
-      modelMode: mode,
+      modelMode: null,
       modelNsfw: false,
       modelAvailability: 'Public',
       modelPoi: false,
+      ...version,
     });
     listDownloadFiles.mockResolvedValue([
-      {
-        id: 55,
-        url: `${B2}/${MODEL_KEY}`,
-        name: 'w',
-        type: 'Model',
-        metadata: {},
-        sizeKB: 1,
-        hashes: [],
-      },
+      { id: 55, url: modelFileUrl, name: 'w', type: 'Model', metadata: {}, sizeKB: 1, hashes: [] },
     ]);
-    // One raw-read row answers both the entry's earned buzz and the version's availability.
-    dbMock.dbRead.$queryRaw.mockResolvedValue([
-      { id: 7, awardedUnitAmount: 0, entityId: 5, userId: ENTRANT, availability: 'Public' },
-    ] as never);
+    // The entry's earned buzz, then the version's availability.
+    dbMock.dbRead.$queryRaw
+      .mockResolvedValueOnce([{ id: 7, awardedUnitAmount: 0 }] as never)
+      .mockResolvedValueOnce([{ entityId: 5, userId: ENTRANT, availability: 'Public' }] as never);
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => Response.json({ url: 'https://signed', urlExpiryDate: new Date() }))
     );
   }
 
-  it('serves a bounty entry file that is a servable model file', async () => {
-    entryOfModelFile(null);
-    expect(await read({ userId: STRANGER })).toEqual(file('BountyEntry', `${B2}/${MODEL_KEY}`));
+  it.each([
+    ['current', `${B2}/${MODEL_KEY}`],
+    ['percent-encoded', `${B2}/${MODEL_KEY.replaceAll('/', '%2F')}`],
+  ])('serves a bounty entry file that is a servable model file, at its %s key', async (_, url) => {
+    entryOfModelFile(url);
+    expect(await read({ userId: STRANGER })).toEqual(file('BountyEntry', url));
     expect(versionRead).toHaveBeenCalledWith(expect.anything(), 5);
   });
 
-  it('refuses a bounty entry file that is a taken-down model file', async () => {
-    entryOfModelFile('TakenDown');
+  it.each<[string, Record<string, unknown>]>([
+    ['taken down', { modelMode: 'TakenDown' }],
+    ['unpublished', { status: 'Draft', modelStatus: 'Draft' }],
+  ])('refuses a bounty entry file that is a %s model file', async (_, version) => {
+    entryOfModelFile(`${B2}/${MODEL_KEY}`, version);
     expect(await read({ userId: STRANGER })).toBeNull();
-    expect(dbMock.dbRead.modelFile.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ modelVersion: { model: { userId: ENTRANT } } }),
-      })
+  });
+
+  it("finds a pre-2023 key's model file among its owner's models", async () => {
+    const legacyKey = `${ENTRANT}/model/${MODEL_KEY.split('/').pop()}`;
+    entryOfModelFile(
+      `${B2}/${legacyKey}`,
+      { modelMode: 'TakenDown' },
+      `https://civitai-modelfiles.s3.us-west-004.backblazeb2.com/${legacyKey}`
     );
+    expect(await read({ userId: STRANGER })).toBeNull();
+  });
+
+  it('finds a model file stored under an encoded name', async () => {
+    const key = 'model/40/my%20weights.safetensors';
+    entryOfModelFile(
+      `${B2}/model/40/my weights.safetensors`,
+      { modelMode: 'TakenDown' },
+      `https://civitai-modelfiles.s3.us-west-004.backblazeb2.com/${key}`
+    );
+    expect(await read({ userId: STRANGER })).toBeNull();
+  });
+
+  it('serves under the entry rules a model-space file that is no model file', async () => {
+    const other = `${B2}/model/${ENTRANT}/other/${MODEL_KEY.split('/').pop()}`;
+    entryOfModelFile(other, { modelMode: 'TakenDown' });
+    expect(await read({ userId: STRANGER })).toEqual(file('BountyEntry', other));
+    expect(versionRead).not.toHaveBeenCalled();
   });
 });
 

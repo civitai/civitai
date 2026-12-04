@@ -289,10 +289,14 @@ function modelFileKeyOwner(url: string) {
 async function findModelFileForKey(url: string) {
   const owner = modelFileKeyOwner(url);
   if (!owner) return null;
-  const name = owner.key.slice(owner.key.lastIndexOf('/') + 1);
+  // A stored url may carry the name encoded or not, whichever form the attachment's url used.
+  const lastSegment = (key: string) => key.slice(key.lastIndexOf('/') + 1);
+  const names = [
+    ...new Set([...deliveryKeys(url).map(lastSegment), encodeURIComponent(lastSegment(owner.key))]),
+  ];
   const candidates = await dbRead.modelFile.findMany({
     where: {
-      url: { endsWith: name },
+      OR: names.map((name) => ({ url: { endsWith: name } })),
       ...('userId' in owner
         ? { modelVersion: { model: { userId: owner.userId } } }
         : { modelVersionId: owner.modelVersionId }),

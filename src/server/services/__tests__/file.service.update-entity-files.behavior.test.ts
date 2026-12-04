@@ -433,6 +433,22 @@ describe('which url a save may set', () => {
     expect(await files()).toEqual([]);
   });
 
+  it("refuses changing a stored file's url to one it would refuse as new", async () => {
+    await seed(OWN_FILE, ENTRY, {});
+    await expect(save([file(OWN_FILE, { url: `${STORAGE}/default/9/a.zip` })])).rejects.toThrow(
+      /matched to your account/
+    );
+    expect((await files()).map((r) => r.url)).toEqual([URL]);
+  });
+
+  it("checks a url against this item's stored file, not another item's", async () => {
+    const theirs = `${STORAGE}/default/9/a.zip`;
+    await seed(OTHER_ITEMS_FILE, ENTRY + 1, {}, theirs);
+    await expect(save([file(OTHER_ITEMS_FILE, { url: theirs })])).rejects.toThrow(
+      /matched to your account/
+    );
+  });
+
   it('keeps a file saved again at a url it would refuse as new', async () => {
     const legacy = `https://legacy.example.com/${ENTRANT}/default/lora.safetensors`;
     await seed(OWN_FILE, ENTRY, {}, legacy);
