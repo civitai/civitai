@@ -149,9 +149,10 @@ func DecodeEnvelope(raw []byte, opt DecodeOptions) (map[string]any, error) {
 			// what the app reads. With HandBackNestedUndefined on, such an input is refused (handed to
 			// the app); off, the value is read as it is. The top-level delete below leaves a nested path
 			// untouched.
-			// STUB (red commit): the switch is not read yet; refused whatever opt holds, as on main.
-			if v, found := atPath(out, path); found && v != nil {
-				return nil, envErr("annotation", false, fmt.Errorf("superjson undefined annotation at %q over a value that is not null", path))
+			if opt.HandBackNestedUndefined {
+				if v, found := atPath(out, path); found && v != nil {
+					return nil, envErr("annotation", false, fmt.Errorf("superjson undefined annotation at %q over a value that is not null", path))
+				}
 			}
 			delete(out, path)
 		default:
