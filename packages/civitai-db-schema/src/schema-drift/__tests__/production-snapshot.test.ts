@@ -307,6 +307,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `UserProfile.sfwPageTheme`: `20271231120000_profile_sfw_page_theme`
     //   `ScanLabelClaim.releasedAt`: `20271208120000_scan_label_claim_released`
     //   `ScanLabelClaim.releaseReason`: `20271231210600_scan_label_claim_release_reason`
+    //   `MembershipGift.revertPriceId`: `20271231230000_membership_gift_revert_price`
     const inFlightColumns = new Set([
       'ModActivity.details',
       'CollectionItem.showcasedAt',
@@ -433,6 +434,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'CrucibleEntry.referenceAttempts',
       'CrucibleEntry.referenceCheckedAt',
       'CrucibleEntry.referenceDetail',
+      'MembershipGift.revertPriceId',
     ]);
     expect(currentFound('missing-column').filter((c) => !inFlightColumns.has(c))).toEqual([]);
     // Control that the kind still fires against a catalog that is behind the schema.
