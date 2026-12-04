@@ -53,7 +53,8 @@ func (s *Server) ServeActiveSalesHTTP(w http.ResponseWriter, r *http.Request) {
 // activesales.Serve's. The X-Feed-Go-No-Handback header changes none of these.
 //
 // Cache policy is createContext's: nothing in this procedure's chain changes it, so a session's answer
-// carries none (devalue for a web client that reads it, else superjson).
+// carries the private Cache-Control, as Node's does (devalue for a web client that reads it, else
+// superjson).
 func (s *Server) computeActiveSales(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.ActiveSales == nil || s.ActiveSales.Cache == nil || s.ActiveSales.Replica == nil || s.Resolver == nil {
 		return nil, fallback.New("active-sales-unconfigured")

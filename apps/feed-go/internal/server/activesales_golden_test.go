@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
+	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
@@ -182,7 +183,8 @@ func activeSalesRequest(input string, user *auth.SessionUser, headers map[string
 
 // The public route answers what Node answers, byte for byte, at the fixture's instant, after sending
 // exactly Node's lookup (text and arguments) for exactly the ids the cache does not answer: superjson,
-// and devalue for a web client that can read it, neither with a Cache-Control (a session's answer).
+// and devalue for a web client that can read it, both with the private Cache-Control a session's answer
+// carries in Node too (applyApiRequestPolicy's default), so no edge keeps it.
 // Nothing is proxied and the cache is never written. A moderator gets the same answer.
 func TestActiveSalesGolden(t *testing.T) {
 	defer clock.Reset()
@@ -216,8 +218,8 @@ func TestActiveSalesGolden(t *testing.T) {
 					if string(body) != f.want {
 						t.Errorf("%s %s body:\n got %s\nwant %s", f.name, user.Username, body, f.want)
 					}
-					if cc := w.Header().Get("Cache-Control"); f.name == "superjson" && cc != "" {
-						t.Errorf("%s: Cache-Control %q, want none (a session's answer)", f.name, cc)
+					if cc := w.Header().Get("Cache-Control"); cc != apipolicy.PrivateCacheControl() {
+						t.Errorf("%s: Cache-Control %q, want the private %q (a session's answer)", f.name, cc, apipolicy.PrivateCacheControl())
 					}
 					if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
 						t.Errorf("%s: served by %q, proxied %d times; want go and 0", f.name, w.Header().Get(ServedByHeader), up.calls)

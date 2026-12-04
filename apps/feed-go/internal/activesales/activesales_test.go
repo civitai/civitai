@@ -318,3 +318,27 @@ func TestLookupSQL(t *testing.T) {
 		}
 	}
 }
+
+// A sale met once per covered version keeps its DEAREST price as the anchor, and the anchor decides
+// which sale is deepest: sale 1 (300 off, covered at 100, 1000, 100) beats sale 2 (20% of 1000 = 200)
+// only at 1000. Keeping the first or the last row's price (100) would badge sale 2.
+func TestLookupKeepsTheDearestAnchor(t *testing.T) {
+	db := &testkit.DB{Routes: []testkit.Route{{Match: "", SQLRows: func(string, []any) (*testkit.Rows, error) {
+		cols := []string{"modelId", "saleId", "ownerId", "terms", "startsAt", "endsAt", "discountType", "discountAmount"}
+		from, to := now.Add(-time.Hour), now.Add(24*time.Hour)
+		return testkit.NewRows(cols,
+			[]any{1, 11, 1, `{"download":{"price":100}}`, from, to, "Fixed", 300},
+			[]any{1, 11, 1, `{"download":{"price":1000}}`, from, to, "Fixed", 300},
+			[]any{1, 11, 1, `{"download":{"price":100}}`, from, to, "Fixed", 300},
+			[]any{1, 12, 1, `{"download":{"price":1000}}`, from, to.Add(time.Hour), "Percent", 20},
+		), nil
+	}}}}
+	got, err := Serve(context.Background(), deps(testkit.NewRedis(), db), []int{1}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"json":{"1":{"endsAt":"2026-12-05T10:00:00.000Z","discountType":"Fixed","discountAmount":300}},"meta":{"values":{"1.endsAt":["Date"]},"v":1}}`
+	if b := body(t, got); b != want {
+		t.Errorf("answer\n got %s\nwant %s", b, want)
+	}
+}
