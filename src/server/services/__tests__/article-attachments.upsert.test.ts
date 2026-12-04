@@ -75,6 +75,7 @@ describe('upsertArticle attachments', () => {
   it.each([
     ['another host', `https://elsewhere.example.com/uploads/default/${AUTHOR}/notes.pdf`],
     ["another user's upload", `${STORAGE}/default/8/notes.pdf`],
+    ["the author's own model upload", `${STORAGE}/model/${AUTHOR}/weights.safetensors`],
   ])('refuses a new attachment at %s, on create and on update', async (_, url) => {
     await expect(upsert([attachment(url)])).rejects.toThrow(/matched to your account/);
     await expect(upsert([attachment(url)], ARTICLE_ID)).rejects.toThrow(/matched to your account/);

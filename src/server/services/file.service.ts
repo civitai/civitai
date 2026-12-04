@@ -79,11 +79,19 @@ function callerMetadata(metadata: unknown) {
   );
 }
 
-/** An attachment url a user sets must name their own upload in one of our upload buckets. */
-export function assertOwnUploadUrls(urls: string[], userId: number) {
+/**
+ * An attachment url a user sets must name their own upload in one of our upload buckets. Only a
+ * bounty entry may hold a model upload (a model bounty's deliverable); elsewhere it would never serve.
+ */
+export function assertOwnUploadUrls(urls: string[], userId: number, entityType: string) {
   for (const url of urls) {
     const parsed = parseUploadObjectUrl(url);
-    if (parsed.ok && classifyUploadKey(parsed.key, userId).kind === 'own-upload') continue;
+    if (
+      parsed.ok &&
+      classifyUploadKey(parsed.key, userId).kind === 'own-upload' &&
+      (entityType === 'BountyEntry' || !modelFileKeyOwner(url))
+    )
+      continue;
     throw throwBadRequestError(
       "This file's upload could not be matched to your account. Upload the file again."
     );
@@ -117,7 +125,8 @@ export const updateEntityFiles = async ({
   );
   assertOwnUploadUrls(
     files.filter((f) => !f.id || storedUrls.get(f.id) !== f.url).map((f) => f.url),
-    userId
+    userId,
+    entityType
   );
 
   // A file saved again at the same url keeps its check result; a new url is checked afresh. The

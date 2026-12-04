@@ -449,6 +449,12 @@ describe('which url a save may set', () => {
     );
   });
 
+  it("accepts the entrant's own model upload on a bounty entry", async () => {
+    const own = `${STORAGE}/model/${ENTRANT}/weights.safetensors`;
+    await save([file(undefined, { url: own })]);
+    expect((await files()).map((r) => r.url)).toEqual([own]);
+  });
+
   it('keeps a file saved again at a url it would refuse as new', async () => {
     const legacy = `https://legacy.example.com/${ENTRANT}/default/lora.safetensors`;
     await seed(OWN_FILE, ENTRY, {}, legacy);

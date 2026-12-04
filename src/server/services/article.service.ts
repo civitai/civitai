@@ -1468,7 +1468,8 @@ export const upsertArticle = async ({
         if (attachments) {
           assertOwnUploadUrls(
             attachments.map((x) => x.url),
-            userId
+            userId,
+            'Article'
           );
           await tx.file.createMany({
             data: attachments.map((attachment) => ({
@@ -1794,7 +1795,8 @@ export const upsertArticle = async ({
         // Create any new attachments.
         assertOwnUploadUrls(
           attachments.filter((x) => !x.id).map((x) => x.url),
-          userId
+          userId,
+          'Article'
         );
         await tx.file.createMany({
           data: attachments
