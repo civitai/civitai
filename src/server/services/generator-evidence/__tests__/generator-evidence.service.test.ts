@@ -230,7 +230,11 @@ describe('preserveGeneratorEvidence', () => {
       { config, store: memoryStore() }
     );
 
-    expect(result.counts).toEqual({ 'blocked-unreadable': 1, preserved: 1 });
+    expect(result.counts).toEqual({
+      'blocked-unreadable': 1,
+      preserved: 1,
+      'workflows whose stored inputs were not read (no manifest)': 1,
+    });
     const [job] = createCsamReport.mock.calls[0][0].details.generatedImages;
     expect(job.blobs[0]).toMatchObject({ blobId: OUTPUT, status: 'blocked-unreadable' });
     expect(fetched.filter((p) => p.includes('/blocked/'))).toEqual([]);
@@ -424,7 +428,10 @@ describe('preserveGeneratorEvidence', () => {
         { config, store }
       );
 
-      expect(result.counts).toEqual({ preserved: MAX_FILES_PER_PRESERVE });
+      expect(result.counts).toEqual({
+        preserved: MAX_FILES_PER_PRESERVE,
+        'workflows whose stored inputs were not read (no manifest)': 1,
+      });
       expect(store.upload).toHaveBeenCalledTimes(MAX_FILES_PER_PRESERVE);
     });
   });
@@ -638,6 +645,102 @@ describe('preserveGeneratorEvidence', () => {
       expect(read).not.toHaveBeenCalled();
       expect(createCsamReport).not.toHaveBeenCalled();
     });
+
+    describe('inputs the run read from the stored workflow', () => {
+      const SOURCE = 'SOURCE000000001.jpeg';
+      const SOURCE_COPY = `case-a/${USER}/${WORKFLOW}/${SOURCE}`;
+      // The orchestrator's read of this workflow names its output and none of its inputs.
+      const outputsOnly = {
+        ...workflow,
+        steps: [{ ...workflow.steps[0], name: 'video', input: { prompt: 'a prompt' } }],
+      };
+      const inputRow = (over: Record<string, unknown> = {}) =>
+        row({ kind: 'input', imageId: SOURCE, objectKey: SOURCE_COPY, stepName: 'video', ...over });
+      const manifestOf = (...rows: string[]) => Buffer.from(rows.join('\n') + '\n');
+      const preserveRun = (store: EvidenceStore) =>
+        preserveGeneratorEvidence(
+          { userId: USER, moderatorId: 1, workflowIds: [], triggers: [], manifestKey: MANIFEST },
+          { config, store }
+        );
+      const filedJob = () => createCsamReport.mock.calls[0][0].details.generatedImages[0];
+
+      beforeEach(() => {
+        const served = vi.mocked(globalThis.fetch).getMockImplementation()!;
+        vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+          new URL(String(input)).pathname === `/v1/manager/workflows/${WORKFLOW}`
+            ? new Response(JSON.stringify(outputsOnly), { status: 200 })
+            : served(input, init)
+        );
+      });
+
+      it('adopts an input copy the run made that the workflow read does not name, without fetching it', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow()),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        const job = filedJob();
+        expect(job.blobs).toEqual([
+          expect.objectContaining({ blobId: OUTPUT, role: 'output', evidenceKey: COPY }),
+          expect.objectContaining({
+            blobId: SOURCE,
+            role: 'input',
+            status: 'preserved',
+            evidenceKey: SOURCE_COPY,
+            stepName: 'video',
+            derivedOutputIds: [OUTPUT],
+          }),
+        ]);
+        expect(job.storedInputs).toBe('from-manifest');
+        expect(fetched.filter((path) => path.includes(SOURCE))).toEqual([]);
+        expect(store.upload).not.toHaveBeenCalled();
+      });
+
+      it('keeps a file the workflow produced as its output when the run also lists it as an input', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow({ imageId: OUTPUT, objectKey: COPY })),
+          [COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        expect(filedJob().blobs).toEqual([
+          expect.objectContaining({ blobId: OUTPUT, role: 'output', evidenceKey: COPY }),
+        ]);
+      });
+
+      it.each([
+        ['its copy no longer reads back as recorded', {}, Buffer.from('other bytes!!!')],
+        ['the run did not copy it', { status: 'blocked-listed', objectKey: undefined }, bytes],
+      ])('leaves out and counts an input when %s, and never fetches it', async (_, over, held) => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow(over)),
+          [COPY]: bytes,
+          [SOURCE_COPY]: held,
+        });
+
+        const result = await preserveRun(store);
+
+        expect(filedJob().blobs.map((blob: { blobId: string }) => blob.blobId)).toEqual([OUTPUT]);
+        expect(result.counts['declared inputs not adopted']).toBe(1);
+        expect(fetched.filter((path) => path.includes(SOURCE))).toEqual([]);
+        expect(store.upload).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  it('says on the report and in its counts that a preserve with no manifest read no stored inputs', async () => {
+    const result = await preserveGeneratorEvidence(
+      { userId: USER, moderatorId: 1, workflowIds: [WORKFLOW], triggers: [] },
+      { config, store: memoryStore() }
+    );
+
+    const job = createCsamReport.mock.calls[0][0].details.generatedImages[0];
+    expect(job.storedInputs).toBe('not-read-no-manifest');
+    expect(result.counts['workflows whose stored inputs were not read (no manifest)']).toBe(1);
   });
 
   describe('approving a report', () => {

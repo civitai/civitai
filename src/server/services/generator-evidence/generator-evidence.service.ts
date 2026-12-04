@@ -27,7 +27,10 @@ import type {
   StoredEvidenceJob,
   TriggerRef,
 } from '~/server/services/generator-evidence/evidence-meta';
-import type { AdoptableCopy } from '~/server/services/generator-evidence/evidence-manifest';
+import type {
+  AdoptableCopy,
+  DeclaredInput,
+} from '~/server/services/generator-evidence/evidence-manifest';
 import {
   adoptCopy,
   parseManifest,
@@ -184,6 +187,34 @@ async function loadJobs(deps: PreserveDeps, input: PreserveInput) {
   return { jobs, refused };
 }
 
+/**
+ * Adds the inputs a preserve run's manifest found in the stored workflows and the orchestrator's read
+ * left out. They join after each workflow's own files, so a file the workflow produced stays its output.
+ */
+function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
+  const byWorkflow = new Map<string, DeclaredInput[]>();
+  for (const d of declared)
+    byWorkflow.set(d.workflowId, [...(byWorkflow.get(d.workflowId) ?? []), d]);
+  const added = new Set<EvidenceRef>();
+  for (const job of jobs) {
+    if (job.source !== 'workflow') continue;
+    const have = new Set(job.refs.flatMap((r) => (r.kind === 'blob' ? [r.blobId] : [])));
+    for (const d of byWorkflow.get(job.jobId) ?? []) {
+      if (have.has(d.blobId)) continue;
+      have.add(d.blobId);
+      const ref: EvidenceRef = {
+        kind: 'blob',
+        blobId: d.blobId,
+        role: 'input',
+        ...(d.stepName && { stepName: d.stepName }),
+      };
+      job.refs.push(ref);
+      added.add(ref);
+    }
+  }
+  return added;
+}
+
 const jobKeyFor = (job: Pick<EvidenceJob, 'jobId' | 'source'>) =>
   job.source === 'workflow' ? job.jobId : job.jobId.replace(/:/g, '-');
 
@@ -196,6 +227,8 @@ export async function preserveGeneratorEvidence(
   deps: PreserveDeps = { config: orchestratorEvidenceConfig(), store: csamEvidenceStore() }
 ) {
   let copies = new Map<string, AdoptableCopy>();
+  let declared: DeclaredInput[] = [];
+  const manifestWorkflows = new Set<string>();
   if (input.manifestKey) {
     const manifest = parseManifest(
       await readManifest(deps.store, input.manifestKey, input.userId),
@@ -203,6 +236,8 @@ export async function preserveGeneratorEvidence(
       input.userId
     );
     copies = manifest.copies;
+    declared = manifest.inputs;
+    for (const workflowId of manifest.workflowIds) manifestWorkflows.add(workflowId);
     input = {
       ...input,
       workflowIds: [...input.workflowIds, ...manifest.workflowIds],
@@ -216,6 +251,7 @@ export async function preserveGeneratorEvidence(
       message: `This request covers ${workflowCount} workflows; at most ${MAX_WORKFLOWS_PER_PRESERVE} can be preserved at once. Preserve them in batches of ${MAX_WORKFLOWS_PER_PRESERVE} or fewer; filing a whole preserve run's manifest larger than that is not available yet.`,
     });
   const { jobs, refused } = await loadJobs(deps, input);
+  const declaredRefs = addDeclaredInputs(jobs, declared);
   const fileCount = jobs.reduce((n, job) => n + job.refs.length, 0);
   if (fileCount > MAX_FILES_PER_PRESERVE)
     throw new TRPCError({
@@ -237,13 +273,22 @@ export async function preserveGeneratorEvidence(
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
+  let notAdopted = 0;
   for (const job of jobs) {
     const outputIds = job.refs.flatMap((r) =>
       r.kind === 'blob' && r.role === 'output' ? [r.blobId] : []
     );
-    const blobs = await Promise.all(job.refs.map((ref) => limit(() => storedBlobFor(ref))));
+    const read = await Promise.all(job.refs.map((ref) => limit(() => storedBlobFor(ref))));
+    const blobs = read.filter((blob): blob is StoredEvidenceBlob => !!blob);
+    notAdopted += read.length - blobs.length;
     const { refs: _refs, ...rest } = job;
-    stored.push({ ...rest, blobs });
+    stored.push({
+      ...rest,
+      blobs,
+      ...(job.source === 'workflow' && {
+        storedInputs: manifestWorkflows.has(job.jobId) ? 'from-manifest' : 'not-read-no-manifest',
+      }),
+    });
 
     async function adoptFromManifest(ref: EvidenceRef & { kind: 'blob' }) {
       const copy = copies.get(ref.blobId);
@@ -269,7 +314,7 @@ export async function preserveGeneratorEvidence(
       return { ...copy, role: ref.role, ...(ref.stepName && { stepName: ref.stepName }) };
     }
 
-    async function storedBlobFor(ref: EvidenceRef) {
+    async function storedBlobFor(ref: EvidenceRef): Promise<StoredEvidenceBlob | null> {
       let blob: StoredEvidenceBlob;
       if (ref.kind === 'external')
         blob = {
@@ -279,7 +324,12 @@ export async function preserveGeneratorEvidence(
           host: ref.host,
           ...(ref.stepName && { stepName: ref.stepName }),
         };
-      else
+      else if (declaredRefs.has(ref)) {
+        // Only the run's own copy, read back as recorded: a declared input is never fetched.
+        const adopted = keptAs(ref) ?? (await adoptFromManifest(ref));
+        if (!adopted) return null;
+        blob = adopted;
+      } else
         blob =
           keptAs(ref) ??
           (await adoptFromManifest(ref)) ??
@@ -303,6 +353,9 @@ export async function preserveGeneratorEvidence(
   const counts: Record<string, number> = {};
   for (const job of stored)
     for (const blob of job.blobs) counts[blob.status] = (counts[blob.status] ?? 0) + 1;
+  const notRead = stored.filter((job) => job.storedInputs === 'not-read-no-manifest').length;
+  if (notRead) counts['workflows whose stored inputs were not read (no manifest)'] = notRead;
+  if (notAdopted) counts['declared inputs not adopted'] = notAdopted;
 
   const details: GeneratorEvidenceDetails = {
     generatedImages: stored,
@@ -344,6 +397,7 @@ export async function getGeneratorEvidenceReport(userId: number, viewerId: numbe
       source: job.source,
       workflowId: job.workflowId,
       restrictionId: job.restrictionId,
+      storedInputs: job.storedInputs,
       dateTime: job.dateTime,
       prompt: job.prompt,
       negativePrompt: job.negativePrompt,

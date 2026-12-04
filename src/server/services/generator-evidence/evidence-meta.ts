@@ -29,7 +29,14 @@ export type GeneratorEvidenceMeta = {
   approvedById?: number | null;
 };
 
-export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & { blobs: StoredEvidenceBlob[] };
+export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & {
+  blobs: StoredEvidenceBlob[];
+  /**
+   * For a workflow: whether its inputs as the stored workflow holds them were read. The orchestrator's
+   * read of a workflow can leave them out, and only a preserve run's manifest carries them.
+   */
+  storedInputs?: 'from-manifest' | 'not-read-no-manifest';
+};
 
 export type GeneratorEvidenceDetails = {
   generatedImages: StoredEvidenceJob[];

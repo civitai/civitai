@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import type { TriggerRef } from '~/server/services/generator-evidence/evidence-meta';
 import { EVIDENCE_MEDIA_TYPES } from '~/server/services/generator-evidence/evidence-meta';
-import { workflowOwnerId } from '~/server/services/generator-evidence/evidence-refs';
+import { isBlobKey, workflowOwnerId } from '~/server/services/generator-evidence/evidence-refs';
 import type {
   EvidenceStore,
   StoredEvidenceBlob,
@@ -52,10 +52,13 @@ const tooLarge = () =>
     message: `This manifest is over ${MAX_MANIFEST_BYTES / 1024 / 1024} MiB.`,
   });
 
+/** An input of one of the run's workflows, as the run read it from the stored workflow. */
+export type DeclaredInput = { workflowId: string; blobId: string; stepName?: string };
+
 /**
- * What a preserve run's manifest offers for one user: the copies it made, by blob id, and the
- * workflows and triggers it covered. Only rows for that user whose copy sits under the manifest's
- * own folder count; nothing is trusted until it is read back.
+ * What a preserve run's manifest offers for one user: the copies it made, by blob id, the
+ * workflows and triggers it covered, and the inputs it found in those workflows. Only rows for that
+ * user whose copy sits under the manifest's own folder count; nothing is trusted until it is read back.
  */
 export function parseManifest(text: string, key: string, userId: number) {
   const scope = manifestUserId(key);
@@ -63,6 +66,7 @@ export function parseManifest(text: string, key: string, userId: number) {
   const copies = new Map<string, AdoptableCopy>();
   const workflowIds = new Set<string>();
   const triggers = new Map<string, TriggerRef>();
+  const inputs: DeclaredInput[] = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let row: Record<string, unknown>;
@@ -80,6 +84,10 @@ export function parseManifest(text: string, key: string, userId: number) {
       triggers.set(`${restrictionId}:${index}`, { restrictionId, index });
 
     const imageId = str(row.imageId);
+    if (row.kind === 'input' && workflowId && imageId && isBlobKey(imageId)) {
+      const stepName = str(row.stepName);
+      inputs.push({ workflowId, blobId: imageId, ...(stepName && { stepName }) });
+    }
     const objectKey = str(row.objectKey);
     const sha256 = str(row.sha256);
     const bytes = int(row.bytes);
@@ -91,7 +99,7 @@ export function parseManifest(text: string, key: string, userId: number) {
     if (!EVIDENCE_MEDIA_TYPES.has(contentType.toLowerCase())) continue;
     copies.set(imageId, { objectKey, sha256, bytes, contentType });
   }
-  return { copies, workflowIds: [...workflowIds], triggers: [...triggers.values()] };
+  return { copies, workflowIds: [...workflowIds], triggers: [...triggers.values()], inputs };
 }
 
 /** A manifest's copy of one blob, if it still reads back as recorded; null means copy it afresh. */
