@@ -109,7 +109,10 @@ const {
   isValidForkSlug,
   startAppFork,
 } = await import('~/server/services/blocks/app-fork-start.service');
-const { startAppWork } = await import('~/server/services/blocks/app-work-start.service');
+const { startAppWork, getWorkFingerprint } = await import(
+  '~/server/services/blocks/app-work-start.service'
+);
+const { sourceFingerprint } = await import('~/shared/utils/app-source-fingerprint');
 const { checkStorageMigrations } = await import('~/server/services/apps/storage-schema-migrations');
 const { appStorageScopeErrors, parseManifestStorage } = await import(
   '~/shared/constants/block-storage.constants'
@@ -1196,6 +1199,8 @@ describe('startAppWork — the team’s own seed', () => {
   beforeEach(() => {
     ownerId = FORKER_ID;
     m.workFlag = true;
+    // The drift read's cache (`fetchThroughCache`): a cold cache whose lock this caller wins.
+    redisMock.redis.setNxKeepTtlWithEx.mockResolvedValue(true);
     m.readBundle.mockImplementation(async () => workBundle());
     dbMock.dbRead.appListing.findUnique.mockImplementation(
       async (args: { where: { id?: string } }) =>
@@ -1272,6 +1277,36 @@ describe('startAppWork — the team’s own seed', () => {
     const put = s3Commands.find((c) => c.command === 'PutObjectCommand');
     expect(put?.key).toBe(`fork-seeds/work-${FORKER_ID}-${WORK_SLUG}/${result.seed.sha256}.zip`);
     expect(new URL(result.seed.url).hostname).toBe(SEED_HOST);
+  });
+
+  it('the seed fingerprints the same as the version it was built from (no drift on a fresh copy)', async () => {
+    const result = await work();
+    const seeded = await JSZip.loadAsync(putBodies[0]);
+    const seedFiles = await Promise.all(
+      Object.entries(seeded.files)
+        .filter(([, entry]) => !entry.dir)
+        .map(async ([path, entry]) => ({ path, content: await entry.async('uint8array') }))
+    );
+    const version = await JSZip.loadAsync(await workBundle());
+    const versionFiles = await Promise.all(
+      Object.entries(version.files)
+        .filter(([, entry]) => !entry.dir)
+        .map(async ([path, entry]) => ({ path, content: await entry.async('uint8array') }))
+    );
+    const seedPrint = await sourceFingerprint(seedFiles);
+    expect(seedPrint).toBe(await sourceFingerprint(versionFiles));
+    // And the server's drift read answers the same value for the same version.
+    await expect(
+      getWorkFingerprint({ user: forker, listing: { listingId: WORK_LISTING } })
+    ).resolves.toEqual({ publishRequestId: result.publishRequestId, fingerprint: seedPrint });
+  });
+
+  it('the drift read answers null to someone outside the team, reading nothing', async () => {
+    ownerId = OTHER_USER_ID;
+    await expect(
+      getWorkFingerprint({ user: forker, listing: { listingId: WORK_LISTING } })
+    ).resolves.toBeNull();
+    expect(m.readBundle).not.toHaveBeenCalled();
   });
 
   it('a manifest naming another app is refused before anything is uploaded', async () => {

@@ -23,7 +23,17 @@ import {
   workLoadedPrompt,
   workNoticeText,
   workPausedNote,
+  WORK_RESET_CHANGED,
+  WORK_RESET_CHECK_FAILED,
+  WORK_RESET_EXPORT_FAILED,
+  WORK_RESET_FAILED,
+  WORK_RESET_HAS_SLEEPING_COPY,
+  workDriftNotice,
+  workResetLabel,
+  workResetNote,
 } from '~/shared/constants/app-work.constants';
+import { sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
+import { readExportedAppFiles } from '~/components/Apps/AppAssistant/assistantSubmit';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 
@@ -55,6 +65,8 @@ export type WorkProblem =
 /** The line(s) shown above the chat after an arrival, for the app it opened. */
 export type WorkArrival = {
   app: string;
+  /** The slug the address named (`?work=`), for the server reads. */
+  ref: string;
   /** Freshly loaded from the seed: the "Loaded vX" card and the secrets note. */
   fresh: boolean;
   version: string;
@@ -106,7 +118,36 @@ export interface AppWorkOptions {
   startPaused: (sandbox: Sandbox) => void;
   /** The app is open (`fresh`: just created with its files — the page starts a new chat). */
   onOpened: (sandbox: Sandbox, fresh: boolean) => void;
+  /** The app open on the page: the drift check waits for the arrival's app to run. */
+  active: Sandbox | null;
+  /** The app's export, as the page's Export makes it (`exportAppZip`, started first if paused). */
+  exportApp: (sandbox: Sandbox) => Promise<Blob>;
+  /** Hands the export to the browser as `<app>.zip` (`saveBlob`). */
+  saveExport: (blob: Blob, app: string) => void;
+  /** Deletes the app's sandbox, as the page's Delete does (without asking). */
+  removeApp: (name: string) => Promise<unknown>;
+  /**
+   * The app's sleeping record, read now, against this copy (app hibernate): `none`; `woken-from`,
+   * the record this browser woke THIS copy from (its lineage), which the reset deletes with it;
+   * `other`, a record this copy did not come from (it may be the app's only real copy), which
+   * stops the reset; `null` when the records cannot be read, which stops it too.
+   */
+  sleepingRecordFor: (
+    sandbox: Sandbox
+  ) => Promise<
+    { kind: 'none' } | { kind: 'woken-from'; sha256: string } | { kind: 'other' } | null
+  >;
+  /** Deletes the app's sleeping record, only while it still holds the archive `sha256`. */
+  forgetSleeping: (app: string, sha256: string) => Promise<unknown>;
+  /**
+   * Asks the user to confirm the reset (its whole cost in words). `onConfirm` runs inside the
+   * confirm click, so the download it starts there has the user's gesture.
+   */
+  confirmReset: (args: { app: string; version: string; onConfirm: () => void }) => Promise<boolean>;
 }
+
+/** The drift check of an arrival at an existing copy: whether it still holds the target. */
+export type WorkDrift = { app: string; status: 'checking' | 'same' | 'differs' | 'unknown' };
 
 /** A server refusal (tRPC error with a code) is in the user's words already; anything else is not. */
 function serverRefusal(error: unknown): WorkProblem {
@@ -125,6 +166,13 @@ export function useAppWork({
   wake,
   startPaused,
   onOpened,
+  active,
+  exportApp,
+  saveExport,
+  removeApp,
+  sleepingRecordFor,
+  forgetSleeping,
+  confirmReset,
 }: AppWorkOptions) {
   const router = useRouter();
   const workSlug = enabled ? workSlugFromQuery(router.query[WORK_QUERY_PARAM]) : null;
@@ -133,6 +181,7 @@ export function useAppWork({
     { enabled: !!workSlug, retry: false }
   );
   const startWork = trpc.appListings.startWork.useMutation();
+  const utils = trpc.useUtils();
 
   const handled = useRef(new Set<string>());
   const [creating, setCreating] = useState(false);
@@ -149,7 +198,14 @@ export function useAppWork({
     wake,
     startPaused,
     onOpened,
+    exportApp,
+    saveExport,
+    removeApp,
+    sleepingRecordFor,
+    forgetSleeping,
+    confirmReset,
     startWork: startWork.mutateAsync,
+    fingerprint: utils.appListings.getWorkFingerprint.fetch,
   });
   deps.current = {
     sandboxes,
@@ -158,9 +214,19 @@ export function useAppWork({
     wake,
     startPaused,
     onOpened,
+    exportApp,
+    saveExport,
+    removeApp,
+    sleepingRecordFor,
+    forgetSleeping,
+    confirmReset,
     startWork: startWork.mutateAsync,
+    fingerprint: utils.appListings.getWorkFingerprint.fetch,
   };
   const targetRef = useRef<WorkTarget | null>(null);
+  const [drift, setDrift] = useState<WorkDrift | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   /** Drop `?work=` from the address, so a reload does not load the app again. */
   const clearQuery = useCallback(() => {
@@ -197,7 +263,13 @@ export function useAppWork({
         }
       };
       if (deleteName && !(await removeEmpty(deleteName))) return;
-      const shown = { app: t.slug, version: t.version, state: t.state, notice: t.notice };
+      const shown = {
+        app: t.slug,
+        ref: slug,
+        version: t.version,
+        state: t.state,
+        notice: t.notice,
+      };
       const listed = await d.sandboxes.list.refetch();
       const list = listed.data;
       if (listed.isError || !list) return fail(serverRefusal(null));
@@ -248,6 +320,7 @@ export function useAppWork({
             onSuccess: ({ sandbox }) => {
               setArrival({
                 app: result.slug,
+                ref: slug,
                 fresh: true,
                 version: result.version,
                 state: result.state,
@@ -296,6 +369,103 @@ export function useAppWork({
     void run(workSlug, t, null);
   }, [workSlug, target.isFetched, target.data, list, clearQuery, run]);
 
+  // DRIFT: on an arrival at an EXISTING copy (opened or woken) only, once it runs: its export's
+  // source fingerprint against the target version's. Nothing changes without the user's press.
+  const checkFor = arrival && !arrival.fresh && drift?.app !== arrival.app ? arrival : null;
+  const activeRunning =
+    !!checkFor && active?.app === checkFor.app && active.state === 'running' ? active : null;
+  useEffect(() => {
+    if (!checkFor || !activeRunning) return;
+    const { app, ref } = checkFor;
+    setDrift({ app, status: 'checking' });
+    const d = deps.current;
+    void Promise.all([
+      d.fingerprint({ slug: ref }),
+      d
+        .exportApp(activeRunning)
+        .then((blob) => readExportedAppFiles(blob, app))
+        .then((files) => sourceFingerprint(files)),
+    ])
+      .then(([target, workspace]) =>
+        setDrift({
+          app,
+          status: !target ? 'unknown' : target.fingerprint === workspace ? 'same' : 'differs',
+        })
+      )
+      .catch(() => setDrift({ app, status: 'unknown' }));
+  }, [checkFor, activeRunning]);
+
+  /**
+   * "Load vX instead", only on the user's press and only after they confirm what it costs:
+   *   1. the app's sleeping records are read: a record this copy was not woken from (it may be the
+   *      app's only real copy) stops the reset, as do records that cannot be read;
+   *   2. the workspace is exported (a failure stops here);
+   *   3. the user confirms, and the confirm click itself downloads the export as `<app>.zip`;
+   *      the workspace is exported again, and a source that moved meanwhile stops the reset;
+   *   4. the record this copy was woken from, if any, is deleted (a failure stops here, the copy
+   *      untouched), then the copy (a seeded create refuses an existing one);
+   *   5. the version loads through the arrival's own decision, from fresh reads.
+   */
+  const reset = useCallback(
+    async (sandbox: Sandbox, ref: string, version: string) => {
+      const d = deps.current;
+      const t = targetRef.current;
+      if (!t) return;
+      setResetError(null);
+      setResetting(true);
+      try {
+        const record = d.hibernate ? await d.sleepingRecordFor(sandbox) : { kind: 'none' as const };
+        if (!record) return setResetError(WORK_RESET_CHECK_FAILED);
+        if (record.kind === 'other') return setResetError(WORK_RESET_HAS_SLEEPING_COPY);
+        let blob: Blob;
+        try {
+          blob = await d.exportApp(sandbox);
+        } catch {
+          return setResetError(WORK_RESET_EXPORT_FAILED);
+        }
+        const confirmed = await d.confirmReset({
+          app: sandbox.app,
+          version,
+          onConfirm: () => d.saveExport(blob, sandbox.app),
+        });
+        if (!confirmed) return;
+        // The download is the workspace as it was exported, before the user decided. A reply
+        // still writing to it meanwhile would make it older than what is about to be deleted:
+        // export again and stop, deleting nothing, if the source moved.
+        try {
+          const [before, after] = await Promise.all([
+            readExportedAppFiles(blob, sandbox.app).then((files) => sourceFingerprint(files)),
+            d
+              .exportApp(sandbox)
+              .then((again) => readExportedAppFiles(again, sandbox.app))
+              .then((files) => sourceFingerprint(files)),
+          ]);
+          if (before !== after) return setResetError(WORK_RESET_CHANGED);
+        } catch {
+          return setResetError(WORK_RESET_FAILED);
+        }
+        if (record.kind === 'woken-from') {
+          try {
+            await d.forgetSleeping(sandbox.app, record.sha256);
+          } catch {
+            return setResetError(WORK_RESET_FAILED);
+          }
+        }
+        try {
+          await d.removeApp(sandbox.name);
+        } catch {
+          return setResetError(WORK_RESET_FAILED);
+        }
+        setDrift(null);
+        setArrival(null);
+        await run(ref, t, null);
+      } finally {
+        setResetting(false);
+      }
+    },
+    [run]
+  );
+
   const retryable = problem?.kind === 'message' && problem.retry;
   const retryWith = problem && targetRef.current ? { ...problem, t: targetRef.current } : null;
   return {
@@ -310,6 +480,18 @@ export function useAppWork({
         : null,
     arrival,
     dismissArrival: useCallback(() => setArrival(null), []),
+    /** The drift check of the arrival's app, once it has run. */
+    drift: drift && arrival && drift.app === arrival.app ? drift.status : null,
+    /** "Load vX instead", for the open copy of the arrival's app. */
+    reset:
+      arrival &&
+      drift?.app === arrival.app &&
+      drift.status === 'differs' &&
+      active?.app === arrival.app
+        ? () => void reset(active, arrival.ref, arrival.version)
+        : null,
+    resetting,
+    resetError,
   };
 }
 
@@ -353,9 +535,18 @@ export function WorkStatus({
  * The card after an arrival: on a fresh copy "Loaded v0.1.3 (in review). What do you want to
  * change?" and the secrets note; on any arrival the target's notice. Sends nothing.
  */
-export function WorkArrivalCard({ arrival }: { arrival: WorkArrival }) {
+export function WorkArrivalCard({
+  arrival,
+  drift,
+  reset,
+  resetting,
+  resetError,
+}: {
+  arrival: WorkArrival;
+} & Pick<ReturnType<typeof useAppWork>, 'drift' | 'reset' | 'resetting' | 'resetError'>) {
   const notice = arrival.notice ? workNoticeText(arrival.notice, arrival) : null;
-  if (!arrival.fresh && !notice) return null;
+  const differs = drift === 'differs';
+  if (!arrival.fresh && !notice && !differs && !resetError) return null;
   return (
     <Paper withBorder radius="md" p="md" data-testid="app-work-arrival">
       <Stack gap={4}>
@@ -373,6 +564,32 @@ export function WorkArrivalCard({ arrival }: { arrival: WorkArrival }) {
         {arrival.fresh && (
           <Text size="xs" c="dimmed">
             {WORK_SECRETS_NOTE}
+          </Text>
+        )}
+        {differs && (
+          <Group justify="space-between" wrap="wrap" gap="xs" data-testid="app-work-drift">
+            <Stack gap={0}>
+              <Text size="sm">{workDriftNotice(arrival.version, arrival.state)}</Text>
+              <Text size="xs" c="dimmed">
+                {workResetNote(arrival.app)}
+              </Text>
+            </Stack>
+            {reset && (
+              <Button
+                size="compact-sm"
+                variant="light"
+                className="min-h-11"
+                loading={resetting}
+                onClick={reset}
+              >
+                {workResetLabel(arrival.version)}
+              </Button>
+            )}
+          </Group>
+        )}
+        {resetError && (
+          <Text size="sm" c="red" data-testid="app-work-reset-error">
+            {resetError}
           </Text>
         )}
       </Stack>
