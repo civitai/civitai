@@ -143,8 +143,8 @@ export { cliLeavesOut };
 /**
  * The app's files from its export, with paths relative to the app's root: the export holds them
  * under the app folder (`<app>/…`), which is taken off; an export with `block.manifest.json` at its
- * root is read as it is. Every file the export holds; callers drop what they leave out.
- * `{ everyPath: true }` keeps every file at its path in the zip, outside the app folder too.
+ * root is read as it is. Files outside the app folder are skipped unless `{ everyPath: true }` is
+ * passed, which keeps every file at its path in the zip. Callers drop what they leave out.
  */
 export async function readExportedAppFiles(
   exported: Blob,

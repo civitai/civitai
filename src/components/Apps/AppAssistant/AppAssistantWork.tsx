@@ -251,9 +251,8 @@ export function useAppWork({
         state: t.state,
         notice: t.notice,
       };
-      // The team's copy in a list just read, opened as it is and started if it is paused. A copy
-      // whose files never arrived (`seed_lost`) is EMPTY, never the team's copy, and is not opened:
-      // `empty` is returned for the caller to delete.
+      // A `seed_lost` copy is EMPTY, never the team's copy: it is not opened; its name is returned
+      // for the caller to delete.
       const openExisting = (fresh: readonly Sandbox[]): 'opened' | 'none' | { empty: string } => {
         const existing = fresh.find((s) => s.app === t.slug);
         if (!existing) return 'none';
