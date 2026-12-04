@@ -21,7 +21,10 @@ vi.mock('~/server/services/training-studio-dataset-rating.service', async (impor
 });
 const limiter = vi.hoisted(() => ({
   claim: vi.fn(),
-  record: vi.fn(async () => undefined),
+  record: Object.assign(
+    vi.fn(async () => undefined),
+    { refund: vi.fn(async () => undefined) }
+  ),
   peek: vi.fn(),
 }));
 vi.mock('~/server/utils/rate-limit-bucket', () => ({
@@ -89,6 +92,7 @@ describe('POST /api/training-studio/dataset-rating', () => {
     gate.allow.mockReset().mockResolvedValue(true);
     flag.variant.mockReset().mockResolvedValue('s2');
     limiter.record.mockClear();
+    limiter.record.refund.mockClear();
     limiter.claim.mockReset().mockResolvedValue(limiter.record);
     globalCap.check.mockReset().mockResolvedValue({ allowed: true });
     loggingMock.logToAxiom.mockReset();
@@ -118,6 +122,7 @@ describe('POST /api/training-studio/dataset-rating', () => {
       rules: { usageLimitIds: ['dataset-rating.submit', 'dataset-rating.daily'] },
     });
     expect(limiter.record).toHaveBeenCalled();
+    expect(limiter.record.refund).not.toHaveBeenCalled();
   });
 
   it('over a limit: 429 with 0 submits', async () => {
@@ -129,11 +134,13 @@ describe('POST /api/training-studio/dataset-rating', () => {
     expect(service.rate).not.toHaveBeenCalled();
   });
 
-  it('over the all-users daily cap: 429 with 0 submits, counted fail-closed', async () => {
+  it("over the all-users daily cap: 429 marked global with 0 submits, counted fail-closed, and off no user's own limits", async () => {
     globalCap.check.mockResolvedValue({ allowed: false, retryAfterSeconds: 3600 });
     const res = await call(body([item(1)]));
     expect(res.statusCode).toBe(429);
+    expect(res.body).toMatchObject({ global: true });
     expect(service.rate).not.toHaveBeenCalled();
+    expect(limiter.record.refund).toHaveBeenCalledTimes(1);
     expect(globalCap.check).toHaveBeenCalledWith(
       'training-studio:dataset-rating:global',
       50_000,
