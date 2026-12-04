@@ -45,8 +45,7 @@ import { publishModel3D, upsertModel3DFromWorkflow } from '~/server/services/mod
 import { normalizeModel3DFormat } from '~/shared/orchestrator/model3d-output';
 import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
-import { TRPCError } from '@trpc/server';
-import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 
 const fileSchema = z.object({
   format: z.string().min(1).max(16).transform(normalizeModel3DFormat),
@@ -144,8 +143,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       'used here'
     );
   } catch (e) {
-    if (!(e instanceof TRPCError)) throw e;
-    return res.status(getHTTPStatusCodeFromError(e)).json({ error: e.message });
+    return handleEndpointError(res, e);
   }
 
   // Resolve / create thumbnail Image. Inline-upload shape goes through the
