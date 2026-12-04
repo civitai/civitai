@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
 import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
 import { getEventAccess } from '~/server/events/event-access';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
@@ -13,6 +14,8 @@ import {
   ornamentRefusal,
 } from '~/server/events/tree-farm/ornament-row';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
+import type { StickerPlacementRow } from '~/server/selectors/sticker-placement-row.selector';
+import { stickerPlacementRowSelect } from '~/server/selectors/sticker-placement-row.selector';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { assertCanPlace } from '~/server/services/placement-moderation.service';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -82,6 +85,16 @@ export type PlaceOrnamentInput = {
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
   hasTrack: boolean;
+  /** After the hang commits: the placement row as the sticker listing reads it, and the tree's fill. */
+  onHung?: (hang: OrnamentHang) => void;
+};
+
+export type OrnamentHang = {
+  row: StickerPlacementRow;
+  treeId: number;
+  ornaments: number;
+  full: boolean;
+  shipsAt: Date | null;
 };
 
 /**
@@ -98,6 +111,7 @@ export async function placeOrnament({
   imageId,
   data,
   hasTrack,
+  onHung,
 }: PlaceOrnamentInput) {
   if (hasTrack) throw throwBadRequestError('Ornaments hang still');
   await assertCanPlayTreeFarm(placerId, placerIsModerator);
@@ -206,22 +220,42 @@ export async function placeOrnament({
           treeId: tree.id,
         }),
       },
-      select: { id: true },
+      select: stickerPlacementRowSelect,
     });
 
     const full = ornaments + 1 >= TREE_CAPACITY;
-    if (full)
-      await tx.$executeRaw`
-        UPDATE "EventTree" SET status = 'full', "fullAt" = now() WHERE id = ${tree.id}
-      `;
+    const [filled] = full
+      ? await tx.$queryRaw<{ fullAt: Date }[]>`
+          UPDATE "EventTree" SET status = 'full', "fullAt" = now() WHERE id = ${tree.id}
+          RETURNING "fullAt"
+        `
+      : [];
 
-    return { placementId: placement.id, ornaments: ornaments + 1, full };
+    return {
+      placement,
+      treeId: tree.id,
+      ornaments: ornaments + 1,
+      full,
+      fullAt: filled?.fullAt ?? null,
+    };
   });
 
   await bustFetchThroughCache(`${EVENT}:line:view`).catch(() => null);
+  // The hang has committed: a failed push must not report it as failed.
+  try {
+    onHung?.({
+      row: result.placement,
+      treeId: result.treeId,
+      ornaments: result.ornaments,
+      full: result.full,
+      shipsAt: shipsAt(result.fullAt),
+    });
+  } catch (error) {
+    logToAxiom({ name: 'treefarm.live', type: 'warning', message: (error as Error).message });
+  }
 
   return {
-    placementId: result.placementId,
+    placementId: result.placement.id,
     status: 'approved' as const,
     ornaments: result.ornaments,
     capacity: TREE_CAPACITY,
@@ -241,12 +275,20 @@ export async function countOrnaments(client: Pick<typeof dbWrite, '$queryRaw'>, 
 export const shipsAt = (fullAt: Date | null) =>
   fullAt ? new Date(fullAt.getTime() + TREE_LOAD_IN_MS) : null;
 
-/** The viewer's ornaments of this event and which of them already hung today. */
+const str = (v: unknown) => (typeof v === 'string' ? v : null);
+
+/** The viewer's ornaments of this event, with what a card draws, and which already hung today. */
 export async function getMyTreeFarm(userId: number) {
   const rows = await dbWrite.$queryRaw<
-    { cosmeticId: number; starter: boolean; hungToday: boolean }[]
+    {
+      cosmeticId: number;
+      name: string;
+      data: Record<string, unknown> | null;
+      starter: boolean;
+      hungToday: boolean;
+    }[]
   >`
-    SELECT DISTINCT ON (c.id) c.id AS "cosmeticId",
+    SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
       uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
       EXISTS (
         SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
@@ -262,7 +304,15 @@ export async function getMyTreeFarm(userId: number) {
   nextResetAt.setUTCHours(24, 0, 0, 0);
   return {
     starterCosmeticId: rows.find((r) => r.starter)?.cosmeticId ?? null,
-    ornaments: rows.map(({ cosmeticId, hungToday }) => ({ cosmeticId, hungToday })),
+    ornaments: rows.map(({ cosmeticId, name, data, hungToday }) => ({
+      cosmeticId,
+      name,
+      url: str(data?.url),
+      shape: str(data?.shape),
+      color: str(data?.color),
+      tier: str(data?.tier),
+      hungToday,
+    })),
     readyToday: rows.filter((r) => !r.hungToday).length,
     nextResetAt,
   };

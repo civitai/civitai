@@ -125,6 +125,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       ctx: { params: { imageId: req.query.imageId } },
       ssg,
       session,
+      features: flags,
     });
     if ('notFound' in pageData) return send(404, { error: 'Not found' });
 

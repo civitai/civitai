@@ -12,6 +12,8 @@
     changeCount,
     changedKillSwitches,
     changedSettingLabels,
+    DRIP_LABEL,
+    dripError,
     gameFormData,
     killSwitchConfirmText,
     MAX_OPEN_DEFAULT,
@@ -72,6 +74,7 @@
     sfw: sourcesTouched ? percentError(draft.sources.sfw, true) : null,
     nsfw: sourcesTouched ? percentError(draft.sources.nsfw, true) : null,
     maxOpen: maxOpenError(draft.sources.maxOpen),
+    restrictedReviewDrip: dripError(draft.sources.restrictedReviewDrip),
     ...Object.fromEntries(
       (Object.keys(NUMBER_ROWS) as NumberKey[]).map((key) => [
         key,
@@ -258,6 +261,22 @@
             value={draft.sources.maxOpen}
             invalid={Boolean(errors.maxOpen)}
             oninput={(value) => (draft.sources.maxOpen = value)}
+          />
+        </SettingRow>
+        <Separator />
+        <SettingRow
+          id="cfg-restricted-drip"
+          label={DRIP_LABEL}
+          description="Older images restricted by their base model are topped up hourly while fewer than this many are open. Players get these first, so keep it small. Runs only while Sources on is on. 0 turns it off; blank keeps what is stored."
+          error={errors.restrictedReviewDrip}
+        >
+          <NumberInput
+            id="cfg-restricted-drip"
+            unit="items"
+            placeholder="0"
+            value={draft.sources.restrictedReviewDrip}
+            invalid={Boolean(errors.restrictedReviewDrip)}
+            oninput={(value) => (draft.sources.restrictedReviewDrip = value)}
           />
         </SettingRow>
       </Card.Content>

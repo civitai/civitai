@@ -6,6 +6,7 @@ import { PLATFORM_REVENUE_SOURCES_SQL } from '@civitai/buzz';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
+import { ownerSelfFlagHeldSql } from '@civitai/shared/minor-review-activity';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { queueModelCollectionsReindex } from '~/server/services/collection-index-sync';
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
@@ -112,6 +113,7 @@ import {
 } from '~/server/redis/caches';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
+import { bustOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
 import { listModelStake, listRecentlyVersionedModels } from '@civitai/db-queries/model';
 import {
@@ -212,6 +214,7 @@ import {
 } from '~/server/services/base-model-attestation.service';
 import { assertNonCommercialVersionsUnmonetized } from '~/server/services/non-commercial-publish.service';
 import { getFilesForModelVersionCache } from '~/server/services/model-file.service';
+import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
 import { buildRepublishImageIndexTouch } from '~/server/services/model-republish-image-index.sql';
 import { recordStatusAtDelete } from '~/server/services/model-status-at-delete';
 import {
@@ -244,7 +247,6 @@ import { legacyProfanityAutoNsfwApplies } from '~/server/services/text-scan/rout
 import { scanEntitiesInBackground, scanModelAndRules } from '~/server/services/text-scan/submit';
 import {
   bustMvCache,
-  bustPublicModelResponseCache,
   createModelVersionPostFromTraining,
   publishModelVersionsWithEarlyAccess,
   purgePublicModelShowcaseEdgeCache,
@@ -649,8 +651,9 @@ export const getModelsRaw = async ({
    */
   coverage?: CoverageAudience;
   /**
-   * Keep taken-down models listed; only the v1 by-id route sets it. A sibling of `input` so it can
-   * never arrive from parsed query params.
+   * Keep taken-down models listed. No Node caller sets it now: the v1 by-id route it existed for is
+   * served by the Go feed service (feed-go's `ServeDetail` sets `IncludeWithheld`). A sibling of
+   * `input` so it can never arrive from parsed query params.
    */
   includeWithheld?: boolean;
 }) => {
@@ -2502,11 +2505,6 @@ export const updateModelById = async ({
   // the 'model' lag flag — deliberately not done here to avoid touching that shared
   // hot path for an origin window already inside the edge window.)
   await preventModelVersionLagBatch(id, []);
-  // Drop the origin-side public GET /api/v1/models/[id] response cache (Redis only;
-  // not the CF edge). Takedown/archive (changeModelModifierHandler sets `mode`) flows
-  // through here, and the cached body's images/files/downloadUrl depend on
-  // `model.mode` — without this the origin keeps serving a stale 200 for up to the TTL.
-  await bustPublicModelResponseCache(id);
   if (written && 'mode' in written) {
     const writtenMode =
       written.mode && typeof written.mode === 'object' ? written.mode.set : written.mode;
@@ -2520,6 +2518,9 @@ export const updateModelById = async ({
             : SearchIndexUpdateQueueAction.Update,
       },
     ]);
+    // The resource picker's official pin caches this model's record for 60 s (feed-go serves from
+    // the same entry): a takedown, or its reversal, drops it now.
+    await bustOfficialPinRecords([id]);
     // Collection covers drawn from its images change only when it enters or leaves TakenDown.
     // Not awaited: the lookup reads every image on the model.
     if (
@@ -2684,9 +2685,6 @@ export const deleteModelById = async ({
       });
     }
   }
-  // Drop the origin-side public GET /api/v1/models/[id] response cache so a
-  // deleted model stops serving a stale 200 (it would 404 on rebuild).
-  await bustPublicModelResponseCache(id);
   if (refundError) throw refundError;
 
   return deletedModel;
@@ -3027,13 +3025,15 @@ export async function applyModelFlagSideEffects({
       // binding one parameter per image id blows past Postgres' 65535 parameter limit.
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
-      // A lift leaves `minor` on an image withheld from moderators without the CSAM grant: their
-      // review keeps it, whoever lifts the model. Setting `minor` and writing `poi` stay unguarded.
+      // Whoever lifts the model, `minor` stays on withheld images and on owner self-flags no
+      // moderator has released. Setting `minor` and writing `poi` stay unguarded.
       const minorWrite = !syncMinor
         ? Prisma.sql`false`
         : after.minor
         ? Prisma.sql`true`
-        : Prisma.sql`NOT ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}`;
+        : Prisma.sql`NOT ${Prisma.raw(
+            moderatorWithheldSql('i', { csamReview: false })
+          )} AND NOT ${Prisma.raw(ownerSelfFlagHeldSql('i'))}`;
       const updatedImages = !syncImageFlags
         ? []
         : await dbWrite.$queryRaw<{ id: number }[]>`
@@ -4076,7 +4076,6 @@ async function liftRestore(
 /** A restored rating moves nsfw, which the model's nsfw level and public response are built from. */
 async function refreshRestoredRating(id: number) {
   await updateModelNsfwLevels([id]);
-  await bustPublicModelResponseCache(id);
 }
 
 function restoredFlagData(
@@ -5103,6 +5102,9 @@ export const upsertModel = async (
     }
     await preventReplicationLag('model', id);
     await userModelCountCache.refresh(userId);
+    // Becoming a Checkpoint brings the model's weight files into the ones pricing reads precision from.
+    if (typeBeforeUpdate !== undefined && data.type !== typeBeforeUpdate)
+      await queueTensorSummaryReads({ modelId: id as number });
 
     if (tracker) {
       const changeRows = diffEntityChanges({
@@ -5185,7 +5187,6 @@ export const upsertModel = async (
     const maturityChanged = result.nsfw !== beforeUpdate.nsfw;
     if (sfwFaceChanged || coverChanged || maturityChanged) {
       await updateModelNsfwLevels([result.id]);
-      await bustPublicModelResponseCache(result.id);
     }
     // The generator's cached version rows carry the .com title.
     if (sfwFaceChanged) {
@@ -5294,14 +5295,6 @@ export const upsertModel = async (
       }
     }
 
-    // Drop the origin-side public GET /api/v1/models/[id] response cache so an
-    // owner/mod edit (name/description/nsfw/tags/gallery — all carried in the
-    // cached body) stops serving a stale 200 on an edge-miss for up to the cache
-    // TTL. preventReplicationLag('model', id) above already guards the rebuild
-    // read against the replication window. Fail-open (the helper swallows Redis
-    // errors).
-    await bustPublicModelResponseCache(result.id);
-
     // Skipped when neither field moved. contentHash dedup would drop the moderation submit
     // anyway, but only after a round trip and an EntityModeration upsert on every unrelated
     // model edit. `result` carries the post-update values, not `beforeUpdate`'s.
@@ -5397,15 +5390,6 @@ export async function applyModelContentChange({
       : null;
     if (flagged) await writeAutoNsfw(dbWrite, { id, ...flagged });
   }
-
-  // The description is carried in the cached public GET /api/v1/models/[id] body, so without
-  // this an edge-miss keeps serving the pre-rewrite text for up to the cache TTL. Fail-open
-  // (the helper swallows Redis errors).
-  //
-  // Only when nobody handed us a `context`: a caller that passes one has already written the
-  // body, and `upsertModel` busts unconditionally a few lines before it calls this — so doing it
-  // here too was a second identical bust on every content-changing model save.
-  if (!context) await bustPublicModelResponseCache(id);
 
   // Fire-and-forget: the helper owns its own flag check and swallows its own errors, so a
   // moderation outage can never fail a model save.

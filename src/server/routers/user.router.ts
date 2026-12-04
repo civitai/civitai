@@ -110,6 +110,7 @@ import {
   guardedProcedure,
   guardedProcedureAllowUnverifiedEmail,
   isFlagProtected,
+  middleware,
   moderatorProcedure,
   protectedProcedure,
   publicProcedure,
@@ -134,10 +135,31 @@ import { userCreatorEdgeTag } from '~/server/services/user-creator.service';
 import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { credentialViews } from '~/server/auth/full-user-credential';
 
+/**
+ * A moderator's `getCreator` answer carries the moderator-only fields unmasked
+ * (`getUserCreatorHandler`), while `edgeCacheIt` caches by URL, which does not carry the caller:
+ * moderator-only responses must not be shared-cached. So the moderator's request skips the edge
+ * cache: no public TTL, no Cache-Tag, no tagged-URL record. Everyone else's answer is the same for
+ * every caller and stays edge-cached.
+ *
+ * The shape of `leaderboard.router.ts`'s `skipEdgeCacheForModerators` (its comment has the why):
+ * `.use()` it BEFORE `edgeCacheIt` (which reads `skip` before `next()`), and COPY `ctx.cache` so
+ * the skip does not escape to other procedures of the same request and `edgeCacheIt`'s writes stay
+ * off the root context `responseMeta` builds the headers from. Defined here, not imported, because
+ * src/server/__tests__/edge-cache-identity.guard.test.ts recognises a caller-aware opt-out only as a
+ * middleware defined in the router's own file.
+ */
+const skipEdgeCacheForModerators = middleware(({ ctx, next }) => {
+  if (!ctx.cache || !ctx.user?.isModerator) return next();
+
+  return next({ ctx: { ...ctx, cache: { ...ctx.cache, skip: true } } });
+});
+
 export const userRouter = router({
   getCreator: publicProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .input(getUserByUsernameSchema)
+    .use(skipEdgeCacheForModerators)
     .use(
       edgeCacheIt({
         ttl: CacheTTL.sm,

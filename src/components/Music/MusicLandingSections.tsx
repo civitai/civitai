@@ -4,19 +4,16 @@ import type { CSSProperties, ReactNode } from 'react';
 import { useMemo, useState } from 'react';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import {
   FeedSongPlayButton,
-  FeedSongsProvider,
-  SongListNameProvider,
+  SongListProviders,
   useFeedSongCover,
 } from '~/components/Music/FeedSongList';
 import { SongCard, UNTITLED_SONG } from '~/components/Music/SongCard';
 import { useSongList } from '~/components/Music/useSongList';
 import {
   MUSIC_FEED_COLUMN_WIDTH,
-  SONG_CARD_TEXT_HEIGHT,
-  SONG_COVER_RATIO,
+  songCardHeightForWidth,
 } from '~/components/Music/song-card.constants';
 import { songTextBright } from '~/components/Music/song-styles';
 import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -34,8 +31,7 @@ const RISING_TILES = 7;
 // Enough ranked ids to fill the tiles after the feed drops the ones the viewer may not see; with a
 // genre picked every id is read, since the genre filters after.
 const RISING_READ_WITHOUT_GENRE = 25;
-const RECENT_CARD_HEIGHT =
-  Math.round(MUSIC_FEED_COLUMN_WIDTH * SONG_COVER_RATIO) + SONG_CARD_TEXT_HEIGHT;
+const RECENT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
 function useSongsInOrder({
@@ -84,13 +80,9 @@ function SongSection({
       <Title order={2} className={clsx('text-xl font-bold sm:text-3xl', songTextBright)}>
         {title}
       </Title>
-      <SongListNameProvider name={title}>
-        <FeedSongsProvider images={songs}>
-          <ImagesProvider images={songs} hideHatTurf>
-            {children}
-          </ImagesProvider>
-        </FeedSongsProvider>
-      </SongListNameProvider>
+      <SongListProviders name={title} songs={songs}>
+        {children}
+      </SongListProviders>
     </section>
   );
 }

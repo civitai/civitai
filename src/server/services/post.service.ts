@@ -229,6 +229,7 @@ import type {
   AddSongTagInput,
   RemoveSongTagInput,
   SearchSongTagsInput,
+  GeneratedOutputRef,
 } from './../schema/post.schema';
 import {
   attachSongTag,
@@ -1280,6 +1281,7 @@ export const getPostEditImages = async (input: PostEditInput) => {
  */
 export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
   const { id, user, servableLevels } = input;
+  // Not just a shortcut: Prisma drops `NOT: {}`, so an uncapped count would be every image.
   if (servableLevels === allBrowsingLevelsFlag) return 0;
   const db = await getDbWithoutLag('postImages', id);
   return db.image.count({
@@ -1630,6 +1632,7 @@ export const updatePost = async ({
   });
 
   await preventReplicationLag('post', post.id);
+  if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
   else await userPostCountCache.refresh(post.userId);
   // A scheduled date writes publishedAt too; the scheduled-publishing job releases those reviews.
@@ -2022,6 +2025,7 @@ export const addPostImage = async ({
   user: SessionUser;
   postId: number;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   /** Shared across a request that adds several images to one post; see `createPostOwnerCheck`. */
   assertPostOwnedBy?: AssertPostOwnedBy;
   /** `url` is a key the server minted and stored itself, not one from the client. */
@@ -2121,7 +2125,7 @@ export const addPostImage = async ({
     }
   }
 
-  const { generationWorkflowId, ...imageProps } = props;
+  const { generationWorkflowId, generatedOutput, ...imageProps } = props;
   // One read serves the song details and the provenance check.
   const songWorkflow =
     allowAudio && generationWorkflowId
@@ -2193,6 +2197,11 @@ export const addPostImage = async ({
       workflow: songWorkflow,
     }).catch(handleLogError);
   await createImageResources({ imageId: partialResult.id }).catch(handleLogError);
+  if (generatedOutput)
+    await dbWrite.generatedImageSource
+      .create({ data: { imageId: partialResult.id, ...generatedOutput } })
+      .then(() => preventReplicationLag('userPostedOutputs', user.id))
+      .catch(handleLogError);
 
   const result = await dbWrite.image.findUnique({
     where: { id: partialResult.id },

@@ -28,6 +28,10 @@ import { applyWhatIfFingerprints } from '~/shared/generation/whatif-fingerprints
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
 import { defaultWorkflowCost } from '~/shared/orchestrator/workflow-data';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useTipStore } from '~/store/tip.store';
+import type { SelectedResources } from '~/components/Generate/paid-access-gate';
+import { generationTipRates, hasTipEligibleSelection } from './creator-tip';
 import type { GenerationStore } from './store';
 
 const fieldLabel = (key: string) =>
@@ -84,7 +88,9 @@ export function useWhatIfFromStore({
   enabled?: boolean;
 }) {
   const currentUser = useCurrentUser();
-  const { isLoading: resourcesLoading } = useResourceDataContext();
+  const features = useFeatureFlags();
+  const { creatorTip, civitaiTip } = useTipStore();
+  const { isLoading: resourcesLoading, resources: resourceData } = useResourceDataContext();
   const imagesPending = useImagesUploadingOrVerifying();
 
   // Re-render only when a cost-relevant slice of state changes
@@ -132,8 +138,20 @@ export function useWhatIfFromStore({
           ? 'provided score'
           : '';
     }
-    return filterSnapshotForSubmit(outputSnapshot, { computedKeys: store.getComputedKeys() });
-  }, [parseResult, store]);
+    const tips = generationTipRates({
+      creatorComp: !!features.creatorComp,
+      hasCreatorTip: hasTipEligibleSelection(
+        store.getSnapshot().state as SelectedResources,
+        resourceData
+      ),
+      creatorTip,
+      civitaiTip,
+    });
+    return {
+      ...filterSnapshotForSubmit(outputSnapshot, { computedKeys: store.getComputedKeys() }),
+      ...tips,
+    };
+  }, [parseResult, store, resourceData, features.creatorComp, creatorTip, civitaiTip]);
 
   const workflow = (store.getSnapshot().state as { workflow?: string }).workflow;
   const isNoSubmit = workflowConfigByKey.get(workflow ?? '')?.noSubmit === true;

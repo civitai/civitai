@@ -103,6 +103,26 @@ describe('Knights of New Order sources config action', () => {
     expect(save).toHaveBeenCalledTimes(2);
   });
 
+  it('saves the restricted-review drip as a number, and leaves it out when blank', async () => {
+    save.mockResolvedValue({ ok: true, changed: true });
+    await actions.save(
+      formEvent({
+        enabled: 'true',
+        sfwPercent: '100',
+        nsfwPercent: '30',
+        restrictedReviewDrip: '150',
+      })
+    );
+    expect(save).toHaveBeenLastCalledWith(
+      { enabled: true, sfwRate: 1, nsfwRate: 0.3, restrictedReviewDrip: 150 },
+      77
+    );
+    await actions.save(
+      formEvent({ enabled: 'true', sfwPercent: '100', nsfwPercent: '30', restrictedReviewDrip: '' })
+    );
+    expect(save).toHaveBeenLastCalledWith({ enabled: true, sfwRate: 1, nsfwRate: 0.3 }, 77);
+  });
+
   it.each([
     ['on', 1],
     ['off', 0],

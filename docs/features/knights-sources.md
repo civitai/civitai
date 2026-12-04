@@ -60,7 +60,10 @@ index `KnightsQueueItem_open_question_image_key` (migration `20261210120000_knig
   restriction is flagged on live images (the newest 100 per call, taken from the newest 1,000 a resource write flags, and per run of the hourly
   reconcile); all of these stop while the sources switch
   is off, and none waits on the rates or `maxOpen`. Knights serves priority 0 before every other priority, after escalated items
-  ([queue escalation](knights-queue-escalation.md)), so while a batch is open other work waits for the players it reaches. The backlog is queued by hand:
+  ([queue escalation](knights-queue-escalation.md)), so while a batch is open other work waits for the players it reaches. The backlog (images
+  restricted before restricted review existed) drains through the hourly `knights-restricted-review-drip` job: with `restrictedReviewDrip` set
+  on the sources switch (0 to 2,000; absent or 0 is off; the moderator Config page's "Restricted backlog"), it tops the open restricted-review items up to that
+  many with the newest R candidates; it adds only while fewer than that are open, and does not cap what other paths queue. It can also be queued by hand:
   `POST /api/mod/knights/enqueue` with `{ mode: "restrictedReview", level: 4, limit (≤ 2000), dryRun }` (R only), and
   `{ mode: "closeRestrictedReview", dryRun }` closes every open, unwritten or Inquisitor restricted-review item (not one a moderator is ruling),
   after which the backlog mode can queue those images again. A consensus below R unhides the image; every unhide is logged as a
@@ -120,7 +123,7 @@ Knights reads them, with `yesNoShare`, through one cached source (`apps/knights/
 The two kill switches follow the same rule, so a store outage never flips the shop or conversion away from the last known state.
 
 The moderator Config page (`/knights-of-new-order/config`) is one column: the queue counts and the last change, then cards for
-Queue intake (switch, both rates, the open-item cap), Yes/no questions (the yes/no share and `yesNoPlayerDefault`), Paladin tag
+Queue intake (switch, both rates, the open-item cap, the restricted backlog), Yes/no questions (the yes/no share and `yesNoPlayerDefault`), Paladin tag
 review, Skill checks & smites (the in-game inquisitor queue, the skill check rate, checks on images already seen, the probation share
 and Acolyte wrong-answer smites), [Knights vote limits](knights-vote-limits.md#editing-on-the-moderator-config-page), and last the
 "Shop and conversion" danger-zone card. Each setting with a Knights default carries a "Default (…)" or "Custom" badge that names the built-in default
@@ -129,11 +132,11 @@ default as their placeholder, and recorded changes name an unset value the same 
 removes the saved value. Every on/off setting is a plain switch showing the value in effect (the saved one, else the default);
 flipping a switch that has nothing saved saves the flipped value. Kill switches show the feature, not the stored "disabled":
 Shop on means open, Gold to Buzz conversion and Live updates on mean running. "Sources on" and Paladin tag review are plain
-switches with no default. A sticky bar counts unsaved changes and saves them through the page's two
+switches with no default, and the "Restricted backlog" box has no default either (no badge). A sticky bar counts unsaved changes and saves them through the page's two
 actions (`?/save` for the sources, `?/game` for the game settings, each only when its fields changed); Discard restores what is
 stored. The game form posts only the changed fields; `saveGameSettings`
 (`apps/moderator/src/lib/server/knights/sources-config.service.ts`) applies them over what is stored, carries every other field over
-(switch, rates, `maxOpen`, `yesNoShare`, other game settings), refuses an out-of-range or mistyped value without coercing it, and
+(switch, rates, `maxOpen`, `restrictedReviewDrip`, `yesNoShare`, other game settings), refuses an out-of-range or mistyped value without coercing it, and
 writes and audits through the same path as the sources form (`ModActivity`, `knights.sources.update`, with before and after).
 The moderator app is the only writer of the key. Every save is a compare-and-set: it writes only if the key still holds what it
 read, otherwise it reads again and reapplies its change, up to three times, then refuses with "Another moderator saved the config

@@ -112,6 +112,7 @@ import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { ListingForkAttribution } from '~/components/Apps/ListingForkAttribution';
 import { ListingForksSection } from '~/components/Apps/ListingForksSection';
 import { ListingForkButton } from '~/components/Apps/ForkAppAction';
+import { WorkOnAppButton, useWorkGate, useWorkTarget } from '~/components/Apps/WorkOnAppAction';
 import { IconBadge } from '~/components/IconBadge/IconBadge';
 import { StatHoverCard } from '~/components/Stats/StatHoverCard';
 import {
@@ -1390,9 +1391,10 @@ export function AppListingDetailBody({
                       detail.kind === 'offsite' ? appVisitHref(detail.id, 'detail') : null
                     }
                   />
-                  {/* FORKABLE APPS — "Fork", for a viewer with App Assistant and the rollout
-                      flag, on a forkable, publicly visible on-site app. Renders nothing else. */}
-                  <ListingForkButton listing={detail} />
+                  {/* "Work on this app" for the app's team, in place of Fork; "Fork" for
+                      everyone else with App Assistant and its flag, on a forkable, publicly
+                      visible on-site app. */}
+                  <ListingTeamOrForkButton listing={detail} />
                 </Card.Section>
               </Card>
             )}
@@ -1698,4 +1700,21 @@ export function AppListingDetailBody({
       )}
     </Stack>
   );
+}
+
+/**
+ * The action card's second button: "Work on this app" when the viewer is on the app's team (the
+ * server's `getWorkTarget` answers them), otherwise Fork. The target is read only for a viewer
+ * with App Assistant and the `app-blocks-work-on-app` flag, and only for an on-site listing.
+ */
+function ListingTeamOrForkButton({ listing }: { listing: ListingDetail }) {
+  const workOffered = useWorkGate() && listing.kind === 'onsite';
+  if (!workOffered) return <ListingForkButton listing={listing} />;
+  return <ListingTeamOrForkButtonBody listing={listing} />;
+}
+
+function ListingTeamOrForkButtonBody({ listing }: { listing: ListingDetail }) {
+  const target = useWorkTarget({ listingId: listing.id }, true);
+  if (target) return <WorkOnAppButton slug={listing.slug} />;
+  return <ListingForkButton listing={listing} />;
 }

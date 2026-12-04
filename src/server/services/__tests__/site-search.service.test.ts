@@ -23,6 +23,8 @@ import {
   viewerSearchClauses,
 } from '~/server/services/site-search.service';
 import type { SiteSearchViewer } from '~/server/services/site-search.service';
+import { env } from '~/env/server';
+import { logToAxiom } from '~/server/logging/client';
 import { NsfwLevel } from '~/server/common/enums';
 import {
   allBrowsingLevelsFlag,
@@ -30,6 +32,55 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 
 vi.mock('~/env/server', () => ({ env: { NEXT_PUBLIC_SEARCH_HOST: 'http://search.test' } }));
+
+describe('rotating search keys', () => {
+  const mutableEnv = env as { SEARCH_API_KEY?: string; SEARCH_API_KEY_NEXT?: string };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete mutableEnv.SEARCH_API_KEY;
+    delete mutableEnv.SEARCH_API_KEY_NEXT;
+  });
+
+  it('a first send the backend accepts re-arms the both-keys-refused log', async () => {
+    Object.assign(mutableEnv, { SEARCH_API_KEY: 'key-a', SEARCH_API_KEY_NEXT: 'key-b' });
+    let known: string[] = [];
+    const sent: (string | null)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const auth = new Headers(init.headers).get('Authorization');
+        sent.push(auth);
+        return known.some((key) => auth === `Bearer ${key}`)
+          ? new Response(JSON.stringify({ hits: [] }), { status: 200 })
+          : new Response(JSON.stringify({ code: 'invalid_api_key' }), { status: 403 });
+      })
+    );
+    const bothRefusedLogs = () =>
+      vi
+        .mocked(logToAxiom)
+        .mock.calls.filter(
+          ([entry]) =>
+            (entry as { message?: string }).message === 'Search backend refused both keys'
+        );
+    const search = () => siteIndexSearch(TOOLS_SEARCH_INDEX, { q: 'x' }, { showSfwFace: false });
+    vi.mocked(logToAxiom).mockClear();
+
+    await expect(search()).rejects.toBeInstanceOf(SiteSearchError);
+    await expect(search()).rejects.toBeInstanceOf(SiteSearchError);
+    expect(sent).toEqual(['Bearer key-a', 'Bearer key-b', 'Bearer key-a', 'Bearer key-b']);
+    expect(bothRefusedLogs()).toHaveLength(1);
+
+    // The backend takes the active key again: the request succeeds on its first send.
+    known = ['key-a'];
+    sent.length = 0;
+    expect((await search()).status).toBe(200);
+    expect(sent).toEqual(['Bearer key-a']);
+
+    known = [];
+    await expect(search()).rejects.toBeInstanceOf(SiteSearchError);
+    expect(bothRefusedLogs()).toHaveLength(2);
+  });
+});
 
 describe('viewerSearchClauses', () => {
   // An attribute the index does not declare filterable makes Meilisearch reject every query on it

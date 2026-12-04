@@ -257,6 +257,8 @@ export const EXCLUDED: Record<string, string> = {
   ModActivity: 'staff audit log; the user id there is the moderator',
   FeaturePageCommentMirror:
     'push bookkeeping for Feature Pages comments (ids and states only); the comments themselves are exported as CommentV3',
+  FeaturePageAuthorErasure:
+    "the data platform's signed record that it erased the author (user id, signing time, key id); no content",
   HeldAnswer:
     'content held for an automated check (detection internals); the published content is exported',
   TextScanHold:

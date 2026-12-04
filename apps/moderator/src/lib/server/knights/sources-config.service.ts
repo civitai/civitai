@@ -5,6 +5,7 @@ import {
   KNIGHTS_GAME_SETTING_KEYS,
   KNIGHTS_GAME_SETTINGS,
   KNIGHTS_NSFW_LEVEL_QUESTION,
+  KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT,
   KNIGHTS_SOURCES_MAX_OPEN_LIMIT,
   readKnightsSourcesConfig,
   type KnightsGameSettingKey,
@@ -52,6 +53,11 @@ const isMaxOpen = (value: unknown): value is number =>
   (value as number) >= 0 &&
   (value as number) <= KNIGHTS_SOURCES_MAX_OPEN_LIMIT;
 
+const isDrip = (value: unknown): value is number =>
+  Number.isSafeInteger(value) &&
+  (value as number) >= 0 &&
+  (value as number) <= KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT;
+
 export function validateSourcesInput(
   input: unknown
 ):
@@ -69,6 +75,13 @@ export function validateSourcesInput(
         'en-US'
       )}.`,
     };
+  if (value.restrictedReviewDrip !== undefined && !isDrip(value.restrictedReviewDrip))
+    return {
+      ok: false,
+      error: `The restricted-review drip must be a whole number from 0 to ${KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT.toLocaleString(
+        'en-US'
+      )}.`,
+    };
   const clearYesNoShare = value.yesNoShare === null;
   if (value.yesNoShare !== undefined && !clearYesNoShare && !isRate(value.yesNoShare))
     return { ok: false, error: 'The yes/no share must be between 0 and 1.' };
@@ -81,6 +94,9 @@ export function validateSourcesInput(
       nsfwRate: value.nsfwRate,
       ...(isMaxOpen(value.maxOpen) ? { maxOpen: value.maxOpen } : {}),
       ...(isRate(value.yesNoShare) ? { yesNoShare: value.yesNoShare } : {}),
+      ...(isDrip(value.restrictedReviewDrip)
+        ? { restrictedReviewDrip: value.restrictedReviewDrip }
+        : {}),
     },
   };
 }
@@ -95,6 +111,7 @@ const same = (a: KnightsSourcesConfig, b: KnightsSourcesConfig) =>
   a.maxOpen === b.maxOpen &&
   a.yesNoShare === b.yesNoShare &&
   a.modTagReview === b.modTagReview &&
+  a.restrictedReviewDrip === b.restrictedReviewDrip &&
   sameGame(a.game, b.game);
 
 /** Sets the key only while it still holds what was read (ARGV[1] '0': absent; '1': equal to ARGV[2]). 1 when written. */
@@ -166,6 +183,8 @@ export async function saveSourcesConfig(input: unknown, moderatorId: number): Pr
   return updateSourcesConfig(moderatorId, (before) => {
     const { game, modTagReview } = before.config;
     const maxOpen = checked.config.maxOpen ?? before.config.maxOpen;
+    const restrictedReviewDrip =
+      checked.config.restrictedReviewDrip ?? before.config.restrictedReviewDrip;
     const yesNoShare = checked.clearYesNoShare
       ? undefined
       : checked.config.yesNoShare ?? before.config.yesNoShare;
@@ -179,6 +198,7 @@ export async function saveSourcesConfig(input: unknown, moderatorId: number): Pr
         ...(yesNoShare === undefined ? {} : { yesNoShare }),
         ...(game === undefined ? {} : { game }),
         ...(modTagReview === undefined ? {} : { modTagReview }),
+        ...(restrictedReviewDrip === undefined ? {} : { restrictedReviewDrip }),
       },
     };
   });

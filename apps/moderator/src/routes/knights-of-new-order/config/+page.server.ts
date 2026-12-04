@@ -31,6 +31,21 @@ const percent = (label: string) =>
     return rate;
   });
 
+/** A blank or absent box leaves the stored value as it is; the service checks the range. */
+const wholeNumberBox = (label: string) =>
+  z
+    .string()
+    .optional()
+    .transform((text, ctx) => {
+      if (text === undefined || text.trim() === '') return undefined;
+      const trimmed = cleanInt(text);
+      if (!/^\d+$/.test(trimmed)) {
+        ctx.addIssue({ code: 'custom', message: `${label} must be a whole number.` });
+        return z.NEVER;
+      }
+      return Number(trimmed);
+    });
+
 // The form posts percentages; the transforms turn them into the stored 0–1 rates.
 const sourcesForm = z.object({
   enabled: z.enum(['true', 'false']).transform((value) => value === 'true'),
@@ -38,19 +53,8 @@ const sourcesForm = z.object({
   nsfwPercent: percent('The NSFW rate'),
   // Absent keeps the stored share; on/off store 1/0, default removes it (Knights only checks the share against 0).
   yesNo: z.enum(['on', 'off', 'default']).optional(),
-  // A blank or absent box leaves the stored cap as it is; the service checks the range.
-  maxOpen: z
-    .string()
-    .optional()
-    .transform((text, ctx) => {
-      if (text === undefined || text.trim() === '') return undefined;
-      const trimmed = cleanInt(text);
-      if (!/^\d+$/.test(trimmed)) {
-        ctx.addIssue({ code: 'custom', message: 'The open-item cap must be a whole number.' });
-        return z.NEVER;
-      }
-      return Number(trimmed);
-    }),
+  maxOpen: wholeNumberBox('The open-item cap'),
+  restrictedReviewDrip: wholeNumberBox('The restricted-review drip'),
 });
 
 export const load: PageServerLoad = async ({ url, locals }) => {
@@ -86,6 +90,9 @@ export const actions: Actions = {
           sfwRate: input.sfwPercent,
           nsfwRate: input.nsfwPercent,
           ...(input.maxOpen === undefined ? {} : { maxOpen: input.maxOpen }),
+          ...(input.restrictedReviewDrip === undefined
+            ? {}
+            : { restrictedReviewDrip: input.restrictedReviewDrip }),
           ...(input.yesNo === undefined
             ? {}
             : { yesNoShare: input.yesNo === 'default' ? null : input.yesNo === 'on' ? 1 : 0 }),

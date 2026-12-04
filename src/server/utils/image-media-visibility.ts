@@ -37,6 +37,10 @@ export type MediaCredentialViewer = Pick<Context, 'user' | 'features' | 'req'> &
 export const actsAsModerator = (ctx: Pick<Context, 'user'> & Credential) =>
   credentialViews(ctx).asModerator;
 
+/** The viewer as a visibility or block-list check takes it: the moderator view from the credential. */
+export const credentialViewer = (ctx: Pick<Context, 'user'> & Credential) =>
+  ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) };
+
 /**
  * Whether a single-image response may carry the media: the request's domain cap on the image's own
  * rating, always allowed for the owner and moderators on a session or a full-access key

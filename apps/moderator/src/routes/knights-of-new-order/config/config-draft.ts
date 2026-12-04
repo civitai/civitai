@@ -1,6 +1,7 @@
 import {
   KNIGHTS_GAME_SETTING_KEYS,
   KNIGHTS_GAME_SETTINGS,
+  KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT,
   KNIGHTS_SOURCES_DEFAULT_MAX_OPEN,
   KNIGHTS_SOURCES_MAX_OPEN_LIMIT,
   KNIGHTS_YESNO_DEFAULT_SHARE,
@@ -43,6 +44,8 @@ export const numberPlaceholder = (key: NumberKey) => numberText(KNIGHTS_GAME_SET
 
 export const MAX_OPEN_LABEL = 'Knights queue: max open items';
 export const MAX_OPEN_DEFAULT = KNIGHTS_SOURCES_DEFAULT_MAX_OPEN.toLocaleString('en-US');
+
+export const DRIP_LABEL = 'Restricted backlog';
 
 export const onOff = (on: boolean) => (on ? 'On' : 'Off');
 
@@ -112,6 +115,8 @@ export type Draft = {
     yesNo: boolean | undefined;
     /** The open-item cap; blank keeps what is stored. */
     maxOpen: string;
+    /** Restricted-review backlog items kept open at once, topped up hourly; blank keeps what is stored, 0 turns it off. */
+    restrictedReviewDrip: string;
   };
   numbers: Record<NumberKey, { text: string; reset: boolean }>;
   /** The stored value each toggle would save, undefined to store nothing. */
@@ -138,6 +143,8 @@ export function seedDraft(settings: SourcesSettings): Draft {
       nsfw: stored ? rateToPercent(config.nsfwRate) : '',
       yesNo: yesNoStored(config.yesNoShare),
       maxOpen: config.maxOpen === undefined ? '' : String(config.maxOpen),
+      restrictedReviewDrip:
+        config.restrictedReviewDrip === undefined ? '' : String(config.restrictedReviewDrip),
     },
     numbers: Object.fromEntries(
       NUMBER_KEYS.map((key) => [key, { text: numberText(game[key]), reset: false }])
@@ -174,12 +181,17 @@ const yesNoChange = (settings: SourcesSettings, draft: Draft): 'on' | 'off' | 'd
   return change === 'clear' ? 'default' : change.set ? 'on' : 'off';
 };
 
-/** What the cap box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored cap). */
-const maxOpenChange = (settings: SourcesSettings, draft: Draft): string | null => {
-  const trimmed = cleanInt(draft.sources.maxOpen);
-  const saved = settings.config.maxOpen;
+/** What a whole-number box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored value). */
+const wholeNumberChange = (text: string, saved: number | undefined): string | null => {
+  const trimmed = cleanInt(text);
   return trimmed === '' || trimmed === (saved === undefined ? '' : String(saved)) ? null : trimmed;
 };
+
+const maxOpenChange = (settings: SourcesSettings, draft: Draft) =>
+  wholeNumberChange(draft.sources.maxOpen, settings.config.maxOpen);
+
+const dripChange = (settings: SourcesSettings, draft: Draft) =>
+  wholeNumberChange(draft.sources.restrictedReviewDrip, settings.config.restrictedReviewDrip);
 
 /** Whether the cap row's badge says Custom: a blank box keeps the stored cap in effect. */
 export const maxOpenCustom = (settings: SourcesSettings, draft: Draft) =>
@@ -193,11 +205,19 @@ function sourceChanges(settings: SourcesSettings, draft: Draft) {
     sources.sfw.trim() !== seed.sfw,
     sources.nsfw.trim() !== seed.nsfw,
     maxOpenChange(settings, draft) !== null,
+    dripChange(settings, draft) !== null,
     yesNoChange(settings, draft) !== null,
   ];
 }
 
-const SOURCE_LABELS = ['Sources on', 'SFW rate', 'NSFW rate', MAX_OPEN_LABEL, YES_NO_LABEL];
+const SOURCE_LABELS = [
+  'Sources on',
+  'SFW rate',
+  'NSFW rate',
+  MAX_OPEN_LABEL,
+  DRIP_LABEL,
+  YES_NO_LABEL,
+];
 
 export function changedSettingLabels(settings: SourcesSettings, draft: Draft): string[] {
   return [
@@ -225,6 +245,8 @@ export function sourcesFormData(settings: SourcesSettings, draft: Draft): FormDa
   if (yesNo !== null) form.set('yesNo', yesNo);
   const maxOpen = maxOpenChange(settings, draft);
   if (maxOpen !== null) form.set('maxOpen', maxOpen);
+  const drip = dripChange(settings, draft);
+  if (drip !== null) form.set('restrictedReviewDrip', drip);
   return form;
 }
 
@@ -250,14 +272,20 @@ export function gameFormData(
   return form;
 }
 
-/** Blank keeps the stored cap; anything else must be a whole number (commas allowed). */
-export const maxOpenError = (text: string): string | null => {
+/** Blank keeps the stored value; anything else must be a whole number up to `limit` (commas allowed). */
+const wholeNumberError = (text: string, limit: number): string | null => {
   const trimmed = cleanInt(text);
   if (trimmed === '') return null;
-  return /^\d+$/.test(trimmed) && Number(trimmed) <= KNIGHTS_SOURCES_MAX_OPEN_LIMIT
+  return /^\d+$/.test(trimmed) && Number(trimmed) <= limit
     ? null
-    : `Enter a whole number up to ${KNIGHTS_SOURCES_MAX_OPEN_LIMIT.toLocaleString('en-US')}.`;
+    : `Enter a whole number up to ${limit.toLocaleString('en-US')}.`;
 };
+
+export const maxOpenError = (text: string) =>
+  wholeNumberError(text, KNIGHTS_SOURCES_MAX_OPEN_LIMIT);
+
+export const dripError = (text: string) =>
+  wholeNumberError(text, KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT);
 
 export const percentError = (text: string, required: boolean): string | null => {
   const trimmed = text.trim();
@@ -344,6 +372,20 @@ export function changeSummary(
       before
         ? `${MAX_OPEN_LABEL}: ${show(before.maxOpen)} to ${show(after.maxOpen)}`
         : `${MAX_OPEN_LABEL}: ${show(after.maxOpen)}`
+    );
+  }
+  if (
+    before?.restrictedReviewDrip !== after.restrictedReviewDrip &&
+    (before || after.restrictedReviewDrip !== undefined)
+  ) {
+    const show = (v: number | undefined) =>
+      v === undefined || v === 0 ? 'Off' : `${v.toLocaleString('en-US')} open`;
+    parts.push(
+      before
+        ? `${DRIP_LABEL}: ${show(before.restrictedReviewDrip)} to ${show(
+            after.restrictedReviewDrip
+          )}`
+        : `${DRIP_LABEL}: ${show(after.restrictedReviewDrip)}`
     );
   }
   const beforeGame: KnightsGameSettings = before?.game ?? {};

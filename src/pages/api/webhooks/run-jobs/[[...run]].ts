@@ -4,6 +4,7 @@ import { env } from '~/env/server';
 import { acquireJobLock, NOOP_LOCK, type JobLock } from '~/server/jobs/job-lock';
 import { addOnDemandRunStrategiesJob } from '~/server/jobs/add-on-demand-run-strategies';
 import { announcementDismissalCleanupJob } from '~/server/jobs/announcement-dismissal-cleanup';
+import { fillModelFileTensorSummaryJob } from '~/server/jobs/fill-model-file-tensor-summary';
 import { voidOrphanedAppealsJob } from '~/server/jobs/void-orphaned-appeals';
 import {
   appealDecisionRecordsJob,
@@ -98,6 +99,10 @@ import {
   recipeRunnerLoopJob,
   sweepRunnerAttemptsJob,
 } from '~/server/jobs/recipe-runner-ledger';
+import {
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
+} from '~/server/jobs/block-delegate-ledger';
 import { deliverLeaderboardCosmetics } from '~/server/jobs/deliver-leaderboard-cosmetics';
 import { deliverPurchasedCosmetics } from '~/server/jobs/deliver-purchased-cosmetics';
 import { dummyJob } from '~/server/jobs/dummy-job';
@@ -153,6 +158,7 @@ import { storageUsageMediaJob, storageUsageNightlyJob } from '~/server/jobs/stor
 import { processRewards, rewardsDailyReset } from '~/server/jobs/process-rewards';
 import { processScheduledPublishing } from '~/server/jobs/process-scheduled-publishing';
 import { knightsPublishSampling } from '~/server/jobs/knights-publish-sampling';
+import { knightsRestrictedReviewDrip } from '~/server/jobs/knights-restricted-review-drip';
 import { processVaultItems } from '~/server/jobs/process-vault-items';
 import { auditWildcardSetCategoriesJob } from '~/server/jobs/audit-wildcard-set-categories';
 import { clickhouseRefreshJobs } from '~/server/jobs/clickhouse-refresh-monitor';
@@ -267,6 +273,7 @@ export const jobs: Job[] = [
   pendingDeletes,
   processScheduledPublishing,
   knightsPublishSampling,
+  knightsRestrictedReviewDrip,
   // refreshImageGenerationCoverage,
   cleanImageResources,
   deleteOldTrainingData,
@@ -336,6 +343,8 @@ export const jobs: Job[] = [
   settleBlockAuthorFeesJob,
   reconcileRunnerAttemptsJob,
   sweepRunnerAttemptsJob,
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
   recipeRunnerLoopJob,
   confirmMutes,
   botAccountDetection,
@@ -421,6 +430,7 @@ export const jobs: Job[] = [
   auditRemixSourcesJob,
   dedupeOfficialUploadsJob,
   announcementDismissalCleanupJob,
+  fillModelFileTensorSummaryJob,
   voidOrphanedAppealsJob,
   appealDecisionRecordsJob,
   appealTrainingCopyJob,

@@ -33,6 +33,7 @@ vi.mock('$lib/server/dataset-rating', () => ({
   }),
   warmDatasetRating: () => undefined,
   claimDaily: async () => 1,
+  logSubmitMatureCount: () => undefined,
 }));
 vi.mock('$lib/server/token', () => ({ requireToken: async () => 'token' }));
 vi.mock('$lib/server/text-check', async (importOriginal) => ({

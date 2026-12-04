@@ -55,6 +55,7 @@ import { getDefaultModelVersion } from '~/server/services/model-version.service'
 import { getServerBrowsingLevel } from '~/server/utils/browsing-level';
 import { nullIfNotFound } from '~/server/utils/ssr-not-found';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import { removeEmpty } from '~/utils/object-helpers';
 import { getRatingSummary } from '~/utils/rating-label';
 import { getModelUrl } from '~/utils/string-helpers';
@@ -97,9 +98,14 @@ export const getServerSideProps = createServerSideProps({
     const decision = await resolveReviewsVersion({
       modelVersionId,
       requested: modelVersionId
-        ? await getDefaultModelVersion({ modelId, modelVersionId }).catch(nullIfNotFound(ctx.res))
+        ? await withSsrServiceSpan('getDefaultModelVersion', () =>
+            getDefaultModelVersion({ modelId, modelVersionId }).catch(nullIfNotFound(ctx.res))
+          )
         : null,
-      loadFallback: () => getDefaultModelVersion({ modelId }).catch(nullIfNotFound(ctx.res)),
+      loadFallback: () =>
+        withSsrServiceSpan('getDefaultModelVersion', () =>
+          getDefaultModelVersion({ modelId }).catch(nullIfNotFound(ctx.res))
+        ),
     });
     if (decision.type === 'notFound') return { notFound: true };
     if (decision.type === 'redirect') {

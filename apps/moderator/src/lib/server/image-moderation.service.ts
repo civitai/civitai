@@ -2,7 +2,6 @@ import { sql } from '@civitai/db/kysely';
 import { KEPT_HIDE_MARKER } from '@civitai/db-queries/pending-deletes';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { csamBlockedForSql } from '@civitai/shared/retracted-media-tier';
-import { REVIEWS_KEPT_WHEN_LIFTED } from '@civitai/shared/image-review-types';
 import {
   GRACE_PRIOR_BLOCKED_FOR_KEY,
   GRACE_PRIOR_INGESTION_KEY,
@@ -21,6 +20,11 @@ import {
   recordLikenessRequest,
   recordModActivity,
 } from './mod-activity';
+import {
+  MINOR_CLEARED_ACTIVITY,
+  MINOR_KEPT_ACTIVITY,
+  ownerSelfFlagUnruledSql,
+} from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
 import { upsertTagsOnImageNew } from './tags-on-image.service';
 import {
@@ -32,6 +36,7 @@ import {
   refundAppealFee,
   notifyAppealResolved,
   emailAppealResolution,
+  notifyImageRuleBlocked,
   trackImageRestore,
 } from './image-moderation-effects';
 import { invalidateThumbnails, thumbnailParentId } from './thumbnail-cache';
@@ -58,6 +63,18 @@ import { queueDocumentsForImageMinorChanges } from './image-models-reindex';
 import { queueArticlesForCoverImages } from './article-cover-reindex';
 import type { DB } from '@civitai/db-schema/kysely';
 import { confirmedLyricsHoldSql, releaseSongCsamHold } from '@civitai/shared/song-csam-hold';
+import {
+  APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+  LIFT_RULE_BLOCKED_ACTIVITY,
+  RULE_BLOCK_APPEAL_REVIEW,
+  RULE_BLOCK_STATE,
+  RULE_HOLD_REVIEW,
+  appealApprovalRestoredNothing,
+  liftedRuleKeysSql,
+  reviewKeptWhenLiftedSql,
+  ruleBlockAppliedSql,
+} from '@civitai/shared/rule-hold-review';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 
 // The negation of `isFlagOnlyRemaining`, written null-safe: `NOT (needsReview = x AND ...)` is NULL,
@@ -135,14 +152,16 @@ const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSA
 const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
   AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
 
-/** `needsReview` for a row a moderator lifts (an unblock or an approved appeal): the review a grace
- *  block recorded, when lifting does not settle it, else none. The main app's `reviewKeptWhenLiftedSql`. */
-const reviewKeptWhenLifted = sql<string | null>`(CASE
-  WHEN "metadata"->>${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text = ANY(${[
-  ...REVIEWS_KEPT_WHEN_LIFTED,
-]}::text[])
-  THEN "metadata"->>${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text
-END)`;
+/** The metadata keys a lift strips: the rule's, unless its Hold is kept. */
+const LIFTED_RULE_KEYS = sql`${sql.raw(liftedRuleKeysSql('"Image"'))}`;
+
+/** `needsReview` for a row a moderator lifts (an unblock or an approved appeal), before the
+ *  owner-deleted case. Shared with the main app's `reviewKeptWhenLiftedSql`. */
+const reviewKeptWhenLifted = sql<string | null>`${sql.raw(reviewKeptWhenLiftedSql('"Image"'))}`;
+/** The same for an approved appeal, which keeps a Hold under its own review too. */
+const appealReviewKept = sql<string | null>`${sql.raw(
+  reviewKeptWhenLiftedSql('"Image"', { settlesAppeal: true })
+)}`;
 
 /** The image's owner has deleted their account (in its grace period, or not yet purged). */
 const OWNER_DELETED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "Image"."userId" AND u."deletedAt" IS NOT NULL)`;
@@ -168,20 +187,74 @@ const withoutGraceMarkers = (metadata: RawBuilder<unknown>) =>
 // lifted state for an account restore: LIFT_WHILE_OWNER_DELETED. Twin: ownerDeletedSql and the lifted*
 // fragments in src/server/common/image-visibility.ts.
 const { keeps: KEPT, records: RECORDED } = LIFT_WHILE_OWNER_DELETED;
-const LIFTED_NEEDS_REVIEW = sql<
-  string | null
->`(CASE WHEN ${OWNER_DELETED} THEN NULL ELSE ${reviewKeptWhenLifted} END)`;
-const LIFTED_BLOCKED_FOR = sql<
-  string | null
->`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.blockedFor}::text END)`;
-const LIFTED_INGESTION = sql<
-  'Blocked' | 'Scanned'
->`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)::"ImageIngestionStatus"`;
+/** The lift applies the row's rule Block instead (`ruleBlockAppliedSql`). Twin:
+ *  `ruleBlockAppliedOnLiftSql` in src/server/common/image-visibility.ts. */
+const RULE_BLOCK_APPLIED = sql<boolean>`${sql.raw(ruleBlockAppliedSql('"Image"'))}`;
+/** The same for an approved appeal, which keeps a live row's review that ranks above the Hold. */
+const RULE_BLOCK_APPLIED_ON_APPEAL = sql<boolean>`${sql.raw(
+  ruleBlockAppliedSql('"Image"', { settlesAppeal: true })
+)}`;
+/** A lift column: `blocked` where the lift applies the rule Block (`applied`), else `lifted`. */
+const unlessRuleBlock = <T>(
+  blocked: RawBuilder<T>,
+  lifted: RawBuilder<T>,
+  applied: RawBuilder<boolean> = RULE_BLOCK_APPLIED
+) => sql<T>`(CASE WHEN ${applied} THEN ${blocked} ELSE ${lifted} END)`;
+/** `needsReview` under an applied rule Block: settled, as the scan's block leaves it, except that an
+ *  appeal stays pending: one an accept out of another queue does not settle, and an approved one,
+ *  which goes back to Pending (`appealApprovalRestoredNothing`). The lift settles a CSAM review only
+ *  from the CSAM queue, whose accept clears it. */
+const ruleBlockNeedsReview = (settlesAppeal: boolean) =>
+  settlesAppeal
+    ? sql<string | null>`${RULE_BLOCK_APPEAL_REVIEW}::text`
+    : sql<string | null>`(CASE WHEN "needsReview" = 'appeal' OR EXISTS (SELECT 1 FROM "Appeal" a
+        WHERE a."entityType" = 'Image' AND a."entityId" = "Image".id AND a.status = 'Pending')
+      THEN 'appeal' ELSE ${RULE_BLOCK_STATE.needsReview}::text END)`;
+const liftedNeedsReview = (kept: RawBuilder<string | null>, settlesAppeal: boolean) =>
+  unlessRuleBlock(
+    ruleBlockNeedsReview(settlesAppeal),
+    sql<string | null>`(CASE WHEN ${OWNER_DELETED} THEN NULL ELSE ${kept} END)`,
+    settlesAppeal ? RULE_BLOCK_APPLIED_ON_APPEAL : RULE_BLOCK_APPLIED
+  );
+const LIFTED_NEEDS_REVIEW = liftedNeedsReview(reviewKeptWhenLifted, false);
+const APPEAL_LIFTED_NEEDS_REVIEW = liftedNeedsReview(appealReviewKept, true);
+const liftedBlockedFor = (applied?: RawBuilder<boolean>) =>
+  unlessRuleBlock(
+    sql<string | null>`${RULE_BLOCK_STATE.blockedFor}::text`,
+    sql<string | null>`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.blockedFor}::text END)`,
+    applied
+  );
+const liftedIngestion = (applied?: RawBuilder<boolean>) =>
+  sql<'Blocked' | 'Scanned'>`${unlessRuleBlock(
+    sql`${RULE_BLOCK_STATE.ingestion}`,
+    sql`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)`,
+    applied
+  )}::"ImageIngestionStatus"`;
 // In the lift statement itself, so a later step that throws can't leave the row half-lifted.
-const LIFTED_NSFW_LEVEL = sql<number>`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`;
+const liftedNsfwLevel = (applied?: RawBuilder<boolean>) =>
+  unlessRuleBlock(
+    sql<number>`${RULE_BLOCK_STATE.nsfwLevel}::int`,
+    sql<number>`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`,
+    applied
+  );
 // update_nsfw_levels_new skips a locked row; the caller recomputes.
-const LIFTED_NSFW_LEVEL_LOCKED = sql<boolean>`(CASE WHEN NOT ${OWNER_DELETED} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`;
+const liftedNsfwLevelLocked = (applied?: RawBuilder<boolean>) =>
+  unlessRuleBlock(
+    sql<boolean>`"nsfwLevelLocked"`,
+    sql<boolean>`(CASE WHEN NOT ${OWNER_DELETED} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`,
+    applied
+  );
+const LIFTED_BLOCKED_FOR = liftedBlockedFor();
+const LIFTED_INGESTION = liftedIngestion();
+const LIFTED_NSFW_LEVEL = liftedNsfwLevel();
+const LIFTED_NSFW_LEVEL_LOCKED = liftedNsfwLevelLocked();
+/** For RETURNING: the lifted row stayed blocked, because its owner is deleted or the lift applied its
+ *  rule Block. */
 const LIFT_KEPT_BLOCKED = sql<boolean>`(ingestion = ${KEPT.ingestion}::"ImageIngestionStatus")`;
+/** For RETURNING: the lift applied the row's rule Block. A lift that keeps a row blocked for its
+ *  deleted owner records the grace markers; the rule Block strips them. */
+const LIFT_APPLIED_RULE_BLOCK = sql<boolean>`(${LIFT_KEPT_BLOCKED}
+  AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)`;
 /** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
 const RATING_KEPT_WHEN_LIFTED = sql`(CASE
   WHEN jsonb_typeof("metadata"->${GRACE_PRIOR_NSFW_LEVEL_KEY}::text) = 'number'
@@ -189,16 +262,25 @@ const RATING_KEPT_WHEN_LIFTED = sql`(CASE
   THEN jsonb_build_object(${GRACE_PRIOR_NSFW_LEVEL_KEY}::text, "metadata"->${GRACE_PRIOR_NSFW_LEVEL_KEY}::text,
     ${GRACE_PRIOR_NSFW_LOCKED_KEY}::text, "metadata"->${GRACE_PRIOR_NSFW_LOCKED_KEY}::text)
   ELSE '{}'::jsonb END)`;
-/** `metadata` for a lifted row: `stripped`, or while the owner is deleted, that recording the lift. */
-const liftedMetadata = (stripped: RawBuilder<unknown>) => sql`(CASE WHEN ${OWNER_DELETED}
-  THEN COALESCE(${stripped}, '{}'::jsonb) || jsonb_build_object(
-    ${GRACE_PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
-    ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text, ${reviewKeptWhenLifted}) || ${RATING_KEPT_WHEN_LIFTED}
+/** `metadata` for a lifted row: `stripped`, or while the owner is deleted, that recording the lift.
+ *  Under an applied rule Block, the grace markers off and the rule keys kept. */
+const liftedMetadata = (
+  stripped: RawBuilder<unknown>,
+  kept: RawBuilder<string | null> = reviewKeptWhenLifted,
+  applied: RawBuilder<boolean> = RULE_BLOCK_APPLIED
+) => sql`(CASE WHEN ${applied} THEN ${withoutGraceMarkers(sql`"metadata"`)}
+  WHEN ${OWNER_DELETED}
+  THEN (CASE WHEN jsonb_typeof(${stripped}) = 'object' THEN ${stripped} ELSE '{}'::jsonb END) || jsonb_build_object(
+    ${GRACE_PRIOR_INGESTION_KEY}::text, ${
+  RECORDED.ingestion
+}::text, ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
+    ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text, ${kept}) || ${RATING_KEPT_WHEN_LIFTED}
   ELSE ${stripped} END)`;
 
-/** `metadata` without the rule that held the image; a non-object value is left as it is. */
-const WITHOUT_RULE_KEYS = sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
-  THEN "metadata" - 'ruleId' - 'ruleReason'
+/** An approved appeal's `metadata`: without the rule that held the image, unless its Hold is kept; a
+ *  non-object value is left as it is. */
+const APPEAL_WITHOUT_RULE_KEYS = sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
+  THEN "metadata" - ${sql.raw(liftedRuleKeysSql('"Image"', { settlesAppeal: true }))}
   ELSE "metadata" END)`;
 
 const recompute = async (imageId: number) => {
@@ -251,8 +333,8 @@ const rescanIfUnrated = async (imageId: number, csamReview: boolean) => {
             .select(sql<number>`1`.as('one'))
             .where('entityType', '=', 'image')
             .where('entityId', '=', imageId)
-            // A lift kept blocked for a deleted owner is a moderator review too.
-            .where('activity', 'in', ['review', LIFT_KEPT_ACTIVITY])
+            // A lift kept blocked, for a deleted owner or under its rule's Block, is a moderator review too.
+            .where('activity', 'in', ['review', LIFT_KEPT_ACTIVITY, LIFT_RULE_BLOCKED_ACTIVITY])
         )
       )
     )
@@ -274,6 +356,18 @@ export class RemovedImageNotRestorableError extends Error {
     super(`Image ${imageId} is removed, and a review queue cannot put it back`);
   }
 }
+
+/** A plain accept out of the minor queue that would clear the owner's own minor flag unseen. */
+export class OwnerSelfFlaggedMinorError extends Error {
+  constructor(readonly imageId: number) {
+    super(
+      `Image ${imageId} was flagged minor by its owner: clear the flag explicitly ("Accept + clear minor" on the minor queue) or remove it`
+    );
+  }
+}
+
+/** Refuses a plain minor-queue accept of an image under `ownerSelfFlagUnruledSql`. */
+const OWNER_SELF_FLAG_UNRULED = sql<boolean>`${sql.raw(ownerSelfFlagUnruledSql('"Image"'))}`;
 
 /** An accept refused because the image's review flag is no longer the one its page showed. */
 export class ImageChangedError extends Error {
@@ -363,11 +457,11 @@ async function acceptImageUnder(
     csamReview,
   }: AcceptImageInput,
   clearsCsamReview: boolean
-): Promise<ClosedAppeal | undefined> {
+): Promise<ImageAppealOutcome | undefined> {
   const readImage = (db: Kysely<DB>) =>
     db
       .selectFrom('Image')
-      .select(['needsReview', pHashText, 'postId', 'ingestion', 'blockedFor'])
+      .select(['needsReview', pHashText, 'postId', 'ingestion', 'blockedFor', 'userId', 'type'])
       .where('id', '=', imageId)
       .executeTakeFirst();
   // A replica miss is usually lag, not a deleted image: then every read here goes to the primary.
@@ -388,8 +482,8 @@ async function acceptImageUnder(
   // The account-deletion breadcrumbs come off too: a lifted row is not the deletion's to put back.
   const metadataExpr = withoutGraceMarkers(
     nr === 'remixSource'
-      ? sql`(COALESCE("metadata", '{}'::jsonb) - 'ruleId' - 'ruleReason') || '{"remixSourceReviewed": true}'::jsonb`
-      : sql`"metadata" - 'ruleId' - 'ruleReason'`
+      ? sql`(COALESCE("metadata", '{}'::jsonb) - ${LIFTED_RULE_KEYS}) || '{"remixSourceReviewed": true}'::jsonb`
+      : sql`"metadata" - ${LIFTED_RULE_KEYS}`
   );
   // Refused in the statement itself, not off the replica read above. The row lock is taken in a
   // statement of its own first, so the UPDATE reads every refusal (a lyrics hold included) as
@@ -423,6 +517,9 @@ async function acceptImageUnder(
           qb.where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
         )
         .$if(!restoreRemoved, (qb) => qb.where(NOT_FLAG_ONLY_REMAINING))
+        .$if(nr === 'minor' && !removeMinorFlag, (qb) =>
+          qb.where(sql<boolean>`NOT ${OWNER_SELF_FLAG_UNRULED}`)
+        )
         // A stale accept would lift an image whose child-safety case keeps a moderator's pending delete.
         .$if(checksShown, (qb) =>
           qb.where('needsReview', 'is not distinct from', shownNeedsReview ?? null)
@@ -437,7 +534,10 @@ async function acceptImageUnder(
         // the minor flag back.
         .returning([
           'id',
+          'needsReview',
           LIFT_KEPT_BLOCKED.as('keptBlocked'),
+          LIFT_APPLIED_RULE_BLOCK.as('ruleBlocked'),
+          sql<string | null>`"metadata"->>'ruleReason'`.as('ruleReason'),
           sql<boolean>`COALESCE((SELECT pre."needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} FROM "Image" pre WHERE pre."id" = ${imageId}), false)`.as(
             'wasCsam'
           ),
@@ -462,6 +562,15 @@ async function acceptImageUnder(
       if (now && now.needsReview !== shownNeedsReview) throw new ImageChangedError(imageId);
     }
     if (restoreRemoved) throw new ImageNotRestoredError(imageId);
+    if (nr === 'minor' && !removeMinorFlag) {
+      const selfFlagged = await dbWrite
+        .selectFrom('Image')
+        .select('id')
+        .where('id', '=', imageId)
+        .where(OWNER_SELF_FLAG_UNRULED)
+        .executeTakeFirst();
+      if (selfFlagged) throw new OwnerSelfFlaggedMinorError(imageId);
+    }
     const confirmed = await dbWrite
       .selectFrom('Image')
       .select('id')
@@ -498,6 +607,13 @@ async function acceptImageUnder(
   }
   const restored = !updated.keptBlocked;
   if (updated.wasCsam) await releaseSongsOfClearedCovers([imageId]);
+  if (updated.ruleBlocked)
+    await notifyImageRuleBlocked({
+      imageId,
+      ownerId: img.userId,
+      reason: updated.ruleReason,
+      type: img.type,
+    });
   if (restored) {
     await dropBlockedImageDeleteQueue(imageId);
   } else await restartBlockedImageDeleteClock(imageId);
@@ -541,7 +657,11 @@ async function acceptImageUnder(
     userId,
     entityType: 'image',
     entityId: imageId,
-    activity: restored ? 'review' : LIFT_KEPT_ACTIVITY,
+    activity: restored
+      ? 'review'
+      : updated.ruleBlocked
+      ? LIFT_RULE_BLOCKED_ACTIVITY
+      : LIFT_KEPT_ACTIVITY,
   });
   // Every accept out of the minor queue logs exactly one of these beside `review`, so the log shows
   // which queue it came from and whether it lifted the flag.
@@ -550,24 +670,36 @@ async function acceptImageUnder(
       userId,
       entityType: 'image',
       entityId: imageId,
-      activity: updated.wasMinor && !updated.minor ? 'clearMinor' : 'minorQueueAccept',
+      activity: updated.wasMinor && !updated.minor ? MINOR_CLEARED_ACTIVITY : MINOR_KEPT_ACTIVITY,
     });
 
-  await applyAcceptSideEffects(img, imageId, userId);
+  // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist.
+  await applyAcceptSideEffects(
+    updated.ruleBlocked ? { pHash: null, postId: img.postId } : img,
+    imageId,
+    userId
+  );
 
   // Drops its blocks' deferred effects unfired. Last and best-effort: the image is already restored.
   await dropDeferredBlockEffects(dbWrite, [imageId]).catch((e: Error) =>
     console.error('[accept] deferred block effects not dropped', { imageId, error: e.message })
   );
 
-  if (nr === 'appeal') {
+  // A row the lift put under its rule Block keeps its appeal pending: approving it would lift it again.
+  if (
+    nr === 'appeal' &&
+    !appealApprovalRestoredNothing({ lifted: true, ruleBlocked: updated.ruleBlocked })
+  ) {
     const appeal = await closePendingAppeal(imageId, {
       status: 'Approved',
       resolvedBy: userId,
       resolvedAt: new Date(),
     });
-    if (appeal) await runAppealCascade(appeal, imageId, true, undefined, !deferAppealEmail);
-    return appeal;
+    if (!appeal) return undefined;
+    const keptForReview = restored && updated.needsReview === RULE_HOLD_REVIEW;
+    await runAppealCascade(appeal, imageId, true, undefined, !deferAppealEmail, keptForReview);
+    if (keptForReview) await recordAppealKeptForReview(userId, imageId);
+    return { ...appeal, keptForReview };
   }
 }
 
@@ -823,7 +955,9 @@ export async function blockImage({
 export type DismissResult = { ok: true } | { ok: false; reason: 'changed' | 'unavailable' };
 
 /**
- * Takes an image out of the PoI review queue, which publishes it (`needsReview` is what held it).
+ * Takes an image out of the PoI review queue, which publishes it (`needsReview` is what held it),
+ * unless a rule's Hold still holds it: then it goes back under that Hold's review, as in every lift;
+ * or a rule now set to Block covers it: then it takes that Block (`keptBlocked`).
  * Unlike an accept, its `poi` flag stays set and its review tags stay enabled, so it stays hidden from
  * users with PoI content off and keeps the scan's confidence. A rescan that flags it again puts it back. `version` is the
  * `imageVersion` the moderator was shown; an image written since, or no longer in this queue, is
@@ -839,18 +973,50 @@ export async function dismissFromPoiQueue({
   version: string;
   userId: number;
   csamReview: boolean;
-}): Promise<{ ok: true } | { ok: false; reason: 'changed' }> {
+}): Promise<{ ok: true; keptBlocked: boolean } | { ok: false; reason: 'changed' }> {
+  // A row under a rule now set to Block takes that Block, as every lift does (`RULE_BLOCK_APPLIED`).
   const dismissed = await dbWrite
     .updateTable('Image')
-    .set({ needsReview: null })
+    .set({
+      needsReview: unlessRuleBlock(ruleBlockNeedsReview(false), reviewKeptWhenLifted),
+      // The ELSE arm types the CASE as the column's own.
+      ingestion: unlessRuleBlock(
+        sql<'Blocked' | 'Scanned'>`${RULE_BLOCK_STATE.ingestion}`,
+        sql<'Blocked' | 'Scanned'>`ingestion`
+      ),
+      nsfwLevel: unlessRuleBlock(
+        sql<number>`${RULE_BLOCK_STATE.nsfwLevel}::int`,
+        sql<number>`"nsfwLevel"`
+      ),
+      blockedFor: unlessRuleBlock(
+        sql<string | null>`${RULE_BLOCK_STATE.blockedFor}::text`,
+        sql<string | null>`"blockedFor"`
+      ),
+    })
     .where('id', '=', imageId)
     .where('needsReview', '=', 'poi')
     .where('ingestion', '=', 'Scanned')
     .where(imageVersion('Image'), '=', version)
     .where(notWithheldTarget(csamReview))
-    .returning('postId')
+    .returning([
+      'postId',
+      'userId',
+      sql<string>`type::text`.as('type'),
+      sql<boolean>`(ingestion::text = ${RULE_BLOCK_STATE.ingestion})`.as('keptBlocked'),
+      sql<string | null>`"metadata"->>'ruleReason'`.as('ruleReason'),
+    ])
     .executeTakeFirst();
   if (!dismissed) return { ok: false, reason: 'changed' };
+  // Scanned before the write, so a Blocked row here is one the rule Block took.
+  if (dismissed.keptBlocked) {
+    await restartBlockedImageDeleteClock(imageId);
+    await notifyImageRuleBlocked({
+      imageId,
+      ownerId: dismissed.userId,
+      reason: dismissed.ruleReason,
+      type: dismissed.type,
+    });
+  }
 
   await recordModActivity({
     userId,
@@ -858,11 +1024,15 @@ export async function dismissFromPoiQueue({
     entityId: imageId,
     activity: 'poiQueueDismiss',
   });
-  syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });
+  syncSearchIndex({
+    entityType: 'image',
+    entityId: imageId,
+    action: dismissed.keptBlocked ? 'delete' : 'update',
+  });
   await applyVisibilitySideEffects(imageId, dismissed.postId).catch((e: Error) =>
     console.error('[poi dismiss] visibility side effects failed', { imageId, error: e.message })
   );
-  return { ok: true };
+  return { ok: true, keptBlocked: dismissed.keptBlocked };
 }
 
 /**
@@ -1040,11 +1210,44 @@ export type AppealDecision = 'Approved' | 'Rejected';
 export const APPEAL_RESTORE_REFUSED =
   'This image is removed, and approving its appeal cannot put it back. The appeal is still pending: reject it, or restore the image explicitly.';
 
-/** An approval refused because the image is `HELD_IMAGE`: the appeal stays Pending. */
+export const APPEAL_RULE_BLOCKED =
+  "This image is blocked by a scan rule set to Block, so approving its appeal applied that block instead of restoring the image. The appeal is still pending. Approving it again lifts that block: the image shows again, or first goes to the rule's review.";
+
+/** An approval refused because the image is `HELD_IMAGE`: the appeal stays Pending. `refusal` is the
+ *  moderator's copy. */
 export class AppealRestoreRefusedError extends Error {
+  readonly refusal: string = APPEAL_RESTORE_REFUSED;
   constructor(readonly imageId: number) {
     super(`Image ${imageId} is removed, and approving its appeal cannot put it back`);
   }
+}
+
+/** An approval whose lift applied the image's rule Block instead: the appeal stays Pending. */
+export class AppealRuleBlockedError extends AppealRestoreRefusedError {
+  override readonly refusal = APPEAL_RULE_BLOCKED;
+  constructor(imageId: number, readonly appealId: number, readonly ruleId: string | null) {
+    super(imageId);
+  }
+}
+
+/** Puts an approval that restored nothing back to Pending, unresolved. Logs a failed revert, which
+ *  leaves the appeal Approved. */
+function reopenApprovedAppeal(appealId: number, imageId: number) {
+  return dbWrite
+    .updateTable('Appeal')
+    .set({ status: 'Pending', resolvedBy: null, resolvedAt: null })
+    .where('id', '=', appealId)
+    .where('status', '=', 'Approved')
+    .execute()
+    .then(
+      () => undefined,
+      (e: Error) =>
+        console.error('[resolveImageAppeal] revert to Pending failed', {
+          appealId,
+          imageId,
+          error: e.message,
+        })
+    );
 }
 
 /**
@@ -1083,13 +1286,26 @@ function closePendingAppeal(
 }
 
 export type ClosedAppeal = NonNullable<Awaited<ReturnType<typeof closePendingAppeal>>>;
+/** An appeal an image moderation closed; `keptForReview` when its approval left the image under a rule's review. */
+export type ImageAppealOutcome = ClosedAppeal & { keptForReview?: boolean };
+
+/** Logs, beside the approval, that the image goes back under its rule's review. */
+async function recordAppealKeptForReview(userId: number, imageId: number): Promise<void> {
+  await recordModActivity({
+    userId,
+    entityType: 'image',
+    entityId: imageId,
+    activity: APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
+  });
+}
 
 async function runAppealCascade(
   appeal: ClosedAppeal,
   imageId: number,
   approved: boolean,
   resolvedMessage?: string,
-  sendEmail = true
+  sendEmail = true,
+  keptForReview = false
 ): Promise<void> {
   if (approved)
     await refundAppealFee({
@@ -1103,6 +1319,7 @@ async function runAppealCascade(
     entityId: imageId,
     status: approved ? 'Approved' : 'Rejected',
     resolvedMessage,
+    ...(keptForReview && { details: { keptForReview: true } }),
   });
   if (sendEmail) {
     const appellant = await dbRead
@@ -1116,6 +1333,7 @@ async function runAppealCascade(
         username: appellant.username ?? 'User',
         approved,
         imageIds: [imageId],
+        keptForReviewIds: keptForReview ? [imageId] : [],
         userId: appeal.userId,
       });
   }
@@ -1124,24 +1342,28 @@ async function runAppealCascade(
 /** Pairs each image with the appeal its resolution closed, dropping images whose appeal it did not. */
 export function closedAppellants(
   imageIds: number[],
-  closed: (ClosedAppeal | undefined)[]
-): { userId: number; imageId: number }[] {
+  closed: (ImageAppealOutcome | undefined)[]
+): { userId: number; imageId: number; keptForReview?: boolean }[] {
   return imageIds.flatMap((imageId, i) => {
     const appeal = closed[i];
-    return appeal ? [{ userId: appeal.userId, imageId }] : [];
+    return appeal
+      ? [{ userId: appeal.userId, imageId, ...(appeal.keptForReview && { keptForReview: true }) }]
+      : [];
   });
 }
 
 export async function sendBulkAppealEmails(
-  appellants: { userId: number; imageId: number }[],
+  appellants: { userId: number; imageId: number; keptForReview?: boolean }[],
   approved: boolean
 ): Promise<void> {
   if (!appellants.length) return;
   const byUser = new Map<number, number[]>();
-  for (const { userId, imageId } of appellants) {
+  const kept = new Set<number>();
+  for (const { userId, imageId, keptForReview } of appellants) {
     const list = byUser.get(userId) ?? [];
     list.push(imageId);
     byUser.set(userId, list);
+    if (keptForReview) kept.add(imageId);
   }
   const users = await dbRead
     .selectFrom('User')
@@ -1157,6 +1379,7 @@ export async function sendBulkAppealEmails(
         username: u.username ?? 'User',
         approved,
         imageIds,
+        keptForReviewIds: imageIds.filter((id) => kept.has(id)),
         userId,
       });
   }
@@ -1181,7 +1404,7 @@ export async function resolveImageAppeal({
   deferAppealEmail?: boolean;
   /** The moderator's CSAM grant: an approval leaves an image withheld from them as it is. */
   csamReview: boolean;
-}): Promise<ClosedAppeal | undefined> {
+}): Promise<ImageAppealOutcome | undefined> {
   const approved = status === 'Approved';
 
   const appeal = await closePendingAppeal(imageId, {
@@ -1214,6 +1437,10 @@ export async function resolveImageAppeal({
 
   let restored = false;
   let written = false;
+  let ruleBlocked = false;
+  let restoredNothing = false;
+  let ruleId: string | null = null;
+  let keptForReview = false;
   // An appeal verdict never reaches an image under the moderator-only review flag; that flag's own
   // queue decides it.
   if (status === 'Approved') {
@@ -1222,21 +1449,46 @@ export async function resolveImageAppeal({
       // On a row an account deletion blocked, the approval settles the appeal but not a review the
       // deletion recorded, which comes back.
       .set({
-        needsReview: LIFTED_NEEDS_REVIEW,
-        blockedFor: LIFTED_BLOCKED_FOR,
-        nsfwLevel: LIFTED_NSFW_LEVEL,
-        nsfwLevelLocked: LIFTED_NSFW_LEVEL_LOCKED,
-        ingestion: LIFTED_INGESTION,
-        metadata: liftedMetadata(withoutGraceMarkers(WITHOUT_RULE_KEYS)),
+        needsReview: APPEAL_LIFTED_NEEDS_REVIEW,
+        blockedFor: liftedBlockedFor(RULE_BLOCK_APPLIED_ON_APPEAL),
+        nsfwLevel: liftedNsfwLevel(RULE_BLOCK_APPLIED_ON_APPEAL),
+        nsfwLevelLocked: liftedNsfwLevelLocked(RULE_BLOCK_APPLIED_ON_APPEAL),
+        ingestion: liftedIngestion(RULE_BLOCK_APPLIED_ON_APPEAL),
+        metadata: liftedMetadata(
+          withoutGraceMarkers(APPEAL_WITHOUT_RULE_KEYS),
+          appealReviewKept,
+          RULE_BLOCK_APPLIED_ON_APPEAL
+        ),
       })
       .where('id', '=', imageId)
       .where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
       .where(sql<boolean>`NOT ${CSAM_BLOCKED}`)
       .where(notWithheldTarget(csamReview))
-      .returning(LIFT_KEPT_BLOCKED.as('keptBlocked'))
+      .returning([
+        'needsReview',
+        'userId',
+        sql<string>`type::text`.as('type'),
+        LIFT_KEPT_BLOCKED.as('keptBlocked'),
+        LIFT_APPLIED_RULE_BLOCK.as('ruleBlocked'),
+        sql<string | null>`"metadata"->>'ruleReason'`.as('ruleReason'),
+        sql<string | null>`"metadata"->>'ruleId'`.as('ruleId'),
+      ])
       .executeTakeFirst();
     written = !!row;
+    ruleId = row?.ruleId ?? null;
+    ruleBlocked = !!row?.ruleBlocked;
+    restoredNothing = appealApprovalRestoredNothing({ lifted: written, ruleBlocked });
+    // Back to Pending before anything below can fail, so no approval stands for an image not restored.
+    if (restoredNothing) await reopenApprovedAppeal(appeal.id, imageId);
+    if (ruleBlocked && row)
+      await notifyImageRuleBlocked({
+        imageId,
+        ownerId: row.userId,
+        reason: row.ruleReason,
+        type: row.type,
+      });
     restored = written && !row?.keptBlocked;
+    keptForReview = restored && row?.needsReview === RULE_HOLD_REVIEW;
     if (written && !restored) await restartBlockedImageDeleteClock(imageId);
     if (restored) {
       await dropBlockedImageDeleteQueue(imageId);
@@ -1259,21 +1511,24 @@ export async function resolveImageAppeal({
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'delete' });
   }
 
-  // Wrote nothing: back to Pending, with no refund and no notice, even if the revert fails.
-  if (approved && !written) {
-    await dbWrite
-      .updateTable('Appeal')
-      .set({ status: 'Pending', resolvedBy: null, resolvedAt: null })
-      .where('id', '=', appeal.id)
-      .where('status', '=', 'Approved')
-      .execute()
-      .catch((e: Error) =>
-        console.error('[resolveImageAppeal] revert to Pending failed', {
-          appealId: appeal.id,
+  // Restored nothing: the appeal is Pending again, with no refund and no notice.
+  if (restoredNothing) {
+    if (ruleBlocked) {
+      await applyVisibilitySideEffects(imageId, img?.postId ?? null).catch((e: Error) =>
+        console.error('[resolveImageAppeal] visibility effects failed', {
           imageId,
           error: e.message,
         })
       );
+      // A later approval of the reopened appeal lifts the Block, so this one is traceable.
+      await recordModActivity({
+        userId,
+        entityType: 'image',
+        entityId: imageId,
+        activity: APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
+      });
+      throw new AppealRuleBlockedError(imageId, appeal.id, ruleId);
+    }
     throw new AppealRestoreRefusedError(imageId);
   }
 
@@ -1284,7 +1539,14 @@ export async function resolveImageAppeal({
     await applyAcceptSideEffects({ pHash: img?.pHash ?? null, postId }, imageId, userId);
   else await applyVisibilitySideEffects(imageId, postId);
 
-  await runAppealCascade(appeal, imageId, approved, resolvedMessage, !deferAppealEmail);
+  await runAppealCascade(
+    appeal,
+    imageId,
+    approved,
+    resolvedMessage,
+    !deferAppealEmail,
+    keptForReview
+  );
 
   await recordModActivity({
     userId,
@@ -1292,5 +1554,6 @@ export async function resolveImageAppeal({
     entityId: imageId,
     activity: 'resolveAppeal',
   });
-  return appeal;
+  if (keptForReview) await recordAppealKeptForReview(userId, imageId);
+  return { ...appeal, keptForReview };
 }

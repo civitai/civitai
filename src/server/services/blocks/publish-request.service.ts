@@ -89,6 +89,7 @@ import { readOnBehalf } from '~/shared/utils/publish-request-on-behalf';
 import { supersedePlatformUpdate } from '~/server/services/blocks/app-platform-update.record';
 import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
 import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
+import { isPlatformOwnedPath } from '~/shared/utils/app-bundle-paths';
 import type { dbRead as DbReadClient } from '~/server/db/client';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import { isMatureContentRating } from '~/server/utils/server-domain';
@@ -2534,19 +2535,6 @@ export async function withdrawRequest(opts: {
 }
 
 /**
- * Files the build pipeline OWNS + injects at build time (audit A8/BUILD-1
- * Phase 2). The pipeline ignores any tenant-supplied Dockerfile/nginx.conf and
- * builds with its own platform-owned recipe, so we don't commit tenant copies
- * to the canonical build-source repo (civitai-apps/<slug>) — they'd be inert +
- * misleading. Matched case-insensitively at the repo root only. (The in-review
- * snapshot + the diff summary keep the full upload so mods see what was sent.)
- */
-function isPlatformOwnedPath(path: string): boolean {
-  const lower = path.toLowerCase();
-  return lower === 'dockerfile' || lower === 'nginx.conf';
-}
-
-/**
  * Re-fetch the bundle from MinIO and extract path → content map. Used
  * during approve to push files to Forgejo. Returns Buffer per file (we
  * need binary fidelity for non-text files).
@@ -2740,6 +2728,30 @@ export async function reconstructBundleFromForgejo(slug: string, ref: string): P
 
   // Build an in-memory ZIP — same shape a developer would have uploaded.
   return deterministicBundleZip(files);
+}
+
+/** The publish-request columns that say where a version's bytes live. */
+export type RequestBundlePointers = {
+  id: string;
+  slug: string;
+  bundleKey: string | null;
+  forgejoCommitSha: string | null;
+};
+
+/**
+ * A publish request's bundle ZIP, read from whichever of its two origins it has: a ZIP submit
+ * (`submitVersion`) stored the upload under `bundleKey`, so that object is the artifact; a
+ * git-push or web-editor submit (`recordPendingFromPush`) parked an empty `bundleKey` and the
+ * pushed `forgejoCommitSha`, so the repo at that exact sha is the artifact. A ZIP submit wins
+ * when a row has both. Never the review repo's HEAD, which a later push can move. Throws for a
+ * row with neither pointer; callers that treat that as "nothing to read" check first.
+ */
+export async function readRequestBundle(request: RequestBundlePointers): Promise<Buffer> {
+  if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
+  if (request.forgejoCommitSha) {
+    return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
+  }
+  throw new Error(`publish request ${request.id} has neither a bundle nor a forgejo commit`);
 }
 
 export type ListPendingRequestsOptions = {
@@ -4237,12 +4249,7 @@ async function approveRequestUnderClaim(
   // See `storage-sdk-floor.ts`.
   await (
     await import('./storage-sdk-floor')
-  ).assertStorageSdkFloor(request.manifest, async () => {
-    if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
-    if (request.forgejoCommitSha)
-      return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
-    throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
-  });
+  ).assertStorageSdkFloor(request.manifest, () => readRequestBundle(request));
   // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
   // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
   // did not place gets it now, and the hold check below refuses it as placed after the review
@@ -4253,15 +4260,7 @@ async function approveRequestUnderClaim(
     await assertSharedHtmlSinksHeldAtApprove(dbWrite, {
       publishRequestId: request.id,
       manifest: request.manifest,
-      readSourceFiles: async () => {
-        if (request.bundleKey)
-          return readBundleSourceFiles(await fetchBundleBuffer(request.bundleKey));
-        if (request.forgejoCommitSha)
-          return readBundleSourceFiles(
-            await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha)
-          );
-        throw new Error(`publish request ${request.id} has neither a bundle nor a commit`);
-      },
+      readSourceFiles: async () => readBundleSourceFiles(await readRequestBundle(request)),
     });
   }
   // The app's review holds: read from the primary, and again under the app lock by claimApprove.
@@ -5567,16 +5566,7 @@ async function approveRequestUnderClaim(
   // commit — the pipeline injects its own recipe + ignores tenant copies, so
   // committing them to the build-source repo is inert + misleading (audit
   // A8/BUILD-1 Phase 2).
-  let bundleBuffer: Buffer;
-  if (request.bundleKey) {
-    bundleBuffer = await fetchBundleBuffer(request.bundleKey);
-  } else if (request.forgejoCommitSha) {
-    bundleBuffer = await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
-  } else {
-    throw new Error(
-      `publish request ${request.id} has neither a bundle nor a forgejo commit to approve`
-    );
-  }
+  const bundleBuffer = await readRequestBundle(request);
   const files = (await extractBundleFilesFromBuffer(bundleBuffer)).filter(
     (f) => !isPlatformOwnedPath(f.path)
   );
@@ -8215,7 +8205,7 @@ export async function getPublishRequestScreenshots(opts: {
   const { dbRead } = await import('~/server/db/client');
   const row = await dbRead.appBlockPublishRequest.findUnique({
     where: { id: opts.publishRequestId },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!row) throw new Error(`publish request ${opts.publishRequestId} not found`);
   // PUSH-ORIGINATED requests (git-push webhook) carry an empty bundleKey — the
@@ -8224,9 +8214,7 @@ export async function getPublishRequestScreenshots(opts: {
   // GetObject with an empty Key, which throws "Empty value provided for input
   // HTTP label: Key". A row with neither pointer is unexpected → no screenshots.
   if (!row.bundleKey && !row.forgejoCommitSha) return [];
-  const bundleBuffer = row.bundleKey
-    ? await fetchBundleBuffer(row.bundleKey)
-    : await reconstructBundleFromForgejo(row.slug, row.forgejoCommitSha as string);
+  const bundleBuffer = await readRequestBundle(row);
   const screenshots = await extractScreenshots(bundleBuffer);
   return screenshots.map((s) => ({
     index: s.index,
@@ -8265,14 +8253,11 @@ export async function getPreviousApprovedFiles(
       ...(excludePublishRequestId ? { NOT: { id: excludePublishRequestId } } : {}),
     },
     orderBy: { reviewedAt: 'desc' },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!prior) return null;
   if (!prior.bundleKey && !prior.forgejoCommitSha) return null;
-  const bundleBuffer = prior.bundleKey
-    ? await fetchBundleBuffer(prior.bundleKey)
-    : await reconstructBundleFromForgejo(prior.slug, prior.forgejoCommitSha as string);
-  return extractBundleFilesFromBuffer(bundleBuffer);
+  return extractBundleFilesFromBuffer(await readRequestBundle(prior));
 }
 
 /**
@@ -8331,14 +8316,14 @@ export async function loadPendingBundle(publishRequestId: string): Promise<Pendi
   const { dbRead } = await import('~/server/db/client');
   const row = await dbRead.appBlockPublishRequest.findUnique({
     where: { id: publishRequestId },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!row) throw new Error(`publish request ${publishRequestId} not found`);
   if (!row.bundleKey && !row.forgejoCommitSha) return { slug: row.slug, files: null };
-  const bundleBuffer = row.bundleKey
-    ? await fetchBundleBuffer(row.bundleKey)
-    : await reconstructBundleFromForgejo(row.slug, row.forgejoCommitSha as string);
-  return { slug: row.slug, files: await extractBundleFilesFromBuffer(bundleBuffer) };
+  return {
+    slug: row.slug,
+    files: await extractBundleFilesFromBuffer(await readRequestBundle(row)),
+  };
 }
 
 export type RejectRequestParams = {

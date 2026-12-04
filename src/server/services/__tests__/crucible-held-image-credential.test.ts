@@ -45,6 +45,10 @@ const image = (id: number, needsReview: string | null) => ({
   ingestion: 'Scanned',
   needsReview,
   tosViolation: false,
+  blockedFor: null,
+  minor: false,
+  acceptableMinor: false,
+  poi: false,
 });
 
 const crucible = (heroReview: string | null, over: Record<string, unknown> = {}) => ({
@@ -150,6 +154,37 @@ describe("the host's held cover on their active crucibles", () => {
   it.each(['csam', 'minor'])('is served on a session, not on an app token (%s)', async (hold) => {
     expect(await coverFor(hold, false)).toBe('url-10');
     expect(await coverFor(hold, true)).toBeNull();
+  });
+});
+
+describe('an unlisted cover on the active crucibles of an entrant', () => {
+  const ENTRANT_ID = 777;
+  const coverFor = async (viewer: number, isModerator: boolean, poi: boolean) => {
+    dbMock.dbRead.crucibleEntry.findMany.mockResolvedValue([
+      {
+        id: 1,
+        position: 1,
+        crucibleId: CRUCIBLE_ID,
+        crucible: {
+          ...crucible(null),
+          image: { ...image(10, null), poi },
+          _count: { entries: 1 },
+        },
+      },
+    ] as never);
+    const [active] = await caller(viewer, isModerator, false).getUserActiveCrucibles({});
+    return active?.imageUrl;
+  };
+
+  // The by-id read withholds this cover from the same viewer (crucibleForViewer).
+  it('is withheld from an entrant, as on the crucible page', async () => {
+    expect(await coverFor(ENTRANT_ID, false, true)).toBeNull();
+    expect(await coverFor(ENTRANT_ID, false, false)).toBe('url-10');
+  });
+
+  it('is served to its owner and to moderators', async () => {
+    expect(await coverFor(HOST_ID, false, true)).toBe('url-10');
+    expect(await coverFor(MODERATOR_ID, true, true)).toBe('url-10');
   });
 });
 

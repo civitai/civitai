@@ -1271,7 +1271,11 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         music: !!ctx.features?.music,
         ownerReviewedBlocks: ownerBlockedMedia,
         seesReportListed: seesReportListed(ctx),
-        metricsGuard: { mode: ctx.ssr ? 'ssr' : 'fill', anonymous: !ctx.user },
+        metricsGuard: {
+          mode: ctx.ssr ? 'ssr' : 'fill',
+          anonymous: !ctx.user,
+          pageClientRead: !ctx.ssr,
+        },
       }),
       // The hat the image detail draws when it is opened on its own, with no feed to seed it.
       // Safe per viewer only while image.get caches nothing per URL.
@@ -1418,16 +1422,23 @@ export const getImageResourcesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    const { resources, visibleSignedOut } = await getImageResources({
+    const { resources, visibleSignedOut, variesBySignIn } = await getImageResources({
       ...input,
       viewer: ctx.user,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      features: ctx.features,
     });
     // The edge cache replays this body to every caller of the URL, signed in or not, so an image
     // only its owner or a moderator may open stays out of it. So does a .com face, which makes the
-    // name depend on the viewer.
-    if (ctx.cache && (!visibleSignedOut || resources.some((resource) => resource.sfwName != null)))
+    // name depend on the viewer, and any answer while `generationDataRequiresLogin` is on, which
+    // a signed-out caller is refused.
+    if (
+      ctx.cache &&
+      (!visibleSignedOut ||
+        variesBySignIn ||
+        resources.some((resource) => resource.sfwName != null))
+    )
       ctx.cache.skip = true;
     const showSfwFace = showsSfwFace(getRequestBrowsingLevel(ctx));
     return resources.map(({ sfwName, modelName, ...resource }) => ({
