@@ -18,6 +18,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
@@ -145,7 +146,7 @@ func (d *storylinePostsDB) route() testkit.Route {
 }
 
 // storylinePostsServer is a server with the route on over the fixture's replica rows and hash, the
-// `storylines` flag on for every viewer and `kysely-hot-reads-8` known to be on.
+// `storylines` flag on for every viewer.
 func storylinePostsServer(t *testing.T, reg *prometheus.Registry, fx storylinePostsFixture) (*Server, *testkit.Redis, *proxyRecorder, *storylinePostsDB) {
 	t.Helper()
 	rdb := testkit.NewRedis()
@@ -172,7 +173,6 @@ func storylinePostsServer(t *testing.T, reg *prometheus.Registry, fx storylinePo
 		StorylinePosts: &storylineposts.Deps{
 			Replica: &testkit.DB{Routes: []testkit.Route{db.route()}},
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: rdb},
-			Kysely:  func() bool { return true },
 		},
 		StorylinesReader: &stubUserFlag{on: true},
 	}
@@ -203,8 +203,8 @@ func (fx storylinePostsFixture) viewer() *auth.SessionUser {
 
 // The public route answers what Node answers, byte for byte, at the fixture's instant, after sending
 // exactly Node's statements (text and arguments, each once): superjson, and devalue for a web client
-// that can read it, neither with a Cache-Control (a session's answer). Nothing is proxied and the cache
-// is never written.
+// that can read it, both with the private Cache-Control (a session's answer). Nothing is proxied and the
+// cache is never written.
 func TestStorylinePostsGolden(t *testing.T) {
 	defer clock.Reset()
 	for _, fx := range loadStorylinePostsFixtures(t) {
@@ -236,8 +236,8 @@ func TestStorylinePostsGolden(t *testing.T) {
 				if string(body) != f.want {
 					t.Errorf("%s body:\n got %s\nwant %s", f.name, body, f.want)
 				}
-				if cc := w.Header().Get("Cache-Control"); f.name == "superjson" && cc != "" {
-					t.Errorf("%s: Cache-Control %q, want none (a session's answer)", f.name, cc)
+				if cc := w.Header().Get("Cache-Control"); cc != apipolicy.PrivateCacheControl() {
+					t.Errorf("%s: Cache-Control %q, want the private %q", f.name, cc, apipolicy.PrivateCacheControl())
 				}
 				if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
 					t.Errorf("%s: served by %q, proxied %d times; want go and 0", f.name, w.Header().Get(ServedByHeader), up.calls)

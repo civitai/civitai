@@ -398,6 +398,30 @@ func TestServeExcludedUsers(t *testing.T) {
 	}
 }
 
+// A storyline whose owner is banned, or deleted, is hidden on that alone (chapter 1 by someone else,
+// visible; the owner neither blocked nor hidden); the control beside it is shown.
+func TestServeOwnerBannedOrDeleted(t *testing.T) {
+	banned := story(2, 9002, "Owner banned")
+	banned[8] = published
+	deleted := story(3, 9003, "Owner deleted")
+	deleted[9] = published
+	w := world{
+		chapters:   [][]any{{11, 10, 1, nil, 1}, {21, 20, 1, nil, 2}, {31, 30, 1, nil, 3}},
+		storylines: [][]any{story(1, 9001, "Control"), banned, deleted},
+		roots:      [][]any{{100, 100, nil, 1}, {200, 200, nil, 2}, {300, 300, nil, 3}},
+		posts:      [][]any{pg(10, 1), pg(20, 1), pg(30, 1), pg(100, 9100), pg(200, 9100), pg(300, 9100)},
+	}
+	got, sent, err := serve(t, w, &prefs{}, []int{10, 20, 30})
+	if want := `{"json":{"10":{"chapterId":11,"depth":1,"storylineId":1,"title":"Control"}}}`; err != nil || got != want {
+		t.Errorf("%s (%v), want %s", got, err, want)
+	}
+	for _, name := range sent {
+		if name == "participating" {
+			t.Errorf("participation statement sent; every chapter 1 is visible")
+		}
+	}
+}
+
 // The participation statement names, once each in chapter order, the storylines the viewer does not own
 // whose chapter 1 hides them, and only when there is one; its answer is what lets a hidden one through.
 func TestServeParticipating(t *testing.T) {

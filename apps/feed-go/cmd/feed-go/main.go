@@ -399,37 +399,6 @@ func remixHostsWriter(cfg *config.Config, cache redis.UniversalClient) redis.Uni
 	return cache
 }
 
-// storylinePostsKyselySwitch reads server.StorylinePostsKyselyFlag (the Node app's kysely-hot-reads-8,
-// a global flag) in the background (every flipt.RefreshInterval, until ctx ends) for
-// storyline.getForPosts: only while it is known to be on does Node read the chapters with the
-// statements the route sends. Nil (On always false: every request handed back) without
-// FEED_GO_SERVE_STORYLINE_POSTS or FLIPT_URL. A failed read keeps the last good value for up to
-// flipt.DefaultMaxStale, then reads off; failures are logged at most once a minute, the staleness once
-// per outage.
-func storylinePostsKyselySwitch(ctx context.Context, cfg *config.Config, log *slog.Logger) (*flipt.Switch, error) {
-	if !cfg.ServeStorylinePosts || cfg.FliptURL == "" {
-		return nil, nil
-	}
-	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
-	if err != nil {
-		return nil, err
-	}
-	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, server.StorylinePostsKyselyFlag) })
-	var lastLog time.Time
-	sw.OnError = func(err error) {
-		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
-			lastLog = now
-			log.Warn("flag read failed; the last good value holds", "flag", server.StorylinePostsKyselyFlag, "err", err)
-		}
-	}
-	sw.OnStale = func(age time.Duration) {
-		log.Error("flag unread past its staleness bound; storyline.getForPosts hands back", "flag", server.StorylinePostsKyselyFlag,
-			"since_last_good", age.Round(time.Second).String())
-	}
-	sw.Start(ctx)
-	return sw, nil
-}
-
 // flagReader reads one per-viewer Flipt flag from FLIPT_URL (nil without it). Answers are cached per
 // viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
 func flagReader(cfg *config.Config, key string) (server.UserFlagReader, error) {
@@ -1191,10 +1160,6 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	storylineKysely, err := storylinePostsKyselySwitch(ctx, cfg, log)
-	if err != nil {
-		return err
-	}
 	srv := &server.Server{
 		Version:          version,
 		Resolver:         resolver,
@@ -1251,13 +1216,11 @@ func run(log *slog.Logger) error {
 		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
 		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
 		ServeUserCreator: cfg.ServeUserCreator,
-		// storyline.getForPosts reads the replica with Node's Kysely statements (while kysely-hot-reads-8
-		// is known to be on) and the viewer's hidden-preferences hash; it writes nothing. Its `storylines`
-		// flag is StorylinesReader.
+		// storyline.getForPosts reads the replica with Node's Kysely statements and the viewer's
+		// hidden-preferences hash; it writes nothing. Its `storylines` flag is StorylinesReader.
 		StorylinePosts: &storylineposts.Deps{
 			Replica: pool,
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
-			Kysely:  storylineKysely.On,
 		},
 		ServeStorylinePosts: cfg.ServeStorylinePosts,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
@@ -1530,7 +1493,7 @@ func run(log *slog.Logger) error {
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator)
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
-		"kysely_flag_read", storylineKysely != nil, "storylines_flag_read", storylinesFlag != nil)
+		"storylines_flag_read", storylinesFlag != nil)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

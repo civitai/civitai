@@ -77,10 +77,6 @@ type Deps struct {
 	Replica Querier
 	// Hidden reads the viewer's excluded users (nil: every request that needs them is handed back).
 	Hidden HiddenPrefs
-	// Kysely reports whether the Node app's `kysely-hot-reads-8` flag is known to be on, so Node reads
-	// the chapters with the Kysely statements this package sends (flipt.Switch.On; nil: never). The
-	// route hands the request back otherwise.
-	Kysely func() bool
 }
 
 // Input is a parsed getStorylinesForPostsSchema input.

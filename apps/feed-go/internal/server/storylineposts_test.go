@@ -57,8 +57,8 @@ func TestStorylinePostsOffAndUnconfigured(t *testing.T) {
 
 // The viewers and states not answered here are handed back before any statement or cache read: signed
 // out, a verified crawler, a banned session, an API key's user, a moderator, the `storylines` flag off,
-// unreadable or not wired, `kysely-hot-reads-8` not known to be on (or not wired), and no level sent
-// where nothing caps it from a session whose saved level is unreadable. A level sent, or a capped
+// unreadable or not wired, and no level sent where nothing caps it from a session whose saved level is
+// unreadable. A level sent, or a capped
 // domain, does not read the saved level.
 func TestStorylinePostsViewerHandBacks(t *testing.T) {
 	fx := storylinePostsCase(t, "visible-ordered")
@@ -81,8 +81,6 @@ func TestStorylinePostsViewerHandBacks(t *testing.T) {
 		{"flag off", "", "", fx.viewer(), nil, func(s *Server) { s.StorylinesReader = &stubUserFlag{on: false} }, ReasonStorylinePostsFlagOff},
 		{"flag unreadable", "", "", fx.viewer(), nil, func(s *Server) { s.StorylinesReader = &stubUserFlag{err: errors.New("flipt down")} }, ReasonStorylinePostsFlagUnknown},
 		{"flag not wired", "", "", fx.viewer(), nil, func(s *Server) { s.StorylinesReader = nil }, ReasonStorylinePostsFlagUnknown},
-		{"kysely off", "", "", fx.viewer(), nil, func(s *Server) { s.StorylinePosts.Kysely = func() bool { return false } }, ReasonStorylinePostsKyselyOff},
-		{"kysely not wired", "", "", fx.viewer(), nil, func(s *Server) { s.StorylinePosts.Kysely = nil }, ReasonStorylinePostsKyselyOff},
 		{"saved level unreadable", "", absent, unread, nil, nil, ReasonStorylinePostsLevelPrefsUnread},
 		{"saved level unreadable, level sent", "", "", unread, nil, nil, ""},
 		{"saved level unreadable, capped domain", "green.example.test", absent, unread, nil, nil, ""},

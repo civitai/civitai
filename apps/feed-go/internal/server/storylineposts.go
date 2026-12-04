@@ -32,18 +32,10 @@ const (
 	// ReasonStorylinePostsFlagUnknown: the `storylines` flag could not be read (no Flipt configured, or a
 	// failed read): Node evaluates it, falling back to its static availability when Flipt is down.
 	ReasonStorylinePostsFlagUnknown = "storyline-posts-flag-unknown"
-	// ReasonStorylinePostsKyselyOff: the Node app's `kysely-hot-reads-8` flag is not known to be on (off,
-	// never read, or unread past its staleness bound), so Node may read the chapters with Prisma, whose
-	// statements this port does not send.
-	ReasonStorylinePostsKyselyOff = "storyline-posts-kysely-off"
 	// ReasonStorylinePostsLevelPrefsUnread: no `browsingLevel` where nothing caps it, from a session whose
 	// saved preference holds a value of another kind (auth.SessionUser.BrowsingPrefsUnread).
 	ReasonStorylinePostsLevelPrefsUnread = "storyline-posts-level-prefs-unread"
 )
-
-// StorylinePostsKyselyFlag is the Flipt key of the Node app's FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_8, read
-// globally (isFlipt without an entity: `global`, no context).
-const StorylinePostsKyselyFlag = "kysely-hot-reads-8"
 
 // errStorylinePostsOff is the `storyline-posts-off` fallback: the public route with the switch off.
 var errStorylinePostsOff = fallback.New("storyline-posts-off")
@@ -69,15 +61,16 @@ func (s *Server) ServeStorylinePostsHTTP(w http.ResponseWriter, r *http.Request)
 //
 // Served: a signed-in session that is not a moderator, an API key's user or banned, for whom the
 // `storylines` flag is on (read per viewer from Flipt with the entity id and context Node's flags use,
-// as remixStorylines reads it), while `kysely-hot-reads-8` is known to be on. Handed back by name:
+// as remixStorylines reads it). Handed back by name:
 // `verified-bot`, ReasonStorylinePostsSignedOut, `storyline-posts-banned`, `storyline-posts-api-key`,
 // `storyline-posts-moderator` (the moderator's view is not modelled), ReasonStorylinePostsFlagOff,
-// ReasonStorylinePostsFlagUnknown, ReasonStorylinePostsKyselyOff, ReasonStorylinePostsLevelPrefsUnread,
+// ReasonStorylinePostsFlagUnknown, ReasonStorylinePostsLevelPrefsUnread,
 // and storylineposts.ParseInput's and storylineposts.Serve's. The X-Feed-Go-No-Handback header changes
 // none of these.
 //
 // Cache policy is createContext's: nothing in this procedure's chain changes it, so a session's answer
-// carries none (devalue for a web client that reads it, else superjson).
+// carries the private Cache-Control (apipolicy.PrivateCacheControl), devalue for a web client that
+// reads it, else superjson.
 func (s *Server) computeStorylinePosts(ctx context.Context, r *http.Request) (*computed, error) {
 	d := s.StorylinePosts
 	if d == nil || d.Replica == nil || s.Resolver == nil {
@@ -113,9 +106,6 @@ func (s *Server) computeStorylinePosts(ctx context.Context, r *http.Request) (*c
 	}
 	if err := s.storylinesOn(ctx, user); err != nil {
 		return nil, err
-	}
-	if d.Kysely == nil || !d.Kysely() {
-		return nil, fallback.New(ReasonStorylinePostsKyselyOff)
 	}
 	level, err := s.storylinePostsLevel(r, in, user)
 	if err != nil {

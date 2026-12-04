@@ -344,13 +344,14 @@ const fixtures = [
   },
   {
     // Every reason a chapter is left out but the levels: a removed chapter, a taken-down post, a banned
-    // post author, a missing post, a storyline taken down, its owner deleted, blocked by the viewer,
-    // blocking the viewer, hidden by the viewer, a storyline with no chapter 1, and one gone between
-    // statements. Post 710 is the control that is shown.
+    // post author, a missing post, a storyline taken down, its owner deleted, its owner banned (chapter
+    // 1 by someone else, so only the owner's ban hides it), blocked by the viewer, blocking the viewer,
+    // hidden by the viewer, a storyline with no chapter 1, and one gone between statements. Post 710 is
+    // the control that is shown.
     name: 'removed-and-hidden',
     host: 'blue',
     input: {
-      postIds: [701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712],
+      postIds: [701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713],
       browsingLevel: ALL,
     },
     viewer: viewer({ hidden: [9105], blockedBy: [9107], blocked: [9104] }),
@@ -367,6 +368,7 @@ const fixtures = [
       ch(7010, 710, 2, 71),
       ch(7011, 711, 1, 77),
       ch(7012, 712, 1, 78),
+      ch(7013, 713, 1, 79),
     ],
     storylines: [
       sl(71, 9101, 'Seventy-one', XXX),
@@ -376,6 +378,7 @@ const fixtures = [
       sl(75, 9105, 'Owner hidden', XXX),
       sl(76, 9106, 'No chapter one', XXX),
       sl(77, 9107, 'Owner blocks viewer', XXX),
+      sl(79, 9109, 'Owner banned', XXX, { ownerBannedAt: '2026-11-25T00:00:00.000Z' }),
     ],
     roots: [
       rt(7100, 7100, 71),
@@ -385,6 +388,7 @@ const fixtures = [
       rt(7500, 7500, 75),
       rt(7700, 7700, 77),
       rt(7800, 7800, 78),
+      rt(7900, 7900, 79),
     ],
     posts: [
       po(701, PG, 9201),
@@ -398,6 +402,7 @@ const fixtures = [
       po(710, PG, 9201),
       po(711, PG, 9201),
       po(712, PG, 9201),
+      po(713, PG, 9201),
       po(7100, PG, 9101),
       po(7200, PG, 9102),
       po(7300, PG, 9103),
@@ -405,6 +410,7 @@ const fixtures = [
       po(7500, PG, 9105),
       po(7700, PG, 9107),
       po(7800, PG, 9108),
+      po(7900, PG, 9110),
     ],
   },
   {

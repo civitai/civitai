@@ -7098,13 +7098,16 @@ Known divergences, none in the body, each accepted:
 ## 28. `storyline.getForPosts` (tRPC; served only behind `FEED_GO_SERVE_STORYLINE_POSTS`, default off)
 
 The storyline pill on post cards, the post page's chapter card and image detail's text slides: which of a
-page of posts are chapters of a storyline the viewer may open. The web client asks one post per call
-(`useStorylineForPost`) with the viewer's browsing level, plus 100-post chunks of the viewer's own posts
-when continuing a storyline. On the 2026-12-03 tRPC Pyroscope ranking it was 1.70% of the pool's
+page of posts are chapters of a storyline the viewer may open. Most calls come from image feeds:
+`ImagesProvider` wraps every feed in `StorylineBatchProvider`, which asks for each loaded page's post
+ids in chunks of up to `STORYLINE_POSTS_CHUNK` = 100 (mostly other users' posts), with the viewer's
+browsing level. The rest are one post per call (`useStorylineForPost`: the entry chip, the post page,
+image detail) and 100-post chunks of the viewer's own posts when continuing a storyline. On the 2026-12-03 tRPC Pyroscope ranking it was 1.70% of the pool's
 active-JS CPU (~103 calls/s, ~0.45 ms CPU per call); on 2026-12-04 (one hour,
 `civitai_app_trpc_caller_calls_total`) 87 calls/s, 76 of them from sessions and 11 signed out. Its Node
-CPU is the tRPC chain, the flag reads, one Kysely statement (more only when a post is a chapter) and the
-viewer's excluded-users read, which Node runs on every call whether a chapter needs it or not. It
+CPU is the tRPC chain, the flag reads, the chapter statements (one when no post is a chapter, four
+otherwise, plus the participation statement when a chapter 1 hides its storyline), the row handling,
+and the viewer's excluded-users read, which Node runs on every call whether a chapter needs it or not. It
 writes nothing. No shadow: parity is pinned by fixtures the running Node service is checked against
 (§28.4).
 
@@ -7123,7 +7126,7 @@ cap); `storylineReaderLevel` gives a signed-in caller who sent none their saved 
 2. concurrently, the chapters (`isFlipt('kysely-hot-reads-8')`: on, `readStorylineChaptersForPostsViaKysely`,
    `src/server/services/hot-reads-8.reads.ts`: the chapters of the posts, then the storylines with their
    owners alongside their chapter 1s, then every post those chapters name with its author; off, the
-   Prisma `findMany` twin) and `getViewerExcludedIds` (the hidden users, and a block either way, bounded
+   Prisma `findMany` twin, whose value `hot-reads-8.kysely-parity.test.ts` pins to the Kysely one) and `getViewerExcludedIds` (the hidden users, and a block either way, bounded
    to `MAX_EXCLUDED_USER_IDS`, from the viewer's hidden-preferences hash, filled from the database on a
    miss);
 3. `getParticipatingStorylineIds`: for the storylines the viewer does not own whose chapter 1 hides them
@@ -7145,13 +7148,17 @@ integer-key order). createContext's cache policy applies (nothing in the chain c
 Served (`internal/storylineposts`, `computeStorylinePosts`): an unbatched GET with `{ postIds,
 browsingLevel? }` from a signed-in session that is not a moderator, an API key's user or banned, for
 whom the `storylines` flag is on (read per viewer from Flipt with the entity id and context Node's flags
-use, `fliptuser`, as §22 reads it), while `kysely-hot-reads-8` is known to be on (a global flag read in
-the background every 5 s, `flipt.Switch`: the statements sent are the Kysely ones, so a Prisma read is
-never claimed). The level is the router's (`storylineposts.ReaderLevel`). The four Kysely statements
-and the participation statement are Node's text and arguments, on the replica; the viewer's hidden and
-blocked users are read from the hidden-preferences hash only when a chapter's answer depends on them (a
-chapter with its post, not removed, in a storyline the viewer does not own), so a call naming no
-chapter is one statement and no cache read. The answer is written in Node's key order, as superjson, or
+use, `fliptuser`, as §22 reads it). The level is the router's (`storylineposts.ReaderLevel`). The four
+Kysely statements and the participation statement are Node's text and arguments, on the replica. They
+are sent whichever chapter reader Node uses (`kysely-hot-reads-8` is not read here): the two readers
+return the same value (`StorylineChapter.postId` is unique, chapter 1 is unique per storyline, and
+`hot-reads-8.kysely-parity.test.ts` pins the Kysely twin to Prisma's payload against a real database),
+so only the statement text differs, never the answer, and a gate on the flag would hand back every call
+once the flag is retired (a key Flipt no longer has reads off). The viewer's hidden and blocked users
+are read from the hidden-preferences hash only when a chapter's answer depends on them (a chapter with
+its post, not removed, in a storyline the viewer does not own). A call naming no chapter is one
+statement and no cache read, but feed calls carry up to 100 posts of a page, so how many name a chapter
+is not known (§28.4). The answer is written in Node's key order, as superjson, or
 devalue for a web client that reads it. Chapter 1's publication is judged at the request's instant
 (`clock.Now`).
 
@@ -7166,7 +7173,6 @@ devalue for a web client that reads it. Chapter 1's publication is judged at the
 | `storyline-posts-banned`, `storyline-posts-api-key`, `storyline-posts-moderator` | viewers this port does not answer (a moderator's view skips the checks above and keeps Blocked) |
 | `storyline-posts-flag-off` | `storylines` off for the viewer: Node's FORBIDDEN, not written here |
 | `storyline-posts-flag-unknown` | the flag could not be read (no `FLIPT_URL`, a failed read): Node falls back to its static availability |
-| `storyline-posts-kysely-off` | `kysely-hot-reads-8` not known to be on (off, never read, stale past 10 minutes, or no `FLIPT_URL`): Node may read with Prisma |
 | `storyline-posts-level-prefs-unread` | no level sent where nothing caps it, and the session's saved level holds a value of another kind |
 | `storyline-posts-hidden-prefs-miss`, `storyline-posts-hidden-prefs-failed` | the viewer's hidden or blocked users not cached (Node reads the database and fills the hash; never done here), or unreadable; only where the answer depends on them |
 | `storyline-posts-excluded-cap` | more than 30 000 distinct blocked ids, where Node's cap could drop some |
@@ -7178,7 +7184,7 @@ A failed statement is an error (`error` hand-back), as Node's is a 500.
 
 `FEED_GO_SERVE_STORYLINE_POSTS` (default off). Every env name of this route starts
 `FEED_GO_STORYLINE_POSTS_` or is that switch (the deletion clock's `storyline-posts` label); it has no
-other today. `kysely-hot-reads-8` is read only with the switch on and `FLIPT_URL` set. The route shares
+other today. The route shares
 the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `storyline-posts` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
 transport (Flipt `feed-go-transport-storyline-posts`) and an exact-path edge route send
@@ -7212,6 +7218,8 @@ Known divergences, each accepted:
   same divergence and why it holds for this flag: segment-scoped to all users as of 2026-12-04);
 - chapter 1's publication is judged at this service's instant, Node's at its own: a chapter 1 published
   within clock skew of the request can differ;
+- the chapter statements are always the Kysely ones: while `kysely-hot-reads-8` is off Node sends
+  Prisma's instead, with the same answer (§28.2);
 - the gap every Go-served tRPC route has (§9): `responseMeta`'s per-caller headers and the
   `next.config.mjs` headers are not sent, and the client version is not read;
 - `feed_go_requests_total{feed_endpoint="storyline-posts"}` counts the calls served here; Node's own
@@ -7219,4 +7227,5 @@ Known divergences, each accepted:
 
 Not measured before this change (each read once the route serves a canary share, from the fallback
 ledger by reason): the share of calls that name a chapter (only those read the hash and send more than
-one statement), and the hash's miss rate on those calls.
+one statement; a feed chunk of up to 100 posts names one far more often than a single-post call), and
+the hash's miss rate on those calls.
