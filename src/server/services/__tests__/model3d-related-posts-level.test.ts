@@ -267,6 +267,16 @@ describe('getModel3DRelatedPosts', () => {
     expect(all.find((p) => p.id === 18)).toEqual({ id: 18, cover: PG });
     expect(all.find((p) => p.id === 7)).toEqual({ id: 7, cover: null });
   });
+
+  it('gives a moderator reading without the moderator view what anyone else sees', async () => {
+    const { items } = await getModel3DRelatedPosts({
+      input: { model3dId: MODEL3D, limit: 50 },
+      user: { id: 1, isModerator: true } as never,
+      browsingLevel: publicBrowsingLevelsFlag,
+      asModerator: false,
+    });
+    expect(items.map((p) => p.id)).toEqual([13, 4, 1]);
+  });
 });
 
 describe('relatedPostsBrowsingLevel', () => {

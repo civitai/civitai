@@ -267,7 +267,7 @@ export const checkEntryEligibilityHandler = async ({
   return checkCrucibleEntryEligibility({
     ...input,
     userId: ctx.user.id,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 };
@@ -318,7 +318,7 @@ export const getJudgingProgressHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 
@@ -333,7 +333,7 @@ export const getJudgingStatusesHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 
@@ -451,7 +451,7 @@ export const getCrucibleStartingImagesHandler = async ({
   getCrucibleStartingImagesForViewer({
     ...input,
     userId: ctx.user?.id,
-    isModerator: !!ctx.user?.isModerator,
+    isModerator: actsAsModerator(ctx),
     isGreen: !!ctx.features?.isGreen,
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
@@ -480,7 +480,7 @@ export const getUserActiveCruciblesHandler = async ({ ctx }: { ctx: ProtectedCon
   return getUserActiveCrucibles({
     userId: ctx.user.id,
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
-    site: { isGreen: !!ctx.features?.isGreen, isModerator: !!ctx.user.isModerator },
+    site: { isGreen: !!ctx.features?.isGreen, isModerator: actsAsModerator(ctx) },
     asOwner: isSessionOrFullUserKey(ctx),
     asModerator: actsAsModerator(ctx),
   });
@@ -512,7 +512,7 @@ export const getJudgesCountHandler = async ({
   const count = await getCrucibleJudgesCount({
     crucibleId: input.crucibleId,
     viewer: {
-      isModerator: !!ctx.user?.isModerator,
+      isModerator: actsAsModerator(ctx),
       blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
     },
   });

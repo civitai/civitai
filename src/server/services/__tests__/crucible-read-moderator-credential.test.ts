@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { dbMock } from '~/__tests__/mocks';
+import { dbMock, redisMock } from '~/__tests__/mocks';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const {
@@ -8,6 +8,12 @@ const {
   getRequiredModelsHandler,
   getMinVotesToPlaceHandler,
   getJudgingPairHandler,
+  getCrucibleStartingImagesHandler,
+  getJudgingProgressHandler,
+  getJudgesCountHandler,
+  checkEntryEligibilityHandler,
+  getJudgingStatusesHandler,
+  getUserActiveCruciblesHandler,
 } = await import('~/server/controllers/crucible.controller');
 
 /**
@@ -26,7 +32,8 @@ const APP_TOKEN = {
 };
 type Credential = typeof SESSION | typeof APP_TOKEN;
 
-const ctx = (credential: Credential) => ({ user: MOD, features: {}, ...credential } as never);
+const ctx = (credential: Credential, features = {}) =>
+  ({ user: MOD, features, ...credential } as never);
 
 const takenDown = {
   id: 1,
@@ -85,6 +92,26 @@ describe.each([
       getRequiredModelsHandler({ input: { id: 1 } as never, ctx: ctx(credential) }),
   ],
   [
+    'crucible.getStartingImages',
+    (credential: Credential) =>
+      getCrucibleStartingImagesHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }),
+  ],
+  [
+    'crucible.getJudgingProgress',
+    (credential: Credential) =>
+      getJudgingProgressHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }),
+  ],
+  [
+    'crucible.getJudgesCount',
+    (credential: Credential) =>
+      getJudgesCountHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }),
+  ],
+  [
+    'crucible.checkEntryEligibility',
+    (credential: Credential) =>
+      checkEntryEligibilityHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }),
+  ],
+  [
     'crucible.getMinVotesToPlace',
     (credential: Credential) =>
       getMinVotesToPlaceHandler({ input: { id: 1 } as never, ctx: ctx(credential) }),
@@ -109,5 +136,73 @@ describe('crucible.getJudgingPair on a taken-down crucible, for a moderator', ()
 
   it('is not found on an app token', async () => {
     expect(await read(APP_TOKEN)).toBe('not found');
+  });
+});
+
+/** Mature, so the green site hides it from anyone but its host and a moderator. */
+const offGreen = {
+  ...takenDown,
+  takenDownAt: null,
+  nsfwLevel: 32,
+  image: {
+    url: 'cover',
+    userId: takenDown.userId,
+    modelRestricted: false,
+    ingestion: 'Scanned',
+    nsfwLevel: 1,
+    needsReview: null,
+    tosViolation: false,
+  },
+};
+const GREEN = { isGreen: true };
+
+describe('crucible.getJudgingStatuses on green, for a moderator', () => {
+  const counted = async (credential: Credential) => {
+    dbMock.dbRead.crucible.findMany.mockResolvedValue([offGreen] as never);
+    redisMock.sysRedis.hGetAll.mockClear();
+    await getJudgingStatusesHandler({
+      input: { crucibleIds: [1] } as never,
+      ctx: ctx(credential, GREEN),
+    });
+    return redisMock.sysRedis.hGetAll.mock.calls.length;
+  };
+
+  it('counts a mature crucible on a session', async () => {
+    expect(await counted(SESSION)).toBe(1);
+  });
+
+  it('leaves it out on an app token', async () => {
+    expect(await counted(APP_TOKEN)).toBe(0);
+  });
+});
+
+describe('crucible.getUserActiveCrucibles on green, for a moderator', () => {
+  const ids = async (credential: Credential) => {
+    dbMock.dbRead.crucibleEntry.findMany.mockResolvedValue([
+      {
+        id: 5,
+        position: null,
+        crucibleId: 1,
+        crucible: {
+          ...offGreen,
+          name: 'c',
+          entryFee: 0,
+          seededPrizePool: 0,
+          endAt: null,
+          _count: { entries: 1 },
+        },
+      },
+    ] as never);
+    dbMock.dbRead.crucibleEntry.groupBy.mockResolvedValue([] as never);
+    const active = await getUserActiveCruciblesHandler({ ctx: ctx(credential, GREEN) });
+    return active.map(({ id }) => id);
+  };
+
+  it('lists a mature crucible on a session', async () => {
+    expect(await ids(SESSION)).toEqual([1]);
+  });
+
+  it('leaves it out on an app token', async () => {
+    expect(await ids(APP_TOKEN)).toEqual([]);
   });
 });
