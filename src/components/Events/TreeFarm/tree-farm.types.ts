@@ -83,7 +83,7 @@ export type TreeFarmLeaderboard = {
     rank: number;
     count: number;
     user: NonNullable<UserAvatarProps['user']> | null;
-    /** The ornament they picked to show off; null with no pick. */
+    /** The ornament they picked to show off, while they hold it and it may be shown; else null. */
     ornament: { cosmeticId: number; name: string; url: string } | null;
   }[];
   updatedAt: Date | null;

@@ -491,17 +491,27 @@ export type TreeFarmShowcaseOrnament = { cosmeticId: number; name: string; url: 
  * hat there is no default.
  */
 export async function getShowcaseOrnaments(userIds: number[]) {
-  const shown = new Map<number, TreeFarmShowcaseOrnament>();
-  if (!userIds.length) return shown;
-  const picks = await dbRead.$queryRaw<{ userId: number; cosmeticId: number }[]>(
-    showcasePicksSql(userIds)
-  );
-  if (!picks.length) return shown;
+  if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
+  const picks = await dbRead.$queryRaw<ShowcasePick[]>(showcasePicksSql(userIds));
+  if (!picks.length) return new Map<number, TreeFarmShowcaseOrnament>();
   const ids = [...new Set(picks.map((p) => p.cosmeticId))];
   const [cosmetics, withheld] = await Promise.all([
     cosmeticCache.fetch(ids, { bypassLocal: true }),
     getWithheldCosmeticIds(ids),
   ]);
+  return shownOrnaments(picks, cosmetics, withheld);
+}
+
+type ShowcasePick = { userId: number; cosmeticId: number };
+type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
+
+/** The picks that may show: not withheld, not rated off the trees, and with art to draw. */
+export function shownOrnaments(
+  picks: ShowcasePick[],
+  cosmetics: Record<number, OrnamentLookup | undefined>,
+  withheld: Set<number>
+) {
+  const shown = new Map<number, TreeFarmShowcaseOrnament>();
   for (const { userId, cosmeticId } of picks) {
     const cosmetic = cosmetics[cosmeticId];
     const url = (cosmetic?.data as { url?: unknown } | null)?.url;
