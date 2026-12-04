@@ -40,7 +40,8 @@ export function passDecorationsThroughControlStrip(container: HTMLElement) {
 /**
  * Keeps `passDecorationsThroughControlStrip` current for the element in `ref`: when it or its
  * contents resize or change, and (rAF-throttled) as the pointer moves, which catches a sticker
- * that moved on its own track. Touch has no hover, so the layout passes are what cover a tap.
+ * that moved on its own track. Touch has no hover, so pointerdown (capture) and the layout
+ * observers cover a tap.
  */
 export function useVideoControlStrip(ref: RefObject<HTMLElement | null>, mounted = true) {
   // `mounted`: false while the caller renders nothing, so the effect re-runs once `ref` is attached.

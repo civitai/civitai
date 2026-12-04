@@ -96,6 +96,17 @@ describe('decorations over a video control strip', () => {
     expect(underHat()).toBe(document.querySelector('[data-testid="video"]'));
   });
 
+  test('a hat the video moves away from is clickable again on the next pointer move', async () => {
+    await show({ guarded: true, videoBottomBelowHat: 10 });
+    const hit = document.querySelector<HTMLElement>(`[${DECORATION_HIT_ATTR}]`)!;
+    const video = document.querySelector<HTMLElement>('[data-testid="video"]')!;
+    expect(underHat()).toBe(video);
+    video.style.top = `${parseFloat(video.style.top) - 200}px`;
+    video.parentElement!.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    await settle();
+    expect(underHat()).toBe(hit);
+  });
+
   test('a hat above the strip stays clickable', async () => {
     await show({ guarded: true, videoBottomBelowHat: VIDEO_CONTROL_STRIP_PX + 80 });
     expect(underHat()).toBe(document.querySelector(`[${DECORATION_HIT_ATTR}]`));
