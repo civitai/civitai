@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
 import { componentFileTypes } from '~/server/common/constants';
-import { EntityAccessPermission } from '~/server/common/enums';
+import { EntityAccessPermission, UploadType } from '~/server/common/enums';
 import type { BaseFileSchema, GetFilesByEntitySchema } from '~/server/schema/file.schema';
 import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.service';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
@@ -205,6 +205,14 @@ export const getFileWithPermission = async ({
   if (!file) return null;
 
   const viewer = { id: ownerViewerId(userId, ownerView), isModerator };
+  const awardedEntry = async (bountyId: number, entryId: number) =>
+    !!userId &&
+    (
+      await dbRead.bountyBenefactor.findUnique({
+        where: { bountyId_userId: { bountyId, userId } },
+        select: { awardedToId: true },
+      })
+    )?.awardedToId === entryId;
   const blockedBy = (ownerId: number | null) =>
     ownerId !== null &&
     getUsersBlockingViewer({ id: userId, isModerator }).then((ids) => ids.has(ownerId));
@@ -213,11 +221,18 @@ export const getFileWithPermission = async ({
     case 'BountyEntry': {
       const entry = await dbRead.bountyEntry.findUnique({
         where: { id: file.entityId },
-        select: { userId: true, bounty: { select: { availability: true, userId: true } } },
+        select: {
+          userId: true,
+          bountyId: true,
+          bounty: { select: { availability: true, userId: true } },
+        },
       });
       if (!entry) return null;
       if (!isModerator && !canViewBounty(entry.bounty, viewer)) return null;
-      if ((await blockedBy(entry.bounty.userId)) || (await blockedBy(entry.userId))) return null;
+      if (await blockedBy(entry.bounty.userId)) return null;
+      // Someone who awarded this entry keeps what they paid for, even if the entrant blocks them later.
+      if ((await blockedBy(entry.userId)) && !(await awardedEntry(entry.bountyId, file.entityId)))
+        return null;
 
       const bountyEntryFiles = await getBountyEntryFilteredFiles({
         id: file.entityId,
@@ -242,7 +257,7 @@ export const getFileWithPermission = async ({
       return download.status === 'success' ? file : null;
     }
     case 'Article': {
-      if (modelFileKeyOwner(file.url) !== undefined) return null;
+      if (modelFileKeyOwner(file.url) || (await findModelFileForKey(file.url))) return null;
       const article = await dbRead.article.findUnique({
         where: { id: file.entityId },
         select: articleReadSelect,
@@ -252,7 +267,7 @@ export const getFileWithPermission = async ({
       return (await blockedBy(article.userId)) ? null : file;
     }
     case 'Bounty': {
-      if (modelFileKeyOwner(file.url) !== undefined) return null;
+      if (modelFileKeyOwner(file.url) || (await findModelFileForKey(file.url))) return null;
       const bounty = await dbRead.bounty.findUnique({
         where: { id: file.entityId },
         select: { availability: true, userId: true },
@@ -266,11 +281,17 @@ export const getFileWithPermission = async ({
   }
 };
 
-// Where model files are uploaded: `model/<userId>/…` (`<userId>/model/…` before 2023-08), and
+// Where model weights are uploaded: `model/<userId>/…` (`<userId>/model/…` before 2023-08), and
 // `modelVersion/<versionId>/…` for a training checkpoint. Matched at any segment, so a bucket left
 // in front of the key by an unrecognised host still matches.
 const MODEL_KEY =
   /(?:^|\/)((?:model\/([1-9]\d*)|([1-9]\d*)\/model|modelVersion\/([1-9]\d*))\/[^/].*)$/;
+// Any upload, `<type>/<userId>/…` (`<userId>/<type>/…` before 2023-08): other model files (VAEs,
+// configs, training data) are uploaded as `default` like attachments are.
+const TYPES = Object.values(UploadType).join('|');
+const UPLOAD_KEY = new RegExp(
+  `(?:^|/)((?:(?:${TYPES})/([1-9]\\d*)|([1-9]\\d*)/(?:${TYPES})|modelVersion/([1-9]\\d*))/[^/].*)$`
+);
 
 /** The storage keys the delivery worker would try for `url`, as `getDownloadUrl` derives them. */
 function deliveryKeys(url: string) {
@@ -279,24 +300,25 @@ function deliveryKeys(url: string) {
 }
 
 /**
- * The key `url` names where model files live, with the user or the checkpoint's version it belongs
- * to; undefined when it names anything else.
+ * The key `url` names under `layout`, with the user or the checkpoint's version it belongs to;
+ * undefined when it names anything else.
  */
-function modelFileKeyOwner(url: string) {
+function keyOwner(url: string, layout: RegExp) {
   for (const key of deliveryKeys(url)) {
-    const match = MODEL_KEY.exec(key);
+    const match = layout.exec(key);
     if (!match) continue;
-    const [, modelKey, userId, legacyUserId, modelVersionId] = match;
+    const [, ownedKey, userId, legacyUserId, modelVersionId] = match;
     return modelVersionId
-      ? { key: modelKey, modelVersionId: Number(modelVersionId) }
-      : { key: modelKey, userId: Number(userId ?? legacyUserId) };
+      ? { key: ownedKey, modelVersionId: Number(modelVersionId) }
+      : { key: ownedKey, userId: Number(userId ?? legacyUserId) };
   }
   return undefined;
 }
+const modelFileKeyOwner = (url: string) => keyOwner(url, MODEL_KEY);
 
 /** The model file stored at the same key as `url`, looked up among the key owner's models. */
 async function findModelFileForKey(url: string) {
-  const owner = modelFileKeyOwner(url);
+  const owner = keyOwner(url, UPLOAD_KEY);
   if (!owner) return null;
   // A stored url may carry the name encoded or not, whichever form the attachment's url used.
   const lastSegment = (key: string) => key.slice(key.lastIndexOf('/') + 1);
@@ -312,7 +334,7 @@ async function findModelFileForKey(url: string) {
     },
     select: { id: true, url: true, modelVersionId: true },
   });
-  return candidates.find((f) => modelFileKeyOwner(f.url)?.key === owner.key) ?? null;
+  return candidates.find((f) => keyOwner(f.url, UPLOAD_KEY)?.key === owner.key) ?? null;
 }
 
 /** Maps ModelFileType (with spaces) to ModelFileComponentType (camelCase) */

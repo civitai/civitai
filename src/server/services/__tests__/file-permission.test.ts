@@ -86,8 +86,10 @@ beforeEach(() => {
     dbMock.dbRead.$queryRaw,
     dbMock.dbRead.bounty.findUnique,
     dbMock.dbRead.bountyEntry.findUnique,
+    dbMock.dbRead.bountyBenefactor.findUnique,
   ])
     mock.mockReset();
+  dbMock.dbRead.modelFile.findMany.mockResolvedValue([]);
   blockedBy();
   attached('Article');
 });
@@ -182,6 +184,15 @@ describe('getFileWithPermission for a bounty entry', () => {
     bountyEntry('Private');
     expect(await read({ userId: STRANGER })).toBeNull();
     expect(await read({ userId: MOD, isModerator: true })).toEqual(file('BountyEntry'));
+  });
+
+  it('keeps serving the entry to a benefactor who awarded it, after the entrant blocks them', async () => {
+    bountyEntry('Public');
+    blockedBy(ENTRANT);
+    dbMock.dbRead.bountyBenefactor.findUnique.mockResolvedValue({ awardedToId: 7 } as never);
+    expect(await read({ userId: OWNER })).toEqual(file('BountyEntry'));
+    dbMock.dbRead.bountyBenefactor.findUnique.mockResolvedValue({ awardedToId: 8 } as never);
+    expect(await read({ userId: OWNER })).toBeNull();
   });
 
   it("refuses an entry on the owner's Private bounty without the owner's view (a scoped key)", async () => {
@@ -309,6 +320,16 @@ describe('getFileWithPermission for a file stored where model files live', () =>
       { modelMode: 'TakenDown' },
       `https://civitai-modelfiles.s3.us-west-004.backblazeb2.com/${key}`
     );
+    expect(await read({ userId: STRANGER })).toBeNull();
+  });
+
+  it('finds a model file uploaded as `default`, and refuses it on an article', async () => {
+    const key = `default/${ENTRANT}/${MODEL_KEY.split('/').pop()}`;
+    const modelFileUrl = `https://civitai-modelfiles.s3.us-west-004.backblazeb2.com/${key}`;
+    entryOfModelFile(`${B2}/${key}`, { modelMode: 'TakenDown' }, modelFileUrl);
+    expect(await read({ userId: STRANGER })).toBeNull();
+    article({});
+    attached('Article', `${B2}/${key}`);
     expect(await read({ userId: STRANGER })).toBeNull();
   });
 
