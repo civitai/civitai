@@ -8,7 +8,7 @@ import { getArticleByShareToken } from '~/server/services/article-share.service'
 import { canViewArticle } from '~/server/services/article-read';
 import { assertBountyVisible } from '~/server/services/bounty-visibility';
 import { hasEntityAccess } from '~/server/services/common.service';
-import { assertCrucibleVisible } from '~/server/services/crucible.service';
+import { assertCrucibleVisible, getAllBlockedCreatorIds } from '~/server/services/crucible.service';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
@@ -21,7 +21,6 @@ import { assertPostTextVisible } from '~/server/services/post-viewer-visibility.
 import { createNotification } from '~/server/services/notification.service';
 import { postTextOwnerNoticeSql } from '~/server/notifications/comment.notifications';
 import { assertStorylineVisible } from '~/server/services/storyline.service';
-import { BlockedByUsers, BlockedUsers } from '~/server/services/user-preferences.service';
 import type { StoredCommentV3 } from '~/server/services/commentv3/write.service';
 import {
   handleLogError,
@@ -74,15 +73,6 @@ type CommentSurface = {
   trackAs?(comment: StoredCommentV3): { type: CommentType; entityId: number };
 };
 
-/** Creators who blocked the viewer and creators the viewer blocked. */
-export async function getBlockedCreatorIds(userId: number) {
-  const [blockedBy, blocked] = await Promise.all([
-    BlockedByUsers.getCached({ userId }),
-    BlockedUsers.getCached({ userId }),
-  ]);
-  return [...new Set([...blockedBy, ...blocked].map((x) => x.id))];
-}
-
 /** The storyline page's own gate, so a thread is never readable where its storyline is not. */
 export async function assertStorylineThreadVisible(storylineId: number, ctx: CommentReadContext) {
   if (!getFeatureFlags(ctx).storylines) throw throwNotFoundError('Storyline not found');
@@ -96,7 +86,7 @@ export async function assertCrucibleCommentsVisible(crucibleId: number, ctx: Com
     viewerId: user?.id,
     isModerator,
     isGreen: !!ctx.features?.isGreen,
-    blockedCreatorIds: user && !isModerator ? await getBlockedCreatorIds(user.id) : [],
+    blockedCreatorIds: await getAllBlockedCreatorIds(user && { id: user.id, isModerator }),
   });
 }
 
@@ -309,7 +299,7 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
       void (await assertImageVisibleToViewer({
         id: imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         music: !!ctx.features?.music,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,
       })),

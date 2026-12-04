@@ -36,6 +36,8 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { imageRouter } from '~/server/routers/image.router';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
+import { toggleReactionHandler } from '~/server/controllers/reaction.controller';
+import { commentSurfaces } from '~/server/services/commentv3/surfaces';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -255,5 +257,35 @@ describe('assertImageVisibleToViewer for a moderator', () => {
     expect(await modMayAct(true)).toBe(false);
     await db.exec(`DELETE FROM "Image" WHERE id = ${URL_SIBLING}`);
     expect(await modMayAct(true)).toBe(true);
+  });
+});
+
+/** `'not found'` when the image gate refuses the request, else `'past the gate'`. */
+const imageGate = (p: Promise<unknown>) =>
+  p.then(
+    () => 'past the gate',
+    (e: { code?: string }) => (e?.code === 'NOT_FOUND' ? 'not found' : 'past the gate')
+  );
+
+const modCtx = (credential: Credential) => ({ user: MOD, features: {}, ...credential } as never);
+
+describe.each([
+  [
+    'the image comment thread',
+    (credential: Credential) => commentSurfaces.image.assertVisible(IMAGE, modCtx(credential)),
+  ],
+  [
+    'an image reaction',
+    (credential: Credential) =>
+      toggleReactionHandler({
+        input: { entityType: 'image', entityId: IMAGE, reaction: 'Like' } as never,
+        ctx: modCtx(credential),
+      }),
+  ],
+])('%s on a held image, for a moderator', (_, act) => {
+  it('passes the image gate on a session, and not on an app token', async () => {
+    await db.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = ${IMAGE}`);
+    expect(await imageGate(act(SESSION))).toBe('past the gate');
+    expect(await imageGate(act(APP_TOKEN))).toBe('not found');
   });
 });

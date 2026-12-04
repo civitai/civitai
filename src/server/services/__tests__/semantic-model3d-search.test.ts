@@ -170,7 +170,8 @@ describe('semantic 3D model search', () => {
 
   it('holds a moderator searching without the moderator view to the safe levels', async () => {
     await search([], { browsingLevel: PG | R, user: MOD, asModerator: false });
-    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.not.arrayContaining([R]) });
+    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.arrayContaining([PG]) });
+    expect(sent[0].gate).not.toMatchObject({ nsfwLevels: expect.arrayContaining([R]) });
   });
 
   it('serves an eligible model, in rank order', async () => {
@@ -231,7 +232,8 @@ describe('semantic 3D model search', () => {
     sent = [];
     h.includesInappropriate.mockReturnValue('minor');
     expect(shown(await search([2, 1], { browsingLevel: PG | R, user: viewer }))).toEqual([1]);
-    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.not.arrayContaining([R]) });
+    expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.arrayContaining([PG]) });
+    expect(sent[0].gate).not.toMatchObject({ nsfwLevels: expect.arrayContaining([R]) });
   });
 
   it('refuses a refused query before asking the index', async () => {

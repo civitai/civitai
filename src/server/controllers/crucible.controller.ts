@@ -78,15 +78,17 @@ import {
   getCrucibleStartingImagesForViewer,
 } from '~/server/services/crucible.service';
 
+/** The block-list viewer: block lists are skipped only for a credential that acts as moderator. */
+const blockListViewer = (ctx: Context) =>
+  ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) };
+
 /** Bounded for a `notIn`; on overflow the viewer's own block list is dropped first. */
-const getBlockedCreatorIds = async (user: Context['user']) => {
-  const { blockedBy, blocked } = await getBlockLists(user);
+const getBlockedCreatorIds = async (ctx: Context) => {
+  const { blockedBy, blocked } = await getBlockLists(blockListViewer(ctx));
   return boundExcludedUserIds([], blockedBy, blocked);
 };
 
-/** Block lists are skipped only for a credential that acts as moderator. */
-const blockedCreatorIdsFor = (ctx: Context) =>
-  getAllBlockedCreatorIds(ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) });
+const blockedCreatorIdsFor = (ctx: Context) => getAllBlockedCreatorIds(blockListViewer(ctx));
 
 export const getInfiniteCruciblesHandler = async ({
   input,
@@ -95,7 +97,7 @@ export const getInfiniteCruciblesHandler = async ({
   input: GetCruciblesInfiniteSchema;
   ctx: Context;
 }) => {
-  const excludedUserIds = await getBlockedCreatorIds(ctx.user);
+  const excludedUserIds = await getBlockedCreatorIds(ctx);
   const { items, nextCursor } = await getCrucibles({
     input,
     select: crucibleListSelect,
@@ -497,7 +499,7 @@ export const getFeaturedCrucibleHandler = async ({
   input: GetFeaturedCrucibleSchema;
   ctx: Context;
 }) => {
-  const excludedUserIds = await getBlockedCreatorIds(ctx.user);
+  const excludedUserIds = await getBlockedCreatorIds(ctx);
   return getFeaturedCrucible({
     excludedUserIds,
     browsingLevel: input.browsingLevel,
@@ -541,7 +543,7 @@ export const getJudgingSuggestionsHandler = async ({
   input: GetJudgingSuggestionsSchema;
   ctx: ProtectedContext;
 }) => {
-  const excludedUserIds = await getBlockedCreatorIds(ctx.user);
+  const excludedUserIds = await getBlockedCreatorIds(ctx);
   return getJudgingSuggestions({
     ...input,
     userId: ctx.user.id,

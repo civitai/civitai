@@ -17,6 +17,8 @@ const {
   createEntryPostHandler,
   submitEntryHandler,
   toggleCrucibleFollowHandler,
+  getFeaturedCrucibleHandler,
+  getJudgingSuggestionsHandler,
 } = await import('~/server/controllers/crucible.controller');
 const { assertCrucibleCommentsVisible } = await import('~/server/services/commentv3/surfaces');
 const { getJudgingCrucibleIdsForImage } = await import('~/server/services/crucible.service');
@@ -283,5 +285,49 @@ describe('getJudgingCrucibleIdsForImage for a moderator account', () => {
   it('sees a taken-down crucible only with the moderator view', async () => {
     expect(await judging(takenDown, true)).toEqual([1]);
     expect(await judging(takenDown, false)).toEqual([]);
+  });
+});
+
+describe.each([
+  [
+    'crucible.getInfinite',
+    async (credential: Credential) => {
+      await getInfiniteCruciblesHandler({ input: { limit: 10 } as never, ctx: ctx(credential) });
+      return dbMock.dbRead.crucible.findMany.mock.calls.at(-1)![0];
+    },
+  ],
+  [
+    'crucible.getFeatured',
+    async (credential: Credential) => {
+      await getFeaturedCrucibleHandler({ input: {} as never, ctx: ctx(credential) }).catch(
+        () => undefined
+      );
+      return dbMock.dbRead.$queryRaw.mock.calls.at(-1);
+    },
+  ],
+  [
+    'crucible.getJudgingSuggestions',
+    async (credential: Credential) => {
+      await getJudgingSuggestionsHandler({ input: {} as never, ctx: ctx(credential) }).catch(
+        () => undefined
+      );
+      return dbMock.dbRead.$queryRaw.mock.calls.at(-1);
+    },
+  ],
+])('%s when a host blocked the moderator', (_, query) => {
+  const excludesHost = async (credential: Credential) => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { id: takenDown.userId, username: 'host' },
+    ] as never);
+    dbMock.dbRead.$queryRaw.mockClear();
+    return JSON.stringify(await query(credential)).includes(String(takenDown.userId));
+  };
+
+  it('lists their crucibles on a session', async () => {
+    expect(await excludesHost(SESSION)).toBe(false);
+  });
+
+  it('leaves them out on an app token', async () => {
+    expect(await excludesHost(APP_TOKEN)).toBe(true);
   });
 });

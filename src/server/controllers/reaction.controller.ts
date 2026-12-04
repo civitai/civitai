@@ -251,7 +251,7 @@ export const toggleReactionHandler = async ({
       const viewer = {
         id: input.entityId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
         music: !!ctx.features?.music,
       };
       await assertImageVisibleToViewer(viewer).catch(async (error: unknown) => {
