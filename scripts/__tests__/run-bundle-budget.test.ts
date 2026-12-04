@@ -128,7 +128,10 @@ describe('run-bundle-budget.sh', () => {
     expect(wallMs).toBeGreaterThanOrEqual((LIMIT_S + KILL_AFTER_S) * 1000);
     expect(wallMs).toBeLessThan(MAX_WALL_MS);
     expect(json).toEqual(placeholder({ timedOut: true, error: 'timed out after 2s' }));
-    expect(txt).toBe(
+    // dash and BusyBox ash report the SIGKILL as a "Killed" line on the redirected stderr, so
+    // it lands in the txt on those shells (not under bash). Drop such shell-job lines only.
+    const withoutShellNotices = (txt ?? '').replace(/^(.*: )?(Killed|Terminated)\b.*\n/gm, '');
+    expect(withoutShellNotices).toBe(
       'bundle-budget: timed out after 2s\n' +
         'bundle-budget: no valid ' +
         join(dir, 'bundle-budget.json') +
@@ -163,6 +166,14 @@ describe('run-bundle-budget.sh', () => {
     expect(res.status).toBe(0);
     expect(json).toEqual(REAL_SNAPSHOT);
     expect(txt).toBe(`${REPORT_LINE}\nwithin budget (report-only)\n`);
+  });
+
+  it('defaults to a 120 s limit and a 10 s kill grace (what the Dockerfile relies on)', () => {
+    // Every run above overrides both, so pin the defaults the image build uses. A default of 0
+    // means "no limit" to coreutils timeout, which would bring the original hang back.
+    const src = readFileSync(WRAPPER, 'utf8');
+    expect(src).toMatch(/^LIMIT="\$\{BUNDLE_BUDGET_TIMEOUT:-120\}"$/m);
+    expect(src).toMatch(/^KILL_AFTER="\$\{BUNDLE_BUDGET_KILL_AFTER:-10\}"$/m);
   });
 
   it('carries an alphanumeric SOURCE_COMMIT into the placeholder and drops anything else', () => {
