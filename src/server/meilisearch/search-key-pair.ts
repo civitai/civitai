@@ -95,12 +95,29 @@ export class SearchKeyPair {
    * no status when no response came. A 2xx, or a 4xx other than `invalid_api_key`, says the backend
    * knows the key, and the pair switches to it. A 5xx or no response says nothing about the key. Both
    * refused means the refusal was not about which key (a key that lacks the permission is refused
-   * with the same code), so the pair stays as it is.
+   * with the same code), so the pair stays as it is and says so once, as `verify` does: not again
+   * until a key is accepted.
    */
   resent(key: string, status: number | undefined, code: unknown) {
-    if (!keyAccepted(status, code)) return;
-    if (key === this.next) this.switchTo('next', 'request');
-    else if (key === this.current) this.switchTo('current', 'request');
+    if (key !== this.next && key !== this.current) return;
+    if (keyAccepted(status, code)) {
+      this.bothRefusedLogged = false;
+      this.switchTo(key === this.next ? 'next' : 'current', 'request');
+    } else if (status !== undefined && isInvalidApiKey(status, code)) {
+      this.logBothRefused('request');
+    }
+  }
+
+  private logBothRefused(reason: 'request' | 'probe') {
+    if (this.bothRefusedLogged) return;
+    this.bothRefusedLogged = true;
+    // The slot only, never a key value.
+    logToAxiom({
+      type: 'error',
+      name: 'search-key-pair',
+      message: 'Search backend refused both keys',
+      payload: { pair: this.name, active: this.slot, reason },
+    });
   }
 
   /**
@@ -138,14 +155,8 @@ export class SearchKeyPair {
     if (second === 'ok') {
       this.bothRefusedLogged = false;
       this.switchTo(other, 'probe');
-    } else if (second === 'invalid' && !this.bothRefusedLogged) {
-      this.bothRefusedLogged = true;
-      logToAxiom({
-        type: 'error',
-        name: 'search-key-pair',
-        message: 'Search backend refused both keys',
-        payload: { pair: this.name, active: this.slot },
-      });
+    } else if (second === 'invalid') {
+      this.logBothRefused('probe');
     }
   }
 }
