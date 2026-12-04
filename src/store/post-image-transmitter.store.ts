@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { isOrchestratorUrl } from '~/server/common/constants';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
 import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
 import { MEDIA_TYPE, getMimeTypeFromExt } from '~/shared/constants/mime-types';
 import { fetchBlobAsFile, MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
@@ -16,6 +17,7 @@ type DataProps = {
   meta?: Record<string, unknown>;
   /** The generation this output came from — lets the server verify its provenance. */
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   /** A song is posted as audio even when its blob is a video (an ACE song with a cover). */
   mediaType?: 'audio';
   audioMetadata?: SongDetails;
@@ -60,7 +62,10 @@ export const orchestratorMediaTransmitter = {
     const data = useOrchestratorUrlStore.getState().getData(key) ?? [];
     return fetchMediaFiles(data, {
       getUrl: (item) => item.url,
-      toFile: ({ url, meta, generationWorkflowId, mediaType, audioMetadata }, blob) => {
+      toFile: (
+        { url, meta, generationWorkflowId, generatedOutput, mediaType, audioMetadata },
+        blob
+      ) => {
         const name = fileNameOf(url);
         // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
         const type =
@@ -71,6 +76,7 @@ export const orchestratorMediaTransmitter = {
           file: new File([blob], name, { type }),
           meta,
           generationWorkflowId,
+          generatedOutput,
           mediaType,
           audioMetadata,
         };
@@ -95,15 +101,24 @@ export const useExternalMetaStore = create<{
 
 function MediaDropzoneData() {
   const dictionary: Record<string, Record<string, unknown>> = {};
+  const outputs: Record<string, GeneratedOutputRef> = {};
 
-  function setData(url: string, data: Record<string, unknown>) {
+  function setData(
+    url: string,
+    data: Record<string, unknown>,
+    generatedOutput?: GeneratedOutputRef
+  ) {
     dictionary[url] = data;
+    if (generatedOutput) outputs[url] = generatedOutput;
+    else delete outputs[url];
   }
 
   async function getData(url: string, options?: { allowExternalUrl?: boolean }) {
     const { allowExternalUrl } = options ?? {};
     const data = dictionary[url] ?? {};
+    const generatedOutput = outputs[url];
     delete dictionary[url];
+    delete outputs[url];
     if (!allowExternalUrl && !isOrchestratorUrl(url)) return;
     const filename = url.substring(url.lastIndexOf('/')).split('?')[0];
     // Callers expect undefined on failure (drag-and-drop doesn't catch), so report and absorb it.
@@ -114,7 +129,7 @@ function MediaDropzoneData() {
       return null;
     });
     if (!file) return;
-    return { file, data };
+    return { file, data, generatedOutput };
   }
 
   async function getAllData(options?: { allowExternalUrl?: boolean }) {

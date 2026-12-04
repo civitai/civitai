@@ -59,6 +59,8 @@ var minorRuleSites = map[string]minorRuleSite{
 		"the meta of images a filtered read already chose"},
 	"internal/commentv3/sql.go": {2, 0, 0,
 		"fallbackUserImageColumn (profile-picture-fallback.sql.ts): whether a comment author's User.image names their own held upload, ids only; it serves no image row, and Node's column does not apply the rule"},
+	"internal/commentv3/visibility.go": {2, 0, 0,
+		"commentv3.getSection's image visibility: assertImageVisibleToViewer's statement, Node's own text, which already holds minorMatureImageVisibleSql({ userId }) as SQL (`COALESCE(i.\"minor\", FALSE)` …); the second read is a service-deal copy check by id. TestImageVisibleStmtIsNodes holds the text to Node's"},
 	"internal/hydrate/users.go": {1, 0, 0,
 		"profile pictures: Node's profile-picture reads do not apply the rule"},
 	"internal/hydrate/images.go": {2, 0, 0,

@@ -327,7 +327,7 @@ const plain = (v: unknown): unknown =>
   v instanceof Date ? v.toISOString() : typeof v === 'bigint' ? Number(v) : v;
 
 /** A Kysely over PGlite that records every statement it runs. */
-function recordingDb(pg: PGlite, log: RecordedQuery[], statements: string[]): CommentV3Db {
+export function recordingDb(pg: PGlite, log: RecordedQuery[], statements: string[]): CommentV3Db {
   const connection: DatabaseConnection = {
     async executeQuery(compiled) {
       const result = await pg.query<Record<string, unknown>>(

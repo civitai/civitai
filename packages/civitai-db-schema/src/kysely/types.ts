@@ -3548,6 +3548,12 @@ export type GameFrameReportReceipt = {
   reportId: number;
   createdAt: Generated<Timestamp>;
 };
+export type GeneratedImageSource = {
+  imageId: number;
+  workflowId: string;
+  blobId: string;
+  createdAt: Generated<Timestamp>;
+};
 export type GenerationBaseModel = {
   baseModel: string;
 };
@@ -7506,6 +7512,7 @@ export type DB = {
   GameFrameGame: GameFrameGame;
   GameFrameGameReport: GameFrameGameReport;
   GameFrameReportReceipt: GameFrameReportReceipt;
+  GeneratedImageSource: GeneratedImageSource;
   GenerationBaseModel: GenerationBaseModel;
   GenerationCoverage: GenerationCoverage;
   GenerationPreset: GenerationPreset;

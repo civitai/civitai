@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/chread"
 	"github.com/civitai/civitai/apps/feed-go/internal/chwrite"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
+	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
@@ -385,6 +386,15 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 		return nil, err
 	}
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
+}
+
+// remixHostsWriter is the hosts cache's write-back client: the cache cluster with
+// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK on, else nil (nothing written).
+func remixHostsWriter(cfg *config.Config, cache redis.UniversalClient) redis.UniversalClient {
+	if !cfg.RemixGalleryHostsWriteBack {
+		return nil
+	}
+	return cache
 }
 
 // flagReader reads one per-viewer Flipt flag from FLIPT_URL (nil without it). Answers are cached per
@@ -1137,6 +1147,8 @@ func run(log *slog.Logger) error {
 			Replica: pool,
 			Hosts:   packed,
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
+			HostsWriter: remixHostsWriter(cfg, cache),
 		},
 		ServeRemixCards: cfg.RemixGalleryServeCards,
 		// The `storylines` and `remix-gallery` flags, per viewer (nil without FLIPT_URL: every
@@ -1154,6 +1166,17 @@ func run(log *slog.Logger) error {
 			LoadingOpenToAll: cfg.LoadingOpenToAll,
 		},
 		ServeResourceSelect: cfg.ResourceSelectServe,
+		// commentv3.getSection reads the replica, the viewer's hidden-preferences hash and the user
+		// caches, never writes any (a user-cosmetics miss is handed back, not computed).
+		CommentSection: &commentv3.Deps{
+			Replica: pool,
+			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Authors: commentv3.HydrateAuthors{Sources: sources},
+		},
+		ServeCommentSection: cfg.ServeCommentSection,
+		// The comment masking filter: the site-search check's lists and its `profanity-managed-list`
+		// switch, the ones maskProfanityInHtml reads.
+		CommentProfanity: searchProfanity,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
@@ -1418,7 +1441,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public homeBlock.getHomeBlock", "FEED_GO_SERVE_HOME_BLOCK", cfg.ServeHomeBlock,
 		"FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS", cfg.HomeBlockServeUserCollections)
-	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards)
+	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
+		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
+	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"search configured", rawSearch != nil)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,

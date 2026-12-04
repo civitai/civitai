@@ -83,6 +83,8 @@ CREATE TABLE "ModelVersionShowcaseItem" (
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), removed BOOLEAN NOT NULL DEFAULT false
 );
 CREATE TABLE "ScannerContentSnapshot" ("contentHash" TEXT, scanner TEXT, content JSONB);
+CREATE TABLE "Track" ("imageId" INTEGER PRIMARY KEY, "coverImageId" INTEGER UNIQUE, genre TEXT);
+CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 `;
 
 let db: PGlite;
@@ -150,6 +152,18 @@ const queues: {
           '/images/downleveled',
           user
         )
+      ).items as Row[],
+  },
+  {
+    // The minor queue: an owner's flag or review request sends a withheld image here like any other.
+    name: '/images/minor',
+    seed: () =>
+      db.exec(`UPDATE "Image" SET ingestion = 'Scanned' WHERE id IN (${WITHHELD}, ${CONTROL})`),
+    load: async (user) =>
+      (
+        await run(import('../../../routes/images/[slug]/+page.server'), '/images/minor', user, {
+          slug: 'minor',
+        })
       ).items as Row[],
   },
   {
@@ -266,6 +280,43 @@ describe.each(queues)('$name', ({ seed, load, idField = 'id', urlField = 'url' }
   it('sends the withheld image to a moderator with the grant', async () => {
     const rows = await load(WITH_GRANT);
     expect(scan(rows, WITHHELD, idField)).toMatchObject({ [urlField]: KEY });
+  });
+});
+
+describe('/images/minor owner flags', () => {
+  // Both images are R-rated, owner-flagged and asked for review, with no ruling since.
+  beforeEach(async () => {
+    await db.exec(`
+      UPDATE "Image" SET ingestion = 'Scanned', minor = true, "nsfwLevel" = 4
+        WHERE id IN (${WITHHELD}, ${CONTROL});
+      INSERT INTO "ModActivity" ("entityType", "entityId", activity, details) VALUES
+        ('image', ${WITHHELD}, 'minor:true', '{"by":"owner"}'), ('image', ${WITHHELD}, 'requestMinorReview', NULL),
+        ('image', ${CONTROL}, 'minor:true', '{"by":"owner"}'), ('image', ${CONTROL}, 'requestMinorReview', NULL);`);
+  });
+  const load = async () =>
+    (
+      await run(
+        import('../../../routes/images/[slug]/+page.server'),
+        '/images/minor',
+        WITHOUT_GRANT,
+        {
+          slug: 'minor',
+        }
+      )
+    ).items as Row[];
+
+  it('does not say a withheld image was owner-flagged or owner-asked', async () => {
+    expect(scan(await load(), WITHHELD)).toMatchObject({
+      ownerAskedReview: false,
+      ownerSelfFlagged: false,
+    });
+  });
+
+  it('says so on the control image', async () => {
+    expect(scan(await load(), CONTROL)).toMatchObject({
+      ownerAskedReview: true,
+      ownerSelfFlagged: true,
+    });
   });
 });
 

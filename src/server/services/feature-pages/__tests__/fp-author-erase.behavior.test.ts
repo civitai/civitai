@@ -9,7 +9,10 @@ import type { DB } from '@civitai/db-schema/kysely';
 import {
   clearFpScans,
   readFpMirrorVersion,
+  readFpTextScan,
   recordFpAuthorErasure,
+  recordFpPush,
+  unclearFpScan,
 } from '@civitai/db-queries/feature-page-comments';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as MirrorService from '~/server/services/feature-pages/mirror.service';
@@ -21,6 +24,7 @@ import {
   pg,
   q,
   resetFpState,
+  runMirror,
   seedFpComment,
 } from '~/server/services/feature-pages/__tests__/fp-harness';
 
@@ -123,6 +127,28 @@ describe('recording an erasure', () => {
     expect((await erasure(AUTHOR)).priorStates).toEqual({ [a]: 'visible', [late]: 'hidden' });
   });
 
+  it('a push in flight when the erasure lands records what it pushed but leaves the row erased', async () => {
+    const a = (await seed('mine')).comment.sourceId;
+    const readAt = (
+      await q<{ at: string }>(
+        `SELECT "updatedAt"::text AS at FROM "FeaturePageCommentMirror" WHERE "commentId" = $1`,
+        [a]
+      )
+    )[0].at;
+    await record(AUTHOR);
+    await recordFpPush(kysely(), a, {
+      pushedState: 'hidden',
+      pushedDigest: 'late-push',
+      nextPushAt: new Date(),
+      readAt,
+    });
+    const row = await mirrorRow(a);
+    expect(row.pushedState).toBe('erased');
+    expect(row.pushedDigest).toBe('late-push');
+    // Not scheduled again: the erasure was already pushed, and a due erased row would push it forever.
+    expect(row.nextPushAt).toBeNull();
+  });
+
   it('records an author with no comments, and refuses new authors past the hourly cap', async () => {
     expect(await record(4, 2)).toEqual({ recorded: 'new', marked: 0 });
     expect(await record(OTHER, 2)).toEqual({ recorded: 'new', marked: 0 });
@@ -217,6 +243,25 @@ describe('the endpoint', () => {
       payload: { error: 'wrong_kind' },
     });
     expect(await erasure(OTHER)).toBeUndefined();
+  });
+
+  it('503 cache_unavailable when the handle cannot be forgotten, and the retry forgets it', async () => {
+    const c = (await seed('mine')).comment.sourceId;
+    const jws = await sign();
+    redisMock.redis.del.mockRejectedValueOnce(new Error('redis down'));
+    expect(await call('POST', { jws })).toEqual({
+      status: 503,
+      payload: { error: 'cache_unavailable' },
+    });
+    expect((await mirrorRow(c)).pushedState).toBe('erased');
+    redisMock.redis.del.mockClear();
+    expect(await call('POST', { jws })).toEqual({
+      status: 200,
+      payload: { userId: AUTHOR, recorded: 'existing' },
+    });
+    expect(redisMock.redis.del).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`feature-pages-viewer-handle:${AUTHOR}$`))
+    );
   });
 
   it('405 for another method, 503 while braked or unconfigured', async () => {
@@ -327,6 +372,76 @@ describe('the scan clear', () => {
     await apply(flagged, { scam: true });
     expect(await cleared(clean)).toBe(true);
     expect(await cleared(flagged)).toBe(false);
+  });
+
+  it('a later verdict that is not clean on the cleared version withdraws the clear', async () => {
+    const raised = (await seed('fine at first')).comment.sourceId;
+    const failed = (await seed('fine as well')).comment.sourceId;
+    const untouched = (await seed('still fine')).comment.sourceId;
+    expect(await cleared(raised)).toBe(true);
+    // The same text, raised to scam by a later callback.
+    await verdict(raised, ['scam']);
+    dbMock.dbWrite.textScanHold.create.mockResolvedValue({ id: 1 } as never);
+    await apply(raised, { scam: true });
+    expect(await cleared(raised)).toBe(false);
+    // A later scan of the same text that failed.
+    const hash = await verdict(failed);
+    await q(`UPDATE "EntityModeration" SET status = 'Failed' WHERE "entityId" = $1`, [failed]);
+    const { scamModerationAdapters } = await import('~/server/services/text-scan/scam.adapter');
+    await scamModerationAdapters.CommentV3.applyFailure!({
+      entityId: failed,
+      workflowId: 'wf',
+      status: 'failed',
+    });
+    expect(await cleared(failed)).toBe(false);
+    expect(await readFpTextScan(kysely(), failed, hash)).toBe('not clean');
+    expect(await cleared(untouched)).toBe(true);
+  });
+
+  it('a not-clean verdict on older text or another hash leaves the current clear alone', async () => {
+    const id = (await seed('fine')).comment.sourceId;
+    const hash = await verdict(id, ['scam']);
+    const { version } = await mirrorRow(id);
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET version = version + 1, "scanClearVersion" = version + 1
+       WHERE "commentId" = $1`,
+      [id]
+    );
+    expect(await unclearFpScan(kysely(), { commentId: id, version, hash })).toBe(false);
+    expect(
+      await unclearFpScan(kysely(), { commentId: id, version: version + 1, hash: 'other' })
+    ).toBe(false);
+    expect(await cleared(id)).toBe(true);
+    expect(await unclearFpScan(kysely(), { commentId: id, version: version + 1, hash })).toBe(true);
+    expect(await cleared(id)).toBe(false);
+  });
+
+  it('the push records the clear of an edit that left the scanned text unchanged', async () => {
+    const id = (await seed('fine')).comment.sourceId;
+    // An edit the scan sees as the same text: the version moves, and no new verdict comes.
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET version = version + 1, "contentAt" = now()
+       WHERE "commentId" = $1`,
+      [id]
+    );
+    expect(await cleared(id)).toBe(false);
+    await runMirror(mirror);
+    expect(await cleared(id)).toBe(true);
+  });
+
+  it('the text scan reads pending until the clean verdict is recorded as cleared', async () => {
+    const id = (await seed('fine', { scanned: false })).comment.sourceId;
+    const hash = await verdict(id);
+    expect(await readFpTextScan(kysely(), id, hash)).toBe('pending');
+    await mirror.clearFpScanAfterVerdict(id);
+    expect(await readFpTextScan(kysely(), id, hash)).toBe('clean');
+    // An author out of standing is never recorded as cleared; the standing gate holds the row.
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET "scanClearVersion" = NULL WHERE "commentId" = $1`,
+      [id]
+    );
+    await q(`UPDATE "User" SET "bannedAt" = now() WHERE id = $1`, [AUTHOR]);
+    expect(await readFpTextScan(kysely(), id, hash)).toBe('clean');
   });
 
   it('no clear when an apply step fails', async () => {

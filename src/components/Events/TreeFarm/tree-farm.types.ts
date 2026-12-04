@@ -7,7 +7,9 @@ import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 export const TREE_FARM_EVENT = 'treefarm2026';
-export const TREE_CAPACITY = 20;
+import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
+
+export { TREE_CAPACITY };
 
 export type TreeFarmTree = {
   treeId: number;
@@ -79,7 +81,13 @@ export type TreeFarmMyMilestone = {
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
 export type TreeFarmLeaderboard = {
-  rows: { rank: number; count: number; user: NonNullable<UserAvatarProps['user']> | null }[];
+  rows: {
+    rank: number;
+    count: number;
+    user: NonNullable<UserAvatarProps['user']> | null;
+    /** The ornament they picked to show off, while they hold it and it may be shown; else null. */
+    ornament: { cosmeticId: number; name: string; url: string } | null;
+  }[];
   updatedAt: Date | null;
 };
 export type TreeFarmMyRanks = Record<TreeFarmBoard, { rank: number | null; count: number }>;

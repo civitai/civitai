@@ -16,6 +16,9 @@ import { keptOffPlacementIds } from '~/server/services/sticker-placement.service
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { isTreeFarmLaunched } from './live';
+import { ornamentCosmeticSql } from './ornament-row';
+import { SHOWCASE_SETTING } from '~/server/events/showcase-hat';
+import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_ENDS_AT,
@@ -441,15 +444,82 @@ export async function getTreeFarmLeaderboard({
     () => getEventUserMap(entries.map((entry) => Number(entry.value))),
     { onDegraded }
   );
+  const ornaments = await readOrEmpty(
+    'tree-farm-leaderboard-ornaments',
+    new Map() as Awaited<ReturnType<typeof getShowcaseOrnaments>>,
+    () => getShowcaseOrnaments(entries.map((entry) => Number(entry.value))),
+    { onDegraded }
+  );
   // Competition rank: equal counts share a rank, the next distinct count skips past them.
   let rank = 0;
   return {
     updatedAt,
     rows: entries.map((entry, index) => {
       if (index === 0 || entry.score !== entries[index - 1].score) rank = index + 1;
-      return { rank, count: entry.score, user: userMap.get(Number(entry.value)) ?? null };
+      const userId = Number(entry.value);
+      return {
+        rank,
+        count: entry.score,
+        user: userMap.get(userId) ?? null,
+        ornament: ornaments.get(userId) ?? null,
+      };
     }),
   };
+}
+
+/** Each user's picked showcase ornament that they still hold. */
+export const showcasePicksSql = (userIds: number[]) => {
+  const pick = Prisma.sql`(u.settings -> ${SHOWCASE_SETTING} ->> ${EVENT})`;
+  return Prisma.sql`
+    SELECT u.id AS "userId", c.id AS "cosmeticId"
+    FROM "User" u
+    JOIN "Cosmetic" c
+      ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
+    WHERE u.id = ANY(${userIds}::int[])
+      AND c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
+      AND EXISTS (
+        SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
+      )
+  `;
+};
+
+export type TreeFarmShowcaseOrnament = { cosmeticId: number; name: string; url: string };
+
+/**
+ * Each user's showcase ornament: their pick in User.settings, only while they still hold it, and
+ * never one withheld from the shop or rated off the trees. No pick, no ornament: unlike the avatar
+ * hat there is no default.
+ */
+export async function getShowcaseOrnaments(userIds: number[]) {
+  if (!userIds.length) return new Map<number, TreeFarmShowcaseOrnament>();
+  const picks = await dbRead.$queryRaw<ShowcasePick[]>(showcasePicksSql(userIds));
+  if (!picks.length) return new Map<number, TreeFarmShowcaseOrnament>();
+  const ids = [...new Set(picks.map((p) => p.cosmeticId))];
+  const [cosmetics, withheld] = await Promise.all([
+    cosmeticCache.fetch(ids, { bypassLocal: true }),
+    getWithheldCosmeticIds(ids),
+  ]);
+  return shownOrnaments(picks, cosmetics, withheld);
+}
+
+type ShowcasePick = { userId: number; cosmeticId: number };
+type OrnamentLookup = { name: string; data: unknown; flags?: number | null };
+
+/** The picks that may show: not withheld, not rated off the trees, and with art to draw. */
+export function shownOrnaments(
+  picks: ShowcasePick[],
+  cosmetics: Record<number, OrnamentLookup | undefined>,
+  withheld: Set<number>
+) {
+  const shown = new Map<number, TreeFarmShowcaseOrnament>();
+  for (const { userId, cosmeticId } of picks) {
+    const cosmetic = cosmetics[cosmeticId];
+    const url = (cosmetic?.data as { url?: unknown } | null)?.url;
+    if (!cosmetic || typeof url !== 'string' || withheld.has(cosmeticId)) continue;
+    if (Flags.intersects(cosmetic.flags ?? 0, STICKER_PLACEMENT_RATING_MASK)) continue;
+    shown.set(userId, { cosmeticId, name: cosmetic.name, url });
+  }
+  return shown;
 }
 
 async function myRank(key: string, userId: number) {
