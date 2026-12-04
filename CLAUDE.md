@@ -125,8 +125,8 @@ anything committed counts as disclosed and must be fixed and rotated.
    suite once, on the head at that moment, and is removed right away; the verdict is the `full-ci / unit` status. Re-add it for a later commit or after a red (same-repo PRs only). Add it only when needed (the change touches code the unit/component suites cover and the PR is near
    merge-ready), never on every PR: `gh pr edit <n> --add-label full-ci`); `pnpm run db:check-generated` if you touched the schema
 4. Test the change locally
-5. Leave nothing open: before marking a PR ready, settle every "possibly", fix every check it turns red, and get each
-   decision answered. Before merging, check its CI and `pr-review` round (`pr-review` skill); `main` has no required checks.
+5. Before marking a PR ready or handing it back for review, compare with the current base, settle open decisions, and verify relevant checks (see `.claude/rules/testing.md` for test-file typechecking).
+   Fix failures the PR introduced. Report CI on the pushed commit, distinguishing failures, cancellations, and approval waits. Before merging, check CI and `pr-review`. `main` has no required checks.
 6. Run the `cleanup` skill: `comment-review`, `docs-drift-review` and `claim-review`, lanes that no build or test covers (`comment-review`
    is also the hosted review's `comments` lane, and `civitai-review` runs it locally when recording). Required when you moved a file, renamed a script or command, retired an env var,
    completed a tracked item, or a pushback has turned up an overstatement.
