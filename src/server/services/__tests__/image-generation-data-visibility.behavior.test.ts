@@ -245,7 +245,6 @@ describe('getImageGenerationData visibility', () => {
     expect(await sees(OTHER)).toBe(true);
   });
 
-  // Of the scoped keys, only the system account's keeps the role under `withModeratorRightsFor`.
   it('serves a held image to a moderator on a session, and not on a scoped key', async () => {
     const systemMod = { id: constants.system.user.id, isModerator: true };
     expect(

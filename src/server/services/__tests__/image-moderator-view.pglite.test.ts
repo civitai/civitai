@@ -43,6 +43,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { imageRouter } from '~/server/routers/image.router';
+import { tagRouter } from '~/server/routers/tag.router';
 import { generationRouter } from '~/server/routers/generation.router';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
 import { toggleReactionHandler } from '~/server/controllers/reaction.controller';
@@ -270,11 +271,9 @@ describe('assertImageVisibleToViewer for a moderator', () => {
   });
 });
 
-/** `'not found'` when the image gate refuses the request, else `'past the gate'`. */
 /**
- * How a read answers: `not found` at the image gate, otherwise what it answered or threw past it.
- * Pinning the session answer shows the moderator reached the read behind the gate, not some other
- * failure.
+ * `not found` when the image gate refuses; otherwise what the read answered, or the first read past
+ * the gate this test database lacks. Pinning the session outcome shows the read got past the gate.
  */
 const imageGate = (p: Promise<unknown>) =>
   p.then(
@@ -368,6 +367,13 @@ describe.each<[string, (credential: Credential) => Promise<unknown>, unknown, st
         .getGenerationData({ type: 'image', id: IMAGE });
     },
     expect.stringContaining(`"remixOfId":${IMAGE}`),
+    'not found',
+  ],
+  [
+    'tag.getVotableTags on an image',
+    (credential) =>
+      tagRouter.createCaller(modCallerCtx(credential)).getVotableTags({ type: 'image', id: IMAGE }),
+    'threw relation "ImageTag" does not exist',
     'not found',
   ],
   [

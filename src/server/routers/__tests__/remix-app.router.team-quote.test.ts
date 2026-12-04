@@ -70,6 +70,27 @@ describe('remixApp.teamQuote', () => {
   });
 });
 
+describe("remixApp's caller", () => {
+  it('carries the moderator view on a session, and not on a scoped key', async () => {
+    const quoteOn = async (credential: object) => {
+      h.quoteTeamRemix.mockClear();
+      await remixAppRouter
+        .createCaller({ ...(ctx(true) as object), ...credential } as never)
+        .teamQuote({ imageId: 5 });
+      return h.quoteTeamRemix.mock.calls[0][0].caller.moderatorView;
+    };
+    expect(await quoteOn({})).toBe(true);
+    expect(
+      await quoteOn({
+        apiKeyId: 7,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 7 },
+        tokenScope: TokenScope.AIServicesRead,
+      })
+    ).toBe(false);
+  });
+});
+
 describe('remixApp.start and advance', () => {
   const runId = 'r0123456789abcdef0123';
   it('are refused with the remixApps flag off, before the service', async () => {

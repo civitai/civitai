@@ -155,7 +155,6 @@ describe("the owner's view of a held image", () => {
 });
 
 describe("a moderator's view of a held image", () => {
-  // Of the scoped keys, only the system account's keeps the role under `withModeratorRightsFor`.
   it('is asked for on a session and withheld on a scoped key', async () => {
     const systemMod = { id: constants.system.user.id, isModerator: true };
     const scopedKey = {
