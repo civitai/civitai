@@ -23,23 +23,13 @@ export function TreeFarmShippedSection() {
         isLoading ? (
           <p className="text-dimmed text-sm">Loading trees...</p>
         ) : (
-          <div className={clsx(styles.surface, 'flex flex-col rounded-2xl')}>
-            <div className="relative aspect-[3/1] w-full">
-              <EdgeMedia
-                src={TREE_FARM_ART.homeSlice}
-                width={1200}
-                alt=""
-                className="absolute inset-0 size-full object-cover"
-              />
-              <div
-                aria-hidden
-                className="absolute inset-0"
-                style={{
-                  background:
-                    'linear-gradient(to bottom, transparent 40%, var(--mantine-color-indigo-9))',
-                }}
-              />
-            </div>
+          <div className={clsx(styles.surface, 'flex flex-col items-center rounded-2xl pt-5')}>
+            <EdgeMedia
+              src={TREE_FARM_ART.shippedEmpty}
+              width={450}
+              alt=""
+              className="aspect-square w-full max-w-60 rounded-xl object-cover"
+            />
             <div className="relative flex flex-col items-center gap-1 px-5 pb-6 text-center">
               <Text size="xs" fw={700} tt="uppercase" lts={0.5} c="yellow.3">
                 The truck is waiting
