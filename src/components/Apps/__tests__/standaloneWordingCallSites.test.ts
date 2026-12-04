@@ -63,9 +63,9 @@ import {
  * `SubmitModeSelector.browser.test.tsx`, `CliSubmitCta.browser.test.tsx` and
  * `ExternalSubmitForm.browser.test.tsx`. Read this as a reversion guard.
  *
- * Rule (1) scans `SCAN_ROOTS` only. Over all of `src/` the same patterns hit ~100
- * strings that mean something else ("on-site" Buzz, generation, SQL text), so a
- * retired kind wording in a file outside these roots is not seen here.
+ * Rule (1) scans `SCAN_ROOTS` only. Over all of `src/` the same patterns also match
+ * unrelated strings ("on-site" Buzz, generation, SQL text), so a retired kind wording
+ * outside these roots is not seen here.
  */
 
 const SRC = path.resolve(__dirname, '../../..');
