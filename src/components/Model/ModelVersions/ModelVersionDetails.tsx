@@ -111,6 +111,7 @@ import {
   useQueryModelVersionsEngagement,
 } from '~/components/Model/ModelVersions/model-version.utils';
 import {
+  getDownloadAvailability,
   getModelVersionActionLayout,
   showRequestReviewFor,
 } from '~/components/Model/ModelVersions/model-version-layout';
