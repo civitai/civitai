@@ -1231,6 +1231,14 @@ export const serverSchema = z
     FEATURE_PAGES_SIGNER_URL: z.url().optional(),
     FEATURE_PAGES_CLIENT_ID: z.string().optional(),
     FEATURE_PAGES_CLIENT_SECRET: z.string().optional(),
+    // The data platform's signed author erasures: its JWKS (https) and the key ids it may sign with
+    // (comma list). Either unset: the erasure endpoint answers 503. The cap is new erasures per hour.
+    FEATURE_PAGES_ERASE_JWKS_URL: z
+      .url()
+      .refine((u) => u.startsWith('https://'), 'must be https')
+      .optional(),
+    FEATURE_PAGES_ERASE_KIDS: commaDelimitedStringArray().default([]),
+    FEATURE_PAGES_ERASE_HOURLY_CAP: z.coerce.number().int().positive().default(20),
     // The recipe runner's writes to data.civitai.com's recipe-runs app (runs, verdicts): the internal
     // route's URL and the runner's own service client, whose token the hub at AUTH_JWT_ISSUER mints.
     // Any of the four unset: the runner makes no data calls.
