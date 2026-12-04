@@ -92,6 +92,7 @@ describe('reading the scan workflow', () => {
       minorDetected: false,
       childDetected: false,
       faceScan: { ran: true, faces: [{ animeProbability: 0.3 }, { animeProbability: null }] },
+      noHuman: false,
     });
   });
 
@@ -152,6 +153,7 @@ describe('reading the scan workflow', () => {
         minorDetected: false,
         childDetected: false,
         faceScan: { ran: true, faces: [] },
+        noHuman: true,
       });
       expect(verdictOf(read)).toEqual({ verdict: 'ready' });
     });

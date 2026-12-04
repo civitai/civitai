@@ -377,5 +377,6 @@ export async function resolveSearchUploadAnchor({
           ? 'The image is still being checked.'
           : SEARCH_UPLOAD_REFUSED_MESSAGE,
     });
-  return { nsfwLevel: scan.nsfwLevel, imageUrl: url };
+  // A no-person pass had no age check: a non-moderator searches from it at PG only.
+  return { nsfwLevel: scan.nsfwLevel, imageUrl: url, pgOnly: scan.noHuman && !isModerator };
 }

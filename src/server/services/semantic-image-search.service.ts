@@ -113,7 +113,12 @@ export async function searchSemanticImages({
    * Search by uploaded image: the upload's scanned level and the URL to embed, from an upload that
    * passed the scan gate. Replaces `imageId` and `query`.
    */
-  uploadAnchor?: { nsfwLevel: number; imageUrl: string };
+  uploadAnchor?: {
+    nsfwLevel: number;
+    imageUrl: string;
+    /** Passed with no age check: searched at PG whatever the viewer asked for. */
+    pgOnly?: boolean;
+  };
 }) {
   // Every moderator exemption below reads `user.isModerator`, so the viewer carries the view.
   const user = sessionUser && {
@@ -250,6 +255,7 @@ export async function searchSemanticImages({
       return audit.done(emptyPage(), browsingLevel, 'refused_upload_level');
     if (!user?.isModerator && !(await isFlipt(FLIPT_FEATURE_FLAGS.SEMANTIC_SIMILAR_ANCHOR_CAP_OFF)))
       level = anchorBrowsingLevel(browsingLevel, uploadAnchor.nsfwLevel);
+    if (uploadAnchor.pgOnly) level = NsfwLevel.PG;
   }
   const timed = <T>(stage: 'candidates' | 'hydrate', work: Promise<T>) => {
     const end = semanticSearchStage().startTimer({ index: collection, stage });

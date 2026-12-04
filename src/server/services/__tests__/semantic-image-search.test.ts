@@ -1581,7 +1581,12 @@ describe('search by uploaded image', () => {
   const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
   const R = 4;
   const IMAGE_URL = 'https://image.test/upload.jpeg';
-  const run = (nsfwLevel: number, browsingLevel: number, user: SessionUser = VIEWER) => {
+  const run = (
+    nsfwLevel: number,
+    browsingLevel: number,
+    user: SessionUser = VIEWER,
+    pgOnly?: boolean
+  ) => {
     const { source, calls } = rankedSource([101, 102]);
     h.fakeGetAllImages = async (args) => ({
       items: args.ids.map((id) => ({ id, nsfwLevel: PG })),
@@ -1592,7 +1597,7 @@ describe('search by uploaded image', () => {
       input: { browsingLevel, limit: 50 } as SemanticImageSearchInput,
       user,
       candidateSource: source,
-      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL },
+      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL, pgOnly },
     }).then((page) => ({ page, calls }));
   };
 
@@ -1620,6 +1625,12 @@ describe('search by uploaded image', () => {
   it('serves the same upload to a viewer who may see its level', async () => {
     const { page, calls } = await run(R, ALL_LEVELS);
     expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4]);
+    expect(page.items.length).toBeGreaterThan(0);
+  });
+
+  it('searches a PG-only upload at PG, whatever level it has or the viewer asks for', async () => {
+    const { page, calls } = await run(R, ALL_LEVELS, VIEWER, true);
+    expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
     expect(page.items.length).toBeGreaterThan(0);
   });
 

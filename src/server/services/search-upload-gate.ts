@@ -20,6 +20,8 @@ export type SearchUploadScan =
       minorDetected: boolean;
       childDetected: boolean;
       faceScan: SearchUploadFaceScan;
+      /** Passed on the human recognizer's no-person label alone, with no age check. */
+      noHuman: boolean;
     };
 
 const FAILED_STATUSES = new Set(['failed', 'expired', 'canceled']);
@@ -87,6 +89,7 @@ export function readSearchUploadScan(workflow: {
         animeProbability: Number.isFinite(animeProbability) ? animeProbability : null,
       })),
     },
+    noHuman,
   };
 }
 
