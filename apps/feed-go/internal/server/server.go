@@ -497,6 +497,14 @@ type Server struct {
 	// cookie's way (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, read without the Authorization header), and is
 	// handed back `v1-models-key-none` without that switch. The headers stay the credentialed arm.
 	V1ModelsServeKeyNone bool
+	// V1ModelsServeBearerWithCookie is FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC `GET /api/v1/models` route, a request whose
+	// Authorization header carries a token (auth.ListHeaderBearer) beside a session cookie is decided as
+	// the token alone (v1ListCredential) instead of handed back `v1-models-session-cookie`:
+	// resolveSession reads no cookie once readRequestBearerToken gave a token. The headers are the
+	// credentialed arm, as for the token alone. A `?token=`, an empty header, a header with no token
+	// part and several header lines beside a session cookie are handed back as before.
+	V1ModelsServeBearerWithCookie bool
 	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
 	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
 	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for

@@ -134,17 +134,18 @@ export type ForkSeedZip = {
 };
 
 /**
- * Build the seed archive from the parent's files: files at the archive ROOT (no wrapper
- * directory — the sandbox service extracts as-is into `/workspace/<fork slug>`), exclusions
- * dropped, and `block.manifest.json`'s `blockId` set to the fork's slug so the copy publishes as
- * a NEW app rather than as an update of the parent; the parent's `repository` and `iframe.src`
- * are removed. Deterministic (sorted, zero timestamps).
+ * Build a sandbox seed archive from an app's files: files at the archive ROOT (no wrapper
+ * directory — the sandbox service extracts as-is into `/workspace/<slug>`), exclusions
+ * ({@link forkSeedExclusionReason}) dropped, and `block.manifest.json` parsed, handed to
+ * `rewriteManifest` to edit in place, and written back. Deterministic (sorted, zero timestamps).
+ * The one seed builder: a fork ({@link buildForkSeedZip}) and "Work on this app" differ only in
+ * their manifest rewrite.
  *
  * Throws {@link TRPCError} PRECONDITION_FAILED when there is no manifest to rewrite.
  */
-export async function buildForkSeedZip(
+export async function buildSeedZip(
   entries: Array<{ path: string; content: Buffer }>,
-  forkSlug: string
+  rewriteManifest: (manifest: Record<string, unknown>) => void
 ): Promise<ForkSeedZip> {
   const kept: Array<{ path: string; content: Buffer }> = [];
   const excluded: string[] = [];
@@ -166,22 +167,7 @@ export async function buildForkSeedZip(
   } catch {
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: FORK_SOURCE_UNREADABLE_MESSAGE });
   }
-  prefillParentStorageImports(manifest);
-  // After the prefill: the import still reaches every exportable PARENT collection, tallies included.
-  stripDeprecatedStoragePrimitives(manifest);
-  manifest.blockId = forkSlug;
-  // The parent's source-repository link is the PARENT's, not the fork's: left in, the fork's store
-  // page would show the parent author's repository as its "Source".
-  delete manifest.repository;
-  // Same for the issue-tracker / support link: the parent author's tracker is not the fork's.
-  delete manifest.bugs;
-  // `iframe.src` is PLATFORM-OWNED: the parent's is its own stamped URL, which the server
-  // re-stamps for the fork on submit anyway, and `civitai app validate` refuses an authored one.
-  // Only `src` goes; the rest of `iframe` (heights, resizable, sandbox) is the author's to keep.
-  const iframe = manifest.iframe;
-  if (iframe && typeof iframe === 'object' && !Array.isArray(iframe)) {
-    delete (iframe as Record<string, unknown>).src;
-  }
+  rewriteManifest(manifest);
   kept[manifestIndex] = {
     path: MANIFEST_PATH,
     content: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8'),
@@ -202,6 +188,44 @@ export async function buildForkSeedZip(
     excluded,
     entries: kept,
   };
+}
+
+/**
+ * Remove the platform-owned `iframe.src` from a manifest, in place. The server stamps it on
+ * submit, and `civitai app validate` refuses an authored one. Only `src` goes; the rest of
+ * `iframe` (heights, resizable, sandbox) is the author's to keep.
+ */
+export function deleteIframeSrc(manifest: Record<string, unknown>): void {
+  const iframe = manifest.iframe;
+  if (iframe && typeof iframe === 'object' && !Array.isArray(iframe)) {
+    delete (iframe as Record<string, unknown>).src;
+  }
+}
+
+/**
+ * Build a FORK's seed archive from the parent's files ({@link buildSeedZip}), with
+ * `block.manifest.json`'s `blockId` set to the fork's slug so the copy publishes as a NEW app
+ * rather than as an update of the parent; `storage.imports` pre-filled to reach the parent's
+ * data; the deprecated tally primitives stripped; and the parent's `repository`, `bugs` and
+ * `iframe.src` removed.
+ */
+export async function buildForkSeedZip(
+  entries: Array<{ path: string; content: Buffer }>,
+  forkSlug: string
+): Promise<ForkSeedZip> {
+  return buildSeedZip(entries, (manifest) => {
+    prefillParentStorageImports(manifest);
+    // After the prefill: the import still reaches every exportable PARENT collection, tallies included.
+    stripDeprecatedStoragePrimitives(manifest);
+    manifest.blockId = forkSlug;
+    // The parent's source-repository link is the PARENT's, not the fork's: left in, the fork's store
+    // page would show the parent author's repository as its "Source".
+    delete manifest.repository;
+    // Same for the issue-tracker / support link: the parent author's tracker is not the fork's.
+    delete manifest.bugs;
+    // `iframe.src` is the parent's own stamped URL; the server re-stamps the fork's on submit.
+    deleteIframeSrc(manifest);
+  });
 }
 
 export function defaultForkImportJustification(parentName: string): string {

@@ -230,6 +230,27 @@ schema key, and controls) and `internal/modelfeed/zod_null_messages.go` (the one
 feed-go answers with, FEED_GO_GETALL_NULL_PARITY; run `gofmt -w` on it after), held to each other by
 `TestNullParityAnswersTheAppsZodError`. Regenerate after a zod or tRPC upgrade; when a test then fails, the file is right and feed-go is fixed.
 
+## `profanity-mask/`
+
+`profanity-mask/cases.json` holds the server's profanity mask on user rich text
+(`maskProfanityInHtml`, `internal/profanity/mask.go`): `html`, comment-shaped rich text (paragraphs,
+mentions, links, line breaks, emoji, CJK, confusables, leetspeak, overlapping matches, allowed words,
+markup in other cases or split by line terminators) with `maskHtml`'s answer over the real
+`maskProfanityOutsideMarkup` under four list configurations (`null`: unchanged or empty); and
+`clean`, `SimpleProfanityFilter.clean` over every input of `profanity-unicode/`'s corpus (referenced
+by count and digest) under the shipped and the managed lists, the changed outputs by index.
+`gen-profanity-mask.mjs` writes it from the app's real code:
+
+```bash
+node --import tsx apps/feed-go/testdata/golden/gen-profanity-mask.mjs   # from the repo root
+```
+
+`src/server/__tests__/feed-go-profanity-mask.test.ts` recomputes every output in the Node the app's
+tests run on, and `internal/profanity/mask_test.go` requires feed-go to answer each one, or (only
+non-ASCII text under an allow entry outside ASCII) to hand it back. Regenerate after an obscenity
+bump, a list edit, a `MARKUP_REGEX` change or a Node upgrade, and after regenerating
+`profanity-unicode/`.
+
 ## `profanity-unicode/`
 
 `profanity-unicode/cases.json` holds the site-search profanity check past ASCII

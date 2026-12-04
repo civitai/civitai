@@ -2091,6 +2091,7 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
       approval_unavailable: 503,
       insufficient_scope: 403,
       context_binding: 403,
+      delegate_refused: 403,
     };
     for (const [kind, status] of Object.entries(STATUS_SENT) as [BlockScopeRefusalKind, number][]) {
       const body = storageRefusalBody({ kind, status, error: `e-${kind}` }, {
