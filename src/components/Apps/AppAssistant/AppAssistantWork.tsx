@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Group, Loader, Paper, Stack, Text } from '@mantine/core';
+import { Button, Group, Paper, Stack, Text } from '@mantine/core';
 import { useRouter } from 'next/router';
 
-import { isAppBlockId } from '~/components/Apps/AppAssistant/appKey';
+import { appSlugFromQuery } from '~/components/Apps/AppAssistant/appKey';
+import { AppLoadStatus } from '~/components/Apps/AppAssistant/AppAssistantFork';
 import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import {
   SandboxApiError,
@@ -10,8 +11,6 @@ import {
   isRunningLimit,
 } from '~/components/Apps/AppAssistant/sandboxClient';
 import type { SandboxesState } from '~/components/Apps/AppAssistant/useSandboxes';
-import { AppError } from '~/components/Apps/AppAssistant/YourApps';
-import { FORK_TRY_AGAIN_LABEL } from '~/shared/constants/app-fork.constants';
 import {
   WORK_CREATE_FAILED_MESSAGE,
   WORK_LOADING_MESSAGE,
@@ -39,19 +38,9 @@ import { trpc } from '~/utils/trpc';
 
 /**
  * "WORK ON THIS APP" — the App Assistant side (`/apps/build?work=<slug>`), for the app's owner and
- * accepted editors. Only an arrival through the button does anything here; an ordinary open of
- * the page is unchanged.
- *
- *   1. Read the work target (`appListings.getWorkTarget`): the team's newest submit.
- *   2. Once the app list has loaded, from fresh reads of it and (app hibernate) of the sleeping
- *      records, again on every Try again:
- *      (a) the app is in the workspace → open it, starting it if it is paused (the page's start);
- *          no new chat, no seed;
- *      (b) it is asleep → woken from its record, `.env*` included; never a seed over a sleeping
- *          record, and the sleeping records are read FRESH before any copy is created;
- *      (c) otherwise → `appListings.startWork` builds the seed and the app is CREATED WITH IT, a
- *          new chat opens with a card: "Loaded v0.1.3 (in review). What do you want to change?"
- *   3. Nothing is sent, and no Buzz is spent, until the user types.
+ * accepted editors. The team's existing copy is opened or woken; one is created from the seed
+ * only when fresh reads of the app list and the sleeping records hold none. Nothing is sent, and
+ * no Buzz is spent, until the user types.
  */
 
 type WorkTarget = NonNullable<RouterOutput['appListings']['getWorkTarget']>;
@@ -75,11 +64,6 @@ export type WorkArrival = {
   /** A fresh copy: the app that was running, which creating it paused. */
   paused?: string | null;
 };
-
-/** The slug in the page's address, when it is one. */
-function workSlugFromQuery(value: unknown): string | null {
-  return typeof value === 'string' && isAppBlockId(value) ? value : null;
-}
 
 const SEED_MESSAGES_WITHOUT_RETRY: Record<string, string> = {
   seed_too_large: WORK_TOO_LARGE_MESSAGE,
@@ -175,7 +159,7 @@ export function useAppWork({
   confirmReset,
 }: AppWorkOptions) {
   const router = useRouter();
-  const workSlug = enabled ? workSlugFromQuery(router.query[WORK_QUERY_PARAM]) : null;
+  const workSlug = enabled ? appSlugFromQuery(router.query[WORK_QUERY_PARAM]) : null;
   const target = trpc.appListings.getWorkTarget.useQuery(
     { slug: workSlug ?? '' },
     { enabled: !!workSlug, retry: false }
@@ -237,12 +221,7 @@ export function useAppWork({
     void router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
   }, [router]);
 
-  /**
-   * The whole decision, from FRESH reads, on an arrival and again on every Try again: (a) a copy
-   * in the workspace opens; (b) a sleeping one is woken; (c) only when the app list AND the
-   * sleeping records, both read just now, hold no copy is one created from the seed. A list that
-   * cannot be read creates nothing.
-   */
+  /** The whole decision, from fresh reads, on an arrival and again on every Try again. */
   const run = useCallback(async (slug: string, t: WorkTarget, deleteName: string | null) => {
     const d = deps.current;
     const fail = (p: WorkProblem, del: string | null = null) =>
@@ -270,23 +249,25 @@ export function useAppWork({
         state: t.state,
         notice: t.notice,
       };
+      // The team's copy in a list just read, opened as it is and started if it is paused. A copy
+      // whose files never arrived (`seed_lost`) is EMPTY, never the team's copy, and is not opened:
+      // `empty` is returned for the caller to delete.
+      const openExisting = (fresh: readonly Sandbox[]): 'opened' | 'none' | { empty: string } => {
+        const existing = fresh.find((s) => s.app === t.slug);
+        if (!existing) return 'none';
+        if (existing.state === 'seed_lost') return { empty: existing.name };
+        setArrival({ ...shown, fresh: false });
+        deps.current.onOpened(existing, false);
+        if (existing.state === 'suspended') deps.current.startPaused(existing);
+        return 'opened';
+      };
       const listed = await d.sandboxes.list.refetch();
       const list = listed.data;
       if (listed.isError || !list) return fail(serverRefusal(null));
-      // (a) In the workspace: open it as it is, starting it if it is paused.
-      let existing = list.find((s) => s.app === t.slug);
-      // A copy whose files never arrived is EMPTY, never the team's copy: it goes, and the
-      // decision carries on as if it had not been there.
-      if (existing?.state === 'seed_lost') {
-        if (!(await removeEmpty(existing.name))) return;
-        existing = undefined;
-      }
-      if (existing) {
-        setArrival({ ...shown, fresh: false });
-        d.onOpened(existing, false);
-        if (existing.state === 'suspended') d.startPaused(existing);
-        return;
-      }
+      // (a) In the workspace. An EMPTY copy goes, and the decision carries on without it.
+      const opened = openExisting(list);
+      if (opened === 'opened') return;
+      if (opened !== 'none' && !(await removeEmpty(opened.empty))) return;
       const sleeping = d.hibernate ? await d.readSleeping() : [];
       if (sleeping === null)
         return fail({ kind: 'message', message: WORK_CHECK_FAILED, retry: true });
@@ -331,15 +312,17 @@ export function useAppWork({
               resolve();
             },
             onError: (error) => {
-              // Made meanwhile (another tab, a double load): open it.
+              // Made meanwhile (another tab, a double load): opened as in (a). An EMPTY one is
+              // not: Try again deletes it first.
               if (error instanceof SandboxApiError && error.code === 'already_exists') {
                 void deps.current.sandboxes.list
                   .refetch()
                   .then(({ data: fresh }) => {
-                    const found = fresh?.find((s) => s.app === result.slug);
-                    if (found) deps.current.onOpened(found, false);
-                    else fail(serverRefusal(null));
+                    const found = fresh ? openExisting(fresh) : 'none';
+                    if (found === 'none') fail(serverRefusal(null));
+                    else if (found !== 'opened') fail(serverRefusal(null), found.empty);
                   })
+                  .catch(() => fail(serverRefusal(null)))
                   .finally(resolve);
                 return;
               }
@@ -501,33 +484,21 @@ export function WorkStatus({
   problem,
   retry,
 }: Pick<ReturnType<typeof useAppWork>, 'creating' | 'problem' | 'retry'>) {
-  if (creating)
-    return (
-      <Group gap="xs" data-testid="app-work-loading">
-        <Loader size="xs" />
-        <Text size="sm">{WORK_LOADING_MESSAGE}</Text>
-      </Group>
-    );
-  if (!problem) return null;
-  if (problem.kind === 'limit') return <AppError error={problem.error} />;
-  const message = problem.kind === 'missing' ? WORK_TARGET_MISSING_MESSAGE : problem.message;
   return (
-    <Alert color="red" variant="light" data-testid="app-work-problem">
-      <Group justify="space-between" wrap="nowrap" gap="sm">
-        <Text size="sm">{message}</Text>
-        {retry && (
-          <Button
-            size="compact-sm"
-            variant="light"
-            color="red"
-            className="min-h-11"
-            onClick={retry}
-          >
-            {FORK_TRY_AGAIN_LABEL}
-          </Button>
-        )}
-      </Group>
-    </Alert>
+    <AppLoadStatus
+      testId="app-work"
+      loading={creating ? WORK_LOADING_MESSAGE : null}
+      problem={
+        !problem
+          ? null
+          : problem.kind === 'limit'
+          ? problem
+          : problem.kind === 'missing'
+          ? WORK_TARGET_MISSING_MESSAGE
+          : problem.message
+      }
+      retry={retry}
+    />
   );
 }
 

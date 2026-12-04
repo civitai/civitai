@@ -88,6 +88,10 @@ const m = vi.hoisted(() => ({
   sleepingReadFails: 0,
   wakeFails: 0,
   removeError: null as unknown,
+  /** Every delete asked for, including one that fails. */
+  removeAttempts: [] as string[],
+  /** What the service's list holds once it refused a seed with `already_exists`. */
+  listAfterSeedError: null as null | Sandbox[],
   fingerprintFetch: vi.fn(async (_input: unknown): Promise<unknown> => null),
   deleteMine: vi.fn(async (_input: unknown): Promise<unknown> => ({})),
   events: [] as string[],
@@ -173,7 +177,10 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
           if (result && 'sandbox' in result) {
             m.list = [...m.list, result.sandbox];
             opts.onSuccess?.(result);
-          } else if (result) opts.onError?.(result.error);
+          } else if (result) {
+            if (m.listAfterSeedError) m.list = m.listAfterSeedError;
+            opts.onError?.(result.error);
+          }
         }, 0);
       },
       isPending: false,
@@ -182,6 +189,7 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
     suspend: { mutate: vi.fn(), isPending: false, error: null },
     remove: {
       mutateAsync: async (name: string) => {
+        m.removeAttempts.push(name);
         if (m.removeError) throw m.removeError;
         m.events.push(`remove:${name}`);
         m.removed.push(name);
@@ -326,6 +334,8 @@ beforeEach(async () => {
   m.sleepingReadFails = 0;
   m.wakeFails = 0;
   m.removeError = null;
+  m.removeAttempts = [];
+  m.listAfterSeedError = null;
   m.fingerprintFetch.mockReset();
   m.fingerprintFetch.mockResolvedValue(null);
   localStorage.removeItem('app-hibernate:lineage:anon');
@@ -551,12 +561,8 @@ describe('no usable fork session', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// "Work on this app" — `/apps/build?work=<slug>` (AppAssistantWork), through the same REAL
-// workspace: the team's own app is opened as it is (started if paused, woken if asleep) or created
-// from the work seed, and only an arrival through the button does anything.
-// ---------------------------------------------------------------------------
-
+// "Work on this app" (`?work=`) runs through the same real workspace: the arrival's outcome is the
+// page's own open, start and new chat.
 describe('"Work on this app" (?work=)', () => {
   const WORK_SLUG = 'tide-journal';
   const WORK_SEED: SandboxSeed = {
@@ -646,6 +652,51 @@ describe('"Work on this app" (?work=)', () => {
     await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
     expect(m.workStarts).toEqual([]);
     expect(m.seedCalls).toEqual([]);
+  });
+
+  const alreadyExists = () =>
+    new SandboxApiError(
+      'a sandbox for this app already exists; a seed only creates a new one',
+      409,
+      'conflict',
+      'already_exists'
+    );
+
+  test('already_exists (made meanwhile, paused): opened as in (a) — started, with the notice', async () => {
+    m.seedResult = { error: alreadyExists() };
+    m.listAfterSeedError = [work('sbx-work00000005', { state: 'suspended' })];
+    await mountWork();
+    await expect.poll(() => m.opened).toEqual([WORK_SLUG]);
+    await expect.element(page.getByTestId('app-work-notice')).toBeInTheDocument();
+    expect(arrival().element().textContent).toBe(
+      'In review, submitted by @tide_owner; your submit waits until it’s decided.'
+    );
+    expect(m.seedCalls).toHaveLength(1);
+    expect(m.newChat).not.toHaveBeenCalled();
+    expect(page.getByTestId('app-work-problem').elements()).toHaveLength(0);
+  });
+
+  test('already_exists with an EMPTY copy (seed_lost): never opened; Try again deletes it, then loads', async () => {
+    m.seedResult = { error: alreadyExists() };
+    m.listAfterSeedError = [work('sbx-work00000006', { state: 'seed_lost' })];
+    await mountWork();
+    const problemBox = page.getByTestId('app-work-problem');
+    await expect.element(problemBox).toBeInTheDocument();
+    expect(problemBox.element().textContent).toBe(
+      'Your app’s code couldn’t be loaded. Try again.Try again'
+    );
+    // Opening the empty copy would make it the page's app, which the fork card reports as empty.
+    expect(page.getByTestId('app-fork-problem').elements()).toHaveLength(0);
+    expect(m.removeAttempts).toEqual([]);
+    m.listAfterSeedError = null;
+    m.seedResult = { sandbox: work('sbx-work00000007') };
+    await userEvent.click(page.getByRole('button', { name: 'Try again' }));
+    await expect.poll(() => m.seedCalls.length).toBe(2);
+    expect(m.removeAttempts).toEqual(['sbx-work00000006']);
+    await expect
+      .element(arrival())
+      .toHaveTextContent('Loaded v0.1.3 (in review). What do you want to change?');
+    await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
   });
 
   test('opens the TARGET, not the app worked on most recently', async () => {
@@ -792,6 +843,11 @@ describe('"Work on this app": never a copy over a sleeping one (fresh reads, Try
     m.seedResult = { sandbox: sandbox('sbx-work00000026', { app: WORK_SLUG }) };
     await userEvent.click(page.getByRole('button', { name: 'Try again' }));
     await expect.poll(() => m.seedCalls.length).toBe(2);
+    expect(m.removeAttempts).toEqual(['sbx-work00000025']);
+    await expect
+      .element(page.getByTestId('app-work-arrival'))
+      .toHaveTextContent('Loaded v0.2.0 (live). What do you want to change?');
+    expect(problemBox().elements()).toHaveLength(0);
   });
 
   test('a fresh copy says which running app it paused', async () => {

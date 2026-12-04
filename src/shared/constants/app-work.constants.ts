@@ -39,10 +39,6 @@ export function workRateLimitedMessage(hourly: number, daily: number): string {
   return `You can load an app’s code up to ${limits.join(' and ')}. Try again later.`;
 }
 
-// ---------------------------------------------------------------------------
-// The App Assistant page (`/apps/build?work=<slug>`).
-// ---------------------------------------------------------------------------
-
 /** A version's label: `v0.1.2 (live)` or `v0.1.3 (in review)`. */
 export function workVersionLabel(version: string, state: 'live' | 'in-review'): string {
   return `v${version} (${state === 'live' ? 'live' : 'in review'})`;
@@ -85,7 +81,11 @@ export function workNoticeText(
 export const WORK_LOADING_MESSAGE = 'Loading your app’s code…';
 /** No target for this user (not on the team, gone, or the feature is off for them). */
 export const WORK_TARGET_MISSING_MESSAGE = 'This app isn’t available to work on.';
-/** The copy could not be made (any reason but the keep-limit). */
+/**
+ * The fallback for a load that failed without a sentence of its own: an app list that couldn't be
+ * read, an empty copy that couldn't be deleted, a server error without a code, or a seed or wake
+ * failure with no message of its own.
+ */
 export const WORK_CREATE_FAILED_MESSAGE = 'Your app’s code couldn’t be loaded. Try again.';
 /** The sleeping apps could not be read, so no copy was made (it might sleep there). */
 export const WORK_CHECK_FAILED =
