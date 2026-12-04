@@ -498,6 +498,11 @@ describe('backfill --no-embed', () => {
         {
           ...videoDomain,
           store: () => ({
+            ...Object.fromEntries(
+              ['payloadFields', 'idsInRange', 'delete', 'setPayloads', 'upsert', 'assertModel'].map(
+                (m) => [m, async () => undefined]
+              )
+            ),
             exists: async () => exists,
             // The collection is created here: record it and stop the run.
             bootstrap: async () => {
@@ -516,7 +521,7 @@ describe('backfill --no-embed', () => {
       // Control: an existing collection passes the guard.
       await expect(run(true)).rejects.toThrow('past the guard');
       // Controls: the guard is for --no-embed writes only. A dry run reads past it to the pool.
-      await expect(run(false, ['--dry-run', '--no-embed'])).rejects.not.toThrow('does not exist');
+      await expect(run(false, ['--dry-run', '--no-embed'])).rejects.toThrow('ECONNREFUSED');
       // An embedding run may create a missing collection. The embedder is built, never called.
       Object.assign(config.vectorSync, {
         embedEnabled: true,
