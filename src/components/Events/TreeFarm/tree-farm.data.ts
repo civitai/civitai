@@ -42,7 +42,12 @@ export function useTreeFarmLine() {
     isLoading: query.isLoading,
   };
 }
-const EMPTY_GOAL: TreeFarmGoal = { treesShipped: 0, claimsCloseAt: new Date(0), milestones: [] };
+const EMPTY_GOAL: TreeFarmGoal = {
+  treesShipped: 0,
+  claimsCloseAt: new Date(0),
+  milestones: [],
+  lockedMilestones: [],
+};
 export function useTreeFarmGoal() {
   const query = trpc.treeFarm.getGoal.useQuery(undefined, { refetchInterval: 60_000 });
   return { data: query.data ?? EMPTY_GOAL, isLoading: query.isLoading };

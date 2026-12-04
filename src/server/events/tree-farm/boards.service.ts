@@ -202,6 +202,7 @@ async function writeBoards(rows: BoardRow[], treesShipped: number) {
 type RungCosmetic = {
   id: number;
   name: string;
+  type: string;
   availableStart: Date | null;
   availableEnd: Date | null;
   availableQuery: string | null;
@@ -244,7 +245,7 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
-      SELECT id, name, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
+      SELECT id, name, type::text AS type, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
       WHERE name = ANY(${names}::text[]) AND source = 'Claim'
         AND data->>${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}
     `,
@@ -282,8 +283,8 @@ const hasOpened = (cosmetic: RungCosmetic | null, now = new Date()) =>
 const nextRungIndex = (rungs: Rung[]) => rungs.findIndex((r) => !hasOpened(r.cosmetic));
 
 /**
- * What players may see: every opened rung and the next one. Later rungs (their targets and their
- * rewards) never leave the server.
+ * The rungs players see in full: every opened rung and the next one. A later rung's target and
+ * reward never leave the server; getTreeFarmGoal sends only its name and cosmetic type.
  */
 export function revealedRungs(rungs: Rung[]) {
   const next = nextRungIndex(rungs);
@@ -564,11 +565,18 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   );
   if (treesShipped == null) onDegraded?.();
 
-  const rungs = revealedRungs(await getRungCosmetics());
+  const all = await getRungCosmetics();
+  const rungs = revealedRungs(all);
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
+    /** Rungs past the next one: name and cosmetic type, for a shaped placeholder. No target or art. */
+    lockedMilestones: all.slice(rungs.length).map(({ rung, cosmetic }) => ({
+      id: rung.id,
+      name: rung.cosmeticName,
+      type: cosmetic?.type ?? null,
+    })),
     claimsCloseAt: TREE_FARM_CLAIM_END,
     /** Opened rungs and the next one; the next one's `at` is null until its target is set. */
     milestones: rungs.map(({ rung, at, cosmetic }) => {

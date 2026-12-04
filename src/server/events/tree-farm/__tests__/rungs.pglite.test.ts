@@ -47,7 +47,8 @@ const SCHEMA = `
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'BadgeCosmetic',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "UserCosmetic" (
@@ -246,15 +247,17 @@ describe('openReachedRungs', () => {
   });
 });
 
-// Decision (2026-12-01, civitai/civitai#11208; docs/features/holiday-tree-farm.md "Community goal
-// milestones"): players see only the next milestone. A later rung's target, id or reward
-// in a response is the failure, not a cosmetic one; do not widen these reads back to every rung.
-describe('only the next milestone leaves the server', () => {
+// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04 by Justin on the Tree Farm round-2
+// card, docs/features/holiday-tree-farm.md "Community goal milestones"): players see the next
+// milestone in full, and later rungs by name and cosmetic type only. A later rung's target, cosmetic
+// id or claim link in a response is the failure, not a cosmetic one; do not widen these reads further.
+describe('only the next milestone leaves the server in full', () => {
   const hidden = TREE_FARM_MILESTONES.slice(2);
   const hiddenTargets = AT.slice(2, TREE_FARM_MILESTONES.length);
 
-  it('getGoal and getMyMilestones carry the opened rung and the next one, nothing later', async () => {
+  it('getGoal and getMyMilestones carry the opened rung and the next one; later rungs by name only', async () => {
     await setTargets(TARGETS);
+    await h.pg.query(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE id = $1`, [idOf(4)]);
     shipped(60);
     await openReachedRungs(60, AFTER_START);
 
@@ -263,15 +266,24 @@ describe('only the next milestone leaves the server', () => {
       [FIRST.id, AT[0], true],
       [SECOND.id, AT[1], false],
     ]);
+    expect(goal.lockedMilestones).toEqual(
+      hidden.map((rung, i) => ({
+        id: rung.id,
+        name: rung.cosmeticName,
+        type: i + 2 === 4 ? 'ProfileBackground' : 'BadgeCosmetic',
+      }))
+    );
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
     expect(mine.map((m) => m.id)).toEqual([FIRST.id, SECOND.id]);
 
-    const payload = JSON.stringify({ goal, mine });
+    const full = JSON.stringify({ milestones: goal.milestones, mine });
     for (const rung of hidden) {
-      expect(payload).not.toContain(`"${rung.id}"`);
-      expect(payload).not.toContain(rung.cosmeticName);
+      expect(full).not.toContain(`"${rung.id}"`);
+      expect(full).not.toContain(rung.cosmeticName);
     }
+    const payload = JSON.stringify({ goal, mine });
     for (const at of hiddenTargets) expect(payload).not.toContain(String(at));
+    for (const index of hidden.keys()) expect(payload).not.toContain(String(idOf(index + 2)));
   });
 
   // A start set by hand for later is not an unlock: the rung after it stays hidden.
