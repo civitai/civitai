@@ -40,27 +40,22 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserContextMenu } from '~/components/Profile/UserContextMenu';
 import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
-import { SidebarBackgroundArt } from '~/components/Profile/SidebarBackgroundArt';
+import {
+  ProfileSidebarAvatar,
+  ProfileSidebarName,
+  sidebarAvatarPaddingTop,
+} from '~/components/Profile/ProfileSidebarHead';
+import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
+import { SidebarBackgroundLayer } from '~/components/Profile/SidebarBackgroundArt';
 import { UserStats } from '~/components/Profile/UserStats';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
-import { Username } from '~/components/User/Username';
-import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import {
-  avatarHatOverhang,
-  isShowcaseHatShowing,
-} from '~/components/Cosmetics/EventDecoration/AvatarHat';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants } from '~/server/common/constants';
-import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { AlertWithIcon } from '../AlertWithIcon/AlertWithIcon';
 import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
 import type { SidebarBackgroundCosmetic } from '~/server/selectors/cosmetic.selector';
-import {
-  decorationFrameOverhang,
-  shownDecorationFrame,
-} from '~/components/UserAvatar/decoration-frame.util';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -164,7 +159,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
   const { profile, stats } = user;
   const shouldDisplayStats = stats && !!Object.values(stats).find((stat) => stat !== 0);
-  const equippedCosmetics = user?.cosmetics.filter((c) => !!c.equippedAt);
+  const avatarUser = withEquippedCosmetics(user);
+  const equippedCosmetics = avatarUser.cosmetics;
   const sidebarBackground = redesign
     ? equippedCosmetics.find((c) => c.cosmetic.type === CosmeticType.SidebarBackground)?.cosmetic
     : undefined;
@@ -255,7 +251,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
   const ChatBtn = ({ label }: { label?: string }) => (
     <ChatUserButton
-      user={{ ...user, cosmetics: equippedCosmetics }}
+      user={avatarUser}
       label={label}
       size={sizeOpts.button}
       color="success.9"
@@ -316,35 +312,15 @@ export function ProfileSidebar({ username, className }: { username: string; clas
     </AlertWithIcon>
   );
 
-  // The sidebar scrolls, so it clips a showcase hat or a large frame reaching above the avatar
-  // unless it makes room.
-  const hatRoom =
-    showEventCosmetics && isShowcaseHatShowing(user.showcaseHat)
-      ? avatarHatOverhang(user.showcaseHat, avatarSize)
-      : 0;
-  const frame = redesign
-    ? shownDecorationFrame({ ...user, cosmetics: equippedCosmetics })
-    : undefined;
-  const frameRoom = frame ? decorationFrameOverhang(avatarSize, frame) : 0;
-  const avatarRoom = Math.max(hatRoom, frameRoom);
-  // Redesign: a hat or frame gets just enough room for itself and a hat's drop shadow, never less
-  // than the plain padding. Never undefined: dropping the inline padding-top beside a `var()`
-  // padding shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
-  const avatarPaddingTop = !avatarRoom
-    ? 'md'
-    : redesign
-    ? `max(var(--mantine-spacing-md), ${avatarRoom + 4}px)`
-    : `calc(var(--mantine-spacing-md) + ${avatarRoom}px)`;
+  const avatarPaddingTop = sidebarAvatarPaddingTop({
+    user: avatarUser,
+    avatarSize,
+    redesign,
+    showEventCosmetics,
+  });
 
   const avatar = (
-    <UserAvatar
-      avatarSize={avatarSize}
-      user={{ ...user, cosmetics: equippedCosmetics }}
-      size={sizeOpts.username}
-      // Oversized radius to make it always a circle
-      radius={1000}
-      withShowcaseHat
-    />
+    <ProfileSidebarAvatar user={avatarUser} avatarSize={avatarSize} size={sizeOpts.username} />
   );
   const rankBadge = <RankBadge rank={user.rank} size={sizeOpts.rankBadge} withTitle />;
   const identity = (
@@ -354,10 +330,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       maw={redesign ? '100%' : undefined}
       ta={redesign ? 'center' : undefined}
     >
-      <Username {...user} cosmetics={equippedCosmetics} size="xl" />
-      <Text c="dimmed" size="sm">
-        Joined {formatDate(user.createdAt)}
-      </Text>
+      <ProfileSidebarName user={avatarUser} />
       {memorial && (
         <Group mt={4}>
           <MemorialBadge />
@@ -421,10 +394,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       data-profile-redesign={redesign || undefined}
     >
       {sidebarBackground && (
-        <SidebarBackgroundArt
+        <SidebarBackgroundLayer
           data={sidebarBackground.data as SidebarBackgroundCosmetic['data']}
-          className="absolute inset-x-0 top-0 -z-10"
-          style={{ height: constants.profile.sidebarArtHeight }}
         />
       )}
       {redesign ? (
