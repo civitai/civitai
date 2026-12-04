@@ -8,7 +8,8 @@ import {
   traceLogText,
   traceLossPoints,
   tracePath,
-  startupOverdue,
+  traceLineTime,
+  traceSilent,
 } from './trace';
 import { metricKeys, recordReadings, metricSeries, type Reading } from './loss';
 
@@ -228,16 +229,34 @@ describe('traceLogText', () => {
   });
 });
 
-describe('startupOverdue', () => {
+describe('traceSilent', () => {
   const now = Date.parse('2026-12-01T12:00:00Z');
 
-  it('is overdue only past half an hour of silence', () => {
-    expect(startupOverdue('2026-12-01T11:20:00Z', now)).toBe(true);
-    expect(startupOverdue('2026-12-01T11:45:00Z', now)).toBe(false);
+  it('is silent only past half an hour, from a start time or a last line', () => {
+    expect(traceSilent('2026-12-01T11:20:00Z', now)).toBe(true);
+    expect(traceSilent('2026-12-01T11:45:00Z', now)).toBe(false);
+    expect(traceSilent(now - 31 * 60_000, now)).toBe(true);
+    expect(traceSilent(now - 5 * 60_000, now)).toBe(false);
   });
 
-  it('is never overdue without a start time', () => {
-    expect(startupOverdue(null, now)).toBe(false);
-    expect(startupOverdue('not a date', now)).toBe(false);
+  it('is never silent without a time', () => {
+    expect(traceSilent(null, now)).toBe(false);
+    expect(traceSilent('not a date', now)).toBe(false);
+  });
+});
+
+describe('traceLineTime', () => {
+  const received = Date.parse('2026-12-01T12:00:00Z');
+
+  // Reopening a run stalled at step 102 replays its trace now; the stall must still read as old.
+  it("dates an events-mode line by the worker's own timestamp", () => {
+    const t = Date.parse('2026-12-01T10:00:00Z');
+    const line = JSON.stringify({ t, type: 'step', step: 102, maxSteps: 1000 });
+    expect(traceSilent(traceLineTime(line, received), received)).toBe(true);
+  });
+
+  it('dates a logs-mode line, or an event without a time, by arrival', () => {
+    expect(traceLineTime('step 102/1000', received)).toBe(received);
+    expect(traceLineTime(JSON.stringify({ type: 'step', step: 102 }), received)).toBe(received);
   });
 });
