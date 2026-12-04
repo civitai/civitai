@@ -182,6 +182,11 @@ func TestShowcaseWindowMirrorsNode(t *testing.T) {
 		}
 		dates[d[1]] = v
 	}
+	// And outside the window Node reads no hat at all: getShowcaseHatsForUsers returns `{}` first.
+	reader := strings.Join(strings.Fields(nodeRepoFile(t, "src/server/events/showcase-hat.ts")), " ")
+	if !strings.Contains(reader, "if (!ids.length || !isShowcaseLive(now)) return {};") {
+		t.Error("showcase-hat.ts: getShowcaseHatsForUsers no longer answers {} outside isShowcaseLive: showcaseHat is not null there; port it")
+	}
 	if !dates[m[2]].Equal(showcaseStart) || !dates[m[3]].Equal(showcaseEnd) {
 		t.Errorf("Node's window [%s, %s), mirrored [%s, %s)", dates[m[2]], dates[m[3]], showcaseStart, showcaseEnd)
 	}
