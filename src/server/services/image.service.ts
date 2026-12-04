@@ -1518,10 +1518,12 @@ export async function handleUnblockImages({
   const ruleBlockedSet = new Set<number>();
   const restoredAll: number[] = [];
   const liftedAll: typeof images = [];
-  // The blocklist removal runs in `finally`: a committed lift must leave the blocklist even when a
-  // chunk's follow-up rejects, or a rescan of the restored row blocks it again.
-  try {
-    await Limiter().process(images, async (images) => {
+  // A chunk that rejects is recorded, not thrown, so every chunk settles before the blocklist removal
+  // reads what they lifted: a committed lift must leave the blocklist even when a follow-up rejects,
+  // and a hash a later chunk's rule Block keeps must stay on. The first rejection is rethrown after.
+  let failure: { error: unknown } | undefined;
+  await Limiter().process(images, async (images) => {
+    try {
       const ids = images.map((x) => x.id);
       const grouped = images.reduce<Record<string, number[]>>((acc, image) => {
         if (!image.needsReview) image.needsReview = 'null';
@@ -1531,7 +1533,7 @@ export async function handleUnblockImages({
       }, {});
 
       const imageTagsForReview = await getImagTagsForReviewByImageIds(ids);
-      const written = await Promise.all(
+      const settled = await Promise.allSettled(
         Object.entries(grouped).map(
           ([needsReview, groupedIds]) => dbWrite.$queryRaw<
             { id: number; keptBlocked: boolean; ruleBlocked: boolean; ruleReason: string | null }[]
@@ -1564,6 +1566,13 @@ export async function handleUnblockImages({
         `
         )
       );
+      // A group's UPDATE that committed is recorded before a sibling group's rejection is rethrown.
+      const written = settled.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : []
+      );
+      const rejected = settled.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+      );
 
       // Every follow-up acts on the rows the UPDATE wrote, from its RETURNING: a row it skipped (a CSAM
       // block or review flag racing in) keeps its deferred effects, review tags and blocklist entry.
@@ -1576,6 +1585,7 @@ export async function handleUnblockImages({
       const lifted = images.filter((image) => writtenIds.has(image.id));
       const liftedIds = lifted.map((image) => image.id);
       liftedAll.push(...lifted);
+      if (rejected) throw rejected.reason;
       const postIds = uniq(lifted.map(({ postId }) => postId).filter(isDefined));
       await Promise.all([
         // Drops its blocks' deferred effects unfired.
@@ -1663,8 +1673,11 @@ export async function handleUnblockImages({
       }
       kept.push(...keptIds);
       restoredAll.push(...restoredIds);
-    });
-  } finally {
+    } catch (error) {
+      failure ??= { error };
+    }
+  });
+  {
     // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist, even
     // when another lifted row shares it: the blocklist is per hash. Once, over every chunk.
     const keptHashes = new Set(
@@ -1676,12 +1689,24 @@ export async function handleUnblockImages({
     const unblocklisted = liftedAll.filter(
       ({ id, pHash }) => pHash != null && !ruleBlockedSet.has(id) && !keptHashes.has(pHash)
     );
-    await bulkRemoveBlockedImages(unblocklisted.map(({ pHash }) => pHash).filter(isDefined), {
-      step: 'unblock',
-      imageIds: unblocklisted.map(({ id }) => id),
-      actorUserId: moderatorId,
-    });
+    try {
+      await bulkRemoveBlockedImages(unblocklisted.map(({ pHash }) => pHash).filter(isDefined), {
+        step: 'unblock',
+        imageIds: unblocklisted.map(({ id }) => id),
+        actorUserId: moderatorId,
+      });
+    } catch (error) {
+      // After a chunk rejected, its error is the one rethrown; this one is logged, not lost.
+      if (!failure) throw error;
+      logToAxiom({
+        type: 'error',
+        name: 'unblock-images',
+        message: 'blocklist removal failed after a lift chunk rejected',
+        error: safeError(error),
+      });
+    }
   }
+  if (failure) throw failure.error;
 
   // Resolve any pending appeals for images that were in appeal review
   // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
