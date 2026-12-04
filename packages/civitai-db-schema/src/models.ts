@@ -1807,6 +1807,7 @@ export interface Image {
   trackLyrics?: TrackLyrics | null;
   track?: Track | null;
   trackCover?: Track | null;
+  generatedOutput?: GeneratedImageSource | null;
 }
 
 export interface ImageTagForReview {
@@ -5112,6 +5113,14 @@ export interface TrackLyrics {
   language: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface GeneratedImageSource {
+  imageId: number;
+  image?: Image;
+  workflowId: string;
+  blobId: string;
+  createdAt: Date;
 }
 
 export interface Track {

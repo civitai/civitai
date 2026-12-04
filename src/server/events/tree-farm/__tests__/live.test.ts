@@ -1,4 +1,6 @@
+import { createHmac } from 'crypto';
 import { describe, expect, it } from 'vitest';
+import { env } from '~/env/server';
 import { hungPush, lineTopicId } from '~/server/events/tree-farm/live';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { LIVE_LINE_TOPIC_ID, readHungPush, readLinePush } from '~/shared/utils/tree-farm-live';
@@ -66,7 +68,14 @@ describe('the line push', () => {
 // Until launch only testers may read the line, so its topic must not be guessable.
 describe('the line topic', () => {
   it('is keyed until the event is launched, and public once it is', async () => {
-    expect(await lineTopicId(async () => false)).toMatch(/^[0-9a-f]{32}$/);
+    const keyed = await lineTopicId(async () => false);
+    expect(keyed).toBe(
+      createHmac('sha256', env.NEXTAUTH_SECRET)
+        .update(`event-points:preview:${TREE_FARM_2026_EVENT}:tree-farm:line`)
+        .digest('hex')
+        .slice(0, 32)
+    );
+    expect(keyed).not.toBe(LIVE_LINE_TOPIC_ID);
     expect(await lineTopicId(async () => true)).toBe(LIVE_LINE_TOPIC_ID);
   });
 });

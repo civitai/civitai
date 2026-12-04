@@ -1,5 +1,5 @@
 import { NotificationCategory } from '~/server/common/enums';
-import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { actsAsModerator, credentialViewer } from '~/server/utils/image-media-visibility';
 import type { CommentType } from '~/server/clickhouse/tracker';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
@@ -8,7 +8,7 @@ import { getArticleByShareToken } from '~/server/services/article-share.service'
 import { canViewArticle } from '~/server/services/article-read';
 import { assertBountyVisible } from '~/server/services/bounty-visibility';
 import { hasEntityAccess } from '~/server/services/common.service';
-import { assertCrucibleVisible } from '~/server/services/crucible.service';
+import { assertCrucibleVisible, getAllBlockedCreatorIds } from '~/server/services/crucible.service';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
@@ -21,7 +21,6 @@ import { assertPostTextVisible } from '~/server/services/post-viewer-visibility.
 import { createNotification } from '~/server/services/notification.service';
 import { postTextOwnerNoticeSql } from '~/server/notifications/comment.notifications';
 import { assertStorylineVisible } from '~/server/services/storyline.service';
-import { BlockedByUsers, BlockedUsers } from '~/server/services/user-preferences.service';
 import type { StoredCommentV3 } from '~/server/services/commentv3/write.service';
 import {
   handleLogError,
@@ -74,15 +73,6 @@ type CommentSurface = {
   trackAs?(comment: StoredCommentV3): { type: CommentType; entityId: number };
 };
 
-/** Creators who blocked the viewer and creators the viewer blocked. */
-export async function getBlockedCreatorIds(userId: number) {
-  const [blockedBy, blocked] = await Promise.all([
-    BlockedByUsers.getCached({ userId }),
-    BlockedUsers.getCached({ userId }),
-  ]);
-  return [...new Set([...blockedBy, ...blocked].map((x) => x.id))];
-}
-
 /** The storyline page's own gate, so a thread is never readable where its storyline is not. */
 export async function assertStorylineThreadVisible(storylineId: number, ctx: CommentReadContext) {
   if (!getFeatureFlags(ctx).storylines) throw throwNotFoundError('Storyline not found');
@@ -91,11 +81,12 @@ export async function assertStorylineThreadVisible(storylineId: number, ctx: Com
 
 export async function assertCrucibleCommentsVisible(crucibleId: number, ctx: CommentReadContext) {
   const { user } = ctx;
+  const isModerator = actsAsModerator(ctx);
   await assertCrucibleVisible(crucibleId, {
     viewerId: user?.id,
-    isModerator: !!user?.isModerator,
+    isModerator,
     isGreen: !!ctx.features?.isGreen,
-    blockedCreatorIds: user && !user.isModerator ? await getBlockedCreatorIds(user.id) : [],
+    blockedCreatorIds: await getAllBlockedCreatorIds(credentialViewer(ctx)),
   });
 }
 
@@ -224,10 +215,7 @@ async function assertComicChapterVisible(chapterId: number, ctx: CommentReadCont
     (ctx.features?.isGreen &&
       chapter.project.nsfwLevel !== 0 &&
       Flags.intersects(chapter.project.nsfwLevel, nsfwBrowsingLevelsFlag)) ||
-    (await isComicProjectHidden(
-      chapter.project,
-      ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) }
-    ))
+    (await isComicProjectHidden(chapter.project, credentialViewer(ctx)))
   )
     throw throwNotFoundError('Chapter not found');
   if (actsAsModerator(ctx) || chapter.project.userId === ctx.user?.id) return;
@@ -308,7 +296,7 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
       void (await assertImageVisibleToViewer({
         id: imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         music: !!ctx.features?.music,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,
       })),

@@ -767,6 +767,11 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['thumbnailImageId', 'sourceImageId'],
     decision: 'server-derived',
   },
+  // The generator-output link for the image this call just created.
+  'src/server/services/post.service.ts#addPostImage': {
+    writes: ['imageId: partialResult.id'],
+    decision: 'server-derived',
+  },
   // Reached from addResourceToPostImage behind the route guard, and from scheduleBatch with the
   // images it just created.
   'src/server/services/post.service.ts#creditResourcesToImages': {

@@ -77,7 +77,9 @@ const reviewsRouter = router({
   getInfinite: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DReviewsSchema)
-    .query(({ input, ctx }) => getModel3DReviews({ input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DReviews({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   getSummary: publicProcedure
     .input(getModel3DReviewSummarySchema)
     .query(({ input }) => getModel3DReviewSummary({ input })),
@@ -140,7 +142,9 @@ export const model3dRouter = router({
   getByWorkflowId: protectedProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DByWorkflowIdSchema)
-    .query(({ input, ctx }) => getModel3DByWorkflowId({ input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DByWorkflowId({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   // Public lookup used by the image viewers' "Posted to 3D Model" chip.
   // Returns the linked Model3D's card payload (id, name, thumbnail) or null
   // when the post isn't tied to one — the chip stays hidden on null.
@@ -151,7 +155,7 @@ export const model3dRouter = router({
       getModel3DByPostId({
         ...input,
         userId: ctx.user?.id,
-        isModerator: !!ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         asOwner: isSessionOrFullUserKey(ctx),
         asModerator: actsAsModerator(ctx),
       })
@@ -209,7 +213,9 @@ export const model3dRouter = router({
   getFiles: publicProcedure
     .use(isFlagProtected('model3dFeed'))
     .input(getModel3DFilesSchema)
-    .query(({ input, ctx }) => getModel3DFiles({ input, user: ctx.user })),
+    .query(({ input, ctx }) =>
+      getModel3DFiles({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   // Fire-and-forget download tracking. Writes a ClickHouse `files` Download
   // event (entityType 'Model3D') the same way the AI-model download path does,
   // so the metrics job can roll it up into Model3DMetric.downloadCount and the
@@ -229,6 +235,7 @@ export const model3dRouter = router({
         user: ctx.user,
         browsingLevel: relatedPostsBrowsingLevel(ctx, input.browsingLevel),
         asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
 

@@ -8,14 +8,20 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 // leave every viewer at the service's PG default, and one that passed the input through would
 // let a request ask past its cap.
 
-const { related, unpublish } = vi.hoisted(() => ({
+const { related, unpublish, byWorkflow, files, byPost } = vi.hoisted(() => ({
   related: vi.fn(async (..._: unknown[]) => ({ items: [], nextCursor: undefined })),
   unpublish: vi.fn(async (..._: unknown[]) => ({})),
+  byWorkflow: vi.fn(async (..._: unknown[]) => null),
+  files: vi.fn(async (..._: unknown[]) => []),
+  byPost: vi.fn(async (..._: unknown[]) => null),
 }));
 vi.mock('~/server/services/model3d.service', async (importOriginal) => ({
   ...(await importOriginal<typeof Model3DService>()),
   getModel3DRelatedPosts: related,
   unpublishModel3D: unpublish,
+  getModel3DByWorkflowId: byWorkflow,
+  getModel3DFiles: files,
+  getModel3DByPostId: byPost,
 }));
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlags>()),
@@ -58,8 +64,7 @@ const levelPassed = async (
 };
 
 beforeEach(() => {
-  related.mockClear();
-  unpublish.mockClear();
+  vi.clearAllMocks();
 });
 
 describe('model3d.getRelatedPosts', () => {
@@ -98,5 +103,37 @@ describe("model3d's owner view follows the credential", () => {
   ] as const)("a write's returned row on %s", async (_, credential, asOwner) => {
     await caller(owner, true, credential).unpublish({ id: 1 });
     expect(ownerViewOf(unpublish.mock.calls[0])).toBe(asOwner);
+  });
+});
+
+// civitai/civitai#11589.
+describe("model3d.getRelatedPosts's moderator view follows the credential", () => {
+  const mod = { id: 8, isModerator: true, onboarding: 0xffff };
+
+  it.each([
+    ['a session', SESSION, true],
+    ['an app token', APP_TOKEN, false],
+  ] as const)('on %s', async (_, credential, asModerator) => {
+    await caller(mod, true, credential).getRelatedPosts({ model3dId: 1 });
+    expect((related.mock.calls[0][0] as { asModerator: boolean }).asModerator).toBe(asModerator);
+  });
+});
+
+describe("model3d's draft reads take the moderator view from the credential", () => {
+  const mod = { id: 8, isModerator: true, onboarding: 0xffff };
+  const flag = (fn: { mock: { calls: unknown[][] } }, key: string) =>
+    (fn.mock.calls[0][0] as Record<string, boolean>)[key];
+
+  it.each([
+    ['a session', SESSION, true],
+    ['an app token', APP_TOKEN, false],
+  ] as const)('on %s', async (_, credential, moderator) => {
+    const call = caller(mod, true, credential);
+    await call.getByWorkflowId({ workflowId: 'wf-1' } as never);
+    await call.getFiles({ id: 1 } as never);
+    await call.getByPostId({ postId: 1 } as never);
+    expect(flag(byWorkflow, 'asModerator')).toBe(moderator);
+    expect(flag(files, 'asModerator')).toBe(moderator);
+    expect(flag(byPost, 'isModerator')).toBe(moderator);
   });
 });

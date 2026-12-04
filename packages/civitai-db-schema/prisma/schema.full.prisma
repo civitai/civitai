@@ -2321,6 +2321,7 @@ model Image {
   trackLyrics            TrackLyrics?
   track                  Track?                 @relation("TrackSong")
   trackCover             Track?                 @relation("TrackCover")
+  generatedOutput        GeneratedImageSource?
 
   @@index([featuredAt])
   @@index([postId], type: Hash)
@@ -8818,6 +8819,19 @@ model TrackLyrics {
   language  String?
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
+}
+
+/// The generator output a posted image was made from, so the generator queue can mark outputs the user
+/// has posted. Rows past `GENERATED_IMAGE_SOURCE_TTL_DAYS` are deleted daily: orchestrator workflows expire by then.
+model GeneratedImageSource {
+  imageId    Int      @id
+  image      Image    @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  workflowId String
+  blobId     String
+  createdAt  DateTime @default(now())
+
+  @@index([blobId])
+  @@index([createdAt])
 }
 
 /// A song's (an audio Image's) cover and genre. No row means no cover and no genre.

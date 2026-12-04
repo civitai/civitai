@@ -35,6 +35,7 @@ export const CosmeticSample = ({
   cosmetic,
   size = 'sm',
   lazy,
+  sampleText = 'Sample Text',
 }: {
   cosmetic: Pick<CosmeticGetById, 'id' | 'data' | 'type' | 'name'>;
   size?: 'sm' | 'md' | 'lg';
@@ -46,6 +47,8 @@ export const CosmeticSample = ({
    * viewport is fetched immediately.
    */
   lazy?: boolean;
+  /** NamePlate only. */
+  sampleText?: string;
 }) => {
   const values = cosmeticSampleSizeMap[size];
   const loading = lazy ? ('lazy' as const) : undefined;
@@ -103,7 +106,7 @@ export const CosmeticSample = ({
       const data = cosmetic.data as NamePlateCosmetic['data'];
       return (
         <NamePlateText fw="bold" nameplate={data} size={values.textSize}>
-          Sample Text
+          {sampleText}
         </NamePlateText>
       );
     case CosmeticType.ProfileBackground:

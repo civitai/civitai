@@ -154,3 +154,7 @@ export function useSkyBlend(): SkyBlend {
   }, []);
   return sky;
 }
+
+export function useNameplateSampleName() {
+  return useCurrentUser()?.username || 'Your name';
+}

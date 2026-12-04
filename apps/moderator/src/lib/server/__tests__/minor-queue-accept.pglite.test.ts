@@ -117,7 +117,7 @@ CREATE TABLE "CsamQueueSetAside" (
 );
 CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "userId" INTEGER, "activity" TEXT NOT NULL, "entityType" TEXT,
-  "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
+  "entityId" INTEGER, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(), "details" JSONB
 );
 `;
 
