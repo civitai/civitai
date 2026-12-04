@@ -20,7 +20,7 @@ import {
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
-import { edgeCacheIt } from '~/server/middleware.trpc';
+import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
 import { skipEdgeCache } from '~/server/routers/event.router';
 import {
   guardedProcedure,
@@ -31,6 +31,7 @@ import {
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 type Ctx = Parameters<typeof eventViewerOf>[0] & { cache?: { skip?: boolean } | null };
 
@@ -66,8 +67,7 @@ export const treeFarmBoardProcedures = {
       await assertReadable(ctx);
       return getTreeFarmLeaderboard({ ...input, onDegraded: () => skipEdgeCache(ctx) });
     }),
-  // The Cheer Board: the players who chose to be listed, sorted by one of their three counts. Same
-  // for every viewer.
+  // Same for every viewer, so it is edge-cached.
   getRoster: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(
@@ -93,6 +93,7 @@ export const treeFarmBoardProcedures = {
   setRosterOptIn: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(z.object({ optIn: z.boolean() }))
+    .use(rateLimit(usageLimits('events.settings')))
     .mutation(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
       return setTreeFarmRosterOptIn(ctx.user.id, input.optIn);

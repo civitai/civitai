@@ -211,8 +211,8 @@ const ornamentIdsSql = () => Prisma.sql`
 
 /**
  * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
- * cosmeticId index, so this scans it in full on the replica each job run; the ids are passed in so
- * the planner cannot loop the scan per ornament.
+ * cosmeticId index; the planner skip-scans the (userId, cosmeticId) primary key for the passed ids
+ * (about 0.2s on the replica, 2026-12-04).
  */
 export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
@@ -769,7 +769,7 @@ async function myRank(key: string, userId: number) {
 
 /**
  * Lists or unlists the caller on the roster. The setting is the record; the next board refresh
- * (every 2 minutes) lists them. Unlisting also takes them off the roster boards at once.
+ * lists them. Unlisting also removes them from the roster boards immediately.
  */
 export async function setTreeFarmRosterOptIn(userId: number, optIn: boolean) {
   await patchUserSettings(userId, {

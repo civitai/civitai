@@ -437,8 +437,8 @@ describe('the roster', () => {
     expect((await roster('owned')).items).toEqual([]);
   });
 
-  // Justin's call: the Cheer Board lists only players who opted in, as the team rosters do. The
-  // leaderboards stay everyone's.
+  // The Cheer Board lists only players who opted in, as the team rosters do; the leaderboards stay
+  // everyone's.
   it('lists only players who opted in, on every sort, and keeps the leaderboards whole', async () => {
     await h.pg.exec(`UPDATE "User" SET settings = '{}' WHERE id = 2`);
     await h.pg.exec(
