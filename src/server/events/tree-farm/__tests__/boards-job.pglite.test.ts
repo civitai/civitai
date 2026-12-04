@@ -8,6 +8,7 @@ import {
   getTreeFarmLeaderboard,
   getOwnedOrnaments,
   getTreeFarmRoster,
+  setTreeFarmRosterOptIn,
   refreshTreeFarmBoards,
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
@@ -33,7 +34,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "createdAt" timestamp(3) NOT NULL DEFAULT '2020-01-01', "bannedAt" timestamp(3),
     "deletedAt" timestamp(3), flags int NOT NULL DEFAULT 0, meta jsonb NOT NULL DEFAULT '{}',
     muted boolean NOT NULL DEFAULT false, "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
-    "isModerator" boolean
+    "isModerator" boolean, settings jsonb NOT NULL DEFAULT '{}'
   );
   CREATE TABLE "EventTree" (
     id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "shippedAt" timestamp(3)
@@ -124,6 +125,9 @@ function installFakeBoardRedis() {
   r.zRangeWithScores.mockImplementation(async (key: string, start: number, stop: number) =>
     sorted(key).slice(start, stop + 1)
   );
+  r.zRem.mockImplementation(async (key: string, value: string) =>
+    zsets.get(key)?.delete(value) ? 1 : 0
+  );
   r.zCard.mockImplementation(async (key: string) => zsets.get(key)?.size ?? 0);
   r.zmScore.mockImplementation(async (key: string, members: string[]) =>
     members.map((m) => zsets.get(key)?.get(m) ?? null)
@@ -165,6 +169,8 @@ beforeEach(async () => {
       (h.prisma.$queryRaw as (...a: never[]) => unknown)(...args)) as never);
     root.$executeRaw.mockImplementation(((...args: never[]) =>
       (h.prisma.$executeRaw as (...a: never[]) => unknown)(...args)) as never);
+    root.$queryRawUnsafe.mockImplementation(((...args: never[]) =>
+      (h.prisma.$queryRawUnsafe as (...a: never[]) => unknown)(...args)) as never);
     root.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) =>
       h.prisma.$transaction((tx) => fn(tx) as never)) as never);
   }
@@ -333,6 +339,20 @@ describe('the roster', () => {
     source: 'Event',
     flags: id === RATED ? CosmeticFlag.SfwPlacementsOnly : 0,
   });
+  const optIn = (...ids: number[]) =>
+    h.pg.exec(
+      `UPDATE "User" SET settings = '{"eventRosterOptIn": {"${EVENT}": true}}' WHERE id IN (${ids})`
+    );
+  // One sort at a time, reconnecting after each: the roster read's user lookup can drop the harness
+  // connection (see above).
+  const listed = async () => {
+    const ids: number[][] = [];
+    for (const sort of ['owned', 'ornaments', 'trees'] as const) {
+      ids.push((await roster(sort)).items.map((i) => i.userId));
+      await h.recover();
+    }
+    return ids;
+  };
   const roster = async (sort: 'owned' | 'ornaments' | 'trees', cursor?: number, limit?: number) => {
     const page = await getTreeFarmRoster({ sort, cursor, limit });
     return {
@@ -361,6 +381,7 @@ describe('the roster', () => {
     `);
     dbMock.dbRead.cosmetic.findMany.mockResolvedValue([O1, O2, RATED, O4].map(ornament) as never);
     dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValue([] as never);
+    await optIn(1, 2, 3);
     await refreshTreeFarmBoards(AFTER_START, gates(false));
   });
 
@@ -414,6 +435,38 @@ describe('the roster', () => {
     expect(result).toMatchObject({ players: 3, owners: null });
     expect(await boardCounts()).toEqual(WRITTEN);
     expect((await roster('owned')).items).toEqual([]);
+  });
+
+  // Justin's call: the Cheer Board lists only players who opted in, as the team rosters do. The
+  // leaderboards stay everyone's.
+  it('lists only players who opted in, on every sort, and keeps the leaderboards whole', async () => {
+    await h.pg.exec(`UPDATE "User" SET settings = '{}' WHERE id = 2`);
+    await h.pg.exec(
+      `UPDATE "User" SET settings = '{"eventRosterOptIn": {"other-event": true}}' WHERE id = 3`
+    );
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(await listed()).toEqual([[1], [1], [1]]);
+    expect(await boardCounts()).toEqual(WRITTEN);
+  });
+
+  it('takes a player off every sort at once when they opt out, and lists them on opting in', async () => {
+    await setTreeFarmRosterOptIn(2, false);
+    expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
+    await setTreeFarmRosterOptIn(2, true);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(await listed()).toEqual([
+      [2, 1],
+      [2, 1, 3],
+      [3, 2, 1],
+    ]);
+  });
+
+  // A job run that read before the opt-out, or a lagging replica, writes them back onto the boards.
+  it('leaves off a player whose opt-out the boards have not caught up with', async () => {
+    await h.pg.exec(`UPDATE "User" SET settings = '{}' WHERE id = 2`);
+    expect(await listed()).toEqual([[1], [1, 3], [3, 1]]);
   });
 
   it('ranks a later page from the players above it', async () => {

@@ -5,11 +5,13 @@ import { eventViewerOf } from '~/server/events/event-viewer';
 import {
   getMyTreeFarmMilestones,
   getMyTreeFarmRanks,
+  getMyTreeFarmRosterOptIn,
   getTreeFarmGoal,
   getTreeFarmLeaderboard,
   getTreeFarmRoster,
   ROSTER_CURSOR_MAX,
   setTreeFarmMilestoneTarget,
+  setTreeFarmRosterOptIn,
   TREE_FARM_RUNG_IDS,
 } from '~/server/events/tree-farm/boards.service';
 import {
@@ -64,7 +66,8 @@ export const treeFarmBoardProcedures = {
       await assertReadable(ctx);
       return getTreeFarmLeaderboard({ ...input, onDegraded: () => skipEdgeCache(ctx) });
     }),
-  // The celebration roster: every player, sorted by one of their three counts. Same for every viewer.
+  // The Cheer Board: the players who chose to be listed, sorted by one of their three counts. Same
+  // for every viewer.
   getRoster: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(
@@ -78,6 +81,21 @@ export const treeFarmBoardProcedures = {
     .query(async ({ ctx, input }) => {
       await assertReadable(ctx);
       return getTreeFarmRoster({ ...input, onDegraded: () => skipEdgeCache(ctx) });
+    }),
+  getMyRosterOptIn: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertReadable(ctx);
+      return getMyTreeFarmRosterOptIn(ctx.user.id);
+    }),
+  // protectedProcedure, not guardedProcedure: anyone must be able to take themself off. Who may be
+  // listed is the board's own player filter.
+  setRosterOptIn: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(z.object({ optIn: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      await assertTreeFarmReadable(ctx);
+      return setTreeFarmRosterOptIn(ctx.user.id, input.optIn);
     }),
   getMyRanks: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

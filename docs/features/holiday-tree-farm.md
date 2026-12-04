@@ -57,13 +57,19 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 | `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
 | `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
 
-## Celebration roster
+## Cheer Board
 
-`treeFarm.getRoster` pages every player, sorted by ornaments owned, ornaments placed or trees helped
+`treeFarm.getRoster` pages the players who opted in, sorted by ornaments owned, ornaments placed or trees helped
 ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
 The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
 Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
 left out of the count and the shelf. Players excluded from leaderboards are not listed.
+
+Listing is opt-in, as on the team rosters: `treeFarm.setRosterOptIn` writes
+`settings.eventRosterOptIn[treefarm2026]`, and `treeFarm.getMyRosterOptIn` reads it back. An
+opt-in shows on the next job run. An opt-out takes the player off the roster boards, and each
+roster read drops anyone no longer opted in, so they leave the board within the edge cache's
+lifetime (about a minute). The top-10 leaderboards are not opt-in.
 
 ## Community goal milestones
 
