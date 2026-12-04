@@ -15,6 +15,7 @@ type Snapshot struct {
 	EmptyAcquireCount    int64
 	EmptyAcquireWaitTime time.Duration
 	CanceledAcquireCount int64
+	NewConnsCount        int64
 	AcquiredConns        int32
 	IdleConns            int32
 	ConstructingConns    int32
@@ -29,6 +30,7 @@ func SnapshotOf(s *pgxpool.Stat) Snapshot {
 		EmptyAcquireCount:    s.EmptyAcquireCount(),
 		EmptyAcquireWaitTime: s.EmptyAcquireWaitTime(),
 		CanceledAcquireCount: s.CanceledAcquireCount(),
+		NewConnsCount:        s.NewConnsCount(),
 		AcquiredConns:        s.AcquiredConns(),
 		IdleConns:            s.IdleConns(),
 		ConstructingConns:    s.ConstructingConns(),
@@ -42,11 +44,13 @@ var (
 	descAcquireSeconds = prometheus.NewDesc("feed_go_db_pool_acquire_seconds_total",
 		"Total time spent in successful connection acquires from the pool, waits included (pgxpool AcquireDuration).", []string{"pool"}, nil)
 	descEmptyAcquires = prometheus.NewDesc("feed_go_db_pool_empty_acquires_total",
-		"Successful acquires that had to wait because no connection was free (pgxpool EmptyAcquireCount).", []string{"pool"}, nil)
+		"Successful acquires that found no idle connection and waited for one to be released or built, new connections included (pgxpool EmptyAcquireCount).", []string{"pool"}, nil)
 	descEmptyAcquireWait = prometheus.NewDesc("feed_go_db_pool_empty_acquire_wait_seconds_total",
-		"Total time successful acquires spent waiting because no connection was free (pgxpool EmptyAcquireWaitTime).", []string{"pool"}, nil)
+		"Total time empty acquires spent waiting for a connection to be released or built, connect time included (pgxpool EmptyAcquireWaitTime).", []string{"pool"}, nil)
 	descCanceledAcquires = prometheus.NewDesc("feed_go_db_pool_canceled_acquires_total",
 		"Acquires abandoned because their context ended first (pgxpool CanceledAcquireCount).", []string{"pool"}, nil)
+	descNewConns = prometheus.NewDesc("feed_go_db_pool_new_conns_total",
+		"Connections the pool opened (pgxpool NewConnsCount); each one is also an empty acquire.", []string{"pool"}, nil)
 	descConns = prometheus.NewDesc("feed_go_db_pool_conns",
 		"Connections in the pool by state (acquired, idle, constructing); their sum is the pool's total (pgxpool TotalConns).", []string{"pool", "state"}, nil)
 	descMaxConns = prometheus.NewDesc("feed_go_db_pool_max_conns",
@@ -59,8 +63,9 @@ type namedStat struct {
 }
 
 // StatsCollector exports each added pool's Stat at scrape time, labelled pool=<name>. A pgxpool
-// "empty acquire" found no idle connection and waited for one to be built or returned, so a rising
-// empty-acquire wait means the pool's ceiling (or the database) is holding requests back.
+// "empty acquire" found no idle connection and waited for one to be released or built. Building one
+// counts too, and with no minimum and an idle timeout the pool rebuilds routinely, so empty acquires
+// beyond new_conns, or acquired conns at max_conns, are what show the ceiling holding requests back.
 type StatsCollector struct {
 	mu    sync.Mutex
 	pools []namedStat
@@ -83,7 +88,7 @@ func (c *StatsCollector) add(name string, stat func() Snapshot) {
 // Describe implements prometheus.Collector.
 func (c *StatsCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descAcquires, descAcquireSeconds, descEmptyAcquires,
-		descEmptyAcquireWait, descCanceledAcquires, descConns, descMaxConns} {
+		descEmptyAcquireWait, descCanceledAcquires, descNewConns, descConns, descMaxConns} {
 		ch <- d
 	}
 }
@@ -100,6 +105,7 @@ func (c *StatsCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(descEmptyAcquires, prometheus.CounterValue, float64(s.EmptyAcquireCount), p.name)
 		ch <- prometheus.MustNewConstMetric(descEmptyAcquireWait, prometheus.CounterValue, s.EmptyAcquireWaitTime.Seconds(), p.name)
 		ch <- prometheus.MustNewConstMetric(descCanceledAcquires, prometheus.CounterValue, float64(s.CanceledAcquireCount), p.name)
+		ch <- prometheus.MustNewConstMetric(descNewConns, prometheus.CounterValue, float64(s.NewConnsCount), p.name)
 		ch <- prometheus.MustNewConstMetric(descConns, prometheus.GaugeValue, float64(s.AcquiredConns), p.name, "acquired")
 		ch <- prometheus.MustNewConstMetric(descConns, prometheus.GaugeValue, float64(s.IdleConns), p.name, "idle")
 		ch <- prometheus.MustNewConstMetric(descConns, prometheus.GaugeValue, float64(s.ConstructingConns), p.name, "constructing")

@@ -6947,6 +6947,7 @@ Known divergences, each accepted:
 - the primary reads share the primary pool the write-back lookups use (`FEED_GO_PRIMARY_MAX_CONNS`,
   default 4 per pod, under the login's own connection limit): a wait for a connection counts against the
   request budget, and a request that runs out of it is handed back. Size the pool from
-  `feed_go_db_pool_*{pool="primary"}` (acquires, the empty-acquire count and wait, conns by state, the
-  ceiling) before the switch serves real traffic;
+  `feed_go_db_pool_*{pool="primary"}` before the switch serves real traffic: acquired conns against
+  `max_conns`, and empty acquires beyond `new_conns` (a connection build is an empty acquire too, and the
+  pool rebuilds after its idle timeout);
 - the gap every Go-served tRPC route has (§9).

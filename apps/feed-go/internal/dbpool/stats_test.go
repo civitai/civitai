@@ -18,12 +18,12 @@ var (
 	replicaSnap = Snapshot{
 		AcquireCount: 1001, AcquireDuration: 2500 * time.Millisecond,
 		EmptyAcquireCount: 37, EmptyAcquireWaitTime: 1250 * time.Millisecond, CanceledAcquireCount: 5,
-		AcquiredConns: 6, IdleConns: 2, ConstructingConns: 1, MaxConns: 8,
+		NewConnsCount: 23, AcquiredConns: 6, IdleConns: 2, ConstructingConns: 1, MaxConns: 8,
 	}
 	primarySnap = Snapshot{
 		AcquireCount: 412, AcquireDuration: 9 * time.Second,
 		EmptyAcquireCount: 88, EmptyAcquireWaitTime: 7500 * time.Millisecond, CanceledAcquireCount: 3,
-		AcquiredConns: 4, IdleConns: 0, ConstructingConns: 0, MaxConns: 4,
+		NewConnsCount: 19, AcquiredConns: 4, IdleConns: 0, ConstructingConns: 0, MaxConns: 4,
 	}
 )
 
@@ -53,11 +53,11 @@ feed_go_db_pool_conns{pool="primary",state="idle"} 0
 feed_go_db_pool_conns{pool="replica",state="acquired"} 6
 feed_go_db_pool_conns{pool="replica",state="constructing"} 1
 feed_go_db_pool_conns{pool="replica",state="idle"} 2
-# HELP feed_go_db_pool_empty_acquire_wait_seconds_total Total time successful acquires spent waiting because no connection was free (pgxpool EmptyAcquireWaitTime).
+# HELP feed_go_db_pool_empty_acquire_wait_seconds_total Total time empty acquires spent waiting for a connection to be released or built, connect time included (pgxpool EmptyAcquireWaitTime).
 # TYPE feed_go_db_pool_empty_acquire_wait_seconds_total counter
 feed_go_db_pool_empty_acquire_wait_seconds_total{pool="primary"} 7.5
 feed_go_db_pool_empty_acquire_wait_seconds_total{pool="replica"} 1.25
-# HELP feed_go_db_pool_empty_acquires_total Successful acquires that had to wait because no connection was free (pgxpool EmptyAcquireCount).
+# HELP feed_go_db_pool_empty_acquires_total Successful acquires that found no idle connection and waited for one to be released or built, new connections included (pgxpool EmptyAcquireCount).
 # TYPE feed_go_db_pool_empty_acquires_total counter
 feed_go_db_pool_empty_acquires_total{pool="primary"} 88
 feed_go_db_pool_empty_acquires_total{pool="replica"} 37
@@ -65,6 +65,10 @@ feed_go_db_pool_empty_acquires_total{pool="replica"} 37
 # TYPE feed_go_db_pool_max_conns gauge
 feed_go_db_pool_max_conns{pool="primary"} 4
 feed_go_db_pool_max_conns{pool="replica"} 8
+# HELP feed_go_db_pool_new_conns_total Connections the pool opened (pgxpool NewConnsCount); each one is also an empty acquire.
+# TYPE feed_go_db_pool_new_conns_total counter
+feed_go_db_pool_new_conns_total{pool="primary"} 19
+feed_go_db_pool_new_conns_total{pool="replica"} 23
 `
 	if err := testutil.CollectAndCompare(c, strings.NewReader(want)); err != nil {
 		t.Fatal(err)
@@ -92,9 +96,9 @@ feed_go_db_pool_acquires_total{pool="replica"} 77
 	if err := testutil.CollectAndCompare(c, strings.NewReader(want), "feed_go_db_pool_acquires_total"); err != nil {
 		t.Fatal(err)
 	}
-	// Six single-series families plus conns' three states, for one pool.
-	if n := testutil.CollectAndCount(c); n != 9 {
-		t.Fatalf("one pool: %d series, want 9", n)
+	// Seven single-series families plus conns' three states, for one pool.
+	if n := testutil.CollectAndCount(c); n != 10 {
+		t.Fatalf("one pool: %d series, want 10", n)
 	}
 }
 

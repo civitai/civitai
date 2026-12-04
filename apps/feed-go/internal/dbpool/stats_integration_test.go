@@ -25,8 +25,14 @@ func TestIntegrationSnapshotOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(p.Close)
-
+	// Close waits for every acquired connection, so a failure below must not leave any held (cleanups
+	// run last in, first out; a second Release does nothing).
 	held := make([]*pgxpool.Conn, 0, 3)
+	t.Cleanup(func() {
+		for _, c := range held {
+			c.Release()
+		}
+	})
 	for range 3 {
 		c, err := p.Acquire(ctx)
 		if err != nil {
@@ -35,7 +41,9 @@ func TestIntegrationSnapshotOf(t *testing.T) {
 		held = append(held, c)
 	}
 	s := SnapshotOf(p.Stat())
-	if s.AcquiredConns != 3 || s.IdleConns != 0 || s.MaxConns != 3 || s.AcquireCount != 3 || s.CanceledAcquireCount != 0 {
+	// Each of the three built a connection: a build is an empty acquire too.
+	if s.AcquiredConns != 3 || s.IdleConns != 0 || s.MaxConns != 3 || s.AcquireCount != 3 || s.CanceledAcquireCount != 0 ||
+		s.NewConnsCount != 3 || s.EmptyAcquireCount != 3 {
 		t.Fatalf("three held: %+v", s)
 	}
 
@@ -65,13 +73,10 @@ func TestIntegrationSnapshotOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = SnapshotOf(p.Stat())
-	if s.EmptyAcquireCount < 1 || s.EmptyAcquireWaitTime < 50*time.Millisecond || s.AcquireCount != 4 {
+	if s.EmptyAcquireCount != 4 || s.NewConnsCount != 3 || s.EmptyAcquireWaitTime < 50*time.Millisecond || s.AcquireCount != 4 {
 		t.Fatalf("after the waited acquire: %+v", s)
 	}
 	if s.AcquiredConns != 2 || s.IdleConns != 1 || s.AcquireDuration < s.EmptyAcquireWaitTime {
 		t.Fatalf("two still held, one returned: %+v", s)
-	}
-	for _, c := range held[1:] {
-		c.Release()
 	}
 }
