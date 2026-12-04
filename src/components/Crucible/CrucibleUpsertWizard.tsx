@@ -857,6 +857,7 @@ export function CrucibleUpsertWizard(props: Props) {
           onImagesChange={(images) => form.setValue('startingImages', images)}
           onModeChange={(mode) => form.setValue('startingImageMode', mode)}
           onUploadingChange={(uploading) => setUploadingImage('startingImages', uploading)}
+          disabledModes={isModerator ? [] : ['enforce']}
         />
       )}
     </Stack>
