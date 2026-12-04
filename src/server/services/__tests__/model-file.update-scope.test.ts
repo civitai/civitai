@@ -230,7 +230,7 @@ describe('updateFile', () => {
     await updateFile({ id: 1, overrideName: 'x', userId: 7 });
     expect(dbMock.dbWrite.modelFile.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 1, modelVersion: { model: { userId: 7 } } },
+        where: { id: 1, deletedAt: null, modelVersion: { model: { userId: 7 } } },
       })
     );
 

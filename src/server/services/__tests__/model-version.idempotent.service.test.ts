@@ -324,6 +324,7 @@ describe('mergeVersions file remaps', () => {
 
   const inMerge = {
     modelVersionId: { in: [TARGET, SOURCE] },
+    deletedAt: null,
     modelVersion: { modelId: MODEL, model: { userId: OWNER } },
   };
 
@@ -554,7 +555,7 @@ describe('mergeVersions training runs', () => {
       );
       expect(datasetFindFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { modelVersionId: { in: [SOURCE] }, type: 'Training Data' },
+          where: { modelVersionId: { in: [SOURCE] }, type: 'Training Data', deletedAt: null },
         })
       );
       expect(fileMove).not.toHaveBeenCalled();
