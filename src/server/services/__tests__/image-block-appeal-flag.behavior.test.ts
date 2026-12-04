@@ -136,6 +136,7 @@ beforeAll(async () => {
     ALTER TABLE "User" ADD COLUMN "deletedAt" timestamp(3), ADD COLUMN "bannedAt" timestamp(3);
     ALTER TABLE "Image" ADD COLUMN minor boolean NOT NULL DEFAULT false, ADD COLUMN poi boolean NOT NULL DEFAULT false;
     CREATE TABLE "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);
+    CREATE TABLE "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
     CREATE DOMAIN "JobQueueType" AS text;
     CREATE TABLE "JobQueue" (
       "entityId" int NOT NULL, "entityType" "EntityType" NOT NULL, type "JobQueueType" NOT NULL, data jsonb,
@@ -210,7 +211,7 @@ beforeEach(async () => {
     return (await run(flat)).rows;
   }) as never);
   await holder.db.exec(`
-    TRUNCATE "Image", "Appeal", "User", "JobQueue", "CsamQueueSetAside", "ImageDeferredBlockEffect", "ModerationRule" CASCADE;
+    TRUNCATE "Image", "Appeal", "User", "JobQueue", "CsamQueueSetAside", "ImageDeferredBlockEffect", "ModerationRule", "ModerationRuleVersion" CASCADE;
     INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "needsReview") VALUES
       (${APPEALED}, 7, 'Blocked', 'moderated', 32, 'appeal'),
       (${FLAGGED}, 8, 'Scanned', NULL, 4, 'minor'),

@@ -1,4 +1,5 @@
-import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from './account-deletion-grace';
+import { GRACE_PRIOR_INGESTION_KEY, GRACE_PRIOR_NEEDS_REVIEW_KEY } from './account-deletion-grace';
+import { NsfwLevel } from './browsing-levels';
 import { imageAlias } from './csam-held';
 import {
   IMAGE_REVIEW_PRECEDENCE,
@@ -8,6 +9,15 @@ import {
 
 /** The review a moderation rule's Hold puts an image under. */
 export const RULE_HOLD_REVIEW = 'modRule' satisfies ImageReviewType;
+
+/** What a moderation rule's Block writes on an image, at scan and on a lift under a rule tightened
+ *  to Block (`ruleBlockAppliedSql`). The rule's keys stay on the row. */
+export const RULE_BLOCK_STATE = {
+  ingestion: 'Blocked',
+  nsfwLevel: NsfwLevel.Blocked,
+  blockedFor: 'moderated',
+  needsReview: null,
+} as const;
 
 /** Written beside an appeal approval whose image the lift kept under {@link RULE_HOLD_REVIEW}. */
 export const APPEAL_KEPT_FOR_REVIEW_ACTIVITY = 'appealKeptForReview';
@@ -53,10 +63,46 @@ export function ruleHoldKeptSql(
     ? ''
     : `${i}."needsReview" IS DISTINCT FROM '${RULE_HOLD_REVIEW}'
     AND `;
-  // Reads the rule's action only, not `enabled`, as the rule-block check does.
-  return `(${ownReview}jsonb_typeof(${i}."metadata") = 'object'
+  const live = `${i}.ingestion::text <> 'Blocked'`;
+  // A rule tightened to Block after it held the row: a Blocked row the rule did not block, and an
+  // approved appeal on a row the Hold's own review already keeps, go back under that review.
+  const underBlockRule = settlesAppeal
+    ? `((NOT ${live} AND NOT ${blockedByRuleSql(i)})
+      OR (${live} AND ${i}."needsReview" = '${RULE_HOLD_REVIEW}'))`
+    : `(NOT ${live} AND NOT ${blockedByRuleSql(i)})`;
+  return `(${ownReview}(${ruleActionSql(i, 'Hold')}
+    OR (${ruleActionSql(i, 'Block')} AND ${underBlockRule})))`;
+}
+
+/** The "Image" row `i` carries the keys of a rule whose current action is `action`. Reads the rule's
+ *  action only, not `enabled`, as the rule-block check does. */
+function ruleActionSql(i: string, action: 'Hold' | 'Block'): string {
+  return `(jsonb_typeof(${i}."metadata") = 'object'
     AND EXISTS (SELECT 1 FROM "ModerationRule" hold_rule
-      WHERE hold_rule.id::text = ${i}."metadata"->>'ruleId' AND hold_rule.action::text = 'Hold'))`;
+      WHERE hold_rule.id::text = ${i}."metadata"->>'ruleId' AND hold_rule.action::text = '${action}'))`;
+}
+
+/**
+ * The Blocked "Image" row `i` was blocked by its rule at scan: blocked as moderated, not by an account
+ * deletion, under a rule whose history has no Hold. A row this cannot vouch for is not.
+ */
+function blockedByRuleSql(i: string): string {
+  return `(${i}."blockedFor" = '${RULE_BLOCK_STATE.blockedFor}'
+    AND (${i}."metadata" -> '${GRACE_PRIOR_INGESTION_KEY}') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM "ModerationRuleVersion" rule_version
+      WHERE rule_version."ruleId"::text = ${i}."metadata"->>'ruleId' AND rule_version.action::text = 'Hold'))`;
+}
+
+/**
+ * Whether a lift of the "Image" row aliased `image` applies its rule's Block instead: the row is live,
+ * carries the keys of a rule whose current action is Block, and the review being cleared is not the
+ * rule's own. A moderator approving the rule's own review decided on the image, so that still lifts.
+ */
+export function ruleBlockAppliedSql(image: string): string {
+  const i = imageAlias(image);
+  return `(${i}.ingestion::text <> 'Blocked'
+    AND ${i}."needsReview" IS DISTINCT FROM '${RULE_HOLD_REVIEW}'
+    AND ${ruleActionSql(i, 'Block')})`;
 }
 
 /** The metadata keys a lift strips from the "Image" row aliased `image`: the rule's, unless its Hold is kept. */
