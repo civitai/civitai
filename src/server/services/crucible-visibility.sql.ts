@@ -46,7 +46,7 @@ export const isCrucibleCoverListed = (
 
 /**
  * Which crucibles the semantic search index keeps: the scans every list surface requires, a cover
- * that is not minor, POI or blocked, not Cancelled, not taken down, and an owner who is not banned or
+ * that is not minor, acceptable-minor, POI or blocked, not Cancelled, not taken down, and an owner who is not banned or
  * deleted. The event-engine's
  * CRUCIBLE_ELIGIBLE_SQL is a copy, pinned by the crucible-eligibility parity test. The viewer's
  * levels, textNsfw and the green-site gate are applied per query.

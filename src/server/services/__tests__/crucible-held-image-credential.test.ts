@@ -45,6 +45,10 @@ const image = (id: number, needsReview: string | null) => ({
   ingestion: 'Scanned',
   needsReview,
   tosViolation: false,
+  blockedFor: null,
+  minor: false,
+  acceptableMinor: false,
+  poi: false,
 });
 
 const crucible = (heroReview: string | null, over: Record<string, unknown> = {}) => ({
