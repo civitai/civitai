@@ -7,7 +7,9 @@ import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 export const TREE_FARM_EVENT = 'treefarm2026';
-export const TREE_CAPACITY = 20;
+import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
+
+export { TREE_CAPACITY };
 
 export type TreeFarmTree = {
   treeId: number;

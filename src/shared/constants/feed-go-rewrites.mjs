@@ -11,6 +11,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'homeBlock.getHomeBlock',
   'placement.getRemixGalleryCardSummaries',
   'model.getResourceSelect',
+  'commentv3.getSection',
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);

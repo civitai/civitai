@@ -1,7 +1,7 @@
 /**
  * State for the Go-transport flags (`feedGoTransport`, `feedGoTransportModelGetAll`,
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
- * `feedGoTransportResourceSelect`), kept out of
+ * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`), kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
  *
@@ -21,6 +21,7 @@ let feedGoTransportInfiniteEnabled = false;
 let feedGoTransportHomeBlockEnabled = false;
 let feedGoTransportRemixCardsEnabled = false;
 let feedGoTransportResourceSelectEnabled = false;
+let feedGoTransportCommentSectionEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
@@ -37,6 +38,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'homeBlock.getHomeBlock': () => feedGoTransportHomeBlockEnabled,
   'placement.getRemixGalleryCardSummaries': () => feedGoTransportRemixCardsEnabled,
   'model.getResourceSelect': () => feedGoTransportResourceSelectEnabled,
+  'commentv3.getSection': () => feedGoTransportCommentSectionEnabled,
 };
 
 /** Procedures a Go-transport flag can move (whichever flag is on). */
@@ -88,4 +90,9 @@ export function setFeedGoTransportRemixCardsEnabled(enabled: boolean) {
 /** `feedGoTransportResourceSelect`: `model.getResourceSelect`. */
 export function setFeedGoTransportResourceSelectEnabled(enabled: boolean) {
   feedGoTransportResourceSelectEnabled = enabled;
+}
+
+/** `feedGoTransportCommentSection`: `commentv3.getSection`. */
+export function setFeedGoTransportCommentSectionEnabled(enabled: boolean) {
+  feedGoTransportCommentSectionEnabled = enabled;
 }

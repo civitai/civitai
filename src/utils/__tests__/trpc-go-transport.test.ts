@@ -16,6 +16,7 @@ import {
   setFeedGoTransportModelGetAllEnabled,
   setFeedGoTransportRemixCardsEnabled,
   setFeedGoTransportResourceSelectEnabled,
+  setFeedGoTransportCommentSectionEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -42,11 +43,14 @@ const REMIX_CARDS = 'placement.getRemixGalleryCardSummaries';
 const REMIX_CARDS_INPUT = { imageIds: [1, 2, 3], browsingLevel: 1 };
 const RESOURCE_SELECT = 'model.getResourceSelect';
 const RESOURCE_SELECT_INPUT = { tab: 'all', selectSource: 'generation', limit: 20 };
+const COMMENT_SECTION = 'commentv3.getSection';
+const COMMENT_SECTION_INPUT = { entityType: 'image', entityId: 12, sort: 'Oldest' };
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
- * flag is off (the card summaries batch in the cohort; the resource picker's callers pass skipBatch).
+ * flag is off (the card summaries and the comment section batch in the cohort; the resource picker's
+ * callers pass skipBatch).
  */
-const CALLER_BATCHED = new Set([REMIX_CARDS, RESOURCE_SELECT]);
+const CALLER_BATCHED = new Set([REMIX_CARDS, RESOURCE_SELECT, COMMENT_SECTION]);
 
 const allTransport = (enabled: boolean) => {
   setFeedGoTransportEnabled(enabled);
@@ -55,6 +59,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportHomeBlockEnabled(enabled);
   setFeedGoTransportRemixCardsEnabled(enabled);
   setFeedGoTransportResourceSelectEnabled(enabled);
+  setFeedGoTransportCommentSectionEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -66,6 +71,7 @@ beforeEach(() => {
   setFeedGoTransportHomeBlockEnabled(false);
   setFeedGoTransportRemixCardsEnabled(false);
   setFeedGoTransportResourceSelectEnabled(false);
+  setFeedGoTransportCommentSectionEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -87,6 +93,7 @@ afterEach(() => {
   setFeedGoTransportHomeBlockEnabled(false);
   setFeedGoTransportRemixCardsEnabled(false);
   setFeedGoTransportResourceSelectEnabled(false);
+  setFeedGoTransportCommentSectionEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -114,8 +121,9 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these six', () => {
+it('the Go-transport procedures are exactly these seven', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
+    'commentv3.getSection',
     'homeBlock.getHomeBlock',
     'image.getImagesAsPostsInfinite',
     'image.getInfinite',
@@ -218,6 +226,16 @@ describe('the /api/trpc-go rewrite', () => {
     expect(
       rewriteFor(rewrites, `/api/trpc-go/model.getResourceSelect,${ORDINARY}`)
     ).toBeUndefined();
+  });
+
+  it('sends the comment section back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/commentv3.getSection')?.destination).toBe(
+      '/api/trpc/commentv3.getSection'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/commentv3.getSectionLock')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/commentv3.getReplies')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/commentv3.getSection,${ORDINARY}`)).toBeUndefined();
   });
 
   it('sends /api/trpc-go/model.getAll back to /api/trpc/model.getAll (literal paths)', async () => {
@@ -774,6 +792,78 @@ describe('feedGoTransportResourceSelect', () => {
     expect(sent[0].url).toContain('/api/trpc/model.getAll?');
     expect(sent[1].url).toContain('/api/trpc-go/model.getResourceSelect?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/model.getResourceSelect?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportCommentSection`: the same transport for `commentv3.getSection`, behind its OWN flag.
+ * Its callers do not skip batching, so in the batch cohort it batches while the flag is off and goes
+ * unbatched on the Go path while it is on. Literal paths.
+ */
+describe('feedGoTransportCommentSection', () => {
+  it('OFF (the default): the section goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/commentv3.getSection as a GET', async () => {
+    signIn();
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/commentv3.getSection?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/commentv3.getSection?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the section', async () => {
+    signIn();
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+    setFeedGoTransportCommentSectionEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getAll?');
+    expect(sent[1].url).toContain('/api/trpc-go/commentv3.getSection?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/commentv3.getSection?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });

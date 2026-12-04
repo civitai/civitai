@@ -118,3 +118,33 @@ describe('the community goal Claim', () => {
     await expect.poll(reads).toBe(2);
   });
 });
+
+describe('a nameplate reward', () => {
+  const withNameplate: TreeFarmGoal = {
+    ...goal(12),
+    milestones: [
+      {
+        ...rung('m1', 10, true),
+        cosmetic: { id: 11, name: 'Evergreen Nameplate', type: 'NamePlate', data: {} },
+      },
+    ],
+  };
+  const renderNameplate = (user?: { id: number; username: string }) =>
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={() => undefined} staleTime={Infinity}>
+        <TreeFarmGoalSection goal={withNameplate} mine={[]} signedIn={!!user} onClaimed={noop} />
+      </ScriptedTrpcNetwork>,
+      { user }
+    );
+
+  test("previews on the viewer's own name", async () => {
+    await renderNameplate({ id: 5, username: 'holly_jolly' });
+    await expect.element(page.getByText('holly_jolly')).toBeVisible();
+    await expect.element(page.getByText('Sample Text')).not.toBeInTheDocument();
+  });
+
+  test('previews on a placeholder when signed out', async () => {
+    await renderNameplate();
+    await expect.element(page.getByText('Your name')).toBeVisible();
+  });
+});

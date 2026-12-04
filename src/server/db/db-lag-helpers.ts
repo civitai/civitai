@@ -45,7 +45,8 @@ type LaggingType =
   | 'userApiKeys'
   | 'collection'
   | 'collectionItem'
-  | 'userCollections';
+  | 'userCollections'
+  | 'userPostedOutputs';
 
 /** The `collectionItem` lag id of an item's entry in a collection. */
 export const collectionItemLagId = (collectionId: number, itemKey: string, itemId: unknown) =>
