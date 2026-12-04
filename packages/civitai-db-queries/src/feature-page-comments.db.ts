@@ -375,8 +375,9 @@ export type FpAuthorErasureResult =
 /**
  * Records the data platform's erasure of an author, and marks the author's mirror rows erased, in
  * one transaction. A repeat records nothing new and re-marks only rows a lost mark left behind.
- * `priorStates` keeps each changed row's previous pushedState, the first one seen winning. More than
- * `hourlyCap` new erasures in the last hour: nothing is written.
+ * `priorStates` keeps each changed row's previous pushedState, the first one seen winning. Once
+ * `hourlyCap` new erasures are recorded in the last hour, a further new author is refused and nothing
+ * is written.
  */
 export function recordFpAuthorErasure(
   db: Kysely<DB>,
