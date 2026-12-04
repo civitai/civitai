@@ -266,7 +266,7 @@ function ModelVersionDetailsContent({
     earnedAmount: version.rank?.earnedAmountAllTime ?? 0,
   });
 
-  // `isDownloadable` is per-viewer; `downloadsDisabled` is the version setting, used only for the notice.
+  // `isDownloadable` is per-viewer; `downloadsDisabled` is the version's own usage-control setting.
   const downloadsDisabled =
     !!version?.usageControl && version?.usageControl !== ModelUsageControl.Download;
 
@@ -280,7 +280,7 @@ function ModelVersionDetailsContent({
   const isOwner = model.user?.id === user?.id;
   const isOwnerOrMod = isOwner || user?.isModerator;
   const { hideDownload, notice: generationOnlyNotice } = getDownloadAvailability({
-    isDownloadable,
+    isDownloadable: !!isDownloadable,
     downloadsDisabled,
     isOwner,
   });
