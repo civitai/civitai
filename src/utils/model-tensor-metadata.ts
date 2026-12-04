@@ -8,7 +8,7 @@ const COMFY_INFERENCE_RESERVE_BYTES = Math.floor(0.8 * GiB);
 const COMFY_EXTRA_RESERVED_BYTES = 400 * MiB;
 const COMFY_DYNAMIC_VRAM_PAGE_BYTES = 32 * MiB;
 
-type FetchLike = typeof fetch;
+export type FetchLike = typeof fetch;
 
 export type ModelTensorFormat = 'SafeTensor' | 'GGUF';
 export type ModelTensorVramSupport = {
@@ -187,6 +187,25 @@ export function isTransientTensorReadError(error: unknown) {
 
 export function supportsTensorVramEstimate({ modelType, fileType }: ModelTensorVramSupport) {
   return modelType === 'Checkpoint' && CHECKPOINT_WEIGHT_FILE_TYPES.has(fileType ?? '');
+}
+
+/** File types whose AIR names the file kind whatever the model's type (see `stringifyAIR`). */
+export const STANDALONE_WEIGHT_FILE_TYPES = ['UNet', 'Diffusion Model'];
+
+/**
+ * The files generation pricing reads precision from: safetensors whose AIR type is checkpoint,
+ * diffusionmodel or unet. Only these get a stored `ModelFile.tensorSummary`.
+ */
+export function storesTensorSummary({
+  modelType,
+  fileType,
+  format,
+}: ModelTensorVramSupport & { format: ModelTensorFormat | null }) {
+  return (
+    format === 'SafeTensor' &&
+    (STANDALONE_WEIGHT_FILE_TYPES.includes(fileType ?? '') ||
+      supportsTensorVramEstimate({ modelType, fileType }))
+  );
 }
 
 export function buildTensorDisplayRows(tensors: ModelTensorInfo[]): ModelTensorDisplayRow[] {
@@ -530,6 +549,10 @@ async function fetchByteRange(
       response.status
     );
   }
+  // A host that answers with an error or maintenance page is down, and says nothing about the file.
+  if (response.status !== 206 && response.headers.get('content-type')?.startsWith('text/')) {
+    throw new ModelFileFetchError('Model host answered with a page, not the file', response.status);
+  }
 
   const bytes =
     response.status === 206
@@ -550,7 +573,9 @@ async function fetchByteRange(
  * never buffer the body, these files run to 24 GB.
  */
 async function readRangeFromFullBody(response: Response, start: number, end: number) {
-  if (!response.body) throw new Error('Model host does not support byte-range requests');
+  if (!response.body) {
+    throw new ModelFileFetchError('Model host does not support byte-range requests');
+  }
 
   const wanted = end - start + 1;
   const reader = response.body.getReader();

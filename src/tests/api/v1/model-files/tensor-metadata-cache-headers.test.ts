@@ -20,7 +20,6 @@ const { mockGetFileForModelVersion, mockGetFullTensorAnalysisCached } = vi.hoist
   mockGetFullTensorAnalysisCached: vi.fn(),
 }));
 const mockFindUnique = dbMock.dbRead.modelFile.findUnique;
-const mockUpdate = dbMock.dbWrite.modelFile.updateMany;
 
 vi.mock('~/server/utils/endpoint-helpers', () => ({
   MixedAuthEndpoint: (handler: any) => (req: any, res: any) => handler(req, res, undefined),
@@ -192,7 +191,6 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
       ...summary,
       tensors: [summary.largestTensor],
     });
-    mockUpdate.mockResolvedValue({});
   });
 
   it('answers from the stored summary without parsing the header', async () => {
@@ -203,7 +201,16 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual(summary);
     expect(mockGetFullTensorAnalysisCached).not.toHaveBeenCalled();
-    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('still serves the full analysis, with every tensor, to the expanded panel', async () => {
+    mockFindUnique.mockResolvedValue(fileRow({ ...summary, version: 1 }));
+
+    const res = await invoke({ id: '3057178' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.tensors).toEqual([summary.largestTensor]);
+    expect(mockGetFullTensorAnalysisCached).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -225,7 +232,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
     ['no stored summary', null],
     ['a summary from another version', { tensorCount: 99, version: 0 }],
     ['a read the host failed', { error: 'range: 503', retryable: true, version: 1 }],
-  ])('parses the header when the file has %s, without writing anything', async (_case, stored) => {
+  ])('parses the header when the file has %s', async (_case, stored) => {
     mockFindUnique.mockResolvedValue(fileRow(stored));
 
     const res = await invoke({ id: '3057178', summaryOnly: 'true' });
@@ -233,7 +240,6 @@ describe('/api/v1/model-files/[id]/tensor-metadata summary stored on the file', 
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual(summary);
     expect(mockGetFullTensorAnalysisCached).toHaveBeenCalledTimes(1);
-    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it.each([['true'], [undefined]])(

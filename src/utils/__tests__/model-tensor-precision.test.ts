@@ -4,6 +4,7 @@ import {
   getWeightPrecision,
   isTransientTensorReadError,
   ModelFileFetchError,
+  storesTensorSummary,
   type ModelTensorInfo,
 } from '~/utils/model-tensor-metadata';
 
@@ -58,5 +59,19 @@ describe('isTransientTensorReadError', () => {
     ['malformed header JSON', new SyntaxError('Unexpected token'), false],
   ])('%s → %s', (_case, error, expected) => {
     expect(isTransientTensorReadError(error)).toBe(expected);
+  });
+});
+
+describe('storesTensorSummary', () => {
+  it.each([
+    ['a checkpoint model file', 'Checkpoint', 'Model', 'SafeTensor', true],
+    ['a pruned checkpoint', 'Checkpoint', 'Pruned Model', 'SafeTensor', true],
+    ['a UNet on any model type', 'LORA', 'UNet', 'SafeTensor', true],
+    ['a diffusion model on any model type', 'LORA', 'Diffusion Model', 'SafeTensor', true],
+    ['a LoRA', 'LORA', 'Model', 'SafeTensor', false],
+    ['a checkpoint VAE', 'Checkpoint', 'VAE', 'SafeTensor', false],
+    ['a GGUF checkpoint', 'Checkpoint', 'Model', 'GGUF', false],
+  ] as const)('%s: %s', (_case, modelType, fileType, format, expected) => {
+    expect(storesTensorSummary({ modelType, fileType, format })).toBe(expected);
   });
 });

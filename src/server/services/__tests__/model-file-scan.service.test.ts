@@ -460,6 +460,38 @@ describe('model-file-scan.service', () => {
       expect(updateCall.data.virusScanMessage).toBeNull();
     });
 
+    it('fills the tensor summary of a file pricing reads once its scan has run', async () => {
+      // Purged bytes, so the fill stores its marker without reading from storage.
+      setupFileFound({
+        ...baseFile,
+        name: 'a.safetensors',
+        metadata: { format: 'SafeTensor' },
+        dataPurged: true,
+        replacedAt: null,
+      } as typeof baseFile);
+      const scannedAt = new Date();
+      mockDbWrite.modelFile.update.mockResolvedValue({
+        scannedAt,
+        pickleScanResult: ScanResultCode.Success,
+        virusScanResult: ScanResultCode.Success,
+      });
+      mockDbWrite.modelFile.updateMany.mockResolvedValue({ count: 1 });
+
+      await applyScanOutcome({
+        fileId: 1,
+        virusScan: { result: ScanResultCode.Success, message: null },
+      });
+
+      await vi.waitFor(() =>
+        expect(mockDbWrite.modelFile.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ id: 1, scannedAt }),
+            data: { tensorSummary: { error: 'file no longer stored', version: 1 } },
+          })
+        )
+      );
+    });
+
     it('does NOT advance scannedAt for hash-only or metadata-only updates', async () => {
       setupFileFound();
 

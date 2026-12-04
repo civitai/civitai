@@ -1,53 +1,97 @@
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { queuedFilesQuery } from '~/server/jobs/fill-model-file-tensor-summary';
+import { storeTensorSummary } from '~/server/services/tensor-metadata.service';
+import type { ModelTensorSummary } from '~/utils/model-tensor-metadata';
 
-// The job's queue query, run against Postgres with the real queue-index migration, so a dropped
-// filter or a predicate the index no longer matches fails here.
+// The backfill's query and the conditional write, run against Postgres, so a dropped filter or a
+// write guard that matches too much fails here.
 
-const INDEX_MIGRATION = join(
-  process.cwd(),
-  'packages/civitai-db-schema/prisma/migrations/20280103120100_model_file_tensor_summary_pending_idx/migration.sql'
-);
+const MODEL_FILE = `
+  CREATE TABLE "ModelFile" (
+    id int PRIMARY KEY, "modelVersionId" int, url text, name text, type text, metadata jsonb,
+    "sizeKB" float8, "dataPurged" bool DEFAULT false, "replacedAt" timestamp(3),
+    "scannedAt" timestamp(3), "tensorSummary" jsonb
+  );`;
 
-let db: PGlite;
-beforeAll(async () => {
-  db = new PGlite();
-  await db.exec(`
-    CREATE TABLE "ModelFile" (
-      id int PRIMARY KEY, url text, name text, type text, metadata jsonb, "sizeKB" float8,
-      "dataPurged" bool DEFAULT false, "replacedAt" timestamp, "scannedAt" timestamp,
-      "tensorSummary" jsonb
-    );
-    INSERT INTO "ModelFile" (id, name, type, "scannedAt", "tensorSummary") VALUES
-      (1, 'queued.safetensors', 'Model', now(), NULL),
-      (2, 'unscanned.safetensors', 'Model', NULL, NULL),
-      (3, 'filled.safetensors', 'Model', now(), '{"version": 1, "precision": "bf16"}'),
-      (4, 'marked.safetensors', 'Model', now(), '{"version": 1, "error": "unsupported format"}'),
-      (5, 'training.zip', 'Training Data', now(), NULL),
-      (6, 'pruned.safetensors', 'Pruned Model', now(), NULL),
-      (7, 'unet.safetensors', 'UNet', now(), NULL);
-  `);
-  // CONCURRENTLY can't run in a transaction block, which PGlite's exec uses for several statements.
-  await db.exec(readFileSync(INDEX_MIGRATION, 'utf8').replace('CONCURRENTLY ', ''));
-});
-afterAll(() => db.close());
+describe('the backfill query', () => {
+  let db: PGlite;
+  beforeAll(async () => {
+    db = new PGlite();
+    await db.exec(`${MODEL_FILE}
+      CREATE TABLE "Model" (id int PRIMARY KEY, type text);
+      CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
+      INSERT INTO "Model" VALUES (1, 'Checkpoint'), (2, 'LORA');
+      INSERT INTO "ModelVersion" VALUES (10, 1), (20, 2);
+      INSERT INTO "ModelFile" (id, "modelVersionId", name, type, "scannedAt", "tensorSummary") VALUES
+        (1, 10, 'before-cursor.safetensors', 'Model', now(), NULL),
+        (2, 10, 'queued.safetensors', 'Model', now(), NULL),
+        (3, 10, 'unscanned.safetensors', 'Model', NULL, NULL),
+        (4, 10, 'filled.safetensors', 'Model', now(), '{"version": 1, "precision": "bf16"}'),
+        (5, 10, 'training.zip', 'Training Data', now(), NULL),
+        (6, 10, 'pruned.safetensors', 'Pruned Model', now(), NULL),
+        (7, 20, 'lora.safetensors', 'Model', now(), NULL),
+        (8, 20, 'unet-on-a-lora.safetensors', 'UNet', now(), NULL),
+        (9, 10, 'diffusion.safetensors', 'Diffusion Model', now(), NULL),
+        (10, 10, 'after-end.safetensors', 'Model', now(), NULL);
+    `);
+  });
+  afterAll(() => db.close());
 
-describe('the fill job queue', () => {
-  it('takes scanned weight files with no summary, newest first', async () => {
-    const { sql, parameters } = queuedFilesQuery().compile();
+  it('takes scanned, unfilled checkpoint and standalone weight files between cursor and end', async () => {
+    const { sql, parameters } = queuedFilesQuery({ cursor: 1, end: 9 }).compile();
     const { rows } = await db.query<{ id: number }>(sql, [...parameters]);
-    expect(rows.map((r) => r.id)).toEqual([7, 6, 1]);
+    expect(rows.map((r) => r.id)).toEqual([2, 6, 8, 9]);
+  });
+});
+
+describe('storeTensorSummary', () => {
+  const READ_AT = new Date('2026-12-01T00:00:00.000Z');
+  const RESCANNED_AT = new Date('2026-12-02T00:00:00.000Z');
+  const summary = { precision: 'bf16' } as unknown as ModelTensorSummary;
+  let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+
+  beforeAll(async () => {
+    h = await startPglitePrisma(MODEL_FILE);
+    await h.pg.query(
+      `INSERT INTO "ModelFile" (id, "scannedAt", "tensorSummary") VALUES
+        (1, $1, NULL), (2, $1, '{"version": 1, "precision": "fp16"}'), (3, $2, NULL)`,
+      [READ_AT, RESCANNED_AT]
+    );
+    dbMock.dbWrite.modelFile.updateMany.mockImplementation((args) =>
+      h.prisma.modelFile.updateMany(args)
+    );
+  });
+  afterAll(() => h.stop());
+
+  const stored = async (id: number) =>
+    (
+      await h.pg.query<{ tensorSummary: unknown }>(
+        'SELECT "tensorSummary" FROM "ModelFile" WHERE id = $1',
+        [id]
+      )
+    ).rows[0].tensorSummary;
+
+  it('writes a file still empty and on the scan that was read', async () => {
+    await storeTensorSummary({ id: 1, scannedAt: READ_AT }, summary);
+    expect(await stored(1)).toEqual({ precision: 'bf16', version: 1 });
   });
 
-  it('can be answered from the queue index', async () => {
-    const { sql, parameters } = queuedFilesQuery().compile();
-    await db.exec('SET enable_seqscan = off');
-    const { rows } = await db.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`, [...parameters]);
-    expect(rows.map((r) => r['QUERY PLAN']).join('\n')).toContain(
-      'ModelFile_tensorSummary_pending_idx'
+  it('leaves a summary another writer already stored', async () => {
+    await storeTensorSummary({ id: 2, scannedAt: READ_AT }, summary);
+    expect(await stored(2)).toEqual({ version: 1, precision: 'fp16' });
+  });
+
+  it('leaves a file rescanned since it was read empty', async () => {
+    await storeTensorSummary({ id: 3, scannedAt: READ_AT }, summary);
+    expect(await stored(3)).toBeNull();
+  });
+
+  it('skips a file deleted since it was read', async () => {
+    await expect(storeTensorSummary({ id: 99, scannedAt: READ_AT }, summary)).resolves.toBe(
+      undefined
     );
   });
 });

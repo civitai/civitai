@@ -40,14 +40,10 @@ import { cacheHitCounter, cacheMissCounter } from '~/server/prom/client';
 import type { ModelTensorAnalysis, ModelTensorSummary } from '~/utils/model-tensor-metadata';
 
 // Readers ignore a row stored under another version. Bumping it also means setting the column back
-// to NULL, since the fill job only picks up NULL rows.
+// to NULL and resetting the backfill cursor (see the fill job), which reads only NULL rows.
 const TENSOR_SUMMARY_VERSION = 1;
 
-/**
- * Why a file has no summary. `retryable` marks a read the host or network failed, so
- * `UPDATE "ModelFile" SET "tensorSummary" = NULL WHERE "tensorSummary" ->> 'retryable' = 'true'`
- * queues those files again.
- */
+/** Why a file has no summary. `retryable` marks a read the host or network failed. */
 export type TensorSummaryFailure = { error: string; retryable?: true };
 
 /** What the fill job wrote: the header's summary, or why the file has none. */
