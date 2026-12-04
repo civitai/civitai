@@ -449,6 +449,52 @@ describe('handleUnblockImages and a row the unblock put under its rule Block', (
   });
 });
 
+describe('handleUnblockImages and a rule-Blocked row sharing a pHash with a restored one', () => {
+  it('keeps the shared hash on the blocklist and takes the restored row off by its own hash', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(createNotification).mockResolvedValue(undefined as never);
+    const image = {
+      userId: 1,
+      postId: null,
+      nsfwLevel: 32,
+      blockedFor: 'moderated',
+      needsReview: null,
+    };
+    mockFindMany.mockResolvedValue([
+      { ...image, id: 1, pHash: 333333n },
+      { ...image, id: 2, pHash: 333333n },
+      { ...image, id: 3, pHash: 444444n },
+    ] as never);
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
+      /AS "keptBlocked"/.test(strings.join('?'))
+        ? Promise.resolve([
+            { id: 1, keptBlocked: true, ruleBlocked: true, ruleReason: 'held' },
+            { id: 2, keptBlocked: false, ruleBlocked: false, ruleReason: null },
+            { id: 3, keptBlocked: false, ruleBlocked: false, ruleReason: null },
+          ])
+        : passthrough(strings, ...values)) as never);
+    try {
+      const result = await handleUnblockImages({
+        csamReview: true,
+        ids: [1, 2, 3],
+        moderatorId: 2,
+      } as any);
+
+      expect(result.restored.map(({ id }) => id)).toEqual([2, 3]);
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.length).toBeGreaterThan(0);
+      for (const sql of disables) {
+        expect(sql).toContain('444444');
+        expect(sql).not.toContain('333333');
+      }
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
 describe('handleUnblockImages and a block that put its effects off', () => {
   beforeEach(() => {
     vi.clearAllMocks();

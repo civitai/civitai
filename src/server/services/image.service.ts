@@ -1564,6 +1564,14 @@ export async function handleUnblockImages({
     const liftedIds = lifted.map((image) => image.id);
     liftedAll.push(...lifted);
     const postIds = uniq(lifted.map(({ postId }) => postId).filter(isDefined));
+    // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist, even
+    // when a restored row in the batch shares it: the blocklist is per hash.
+    const keptHashes = new Set(
+      lifted.filter(({ id }) => ruleBlockedIds.has(id)).map(({ pHash }) => pHash)
+    );
+    const unblocklisted = lifted.filter(
+      ({ id, pHash }) => !ruleBlockedIds.has(id) && !keptHashes.has(pHash)
+    );
     await Promise.all([
       // Drops its blocks' deferred effects unfired.
       liftedIds.length &&
@@ -1594,18 +1602,11 @@ export async function handleUnblockImages({
       // The unblock SQL above can rewrite "minor", which no trigger watches.
       queueDocumentsForImageMinorChanges({ minorImageIds: liftedIds }),
       deleteImagTagsForReviewByImageIds(liftedIds),
-      // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist.
-      bulkRemoveBlockedImages(
-        lifted
-          .filter(({ id }) => !ruleBlockedIds.has(id))
-          .map(({ pHash }) => pHash)
-          .filter(isDefined),
-        {
-          step: 'unblock',
-          imageIds: liftedIds,
-          actorUserId: moderatorId,
-        }
-      ),
+      bulkRemoveBlockedImages(unblocklisted.map(({ pHash }) => pHash).filter(isDefined), {
+        step: 'unblock',
+        imageIds: unblocklisted.map(({ id }) => id),
+        actorUserId: moderatorId,
+      }),
       // Comic projects are gated on `Image.needsReview`/`ingestion`/
       // `tosViolation`. Unblock flips those, but `processImageScanWorkflow`
       // (where the standard re-queue lives) isn't on this code path —
