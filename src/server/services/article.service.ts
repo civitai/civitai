@@ -360,7 +360,6 @@ export const getArticles = async ({
   const includeCosmetics = !!include?.includes('cosmetics');
   try {
     const take = limit + 1;
-    const isMod = sessionUser?.isModerator ?? false;
     let isOwnerRequest = false;
     const hidePrivateArticles =
       forceHidePrivate ||
@@ -448,7 +447,7 @@ export const getArticles = async ({
     }
 
     if (!isOwnerRequest) {
-      if (!isMod) {
+      if (!isModerator) {
         AND.push(Prisma.sql`a."status" = ${ArticleStatus.Published}::"ArticleStatus"`);
         if (userId) {
           AND.push(
@@ -501,7 +500,7 @@ export const getArticles = async ({
     }
 
     const publishedAtFilter: Prisma.Sql | undefined =
-      isMod && includeDrafts
+      isModerator && includeDrafts
         ? undefined
         : period !== MetricTimeframe.AllTime && periodMode !== 'stats'
         ? Prisma.sql`a."publishedAt" >= ${decreaseDate(

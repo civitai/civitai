@@ -135,4 +135,26 @@ describe('getArticles reads moderator rights from the credential, not sessionUse
     expect(feedQueryText()).not.toMatch(/a\."nsfwLevel" = 0 AND a\."userId"/);
     expect(feedQueryText()).toMatch(/OR a\."nsfwLevel" = 0\)/);
   });
+
+  it('🔴 lists only published, scanned articles for a moderator on a scoped key', async () => {
+    await list(false);
+    expect(feedQueryText()).toMatch(/a\."status" = \?::"ArticleStatus"/);
+    expect(feedQueryText()).toMatch(/a\."ingestion" = 'Scanned'/);
+  });
+
+  it('lists drafts and unscanned articles for a moderator credential (control)', async () => {
+    await list(true);
+    expect(feedQueryText()).not.toMatch(/a\."status" = \?::"ArticleStatus"/);
+    expect(feedQueryText()).not.toMatch(/a\."ingestion" = 'Scanned'/);
+  });
+
+  it('🔴 keeps the published filter under includeDrafts for a moderator on a scoped key', async () => {
+    await list(false, { input: { includeDrafts: true, ids: [1] } });
+    expect(feedQueryText()).toMatch(/a\."publishedAt" IS NOT NULL/);
+  });
+
+  it('drops it under includeDrafts for a moderator credential (control)', async () => {
+    await list(true, { input: { includeDrafts: true, ids: [1] } });
+    expect(feedQueryText()).not.toMatch(/a\."publishedAt" IS NOT NULL/);
+  });
 });
