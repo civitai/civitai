@@ -23,6 +23,7 @@
 import { randomBytes } from 'crypto';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { MAX_FILES_IN_BUNDLE } from '~/server/schema/blocks/publish-request.schema';
 import {
   decideVersionTag,
@@ -1218,7 +1219,7 @@ export async function mintForgejoUserTokenViaMinter(opts: {
   if (!base || !secret) {
     throw new Error('Forgejo token minter not configured');
   }
-  const res = await fetch(`${base.replace(/\/+$/, '')}/mint`, {
+  const res = await outboundFetch(`${base.replace(/\/+$/, '')}/mint`, {
     method: 'POST',
     headers: {
       'X-Minter-Secret': secret,
@@ -1226,7 +1227,7 @@ export async function mintForgejoUserTokenViaMinter(opts: {
       Accept: 'application/json',
     },
     body: JSON.stringify({ username: opts.username, name: opts.name, scopes: opts.scopes }),
-    signal: AbortSignal.timeout(apiTimeoutMs()),
+    timeoutMs: apiTimeoutMs(),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
