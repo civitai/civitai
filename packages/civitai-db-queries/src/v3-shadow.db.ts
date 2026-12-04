@@ -45,7 +45,6 @@ const V3_ROUTINES = [
   'v3_allowed(integer)',
   'v3_allowed_owner(integer)',
   'v3_subject_allowed(text, text)',
-  // Added in a later revision of the migration: an environment on the earlier one reads as not applied.
   'v3_unpublished_minor(text, jsonb)',
   'v3_owner_media_held(integer)',
   'v3_route(text, text)',
