@@ -98,7 +98,6 @@ async function applyCommentV3TextScan(args: ApplyArgs) {
   await clearFpScanAfterVerdict(args.entityId);
 }
 
-/** A Feature Pages comment's text recorded as clear stops being so once a verdict on it is not. */
 async function unclearFpComment(commentId: number) {
   const { unclearFpScanAfterVerdict } = await import(
     '~/server/services/feature-pages/mirror.service'

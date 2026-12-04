@@ -270,12 +270,11 @@ export type FpPushRecord = {
 };
 
 /**
- * Records one push outcome and frees the lease. What was pushed is always recorded, except that
- * 'erased' is final: a push in flight when the erasure landed cannot overwrite it or schedule the
- * row again. The schedule
- * (next push, attempts, and on success the pending digest and the restriction owed) is written only
- * if nothing changed the row since it was read; otherwise the row is due again at once with its
- * attempts reset.
+ * Records one push outcome and frees the lease. What was pushed is always recorded, but 'erased' is
+ * final: a push in flight when the erasure landed cannot overwrite it or schedule the row again. The
+ * schedule (next push, attempts, and on success the pending digest and the restriction owed) is
+ * written only if nothing changed the row since it was read; otherwise the row is due again at once
+ * with its attempts reset.
  */
 export async function recordFpPush(db: Kysely<DB>, commentId: number, r: FpPushRecord) {
   await rows(
