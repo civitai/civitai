@@ -41,7 +41,8 @@ export function workAssistantHref(slug: string): string {
 
 /**
  * Which app hosts offer "Work on this app" in the ⋮ menu. Unlike Fork, a private run (a delisted
- * or suspended app) still belongs to its team. Not on the dev tunnel (the author is already
+ * or suspended app) still belongs to its team: the item asks the server by the app's slug, not
+ * through the store's listing read, which a delisted app is not in. Not on the dev tunnel (the author is already
  * running their own code) nor the review preview (a moderator's view). A total `Record`, so a new
  * host surface is a compile error here until someone decides.
  */
@@ -57,12 +58,17 @@ export const WORK_HOST_SURFACES: Record<BlockHostSurface, boolean> = {
  * The viewer's work target for a listing, or `null`. Asked only once `enabled` (the gate passed,
  * and the surface wants it: a menu that is open, a card that is shown).
  */
-export function useWorkTarget(listingId: string | null | undefined, enabled: boolean) {
-  const query = trpc.appListings.getWorkTarget.useQuery(
-    { listingId: listingId ?? '' },
-    { enabled: enabled && !!listingId, retry: false, staleTime: 60_000 }
-  );
-  return enabled && listingId ? query.data ?? null : null;
+export function useWorkTarget(
+  listing: { listingId: string } | { slug: string } | null | undefined,
+  enabled: boolean
+) {
+  const key = listing && ('listingId' in listing ? listing.listingId : listing.slug);
+  const query = trpc.appListings.getWorkTarget.useQuery(listing ?? { listingId: '' }, {
+    enabled: enabled && !!key,
+    retry: false,
+    staleTime: 60_000,
+  });
+  return enabled && key ? query.data ?? null : null;
 }
 
 /**
@@ -76,7 +82,7 @@ export function WorkOnAppMenuItem({ listingId, slug }: { listingId: string; slug
 }
 
 function WorkOnAppMenuItemBody({ listingId, slug }: { listingId: string; slug: string }) {
-  const target = useWorkTarget(listingId, true);
+  const target = useWorkTarget({ listingId }, true);
   if (!target) return null;
   return (
     <Menu.Item

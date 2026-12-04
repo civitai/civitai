@@ -1709,7 +1709,7 @@ export function AppListingDetailBody({
  */
 function ListingTeamOrForkButton({ listing }: { listing: ListingDetail }) {
   const workOffered = useWorkGate() && listing.kind === 'onsite';
-  const target = useWorkTarget(listing.id, workOffered);
+  const target = useWorkTarget({ listingId: listing.id }, workOffered);
   if (target) return <WorkOnAppButton slug={listing.slug} />;
   return <ListingForkButton listing={listing} />;
 }

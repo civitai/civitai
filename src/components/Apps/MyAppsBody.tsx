@@ -198,13 +198,16 @@ function ListingName({ row }: { row: MyAppRow }) {
 /**
  * "Work on this app": opens the app's code in App Assistant (`/apps/build?work=<slug>`). Every
  * row here is the viewer's own or an accepted seat, so the link needs no per-row query: it shows
- * for an on-site listing whose kind lets a version be submitted, to a viewer with App Assistant and
- * the `app-blocks-work-on-app` flag. The page reads the server's target on arrival and says so when
- * there is nothing to load yet.
+ * for an on-site listing with an app block, whose kind lets a version be submitted, to a viewer
+ * with App Assistant and the `app-blocks-work-on-app` flag. The page reads the server's target on
+ * arrival and says so when there is nothing to load yet.
  */
 function WorkOnAppRowLink({ row }: { row: MyAppRow }) {
   const offered = useWorkGate();
-  if (!offered || row.kind !== 'onsite' || !row.capabilities.submitVersion) return null;
+  // No app block yet: nothing approved to load (a first version in review opens only for its
+  // submitter, from the store or the app menu), so no link that would end on "not available".
+  if (!offered || row.kind !== 'onsite' || !row.appBlockId || !row.capabilities.submitVersion)
+    return null;
   return (
     <Anchor
       component={Link}

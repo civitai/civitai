@@ -44,7 +44,7 @@ function ChromeForkMenuItemBody({ slug }: { slug: string }) {
   const offered = useForkGate(detail);
   // The app's team gets "Work on this app" instead (`ChromeWorkMenuItem`): the same target read,
   // shared by the query cache.
-  const workTarget = useWorkTarget(detail?.id, useWorkGate() && detail?.kind === 'onsite');
+  const workTarget = useWorkTarget({ slug }, useWorkGate());
   if (!detail || !offered || workTarget) return null;
   return <ChromeForkMenuItemAction listingId={detail.id} />;
 }

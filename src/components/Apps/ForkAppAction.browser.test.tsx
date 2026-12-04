@@ -294,8 +294,11 @@ describe('the listing ⋮ menu — "Work on this app"', () => {
 
   test('not offered to a viewer the server gives no target', async () => {
     m.features = { ...WORK_ACCESS, appBlocksFork: false };
-    await openListingMenu();
-    await expect.poll(() => m.workTargetInputs.length).toBeGreaterThan(0);
+    await renderStorePage(detail());
+    const before = m.workTargetInputs.length;
+    await page.getByTestId('apps-listing-actions-menu').click();
+    // The open menu asked for itself, and still shows nothing.
+    await expect.poll(() => m.workTargetInputs.length).toBeGreaterThan(before);
     expect(page.getByTestId('apps-listing-work-on-app').elements()).toHaveLength(0);
   });
 });
@@ -334,4 +337,22 @@ describe('the running app’s ⋮ menu — "Work on this app" and its surface ta
     await expect.element(page.getByTestId('app-block-fork-menu-item')).toBeInTheDocument();
     expect(page.getByTestId('app-block-work-menu-item').elements()).toHaveLength(0);
   });
+});
+test('offered on a private run of a delisted app, which the store read cannot see', async () => {
+  m.features = WORK_ACCESS;
+  m.workTarget = TEAM_TARGET;
+  m.detail = null;
+  await renderChrome('private-run');
+  await openOverflow();
+  await expect.element(page.getByTestId('app-block-work-menu-item')).toBeInTheDocument();
+  expect(m.workTargetInputs).toContainEqual({ slug: 'pixel-garden' });
+});
+
+test('every host that offers Fork also offers "Work on this app", so the team never loses both', async () => {
+  const { FORK_HOST_SURFACES } = await import('~/components/Apps/ForkAppAction');
+  const { WORK_HOST_SURFACES } = await import('~/components/Apps/WorkOnAppAction');
+  for (const [surface, fork] of Object.entries(FORK_HOST_SURFACES)) {
+    if (fork)
+      expect(WORK_HOST_SURFACES[surface as keyof typeof WORK_HOST_SURFACES], surface).toBe(true);
+  }
 });

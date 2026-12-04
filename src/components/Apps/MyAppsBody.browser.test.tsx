@@ -1777,6 +1777,13 @@ describe('"Work on this app" on each row', () => {
     row({ appListingId: 'apl_w_own', kind: 'onsite', role: 'owner', status: 'approved' }),
     row({ appListingId: 'apl_w_edit', kind: 'onsite', role: 'editor', status: 'pending' }),
     row({ appListingId: 'apl_w_off', kind: 'offsite', role: 'owner', status: 'approved' }),
+    row({
+      appListingId: 'apl_w_noblock',
+      kind: 'onsite',
+      role: 'owner',
+      status: 'draft',
+      appBlockId: null,
+    }),
   ];
   const link = (id: string) => page.getByTestId(`apps-mine-work-${id}`);
 
@@ -1792,6 +1799,8 @@ describe('"Work on this app" on each row', () => {
       );
       expect(link('apl_w_own').element().textContent).toBe('Work on this app');
       await expect.element(link('apl_w_edit')).toBeInTheDocument();
+      // A listing with no app block yet has nothing approved to load: no link that ends there.
+      expect(link('apl_w_noblock').elements()).toHaveLength(0);
       // An off-site listing has no code here to open.
       await expect
         .element(
