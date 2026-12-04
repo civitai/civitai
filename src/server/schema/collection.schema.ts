@@ -380,7 +380,7 @@ export const removeCollectionItemInput = z
     collectionId: z.coerce.number(),
     itemId: z.coerce.number().optional(),
     // Several items of one type at once (a folder's "move"). Each is checked as a single remove.
-    itemIds: z.array(z.coerce.number()).min(1).max(100).optional(),
+    itemIds: z.array(z.coerce.number()).min(1).max(BULK_SAVE_MAX_ITEMS).optional(),
     // Names the entity `itemId` refers to; read only when the collection itself has no type.
     type: z.enum(CollectionType).optional(),
   })

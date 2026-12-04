@@ -58,12 +58,14 @@ beforeAll(async () => {
     );
     CREATE TABLE "ModelVersion" (
       id int PRIMARY KEY, "modelId" int NOT NULL REFERENCES "Model"(id) ON DELETE CASCADE,
-      "createdAt" timestamp(3) NOT NULL, "updatedAt" timestamp(3) NOT NULL
+      "createdAt" timestamp(3) NOT NULL, "updatedAt" timestamp(3) NOT NULL,
+      status text NOT NULL DEFAULT 'Draft', meta jsonb NOT NULL DEFAULT '{}'
     );
     CREATE TABLE "ModelFile" (
       id serial PRIMARY KEY,
       "modelVersionId" int NOT NULL REFERENCES "ModelVersion"(id) ON DELETE CASCADE,
-      "createdAt" timestamp(3) NOT NULL
+      "createdAt" timestamp(3) NOT NULL, type text NOT NULL DEFAULT 'Model',
+      "sizeKB" float NOT NULL DEFAULT 0, "dataPurged" boolean NOT NULL DEFAULT false, metadata jsonb
     );
     CREATE TABLE "ImageResourceNew" ("imageId" int NOT NULL, "modelVersionId" int NOT NULL);
     CREATE TABLE "CsamReport" (
@@ -273,5 +275,108 @@ describe('remove-old-drafts and models tied to a CsamReport', () => {
     expect(axiomEvents('Kept old draft models tied to a CsamReport')).toEqual([
       expect.objectContaining({ modelIds: [...keptIds].sort((a, b) => a - b) }),
     ]);
+  });
+});
+
+// A draft whose Training Data zip is the dataset a published version of its owner's trained on.
+describe("remove-old-drafts and a draft holding a published version's only dataset", () => {
+  const DRAFT = 300;
+  const PUBLISHED = 400;
+  const RUN = 'wf-run';
+  const OLD = `now() - interval '200 days'`;
+  type Setup = {
+    zip?: { type?: string; sizeKB?: number; dataPurged?: boolean; workflowId?: string };
+    published?: {
+      userId?: number;
+      status?: string;
+      versionStatus?: string;
+      versionMeta?: Record<string, unknown>;
+      modelMeta?: Record<string, unknown>;
+      datasetKB?: number;
+    };
+  };
+
+  async function seed({ zip = {}, published = {} }: Setup) {
+    const p = {
+      userId: FREE_OWNER,
+      status: 'Published',
+      versionStatus: 'Published',
+      versionMeta: { trainingStudioWorkflowId: RUN },
+      modelMeta: {},
+      datasetKB: 0,
+      ...published,
+    };
+    const z = { type: 'Training Data', sizeKB: 66_000, dataPurged: false, workflowId: RUN, ...zip };
+    await db.exec(`
+      DELETE FROM "Model";
+      INSERT INTO "Model" (id, "userId", status, meta) VALUES
+        (${DRAFT}, ${FREE_OWNER}, 'Draft', '{}'),
+        (${PUBLISHED}, ${p.userId}, '${p.status}', '${JSON.stringify(p.modelMeta)}');
+      INSERT INTO "ModelVersion" (id, "modelId", "createdAt", "updatedAt", status, meta) VALUES
+        (${DRAFT}0, ${DRAFT}, ${OLD}, ${OLD}, 'Draft', '{}'),
+        (${PUBLISHED}0, ${PUBLISHED}, ${OLD}, ${OLD}, '${p.versionStatus}',
+         '${JSON.stringify(p.versionMeta)}');
+      INSERT INTO "ModelFile" ("modelVersionId", "createdAt", type, "sizeKB", "dataPurged", metadata)
+      VALUES
+        (${DRAFT}0, ${OLD}, '${z.type}', ${z.sizeKB}, ${z.dataPurged},
+         '${JSON.stringify({ trainingResults: { workflowId: z.workflowId } })}'),
+        (${PUBLISHED}0, ${OLD}, 'Training Data', ${p.datasetKB}, false,
+         '${JSON.stringify({ trainingResults: { workflowId: RUN } })}'),
+        (${PUBLISHED}0, ${OLD}, 'Model', 50000, false, NULL);
+    `);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: DRAFT, userId: FREE_OWNER }]);
+  }
+  const reap = async () => {
+    await (removeOldDrafts as unknown as () => Promise<void>)();
+    return (await remainingModels()).includes(DRAFT);
+  };
+
+  it('keeps the draft, and reports why', async () => {
+    await seed({});
+    expect(await reap()).toBe(true);
+    expect(
+      axiomEvents("Kept old draft models holding a published version's only training dataset")
+    ).toEqual([expect.objectContaining({ modelIds: [DRAFT] })]);
+    expect(axiomEvents('Kept old draft models tied to a CsamReport')).toEqual([]);
+  });
+
+  it('keeps it when the run is linked on the published model rather than its version', async () => {
+    await seed({ published: { versionMeta: {}, modelMeta: { trainingStudioWorkflowId: RUN } } });
+    expect(await reap()).toBe(true);
+  });
+
+  it("reads the version's own link before its model's", async () => {
+    await seed({ published: { modelMeta: { trainingStudioWorkflowId: 'wf-other' } } });
+    expect(await reap()).toBe(true);
+  });
+
+  it('reports a draft that is also tied to a CsamReport as report-tied', async () => {
+    await seed({});
+    await db.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${FREE_OWNER})`);
+    try {
+      expect(await reap()).toBe(true);
+      expect(axiomEvents('Kept old draft models tied to a CsamReport')).toEqual([
+        expect.objectContaining({ modelIds: [DRAFT] }),
+      ]);
+      expect(
+        axiomEvents("Kept old draft models holding a published version's only training dataset")
+      ).toEqual([]);
+    } finally {
+      await db.exec(`DELETE FROM "CsamReport" WHERE "userId" = ${FREE_OWNER}`);
+    }
+  });
+
+  it.each<[string, Setup]>([
+    ['the matching file is not a Training Data zip', { zip: { type: 'Model' } }],
+    ['the published version already has its own dataset', { published: { datasetKB: 66_000 } }],
+    ['the version linked to the run is not published', { published: { versionStatus: 'Draft' } }],
+    ['the model linked to the run is not published', { published: { status: 'Draft' } }],
+    ['the zip records another run', { zip: { workflowId: 'wf-other' } }],
+    ['the zip was purged', { zip: { dataPurged: true } }],
+    ['the zip is empty', { zip: { sizeKB: 0 } }],
+    ['another user published the run', { published: { userId: 77 } }],
+  ])('reaps the draft when %s', async (_name, setup) => {
+    await seed(setup);
+    expect(await reap()).toBe(false);
   });
 });

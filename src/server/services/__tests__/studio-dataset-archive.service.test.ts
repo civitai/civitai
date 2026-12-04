@@ -15,15 +15,19 @@ const uploads = vi.hoisted(() => ({ stored: [] as Buffer[], aborted: 0 }));
 vi.mock('@aws-sdk/lib-storage', () => {
   const Upload = class {
     private body: Readable;
+    private aborted = false;
     constructor({ params }: { params: { Body: Readable } }) {
       this.body = params.Body;
     }
     async done() {
       const chunks: Buffer[] = [];
       for await (const chunk of this.body) chunks.push(chunk as Buffer);
+      // As lib-storage does: an aborted upload's done() rejects with its own message.
+      if (this.aborted) throw new Error('Upload aborted.');
       uploads.stored.push(Buffer.concat(chunks));
     }
     async abort() {
+      this.aborted = true;
       uploads.aborted += 1;
     }
   };
@@ -50,9 +54,10 @@ vi.mock('~/server/services/training-data-scan.service', () => ({
   submitTrainingDataScanSafe,
   resolveTrainingDataSource,
 }));
+const deleteFilesForModelVersionCache = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('~/server/services/model-file.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelFileService>()),
-  deleteFilesForModelVersionCache: async () => undefined,
+  deleteFilesForModelVersionCache,
 }));
 
 const { archiveStudioDataset, serviceRetryDelayMs } = await import(
@@ -126,6 +131,7 @@ beforeEach(() => {
   uploads.stored = [];
   uploads.aborted = 0;
   registerFileLocation.mockReset().mockResolvedValue(undefined);
+  deleteFilesForModelVersionCache.mockClear();
   getWorkflow.mockReset();
   getOrchestratorToken.mockReset().mockResolvedValue('owner-token');
   envMock.set({ ORCHESTRATOR_ACCESS_TOKEN: 'service-token' });
@@ -203,9 +209,12 @@ describe('archiveStudioDataset', () => {
 
     expect(uploads.stored).toHaveLength(0);
     expect(swaps()).toHaveLength(0);
-    expect(dbMock.dbWrite.modelFile.update.mock.calls[0][0].data.metadata).toMatchObject({
-      datasetArchive: { status: 'unavailable' },
+    expect(dbMock.dbWrite.modelFile.update.mock.calls[0][0].data).toMatchObject({
+      visibility: 'Private',
+      metadata: { datasetArchive: { status: 'unavailable' } },
     });
+    // The cached file list carries visibility too.
+    expect(deleteFilesForModelVersionCache).toHaveBeenCalledWith(70);
   });
 
   it('reads the run of a version added to a model that never came from the Studio', async () => {
@@ -244,7 +253,11 @@ describe('archiveStudioDataset', () => {
     dbMock.dbWrite.modelFile.findUnique.mockResolvedValue(
       placeholder({ datasetArchiveAttempts: 2 })
     );
-    await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'unavailable' });
+    // The cause, not the "Upload aborted." of the upload this run abandons.
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+      outcome: 'unavailable',
+      reason: 'failed: none of the dataset blobs could be fetched',
+    });
 
     expect(uploads.stored).toHaveLength(0);
     expect(swaps()).toHaveLength(0);
@@ -803,6 +816,109 @@ describe('archiveStudioDataset for an in-app trainer run', () => {
 
       await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
       expect(swaps()[0].data.visibility).toBe('Private');
+    });
+  });
+
+  describe('found by the run it records', () => {
+    const byRun = (source: ReturnType<typeof sourceFile>) => {
+      withSource(source);
+      dbMock.dbRead.modelVersion.findMany.mockResolvedValue([{ id: 60 }, { id: 80 }]);
+      dbMock.dbWrite.modelFile.findMany.mockResolvedValue([source]);
+    };
+    beforeEach(() => {
+      dbMock.dbRead.modelVersion.findMany.mockReset();
+      dbMock.dbWrite.modelFile.findMany.mockReset();
+    });
+
+    it('copies the zip once the workflow is gone, never shareable', async () => {
+      byRun(
+        sourceFile({
+          metadata: { numImages: 35, fullyRated: true, trainingResults: { workflowId: 'wf-1' } },
+        })
+      );
+      lockedRow({ ownRights: true, shareDataset: true });
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(dbMock.dbRead.modelVersion.findMany.mock.calls[0][0]).toMatchObject({
+        where: { model: { userId: 5 } },
+      });
+      expect(dbMock.dbWrite.modelFile.findMany.mock.calls[0][0]).toMatchObject({
+        where: {
+          modelVersionId: { in: [60, 80] },
+          type: 'Training Data',
+          deletedAt: null,
+          metadata: { path: ['trainingResults', 'workflowId'], equals: 'wf-1' },
+        },
+      });
+      expect(uploads.stored.map(String)).toEqual(['zip-bytes']);
+      const [{ data }] = swaps();
+      expect(data.visibility).toBe('Private');
+      expect(data.metadata).toMatchObject({
+        datasetArchive: { status: 'archived', sourceFileId: 33, complete: false },
+      });
+    });
+
+    it('copies it for a closed owner whose run the service token cannot find', async () => {
+      byRun(sourceFile());
+      dbMock.dbWrite.modelFile.findUnique.mockImplementation((async ({
+        where,
+      }: {
+        where: { id: number };
+      }) =>
+        where.id === 33
+          ? sourceFile()
+          : placeholder({}, { bannedAt: new Date(), deletedAt: null })) as never);
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+    });
+
+    it('copies it when the live run’s step names a file that records another run', async () => {
+      byRun(sourceFile());
+      dbMock.dbWrite.modelFile.findUnique.mockImplementation((async ({
+        where,
+      }: {
+        where: { id: number };
+      }) =>
+        where.id === 33
+          ? sourceFile({ metadata: { trainingResults: { workflowId: 'wf-2' } } })
+          : placeholder()) as never);
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(swaps()[0].data.metadata).toMatchObject({ datasetArchive: { sourceFileId: 33 } });
+    });
+
+    it('skips another version’s Studio dataset row that records the same run', async () => {
+      byRun(sourceFile());
+      dbMock.dbWrite.modelFile.findMany.mockResolvedValue([
+        sourceFile({
+          id: 20,
+          metadata: {
+            selectedEpochUrl: 'https://orch.example/v2/consumer/blobs/E.safetensors',
+            trainingResults: { workflowId: 'wf-1' },
+          },
+        }),
+        sourceFile(),
+      ]);
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(swaps()[0].data.metadata).toMatchObject({ datasetArchive: { sourceFileId: 33 } });
+    });
+
+    it.each([
+      ['the run does not own', sourceFile({ modelVersion: { model: { userId: 6 } } })],
+      ['the owner deleted', sourceFile({ deletedAt: new Date() })],
+    ])('still copies nothing %s', async (_, source) => {
+      byRun(source);
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+        outcome: 'unavailable',
+        reason: 'workflow no longer exists',
+      });
+      expect(uploads.stored).toHaveLength(0);
     });
   });
 

@@ -31,6 +31,12 @@ export const HELD_LEGS_MIGRATION = path.resolve(
   '../../../../packages/civitai-db-schema/prisma/migrations/20271231210200_label_store_post_owner_holds/migration.sql'
 );
 
+/** The V3 allow-list, owners, deletes and feed filters. */
+export const V3_SHADOW_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280103120000_label_store_v3_shadow/migration.sql'
+);
+
 /** Re-runnable, so a suite that applies it again after booting the store gets the same table. */
 const TEXT_SCAN_HOLD_MIGRATION = path.resolve(
   __dirname,
@@ -92,7 +98,8 @@ const SOURCE_TABLES = `
   );
   -- A suite may create "User" with its own columns before booting the store.
   CREATE TABLE IF NOT EXISTS "User" ("id" integer PRIMARY KEY);
-  ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "bannedAt" timestamp, ADD COLUMN IF NOT EXISTS "meta" jsonb;
+  ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "bannedAt" timestamp, ADD COLUMN IF NOT EXISTS "meta" jsonb,
+    ADD COLUMN IF NOT EXISTS "deletedAt" timestamp;
   CREATE TABLE "ImageResourceNew" (
     "imageId" integer NOT NULL,
     "modelVersionId" integer NOT NULL,
@@ -159,4 +166,6 @@ export async function bootLabelStore(db: PGlite) {
   await db.exec(readFileSync(SCALAR_LISTING_MIGRATION, 'utf8'));
   await db.exec(readFileSync(IMAGE_FLAGS_MIGRATION, 'utf8'));
   await db.exec(readFileSync(HELD_LEGS_MIGRATION, 'utf8'));
+  // exec runs the file as one transaction, which CONCURRENTLY refuses.
+  await db.exec(readFileSync(V3_SHADOW_MIGRATION, 'utf8').replaceAll(' CONCURRENTLY', ''));
 }

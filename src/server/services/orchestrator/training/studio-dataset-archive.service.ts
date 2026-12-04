@@ -13,7 +13,7 @@ import archiver from 'archiver';
 import { PassThrough, pipeline, Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { UploadType } from '~/server/common/enums';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { deleteFilesForModelVersionCache } from '~/server/services/model-file.service';
@@ -34,7 +34,7 @@ import {
   resolveTrainingDataSource,
   submitTrainingDataScanSafe,
 } from '~/server/services/training-data-scan.service';
-import { ScanResultCode } from '~/shared/utils/prisma/enums';
+import { ModelFileVisibility, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { bytesToKB } from '~/utils/number-helpers';
 import {
   getGetUrlByKey,
@@ -55,11 +55,19 @@ import { studioRunOfVersion } from '~/server/services/orchestrator/training/stud
  * "Import .zip" use — and for an in-app trainer run, a copy of the zip it trained on. Either is stored
  * where the in-app trainer stores its zips.
  *
- * The blobs live only as long as the workflow does, so this runs soon after publish; a row whose
- * workflow is already gone is marked `unavailable` and keeps its placeholder.
+ * The blobs live only as long as the workflow does, so this runs soon after publish. Once the workflow
+ * is gone only an in-app trainer zip that records the run can still be copied; any other row is
+ * marked `unavailable` and keeps its placeholder, Private.
  */
 
 export const STUDIO_DATASET_MAX_ATTEMPTS = 3;
+
+/** `datasetArchive.reason` values the requeue endpoint matches on: change them together. */
+export const DATASET_UNAVAILABLE_REASONS = {
+  noBlobDataset: 'run has no blob dataset',
+  workflowGone: 'workflow no longer exists',
+} as const;
+export const failedReason = (message: string) => `failed: ${message}`;
 const BLOB_FETCH_TIMEOUT_MS = 2 * 60 * 1000;
 // Entries are whole buffered blobs (a source stream that errors stalls the archiver silently — see
 // archive-helpers), so this is what bounds the blobs held in memory at once.
@@ -343,12 +351,13 @@ async function uploadDatasetZip({
     if (included === 0) throw new Error('none of the dataset blobs could be fetched');
     await bounded.finalize();
   } catch (e) {
+    // Read before the abort below, whose own "Upload aborted." would otherwise replace the cause.
+    const failedUpload = uploadError;
     archive.abort();
     await upload.abort().catch(() => undefined);
     body.destroy();
     await uploaded;
-    // The abort above sets uploadError, which would hide the refused credential behind it.
-    throw e instanceof BlobCredentialRefusedError ? e : uploadError ?? e;
+    throw e instanceof BlobCredentialRefusedError ? e : failedUpload ?? e;
   }
 
   if (!(await uploaded)) throw uploadError;
@@ -384,40 +393,40 @@ type ClassicDatasetFile = {
   };
 };
 
-/**
- * The in-app trainer's `Training Data` file a run trained on, for a run published through the Studio:
- * every in-app trainer step names it in `metadata.modelFileId`. Only the owner's own live zip, and
- * only when it records this run.
- */
-async function getClassicDatasetFile(
-  workflow: Workflow,
+/** The in-app trainer's `Training Data` file a run trained on: every in-app trainer step names it in
+ *  `metadata.modelFileId`. */
+function classicDatasetFileId(workflow: Workflow) {
+  const steps = (workflow.steps ?? []) as { metadata?: { modelFileId?: unknown } | null }[];
+  const fileId = steps.map((step) => step.metadata?.modelFileId).find(Number.isInteger);
+  return typeof fileId === 'number' ? fileId : undefined;
+}
+
+const CLASSIC_SOURCE_SELECT = {
+  id: true,
+  url: true,
+  sizeKB: true,
+  type: true,
+  dataPurged: true,
+  deletedAt: true,
+  metadata: true,
+  modelVersionId: true,
+  modelVersion: { select: { model: { select: { userId: true } } } },
+} satisfies Prisma.ModelFileSelect;
+
+/** Only the owner's own live zip, and only when it records this run. */
+async function toClassicDatasetFile(
+  source: Prisma.ModelFileGetPayload<{ select: typeof CLASSIC_SOURCE_SELECT }> | null,
   workflowId: string,
   userId: number
 ): Promise<ClassicDatasetFile | null> {
-  const steps = (workflow.steps ?? []) as { metadata?: { modelFileId?: unknown } | null }[];
-  const fileId = steps.map((step) => step.metadata?.modelFileId).find(Number.isInteger);
-  if (typeof fileId !== 'number') return null;
-
-  // primary: `metadata` is TOASTed jsonb, which the replica can return empty after an UPDATE.
-  const source = await dbWrite.modelFile.findUnique({
-    where: { id: fileId },
-    select: {
-      id: true,
-      url: true,
-      sizeKB: true,
-      type: true,
-      dataPurged: true,
-      deletedAt: true,
-      metadata: true,
-      modelVersionId: true,
-      modelVersion: { select: { model: { select: { userId: true } } } },
-    },
-  });
   const metadata = (source?.metadata ?? {}) as ClassicDatasetFile['metadata'] & {
     trainingResults?: { workflowId?: unknown };
+    selectedEpochUrl?: unknown;
   };
   if (
     !source ||
+    // A Studio dataset row (placeholder or archive) records the run too, but is a copy at best.
+    metadata.selectedEpochUrl !== undefined ||
     source.type !== 'Training Data' ||
     source.sizeKB <= 0 ||
     source.dataPurged ||
@@ -428,6 +437,47 @@ async function getClassicDatasetFile(
     return null;
   const restricted = await trainingDataShareRestricted(dbWrite, source.modelVersionId);
   return { id: source.id, url: source.url, sizeKB: source.sizeKB, restricted, metadata };
+}
+
+/** The zip named by the run's step, else (the workflow gone, or the step's file no longer recording
+ *  this run) the owner's dataset file that records the run. */
+async function findRunSource(workflow: Workflow | undefined, workflowId: string, userId: number) {
+  const stepFileId = workflow && classicDatasetFileId(workflow);
+  const fromStep = stepFileId
+    ? await toClassicDatasetFile(
+        // primary: `metadata` is TOASTed jsonb, which the replica can return empty after an UPDATE.
+        await dbWrite.modelFile.findUnique({
+          where: { id: stepFileId },
+          select: CLASSIC_SOURCE_SELECT,
+        }),
+        workflowId,
+        userId
+      )
+    : null;
+  if (fromStep) return fromStep;
+  // Rooted at the owner's versions, so the jsonb filter runs only on their files.
+  const versions = await dbRead.modelVersion.findMany({
+    where: { model: { userId } },
+    select: { id: true },
+  });
+  if (!versions.length) return null;
+  // primary: the filter reads TOASTed `metadata` jsonb, which the replica can return empty after an UPDATE.
+  const recorded = await dbWrite.modelFile.findMany({
+    where: {
+      modelVersionId: { in: versions.map((version) => version.id) },
+      type: 'Training Data',
+      sizeKB: { gt: 0 },
+      deletedAt: null,
+      metadata: { path: ['trainingResults', 'workflowId'], equals: workflowId },
+    },
+    select: CLASSIC_SOURCE_SELECT,
+    orderBy: { id: 'asc' },
+  });
+  for (const candidate of recorded) {
+    const source = await toClassicDatasetFile(candidate, workflowId, userId);
+    if (source) return source;
+  }
+  return null;
 }
 
 // Plus `WORK_BUDGET_MS`, must stay under `LOCK_EXPIRATION_SECONDS` (both in
@@ -512,11 +562,19 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
     return { fileId, outcome: 'skipped' };
 
   const { model } = file.modelVersion;
+  // Private: the row has no dataset to share, and a placeholder's url is the run's epoch.
   const markUnavailable = async (reason: string): Promise<StudioDatasetArchiveResult> => {
-    await writeMetadata(file.id, {
-      ...metadata,
-      datasetArchive: { status: 'unavailable', reason, at: new Date().toISOString() },
+    await dbWrite.modelFile.update({
+      where: { id: file.id },
+      data: {
+        visibility: ModelFileVisibility.Private,
+        metadata: {
+          ...metadata,
+          datasetArchive: { status: 'unavailable', reason, at: new Date().toISOString() },
+        } as Prisma.InputJsonObject,
+      },
     });
+    await deleteFilesForModelVersionCache(file.modelVersionId);
     return { fileId, outcome: 'unavailable', reason };
   };
 
@@ -529,24 +587,23 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
     const token = ownerClosed
       ? await getSystemOrchestratorToken()
       : await getOrchestratorToken(model.userId, undefined, { allowRestricted: true });
-    let workflow: Workflow;
+    let workflow: Workflow | undefined;
+    let notFound: TRPCError | undefined;
     try {
       workflow = await getWorkflow({ token, path: { workflowId } });
     } catch (error) {
-      // Under the service token a not-found is not proof the run is gone: it fails safe below.
-      if (error instanceof TRPCError && error.code === 'NOT_FOUND' && !ownerClosed)
-        return markUnavailable('workflow no longer exists');
-      throw error;
+      if (!(error instanceof TRPCError && error.code === 'NOT_FOUND')) throw error;
+      notFound = error;
     }
     const key = buildUploadKey(
       UploadType.TrainingImages,
       model.userId,
       `${file.modelVersionId}_training_data.zip`
     );
-    const dataset = getStudioDatasetItems(workflow);
+    const dataset = workflow ? getStudioDatasetItems(workflow) : null;
     let stored: StoredDataset;
     let archived: StudioDatasetArchive;
-    if (dataset?.items.length) {
+    if (workflow && dataset?.items.length) {
       const { baseUrl } = createOrchestratorClient(token).getConfig();
       if (!baseUrl) throw new Error('orchestrator endpoint is not configured');
 
@@ -567,17 +624,28 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
         at: new Date().toISOString(),
       };
     } else {
-      const source = await getClassicDatasetFile(workflow, workflowId, model.userId);
+      const source = await findRunSource(workflow, workflowId, model.userId);
       if (!source) {
-        if (ownerClosed) throw new Error('run read with the service token has no blob dataset');
-        return markUnavailable('run has no blob dataset');
+        // Under the service token a not-found is not proof the run is gone: it fails safe below.
+        if (ownerClosed)
+          throw notFound ?? new Error('run read with the service token has no blob dataset');
+        return markUnavailable(
+          workflow
+            ? DATASET_UNAVAILABLE_REASONS.noBlobDataset
+            : DATASET_UNAVAILABLE_REASONS.workflowGone
+        );
       }
       stored = await copyDatasetZip({ source, key });
       archived = {
         status: 'archived',
         items: stored.included,
         skipped: 0,
-        complete: stored.fullyRated && !source.restricted && isTrainingModerationApproved(workflow),
+        // Without the workflow its moderation can't be confirmed, so the copy is never shareable.
+        complete:
+          !!workflow &&
+          stored.fullyRated &&
+          !source.restricted &&
+          isTrainingModerationApproved(workflow),
         sourceFileId: source.id,
         at: new Date().toISOString(),
       };
@@ -676,7 +744,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       return { fileId, outcome: 'retry', attempts, error: message };
     }
     const attempts = (metadata.datasetArchiveAttempts ?? 0) + 1;
-    if (attempts >= STUDIO_DATASET_MAX_ATTEMPTS) return markUnavailable(`failed: ${message}`);
+    if (attempts >= STUDIO_DATASET_MAX_ATTEMPTS) return markUnavailable(failedReason(message));
     await writeMetadata(file.id, { ...metadata, datasetArchiveAttempts: attempts });
     return { fileId, outcome: 'retry', attempts, error: message };
   }
