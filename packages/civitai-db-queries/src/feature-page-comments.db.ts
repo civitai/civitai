@@ -353,15 +353,124 @@ export async function markFpRemoveWanted(db: Kysely<DB>, commentId: number) {
   );
 }
 
-/** After author.erase@1: every row of that author is erased on the platform, leased or not. */
+/**
+ * After author.erase@1: every row of that author is erased on the platform, leased or not. Rows
+ * already erased are left as they are.
+ */
 export async function markFpAuthorErased(db: Kysely<DB>, userId: number) {
   await rows(
     db,
     `UPDATE "FeaturePageCommentMirror"
      SET "pushedState" = 'erased', "nextPushAt" = NULL, "leaseUntil" = NULL, "restrictedAt" = NULL,
          "updatedAt" = now()
-     WHERE "userId" = $1`,
+     WHERE "userId" = $1 AND "pushedState" IS DISTINCT FROM 'erased'`,
     [userId]
+  );
+}
+
+export type FpAuthorErasureResult =
+  | { recorded: 'new' | 'existing'; marked: number }
+  | { capped: true };
+
+/**
+ * Records the data platform's erasure of an author, and marks the author's mirror rows erased, in
+ * one transaction. A repeat records nothing new and marks only rows not yet erased.
+ * `priorStates` keeps each changed row's previous pushedState, the first one seen winning. Once
+ * `hourlyCap` new erasures are recorded in the last hour, a further new author is refused and nothing
+ * is written.
+ */
+export function recordFpAuthorErasure(
+  db: Kysely<DB>,
+  {
+    userId,
+    signedAt,
+    kid,
+    hourlyCap,
+  }: { userId: number; signedAt: Date; kid: string; hourlyCap: number }
+): Promise<FpAuthorErasureResult> {
+  return db.transaction().execute(async (trx) => {
+    // Serialises erasures, so concurrent calls cannot all pass the cap.
+    await rows(trx, `SELECT pg_advisory_xact_lock(hashtext('FeaturePageAuthorErasure'))`);
+    const [known] = await rows(
+      trx,
+      `SELECT 1 FROM "FeaturePageAuthorErasure" WHERE "userId" = $1`,
+      [userId]
+    );
+    if (!known) {
+      const [{ n }] = await rows<{ n: number }>(
+        trx,
+        `SELECT count(*)::int AS n FROM "FeaturePageAuthorErasure"
+         WHERE "erasedAt" > now() - interval '1 hour'`
+      );
+      if (n >= hourlyCap) return { capped: true as const };
+    }
+    const prior = await rows<{ commentId: number; pushedState: string | null }>(
+      trx,
+      `SELECT "commentId", "pushedState" FROM "FeaturePageCommentMirror"
+       WHERE "userId" = $1 AND "pushedState" IS DISTINCT FROM 'erased'
+       ORDER BY "commentId" FOR UPDATE`,
+      [userId]
+    );
+    const priorStates = JSON.stringify(
+      Object.fromEntries(prior.map((r) => [r.commentId, r.pushedState]))
+    );
+    const inserted = await rows(
+      trx,
+      `INSERT INTO "FeaturePageAuthorErasure" ("userId", "signedAt", "kid", "priorStates")
+       VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT ("userId") DO NOTHING RETURNING "userId"`,
+      [userId, signedAt, kid, priorStates]
+    );
+    if (!inserted.length && prior.length)
+      await rows(
+        trx,
+        `UPDATE "FeaturePageAuthorErasure" SET "priorStates" = $2::jsonb || "priorStates"
+         WHERE "userId" = $1`,
+        [userId, priorStates]
+      );
+    if (prior.length) await markFpAuthorErased(trx, userId);
+    return {
+      recorded: inserted.length ? ('new' as const) : ('existing' as const),
+      marked: prior.length,
+    };
+  });
+}
+
+/** The mirror row's text version; undefined for a comment with no row. */
+export async function readFpMirrorVersion(db: Kysely<DB>, commentId: number) {
+  const [row] = await rows<{ version: number }>(
+    db,
+    `SELECT version FROM "FeaturePageCommentMirror" WHERE "commentId" = $1`,
+    [commentId]
+  );
+  return row?.version;
+}
+
+/** A clear landing this many minutes after the text was written counts as `late`, an error. */
+const FP_SCAN_CLEAR_ALERT_MINUTES = 30;
+
+/**
+ * Records each comment's text version as cleared, when the mirror row is still at `version` (an
+ * edit since leaves it uncleared), the finished scan of `hash` is clean, and its author is in
+ * standing. Returns the rows it cleared; `late` when the text is older than the alert window.
+ */
+export function clearFpScans(
+  db: Kysely<DB>,
+  items: { commentId: number; version: number; hash: string }[]
+) {
+  if (!items.length) return Promise.resolve([]);
+  return rows<{ commentId: number; late: boolean }>(
+    db,
+    `UPDATE "FeaturePageCommentMirror" m SET "scanClearVersion" = m.version
+     FROM unnest($1::int[], $2::int[], $3::text[]) AS w("commentId", version, hash)
+     WHERE m."commentId" = w."commentId" AND m.version = w.version
+       AND m."scanClearVersion" IS DISTINCT FROM m.version
+       AND EXISTS (SELECT 1 FROM "EntityModeration" em WHERE em."entityType" = 'CommentV3'
+         AND em."entityId" = m."commentId" AND em."contentHash" = w.hash
+         AND ${fpTextScan('em')} = 'clean')
+       AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = m."userId" AND ${fpAuthorInStanding('u')})
+     RETURNING m."commentId",
+       m."contentAt" < now() - make_interval(mins => ${FP_SCAN_CLEAR_ALERT_MINUTES}) AS late`,
+    [items.map((i) => i.commentId), items.map((i) => i.version), items.map((i) => i.hash)]
   );
 }
 
@@ -371,6 +480,7 @@ type ScanCandidate = {
   scanContentHash: string | null;
   scanAttempts: number;
   scanHash: string | null;
+  version: number;
   /** Older than the alert window: an unscanned one of these is what the alert counts. */
   overdue: boolean;
 };
@@ -393,7 +503,8 @@ export function readFpScanCandidates(
     db,
     `WITH live AS (
        SELECT m."commentId", em.status::text AS "scanStatus", em."contentHash" AS "scanContentHash",
-              m."scanAttempts", m."scanHash", em.status IS NOT DISTINCT FROM 'Succeeded' AS settled,
+              m."scanAttempts", m."scanHash", m.version,
+              em.status IS NOT DISTINCT FROM 'Succeeded' AS settled,
               c."updatedAt" < now() - make_interval(mins => ${Math.trunc(alertMinutes)}) AS overdue
        FROM "FeaturePageCommentMirror" m
        JOIN "CommentV3" c ON c.id = m."commentId"
@@ -407,6 +518,31 @@ export function readFpScanCandidates(
      (SELECT * FROM live WHERE settled AND "commentId" > $2 ORDER BY "commentId"
       LIMIT greatest($1 - (SELECT count(*) FROM unsettled), 0))`,
     [limit, after]
+  );
+}
+
+/** Live mirror rows after `after` in comment id order, with the verdict row of their text. */
+export function readFpClearBatch(
+  db: Kysely<DB>,
+  { after, limit }: { after: number; limit: number }
+) {
+  return rows<{
+    commentId: number;
+    version: number;
+    scanClearVersion: number | null;
+    scanStatus: string | null;
+    scanContentHash: string | null;
+    textScan: 'pending' | 'not clean' | 'clean';
+  }>(
+    db,
+    `SELECT m."commentId", m.version, m."scanClearVersion", em.status::text AS "scanStatus",
+            em."contentHash" AS "scanContentHash", ${fpTextScan('em')} AS "textScan"
+     FROM "FeaturePageCommentMirror" m
+     JOIN "CommentV3" c ON c.id = m."commentId"
+     LEFT JOIN "EntityModeration" em ON em."entityType" = 'CommentV3' AND em."entityId" = m."commentId"
+     WHERE m."commentId" > $1 AND c."deletedAt" IS NULL AND m."goneCause" IS NULL
+     ORDER BY m."commentId" LIMIT $2`,
+    [after, limit]
   );
 }
 
@@ -782,8 +918,10 @@ export type FpUnhideHeld =
  * A moderator shows again a Feature Pages comment a moderator hid, bound to the hide and text version
  * they saw (`seenHiddenAt` is `hiddenAt::text`). Made only over a finished scan of the current text
  * (`contentHash`) that is clean, or not clean but already lifted for this version by its report's
- * dismissal; grants no version itself, so a later scan of the text still hides it. Never lifts
- * the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
+ * dismissal; grants no version itself, so a later scan of the text still hides it. A clean scan must
+ * also be recorded in `scanClearVersion` (what the data platform reads), unless the author is not in
+ * standing.
+ * Never lifts the scan's own hide: its report's Unactioned does (unactionReportLiftingScanHide).
  * `exceptReportId` does not hold the unhide.
  * `held`: nothing was written, and why.
  */
@@ -820,7 +958,9 @@ export async function liftModeratorFpHide(
          c."tosViolation" AS tos,
          ${fpTextScan('em')} = 'not clean'
            AND m."liftGrantedVersion" IS DISTINCT FROM m.version AS flagged,
-         ${fpTextScan('em')} = 'pending' AS scanning,
+         ${fpTextScan('em')} = 'pending' OR (${fpTextScan('em')} = 'clean'
+           AND m."scanClearVersion" IS DISTINCT FROM m.version AND ${fpAuthorInStanding('u')})
+           AS scanning,
          ${fpLiftHolds('$2', '$5::int')},
          COALESCE(n.t <= m."modHideSentAt", false) AS "sentLater"
        FROM (SELECT clock_timestamp() AS t) n, "FeaturePageCommentMirror" m

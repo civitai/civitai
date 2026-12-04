@@ -30,7 +30,6 @@ import { logToAxiom } from '~/server/logging/client';
 import {
   buildSeedZip,
   consumeStartWindows,
-  deleteIframeSrc,
   FORK_SEED_MAX_BYTES,
   FORK_SEED_MAX_FILES,
   readSeedSourceFiles,
@@ -53,6 +52,9 @@ import {
   WORK_UNAVAILABLE_HERE_MESSAGE,
   workRateLimitedMessage,
 } from '~/shared/constants/app-work.constants';
+import { deleteIframeSrc, sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
+import { CacheTTL } from '~/server/common/constants';
+import { fetchThroughCache } from '~/server/utils/cache-helpers';
 import type { SessionUser } from '~/types/session';
 
 const WORK_START_WINDOWS: StartWindows = {
@@ -198,4 +200,47 @@ export async function startAppWork(input: StartAppWorkInput): Promise<WorkStartR
     });
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: WORK_SOURCE_UNREADABLE_MESSAGE });
   }
+}
+
+/**
+ * The source fingerprint (`sourceFingerprint`) of the version "Work on this app" would load, for
+ * the App Assistant page's drift check on a `?work=` arrival: `null` for anyone without a target
+ * (the same answer as `getWorkTarget`), with the flag off, or when App Assistant refuses them.
+ * Cached by publish-request id, whose bytes never change.
+ */
+export async function getWorkFingerprint(
+  input: StartAppWorkInput
+): Promise<{ publishRequestId: string; fingerprint: string } | null> {
+  const { user } = input;
+  const { isAppBlocksWorkEnabled } = await import('~/server/services/app-blocks-flag');
+  if (!(await isAppBlocksWorkEnabled({ user }))) return null;
+  const { getAppAssistantRefusal } = await import(
+    '~/server/services/app-assistant/app-assistant.service'
+  );
+  if (await getAppAssistantRefusal({ user, req: input.req })) return null;
+  const [{ dbRead }, { resolveWorkTarget }] = await Promise.all([
+    import('~/server/db/client'),
+    import('~/server/services/blocks/app-work-target.service'),
+  ]);
+  const target = await resolveWorkTarget(dbRead, { ...input.listing, userId: user.id });
+  if (!target) return null;
+  const fingerprint = await fetchThroughCache(
+    `${REDIS_KEYS.BLOCKS.WORK_FINGERPRINT}:${target.publishRequestId}`,
+    async () => {
+      const request = await dbRead.appBlockPublishRequest.findUnique({
+        where: { id: target.publishRequestId },
+        select: { id: true, slug: true, bundleKey: true, forgejoCommitSha: true },
+      });
+      if (!request)
+        throw new TRPCError({ code: 'NOT_FOUND', message: WORK_APP_UNAVAILABLE_MESSAGE });
+      const { readRequestBundle } = await import('./publish-request.service');
+      const files = await readSeedSourceFiles(
+        await readRequestBundle(request),
+        WORK_TOO_LARGE_MESSAGE
+      );
+      return sourceFingerprint(files);
+    },
+    { ttl: CacheTTL.day }
+  );
+  return { publishRequestId: target.publishRequestId, fingerprint };
 }
