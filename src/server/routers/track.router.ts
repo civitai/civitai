@@ -1,12 +1,17 @@
 import {
-  trackActionSchema,
+  trackActionInputSchema,
   trackSearchSchema,
   trackShareSchema,
   addViewSchema,
   blockRenderSchema,
   blockRenderTrackerPayload,
+  mediaOverlapSchema,
+  songPlaySchema,
 } from '~/server/schema/track.schema';
-import { publicProcedure, router } from '~/server/trpc';
+import { logToAxiom } from '~/server/logging/client';
+import { isPrivateRunImpression } from '~/server/services/blocks/private-run-impression.service';
+import { countSongPlay, recordSongPlayStart } from '~/server/services/song-play.service';
+import { moderatorProcedure, publicProcedure, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const trackRouter = router({
@@ -43,14 +48,31 @@ export const trackRouter = router({
     // `blockRenderTrackerPayload` is the shared ALLOWLIST that makes this
     // impossible to get wrong in one place and not the other.
     //
+    // 🔴 BOTH WRITERS EXCLUDE PRIVATE RUNS, THROUGH THE SAME PREDICATE — and the
+    // two-writer symmetry above is exactly why it is called out here as well as in the
+    // beacon route. A private run of a delisted app mounts the host and so would land a
+    // `blockRenders` row, surfacing in the owner's impressions and unique viewers; the
+    // `block_scope_invocations` `source` marker cannot be reused, because neither of
+    // these writers ever sees a block token, so the closure is a predicate over the
+    // SESSION (`isPrivateRunImpression`) applied at the insert on BOTH sides. Gating
+    // only the beacon would leave this procedure — reachable by a bearer/API-key caller
+    // — able to reintroduce the leak, the same failure shape the allowlist above exists
+    // to prevent. `block-render-writer.call-site-ledger.test.ts` fails if a writer is
+    // added, removed, or stops calling it. Canonical note, why suppression rather than a
+    // new ClickHouse column, the over-filtering bound and the acceptance step:
+    // `src/server/services/blocks/app-views.service.ts`.
+    //
     // 🔴 `secondary` additionally SUPPRESSES the insert, matching the beacon route
     // exactly. `blockRenders` counts IMPRESSIONS (one row per host mount) and its
     // rows carry no status, so a follow-up beacon for an already-reported mount
     // would write an undedupable duplicate. Both writers must agree on this or a
     // bearer/API-key caller could reintroduce the double-count the beacon route
     // prevents.
-    .mutation(({ input, ctx }) => {
+    .mutation(async ({ input, ctx }) => {
       if (input.secondary) return;
+      // Same gate, same polarity as the beacon route. Derived from `ctx.user` — the
+      // server-resolved session — never from `input`, which this caller chooses.
+      if (await isPrivateRunImpression({ appBlockId: input.appBlockId, viewer: ctx.user })) return;
       return ctx.track.blockRender({ ...blockRenderTrackerPayload(input), isAnon: !ctx.user });
     }),
   trackShare: publicProcedure
@@ -59,10 +81,25 @@ export const trackRouter = router({
     .mutation(({ input, ctx }) => ctx.track.share(input)),
   addAction: publicProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .input(trackActionSchema)
+    .input(trackActionInputSchema)
     .mutation(({ input, ctx }) => ctx.track.action(input)),
   trackSearch: publicProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(trackSearchSchema)
     .mutation(({ input, ctx }) => ctx.track.search(input)),
+  // Song plays: the server decides what counts (`song-play.service`); the client only reports.
+  songPlayStart: publicProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(songPlaySchema)
+    .mutation(({ input, ctx }) => recordSongPlayStart({ ctx, imageId: input.imageId })),
+  songPlay: publicProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(songPlaySchema)
+    .mutation(({ input, ctx }) => countSongPlay({ ctx, imageId: input.imageId })),
+  // Diagnostic for audio heard twice in the image detail; goes when `media-overlap-detector` does.
+  mediaOverlap: moderatorProcedure
+    .input(mediaOverlapSchema)
+    .mutation(({ input, ctx }) =>
+      logToAxiom({ name: 'media-overlap', type: 'info', userId: ctx.user.id, ...input })
+    ),
 });

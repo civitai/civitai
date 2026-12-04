@@ -55,9 +55,9 @@ tester brief listed it as expected.
 it a design problem rather than a reporting one: the page states a stale answer confidently, and
 nothing on screen indicates it trails.
 
-The sharpest report locates it *inside a single page*: the version-details **Generation** row is a
-live residency read and updates quickly, while the version strip beside it is fed by the
-`generatorLoaded` column and waits for the cron. Two indicators on one screen, disagreeing, for
+The sharpest report locates it *inside a single page*: the version-details **Generation** row reads
+residency from the orchestrator through a 30s cache, while the version strip beside it is fed by the
+`generatorLoaded` column and waited for the cron. Two indicators on one screen, disagreeing, for
 minutes.
 
 **Fixed at the source, shipped.** The orchestrator now posts every residency change to
@@ -105,8 +105,8 @@ deliberate; the complaint is that it is unstated. Buying a boost and then cancel
 a user loses Buzz with nothing to show for it, which makes this the highest-value item in this group.
 
 **Fixed.** All three purchase points — the queue-card panel, the pre-submit alert and the mobile
-confirm — now render one shared line (`BOOST_NON_REFUNDABLE` in `download-lanes.tsx`) stating that
-the fee is not refunded if the generation is cancelled. Two testers asked for it to be coloured, one
+confirm — now render one shared line (`BOOST_REFUND_POLICY` in `download-lanes.tsx`): the boost is refunded
+if the download never starts, but not once it has. Two testers asked for it to be coloured, one
 of them twice, and the argument offered was support load — people who did not mean to click it will
 arrive in help asking for the Buzz back. It is **yellow**, not red: it matches the Buzz and boost
 colour already on those controls, where red would read as an error state at three purchase points.
@@ -159,9 +159,14 @@ it was implemented.
 
 ### 12. Whether a quantized community checkpoint can be loaded
 
-Asked about an int8 variant of a published community model. Unanswered.
+Asked about an int8 variant of a published community model. **Answered 2026-09-29:** it can — the
+loader's test is a scanned SafeTensor, not a precision — but the asker cannot *choose* it. The AIR
+names a version, not a file, and on an exact score tie the served file is now fp8 first, so an int8
+sibling is never served while an fp8 one exists; nothing lets a creator or a user pick
+([paid-model-loading.md](paid-model-loading.md), "Which FILE loads, for a multi-precision version").
+On a `modelLocked` ecosystem — most of the video ones — no community checkpoint is eligible at all.
 
-*Closes when:* the asker has an answer.
+*Closes when:* the asker has been told.
 
 ---
 

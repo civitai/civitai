@@ -1,6 +1,22 @@
+import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
+import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { assertNoBlockMediaInputs } from '~/server/services/blocks/block-media-input-guard';
+import { isoDatetimeCompat } from '@civitai/shared/iso-datetime-compat';
 import { GLOBAL_SCOPE_ACTIVITY_OR } from '~/server/services/blocks/scope-activity-predicate';
-import { TRPCError } from '@trpc/server';
+import { TRPCError, getTRPCErrorFromUnknown, type TRPCMiddlewareFunction } from '@trpc/server';
 import * as z from 'zod';
+import { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media.constants';
+import { BLOCK_ANALYTICS_NAME_RE } from '~/shared/constants/block-analytics.constants';
+import {
+  APP_STORAGE_COLLECTION_NAME_RE,
+  APP_STORAGE_IMPORT_ACCESS,
+  APP_STORAGE_IMPORT_FROM_RE,
+  APP_STORAGE_IMPORT_SCOPE,
+  APP_STORAGE_MAX_IMPORT_COLLECTIONS,
+  APP_STORAGE_MAX_IMPORTS,
+  APP_STORAGE_PUBLISH_SCOPE,
+} from '~/shared/constants/block-storage.constants';
 import {
   KNOWN_SLOT_IDS as SLOT_KNOWN_SLOT_IDS,
   isLaunchSlot,
@@ -9,31 +25,62 @@ import {
 import { env } from '~/env/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { FORGEJO_ORG } from '~/server/services/blocks/forgejo.service';
-import { logToAxiom } from '~/server/logging/client';
-import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import {
+  assertCallerCanSpendOnRunningWork,
+  getOrchestratorToken,
+} from '~/server/orchestrator/get-orchestrator-token';
+import {
+  BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB,
+  BLOCK_TRAINING_MAX_BUZZ_PER_RUN,
+  blockConfirmedStepCeiling,
   blockPerCallBudget,
+  blockTrainingRunCeiling,
   parseSubjectUserId,
   type BlockTokenClaims,
 } from '~/server/middleware/block-scope.middleware';
 import { authorizeBlockBridgeToken } from '~/server/services/blocks/block-bridge-auth.service';
+import { assertBlockSubjectIsSessionUser } from '~/server/services/block-token-session-subject';
+import type {
+  BlockQuoteGrantKind,
+  BlockQuoteGrantRecord,
+} from '~/server/services/blocks/block-quote-grant.service';
 // THE App-Blocks kill-switch for a block-token subject. Lives in a service, not here,
 // because `src/pages/api/v1/blocks/me.ts` is its other caller and a Next API route must
 // not import this router. See that module's docblock for why a second copy is banned.
 import { assertAppBlocksEnabledForTokenUser } from '~/server/services/blocks/block-token-access.service';
-import { assertSharedWriteTrust } from '~/server/services/blocks/block-write-trust.service';
+import { assertAccountNotRestricted } from '~/server/services/account-restriction.service';
+import {
+  assertSharedWriteTrust,
+  hasLinkedOAuthAccount,
+} from '~/server/services/blocks/block-write-trust.service';
 import {
   BLOCK_POST_DETAIL_MAX,
   BLOCK_POST_MAX_SOURCES,
   BLOCK_POST_TITLE_MAX,
 } from '~/server/services/blocks/block-post.logic';
 import {
-  BLOCK_BUZZ_CAP_PER_DAY,
+  BLOCK_WORKFLOW_MAX_BUZZ_PER_CALL,
   BLOCK_CONSENT_BUDGET_MAX_PER_DAY,
   BLOCK_CONSENT_BUDGET_MIN_PER_DAY,
+  CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
+  SOURCE_SCAN_PENDING_ERROR_CODE,
+  isKnownBlockScope,
+  PRIVATE_RUN_BUZZ_CAP,
   REVIEW_RUN_FOR_REAL_BUZZ_CAP,
+  REVOKE_SCOPES_MAX_PER_CALL,
 } from '~/shared/constants/block-scope.constants';
-import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
+import {
+  buzzCapRedisKey,
+  clearDailyCapRefusal,
+  consentBudgetRedisKey,
+  consentCapExceeded,
+  markConsentLimitRefused,
+  markDailyCapRefused,
+} from '~/server/services/blocks/block-buzz-cap';
+import { resolveUserAppCaps } from '~/server/services/blocks/user-app-caps.service';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { dailyBoostReward } from '~/server/rewards/active/dailyBoost.reward';
 import {
@@ -43,18 +90,50 @@ import {
   getUserBuzzTransactions,
 } from '~/server/services/buzz.service';
 import { projectBlockBuzzTransaction } from '~/server/services/blocks/block-buzz-read.projection';
-import { recordBlockBridgeRateLimitRefusal } from '~/server/metrics/app-block-runtime.metrics';
+import {
+  recordAppBlockSubmitFailure,
+  recordConfirmedQuoteOvercharge,
+  recordConfirmedStepSubmit,
+  recordSucceededWithoutMedia,
+  submitFailureAppBlockLabel,
+  type AppBlockRateLimitBucket,
+} from '~/server/metrics/app-block-runtime.metrics';
+import { recordBridgeRateLimitRefusal } from '~/server/services/blocks/rate-limit-refusal.service';
+import {
+  appSubmitFailureFromError,
+  appSubmitFailureFromResult,
+} from '~/shared/constants/app-telemetry.constants';
 import {
   checkBlockCatalogRateLimit,
+  checkBlockEstimateCellsRateLimit,
   checkBlockPollRateLimit,
   checkBlockPostAppRateLimit,
   checkBlockPostRateLimit,
   checkBlockPublishRateLimit,
+  checkBlockSubmitRateLimit,
+  checkBlockSubmitUserRateLimit,
+  checkBlockUploadAppRateLimit,
+  checkBlockGenerationSourceUserRateLimit,
+  checkBlockUploadedGenerationSourceUserRateLimit,
+  BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+  claimBlockStandingSubmitSlot,
 } from '~/server/utils/block-catalog-rate-limit';
+import { withInFlightLimit } from '~/server/utils/in-flight-limit';
+import { usageLimits } from '~/shared/constants/usage-limits';
+import {
+  appRateLimitMeta,
+  BRIDGE_BUCKET_RATE_LIMIT_ID,
+  rateLimitMetaOfServiceError,
+  throwAppRateLimited,
+} from '~/server/utils/app-rate-limit';
+import { throwRateLimited } from '~/server/utils/rate-limit-error';
+import { acquireBlockPollHoldSlot } from '~/server/utils/block-poll-hold-slots';
 import {
   BLOCK_IDEMPOTENCY_KEY_REGEX,
   claimGenIdempotency,
   composeBlockExternalId,
+  composeConfirmedStepBlockExternalId,
+  composeTrainingBlockExternalId,
   finalizeGenIdempotency,
   mintServerBlockExternalId,
   releaseGenIdempotency,
@@ -76,22 +155,28 @@ import {
   listAvailableSchema,
   setAppSpendCapConfigSchema,
   setMarketplaceMetaSchema,
+  blockSettingsWithinCap,
   subscriptionScopeSchema,
   toPublicBlockManifest,
 } from '~/server/schema/blocks/subscription.schema';
 import {
   approveRequestSchema,
+  clearPublishRequestHoldSchema,
+  listPublishRequestHoldsSchema,
+  placePublishRequestHoldSchema,
   backfillPublishRequestSchema,
   getMyPendingForSlugSchema,
-  agentReviewChatSchema,
+  agentReviewRequestSchema,
   getAgentReviewSchema,
   getPublishRequestDiffSchema,
   getPublishRequestSchema,
   getPublishRequestScreenshotsSchema,
   getReviewStatusSchema,
   listApprovedRequestsSchema,
+  listingRatingResyncSchema,
   listPendingRequestsSchema,
   listRejectedRequestsSchema,
+  listVersionHistorySchema,
   mintReviewBlockTokenSchema,
   previewRequestSchema,
   rejectRequestSchema,
@@ -100,30 +185,71 @@ import {
   teardownPreviewSchema,
   withdrawRequestSchema,
 } from '~/server/schema/blocks/publish-request.schema';
-import { blockWorkflowBodySchema } from '~/server/schema/blocks/workflow.schema';
-import type { BlockWorkflowBody } from '~/server/schema/blocks/workflow.schema';
+import {
+  BLOCK_TRAINING_QUOTE_ID_REGEX,
+  blockQuoteGrantConsentInputSchema,
+  blockStepQuoteStandingConsentInputSchema,
+  blockEstimateBatchInputSchema,
+  blockOutputUnlockConfirmInputSchema,
+  blockOutputUnlockInputSchema,
+  blockWorkflowBodySchema,
+} from '~/server/schema/blocks/workflow.schema';
+import type {
+  BlockEstimateBatchResult,
+  BlockStepQuote,
+  BlockTrainingBody,
+  BlockWorkflowBody,
+  BlockWorkflowSnapshot,
+} from '~/server/schema/blocks/workflow.schema';
+import { getClientSafeError } from '~/server/trpc/client-safe-error';
 import type { Context } from '~/server/createContext';
+import { appBlocksAuthorAccount, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import type { OutputUnlockDeps } from '~/server/services/blocks/block-output-unlock.service';
 import {
   allowMatureContentForCeiling,
   getIsSafeBrowsingLevel,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import {
+  isAppBlocksAppReactionsEnabled,
   isAppBlocksEnabled,
   isAppBlocksPostCreationEnabled,
+  resolveViewerAudienceFloor,
 } from '~/server/services/app-blocks-flag';
+import { listingVisibleInStore } from '~/shared/utils/app-listing-visibility';
 import { rateLimit } from '~/server/middleware.trpc';
+// The SITE's reaction limits, imported rather than restated: the app wrapper shares them.
+import { reactionRateLimits } from '~/server/schema/reaction.schema';
+import {
+  getReactionsForAppSchema,
+  setReactionFromAppSchema,
+} from '~/server/schema/blocks/app-reaction.schema';
+import { verifyReactTicket } from '~/server/services/blocks/react-ticket.service';
+import {
+  APP_REACTION_SCOPE,
+  APP_REACTION_SERVER_ERRORS,
+  isAppImageReaction,
+  SITE_REACTION_RATE_LIMIT_KEY,
+} from '~/shared/constants/block-reaction.constants';
+import { persistBlockUploadImageSchema } from '~/server/schema/blocks/block-image-upload.schema';
+import { devTunnelStartSchema } from '~/server/schema/blocks/dev-tunnel.schema';
+import { estimateBudgetFields, exceedsBuzzBudget } from '~/server/services/blocks/estimate-budget';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import {
   emptyRevenue,
-  getRecentAttributionsForOwner,
-  getRevenueForOwner,
+  getGoodsSalesForOwner,
+  unreadableIfGoodsTableMissing,
 } from '~/server/services/blocks/buzz-attribution.service';
+import { getAuthorFeeEarningsForOwner } from '~/server/services/blocks/author-fee-earnings.service';
 import {
   emptyAnalytics,
   getMyAppAnalytics,
   resolveRange,
 } from '~/server/services/blocks/app-analytics.service';
+import {
+  deniedCustomEvents,
+  getMyAppCustomEvents,
+} from '~/server/services/blocks/app-custom-events.service';
 import { resolveBlockCheckpoint } from '~/server/services/blocks/checkpoint.service';
 // The viewer-settings write body, shared verbatim with its REST twin
 // `POST /api/v1/blocks/user-checkpoint/set`. `getRepresentativeBaseModel` and
@@ -132,12 +258,14 @@ import { updateBlockUserSettingsFromClaims } from '~/server/services/blocks/user
 import { getModelShowcaseImages } from '~/server/services/blocks/showcase.service';
 import {
   computeListingProblems,
+  listingProblemInput,
+  listingProblemLinksFrom,
   type ListingProblemKind,
 } from '~/server/services/blocks/listing-problems';
 // The ONE spelling of "which moderation actions can explain a removal". Value import:
 // it is spread into a Prisma `where` below. See `app-listing-owner-unpublish`.
 import { LISTING_STATUS_CHANGING_MODERATION_ACTIONS } from '~/server/services/blocks/app-listing-owner-unpublish';
-import { getRequestDomainColor, isHostForColor } from '~/server/utils/server-domain';
+import { getRequestDomainColor, isRedCapableHost } from '~/server/utils/server-domain';
 // Type-only: the runtime `resolveCanGenerateForVersions` is loaded via a
 // dynamic import() inside assertViewerCanGeneratePageResources so the heavy
 // generation-service import graph (image.service → event-engine-common, etc.)
@@ -147,8 +275,11 @@ import type { ResolveCanGenerateVersion } from '~/server/services/generation/gen
 import {
   assertBlockWorkflowMintedForViewer,
   assertBlockWorkflowTaggedForApp,
+  assertBlockWorkflowTaggedForInstance,
+  isEphemeralDevTunnelToken,
 } from '~/server/services/blocks/block-workflow-access';
 import {
+  appBlockInstanceTag,
   appBlockTag,
   BLOCK_STEP_NAME,
   buildCustomComfyWorkflowInput,
@@ -156,26 +287,61 @@ import {
   createBlockCustomComfyStep,
   formatStepTimeout,
   isPageLoraResource,
+  orchestratorBlockStatus,
   projectAppWorkflow,
+  projectAppWorkflowWithPositions,
+  blockPollWaitSecondsInput,
+  MAX_BLOCK_POLL_CONCURRENT_HOLDS,
   resolveBlockPollWaitSeconds,
   resolveBlockVersionContext,
   resolvePageResourceContext,
   snapshotFromWorkflow,
+  classifySucceededWithoutMedia,
+  buildBlockWorkflowStepsMetadata,
+  WORKFLOW_METADATA_BLOCK_STEPS_KEY,
   WORKFLOW_METADATA_MODEL_SUBSTITUTIONS_KEY,
 } from '~/server/services/blocks/workflow.service';
-import { projectModelSubstitutions } from '~/shared/data-graph/generation/model-substitution';
+import {
+  blockOutputCeilingFromClaims,
+  pendingOutputMessage,
+  restrictedOutputMessage,
+} from '~/server/services/blocks/block-output-restriction';
+import {
+  blockViewerImageUserSelect,
+  projectBlockViewerImage,
+} from '~/server/services/blocks/block-viewer-image';
+import {
+  resolveBlockOutputRules,
+  resolveBlockOutputView,
+} from '~/server/services/blocks/block-media-serving';
+import {
+  collectBlockStepTypes,
+  isRepeatStepType,
+  REPEAT_SHAPE_ERROR,
+  repeatUnboundedProblem,
+  resolveBlockWorkflowGraph,
+  writeTargetProblem,
+  chatImageModalityProblem,
+} from '~/server/services/blocks/workflow-graph';
+import type { ResolvedBlockWorkflowStep } from '~/server/services/blocks/workflow-graph';
+import { collectTrainingTriggerWords } from '~/server/services/blocks/block-training-trigger-word';
+import { projectModelSubstitutions } from '~/shared/generation/model-substitution';
+import { assertNoRestrictedBaseModels } from '~/server/services/blocks/app-base-model-licence';
+import { checkAppStepResources } from '~/server/services/blocks/app-step-resources';
 import {
   assertInlineGraphAirsDeclared,
   assertViewerEntitledToInlineResources,
+  checkInlineComfyGraph,
   collectInlineAuditText,
 } from '~/server/services/blocks/inline-comfy.service';
 // App Blocks customComfy bridge (v1). The recipe registry is the code-reviewed
 // trust root; the schema already gated `recipe` to a registered id, so `getRecipe`
 // never returns undefined for a schema-valid body (defensively re-checked).
 import { getRecipe, recipeCivitaiVersionIds } from '~/server/services/blocks/recipes';
+import type { ComfyGraph } from '~/server/services/blocks/recipes';
 // App Blocks STEP-TYPE bridge (`kind: 'step'`) — RFC #3515 migration step 1.
 // The step registry is the code-reviewed trust root, exactly as the recipe
-// registry is. `estimateStepBuzz` / `planStepSpend` dispatch on the entry's
+// registry is. `planStepSpend` dispatches on the entry's
 // declared `billingMode` — this router contains NO per-step and NO per-mode
 // branch, which is what makes adding a capability additive.
 // `containsAirReference` is the SAME deep scan the registry's load-time clause 7
@@ -184,17 +350,19 @@ import { getRecipe, recipeCivitaiVersionIds } from '~/server/services/blocks/rec
 import {
   AIR_URN_PREFIX,
   containsAirReference,
-  estimateStepBuzz,
   getStep,
   planStepSpend,
   resolveStepVariant,
 } from '~/server/services/blocks/steps';
+import { TRAINING_WORKFLOW_TAG } from '~/server/services/orchestrator/training/workflow-state';
 import {
   assertStepTypeAllowed,
+  foldStepTypeCase,
+  isTrainingStepTypeIgnoringCase,
   PlatformInternalStepTypeError,
 } from '~/server/services/blocks/steps/orchestrator-denylist';
 // APP-FACING generation type for the spend-attribution row, resolved from the
-// submitted body. Imported (not open-coded at each of the three submit paths) so
+// submitted body. Imported (not open-coded at each submit path) so
 // the `kind` → key and step-id → key mapping has exactly one definition — and so
 // the "registry id, never orchestratorType" decision lives in one place.
 import { resolveBlockGenerationType } from '~/server/services/blocks/generation-type';
@@ -230,6 +398,8 @@ import {
 // undiagnosable — it is not a cosmetic emit.
 import {
   recordBlockPostSubjectRefusal,
+  recordBlockUnlockChargedNotReleased,
+  recordBlockUnlockOutcomeUnknown,
   recordStepPriceCheck,
   type AppBlockPostSurface,
 } from '~/server/metrics/app-block-runtime.metrics';
@@ -250,9 +420,26 @@ import type { AppSpendDailyKey } from '~/server/services/blocks/app-spend-cap.se
 // `updateBlockWorkflowStatus` is dynamic-imported in pollWorkflow (mirrors
 // listMyBlockWorkflows), so nothing beyond the dynamic module needs mocking.
 import type { BlockWorkflowStatus } from '~/server/services/blocks/block-workflows.service';
+// The three-state spend posture read by `reserveBlockBuzzSpendForClaims`. Type-only for
+// the same reason as the two above: the module is `await import`ed on the spend path, so a
+// value import here would pull the consent ledger into this router's load graph and give
+// every suite that mocks it a second specifier to know about.
+import type { ConsentSpendPosture } from '~/server/services/blocks/scope-grant.service';
+// The one scope that can spend the viewer's Buzz. A bare constant, so a value import costs
+// nothing the type-only line above was avoiding.
+import { CONSENT_SPEND_SCOPE } from '~/server/services/blocks/scope-grant.service';
+// Two VALUE imports from the consent-revocation module: the marker writer and the message a
+// degraded publish reports. Static rather than dynamic — the module's own graph is Redis +
+// two constants modules, all of which this router already carries, so there is nothing to
+// defer, and a dynamic import for a STRING would be noise.
+import {
+  ConsentRevocation,
+  CONSENT_REVOKE_MARKER_DEGRADED_MESSAGE,
+} from '~/server/services/blocks/consent-revocation.service';
 import { getResourceGenerationSupport } from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { isAppReviewer } from '~/shared/utils/app-blocks-access';
+import { canMountModelSlot, isAppReviewer } from '~/shared/utils/app-blocks-access';
+import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
 import { BuzzTypes, TransactionType } from '~/shared/constants/buzz.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { effectiveBlockScopes } from '~/shared/constants/block-effective-scopes';
@@ -263,7 +450,12 @@ import {
 } from '~/server/utils/buzz-helpers';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { getBaseModelSetType, WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
-import { auditPromptServer } from '~/server/services/orchestrator/promptAuditing';
+import {
+  AppBlockPromptRefusalError,
+  auditAppBlockPrompt,
+  auditPassThroughPrompts,
+  auditTrainingSamplePrompts,
+} from '~/server/services/blocks/pass-through-prompt-audit';
 import {
   cancelWorkflow,
   getWorkflow,
@@ -271,22 +463,77 @@ import {
   submitWorkflow,
 } from '~/server/services/orchestrator/workflows';
 import {
+  getOrchestratorSubmitFailure,
+  isDefiniteOrchestratorSubmitRefusal,
+} from '~/server/services/orchestrator/submit-failure';
+import {
+  classifyQuoteFailure,
+  quoteFailureCause,
+  quoteFailureLogLevel,
+  unquotedStepEstimateRefusal,
+  unquotedTrainingRefusal,
+  unquotedWorkflowEstimateRefusal,
+  type PassThroughQuoteFailure,
+} from '~/server/services/blocks/pass-through-quote-failure';
+import {
   buildGenerationContext,
   createWorkflowStepsFromGraphInput,
 } from '~/server/services/orchestrator/orchestration-new.service';
+import { outputRestrictions } from '~/server/services/orchestrator/form-graph/output-restrictions';
+import {
+  assertGenerationInputsUsable,
+  countAppBlockHostSources,
+  isAppSourcePendingError,
+  opaqueInputUrlsIn,
+  type GenerationInputPhase,
+} from '~/server/services/generation-input-urls';
+import { appUsesScannedSourceRows } from '~/server/services/blocks/source-scanned-rows';
 import { getUserById } from '~/server/services/user.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
+import { assertGenerationStatusAllows } from '~/server/services/generation/generation-kill-switch';
 import { sessionClient } from '~/server/auth/session-client';
 import {
   appDeveloperProcedure,
+  guardedProcedure,
   moderatorProcedure,
   protectedProcedure,
   middleware,
   publicProcedure,
   router,
+  type TRPCMeta,
 } from '~/server/trpc';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
 import type { SessionUser } from '~/types/session';
+import { readOnBehalf, staffSubmissionOf } from '~/shared/utils/publish-request-on-behalf';
+import {
+  checkRunnerBinding,
+  runnerSlotsSchema,
+  type RunnerBindingBody,
+} from '~/server/services/blocks/runner-binding';
+import {
+  readRunnerAttemptState,
+  reserveRunnerAttempt,
+  transitionRunnerAttempt,
+  type RunnerAttemptState,
+  type RunnerReservation,
+} from '~/server/services/blocks/runner-ledger.service';
+import {
+  claimRunnerSubmitJti,
+  prepareRunnerSubmit,
+  refuseRunnerSubmit,
+  type RunnerSubmit,
+} from '~/server/services/blocks/runner-submit.service';
+import {
+  reserveDelegateAttempt,
+  alarmDuplicateDelegateWorkflow,
+  transitionDelegateAttempt,
+} from '~/server/services/blocks/delegate-ledger.service';
+import {
+  MEDIA_UPLOAD_BATCH_DISABLED_ERROR,
+  MEDIA_UPLOAD_BATCH_MAX_BYTES,
+  MEDIA_UPLOAD_BATCH_MAX_ITEMS,
+  MEDIA_UPLOAD_BATCH_TOO_LARGE_ERROR,
+} from '~/shared/constants/media-upload-batch.constants';
 
 // G6 — the terminal orchestrator states (as mapped onto the block-contract
 // status by snapshotFromWorkflow). A block-workflow read-model row only ever
@@ -300,6 +547,62 @@ const TERMINAL_BLOCK_WORKFLOW_STATUSES = new Set<BlockWorkflowStatus>([
 ]);
 
 /**
+ * `civitai_app_block_submit_failures_total` for `submitWorkflow`. A middleware rather than a call
+ * per branch: the procedure has seven `kind` arms and two dozen refusal sites, and failures are
+ * both THROWN (limiters, scope, validation, orchestrator) and RETURNED as a failed snapshot (the
+ * per-call budget and workflow-ceiling refusals). Placed before `.input()`, so a body the schema
+ * refuses counts as `validation` too.
+ *
+ * The app id is known only once the token is verified inside the procedure, which writes it into
+ * the holder this middleware hands down; a failure before that is labelled `unknown`.
+ */
+export type BlockSubmitTelemetry = { appBlockIdLabel: string };
+/**
+ * Every App Block prompt refusal, from any `kind`, answered as a failed snapshot with its code: a
+ * throw reaches a block with the message alone.
+ */
+const promptRefusalAsSnapshot = middleware(async ({ next }) => {
+  const result = await next();
+  if (result.ok || !(result.error instanceof AppBlockPromptRefusalError)) return result;
+  const { errorCode, appError } = result.error;
+  return { ok: true as const, marker: result.marker, data: multiStepRefusal(errorCode, appError) };
+});
+
+const recordSubmitFailures = middleware(async ({ next }) => {
+  const blockSubmitTelemetry: BlockSubmitTelemetry = { appBlockIdLabel: 'unknown' };
+  const result = await next({ ctx: { blockSubmitTelemetry } });
+  try {
+    const reason = result.ok
+      ? appSubmitFailureFromResult(result.data)
+      : appSubmitFailureFromError(result.error);
+    if (reason) recordAppBlockSubmitFailure(blockSubmitTelemetry.appBlockIdLabel, reason);
+  } catch {
+    // instrument-only — never let classification change the submit's outcome
+  }
+  return result;
+});
+
+/**
+ * The App Blocks opt-in bits: outside `Full`, and granted only to a client allowed them
+ * (`civitai login`).
+ */
+const APP_BLOCKS_OPT_IN_SCOPES = TokenScope.AppBlocksSubmit | TokenScope.AppBlocksDevTunnel;
+
+/**
+ * The account the blocks router's App Blocks flags are evaluated for. A scoped token withholds
+ * moderator status from `ctx.user`; for a first-party credential (a browser session, a full-scope
+ * personal key, or a token carrying an App Blocks opt-in bit) the flags read the account instead,
+ * as the author gate does.
+ */
+function flagAccount(ctx: Context & { user: SessionUser }): SessionUser;
+function flagAccount(ctx: Context): SessionUser | undefined;
+function flagAccount(ctx: Context) {
+  const firstParty =
+    isSessionOrFullUserKey(ctx) || (ctx.tokenScope & APP_BLOCKS_OPT_IN_SCOPES) !== 0n;
+  return firstParty ? appBlocksAuthorAccount(ctx) : ctx.user;
+}
+
+/**
  * H-2: every blocks router procedure gates on the Flipt flag. When the
  * substrate is dark:
  *   - listForModel returns an empty array (existing public callers see
@@ -308,14 +611,9 @@ const TERMINAL_BLOCK_WORKFLOW_STATUSES = new Set<BlockWorkflowStatus>([
  *
  * The check runs first thing so a flag flip can shut the substrate down
  * without redeploying.
- *
- * H2: evaluated with the request user's context (`ctx.user`) so the live
- * `moderators`-segmented Flipt flag resolves ON for a moderator and OFF for a
- * non-mod / anon caller — same eval the client gate uses. `ctx.user` is the
- * server-side session user, so `isModerator` can't be spoofed by the client.
  */
 const enforceAppBlocksFlag = middleware(async ({ ctx, next, type }) => {
-  if (await isAppBlocksEnabled({ user: ctx.user })) return next();
+  if (await isAppBlocksEnabled({ user: flagAccount(ctx) })) return next();
   if (type === 'query') {
     // listForModel and friends — return empty rather than throw, so callers
     // that always render the slot don't surface an error.
@@ -452,9 +750,8 @@ const blockPostPayloadShape = {
  * REQUIRED, changed from optional: an integrity check a caller may decline is not
  * an invariant, it is a suggestion. Every caller now states the count it showed.
  *
- * It is safe to trust because it is host chrome, not the block: the block never
- * holds the block token and cannot reach this procedure — it can only post a
- * message the host chooses to act on.
+ * Sent by host chrome, echoed from the server's own preview: an integrity check
+ * against the set the dialog showed, not evidence of a confirm.
  */
 const confirmedImageCountInput = z.number().int().positive().max(100);
 
@@ -467,20 +764,21 @@ const confirmedImageCountInput = z.number().int().positive().max(100);
  * ⚠️ IT IS NOT A CLAIM THAT THE TWO PROCEDURES HAVE THE SAME GATE SET, AND
  * READING IT THAT WAY WOULD BE WRONG. The write deliberately carries gates the
  * preview does not — `assertSharedWriteTrust` (#6 in the `createPostFromApp`
- * enumeration) and the two post rate buckets are WRITE-ONLY, because a read that
- * renders a dialog is not the act those gates exist to bound, and charging a rate
- * bucket for a preview would let a dialog the viewer never confirmed consume the
- * budget. The resulting asymmetry — a resolvable preview for a subject who would
- * be refused the post — is the accepted position and is asserted by a test, not
- * an oversight. What this helper guarantees is narrower and exact: NEITHER
- * procedure can be reached without all five of the gates below.
+ * enumeration) and the two post rate buckets are WRITE-ONLY. They are write-only
+ * because a read that renders a dialog is not the act those gates exist to bound,
+ * and charging a rate bucket for a preview would let a dialog the viewer never
+ * confirmed consume the budget. The resulting asymmetry — a resolvable
+ * preview for a subject who would be refused the post — is the accepted position
+ * and is asserted by a test, not an oversight. What this helper guarantees is
+ * narrower and exact: NEITHER procedure can be reached without all five of the
+ * gates below.
  *
  * 🔴 THE GUARD CALL LIVES HERE, AND THAT IS WHY THIS IS A MODULE-SCOPE HELPER
  * RATHER THAN AN IMPORT. `no-unguarded-block-bridge-token.test.ts` computes
  * reachability TEXTUALLY, inside `blocks.router.ts` only: a proc that delegates
  * to an imported helper which calls `authorizeBlockBridgeToken` reads as
- * UNGUARDED and fails. `authorizeBlockBuzzRead` is the existing precedent for
- * exactly this shape, and like it, this helper is itself ledgered as a call site.
+ * UNGUARDED and fails. `authorizeQuotedGrantConsentRequest` has exactly this
+ * shape, and like it, this helper is itself ledgered as a call site.
  *
  * Order, and why:
  *   1. `authorizeBlockBridgeToken` — validity, then instance revocation, then the
@@ -488,7 +786,9 @@ const confirmedImageCountInput = z.number().int().positive().max(100);
  *      it is the ONLY place the bridge resolves claims.
  *   2. scope — cheap, and refusing an unscoped app before hydrating a session
  *      keeps the unauthorized path off the auth hub.
- *   3. non-anon subject.
+ *   3. non-anon subject — and that subject IS the signed-in user the request
+ *      arrived with. Both procedures are `protectedProcedure`s and pass that
+ *      user's id; the helper takes it as a required argument.
  *   4. the App-Blocks RUNTIME flag, evaluated on the token SUBJECT.
  *   5. the SUBJECT HYDRATES. Refused on its own terms, with its own message, and
  *      NOT folded into (6) — see the docblock on the refusal itself.
@@ -525,7 +825,8 @@ type BlockPostRequestAuth = {
  */
 async function authorizeBlockPostRequest(
   blockToken: string,
-  surface: AppBlockPostSurface
+  surface: AppBlockPostSurface,
+  sessionUserId: number
 ): Promise<BlockPostRequestAuth> {
   const claims = await authorizeBlockBridgeToken(blockToken);
   // NOT `ai:write:budgeted`. An app authorised to spend the viewer's Buzz on a
@@ -542,6 +843,10 @@ async function authorizeBlockPostRequest(
       message: 'posting requires an authenticated viewer',
     });
   }
+  // Both halves are bound to the signed-in viewer: the token's subject must be
+  // the session the request arrived with. Checked before any flag or hydration
+  // read, so a mismatched request does no further work.
+  assertBlockSubjectIsSessionUser(userId, sessionUserId);
   await assertAppBlocksEnabledForTokenUser(userId);
 
   const subjectUser = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
@@ -564,10 +869,7 @@ async function authorizeBlockPostRequest(
   // (`assertAppBlocksEnabledForTokenUser`, `assertViewerIsAppDeveloper`): the
   // no-entity arm returns the flag's own BASE value, so under a base-`enabled: true`
   // GA flip, falling through with no subject would PASS this gate rather than
-  // refuse. Losing this branch re-opens that. It is watchlisted as
-  // `post-subject-refusal` in `scripts/compiled-branch-watchlist.mjs`, so the
-  // message literal below and the condition are both anchors — rewording either is
-  // a watchlist edit in the same commit, not a copy change.
+  // refuse. Losing this branch re-opens that.
   //
   // 🔴 REACHABILITY IS NARROW BUT REAL, AND IS NOT THE JUSTIFICATION ANYWAY. The
   // kill-switch above already hydrated this subject and refuses a `null`, so
@@ -639,95 +941,262 @@ async function recordBlockPostInvocation(opts: {
       // A dev token may carry a SYNTHETIC, non-FK-resolving appBlockId; the
       // helper routes that to the nullable-appBlockId retry so the row persists.
       dev: opts.claims.dev === true,
+      // ⚠️ SPELLED `opts.claims` — this is the ONE marker site whose verified claims arrive
+      // on an options bag rather than a local, so the threading ledger accepts two spellings
+      // and neither is a substring of the other.
+      privateRun: opts.claims.privateRun === true,
     });
   } catch {
     /* best-effort: an audit failure never breaks (or slows) a committed post */
   }
 }
 
+type BlockReactionRequestAuth = {
+  claims: Awaited<ReturnType<typeof authorizeBlockBridgeToken>>;
+  userId: number;
+};
+
 /**
- * Shared authorization gate for the buzz self-read bridges (`getMyBuzz*` below).
- * Verify token → require the `buzz:read:self` CONSENT scope → self-bind → kill-switch
- * → rate limit.
+ * The authorization ladder for the two app-reaction procedures — `setReactionFromApp` and
+ * `getReactionsForApp` — in one place, so the read can never be reachable on a token the write
+ * would refuse. Modelled on `authorizeBlockPostRequest` and in the same order:
  *
- * ⚠️ `getMyBuzzBalance` IS NOT SCOPE-FREE ANY MORE — this docblock said it was until
- * the round-1 audit caught the contradiction with the one on `getMyBuzzBalance`
- * itself. That proc now performs the SAME `buzz:read:self` check inline.
+ *   1. the bridge guard (validity, revocation, the backing app still approved);
+ *   2. the `social:react:self` scope — consent-gated, so absent until the viewer granted it;
+ *   3. a non-anon subject that IS the signed-in session user the request arrived with;
+ *   4. the App-Blocks runtime flag on that subject;
+ *   5. the subject hydrates;
+ *   6. the dedicated, fail-closed app-reactions flag on that subject.
  *
- * 🔴 AND THE SECOND HALF OF THAT REASON IS NOW GONE, WHICH IS WHY THIS PARAGRAPH
- * WAS REWRITTEN RATHER THAN LEFT (clawgate #569). It used to read "it cannot call
- * this helper: it is NOT rate-limited on `blockInstanceId` and its error copy
- * differs", and the first clause was true until #569 added exactly that limiter to
- * `getMyBuzzBalance`. Leaving it would have had this helper document a
- * justification for the duplicate that the duplicate no longer has — which is how a
- * duplicate gets re-justified by the next reader.
+ * The ticket check is NOT here: it is per entity, so each procedure applies it to its own ids.
  *
- * WHAT IS LEFT OF THE DIFFERENCE, stated honestly because it is thin: ONE WORD in
- * ONE `UNAUTHORIZED` message (`'buzz balance requires…'` there vs `'buzz read
- * requires…'` here). The ladders are otherwise step-for-step identical. 🔴 THE
- * STANDING HAZARD, and the reason this note is long: **this card exists because the
- * last gate added to this helper — the rate limit — did not reach that proc.** The
- * next one (a new consent scope, a second revocation check, a different bucket)
- * misses it the same way. Routing it through here, or parameterising that one
- * string, is the durable fix; it was not taken in #569 because that card's scope was
- * the rate-limit decision, and it is recorded here so the next reader inherits the
- * question rather than the stale answer.
- *
- * What still separates these three bridges from that proc is SENSITIVITY, not the
- * scope and no longer the limiter: the full ledger / all-pool balances incl. creator
- * payout pools / per-model earnings, versus a spendable-balance read.
- *
- * Order (each step fail-closed, except where noted): `authorizeBlockBridgeToken`
- * — which is itself verify token → revocation (a Redis GET, fail-OPEN) → approved
- * status (an indexed `dbRead.appBlock.findUnique`, skipped for a `dev` token) —
- * then require the consent scope → self-bind the userId off `claims.sub` (never
- * client input) → App-Blocks kill-switch against the token subject → per-instance
- * rate limit, keyed on the stable `blockInstanceId`. Returns the self-bound
- * `userId` + verified `claims`.
- *
- * ⚠️ THE RATE LIMIT IS NOT FIRST, and this docblock claimed it ran "BEFORE any
- * db/ClickHouse work" until the revocation guard landed and made that false. Three
- * things are now spent before the limiter can refuse anything: a Redis GET and a replica
- * `findUnique` inside `authorizeBlockBridgeToken`, and then the full `SessionUser`
- * resolve in `assertAppBlocksEnabledForTokenUser` — a cached read that falls through to
- * an auth-hub fetch on a miss, i.e. the priciest of the three. The limiter cannot be
- * hoisted above any of them: it is keyed on `claims.blockInstanceId`, which does not
- * exist until the token is verified. What it still bounds is everything AFTER it — the
- * ClickHouse daily-compensation read and the buzz-service calls in the three procs
- * below, which are the expensive half. See `block-bridge-auth.service.ts` for why the
- * order was left as it is.
- *
- * The consent scope — not an authoring capability — is the authority here: the
- * author gate that used to follow the kill-switch is gone from every runtime
- * proc (see `assertViewerIsAppDeveloper`).
+ * ⚠️ The return type is a named alias, and the guard is never spelled with an open paren in
+ * prose, for the same two textual-scanner reasons recorded on `authorizeBlockPostRequest`.
  */
-async function authorizeBlockBuzzRead(
-  blockToken: string
-): Promise<{ userId: number; claims: BlockTokenClaims }> {
+async function authorizeBlockReactionRequest(
+  blockToken: string,
+  sessionUserId: number
+): Promise<BlockReactionRequestAuth> {
   const claims = await authorizeBlockBridgeToken(blockToken);
-  if (!claims.scopes.includes('buzz:read:self')) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks buzz:read:self scope' });
+  if (!claims.scopes.includes(APP_REACTION_SCOPE)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: APP_REACTION_SERVER_ERRORS.missingScope });
   }
   const userId = parseSubjectUserId(claims.sub);
   if (userId == null) {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'reacting requires a signed-in viewer' });
+  }
+  assertBlockSubjectIsSessionUser(userId, sessionUserId);
+  await assertAppBlocksEnabledForTokenUser(userId);
+  const subjectUser = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
+  if (subjectUser == null) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'buzz read requires an authenticated viewer',
+      message: 'reacting subject could not be resolved, please try again',
+    });
+  }
+  // Fail-closed: an ABSENT flag resolves false for everyone, mods included.
+  if (!(await isAppBlocksAppReactionsEnabled({ user: subjectUser }))) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: APP_REACTION_SERVER_ERRORS.disabled });
+  }
+  return { claims, userId };
+}
+
+/**
+ * The audit row for one reaction attempt an app made: a change it actually wrote (`ok`, with
+ * the direction written) or an attempt the site handler refused or failed (`failed`, with the
+ * direction requested). Not written for a no-op set — nothing happened on the viewer's account —
+ * nor before the gates admit the call, so a refused app cannot fill the viewer's Activity feed.
+ * Best-effort, like the post audit: a failed audit write never fails a reaction that already
+ * landed (it is awaited, so it does add one write of latency).
+ */
+async function recordBlockReactionInvocation(opts: {
+  claims: Awaited<ReturnType<typeof authorizeBlockBridgeToken>>;
+  userId: number;
+  imageId: number;
+  reaction: string;
+  reacted: boolean;
+  outcome: 'ok' | 'failed';
+}): Promise<void> {
+  try {
+    const { recordScopeInvocation } = await import(
+      '~/server/services/blocks/user-app-surface.service'
+    );
+    await recordScopeInvocation({
+      userId: opts.userId,
+      appBlockId: opts.claims.appBlockId,
+      blockInstanceId: opts.claims.blockInstanceId,
+      scope: 'social:react:self',
+      // Bounded: `endpoint` is the `topEndpoints` GROUP BY key; the ids live in `detail`.
+      endpoint: 'reaction:set',
+      statusCode: opts.outcome === 'failed' ? 500 : 200,
+      detail: {
+        action: 'reaction.set',
+        outcome: opts.outcome,
+        entityType: 'Image',
+        entityId: opts.imageId,
+        reaction: opts.reaction,
+        reacted: opts.reacted,
+      },
+      dev: opts.claims.dev === true,
+      // ⚠️ SPELLED `opts.claims`, like the post audit: the verified claims arrive on an options bag.
+      privateRun: opts.claims.privateRun === true,
+    });
+  } catch {
+    /* best-effort: an audit failure never breaks a reaction that landed */
+  }
+}
+
+type MediaUploadBatchRequestAuth = {
+  claims: Awaited<ReturnType<typeof authorizeBlockBridgeToken>>;
+  userId: number;
+};
+
+/**
+ * The authorization ladder for the three batch-upload procedures (`startMediaUploadBatch`,
+ * `presignMediaUploadBatchItem`, `recordMediaUploadBatchItem`), in one place so a later step can
+ * never be reachable on a token an earlier one would refuse:
+ *
+ *   1. the bridge guard (validity, revocation, the backing app still approved);
+ *   2. a non-anon subject that IS the signed-in session user — the files go into that account;
+ *   3. a page token: the batch path is page-only, like `OPEN_MEDIA_UPLOAD`;
+ *   4. the App-Blocks runtime flag on that subject, which must hydrate;
+ *   5. the dedicated, fail-closed batch-upload flag on that subject.
+ *
+ * No consent scope, like `OPEN_MEDIA_UPLOAD`: the host's confirm is the viewer's consent, and the
+ * files are private to them. ⚠️ The return type is a named alias, and the guard is never spelled
+ * with an open paren in prose, for the textual-scanner reasons recorded on
+ * `authorizeBlockPostRequest`.
+ */
+async function authorizeMediaUploadBatchRequest(
+  blockToken: string,
+  sessionUserId: number
+): Promise<MediaUploadBatchRequestAuth> {
+  const claims = await authorizeBlockBridgeToken(blockToken);
+  const userId = parseSubjectUserId(claims.sub);
+  if (userId == null) {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'uploading requires a signed-in viewer' });
+  }
+  assertBlockSubjectIsSessionUser(userId, sessionUserId);
+  if (!isPageToken(claims)) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'batch media upload is available to page apps only',
     });
   }
   await assertAppBlocksEnabledForTokenUser(userId);
-  // Per-instance rate limit (shared blocks limiter) — bounds a block hammering
-  // these private reads (esp. daily-compensation → ClickHouse) onto the origin.
-  // Runs before the buzz/ClickHouse service calls in the procs below, but AFTER
-  // the guard's own Redis GET + `appBlock.findUnique`. Fail-open on a redis incident.
-  const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
-  if (!rate.allowed) {
+  const subjectUser = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
+  if (subjectUser == null) {
     throw new TRPCError({
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Rate limit exceeded, please retry shortly.',
+      code: 'UNAUTHORIZED',
+      message: 'uploading subject could not be resolved, please try again',
     });
   }
-  return { userId, claims };
+  const { isAppBlocksBatchMediaUploadEnabled } = await import('~/server/services/app-blocks-flag');
+  if (!(await isAppBlocksBatchMediaUploadEnabled({ user: subjectUser }))) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: MEDIA_UPLOAD_BATCH_DISABLED_ERROR });
+  }
+  return { claims, userId };
+}
+
+/** What `authorizeBlockBridgeViewer` puts on `ctx.blockViewer`. */
+export type BlockBridgeViewer = {
+  /** Verified claims, already narrowed by the consent strip. */
+  claims: BlockTokenClaims;
+  /** The token's own subject. Never client input, and not the session user. */
+  userId: number;
+};
+
+export type BlockBridgeViewerOptions = {
+  /** The consent scope the token must carry. Refused as `block lacks <scope> scope`. */
+  scope: 'user:read:self' | 'buzz:read:self' | typeof CONSENT_SPEND_SCOPE;
+  /** The UNAUTHORIZED message for an anonymous subject. Wire copy, different per procedure. */
+  anonMessage: string;
+  rateLimit: {
+    /**
+     * Charges the procedure's bucket; a refusal answers TOO_MANY_REQUESTS. Must be a limiter
+     * call written at the procedure or in a module-scope function of this file that it calls:
+     * `no-unlimited-block-bridge-proc.test.ts` derives the bucket from those calls.
+     */
+    check: (
+      viewer: BlockBridgeViewer
+    ) => Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }>;
+    /** The bucket `check` charges, for the refusal counter this middleware records. */
+    bucket: AppBlockRateLimitBucket;
+  };
+};
+
+/**
+ * The authorization ladder for a bridge procedure that acts for the token's own viewer:
+ * authorize the token, require the consent scope, refuse an anonymous subject, apply
+ * the App Blocks kill-switch to that subject, then charge the procedure's rate limit.
+ *
+ * Typed to take `{ blockToken: string }` as its input, so it only composes after an
+ * `.input()` that declares one.
+ */
+export function authorizeBlockBridgeViewer(
+  options: BlockBridgeViewerOptions
+): TRPCMiddlewareFunction<
+  Context,
+  TRPCMeta,
+  object,
+  { blockViewer: BlockBridgeViewer },
+  { blockToken: string }
+> {
+  return async ({ input, next, path }) => {
+    const claims = await authorizeBlockBridgeToken(input.blockToken);
+    if (!claims.scopes.includes(options.scope)) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: `block lacks ${options.scope} scope` });
+    }
+    const userId = parseSubjectUserId(claims.sub);
+    if (userId == null) {
+      throw new TRPCError({ code: 'UNAUTHORIZED', message: options.anonMessage });
+    }
+    await assertAppBlocksEnabledForTokenUser(userId);
+    const blockViewer = { claims, userId };
+    const rate = await options.rateLimit.check(blockViewer);
+    if (!rate.allowed) {
+      // `path` is `blocks.<procedure>`; the procedure label is its last segment.
+      recordBridgeRateLimitRefusal(
+        path.split('.').pop() ?? path,
+        options.rateLimit.bucket,
+        claims,
+        rate.retryAfterSeconds
+      );
+      throwAppRateLimited(
+        BRIDGE_BUCKET_RATE_LIMIT_ID[options.rateLimit.bucket],
+        rate.retryAfterSeconds
+      );
+    }
+    return next({ ctx: { blockViewer } });
+  };
+}
+
+function mapHoldError(err: unknown): TRPCError {
+  if (err instanceof TRPCError) return err;
+  const name = (err as Error)?.name;
+  if (name === 'PublishRequestHoldInputError')
+    return new TRPCError({ code: 'BAD_REQUEST', message: (err as Error).message, cause: err });
+  return new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: 'Review hold write failed',
+    cause: err,
+  });
+}
+
+/**
+ * Middleware options for the buzz reads that share one refusal copy. The middleware counts each
+ * refusal (`recordBridgeRateLimitRefusal`).
+ */
+function buzzReadOptions(): BlockBridgeViewerOptions {
+  return {
+    scope: 'buzz:read:self',
+    anonMessage: 'buzz read requires an authenticated viewer',
+    rateLimit: {
+      // Bounds the buzz-service and ClickHouse reads behind these. Fail-open on a redis incident.
+      bucket: 'catalog',
+      check: ({ claims }) => checkBlockCatalogRateLimit(claims.blockInstanceId),
+    },
+  };
 }
 
 // ---- W10 page generation spend --------------------------------------------
@@ -819,8 +1288,8 @@ function resolveBlockMaturity(claims: { maxBrowsingLevel?: number }): {
 // DO NOT remove that belt assuming this pre-spend gate already covers
 // early-access / Private — it does not.
 //
-// Pass the REAL viewer context (their id + real isModerator + the request's
-// sfwOnly/wildcards flags) — never an elevated context.
+// Pass the REAL viewer id and the request's sfwOnly/wildcards flags — never an
+// elevated context. The viewer is checked without moderator rights.
 //
 // 🔴 THE VIEWER IS NO LONGER ALWAYS AN APP AUTHOR. This comment used to say they
 // were, and leaned on it ("so they see the appropriate access"); the author gate
@@ -837,7 +1306,7 @@ function resolveBlockMaturity(claims: { maxBrowsingLevel?: number }): {
 // — a missed entry must deny, never default-allow.
 async function assertViewerCanGeneratePageResources(opts: {
   gates: ReturnType<typeof buildGateVersion>[];
-  viewer: { id: number; isModerator: boolean };
+  viewer: { id: number };
   sfwOnly: boolean;
   wildcardsEnabled: boolean;
 }): Promise<void> {
@@ -846,7 +1315,9 @@ async function assertViewerCanGeneratePageResources(opts: {
     '~/server/services/generation/generation.service'
   );
   const states = await resolveCanGenerateForVersions(gates, {
-    user: { id: viewer.id, isModerator: viewer.isModerator },
+    // An app names these resources, so the viewer's moderator rights do not apply, as on the
+    // step arms (`checkAppStepResources`).
+    user: { id: viewer.id, isModerator: false },
     sfwOnly,
     wildcardsEnabled,
   });
@@ -871,6 +1342,12 @@ function buildGateVersion(gate: {
   usageControl: string;
   baseModel: string;
   covered: boolean | null | undefined;
+  // The cast below erases every absence, so each field `ResolveCanGenerateVersion` gains has to be
+  // added here by hand or it arrives `undefined` at runtime and typechecks. `coveredLive` reaching
+  // `isGenerationEligible` unset refuses a locked ecosystem's own checkpoints; `flags` unset reads
+  // as no GenerationDisabled bit.
+  coveredLive: boolean | null | undefined;
+  flags: number;
   modelUserId: number;
   modelType: string;
   modelVersionAlias: unknown;
@@ -885,7 +1362,7 @@ function buildGateVersion(gate: {
 //   3. enforces the platform's REAL generation-compatibility check against the
 //      checkpoint.
 // The compatibility check is the correctness boundary: the orchestrator belt
-// filters by resource TYPE (common.ts keeps a LoRA-typed resource), NOT by
+// filters by resource TYPE (the belt keeps a LoRA-typed resource), NOT by
 // generation compatibility — so an incompatible LoRA of type LORA is PASSED
 // downstream and billed for, producing a gen the viewer paid for that quietly
 // ignored (or degraded) their LoRA. This explicit check is what prevents such a
@@ -1053,17 +1530,6 @@ async function resolvePageLoraGates(opts: {
 // re-derived per day so a stale counter never bleeds into the next window.
 const BLOCK_BUZZ_CAP_TTL_SECONDS = 25 * 60 * 60;
 
-function buzzCapWindowKey(): string {
-  // UTC calendar day, e.g. '2026-06-02'.
-  return new Date().toISOString().slice(0, 10);
-}
-
-function buzzCapRedisKey(userId: number): `${typeof REDIS_SYS_KEYS.BLOCKS.BUZZ_CAP}:${string}` {
-  // PER-USER aggregate: appBlockId is intentionally NOT part of the key so all
-  // of a user's installed blocks share ONE daily ceiling (see comment above).
-  return `${REDIS_SYS_KEYS.BLOCKS.BUZZ_CAP}:${userId}:${buzzCapWindowKey()}`;
-}
-
 /**
  * THE ONE reserve primitive behind every cumulative Buzz counter in this router
  * (per-user daily, run-for-real session, consent budget). Atomic INCRBY, then arm
@@ -1167,7 +1633,7 @@ async function refundBlockBuzzSpend(key: string, cost: number): Promise<void> {
 // re-confirming the consent CANNOT reset the ceiling within the window. Window =
 // the key's 25h TTL (re-armed on first write): the ceiling is cumulative per
 // (mod, publishRequestId) over a rolling ~25h, NOT reset per submit or per mint.
-// It is STRICTLY TIGHTER than the 50k/day cap, so it is the binding constraint;
+// It is STRICTLY TIGHTER than every tier's per-user daily cap (`resolveUserAppCaps`), so it binds;
 // the mod's OWN non-review block usage still counts against the daily key separately.
 const REVIEW_RUN_FOR_REAL_BUZZ_CAP_TTL_SECONDS = 25 * 60 * 60;
 
@@ -1194,10 +1660,65 @@ async function reserveReviewRunForRealBuzzSpend(
   return { total, key };
 }
 
+// ---- PRIVATE RUN AGGREGATE Buzz cap -----------------------------------------
+//
+// The private-run analog of the run-for-real ceiling above: when the owner of a
+// DELISTED app, or a moderator, runs its deployed bundle privately against their OWN
+// account, the token's per-call `buzzBudget` bounds ONE submit but not a loop of
+// sub-budget submits. This is the cumulative bound: per-(viewer, appBlockId), swapped
+// IN PLACE OF the ordinary per-user daily cap so there is still exactly ONE
+// reserve/refund path per submit and the whole existing refund choreography (which
+// keys off the returned `key`) works unchanged.
+//
+// 🔴 KEYED ON (viewer, appBlockId) — NOT (viewer) AND NOT (app). Per-viewer alone
+// would let one moderator's ceiling be consumed across every delisted app they touch,
+// so reviewing app N would refuse generations on app N+1 for reasons the reviewer
+// cannot see. Per-app alone would let two collaborators draw down one another's
+// allowance on an app neither of them can publish. The pair is the only shape where
+// the number means what the operator would expect it to mean.
+//
+// 🔴 A DIFFERENT REDIS PREFIX FROM THE REVIEW CEILING, and the reservation ids are not
+// even the same KIND: run-for-real reserves against a `pubreq_<ULID>` publish-request
+// id, this against a real `apb_<…>` AppBlock id. Sharing a prefix would let a
+// moderator's review-sandbox session and their private run of the same app consume one
+// another's ceiling.
+//
+// 🔴 THE CONSENT LEG IS DELIBERATELY SKIPPED, exactly as the run-for-real arm skips it.
+// `app_user_scope_grants.buzz_budget_per_day` is the VIEWER'S OWN grant for an app they
+// chose to install; a majority of live grant rows now carry a non-null `revoked_at`, so
+// requiring a consent budget would make this feature dead for most reviewers for
+// reasons entirely unrelated to it — a moderator has no reason to have ever consented
+// to an app they are reviewing the takedown of. The platform ceiling below is the
+// bound, and it is STRICTLY TIGHTER than every tier's per-user daily cap it replaces.
+const PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS = 25 * 60 * 60;
+
+function privateRunBuzzCapKey(
+  userId: number,
+  appBlockId: string
+): `${typeof REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:${string}` {
+  return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:${userId}:${appBlockId}`;
+}
+
+/**
+ * Atomically reserves `cost` against the (viewer, appBlockId) private-run cumulative
+ * counter. Same shared `reserveCumulativeBuzzKey` primitive as every sibling cap
+ * (atomic INCRBY + first-write-EX + ttl<0 re-arm + self-unwind); fails CLOSED on a
+ * Redis error (throws).
+ */
+async function reservePrivateRunBuzzSpend(
+  userId: number,
+  appBlockId: string,
+  cost: number
+): Promise<{ total: number; key: ReturnType<typeof privateRunBuzzCapKey> }> {
+  const key = privateRunBuzzCapKey(userId, appBlockId);
+  const total = await reserveCumulativeBuzzKey(key, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS);
+  return { total, key };
+}
+
 // ---- CONSENT BUDGET — the per-(USER, APP BLOCK, UTC-day) ceiling the VIEWER set
 //      for THIS app at consent time (`app_user_scope_grants.buzz_budget_per_day`).
 //
-// The two caps above are PLATFORM caps: BLOCK_BUZZ_CAP_PER_DAY bounds one user
+// The two caps above are PLATFORM caps: the daily cap (`resolveUserAppCaps`) bounds one user
 // across ALL their apps (deliberately no appBlockId in the key), and the G8
 // per-app cap bounds one app across ALL users. Neither can express "I am happy for
 // THIS app to spend 500 of my Buzz a day and no more" — which is the thing a user
@@ -1211,15 +1732,6 @@ async function reserveReviewRunForRealBuzzSpend(
 // A NULL budget writes NO key and takes NO reservation: behaviour is byte-identical
 // to before this existed, which is what makes shipping it without a backfill safe.
 const CONSENT_BUDGET_TTL_SECONDS = 25 * 60 * 60;
-
-function consentBudgetRedisKey(
-  userId: number,
-  appBlockId: string
-): `${typeof REDIS_SYS_KEYS.BLOCKS.CONSENT_BUDGET}:${string}` {
-  // PER-(user, app) — the appBlockId IS in the key, which is the whole difference
-  // from buzzCapRedisKey. Same UTC-day window so the two counters roll together.
-  return `${REDIS_SYS_KEYS.BLOCKS.CONSENT_BUDGET}:${userId}:${appBlockId}:${buzzCapWindowKey()}`;
-}
 
 /**
  * Atomically reserves `cost` against the (user, app, UTC-day) consent-budget
@@ -1255,7 +1767,15 @@ type BlockBuzzReservation = {
   total: number;
   key: string;
   cap: number;
-  consent: { total: number; key: string; cap: number } | null;
+  consent: { total: number; key: string; cap: number; userId: number; appBlockId: string } | null;
+  /** A recipe runner's attempt in the ledger; `state` is where this submit last moved it. */
+  runner?: RunnerLeg;
+  /** A delegate agent's attempt in its ledger, still `reserved` until the submit resolves. */
+  delegate?: { attemptId: string };
+};
+type RunnerLeg = {
+  attemptId: string;
+  state: Extract<RunnerAttemptState, 'reserved' | 'submitting'>;
 };
 
 /**
@@ -1286,13 +1806,301 @@ type BlockBuzzReservation = {
  *     `pubreq_<ULID>` publish-request id, not an AppBlock id. Layering a consent
  *     budget on top would be reading a grant for an app that is not yet approved.
  *
- * FAIL-CLOSED, IN BOTH DIRECTIONS THAT MATTER. A Redis error on the consent leg
+ * REVOKED CONSENT REFUSES — it does NOT fall through to the platform ceiling.
+ *
+ * 🔴 THIS USED TO BE THE INVERSION, AND IT WAS THE EXACT OPPOSITE OF WHAT A REVOKE
+ * SHOULD DO. The consent leg read `getConsentBuzzBudget`, which returns `null` for a
+ * revoked grant just as it does for "no budget set", and the next line was
+ * `if (budget == null) return { ...platform, consent: null }`. So a viewer who revoked
+ * spend consent had their OWN per-app ceiling REMOVED — the app carried on under the
+ * platform's 50,000/day alone for the rest of an already-minted token's life. The
+ * ordering was: the revoke dropped the user's ceiling BEFORE it dropped the scope.
+ * `resolveConsentSpendPosture` exists so the two states are distinguishable, and this
+ * function now throws on `revoked`. Do not "simplify" it back to reading a nullable
+ * number — the null is what could not say "revoked".
+ *
+ * FAIL-CLOSED, IN EVERY DIRECTION THAT MATTERS. A Redis error on the consent leg
  * refunds the platform leg and rethrows, so a failed reservation never leaves the
  * user's daily allowance burned. A DB error reading the budget likewise throws
- * rather than being treated as "no budget": absent means UNBOUNDED-within-50k, so
- * swallowing the error would silently widen the ceiling the user consented to.
+ * rather than being treated as "no budget": absent means unbounded within the per-user daily cap, so
+ * swallowing the error would silently widen the ceiling the user consented to. And a
+ * REVOKED grant refuses — with the same refund.
  */
 async function reserveBlockBuzzSpendForClaims(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number,
+  runner?: RunnerSubmit,
+  /** A delegate submit's orchestrator external id: a same-key retry replaces its `unknown` attempt. */
+  delegateExternalId?: string
+): Promise<BlockBuzzReservation> {
+  if (claims.mintOrigin === 'delegate') {
+    const leg = await reserveDelegateLeg(claims, userId, cost, delegateExternalId);
+    try {
+      return { ...(await reservePlatformAndConsentLegs(claims, userId, cost)), delegate: leg };
+    } catch (e) {
+      await moveDelegateLeg(leg, 'refunded');
+      throw e;
+    }
+  }
+  if (claims.mintOrigin !== 'runner') return reservePlatformAndConsentLegs(claims, userId, cost);
+  if (!runner) refuseRunnerSubmit(claims.runId, 'kind');
+  const leg = await reserveRunnerLeg(claims, userId, cost, runner);
+  try {
+    return { ...(await reservePlatformAndConsentLegs(claims, userId, cost)), runner: leg };
+  } catch (e) {
+    await refundRunnerLeg(leg);
+    throw e;
+  }
+}
+
+/**
+ * A runner submit answers with its attempt's ledger state: `runner.state` is authoritative, the
+ * snapshot only informational. A throw before any attempt exists is rethrown. A retry after
+ * `refunded` needs a freshly minted token.
+ */
+async function withRunnerAttempt<T extends object>(runner: RunnerSubmit, submit: () => Promise<T>) {
+  const attempt = async () => {
+    if (!runner.attemptId) return null;
+    const state = await ledgerDb()
+      .then((db) => readRunnerAttemptState(db, runner.attemptId!))
+      .catch(() => null);
+    return { attemptId: runner.attemptId, state };
+  };
+  try {
+    const result = await submit();
+    return { ...result, runner: await attempt() };
+  } catch (e) {
+    if (!runner.attemptId) throw e;
+    // A reason code only: the detail goes to the log, never to the caller.
+    logToAxiom({
+      name: 'runner-submit',
+      type: 'error',
+      payload: { outcome: 'failed', runId: runner.runId, attemptId: runner.attemptId },
+      error: safeError(e),
+    });
+    return {
+      snapshot: { workflowId: 'failed', status: 'failed' as const, error: runnerFailureCode(e) },
+      runner: await attempt(),
+    };
+  }
+}
+
+function runnerFailureCode(e: unknown): string {
+  return e instanceof TRPCError && e.code === 'BAD_REQUEST'
+    ? 'validation failed: the orchestrator refused the workflow'
+    : 'runner submit temporarily unavailable';
+}
+
+/** The primary: the ledger is read and written there only. */
+async function ledgerDb() {
+  return (await import('~/server/db/kyselyDb')).kyselyWrite;
+}
+
+function logRunnerLedgerError(step: string, attemptId: string, error: unknown) {
+  logToAxiom({
+    name: 'runner-ledger',
+    type: 'error',
+    payload: { step, attemptId },
+    error: safeError(error),
+  });
+}
+
+/**
+ * Move the attempt from where this submit left it to `refunded`. True only when this call moved
+ * it; never throws (a failed move leaves the attempt counting against the cap, the safe side).
+ */
+async function refundRunnerLeg(leg: RunnerLeg): Promise<boolean> {
+  try {
+    return await transitionRunnerAttempt(await ledgerDb(), leg.attemptId, leg.state, 'refunded');
+  } catch (error) {
+    logRunnerLedgerError('refund', leg.attemptId, error);
+    return false;
+  }
+}
+
+/**
+ * Reserve the delegate agent's spend in its ledger, the authority for the user's offline cap on
+ * that client, under the consent row lock so parallel submits sum. Refuses FORBIDDEN with a reason
+ * code; a database error throws SERVICE_UNAVAILABLE.
+ */
+async function reserveDelegateLeg(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number,
+  externalId: string | undefined
+): Promise<{ attemptId: string }> {
+  const clientId = claims.delegateClientId;
+  if (!clientId) throw new TRPCError({ code: 'FORBIDDEN', message: 'delegate submit refused' });
+  let result: Awaited<ReturnType<typeof reserveDelegateAttempt>>;
+  try {
+    result = await reserveDelegateAttempt(await ledgerDb(), {
+      userId,
+      clientId,
+      appBlockId: claims.appBlockId,
+      amount: Math.ceil(cost),
+      now: new Date(),
+      externalId,
+    });
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: 'reserve', clientId },
+      error: safeError(error),
+    });
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'delegate ledger unavailable' });
+  }
+  if (!result.ok) {
+    logToAxiom({
+      name: 'block-delegate-request',
+      type: 'info',
+      payload: {
+        outcome: 'refused',
+        reason: result.refusal,
+        clientId,
+        appBlockId: claims.appBlockId,
+        jti: claims.jti,
+      },
+    });
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: ${result.refusal}`,
+    });
+  }
+  return { attemptId: result.attemptId };
+}
+
+/**
+ * Move a still-`reserved` delegate attempt. True only when this call moved it; never throws (a
+ * failed move leaves the attempt counting against the cap, the safe side, and the reconciler
+ * alarms on it).
+ */
+async function moveDelegateLeg(
+  leg: { attemptId: string },
+  to: 'refunded' | 'unknown' | 'submitted',
+  patch: { workflowId?: string; externalId?: string } = {}
+): Promise<boolean> {
+  try {
+    return await transitionDelegateAttempt(await ledgerDb(), leg.attemptId, 'reserved', to, patch);
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: to, attemptId: leg.attemptId },
+      error: safeError(error),
+    });
+    return false;
+  }
+}
+
+/**
+ * A delegate submit makes one orchestrator attempt: the ledger counts the one workflow a call
+ * returns, and a retried 5xx could create a second it never sees. The agent's own keyed retry
+ * reserves again in full.
+ */
+function delegateSubmitAttempts(reservation: BlockBuzzReservation): { maxAttempts?: number } {
+  return reservation.delegate ? { maxAttempts: 1 } : {};
+}
+
+/** After a resolved submit: the delegate attempt names its workflow, for the reconciler. */
+async function markDelegateSubmitted(
+  reservation: BlockBuzzReservation,
+  workflowId: string | null | undefined,
+  externalId: string
+): Promise<void> {
+  // No id: the attempt stays `reserved`, still counted, and the reconciler alarms on it.
+  if (!reservation.delegate || !workflowId) return;
+  const { attemptId } = reservation.delegate;
+  if (!(await moveDelegateLeg(reservation.delegate, 'submitted', { workflowId, externalId })))
+    return;
+  try {
+    await alarmDuplicateDelegateWorkflow(await ledgerDb(), { attemptId, workflowId });
+  } catch (error) {
+    logToAxiom({
+      name: 'block-delegate-ledger',
+      type: 'error',
+      payload: { step: 'duplicate_check', attemptId },
+      error: safeError(error),
+    });
+  }
+}
+
+type DelegateRefundOutcome = { outcome: 'ambiguous'; externalId: string };
+
+/**
+ * A delegate agent submits only what an app's own page flow submits without a viewer's click:
+ * text-to-image and an unconfirmed step. A confirmed quote, a training run, a custom Comfy graph or
+ * a multi-step workflow is refused before anything is priced or reserved. The idempotency key is
+ * required, so a retried submit collapses onto its workflow instead of charging again.
+ */
+function assertDelegateSubmitAllowed(body: BlockWorkflowBody, idempotencyKey: string | undefined) {
+  const allowed =
+    body.kind === 'textToImage' ||
+    (body.kind === 'step' && !(isPassThroughStepBody(body) && body.quoteId !== undefined));
+  if (!allowed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: kind ${body.kind} is not available to an agent`,
+    });
+  }
+  if (!idempotencyKey) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'delegate submit refused: idempotencyKey is required',
+    });
+  }
+}
+
+/**
+ * How a failed submit leaves the delegate attempt: a throw after the orchestrator call started that
+ * is not a definite refusal may have created a workflow, so the attempt stays counted (`unknown`).
+ * A 408 is a timeout, not a refusal, so it stays counted too.
+ */
+function delegateSubmitOutcome(
+  e: unknown,
+  sent: boolean,
+  externalId: string
+): DelegateRefundOutcome | undefined {
+  const definite =
+    isDefiniteOrchestratorSubmitRefusal(e) && getOrchestratorSubmitFailure(e)?.status !== 408;
+  return sent && !definite ? { outcome: 'ambiguous', externalId } : undefined;
+}
+
+/**
+ * Reserve the run's attempt in the ledger, the budget authority for runner spend: the offline cap,
+ * the authorization's per-run and per-period limits and one live attempt per run, all under the
+ * consent row lock. Refuses FORBIDDEN; a database error throws SERVICE_UNAVAILABLE.
+ */
+async function reserveRunnerLeg(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number,
+  runner: RunnerSubmit
+): Promise<RunnerLeg> {
+  let result: Awaited<ReturnType<typeof reserveRunnerAttempt>>;
+  try {
+    result = await reserveRunnerAttempt(await ledgerDb(), {
+      userId,
+      clientId: runner.clientId,
+      authorizationId: runner.authorizationId,
+      runKey: runner.runKey,
+      runId: runner.runId,
+      appBlockId: claims.appBlockId,
+      amount: Math.ceil(cost),
+      externalId: composeBlockExternalId(claims.appBlockId, runner.runId),
+      now: new Date(),
+    });
+  } catch (error) {
+    logRunnerLedgerError('reserve', runner.runId, error);
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'runner ledger unavailable' });
+  }
+  if (!result.ok) refuseRunnerSubmit(runner.runId, result.refusal);
+  runner.attemptId = result.attemptId;
+  return { attemptId: result.attemptId, state: 'reserved' };
+}
+
+async function reservePlatformAndConsentLegs(
   claims: BlockTokenClaims,
   userId: number,
   cost: number
@@ -1301,26 +2109,108 @@ async function reserveBlockBuzzSpendForClaims(
     const { total, key } = await reserveReviewRunForRealBuzzSpend(userId, claims.appBlockId, cost);
     return { total, key, cap: REVIEW_RUN_FOR_REAL_BUZZ_CAP, consent: null };
   }
+  // PRIVATE RUN — the THIRD arm, and the one that CANNOT rely on the `dev` skip below.
+  //
+  // 🔴 A PRIVATE-RUN TOKEN NEVER CARRIES `dev: true` (the signer throws on the pair and
+  // the verifier rejects it), precisely so that it does NOT take the `claims.dev` early
+  // return further down — which skips the per-app velocity reservation and would leave a
+  // taken-down app's private surface uncapped per app. So this arm exists to give it a
+  // ceiling of its own rather than letting it fall through to the ordinary per-user
+  // daily cap, which is 20× looser and shared with the viewer's legitimate app usage.
+  //
+  // Placed after `reviewRunForReal` and before the default: the two are mutually
+  // exclusive in practice (a review token is `dev`, which a private-run token cannot
+  // be), and the order is stated rather than relied on so a future third marker does
+  // not silently land between them.
+  //
+  // 🔴 IT MUST STAY *ABOVE* THE `claims.dev` EARLY RETURN, AND THAT ORDERING IS THE
+  // GUARD. Below it, a token that somehow carried both markers would take the `dev`
+  // skip and get NO cumulative ceiling at all. The pair is refused at the signer and
+  // again at the verifier, so this is the third layer — and the cheapest, because it is
+  // just a line number. `no-unthreaded-private-run-claim` asserts this order.
+  //
+  // ⚠️ THE RESIDUAL, STATED RATHER THAN DISCOVERED LATER: replacing the daily cap means
+  // a private run no longer counts against the viewer's daily platform key, so ONE
+  // viewer's spend summed across MANY delisted apps is bounded by
+  // (spend-capable delisted apps × PRIVATE_RUN_BUZZ_CAP) rather than by the per-user daily cap.
+  //
+  // 🔴 NO FIGURE IS QUOTED FOR THAT PRODUCT, AND THAT IS DELIBERATE TWICE OVER. It is a
+  // count of a population MODERATORS MOVE — every delist, relist and approval changes it
+  // — so a number written here is a snapshot that reads as a bound, which is the exact
+  // shape of stale claim this subsystem keeps being bitten by. And this repo is public: an
+  // inventory count of which taken-down apps can still spend is not something to publish
+  // for the sake of a comment. DERIVE IT instead, at the moment you need it: the apps
+  // whose `status` is not `approved` and whose `approvedScopes` survive
+  // `clampPrivateRunScopes` with the spend scope intact, times PRIVATE_RUN_BUZZ_CAP.
+  //
+  // It was measured once, before this landed, and came out BELOW the ceiling it replaces
+  // — which is why the trade is accepted rather than merely noted. The durable half of
+  // the argument does not depend on that measurement at all: the per-APP dimension is
+  // separately bounded by the G8 velocity cap (`reserveAppSpend`), which a private-run
+  // token does NOT skip precisely because it is never `dev`. Re-derive before widening
+  // the flag past `false`.
+  //
+  // Consent leg skipped — see the note on `reservePrivateRunBuzzSpend`.
+  if (claims.privateRun === true) {
+    const { total, key } = await reservePrivateRunBuzzSpend(userId, claims.appBlockId, cost);
+    return { total, key, cap: PRIVATE_RUN_BUZZ_CAP, consent: null };
+  }
+  // The per-user daily cap is the viewer's plan cap from `resolveUserAppCaps` — THE source the
+  // account Limits section reads too, so the cap shown is the cap enforced. It never throws (a
+  // failed read serves the strictest tier's cap), and it is read before the reservation so a
+  // read cannot strand one.
+  const { buzzPerDay } = await resolveUserAppCaps(userId);
   const { total, key } = await reserveBlockBuzzSpend(userId, cost);
-  const platform = { total, key, cap: BLOCK_BUZZ_CAP_PER_DAY };
+  const platform = { total, key, cap: buzzPerDay };
+  // Every spend caller refuses exactly when `total > cap` on this leg (and refunds), so this is
+  // the one place that sees every daily-cap refusal: record it for the paused notice. The
+  // post-paid overage correction has no deny path, but a total over the cap there means the
+  // NEXT spend is refused, so marking is right for it too.
+  // A check that passes clears it: "paused" means the LAST daily-cap check refused. Not awaited:
+  // it is off the spend's critical path, and the helper never throws.
+  if (total > buzzPerDay) await markDailyCapRefused(userId, buzzPerDay);
+  else void clearDailyCapRefusal(userId);
   if (claims.dev === true) return { ...platform, consent: null };
 
   // From here any throw must undo the platform reservation just taken — otherwise a
-  // failed attempt permanently burns the viewer's 50k/day allowance for a spend that
-  // never happened. Same rule the consent-DENY path below obeys.
-  let budget: number | null;
+  // failed attempt permanently burns the viewer's daily allowance for a spend that
+  // never happened. Same rule the consent-DENY path below obeys, and the REVOKED exit
+  // immediately after this read obeys it too: a refusal is a non-committed exit like any
+  // other, and it is the one most likely to be repeated by a client that keeps retrying.
+  let posture: ConsentSpendPosture;
   try {
-    const { getConsentBuzzBudget } = await import('~/server/services/blocks/scope-grant.service');
-    budget = await getConsentBuzzBudget({ userId, appBlockId: claims.appBlockId });
+    const { resolveConsentSpendPosture } = await import(
+      '~/server/services/blocks/scope-grant.service'
+    );
+    posture = await resolveConsentSpendPosture({ userId, appBlockId: claims.appBlockId });
   } catch (e) {
     await refundBlockBuzzSpend(key, cost);
     throw e;
   }
-  if (budget == null) return { ...platform, consent: null };
+
+  if (posture.kind === 'revoked') {
+    await refundBlockBuzzSpend(key, cost);
+    // FORBIDDEN, not a failed-snapshot return: this is an authorization outcome, not a
+    // ceiling being hit. The message names the remedy because the viewer is the one who
+    // caused it and re-consenting is entirely in their hands.
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message:
+        posture.reason === 'grant_revoked'
+          ? 'you have revoked this app’s permissions — re-authorize it to let it spend Buzz on your behalf'
+          : 'you have revoked this app’s permission to spend your Buzz — re-authorize it to allow this',
+    });
+  }
+
+  if (posture.kind === 'no-budget') return { ...platform, consent: null };
+  const budget = posture.budget;
 
   try {
     const consent = await reserveConsentBudgetSpend(userId, claims.appBlockId, cost);
-    return { ...platform, consent: { ...consent, cap: budget } };
+    return {
+      ...platform,
+      consent: { ...consent, cap: budget, userId, appBlockId: claims.appBlockId },
+    };
   } catch (e) {
     await refundBlockBuzzSpend(key, cost);
     throw e;
@@ -1340,13 +2230,34 @@ async function reserveBlockBuzzSpendForClaims(
  *
  * Best-effort per key, like `refundBlockBuzzSpend`: a lost refund OVER-counts, which
  * makes a cap stricter — the safe direction. Never throws into the caller.
+ *
+ * False when this call did not move the runner attempt to `refunded` (another writer moved it, or
+ * the ledger failed): no Redis leg is refunded then, and the caller refunds no other leg either.
  */
 async function refundBlockBuzzReservation(
   reservation: BlockBuzzReservation,
-  cost: number
-): Promise<void> {
+  cost: number,
+  delegateOutcome?: DelegateRefundOutcome
+): Promise<boolean> {
+  if (reservation.runner) {
+    // Only the writer that moves the attempt to refunded refunds the Redis legs; a failed move
+    // leaves both counting (the safe side).
+    if (!(await refundRunnerLeg(reservation.runner))) return false;
+  }
+  if (reservation.delegate) {
+    if (delegateOutcome) {
+      // Possibly charged: keeps counting against the offline cap until the reconciler settles it.
+      // The Redis legs refund as for any page token.
+      await moveDelegateLeg(reservation.delegate, 'unknown', {
+        externalId: delegateOutcome.externalId,
+      });
+    } else if (!(await moveDelegateLeg(reservation.delegate, 'refunded'))) {
+      return false;
+    }
+  }
   await refundBlockBuzzSpend(reservation.key, cost);
   if (reservation.consent) await refundBlockBuzzSpend(reservation.consent.key, cost);
+  return true;
 }
 
 /** True when the reservation's CONSENT leg exists and its running total is over the
@@ -1357,7 +2268,9 @@ function consentBudgetExceeded(
 ): reservation is BlockBuzzReservation & {
   consent: NonNullable<BlockBuzzReservation['consent']>;
 } {
-  return !!reservation.consent && reservation.consent.total > reservation.consent.cap;
+  return (
+    !!reservation.consent && consentCapExceeded(reservation.consent.total, reservation.consent.cap)
+  );
 }
 
 /**
@@ -1365,17 +2278,53 @@ function consentBudgetExceeded(
  * the per-app aggregate cap's message: that ceiling is a platform secret an app
  * must not learn, while THIS one is the user's own setting — they chose it, they
  * are the one being told, and hiding it would make the rejection unactionable.
- * `costClause` differs per path (a fixed estimate vs a post-paid ceiling).
+ * `costClause` differs per path (a fixed estimate vs a post-paid ceiling). Also marks the
+ * refusal so the host may offer the raise dialog (`markConsentLimitRefused`).
  */
 function consentBudgetRejection(
   consent: NonNullable<BlockBuzzReservation['consent']>,
   cost: number,
   costClause: string
 ): string {
+  void markConsentLimitRefused(consent.userId, consent.appBlockId, consent.cap);
   return (
     `app Buzz limit reached: ${consent.total - Math.ceil(cost)} already spent today by ` +
     `this app on your behalf, ${costClause}, your limit for this app is ${consent.cap}`
   );
+}
+
+const DAILY_LIMIT_READ_RATE_LIMIT = { max: 30, windowSeconds: 60 } as const;
+
+/** Fails closed: a Redis error reads as over the limit, which only keeps the dialog shut. */
+/**
+ * For the raise dialog's "run without asking" line; `null` on any error. Not flag-gated, like
+ * `getMyConfirmWithinLimit`: an opt-in kept through a flag rollback is still the viewer's, and
+ * re-arms with the flag, so raising the limit is still told what it means for those jobs.
+ */
+async function readMyConfirmWithinLimit(
+  user: SessionUser,
+  appBlockId: string
+): Promise<number | null> {
+  try {
+    const { readConfirmWithinLimit } = await import('~/server/services/blocks/scope-grant.service');
+    return await readConfirmWithinLimit(user.id, appBlockId, 'read');
+  } catch {
+    return null;
+  }
+}
+
+async function checkDailyLimitReadRateLimit(userId: number): Promise<boolean> {
+  const key = `${REDIS_KEYS.BLOCKS.DAILY_LIMIT_READ_RATE}:${userId}` as const;
+  try {
+    const count = await takeClusterWindowCount(
+      'checkDailyLimitReadRateLimit',
+      key,
+      DAILY_LIMIT_READ_RATE_LIMIT.windowSeconds
+    );
+    return count <= DAILY_LIMIT_READ_RATE_LIMIT.max;
+  } catch {
+    return false;
+  }
 }
 
 // RUN-FOR-REAL mint rate limit — per-mod fixed window. A privileged,
@@ -1385,51 +2334,27 @@ function consentBudgetRejection(
 // fails CLOSED (returns false) on a Redis error.
 const REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT = { max: 30, windowSeconds: 3600 } as const;
 
-async function checkReviewRunForRealMintRateLimit(userId: number): Promise<boolean> {
+/** Seconds a run-for-real refusal on a store error asks for: the store is down, not the window. */
+const REVIEW_RUN_FOR_REAL_STORE_ERROR_RETRY_SECONDS = 60;
+
+async function checkReviewRunForRealMintRateLimit(
+  userId: number
+): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
   const key = `${REDIS_SYS_KEYS.BLOCKS.REVIEW_RUN_FOR_REAL_BUZZ_CAP}:mint-rate:${userId}` as const;
+  const { max, windowSeconds } = REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT;
   try {
     const count = await sysRedis.incrBy(key, 1);
     if (count === 1) {
-      await sysRedis.expire(key, REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT.windowSeconds);
+      await sysRedis.expire(key, windowSeconds);
     } else {
       const ttl = await sysRedis.ttl(key);
-      if (ttl < 0) await sysRedis.expire(key, REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT.windowSeconds);
+      if (ttl < 0) await sysRedis.expire(key, windowSeconds);
     }
-    return count <= REVIEW_RUN_FOR_REAL_MINT_RATE_LIMIT.max;
+    if (count <= max) return { allowed: true };
+    const ttl = await sysRedis.ttl(key).catch(() => windowSeconds);
+    return { allowed: false, retryAfterSeconds: ttl > 0 ? ttl : windowSeconds };
   } catch {
-    return false;
-  }
-}
-
-// EPHEMERAL DEV-TUNNEL rate limit (Phase 1 pre-submit). Per-user fixed window,
-// bounding how many EPHEMERAL (no-owned-AppBlock) dev-tunnel starts a single
-// author can trigger — blunts host-pool enumeration / DoS across many unclaimed
-// slugs. Applies ONLY to the ephemeral branch; the approved/owned path never
-// increments this counter.
-const EPHEMERAL_DEV_TUNNEL_RATE_LIMIT = { max: 20, windowSeconds: 3600 } as const;
-
-/**
- * Atomically counts one ephemeral dev-tunnel start against this user's fixed
- * window and returns whether the call is ALLOWED. Same `INCR` + first-hit `EX`
- * (with a ttl<0 self-heal) shape as reserveBlockBuzzSpend / the dev-token
- * limiter. Fails CLOSED (returns false) on a Redis error — an ephemeral tunnel
- * start is not latency-critical, and failing closed here can never block the
- * approved/owned path (which does not call this).
- */
-async function checkEphemeralDevTunnelRateLimit(userId: number): Promise<boolean> {
-  const key = `${REDIS_SYS_KEYS.BLOCKS.DEV_TUNNEL_EPHEMERAL_RATE_LIMIT}:${userId}` as const;
-  try {
-    const count = await sysRedis.incrBy(key, 1);
-    if (count === 1) {
-      await sysRedis.expire(key, EPHEMERAL_DEV_TUNNEL_RATE_LIMIT.windowSeconds);
-    } else {
-      const ttl = await sysRedis.ttl(key);
-      if (ttl < 0) await sysRedis.expire(key, EPHEMERAL_DEV_TUNNEL_RATE_LIMIT.windowSeconds);
-    }
-    return count <= EPHEMERAL_DEV_TUNNEL_RATE_LIMIT.max;
-  } catch {
-    // Fail closed — never silently bypass the ephemeral enumeration limiter.
-    return false;
+    return { allowed: false, retryAfterSeconds: REVIEW_RUN_FOR_REAL_STORE_ERROR_RETRY_SECONDS };
   }
 }
 
@@ -1448,11 +2373,9 @@ const KNOWN_SLOT_IDS = SLOT_KNOWN_SLOT_IDS;
 // H5: cap is in BYTES, not UTF-16 code units. The previous `.length` count
 // let a settings blob double its real byte size via 4-byte UTF-8 sequences
 // (emoji, certain CJK ranges). Buffer.byteLength is the right unit.
-const settingsSchema = z
-  .record(z.string(), z.unknown())
-  .refine((value) => Buffer.byteLength(JSON.stringify(value), 'utf8') <= 4096, {
-    message: 'settings exceeds 4KB',
-  });
+const settingsSchema = z.record(z.string(), z.unknown()).refine(blockSettingsWithinCap, {
+  message: 'settings exceeds 4KB',
+});
 
 /**
  * Asserts that the current user owns the model or is a moderator. Throws
@@ -1500,14 +2423,13 @@ function assertLaunchSlotForCaller(
  * NSFW-APP-RED-ONLY: true when the request is on a red-capable host
  * (civitai.red or a red alias). Drives whether mature (r/x) apps appear in the
  * marketplace listing / featured rail / detail / model-slot reads. Uses
- * `isHostForColor(host, 'red')` (NOT `getRequestDomainColor`, which returns
+ * `isRedCapableHost` — `isHostForColor(host, 'red')` (NOT `getRequestDomainColor`, which returns
  * `blue` for civitai.red). Maturity is a HOST property — independent of
  * moderator status — so even a mod on civitai.com does not see mature apps in
  * these viewer-facing surfaces. Fail-closed: a missing host → false (SFW only).
  */
 function isRedCapableRequest(ctx: { req?: { headers?: { host?: string } } }): boolean {
-  const host = ctx.req?.headers?.host ?? '';
-  return host !== '' && isHostForColor(host, 'red');
+  return isRedCapableHost(ctx.req?.headers?.host);
 }
 
 /**
@@ -1527,21 +2449,16 @@ function isRedCapableRequest(ctx: { req?: { headers?: { host?: string } } }): bo
  * approved app in production declares `page.path`, so this gate ADMITS all of
  * them for a non-mod caller.
  *
- * That is currently harmless only because `enforceAppBlocksFlag` is mod-only —
- * the flag, not this function, is what keeps non-mods off the path. Neither
- * this gate nor `BlockRegistry.upsertSubscription` (which applies no slot check
- * at all) stops a `block_user_subscriptions` row being written against a PAGE
- * app, which is stateless by decision (`src/pages/apps/run/[slug]/
- * [[...path]].tsx` — "STATELESS (Decision 2): no `block_user_subscriptions`
- * row, no migration") and has no UI for managing one. So widening
- * `app-blocks-enabled` past moderators would start writing invisible
- * subscription rows for stateless apps unless a slot check is added first.
- *
- * Behaviour is deliberately UNCHANGED here — this is a comment correction plus
- * the test that pins what actually happens (`blocks.router.subscriptions.test.
- * ts`, "non-mod + PAGE app → ADMITTED"). If you intend to close the hole, the
- * fix is a `hasInstallSlot(manifest)` check on the subscription path, not an
- * edit to this doc block.
+ * This gate is therefore NOT what stops a `block_user_subscriptions` row being
+ * written against a PAGE-only app, which is stateless by decision
+ * (`src/pages/apps/run/[slug]/[[...path]].tsx` — "STATELESS (Decision 2): no
+ * `block_user_subscriptions` row, no migration"). That refusal lives in
+ * `BlockRegistry.upsertSubscription`, which rejects (BAD_REQUEST) any app with
+ * no install slot (`hasInstallSlot(manifest)`, the predicate the card and the
+ * detail page use for their Install CTA), for every caller including mods. It
+ * is pinned in `block-registry.subscriptions.write.test.ts`. The router test
+ * "non-mod + PAGE app → ADMITTED" pins only that THIS gate lets the call
+ * through to the service.
  */
 function assertLaunchAppForCaller(
   ctx: { user?: { id: number; isModerator?: boolean } },
@@ -1596,6 +2513,8 @@ async function resolveModelIdFromBlockInstance(blockInstanceId: string): Promise
 async function createBlockTextToImageStep(opts: {
   input: Record<string, unknown>;
   user: SessionUser;
+  /** The block token's `appBlockId` claim: the app the source gate reads its flags for. */
+  appBlockId: string;
   whatIf?: boolean;
   isGreen?: boolean;
 }) {
@@ -1609,12 +2528,17 @@ async function createBlockTextToImageStep(opts: {
     // the population phase 3's reject/degrade decision has to be measured on.
     'block'
   );
-  const { steps, workflowMetadata } = await createWorkflowStepsFromGraphInput({
+  const { steps, workflowMetadata, capOutput } = await createWorkflowStepsFromGraphInput({
     input: opts.input,
     externalCtx,
     user: { id: opts.user.id, isModerator: opts.user.isModerator },
     isWhatIf: opts.whatIf,
     isGreen: opts.isGreen,
+    inputGate: {
+      entry: 'appBlocks',
+      isApiCaller: false,
+      appBlockLog: { appBlockId: opts.appBlockId, stepTypes: 'textToImage' },
+    },
   });
   // The block path is plain txt2img with no snippet fan-out, so the graph
   // always yields exactly one step. Fail closed if that invariant breaks rather
@@ -1665,7 +2589,248 @@ async function createBlockTextToImageStep(opts: {
         ? { ...workflowMetadata, [WORKFLOW_METADATA_MODEL_SUBSTITUTIONS_KEY]: modelSubstitutions }
         : workflowMetadata,
     modelSubstitutions,
+    capOutput,
   };
+}
+
+/**
+ * May this viewer read `blocks.getAppDetail` for this app block, as far as the backing
+ * LISTING's visibility level is concerned?
+ *
+ * 🔴 WHY IT EXISTS: `getAppDetail` reads `app_blocks` by id and never consulted the
+ * listing's level. Its only audience gate was `app-blocks-enabled`, which stood in for
+ * "the tester cohort" only while that flag was cohort-segmented; civitai/flipt-state#263
+ * widens it to everyone, after which any id-holder could read a testers-only or private
+ * app's detail.
+ *
+ * THE RULE, in order:
+ *   1. A MODERATOR is admitted (unchanged; server-stamped session flag).
+ *   2. The app's OWNER or an accepted COLLABORATOR is admitted, whatever the level — they
+ *      must be able to inspect their own app. ⚠️ This is WIDER than the store's own detail
+ *      read (`appListings.getAppDetail`), which applies the level to owners too. Deliberate:
+ *      this procedure backs `AppDetailsModal`, which an owner opens on their own app.
+ *   3. Everyone else: the block's canonical listing must be visible to their audience floor
+ *      under EXACTLY the predicate the store detail uses (`listingVisibleInStore`, the
+ *      app-layer twin of `listingLevelVisibilityFilter`). So `private` is refused to every
+ *      non-owner, as the store detail and the run route (`pageAppRunVisibleTo`) refuse it.
+ *   4. No listing at all → refused (fail closed: there is no level to admit anyone by).
+ *
+ * A refusal is surfaced by the caller as the SAME `NOT_FOUND` a missing app produces.
+ */
+async function appBlockDetailVisibleTo(
+  appBlockId: string,
+  user: SessionUser | undefined
+): Promise<boolean> {
+  if (user?.isModerator === true) return true;
+  if (user) {
+    const { resolveAppAccess } = await import('~/server/services/blocks/app-access.service');
+    const access = await resolveAppAccess(appBlockId, user.id);
+    if (access?.role) return true;
+  }
+  const listing = await dbRead.appListing.findFirst({
+    where: { appBlockId, revisionOfId: null },
+    select: { id: true, status: true },
+  });
+  if (!listing) return false;
+  const { readListingVisibility } = await import(
+    '~/server/services/blocks/app-listing-visibility.service'
+  );
+  const [level, floor] = await Promise.all([
+    readListingVisibility(listing.id, dbRead),
+    resolveViewerAudienceFloor({ user }),
+  ]);
+  return listingVisibleInStore({ status: listing.status, visibility: level.visibility, floor });
+}
+
+/**
+ * What follows a PROMPTED scope grant (`blocks.grantScopes`) recorded for `appBlockId`: the app
+ * the viewer consented to, which with `from` is the import's SOURCE app rather than the caller.
+ */
+async function afterPromptedGrant(
+  userId: number,
+  appBlockId: string,
+  manifest: unknown,
+  revokedScopesAfterClear: string[] | null
+): Promise<void> {
+  // ── RE-PUBLISH THE IN-FLIGHT SUPPRESSION MARKER, but only if this consent actually
+  // lifted something.
+  //
+  // 🔴 `null` AND `[]` ARE DIFFERENT AND THE GUARD IS LOAD-BEARING. `null` means this
+  // write did not touch revocations — an ordinary consent with nothing suppressed — and
+  // calling `publish` with an empty list there would DELETE a live marker, reopening in
+  // Redis the resurrection hole `clearRevocations` closes in Postgres. `[]` means the last
+  // suppression really was lifted, and the marker should go so the app stops being refused
+  // before the TTL elapses.
+  //
+  // A pre-migration database has three outcomes:
+  //   * `revoked_at` was never set (the common row) → `unrevokeData` returns early and
+  //     `revocationData` has nothing to subtract, so this is reached with `null`.
+  //   * `revoked_at` set and the re-consent covers everything granted → `[]`: nothing is
+  //     withheld afterwards, so a stale marker must go.
+  //   * `revoked_at` set and it does not → `PRECONDITION_FAILED`, so this is never reached.
+  //
+  // 🔴 BEST-EFFORT, UNLIKE THE REVOKE PATH'S PUBLISH, AND THE ASYMMETRY IS THE SAFE
+  // DIRECTION. Failing to WIDEN access on a Redis blip costs the viewer at most one
+  // token lifetime of refusals on a permission they just re-granted — annoying, and it
+  // self-heals when the marker expires. Failing to NARROW it (the revoke path) leaves a
+  // permission the user withdrew in force, which does not self-correct in any sense the
+  // user can see. So a failure here must not 500 a successful consent write.
+  if (revokedScopesAfterClear !== null) {
+    await ConsentRevocation.publish({
+      userId,
+      appBlockId,
+      revokedScopes: revokedScopesAfterClear,
+    }).catch(() => {
+      /* see above — widening access is the direction that may safely fail */
+    });
+  }
+  if (
+    env.APP_BLOCK_OAUTH_TOKENS_ENABLED &&
+    (manifest as { auth?: unknown } | null)?.auth === 'oauth'
+  ) {
+    const { syncOauthConsentFromGrant } = await import(
+      '~/server/services/blocks/oauth-consent-sync.service'
+    );
+    await syncOauthConsentFromGrant({ userId, appBlockId });
+  }
+}
+
+/**
+ * `blocks.persistGenerationSource`'s concurrency cap: 2 calls in flight per token subject. The TTL
+ * outlasts the 30 s request deadline (`GENERATION_SOURCE_DEADLINE_MS`) with room for the fetch of
+ * the workflow before it starts, so a slot never lapses under a live call.
+ */
+const GENERATION_SOURCE_IN_FLIGHT = {
+  bucket: 'block-generation-source',
+  limit: 2,
+  ttlMs: 120_000,
+  acquireTimeoutMs: 500,
+  errorMessage: 'A generation source is already being saved — wait for it to finish.',
+};
+
+/**
+ * `blocks.persistUploadedGenerationSource`'s concurrency cap: the same size and TTL as
+ * {@link GENERATION_SOURCE_IN_FLIGHT}, in a pool of its own, so an app saving its outputs and a
+ * viewer picking sources cannot hold each other's slots.
+ */
+const UPLOADED_GENERATION_SOURCE_IN_FLIGHT = {
+  ...GENERATION_SOURCE_IN_FLIGHT,
+  bucket: 'block-uploaded-generation-source',
+};
+
+/**
+ * One generation-source save's bounds, keyed on the token subject: at most `inFlight` calls in
+ * flight (checked first, so a call it refuses spends nothing), then `charge` (an hourly bucket
+ * with no exemption), then `run`. A refusal by the pool is recorded here (bucket `in-flight`); a
+ * refusal by the bucket is recorded by `charge`, beside the limiter call it belongs to.
+ */
+async function withSourceSaveBounds<T>(
+  inFlight: typeof GENERATION_SOURCE_IN_FLIGHT,
+  who: { procedure: string; claims: BlockTokenClaims; userId: number },
+  charge: () => Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }>,
+  run: () => Promise<T>
+): Promise<T> {
+  return withInFlightLimit(
+    {
+      ...inFlight,
+      userId: who.userId,
+      // A slot frees when a save in flight finishes, so the retry is a short one.
+      refusalMeta: () => appRateLimitMeta('apps.in-flight', 1),
+    },
+    async () => {
+      const rate = await charge();
+      if (!rate.allowed) {
+        throwAppRateLimited(
+          'apps.generation-source',
+          rate.retryAfterSeconds,
+          'Too many generation sources saved — slow down.'
+        );
+      }
+      return run();
+    },
+    () => recordBridgeRateLimitRefusal(who.procedure, 'in-flight', who.claims)
+  );
+}
+
+/** `persistGenerationSource`'s bounds: its in-flight pool and its hourly bucket. */
+async function withGenerationSourceBounds<T>(
+  claims: BlockTokenClaims,
+  userId: number,
+  run: () => Promise<T>
+): Promise<T> {
+  const procedure = 'persistGenerationSource';
+  return withSourceSaveBounds(
+    GENERATION_SOURCE_IN_FLIGHT,
+    { procedure, claims, userId },
+    async () => {
+      const rate = await checkBlockGenerationSourceUserRateLimit(userId);
+      if (!rate.allowed) {
+        recordBridgeRateLimitRefusal(procedure, 'gen-source-user', claims, rate.retryAfterSeconds);
+      }
+      return rate;
+    },
+    run
+  );
+}
+
+/**
+ * The body of `persistGenerationSource`, shared with the delegate REST route
+ * (`/api/v1/blocks/generation-sources/persist`), which has no session: the caller has verified the
+ * token and bound `userId` to its subject. A delegate token's client is recorded on the row.
+ */
+export async function persistGenerationSourceForToken(
+  claims: BlockTokenClaims,
+  userId: number,
+  input: { workflowId: string; imageIndex: number },
+  ctx?: Context
+) {
+  await assertAppBlocksEnabledForTokenUser(userId);
+  return withGenerationSourceBounds(claims, userId, async () => {
+    const { persistBlockGenerationSource } = await import(
+      '~/server/services/blocks/block-generation-source.service'
+    );
+    return persistBlockGenerationSource({
+      userId,
+      appId: claims.appId,
+      appBlockId: claims.appBlockId,
+      workflowId: input.workflowId,
+      imageIndex: input.imageIndex,
+      ceiling: await resolveBlockOutputRules(claims),
+      // Lazily, so the durable ownership row is checked before an orchestrator token is minted.
+      getWorkflow: async (workflowId) =>
+        getWorkflow({ token: await getOrchestratorToken(userId, ctx), path: { workflowId } }),
+      delegateClientId: claims.mintOrigin === 'delegate' ? claims.delegateClientId : undefined,
+    });
+  });
+}
+
+/**
+ * `persistUploadedGenerationSource`'s bounds: a pool and an hourly bucket of its own, the same
+ * sizes as `persistGenerationSource`'s and separate from them.
+ */
+async function withUploadedGenerationSourceBounds<T>(
+  claims: BlockTokenClaims,
+  userId: number,
+  run: () => Promise<T>
+): Promise<T> {
+  const procedure = 'persistUploadedGenerationSource';
+  return withSourceSaveBounds(
+    UPLOADED_GENERATION_SOURCE_IN_FLIGHT,
+    { procedure, claims, userId },
+    async () => {
+      const rate = await checkBlockUploadedGenerationSourceUserRateLimit(userId);
+      if (!rate.allowed) {
+        recordBridgeRateLimitRefusal(
+          procedure,
+          'uploaded-gen-source-user',
+          claims,
+          rate.retryAfterSeconds
+        );
+      }
+      return rate;
+    },
+    run
+  );
 }
 
 export const blocksRouter = router({
@@ -1686,23 +2851,24 @@ export const blocksRouter = router({
     )
     .query(async ({ input, ctx }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) return [];
-      // App Blocks visibility is gated by the `appBlocks` feature flag
-      // (availability ['mod'] in prod today, 'public' once GA'd / on the
-      // anon-conversion preview) — NOT a hardcoded moderator check. The old
-      // `!ctx.user?.isModerator` gate returned [] for every anon / non-mod
-      // viewer even when the flag was public, so the slot rendered but never
-      // received installs — the anonymous-conversion flow's blocks never
-      // appeared. ctx.features mirrors the client `useFeatureFlags()` gate and
-      // the block-token mint gate (getFeatureFlags(...).appBlocks), keeping all
-      // three consistent. In prod the flag is mod-only, so a direct tRPC call
-      // from a non-mod still gets [] (nothing leaks pre-GA).
-      if (!ctx.features.appBlocks) return [];
+      // Gated by feature flags, NOT a hardcoded moderator check: an
+      // `!ctx.user?.isModerator` gate would return [] to every anon / non-mod
+      // viewer even where the flags admit them, so the slot would render but
+      // never receive installs.
+      //
+      // The model-page slot has its OWN flag on top (`canMountModelSlot` =
+      // `appBlocks && appBlocksModelSlots`, the same predicate `BlockSlot` and the
+      // mint's model branch read), so widening the block runtime does not add this
+      // lookup to every model-page view. Off → [] before any registry read.
+      if (!canMountModelSlot(ctx.features)) return [];
       return BlockRegistry.listForModel({
         ...input,
         viewerUserId: ctx.user?.id ?? null,
         // NSFW-APP-RED-ONLY: mature (r/x) apps render in a model slot only on a
         // red-capable host. Threaded from the request host.
         redCapable: isRedCapableRequest(ctx),
+        // …and only for a viewer whose browsing level includes that rating (else omitted).
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
       });
     }),
 
@@ -1717,6 +2883,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       await assertCanManageBlocks(ctx, input.modelId);
       // PAGE-ONLY LAUNCH GATE: installOnModel only ever targets a MODEL slot
       // (KNOWN_SLOT_IDS is the 3 model slots; the page slot never flows here),
@@ -1740,6 +2907,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const modelId = await resolveModelIdFromBlockInstance(input.blockInstanceId);
       await assertCanManageBlocks(ctx, modelId);
       // B3: forward modelId so the write pins on (blockInstanceId, modelId).
@@ -1761,6 +2929,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       // Post kill_per_model_installs: the per-model-pinned shape lives on
       // block_user_subscriptions (block_instance_id is UNIQUE there for
       // pinned rows).
@@ -1794,6 +2963,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockInstanceId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const sub = await dbWrite.blockUserSubscription.findUnique({
         where: { blockInstanceId: input.blockInstanceId },
         select: { appBlockId: true, slotId: true, targetModelIds: true },
@@ -1815,8 +2985,9 @@ export const blocksRouter = router({
    * dedicated route `POST /api/blocks/submit-version`, NOT here. The bundle is
    * a base64 ZIP (~67 MiB encoded) that exceeds the shared tRPC body limit;
    * keeping it off tRPC lets `/api/trpc/[trpc]` stay at 17 MiB instead of
-   * lifting the cap for every tRPC call app-wide. That route uses ModEndpoint
-   * (same moderator + appBlocks-flag gate) and the same `submitVersion` service.
+   * lifting the cap for every tRPC call app-wide. That route takes the
+   * session, the `appBlocksAuthor` capability + appBlocks flag (the CLI route's
+   * gates) and calls the same `submitVersion` service.
    */
 
   /**
@@ -1868,6 +3039,23 @@ export const blocksRouter = router({
     }),
 
   /**
+   * The caller's remaining AUTOMATIC review builds today for `slug`, without spending one
+   * (review-autodeploy.service `readAutoBuildBudget`). `remaining: 0` means the next submission's
+   * review preview waits for a moderator instead of building on its own. Only the caller's own
+   * budget is readable.
+   */
+  getMyAutoReviewBuildBudget: appDeveloperProcedure
+    .use(enforceAppBlocksFlag)
+    .input(getMyPendingForSlugSchema)
+    .query(async ({ ctx, input }) => {
+      const { readAutoBuildBudget } = await import(
+        '~/server/services/blocks/review-autodeploy.service'
+      );
+      if (!ctx.user) throw throwAuthorizationError();
+      return readAutoBuildBudget(ctx.user.id, input.slug);
+    }),
+
+  /**
    * APP DEV TUNNEL — start an on-site dev tunnel for one of the caller's OWN
    * apps. Mints a pubkey-bound tunnel credential + an unguessable
    * `dev-<16hex>.<APPS_DOMAIN>` host, and renders the ephemeral Traefik route.
@@ -1881,84 +3069,41 @@ export const blocksRouter = router({
   startDevTunnel: appDeveloperProcedure
     // Scope gate: an OAuth token (the `civitai login` token the civitai-cli mints)
     // may open a dev tunnel ONLY if it carries the opt-in AppBlocksDevTunnel bit.
-    // NOTE: enforceTokenScope (trpc.ts) EARLY-RETURNS for `ctx.tokenScope === TokenScope.Full`,
-    // so a Full-scope PERSONAL API key still passes regardless of this meta — this is the
-    // no-regression guarantee. Do NOT "tighten" enforceTokenScope to also gate Full keys here.
+    // NOTE: enforceTokenScope skips the scope check for a session or a Full-scope PERSONAL
+    // API key, so those still pass regardless of this meta — this is the no-regression
+    // guarantee. A Full OAuth token or system key must carry the bit like any scoped token.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
-    .input(
-      z.object({
-        blockId: z.string().min(1).max(64),
-        // The CLI's ephemeral SSH public key (raw OpenSSH line). Bounded so a
-        // determined caller can't push parse pressure; a real ed25519/rsa pubkey
-        // is well under 2kb.
-        sshPublicKey: z.string().min(1).max(4096),
-        // App Dev Tunnel — the caller's local `block.manifest.json` scopes, sent by
-        // the CLI. Stored (clamped) on the session so an UNSUBMITTED (no-pending-row)
-        // app can mint a dev token carrying them. NOT an authz input: the proc has
-        // already gated author + ownership + flags; these are clamped to the tunnel
-        // allowlist at write + re-gated (incl. the dedicated unsubmitted-spend flag)
-        // at the mint. Bounded to blunt parse pressure; absent → read-only.
-        declaredScopes: z.array(z.string().min(1).max(64)).max(32).optional(),
-        declaredAuth: z.enum(['block-token', 'oauth']).optional(),
-      })
-    )
+    // Shared with the server runner's start endpoint, so the two accept the same input.
+    .input(devTunnelStartSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
-      const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
-      }
-      // Ownership gate — resolve the caller's OWN app at any status. null → the
-      // bare NOT_FOUND (no existence/ownership oracle, mirrors dev-token).
-      const app = await BlockRegistry.resolveDevPageBlockForAuthor(input.blockId, ctx.user.id, {
-        db: 'write',
-      });
-      if (!app) throw throwNotFoundError('App not found');
-      // EPHEMERAL PRE-SUBMIT PATH (Phase 1): the caller owns no AppBlock row for
-      // this slug yet (resolveEphemeralDevPageBlock returned a synthetic
-      // `status:'ephemeral'` resolution — already anti-shadow-guarded so the slug
-      // is unclaimed / the caller's own pending / canonical). Rate-limit these
-      // host-pool allocations per-user to blunt enumeration / DoS across unclaimed
-      // slugs. The approved/owned path skips this entirely.
-      //
-      // HONEST SECURITY NOTE (not a full "no existence oracle"): a claimed slug
-      // returns the bare NOT_FOUND above (consuming NO rate-limit budget) while an
-      // unclaimed slug reaches this branch (consuming budget / allocating a host),
-      // so a claimed-vs-unclaimed signal is INHERENT — and once a caller exhausts
-      // their 20/hr budget, claimed→NOT_FOUND vs unclaimed→429 becomes freely
-      // distinguishable. What the guard DOES guarantee: it never distinguishes
-      // AMONG the claimed cases (foreign-approved / foreign-pending / foreign-
-      // suspended all return the identical bare NOT_FOUND). Approved slugs are
-      // already public (they render at `<slug>.civit.ai`), so the only residual
-      // leak is the existence of a PENDING/SUSPENDED slug — and only to another
-      // author-flagged (trusted-cohort) caller. The 429 message is kept (not
-      // suppressed to NOT_FOUND): actionable rate-limit feedback is better UX for
-      // that trusted cohort, and it exposes nothing an exhausted-budget probe
-      // couldn't already infer.
-      if (app.status === 'ephemeral') {
-        if (!(await checkEphemeralDevTunnelRateLimit(ctx.user.id))) {
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: 'Too many dev tunnel starts for unsubmitted apps; please retry shortly',
-          });
-        }
-      }
+      assertNotImpersonating(ctx);
+      // The dev-tunnel flag, ownership, and the unsubmitted-app start limit: shared with the
+      // server runner's start endpoint (`dev-tunnel-access.service.ts`), one predicate for both.
+      const { authorizeDevTunnelStart, devTunnelRefusalError } = await import(
+        '~/server/services/blocks/dev-tunnel-access.service'
+      );
+      const gate = await authorizeDevTunnelStart(flagAccount(ctx), input.blockId);
+      if (!gate.ok) throw devTunnelRefusalError(gate.refusal);
       const { startDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
       try {
         return await startDevTunnel({
           userId: ctx.user.id,
           // Belt-and-suspenders: key the tunnel state off the RESOLVED, canonical
-          // block_id (app.blockId), never the raw client input. Safe today only
+          // block_id (gate.blockId), never the raw client input. Safe today only
           // because the ownership resolve above ran first — using the resolved
           // value makes that independent of input normalization.
-          blockId: app.blockId,
+          blockId: gate.blockId,
           sshPublicKey: input.sshPublicKey,
           // Self-declared local-manifest scopes (bounded above). Clamped to the
           // tunnel allowlist at write; the mint re-gates spend behind the dedicated
           // unsubmitted-spend flag. An old CLI omits this → read-only session.
           declaredScopes: input.declaredScopes,
           ...(input.declaredAuth ? { declaredAuth: input.declaredAuth } : {}),
+          // The local manifest's `page.buzzBudgetPerGen`: the unsubmitted app's dev-token
+          // DEFAULT budget, dropped at write unless a positive integer, clamped at the mint.
+          declaredBuzzBudget: input.declaredBuzzBudget,
         });
       } catch (err) {
         throw new TRPCError({
@@ -1977,7 +3122,7 @@ export const blocksRouter = router({
    */
   stopDevTunnel: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(
@@ -1993,7 +3138,7 @@ export const blocksRouter = router({
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { stopDevTunnel, stopDevTunnelForUserBlock } = await import(
@@ -2011,14 +3156,14 @@ export const blocksRouter = router({
    */
   devTunnelStatus: appDeveloperProcedure
     // Same AppBlocksDevTunnel scope gate as startDevTunnel. A Full personal API key
-    // still passes (enforceTokenScope early-returns on TokenScope.Full) — no regression.
+    // still passes (enforceTokenScope skips the check for it) — no regression.
     .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
     .use(enforceAppBlocksFlag)
     .input(z.object({ blockId: z.string().min(1).max(64) }))
     .query(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksDevTunnelEnabled({ user: ctx.user }))) {
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
       }
       const { getActiveDevTunnel } = await import('~/server/services/blocks/dev-tunnel.service');
@@ -2031,6 +3176,26 @@ export const blocksRouter = router({
         expiresAt: session.hardExpiresAt,
         spendCapBuzz: session.spendCapBuzz,
       };
+    }),
+
+  /**
+   * APP DEV TUNNEL — whether the DNS record for the caller's active tunnel host is published
+   * yet. Takes a blockId, never a hostname: the host comes from the caller's own session record.
+   */
+  devTunnelDnsReady: appDeveloperProcedure
+    .meta({ requiredScope: TokenScope.AppBlocksDevTunnel })
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ blockId: z.string().min(1).max(64) }))
+    .query(async ({ ctx, input }) => {
+      if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      const { isAppBlocksDevTunnelEnabled } = await import('~/server/services/app-blocks-flag');
+      if (!(await isAppBlocksDevTunnelEnabled({ user: flagAccount(ctx) }))) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Dev tunnels are not available' });
+      }
+      const { getDevTunnelDnsReadiness } = await import(
+        '~/server/services/blocks/dev-tunnel-dns.service'
+      );
+      return getDevTunnelDnsReadiness(ctx.user.id, input.blockId);
     }),
 
   /**
@@ -2047,8 +3212,41 @@ export const blocksRouter = router({
       if (!ctx.user?.isModerator) {
         throw throwAuthorizationError('Mod review queue is restricted to civitai team');
       }
-      return listPendingRequests({ limit: input.limit, cursor: input.cursor });
+      // The AI chip's data rides on the same gate as the report itself: a reviewer without
+      // the agentic surface gets no `agentReview` field at all (never a "not run" chip).
+      const { isAppBlocksAgenticReviewEnabled } = await import('~/server/services/app-blocks-flag');
+      const includeAgentReview = await isAppBlocksAgenticReviewEnabled({ user: ctx.user }).catch(
+        () => false
+      );
+      return listPendingRequests({
+        limit: input.limit,
+        cursor: input.cursor,
+        includeAgentReview,
+        view: input.view,
+      });
     }),
+
+  /**
+   * Mod queue: how many submissions are waiting for review across BOTH queues (on-site
+   * publish requests + listing requests) — the `/apps/review` Pending tab's count badge.
+   * Counts only, so the badge's poll fetches two numbers rather than two pages of rows.
+   */
+  countReviewQueue: moderatorProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
+    if (!ctx.user?.isModerator) {
+      throw throwAuthorizationError('Mod review queue is restricted to civitai team');
+    }
+    const [{ countPendingRequests }, { countPendingOffsiteRequests }] = await Promise.all([
+      import('~/server/services/blocks/publish-request.service'),
+      import('~/server/services/blocks/offsite-listing.service'),
+    ]);
+    const [onsite, offsite, onsiteUnverified] = await Promise.all([
+      countPendingRequests(),
+      countPendingOffsiteRequests(),
+      // Not in the badge (the build gate keeps them out of the queue): the queue's filter count.
+      countPendingRequests('unverified'),
+    ]);
+    return { onsite, offsite, total: onsite + offsite, onsiteUnverified };
+  }),
 
   /**
    * Mod history: paginated list of publish requests that were approved,
@@ -2085,6 +3283,29 @@ export const blocksRouter = router({
     }),
 
   /**
+   * Mod-only: every publish request for ONE app, newest-first. Powers the prior-versions
+   * modal on the `/apps/review` queue's Version column.
+   *
+   * slug-keyed, not `appBlockId` — see `~/server/services/blocks/publish-request.service`.
+   *
+   * 🔴 DO NOT COUNT `enforceAppBlocksFlag` AS A GATE HERE — for a `query` it falls through
+   * with `_appBlocksDisabled` rather than throwing, and this proc does not read that
+   * marker. Pinned in `__tests__/blocks.router.listVersionHistory.test.ts`.
+   */
+  listVersionHistory: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(listVersionHistorySchema)
+    .query(async ({ ctx, input }) => {
+      if (!ctx.user?.isModerator) {
+        throw throwAuthorizationError('Mod review history is restricted to civitai team');
+      }
+      const { listVersionHistory } = await import(
+        '~/server/services/blocks/publish-request.service'
+      );
+      return listVersionHistory({ slug: input.slug });
+    }),
+
+  /**
    * MOD-ONLY (F-E E5): derive the submitted bundle's screenshots for ONE publish
    * request so the reviewer can SEE the publisher-supplied images before
    * approving (publisher images = an abuse vector → must be reviewed with the
@@ -2109,6 +3330,76 @@ export const blocksRouter = router({
         publishRequestId: input.publishRequestId,
       });
       return { items };
+    }),
+
+  /**
+   * MOD-ONLY: what approving this pending version does to the rating of the app's existing
+   * on-site store listing (`previewVersionListingRating`), so the approve bar can say so before
+   * the moderator approves. Same auth shape as getPublishRequestScreenshots.
+   */
+  getVersionListingRatingPreview: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(getPublishRequestScreenshotsSchema)
+    .query(async ({ ctx, input }) => {
+      if (!ctx.user?.isModerator) {
+        throw throwAuthorizationError('Mod review is restricted to civitai team');
+      }
+      const { previewVersionListingRating } = await import(
+        '~/server/services/blocks/publish-request.service'
+      );
+      return previewVersionListingRating(input.publishRequestId);
+    }),
+
+  /**
+   * MOD-ONLY: what `resyncListingRating` would do to an approved app's on-site listing rating
+   * (`{ listingId, from, to }`, or `null` when there is no such listing). Read-only.
+   */
+  getListingRatingResyncPreview: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(listingRatingResyncSchema)
+    .query(async ({ ctx, input }) => {
+      if (!ctx.user?.isModerator) {
+        throw throwAuthorizationError('Mod review is restricted to civitai team');
+      }
+      const { previewListingRatingResync } = await import(
+        '~/server/services/blocks/publish-request.service'
+      );
+      return previewListingRatingResync(input.appBlockId);
+    }),
+
+  /**
+   * MOD-ONLY: re-run the new-version rating sync for ONE approved app's on-site listing without
+   * approving anything (the rule `approveRequest` applies: the declared rating floored at the
+   * store media, keeping a moderator's raise). Records a `rating-change` event by the session
+   * moderator. NOT_FOUND for no approved app / listing; CONFLICT when the rating moved between
+   * the read and the write.
+   */
+  resyncListingRating: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(listingRatingResyncSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user?.isModerator) {
+        throw throwAuthorizationError('Re-rating listings is restricted to civitai team');
+      }
+      const { resyncListingRating } = await import(
+        '~/server/services/blocks/publish-request.service'
+      );
+      try {
+        return await resyncListingRating({
+          appBlockId: input.appBlockId,
+          actorUserId: ctx.user.id,
+        });
+      } catch (err) {
+        if (err instanceof TRPCError) throw err;
+        const serviceCode = err instanceof Error ? (err as { code?: unknown }).code : undefined;
+        const code =
+          serviceCode === 'NOT_FOUND'
+            ? 'NOT_FOUND'
+            : serviceCode === 'CONFLICT'
+            ? 'CONFLICT'
+            : 'INTERNAL_SERVER_ERROR';
+        throw new TRPCError({ code, message: (err as Error).message, cause: err });
+      }
     }),
 
   /**
@@ -2189,7 +3480,7 @@ export const blocksRouter = router({
       try {
         return await previewRequest({
           publishRequestId: input.publishRequestId,
-          modUserId: ctx.user.id,
+          actor: { kind: 'moderator', userId: ctx.user.id },
         });
       } catch (err) {
         throw new TRPCError({
@@ -2263,12 +3554,13 @@ export const blocksRouter = router({
       // account-compromise / runaway-client mint storm). Only the run-for-real
       // path is limited; the ordinary render-only mint is unaffected.
       if (input.runForReal) {
-        const allowed = await checkReviewRunForRealMintRateLimit(ctx.user.id);
-        if (!allowed) {
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: 'run-for-real mint rate limit reached — please wait a moment and retry',
-          });
+        const mintRate = await checkReviewRunForRealMintRateLimit(ctx.user.id);
+        if (!mintRate.allowed) {
+          throwAppRateLimited(
+            'apps.review-token-run-for-real',
+            mintRate.retryAfterSeconds,
+            'run-for-real mint rate limit reached — please wait a moment and retry'
+          );
         }
       }
       const { mintReviewBlockToken } = await import(
@@ -2306,23 +3598,33 @@ export const blocksRouter = router({
    * moderatorProcedure + the isModerator belt + enforceAppBlocksFlag) makes the
    * whole feature ship DARK — the flag does not exist in Flipt yet, so
    * isAppBlocksAgenticReviewEnabled fail-closes to false and this rejects.
+   *
+   * CONNECT LANE: an `alpr_` id is an OAuth-connect listing request, gated instead on its own
+   * `app-listings-agentic-review` flag (`isAgentReviewLaneEnabled`), here and on the read
+   * procedures below and the review agent chat endpoint
+   * (`/api/mod/apps/review-agent/v1/chat/completions`). Advisory only: none of them approves or
+   * rejects.
    */
   startAgentReview: moderatorProcedure
     .use(enforceAppBlocksFlag)
     .input(startAgentReviewSchema)
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.user?.isModerator) {
-        throw throwAuthorizationError('Agentic review is restricted to civitai team');
-      }
-      const { isAppBlocksAgenticReviewEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksAgenticReviewEnabled({ user: ctx.user }))) {
-        throw throwAuthorizationError('Agentic review is not enabled');
-      }
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
+        '~/server/services/blocks/agent-review-lane'
+      );
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
       const { startAgentReview } = await import('~/server/services/blocks/agent-review.service');
       try {
         return await startAgentReview({
           publishRequestId: input.publishRequestId,
           modUserId: ctx.user.id,
+          // Optional targeted re-run (one failed analysis instead of all three).
+          // `undefined` ⇒ a full run, exactly as before this field existed.
+          sections: input.sections,
+          // Optional OpenRouter model for this run. `undefined` ⇒ the agent's default model.
+          model: input.model,
         });
       } catch (err) {
         // Preserve a typed TRPCError's CODE (the service raises CONFLICT — "a
@@ -2351,65 +3653,75 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(getAgentReviewSchema)
     .query(async ({ ctx, input }) => {
-      if (!ctx.user?.isModerator) {
-        throw throwAuthorizationError('Agentic review is restricted to civitai team');
-      }
-      const { isAppBlocksAgenticReviewEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksAgenticReviewEnabled({ user: ctx.user }))) {
-        throw throwAuthorizationError('Agentic review is not enabled');
-      }
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
+        '~/server/services/blocks/agent-review-lane'
+      );
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
       const { getAgentReport } = await import('~/server/services/blocks/app-review-report.service');
-      return getAgentReport(input.publishRequestId);
+      // `reportId` (the report picker) is looked up WITHIN this request, so the per-request
+      // gate above still covers it.
+      return getAgentReport(input.publishRequestId, input.reportId);
     }),
 
   /**
-   * AGENTIC MOD CODE-REVIEW (App Blocks P3) — in-modal CHAT. A moderator viewing a
-   * report can ask follow-up questions ("why did you flag scope X", "show the call
-   * site"). Non-streaming request/response (v1); streaming SSE is a follow-up.
-   *
-   * Gated IDENTICALLY to startAgentReview / getAgentReview (moderatorProcedure +
-   * the isModerator belt + enforceAppBlocksFlag + the dedicated mod-only
-   * `app-blocks-agentic-review` flag) so it ships DARK — the flag does not exist
-   * in Flipt yet, so isAppBlocksAgenticReviewEnabled fail-closes to false and this
-   * rejects. The service loads the PERSISTED report and answers as a STATELESS
-   * civitai→LLM completion grounded on that report (no live agent — a `failed`
-   * report is still chattable; only a missing/torn-down review → PRECONDITION_FAILED),
-   * returning `{ reply }`.
+   * AGENTIC MOD CODE-REVIEW — every run of a request, newest first (model, status, times, cost),
+   * for the panel's report picker. Gated IDENTICALLY to getAgentReview.
    */
-  agentReviewChat: moderatorProcedure
+  listAgentReviews: moderatorProcedure
     .use(enforceAppBlocksFlag)
-    .input(agentReviewChatSchema)
-    .mutation(async ({ ctx, input }) => {
-      if (!ctx.user?.isModerator) {
-        throw throwAuthorizationError('Agentic review is restricted to civitai team');
-      }
-      const { isAppBlocksAgenticReviewEnabled } = await import('~/server/services/app-blocks-flag');
-      if (!(await isAppBlocksAgenticReviewEnabled({ user: ctx.user }))) {
-        throw throwAuthorizationError('Agentic review is not enabled');
-      }
-      const { agentReviewChat } = await import('~/server/services/blocks/agent-review.service');
+    .input(agentReviewRequestSchema)
+    .query(async ({ ctx, input }) => {
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
+        '~/server/services/blocks/agent-review-lane'
+      );
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
+      const { listAgentReports } = await import(
+        '~/server/services/blocks/app-review-report.service'
+      );
+      return listAgentReports(input.publishRequestId);
+    }),
+
+  /**
+   * AGENTIC MOD CODE-REVIEW — the models a re-run can be dispatched on: OpenRouter's
+   * tool-capable models within the input-price ceiling, with their prices (cached server-side). Gated IDENTICALLY to
+   * startAgentReview, on the request the moderator is reviewing. When OpenRouter cannot be
+   * reached this answers `available: false` rather than failing, so the picker can say so; a
+   * chosen model cannot be priced then, and startAgentReview refuses it (the default still runs).
+   */
+  getAgentReviewModels: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(agentReviewRequestSchema)
+    .query(async ({ ctx, input }) => {
+      // Moderator, then the request's lane flag (on-site or connect): one gate for every
+      // agent-review procedure.
+      const { assertAgentReviewAccess } = await import(
+        '~/server/services/blocks/agent-review-lane'
+      );
+      await assertAgentReviewAccess(ctx.user, input.publishRequestId);
+      const { getPickableAgentReviewModels } = await import(
+        '~/server/services/blocks/agent-review-models.service'
+      );
       try {
-        return await agentReviewChat({
-          publishRequestId: input.publishRequestId,
-          messages: input.messages,
-        });
+        // Only models within the input-price ceiling (the start refuses the rest anyway).
+        return { available: true, models: await getPickableAgentReviewModels() };
       } catch (err) {
-        // Preserve the service's typed codes (PRECONDITION_FAILED = pod not up;
-        // BAD_GATEWAY = agent unreachable/timeout/non-200) so the client can
-        // render the right inline message; only opaque errors collapse to
-        // BAD_REQUEST. NEVER a 500 leak.
-        if (err instanceof TRPCError) throw err;
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: (err as Error).message,
-          cause: err,
+        logToAxiom({
+          name: 'app-blocks.review.agent-models',
+          type: 'warning',
+          message: 'could not load the OpenRouter model list',
+          error: safeError(err),
         });
+        return { available: false, models: [] };
       }
     }),
 
   /**
-   * MOD REVIEW SANDBOX — MANUAL teardown of a single review preview (also the way
-   * to free a slot when the global concurrent-preview cap is hit). Deletes the
+   * MOD REVIEW SANDBOX — MANUAL teardown of a single review preview (also how a
+   * queued automatic preview is dropped from the queue). Deletes the
    * per-request review k8s resources (label-scoped) AND clears the DB preview
    * state so the request reverts to "no preview". Same mod-only flag gate as
    * previewRequest.
@@ -2438,8 +3750,9 @@ export const blocksRouter = router({
     }),
 
   /**
-   * MOD REVIEW SANDBOX — list the currently-active review previews (global across
-   * all mods) + the cap, for the "Active previews (N / cap)" panel. Same mod-only
+   * MOD REVIEW SANDBOX — list the currently-active (and queued) review previews
+   * (global across all mods) + the build cap and slots held, for the "Active
+   * previews" panel. Same mod-only
    * flag gate as previewRequest; no input.
    */
   listActivePreviews: moderatorProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
@@ -2483,14 +3796,65 @@ export const blocksRouter = router({
           publishRequestId: input.publishRequestId,
           reviewerUserId: ctx.user.id,
           approvalNotes: input.approvalNotes,
+          mediaSplit: input.mediaSplit,
+          holdOverrideReason: input.holdOverrideReason,
+          holdOverrideIds: input.holdOverrideIds,
         });
       } catch (err) {
         throw new TRPCError({
-          code: 'BAD_REQUEST',
+          code:
+            (err as Error).name === 'PublishRequestHeldError' ||
+            (err as Error).name === 'ReviewBuildNotVerifiedError'
+              ? 'PRECONDITION_FAILED'
+              : 'BAD_REQUEST',
           message: (err as Error).message,
           cause: err,
         });
       }
+    }),
+
+  /**
+   * Review holds: a moderator's or agent's open check on an app. While one is open, approving any
+   * pending request for the app is refused unless the approve carries an override reason.
+   */
+  placePublishRequestHold: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(placePublishRequestHoldSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { dbWrite } = await import('~/server/db/client');
+      const { placeHold } = await import('~/server/services/blocks/publish-request-holds.service');
+      try {
+        return await dbWrite.$transaction((tx) =>
+          placeHold(tx, { ...input, actorUserId: ctx.user.id })
+        );
+      } catch (err) {
+        throw mapHoldError(err);
+      }
+    }),
+
+  clearPublishRequestHold: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(clearPublishRequestHoldSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { dbWrite } = await import('~/server/db/client');
+      const { clearHold } = await import('~/server/services/blocks/publish-request-holds.service');
+      try {
+        await clearHold(dbWrite, { ...input, actorUserId: ctx.user.id });
+        return { ok: true as const };
+      } catch (err) {
+        throw mapHoldError(err);
+      }
+    }),
+
+  listPublishRequestHolds: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(listPublishRequestHoldsSchema)
+    .query(async ({ input }) => {
+      const { dbWrite } = await import('~/server/db/client');
+      const { listHoldsBySlug } = await import(
+        '~/server/services/blocks/publish-request-holds.service'
+      );
+      return listHoldsBySlug(dbWrite, input.slugs, { includeCleared: input.includeCleared });
     }),
 
   /**
@@ -2612,6 +3976,32 @@ export const blocksRouter = router({
     }),
 
   /**
+   * ONE-OFF, RE-RUNNABLE moderator-only backfill — give every fork (approved, or still being built
+   * in App Assistant) a source repo (`civitai-apps-src/<slug>`), seeded from its latest approved
+   * snapshot (or, for a fork with no version yet, from the parent's approved commit its sandbox was
+   * seeded from). A slug that has one is skipped before any write, so a second run writes nothing.
+   * `dryRun` lists what a real run would create, reading only the database and the fork sessions.
+   * See `backfillAppSourceRepos`.
+   */
+  backfillAppSourceRepos: moderatorProcedure
+    .use(enforceAppBlocksFlag)
+    .input(
+      z.object({
+        limit: z.number().int().min(1).max(1000).optional(),
+        dryRun: z.boolean().optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user?.isModerator) {
+        throw throwAuthorizationError('Source repo backfill is restricted to civitai team');
+      }
+      const { backfillAppSourceRepos } = await import(
+        '~/server/services/blocks/app-source-repo.service'
+      );
+      return backfillAppSourceRepos({ limit: input.limit, dryRun: input.dryRun });
+    }),
+
+  /**
    * Reject a pending publish request. Reason is required
    * (≥`PUBLISH_REJECTION_REASON_MIN` — the shared `OFFSITE_MOD_REASON_MIN`, 3 —
    * chars) and shown to the dev inline on /apps/my-submissions.
@@ -2651,9 +4041,10 @@ export const blocksRouter = router({
    * `retriggerBuildSchema` and the service's supersede guard.
    *
    * MOD-ONLY IS A DELIBERATE CHOICE, not an oversight: owner self-service would
-   * need its own abuse controls and a build-capacity budget. The owner instead
-   * gets the real build-failure reason on /apps/my-submissions plus a
-   * "contact a moderator" affordance.
+   * need its own abuse controls and a build-capacity budget. The app's team instead
+   * sees the failure on the listing's History tab (`ListingHistoryPanel`): a
+   * headline, a best-effort cause, the build-log excerpt, and — for anything that
+   * is not their code to fix — guidance to contact us rather than resubmit.
    */
   retriggerBuild: moderatorProcedure
     .use(enforceAppBlocksFlag)
@@ -2673,11 +4064,15 @@ export const blocksRouter = router({
       } catch (err) {
         if (err instanceof TRPCError) throw err;
         const serviceCode = err instanceof Error ? (err as { code?: unknown }).code : undefined;
+        if (serviceCode === 'RATE_LIMITED') {
+          throwRateLimited(
+            rateLimitMetaOfServiceError(err) ?? appRateLimitMeta('apps.build-retrigger', 60),
+            (err as Error).message
+          );
+        }
         const code =
           serviceCode === 'NOT_FOUND'
             ? 'NOT_FOUND'
-            : serviceCode === 'RATE_LIMITED'
-            ? 'TOO_MANY_REQUESTS'
             : // A build-service outage is OUR fault, not a malformed request —
             // reporting it as a 400 mislabels an incident as user error (and
             // keeps it off the server-fault error board).
@@ -2690,43 +4085,91 @@ export const blocksRouter = router({
 
   /**
    * Developer-facing list: every publish request submitted by the current
-   * viewer, newest first. The /apps/my-submissions page renders this.
+   * viewer, plus every staff submit made on their behalf for an app they own
+   * (labelled by `staffSubmission`), newest first. The /apps/my-submissions page renders this.
    * Returns the rejection reason inline so the dev sees mod feedback
    * without a second round-trip.
    */
   listMyPublishRequests: appDeveloperProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
     if (!ctx.user) return [];
-    const rows = await dbRead.appBlockPublishRequest.findMany({
-      where: { submittedByUserId: ctx.user.id },
-      orderBy: { submittedAt: 'desc' },
-      take: 100,
-      select: {
-        id: true,
-        appBlockId: true,
-        slug: true,
-        version: true,
-        status: true,
-        submittedAt: true,
-        reviewedAt: true,
-        rejectionReason: true,
-        approvalNotes: true,
-        // Phase 2 build/deploy lifecycle, surfaced on /apps/my-submissions.
-        deployState: true,
-        deployDetail: true,
-        deployUpdatedAt: true,
-        fileSummary: true,
-        manifestDiffSummary: true,
-        appBlock: {
-          select: {
-            id: true,
-            // W13 P4: `hasPage` for the Open-live run-page link (does the manifest
-            // declare a launchable page). PUBLIC subset only — never the raw manifest.
-            manifest: true,
-            _count: { select: { userSubscriptions: true } },
-          },
+    const viewerId = ctx.user.id;
+    const select = {
+      id: true,
+      appBlockId: true,
+      slug: true,
+      version: true,
+      status: true,
+      submittedAt: true,
+      reviewedAt: true,
+      rejectionReason: true,
+      approvalNotes: true,
+      // Phase 2 build/deploy lifecycle, surfaced on /apps/my-submissions.
+      deployState: true,
+      deployDetail: true,
+      deployUpdatedAt: true,
+      fileSummary: true,
+      manifestDiffSummary: true,
+      appBlock: {
+        select: {
+          id: true,
+          // W13 P4: `hasPage` for the Open-live run-page link (does the manifest
+          // declare a launchable page). PUBLIC subset only — never the raw manifest.
+          manifest: true,
+          contentRating: true,
+          _count: { select: { userSubscriptions: true } },
         },
       },
-    });
+    } as const;
+    // A STAFF SUBMIT ON THE VIEWER'S BEHALF (`fileSummary.onBehalf`): its submitter is the
+    // moderator, but the version is the viewer's app's, so it is listed for them too.
+    // 🔴 Gated on BOTH the app's current owner (the block's OAuth client) and the owner the
+    // request recorded, in the query and again on the rows, so no other app's request can reach
+    // this list.
+    const onBehalfForViewer = async () => {
+      const ownApps = await dbRead.appBlock.findMany({
+        where: { app: { userId: viewerId } },
+        select: { id: true },
+      });
+      const ownAppIds = ownApps.map((b: { id: string }) => b.id);
+      if (ownAppIds.length === 0) return { ownAppIds, rows: [] };
+      const rows = await dbRead.appBlockPublishRequest.findMany({
+        where: {
+          appBlockId: { in: ownAppIds },
+          submittedByUserId: { not: viewerId },
+          fileSummary: { path: ['onBehalf', 'ownerUserId'], equals: viewerId },
+        },
+        orderBy: { submittedAt: 'desc' },
+        take: 100,
+        select,
+      });
+      return { ownAppIds, rows };
+    };
+    const [submitted, onBehalfOfViewer] = await Promise.all([
+      dbRead.appBlockPublishRequest.findMany({
+        where: { submittedByUserId: viewerId },
+        orderBy: { submittedAt: 'desc' },
+        take: 100,
+        select,
+      }),
+      onBehalfForViewer(),
+    ]);
+    const seen = new Set(submitted.map((r: { id: string }) => r.id));
+    const ownAppIds = new Set(onBehalfOfViewer.ownAppIds);
+    const rows = [
+      ...submitted,
+      ...onBehalfOfViewer.rows.filter(
+        (r: { id: string; appBlockId: string | null; fileSummary: unknown }) =>
+          !seen.has(r.id) &&
+          r.appBlockId !== null &&
+          ownAppIds.has(r.appBlockId) &&
+          readOnBehalf(r.fileSummary)?.ownerUserId === viewerId
+      ),
+    ]
+      .sort(
+        (a: { submittedAt: Date }, b: { submittedAt: Date }) =>
+          new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+      )
+      .slice(0, 100);
     // Flatten _count onto each row so the UI doesn't have to dig through
     // the relation. Pending-first-version + withdrawn-first-version rows
     // have no appBlock (FK is set on approve) — surface null so the UI
@@ -2761,73 +4204,101 @@ export const blocksRouter = router({
     // live/removed listing state. A publish request stays `approved` after an owner
     // unpublish, so the request status alone can't tell live from owner-hidden. One
     // batched findMany (NOT per-row) keyed by appBlockId.
-    // Additive projection (advisory listing-completeness warning on
-    // /apps/my-submissions): the asset ids + key text fields + a screenshot
-    // COUNT (via `_count`, not the rows) feed the pure `computeListingProblems`
-    // helper below. Purely additive — the owner-controls fields are unchanged.
-    const listingByBlockId = new Map<
-      string,
-      {
-        id: string;
-        status: string;
-        iconId: number | null;
-        coverId: number | null;
-        description: string | null;
-        tagline: string | null;
-        category: string | null;
-        screenshotCount: number;
-        /**
-         * The listing's kind, threaded into `computeListingProblems` so the three
-         * empty-text problems name the right remedy.
-         *
-         * 🔴 PROJECTED, NOT ASSUMED, even though the `where` below filters
-         * `kind: 'onsite'`. A literal `'onsite'` at the call site would be a SECOND
-         * place that has to stay in step with that filter, and it would go wrong
-         * SILENTLY (wrong advice, no error) if the filter is ever widened. Reading
-         * the column costs nothing and cannot drift.
-         */
-        kind: string;
-      }
-    >();
-    if (appBlockIds.length) {
-      const listings = await dbRead.appListing.findMany({
-        where: { appBlockId: { in: appBlockIds }, kind: 'onsite' },
-        select: {
-          id: true,
-          appBlockId: true,
-          status: true,
-          kind: true,
-          iconId: true,
-          coverId: true,
-          description: true,
-          tagline: true,
-          category: true,
-          // Filtered COUNT — only screenshots whose Image is still live. A row
-          // whose Image was deleted (imageId → null via onDelete: SetNull) has
-          // no displayable asset, so it must not inflate the count, else the
-          // `no-screenshots` warning is a false-negative. Matches the
-          // authoritative asset gate: `screenshots.filter(s => s.imageId != null)`
-          // in app-listing-assets.service.ts (buildAssetStatus).
-          _count: { select: { screenshots: { where: { imageId: { not: null } } } } },
+    // The listing projection both queries below select — the keyed backing listing and the
+    // pre-approval draft — so the two feed `computeListingProblems` identically.
+    const listingSelect = {
+      id: true,
+      appBlockId: true,
+      slug: true,
+      status: true,
+      kind: true,
+      iconId: true,
+      coverId: true,
+      description: true,
+      tagline: true,
+      category: true,
+      contentRating: true,
+      // Filtered COUNT — only screenshots whose Image is still live. A row
+      // whose Image was deleted (imageId → null via onDelete: SetNull) has
+      // no displayable asset, so it must not inflate the count, else the
+      // `no-screenshots` warning is a false-negative. Matches the
+      // authoritative asset gate: `screenshots.filter(s => s.imageId != null)`
+      // in app-listing-assets.service.ts (buildAssetStatus).
+      _count: { select: { screenshots: { where: { imageId: { not: null } } } } },
+    } as const;
+    type ProjectedListing = {
+      id: string;
+      appBlockId: string | null;
+      slug?: string;
+      status: string;
+      kind: ListingProblemKind;
+      iconId: number | null;
+      coverId: number | null;
+      description: string | null;
+      tagline: string | null;
+      category: string | null;
+      contentRating?: string | null;
+      _count: { screenshots: number };
+    };
+    const listingByBlockId = new Map<string, ProjectedListing>();
+
+    // Pre-approval draft of an unkeyed pending/rejected first version (no AppBlock until
+    // approve). Uses approveRequest's draftTransitionWhere so we flag the listing approve
+    // will transition, never another user's draft on a released slug. Withdraw deletes the
+    // draft, so it is read only for pending/rejected. Feeds `problems` ONLY:
+    // appListingId/listingStatus drive owner unpublish/republish, which a draft is not
+    // eligible for.
+    const readsDraft = (r: RawRow) =>
+      !r.appBlock?.id && (r.status === 'pending' || r.status === 'rejected');
+    const draftSlugs = [...new Set(rows.filter(readsDraft).map((r: RawRow) => r.slug))];
+    const draftBySlug = new Map<string, ProjectedListing>();
+    if (draftSlugs.length) {
+      const { draftTransitionWhere } = await import(
+        '~/server/services/blocks/publish-request.service'
+      );
+      const userId = ctx.user.id;
+      const drafts = (await dbRead.appListing.findMany({
+        where: {
+          OR: draftSlugs.map((slug) => draftTransitionWhere({ slug, submittedByUserId: userId })),
         },
-      });
+        select: listingSelect,
+      })) as ProjectedListing[];
+      for (const d of drafts) if (d.slug) draftBySlug.set(d.slug, d);
+    }
+
+    if (appBlockIds.length) {
+      const listings = (await dbRead.appListing.findMany({
+        where: { appBlockId: { in: appBlockIds }, kind: 'onsite' },
+        select: listingSelect,
+      })) as ProjectedListing[];
       for (const l of listings) {
-        if (l.appBlockId)
-          listingByBlockId.set(l.appBlockId, {
-            id: l.id,
-            status: l.status,
-            // A narrow test fake that ignores `select` yields `undefined`; the `where`
-            // clause above admits only on-site rows, so that is the honest fallback.
-            kind: l.kind ?? 'onsite',
-            iconId: l.iconId,
-            coverId: l.coverId,
-            description: l.description,
-            tagline: l.tagline,
-            category: l.category,
-            screenshotCount: l._count.screenshots,
-          });
+        if (l.appBlockId) listingByBlockId.set(l.appBlockId, l);
       }
     }
+    // The scan dimension of `problems` (blocked / still-scanning media), batched over every
+    // listing the page reports on, as /apps/mine reads it.
+    const { loadListingAssetScansBatch } = await import(
+      '~/server/services/blocks/listing-asset-scans'
+    );
+    const problemListings = [
+      ...new Map(
+        [...listingByBlockId.values(), ...draftBySlug.values()].map((l) => [l.id, l])
+      ).values(),
+    ];
+    const scansByListingId = await loadListingAssetScansBatch(
+      problemListings.map((l) => ({ id: l.id, iconId: l.iconId, coverId: l.coverId }))
+    );
+    // The trust-link nudge's inputs, for the KEYED listings only: their columns are what the
+    // store shows (synced from the approved manifest). A pre-approval draft carries no links
+    // until approve copies them from the manifest, so its links are reported as unknown rather
+    // than as missing — the submit's own readiness reads the submitted manifest instead.
+    const { readListingProblemLinkMaps } = await import(
+      '~/server/services/blocks/app-listing-issue-tracker.service'
+    );
+    const linkMaps = await readListingProblemLinkMaps(
+      [...listingByBlockId.values()].map((l) => l.id),
+      dbRead
+    );
 
     // For every REMOVED backing listing, its MOST-RECENT STATUS-CHANGING moderation-event
     // action — so the UI distinguishes an owner-hidden listing (last event
@@ -2877,8 +4348,15 @@ export const blocksRouter = router({
       const totalSubs = counts?.userSubscriptions ?? null;
       const pinnedCount = appBlockId ? pinnedCounts[appBlockId] ?? 0 : null;
       const listing = appBlockId ? listingByBlockId.get(appBlockId) : undefined;
+      // The listing the completeness advisory describes: the keyed backing listing, or —
+      // for an unkeyed pending/rejected first version — its pre-approval draft (see the
+      // `draftBySlug` note above).
+      const problemsListing = listing ?? (readsDraft(r) ? draftBySlug.get(r.slug) : undefined);
       return {
         ...rest,
+        // 🔴 The author's own view: a review boot check is reduced to a fixed reason, never the
+        // app's own output (`redactDeployDetailForAuthor`, the one author-facing redaction).
+        deployDetail: redactDeployDetailForAuthor(rest.deployDetail),
         modelInstallCount: pinnedCount,
         userSubscriptionCount: totalSubs,
         // The backing on-site listing id (owner unpublish/republish/history target)
@@ -2889,23 +4367,25 @@ export const blocksRouter = router({
         listingStatus: listing?.status ?? null,
         lastModerationAction: listing ? lastActionByListingId.get(listing.id) ?? null : null,
         // Advisory listing-completeness problems (missing assets + empty key
-        // fields). Empty when there's no backing listing yet (a pending first
-        // version) — nothing to flag until a listing row exists.
-        problems: listing
-          ? computeListingProblems({
-              kind: listing.kind as ListingProblemKind,
-              iconId: listing.iconId,
-              coverId: listing.coverId,
-              screenshotCount: listing.screenshotCount,
-              description: listing.description,
-              tagline: listing.tagline,
-              category: listing.category,
-            }).problems
+        // fields) — the same `computeListingProblems` /apps/mine runs over the same
+        // listing. Empty only when there is no listing row at all (a legacy pending
+        // request from before draft-at-submit, or a draft create that failed).
+        problems: problemsListing
+          ? computeListingProblems(
+              listingProblemInput(problemsListing, {
+                kind: problemsListing.kind,
+                appRating: r.appBlock?.contentRating,
+                assetScans: scansByListingId.get(problemsListing.id) ?? [],
+                links: listing ? listingProblemLinksFrom(listing.id, linkMaps) : {},
+              })
+            ).problems
           : [],
         // Whether the manifest declares a launchable page (drives the Open-live →
         // /apps/run/<slug> vs standalone-origin vs model-slot branching). PUBLIC
         // subset only.
         hasPage: !!toPublicBlockManifest(manifest).hasPage,
+        // A staff submit on the owner's behalf: who filed it, for the "Staff submission" label.
+        staffSubmission: staffSubmissionOf(rest.fileSummary),
       };
     });
   }),
@@ -2989,6 +4469,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       const { setSubscriptionPinnedVersion } = await import(
         '~/server/services/blocks/user-app-surface.service'
       );
@@ -3044,14 +4525,53 @@ export const blocksRouter = router({
           .max(BLOCK_CONSENT_BUDGET_MAX_PER_DAY)
           .nullable()
           .optional(),
+        /**
+         * With `apps:storage:import`: the imports the consent modal DISPLAYED (from
+         * `getStorageImports`). The grant records exactly these, and only when they equal the
+         * approved manifest's current imports — a version approved while the prompt was open
+         * is refused, never recorded as consented to.
+         */
+        storageImports: z
+          .array(
+            z.object({
+              from: z.string().regex(APP_STORAGE_IMPORT_FROM_RE),
+              collections: z
+                .array(z.string().regex(APP_STORAGE_COLLECTION_NAME_RE))
+                .min(1)
+                .max(APP_STORAGE_MAX_IMPORT_COLLECTIONS),
+              access: z.enum(APP_STORAGE_IMPORT_ACCESS),
+            })
+          )
+          .max(APP_STORAGE_MAX_IMPORTS)
+          .optional(),
+        /**
+         * The blockId of a SOURCE app `appBlockId` imports from: the viewer grants
+         * `apps:storage:publish` to that source, for this app's writes there (the block asked with
+         * `REQUEST_CONSENT { scopes: ['apps:storage:publish'], from }`). `scopes` must then be
+         * exactly that scope, with no budget or imports; see `grantImportSourcePublish` for which
+         * sources qualify.
+         */
+        from: z.string().regex(APP_STORAGE_IMPORT_FROM_RE).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Apps are not available to this account',
         });
+      }
+      if (
+        input.from !== undefined &&
+        (input.scopes.some((s) => s !== APP_STORAGE_PUBLISH_SCOPE) ||
+          input.buzzBudgetPerDay !== undefined ||
+          input.storageImports !== undefined)
+      ) {
+        const { SOURCE_PUBLISH_ONLY_MESSAGE } = await import(
+          '~/server/services/apps/storage-import-grant.service'
+        );
+        throw new TRPCError({ code: 'BAD_REQUEST', message: SOURCE_PUBLISH_ONLY_MESSAGE });
       }
       const block = await dbRead.appBlock.findUnique({
         where: { id: input.appBlockId },
@@ -3060,6 +4580,23 @@ export const blocksRouter = router({
       if (!block) throw throwNotFoundError('App block not found');
       if (block.status !== 'approved') {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'App block is not approved' });
+      }
+      if (input.from !== undefined) {
+        const { grantImportSourcePublish } = await import(
+          '~/server/services/apps/storage-import-grant.service'
+        );
+        const { source, revokedScopesAfterClear } = await grantImportSourcePublish({
+          userId: ctx.user!.id,
+          consumer: {
+            id: input.appBlockId,
+            manifest: block.manifest,
+            approvedScopes: block.approvedScopes,
+          },
+          from: input.from,
+          host: ctx.req?.headers?.host ?? '',
+        });
+        await afterPromptedGrant(ctx.user!.id, source.id, source.manifest, revokedScopesAfterClear);
+        return { ok: true, granted: [APP_STORAGE_PUBLISH_SCOPE], buzzBudgetPerDay: undefined };
       }
       // Ceiling = manifest.scopes ∩ approvedScopes, via the SHARED `effectiveBlockScopes`
       // helper — the same rule, from the same module, as `getInstallConfig`'s install-time
@@ -3095,10 +4632,18 @@ export const blocksRouter = router({
       // NOTE the ORDER: this reads the CURRENT grant, so consenting to a budget in
       // the same call that grants `ai:write:budgeted` works (the scope is in
       // `toGrant`), and so does raising a budget on an app that already holds it.
-      const { recordScopeGrant, getGrantedScopes } = await import(
-        '~/server/services/blocks/scope-grant.service'
-      );
-      const grantsSpend = toGrant.includes('ai:write:budgeted');
+      const { recordScopeGrant, getGrantedScopes, getConsentBuzzBudget, recordConsentLimitChange } =
+        await import('~/server/services/blocks/scope-grant.service');
+      // `CONSENT_SPEND_SCOPE`, not the literal — along with the ELEVEN identical
+      // `claims.scopes.includes(...)` spend gates elsewhere in this file.
+      //
+      // ⚠️ THIS COMMENT ONCE SAID "these two were the copies it was written to absorb", and
+      // review counted 15 live literals still in this file against 4 uses of the constant. A
+      // docblock that reads as an enumeration while covering 4 of 19 sites is worse than none,
+      // because it stops the next person looking. The sweep is now done for this file's spend
+      // gates; the remaining literals here are not that predicate (a tag string, a manifest
+      // key, a scope LIST member), which is why they are still spelled.
+      const grantsSpend = toGrant.includes(CONSENT_SPEND_SCOPE);
       const alreadyGrantsSpend =
         !grantsSpend &&
         input.buzzBudgetPerDay !== undefined &&
@@ -3116,13 +4661,74 @@ export const blocksRouter = router({
             appBlockId: input.appBlockId,
             db: 'write',
           })
-        ).has('ai:write:budgeted');
+        ).has(CONSENT_SPEND_SCOPE);
       const budgetIsMeaningful = grantsSpend || alreadyGrantsSpend;
-      await recordScopeGrant({
+      const writesBudget = input.buzzBudgetPerDay !== undefined && budgetIsMeaningful;
+      const previousLimit = writesBudget
+        ? await getConsentBuzzBudget({
+            userId: ctx.user!.id,
+            appBlockId: input.appBlockId,
+            db: 'write',
+          })
+        : null;
+      // `apps:storage:import`: the consent covers exactly what the prompt DISPLAYED — each source
+      // app with its collections and access, one row per source. The client sends what it
+      // showed; it must equal the approved manifest's imports now, or nothing is recorded.
+      // Written BEFORE the scope ledger, so a refusal here (or a database without the table)
+      // refuses the whole consent rather than recording a scope no source is granted for.
+      if (toGrant.includes(APP_STORAGE_IMPORT_SCOPE)) {
+        if (input.storageImports === undefined) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `storageImports is required to grant ${APP_STORAGE_IMPORT_SCOPE}`,
+          });
+        }
+        const { canonicalImports, recordStorageImportGrants, resolveDeclaredImports } =
+          await import('~/server/services/apps/storage-import-grant.service');
+        const imports = await resolveDeclaredImports(block.manifest, {
+          host: ctx.req?.headers?.host ?? '',
+        });
+        if (canonicalImports(input.storageImports) !== canonicalImports(imports)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              'What this app can reach in other apps changed while the prompt was open. Close it and try again.',
+          });
+        }
+        await recordStorageImportGrants({
+          userId: ctx.user!.id,
+          consumerAppBlockId: input.appBlockId,
+          keepUnshown: imports.flatMap((i) => (i.unshownAppBlockId ? [i.unshownAppBlockId] : [])),
+          grants: imports.flatMap((i) =>
+            i.source
+              ? [
+                  {
+                    sourceAppBlockId: i.source.appBlockId,
+                    collections: i.collections,
+                    access: i.access,
+                  },
+                ]
+              : []
+          ),
+        });
+      }
+      const cleared = await recordScopeGrant({
         userId: ctx.user!.id,
         appBlockId: input.appBlockId,
         version: block.version ?? '',
         scopes: toGrant,
+        // 🔴 A PROMPTED PATH: ONE OF THE ONLY TWO CALLERS THAT MAY PASS THIS. This one, and
+        // `grantImportSourcePublish` (reached from this mutation with `from`), which passes it
+        // for exactly `apps:storage:publish` in the SOURCE app the prompt named. A user who just
+        // accepted a consent dialog naming these scopes is re-consenting to them, so any
+        // prior per-scope revocation of exactly those scopes is lifted — and ONLY those
+        // (the service computes `revoked_scopes ∖ scopes`; re-consenting to A must not
+        // resurrect a revoked B). `BlockRegistry.recordInstallConsent` must NEVER pass it:
+        // its scope set is the app's whole consent-gated ceiling, supplied with no prompt,
+        // so honouring a clear there would let an ordinary install silently undo a revoke.
+        // That asymmetry is the defect the suppression list exists to close — see
+        // `revokeScopes` in scope-grant.service.ts.
+        clearRevocations: true,
         // Spread, NOT `buzzBudgetPerDay: input.buzzBudgetPerDay` — the service
         // distinguishes an omitted key (leave the stored value alone) from an
         // explicit `null` (clear it), and passing `undefined` through would collapse
@@ -3131,14 +4737,19 @@ export const blocksRouter = router({
           ? { buzzBudgetPerDay: input.buzzBudgetPerDay }
           : {}),
       });
-      if (
-        env.APP_BLOCK_OAUTH_TOKENS_ENABLED &&
-        (block.manifest as { auth?: unknown }).auth === 'oauth'
-      ) {
-        const { syncOauthConsentFromGrant } = await import(
-          '~/server/services/blocks/oauth-consent-sync.service'
-        );
-        await syncOauthConsentFromGrant({ userId: ctx.user!.id, appBlockId: input.appBlockId });
+      await afterPromptedGrant(
+        ctx.user!.id,
+        input.appBlockId,
+        block.manifest,
+        cleared.revokedScopesAfterClear
+      );
+      if (writesBudget) {
+        await recordConsentLimitChange({
+          userId: ctx.user!.id,
+          appBlockId: input.appBlockId,
+          previousLimit,
+          limit: input.buzzBudgetPerDay ?? null,
+        });
       }
       return {
         ok: true,
@@ -3150,6 +4761,624 @@ export const blocksRouter = router({
             ? input.buzzBudgetPerDay
             : undefined,
       };
+    }),
+
+  /**
+   * The viewer's own daily Buzz limit for one app and what they have spent against it today, for
+   * the host's raise dialog. `null` when there is nothing to raise: the flag is off, the app is
+   * not approved, no limit is set, spending is revoked, or this viewer has read it too often.
+   * `refusedRecently`: a spend was refused at the current limit in the last few minutes
+   * (`markConsentLimitRefused`). It lets an app's own request open the dialog when the host did
+   * not relay a refusal itself, as for a REST submitter.
+   * Session only, so an app holding a block token cannot call it.
+   */
+  getMyAppDailyLimit: protectedProcedure
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .query(async ({ ctx, input }) => {
+      const userId = ctx.user!.id;
+      const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
+      if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user })))
+        return null;
+      if (!(await checkDailyLimitReadRateLimit(userId))) return null;
+      const block = await dbRead.appBlock.findUnique({
+        where: { id: input.appBlockId },
+        select: { status: true },
+      });
+      if (block?.status !== 'approved') return null;
+      const [{ readConsentDailyLimit }, { wasConsentLimitRefusedRecently }] = await Promise.all([
+        import('~/server/services/blocks/scope-grant.service'),
+        import('~/server/services/blocks/block-buzz-cap'),
+      ]);
+      const limit = await readConsentDailyLimit(userId, input.appBlockId, 0);
+      if (!limit) return null;
+      return {
+        limit: limit.limit,
+        spentToday: limit.spentToday,
+        refusedRecently: await wasConsentLimitRefusedRecently(
+          userId,
+          input.appBlockId,
+          limit.limit
+        ),
+        confirmWithinLimitMaxJob: await readMyConfirmWithinLimit(ctx.user, input.appBlockId),
+      };
+    }),
+
+  /**
+   * The viewer opts in, from the confirmed-step confirm, to running this app's above-budget jobs
+   * without asking while each fits what is left of their daily limit. With `buzzBudgetPerDay`, a
+   * viewer who has no limit sets one in the same write. Session only; never grants a scope.
+   */
+  optInConfirmWithinLimit: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(enforceAppBlocksFlag)
+    .input(
+      z
+        .object({
+          appBlockId: z.string().min(1).max(64),
+          // The price of the job the viewer is confirming: pricier jobs keep asking.
+          maxJobBuzz: z.number().int().min(1),
+          buzzBudgetPerDay: z
+            .number()
+            .int()
+            .min(BLOCK_CONSENT_BUDGET_MIN_PER_DAY)
+            .max(BLOCK_CONSENT_BUDGET_MAX_PER_DAY)
+            .optional(),
+        })
+        .refine((v) => v.buzzBudgetPerDay === undefined || v.buzzBudgetPerDay >= v.maxJobBuzz, {
+          message: 'the daily limit must cover the job',
+        })
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      const userId = ctx.user!.id;
+      const { isAppConfirmedStepWithinLimitEnabled } = await import(
+        '~/server/services/app-blocks-flag'
+      );
+      if (
+        !ctx.features.appBlocks ||
+        !(await isAppConfirmedStepWithinLimitEnabled({ user: ctx.user }))
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'This is not available' });
+      }
+      if (input.maxJobBuzz > BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'above the per-job maximum' });
+      }
+      const block = await dbRead.appBlock.findUnique({
+        where: { id: input.appBlockId },
+        select: { status: true },
+      });
+      if (!block) throw throwNotFoundError('App block not found');
+      if (block.status !== 'approved') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'App block is not approved' });
+      }
+      const { optInConfirmWithinLimit, recordConsentLimitChange } = await import(
+        '~/server/services/blocks/scope-grant.service'
+      );
+      const optedIn = await optInConfirmWithinLimit({
+        userId,
+        appBlockId: input.appBlockId,
+        maxJob: input.maxJobBuzz,
+        newLimit: input.buzzBudgetPerDay,
+      });
+      if (!optedIn) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Your limit for this app changed. Close this and try again.',
+        });
+      }
+      if (input.buzzBudgetPerDay !== undefined) {
+        await recordConsentLimitChange({
+          userId,
+          appBlockId: input.appBlockId,
+          previousLimit: null,
+          limit: optedIn.limit,
+        });
+      }
+      return { limit: optedIn.limit };
+    }),
+
+  /**
+   * The viewer's opt-in for one app on /apps/activity, with today's spend against the limit it
+   * runs within; `null` when not opted in. Not flag-gated, so an opt-in kept through a flag
+   * rollback stays visible and can be turned off.
+   */
+  getMyConfirmWithinLimit: protectedProcedure
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .query(async ({ ctx, input }) => {
+      const { readConfirmWithinLimit, readConsentDailyLimit } = await import(
+        '~/server/services/blocks/scope-grant.service'
+      );
+      const maxJob = await readConfirmWithinLimit(ctx.user!.id, input.appBlockId, 'read');
+      if (maxJob == null) return null;
+      const limit = await readConsentDailyLimit(ctx.user!.id, input.appBlockId, 0);
+      if (!limit) return null;
+      return { maxJob, limit: limit.limit, spentToday: limit.spentToday };
+    }),
+
+  /**
+   * Turns the opt-in off: from the next job on, every above-budget job asks again. Not gated on
+   * any flag, so a viewer can always undo it.
+   */
+  optOutConfirmWithinLimit: protectedProcedure
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .mutation(async ({ ctx, input }) => {
+      const { optOutConfirmWithinLimit } = await import(
+        '~/server/services/blocks/scope-grant.service'
+      );
+      await optOutConfirmWithinLimit(ctx.user!.id, input.appBlockId);
+      return { ok: true as const };
+    }),
+
+  /**
+   * Raises the viewer's own daily Buzz limit for one app, from the host's dialog. Raise only, and
+   * never a scope change: it refuses unless spending is granted and unrevoked right now, a limit
+   * is set, and the new value is higher (`raiseConsentDailyLimit`).
+   */
+  raiseAppDailyLimit: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(enforceAppBlocksFlag)
+    .input(
+      z.object({
+        appBlockId: z.string().min(1).max(64),
+        buzzBudgetPerDay: z
+          .number()
+          .int()
+          .min(BLOCK_CONSENT_BUDGET_MIN_PER_DAY)
+          .max(BLOCK_CONSENT_BUDGET_MAX_PER_DAY),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
+      const userId = ctx.user!.id;
+      const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
+      if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Raising a limit here is not available',
+        });
+      }
+      const block = await dbRead.appBlock.findUnique({
+        where: { id: input.appBlockId },
+        select: { status: true },
+      });
+      if (!block) throw throwNotFoundError('App block not found');
+      if (block.status !== 'approved') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'App block is not approved' });
+      }
+      const { raiseConsentDailyLimit, recordConsentLimitChange } = await import(
+        '~/server/services/blocks/scope-grant.service'
+      );
+      const raised = await raiseConsentDailyLimit({
+        userId,
+        appBlockId: input.appBlockId,
+        buzzBudgetPerDay: input.buzzBudgetPerDay,
+      });
+      if (!raised) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Your limit for this app changed. Close this and try again.',
+        });
+      }
+      await recordConsentLimitChange({
+        userId,
+        appBlockId: input.appBlockId,
+        previousLimit: raised.previousLimit,
+        limit: input.buzzBudgetPerDay,
+      });
+      return { previousLimit: raised.previousLimit, limit: input.buzzBudgetPerDay };
+    }),
+
+  /**
+   * PER-SCOPE REVOKE — the viewer withdraws one permission from one app.
+   *
+   * The mirror image of `grantScopes` above, and deliberately NOT a copy of it: three of
+   * that procedure's gates are absent here, each for a reason that matters.
+   *
+   * 🔴 NO `status === 'approved'` GATE. `grantScopes` has one because granting a scope to
+   * a suspended or deprecated app would be consenting to something that must not run.
+   * REVOKING from one is the opposite action, and `listMyScopeGrants` — the surface this
+   * button lives on — has no status filter, so suspended and deprecated apps are exactly
+   * what a viewer sees listed. Inheriting the gate would have made the apps most worth
+   * withdrawing consent from the only ones you could not withdraw it from. The AppBlock is
+   * still looked up, because the grant row's FK requires it to exist.
+   *
+   * 🔴 NO MANIFEST-CEILING FILTER. `grantScopes` intersects with
+   * `manifest.scopes ∩ approved_scopes` so a host cannot grant itself something the app
+   * never declared. That argument does not transfer: narrowing is always safe, and the
+   * ceiling MOVES — a publisher push replaces `manifest` without re-approval, so a scope
+   * the viewer really granted last month can be outside today's intersection. Filtering
+   * would refuse to revoke exactly those.
+   *
+   * 🔴 REFUSES CONSENT-EXEMPT SCOPES, WITH A SPECIFIC ERROR. `partitionByConsent` signs a
+   * `CONSENT_EXEMPT_SCOPES` member on the exempt test ALONE, before it looks at the grant,
+   * so a suppression entry for one would be stored and enforce NOTHING — the UI would
+   * report success and the app would keep the permission. Accepting-and-no-op'ing is the
+   * worst available outcome on a consent surface, so this refuses instead and names the
+   * scope. (The fix is NOT to make revocation override exemption: those seven have their
+   * own server-side gates and the exemption is the #3090 page-token fix.)
+   *
+   * 🔴 REFUSES A SCOPE THE VIEWER DOES NOT CURRENTLY HOLD. ⚠️ THIS USED TO READ *"A scope the
+   * viewer does not currently hold is ACCEPTED, not refused: recording a suppression for a
+   * permission they have never been asked about is a legitimate pre-emptive 'no', and it is
+   * fail-closed — the next install cannot union it in."* RETRACTED. The requirement was
+   * unattributed — it appears in no ask and no review round's subject — and the pre-emptive-no
+   * story is not what the surface in front of it does. `revokableScopes` is computed from the
+   * APP-SIDE set (`consentGatedScopes(displayedScopes).filter(isKnownBlockScope)`) with no
+   * reference to what the viewer granted, so an app could declare `posts:write:self`, the viewer
+   * never consent, and the row still render a live Remove button whose click wrote a durable
+   * suppression for a permission never given. "Fail-closed" is the wrong frame for that: a
+   * suppression is not a neutral no-op, it survives every later install, so a mis-click
+   * silently makes a future consent prompt's grant inert. Withdrawing is now exactly the
+   * inverse of granting — it needs something to withdraw.
+   *
+   * 🔴 THE ORDER OF THE THREE REFUSALS IS LOAD-BEARING: unknown → exempt → not-held. An exempt
+   * scope is not in the granted set (`partitionByConsent` signs it on the exempt test alone, before
+   * it looks at the grant), so testing not-held first would answer every exempt request with the
+   * generic "you do not currently grant this" instead of the specific sentence naming what governs
+   * it — which is the one place the viewer learns why that row has no control.
+   *
+   * ⚠️ AND THAT PREMISE IS NOT ENFORCED BY ANY WRITER — recorded because it is the sentence a future
+   * reader would cite when reordering these blocks. `BlockRegistry.recordInstallConsent` does filter
+   * (`consentGatedScopes(effective)`), but `blocks.grantScopes` does NOT: its `toGrant` is
+   * `input.scopes ∩ (manifest.scopes ∩ approvedScopes)` with no exempt filter, so a viewer calling
+   * that `protectedProcedure` directly with a declared exempt scope writes it into
+   * `granted_scopes`. Behaviour is still correct in both directions today — `revokableScopes`
+   * excludes exempt so the row stays `fixed`, and the exempt refusal fires before `notHeld`
+   * regardless — so this is a HAZARD, not a defect. The order is what makes it inert; do not read
+   * the premise as a guarantee. Reported by the correctness lane.
+   *
+   * 🔴 AND THE UI HALF IS NOT OPTIONAL — tightening the server alone converts a confusing
+   * button into a broken one. `buildScopeConsentRows` (`src/components/Apps/scopeConsentRows.ts`)
+   * takes the viewer's `grantedScopes` and renders a declared-but-not-granted scope in its own
+   * `not-granted` state, with no control. Deliberately NOT done by narrowing `revokableScopes`
+   * server-side to the granted set: that collapses "not granted" into the client's `fixed` state,
+   * whose note asserts the permission is granted by platform policy and bounded by server-side
+   * checks — false for a scope the viewer simply never agreed to, and the exact
+   * true-control/false-copy combination `ScopeConsentState`'s docblock records as the defect
+   * `unknown` was introduced to avoid.
+   */
+  revokeScopes: protectedProcedure
+    .use(enforceAppBlocksFlag)
+    .input(
+      z.object({
+        appBlockId: z.string().min(1).max(64),
+        // Same bounds as `grantScopes`, deliberately: the two procedures describe the same
+        // vocabulary and a viewer toggling a row off should not hit a different limit from
+        // the one that turned it on.
+        scopes: z.array(z.string().min(1).max(64)).min(1).max(REVOKE_SCOPES_MAX_PER_CALL),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.features.appBlocks) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Apps are not available to this account',
+        });
+      }
+      // NO `status` in the select and no status check — see the docblock. The row is read ONLY
+      // to confirm the app exists, because the grant row's FK requires it.
+      //
+      // ⚠️ IT NO LONGER SELECTS `manifest`, AND THE COMMENT THAT SAID IT DID WAS STALE THE MOMENT
+      // THE TEARDOWN STOPPED BRANCHING ON `manifest.auth`. Selecting a JSONB column nothing reads
+      // is the kind of leftover that later reads as a dependency.
+      // `appId` is selected HERE and reused by the teardown gate below — the OAuth client id for
+      // this app. Three reads of this one row is what the previous shape cost (this one, the
+      // gate's, and the callee's own); selecting it once removes one of them. Replica is correct
+      // for THIS read: an `app_blocks` row is not newly written by anything on this path — unlike
+      // the `OauthConsent` row, which the mint writes on the primary and which the gate therefore
+      // must read there.
+      const block = await dbRead.appBlock.findUnique({
+        where: { id: input.appBlockId },
+        select: { id: true, appId: true },
+      });
+      if (!block) throw throwNotFoundError('App block not found');
+
+      const {
+        revokeScopes: revokeScopesForUser,
+        isConsentExemptScope,
+        getGrantedScopes: getLiveGrantedScopes,
+      } = await import('~/server/services/blocks/scope-grant.service');
+
+      // 🔴 KNOWN SCOPES ONLY, AND THIS IS A HOT-PATH BOUND RATHER THAN TIDINESS. Whatever
+      // lands in `revoked_scopes` is what `ConsentRevocation.publish` writes into the marker,
+      // and `ConsentRevocation.lookup` then GETs and `JSON.parse`s that value on EVERY authed
+      // block request for this (user, app) pair. 32 arbitrary 1–64-char strings per call, with
+      // the array unioned and never pruned, grows both the row and that per-request payload
+      // without bound — self-targeted, but paid on a hot path and parsed under a fail-closed
+      // catch. An unknown string could also never suppress anything: `partitionByConsent`
+      // only ever consults scopes the mint signs.
+      const unknown = input.scopes.filter((s) => !isKnownBlockScope(s));
+      if (unknown.length > 0) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `unknown scope(s): ${unknown.join(', ')}`,
+        });
+      }
+      const exempt = input.scopes.filter((s) => isConsentExemptScope(s));
+      if (exempt.length > 0) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message:
+            `cannot revoke ${exempt.join(', ')}: ${
+              exempt.length === 1 ? 'that scope is' : 'those scopes are'
+            } granted by platform policy rather than by your consent, and ` +
+            `${exempt.length === 1 ? 'is' : 'are'} governed by server-side checks on every ` +
+            `request instead. Revoking ${
+              exempt.length === 1 ? 'it' : 'them'
+            } would record a preference that nothing enforces.`,
+        });
+      }
+
+      // 🔴 THE VIEWER MUST CURRENTLY HOLD EVERY SCOPE THEY ARE WITHDRAWING — see the docblock for
+      // why accepting a non-held one was retracted, and for why this test comes THIRD.
+      //
+      // 🔴 `db: 'write'` — THE PRIMARY, for the same reason `grantScopes`' `alreadyGrantsSpend`
+      // check reads it: the write below goes to the primary, so deciding off the replica puts a
+      // viewer who consents and then immediately withdraws inside the replication window, where
+      // this check answers "you never granted that" about a scope they granted seconds ago.
+      //
+      // `getGrantedScopes` is the SHARED projection (`granted_scopes ∖ revoked_scopes`, empty for
+      // a non-null `revoked_at`), not a re-spelling of it — the same function the mint, the
+      // permissions surface and the OAuth mirror all read, so this refusal cannot disagree with
+      // what the page showed. A scope already in `revoked_scopes` is therefore not held, and
+      // re-revoking it is refused rather than being a silent no-op write.
+      //
+      // ⚠️ THIS READ IS P2022-TOLERANT AND THE SERVICE'S IS NOT, WHICH CHANGES WHICH REFUSAL A
+      // PRE-MIGRATION DATABASE PRODUCES. `readGrantRow` retries with a narrow select and answers
+      // `revokedScopes: []` where the service's read rethrows as `PRECONDITION_FAILED`
+      // (`CONSENT_REVOKE_UNAVAILABLE_MESSAGE`). So on such a database a HELD scope still gets the
+      // 412 — pinned by an arm in `blocks.router.revokeScopes.test.ts` — while a NOT-HELD one now
+      // gets this `BAD_REQUEST` instead. That is the more accurate answer of the two (the scope
+      // genuinely is not conveyed) and the unknown/exempt refusals already pre-empt the 412 the same
+      // way, so it is not new in kind. Named rather than left to be discovered. The degrade is also
+      // the only thing between a P2022 and an unhandled error here: there is no catch around this
+      // call, deliberately, because a masked failure would refuse a legitimate revoke silently.
+      //
+      // ⚠️ IT IS A SNAPSHOT, AND THE SERVICE RE-READS THE ROW. Another write by the same viewer
+      // between the two reads can make this decision stale — but only by one of their own
+      // actions, and the WRITE is still computed from the service's own fresher read, so the
+      // ledger cannot end up wrong. Not worth a transaction on a user-initiated mutation.
+      const held = await getLiveGrantedScopes({
+        userId: ctx.user!.id,
+        appBlockId: input.appBlockId,
+        db: 'write',
+      });
+      const notHeld = input.scopes.filter((s) => !held.has(s));
+      if (notHeld.length > 0) {
+        // ALL-OR-NOTHING, like the unknown and exempt refusals above: a partial write would
+        // leave the caller unable to say which half landed.
+        // 🔴 "do not CURRENTLY grant", NOT "have not granted" — AND THE DIFFERENCE IS A FALSE
+        // STATEMENT ABOUT THE VIEWER'S OWN HISTORY. This message renders VERBATIM to the viewer
+        // (a 400, so `client-safe-error.ts` does not rewrite it, and `ScopeRevokeFailureNotice`
+        // prints `failure.message`), and `notHeld` deliberately folds in the ALREADY-REVOKED case
+        // — `getGrantedScopes` subtracts `revoked_scopes`, which is what makes a double-submit a
+        // refusal rather than a no-op write that moves `revoked_scopes_at`. For that arm "you have
+        // not granted that permission" is exactly backwards: they granted it and withdrew it. The
+        // present-tense form is true of every arm this refusal covers — never granted, already
+        // revoked, and a whole-grant `revoked_at`. Reported by the intent lane.
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message:
+            `cannot revoke ${notHeld.join(', ')}: you do not currently grant ` +
+            `${notHeld.length === 1 ? 'that permission' : 'those permissions'} to this app, so ` +
+            `there is nothing to withdraw.`,
+        });
+      }
+
+      // POSTGRES FIRST, then the in-flight marker, then the OAuth teardown. The row is the
+      // authority — it governs every FUTURE mint, permanently — while the marker only closes
+      // the window on tokens already in flight and expires by itself within one token
+      // lifetime. So a failure after the row is written leaves the revoke DURABLE but not
+      // immediate, which is recoverable; the reverse order would leave a marker refusing a
+      // permission the ledger still grants, which self-heals into the permission coming back.
+      const result = await revokeScopesForUser({
+        userId: ctx.user!.id,
+        appBlockId: input.appBlockId,
+        scopes: input.scopes,
+      });
+
+      // ── THE IN-FLIGHT MARKER, THEN THE OAUTH MIRROR.
+      //
+      // ⚠️ THE COMMENT ABOVE `revokeScopesForUser` STILL SAID "POSTGRES FIRST, then the durable
+      // OAuth teardown, then Redis" — the round-2 order, which this block then changed. Corrected
+      // there; the real order is Postgres → Redis publish → teardown in a `finally`.
+      //
+      // 🔴 PUBLISH FIRST, TEARDOWN IN A `finally` — and the previous order put an UNTIMED
+      // EXTERNAL CALL IN FRONT OF THE MARKER. Moving the teardown before the publish did fix a
+      // real hole (a Redis failure threw past it, so the mirror was never touched), but
+      // `revokeOauthConsentForBlock` awaits `revokeCivitaiUserTokens`, an outbound orchestrator
+      // `DELETE` with NO timeout — so a slow orchestrator delayed the "immediate" half of the
+      // revoke for exactly as long as it was slow. That window is the one the 503 below
+      // apologises for. A `finally` gets both: the marker goes out first, and the teardown runs
+      // whether or not it succeeded.
+      //
+      // 🔴 THE ORDER *WITHIN* THE TEARDOWN IS ALSO LOAD-BEARING and lives in the callee: it
+      // deletes the Access/Refresh keys BEFORE the consent row, because a key with no consent row
+      // resolves a null `buzzLimit` — i.e. no cap — in `bearer-token.ts`.
+      let publishFailed = false;
+      try {
+        await ConsentRevocation.publish({
+          userId: ctx.user!.id,
+          appBlockId: input.appBlockId,
+          revokedScopes: result.revokedScopes,
+        });
+      } catch {
+        publishFailed = true;
+      } finally {
+        // 🔴 THE `OauthConsent` ROW IS A SECOND ENFORCEMENT SURFACE. It mirrors the grant into a
+        // bitmask the auth hub mints real OAuth access tokens against, and those tokens outlive
+        // this mutation. Deleting it — and the `Access`/`Refresh` keys alongside it — is what
+        // stops them.
+        //
+        // 🔴 GATED ON A MIRROR ACTUALLY EXISTING, NOT ON `manifest.auth` OR AN ENV FLAG, AND NOT
+        // UNCONDITIONAL EITHER. Three stale gates each let a live mirror row survive a revoke:
+        // today's `manifest.auth`, which a publisher push replaces without re-approval (the very
+        // reason this procedure applies no manifest ceiling); `APP_BLOCK_OAUTH_TOKENS_ENABLED`,
+        // which can be switched off after rows exist; and position after the publish. Dropping
+        // all gates closed those but overcorrected — the callee is NOT a no-op without a row (an
+        // earlier comment here claimed it was, and that was false): it does two primary
+        // `deleteMany`s plus `deleteAuthSubject` plus the awaited `revokeCivitaiUserTokens`,
+        // regardless. One cheap existence read gates all of it on the only condition that
+        // matters.
+        await (async () => {
+          // 🔴 THE `await import` IS INSIDE THE IIFE, so a chunk-load failure is caught by the
+          // `.catch` below. Outside it, an import rejection turned a SUCCESSFUL revoke into a
+          // generic 500 and — when the publish had failed — discarded the carefully-worded 503.
+          const { revokeOauthConsentForBlock } = await import(
+            '~/server/services/blocks/oauth-consent-sync.service'
+          );
+          // 🔴 `dbWrite` FOR THE GATE READS — AND THE REPLICA VERSION REINTRODUCED THE HOLE THIS
+          // GATE EXISTS TO CLOSE. The mirror is written on the PRIMARY by
+          // `syncOauthConsentFromGrant` at mint time, so a viewer who opens an `auth:"oauth"` app
+          // and withdraws a permission moments later lands inside replication lag: the gate reads
+          // `null`, the teardown is skipped, and the `OauthConsent` bitmask plus the hub's
+          // `Access`/`Refresh` keys SURVIVE the revoke. `grantScopes` makes this exact argument
+          // 230 lines above for the structurally identical decision ("Off the replica this
+          // decision lags the grant it is asking about").
+          //
+          // The app's `appId` comes from the read at the top of the procedure — no second lookup.
+          // 🔴 GATED ON **EITHER** ARTEFACT, NOT ONLY THE CONSENT ROW — because the callee deletes
+          // the api keys FIRST, deliberately (a key with no consent row resolves a null
+          // `buzzLimit`, i.e. NO CAP, in `bearer-token.ts`). So a teardown that dies between its
+          // two writes leaves "keys present, consent gone" = full scope, uncapped — and a gate
+          // that looked only at the consent row would then read `null` on every retry and never
+          // clean them. Checking both makes the teardown idempotent against its own partial
+          // failure.
+          const [mirror, key] = await Promise.all([
+            dbWrite.oauthConsent.findFirst({
+              where: { userId: ctx.user!.id, clientId: block.appId },
+              select: { id: true },
+            }),
+            dbWrite.apiKey.findFirst({
+              where: {
+                userId: ctx.user!.id,
+                clientId: block.appId,
+                type: { in: ['Access', 'Refresh'] },
+              },
+              select: { id: true },
+            }),
+          ]);
+          if (!mirror && !key) return;
+          await revokeOauthConsentForBlock({
+            userId: ctx.user!.id,
+            appBlockId: input.appBlockId,
+          });
+        })().catch(() => {
+          // Best-effort: the durable row is written and the marker has already gone out, so the
+          // block-token surface is closed either way. Failing the mutation here would tell the
+          // viewer nothing was recorded when the half that governs every future mint was.
+        });
+      }
+
+      // 🔴 PUBLISH FAILURES ARE SURFACED, NOT SWALLOWED — the opposite of the re-publish in
+      // `grantScopes`. This is the NARROWING direction: if the marker is not written, an
+      // already-minted token keeps the revoked scope for up to its remaining life (4h for a dev
+      // token), and the viewer has just been told the permission was removed. Telling them
+      // "recorded, but an in-flight session may keep it for a few minutes" is honest; a silent
+      // success is not.
+      //
+      // 🔴 `SERVICE_UNAVAILABLE` (503), NOT `INTERNAL_SERVER_ERROR`. `client-safe-error.ts`
+      // replaces the message of every `status >= 500 && status !== 503`, so under the 500 this
+      // first threw, the careful wording was discarded one layer below the test that asserted it
+      // and the viewer saw a generic "something went wrong (ref: …)". 503 is that formatter's own
+      // carve-out. Thrown AFTER the `finally`, so the teardown has already run.
+      //
+      // 🔴 `cause.consentRevokeRecorded` IS WHAT THE CLIENT BRANCHES ON, NOT THE 503 CODE. The
+      // `mapDbUnavailable` middleware in `src/server/trpc.ts` answers ANY unreachable-database error
+      // with a 503 — including one from the reads above, before anything was written. A client that
+      // read every 503 as "recorded" told the viewer "Permission removed" while the grant stayed
+      // live. `errorFormatter` lifts this flag onto `data.consentRevokeRecorded`, and only this
+      // throw sets it.
+      if (publishFailed) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: CONSENT_REVOKE_MARKER_DEGRADED_MESSAGE,
+          cause: { consentRevokeRecorded: true },
+        });
+      }
+
+      return {
+        ok: true,
+        // `revoked` is what THIS call newly suppressed; `revokedScopes` is the whole list.
+        // A client re-rendering a permissions row wants the second — echoing only the delta
+        // would make it re-fetch to know the row's real state.
+        revoked: result.revoked,
+        revokedScopes: result.revokedScopes,
+        grantedScopes: result.grantedScopes,
+        fullyRevoked: result.fullyRevoked,
+        budgetCleared: result.budgetCleared,
+      };
+    }),
+
+  /**
+   * CROSS-APP STORAGE IMPORTS — what an app reaches in other apps through `storage.imports`, for
+   * the consent modal (which names each source app and its collections) and the per-source
+   * revoke on the permissions surfaces. The approved manifest is the only input; `granted` is the
+   * VIEWER's own per-source grant.
+   */
+  getStorageImports: protectedProcedure
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .query(async ({ ctx, input }) => {
+      const block = await dbRead.appBlock.findUnique({
+        where: { id: input.appBlockId },
+        select: { status: true, manifest: true },
+      });
+      if (!block) throw throwNotFoundError('App block not found');
+      const { importGrantCovers, listStorageImportGrants, resolveDeclaredImports } = await import(
+        '~/server/services/apps/storage-import-grant.service'
+      );
+      const [imports, granted] = await Promise.all([
+        block.status === 'approved'
+          ? resolveDeclaredImports(block.manifest, { host: ctx.req?.headers?.host ?? '' })
+          : Promise.resolve([]),
+        listStorageImportGrants({
+          userId: ctx.user!.id,
+          consumerAppBlockId: input.appBlockId,
+        }),
+      ]);
+      return {
+        imports: imports.map((i) => ({
+          from: i.from,
+          sourceAppBlockId: i.source?.appBlockId ?? null,
+          sourceName: i.source?.name ?? null,
+          collections: i.collections,
+          access: i.access,
+          granted: i.source ? importGrantCovers(granted.get(i.source.appBlockId), i) : false,
+          hasGrant: i.source ? granted.has(i.source.appBlockId) : false,
+          // The source exists but this host may not show it (its rating): offered nowhere here.
+          unavailable: i.unavailable ?? null,
+        })),
+      };
+    }),
+
+  /**
+   * Withdraw the viewer's grant for ONE source app. Takes effect on the next storage request (the
+   * route reads the grant on every import call); the next token mint then withholds
+   * `apps:storage:import`, so the host offers the consent again. No status gate: narrowing is
+   * always allowed.
+   */
+  revokeStorageImport: protectedProcedure
+    .use(enforceAppBlocksFlag)
+    .input(
+      z.object({
+        appBlockId: z.string().min(1).max(64),
+        sourceAppBlockId: z.string().min(1).max(64),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
+      const { revokeStorageImportGrant } = await import(
+        '~/server/services/apps/storage-import-grant.service'
+      );
+      const revoked = await revokeStorageImportGrant({
+        userId: ctx.user!.id,
+        consumerAppBlockId: input.appBlockId,
+        sourceAppBlockId: input.sourceAppBlockId,
+      });
+      return { ok: true, revoked };
     }),
 
   /**
@@ -3307,24 +5536,15 @@ export const blocksRouter = router({
 
   /**
    * Marketplace listing — approved app blocks, optionally filtered by slot
-   * and/or a free-text query. Cursor-paginated. Public, ANON-CAPABLE (F-E E1):
-   * any viewer the appBlocks flag grants can browse the marketplace without a
-   * session; install requires auth (the Install CTA opens LoginModal for anon).
+   * and/or a free-text query. Cursor-paginated. LEGACY: backs only the retired
+   * `MarketplaceBody` (no importer); the store reads `appListings.listAvailable`.
    *
-   * GATING INVARIANT (E1) — this is anon-capable but stays DARK until launch:
-   *   - `enforceAppBlocksFlag` runs FIRST and evaluates `isAppBlocksEnabled`
-   *     with `ctx.user`. For a real anon / non-mod viewer the flag is the live
-   *     mod-segmented `app-blocks-enabled`, which can never match without a
-   *     moderator context → the middleware sets `_appBlocksDisabled` → we
-   *     return empty below. So removing the prior hardcoded `isModerator` gate
-   *     does NOT widen access today: the flag gate keeps it dark. The procedure
-   *     only starts serving real anon callers once the SEGMENT is widened at
-   *     launch (a deliberate, separate Flipt change). The earlier
-   *     `if (!ctx.user?.isModerator) return []` was a redundant Phase-2 belt on
-   *     top of the flag gate; it has to go for the segment-widen to actually
-   *     expose this to anon, but the flag gate is the real control.
+   * GATING: `enforceAppBlocksFlag` runs first (flag off → empty), THEN a
+   * moderator check (non-moderator → empty). The procedure was once designed to
+   * open to anon by widening the flag alone; that design is retired — see the
+   * 🔴 paragraph at the end of this block.
    *
-   * EXPOSURE / SECURITY (what an anon caller can fetch once the segment widens):
+   * EXPOSURE / SECURITY (what the moderator caller receives):
    *   - ONLY `status='approved'` rows (the service WHERE-clause filters
    *     pending/rejected/withdrawn apps out — never returned).
    *   - ONLY an explicit PUBLIC-FIELD ALLOWLIST projection of each row
@@ -3340,29 +5560,31 @@ export const blocksRouter = router({
    * Anon rate-limiting: keyed on IP for anon (ctx.user?.id ?? ctx.ip in the
    * rateLimit middleware), consistent with other public procedures. Mods/dev/
    * test are exempt by the middleware itself.
+   *
+   * 🔴 MODERATOR-ONLY, AND NOT BECAUSE OF THE FLAG. The service SQL reads `app_blocks`
+   * with no join to `app_listings`, so per-listing visibility (testers-only, private) is
+   * never applied. While `app-blocks-enabled` was cohort-segmented that was masked; once
+   * it widens to every user (civitai/flipt-state#263) a flag-only gate would let any
+   * caller, signed out included, enumerate testers-only and private apps. Nothing in the
+   * product calls this for a non-moderator any more: the store reads
+   * `appListings.listAvailable`, which does apply visibility. So a non-moderator gets the
+   * same empty answer a disabled flag gives. Teach it visibility before reopening it.
    */
   listAvailable: publicProcedure
     .use(enforceAppBlocksFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(listAvailableSchema)
     .query(async ({ ctx, input }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) {
         return { items: [], nextCursor: undefined };
       }
-      // PAGE-ONLY LAUNCH GATE: the public (non-mod) audience sees launch (page)
-      // apps only; moderators are grandfathered (see everything, incl. the
-      // mod-only model-slot apps like generate-from-model). Mod status comes
-      // from the server-stamped session `ctx.user?.isModerator` (cannot be
-      // spoofed client-side — same source as every other belt in this router).
+      // MODERATOR-ONLY (see the docblock): the SQL applies no listing visibility.
+      // Server-stamped session flag, never client-supplied.
+      if (ctx.user?.isModerator !== true) return { items: [], nextCursor: undefined };
+      // `launchOnly` = false: only moderators reach here, and they see every app.
       return BlockRegistry.listAvailable(
         input,
-        !ctx.user?.isModerator,
+        false,
         // NSFW-APP-RED-ONLY: hide mature (r/x) apps from the listing off .red.
         isRedCapableRequest(ctx)
       );
@@ -3402,13 +5624,7 @@ export const blocksRouter = router({
    */
   getAppDetail: publicProcedure
     .use(enforceAppBlocksFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(getAppDetailSchema)
     .query(async ({ ctx, input }) => {
       // Dark-flag fail-closed: while the appBlocks flag is off the middleware
@@ -3427,22 +5643,26 @@ export const blocksRouter = router({
         !ctx.user?.isModerator,
         // NSFW-APP-RED-ONLY: a mature (r/x) app's detail resolves to NOT_FOUND
         // off a red-capable host (mirrors the run-page SSR 404).
-        isRedCapableRequest(ctx)
+        isRedCapableRequest(ctx),
+        // …and on one, an r/x app the viewer's browsing level excludes is NOT_FOUND too.
+        getRequestBrowsingLevel(ctx)
       );
       if (!detail) throw throwNotFoundError('App block not found');
+      // LISTING-VISIBILITY GATE: a testers-only / private app the viewer may not see is
+      // indistinguishable from a missing one. See `appBlockDetailVisibleTo`.
+      if (!(await appBlockDetailVisibleTo(input.appBlockId, ctx.user))) {
+        throw throwNotFoundError('App block not found');
+      }
       return detail;
     }),
 
   /**
-   * Featured rail — the curated, approved staff-picks (F-E E4). Public,
-   * ANON-CAPABLE; backs the "Featured" rail above the marketplace grid.
+   * Featured rail — the curated, approved staff-picks (F-E E4). LEGACY: backs
+   * only the retired `MarketplaceBody` rail (no importer).
    *
-   * GATING INVARIANT (E4) — anon-capable but DARK until launch (same as E1/E2):
-   *   - `enforceAppBlocksFlag` runs FIRST. For a real anon / non-mod viewer the
-   *     mod-segmented `app-blocks-enabled` flag never matches → the middleware
-   *     marks `_appBlocksDisabled` → this query returns an EMPTY rail (the same
-   *     posture as `listAvailable` for a disabled flag; no data leaks). The rail
-   *     only serves real anon callers once the SEGMENT is widened at launch.
+   * GATING: `enforceAppBlocksFlag` runs first (flag off → empty rail), THEN a
+   * moderator check (non-moderator → empty rail), same as `listAvailable`. See
+   * the 🔴 paragraph at the end of this block.
    *
    * EXPOSURE / SECURITY — returns the SAME public `AvailableBlock` allowlist the
    * marketplace LISTING uses (no widening): the service hard-filters
@@ -3452,26 +5672,30 @@ export const blocksRouter = router({
    * per-user data.
    *
    * Anon rate-limiting: same posture as `listAvailable`.
+   *
+   * 🔴 MODERATOR-ONLY, AND NOT BECAUSE OF THE FLAG. The service SQL reads `app_blocks`
+   * with no join to `app_listings`, so per-listing visibility (testers-only, private) is
+   * never applied. While `app-blocks-enabled` was cohort-segmented that was masked; once
+   * it widens to every user (civitai/flipt-state#263) a flag-only gate would let any
+   * caller, signed out included, enumerate testers-only and private apps. Nothing in the
+   * product calls this for a non-moderator any more: the store reads
+   * `appListings.listAvailable`, which does apply visibility. So a non-moderator gets the
+   * same empty answer a disabled flag gives. Teach it visibility before reopening it.
    */
   getFeaturedBlocks: publicProcedure
     .use(enforceAppBlocksFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(getFeaturedBlocksSchema)
     .query(async ({ ctx, input }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) {
         return { items: [] };
       }
-      // PAGE-ONLY LAUNCH GATE: same public-vs-mod split as listAvailable — the
-      // non-mod featured rail carries launch (page) apps only; mods see all.
+      // MODERATOR-ONLY (see the docblock): the SQL applies no listing visibility.
+      if (ctx.user?.isModerator !== true) return { items: [] };
+      // `launchOnly` = false: only moderators reach here, and they see every app.
       const items = await BlockRegistry.getFeaturedBlocks(
         input.limit,
-        !ctx.user?.isModerator,
+        false,
         // NSFW-APP-RED-ONLY: hide mature (r/x) apps from the featured rail off .red.
         isRedCapableRequest(ctx)
       );
@@ -3676,6 +5900,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       // Resolve the appBlock once for both status check and manifest-driven
       // settings validation. Need the manifest + approvedScopes here.
       const block = await dbRead.appBlock.findUnique({
@@ -3690,10 +5915,9 @@ export const blocksRouter = router({
       // manifest (declares a page) since the slot isn't an input here.
       // Moderators are grandfathered; a non-mod is rejected for a MODEL-slot
       // app. It does NOT reject a non-mod for a page app — see the 🔴 note on
-      // assertLaunchAppForCaller, and note that nothing below applies a slot
-      // check either, so a page app CAN take a subscription row today. What
-      // keeps non-mods off this path is `enforceAppBlocksFlag` (mod-only), not
-      // this call.
+      // assertLaunchAppForCaller. A page-only app (no install slot) is refused
+      // by `BlockRegistry.upsertSubscription` itself, so no row is written for
+      // a stateless app whoever the caller is.
       assertLaunchAppForCaller(ctx, block.manifest);
       // Manifest-driven settings validation. The 4KB cap from the router-
       // level settingsSchema has already fired; this pass enforces the
@@ -3734,6 +5958,7 @@ export const blocksRouter = router({
     .use(enforceAppBlocksFlag)
     .input(z.object({ subscriptionId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App settings can't be changed while impersonating");
       await BlockRegistry.deleteSubscription({
         subscriptionId: input.subscriptionId,
         userId: ctx.user!.id,
@@ -3755,12 +5980,18 @@ export const blocksRouter = router({
    * it as interchangeable is the trap worth naming. They share the app-tag half; their viewer half
    * is the `block_workflows` read-model row, which binds per-APP-BLOCK rather than per-user. The
    * row is deliberately not used here — it is written best-effort and never written at all for
-   * `dev:live` tokens — and the id-prefix check is NOT a drop-in replacement for it there.
+   * `dev:live` tokens — and the id-prefix check is NOT a drop-in replacement for it there. (The
+   * one exception, `publishGenerationOutputs` for an ephemeral dev-tunnel token with no row,
+   * adds the per-INSTANCE tag to the id-prefix check precisely so it is not a widening; see
+   * that procedure.)
    *
    * OPTIONALLY A LONG POLL. With `waitSeconds`, the orchestrator holds the read
-   * open until the workflow reaches a terminal status instead of answering with
-   * whatever it is right now (its `?wait=` parameter; see
-   * `resolveBlockPollWaitSeconds` for the bound and why the DEFAULT is no hold).
+   * open until the workflow CHANGES — its status, or one of its steps (`?wait=` +
+   * `?until=change`) — instead of answering with whatever it is right now; see
+   * `resolveBlockPollWaitSeconds` for the bound and why the DEFAULT is no hold.
+   * It used to hold until a terminal status (`until=completion`, the
+   * orchestrator's default); returning on change is what keeps the snapshot's
+   * queue position, ETA and progress current while the block waits.
    * Omitted → byte-identical to the pre-existing request.
    *
    * 🔴 A 202 IS A NORMAL OUTCOME, NOT AN ERROR. When the hold elapses first the
@@ -3797,9 +6028,12 @@ export const blocksRouter = router({
    * `screenGeneratedText` memoizes a decided CONTENT verdict for 5 minutes but
    * deliberately does NOT memoize an operational fault (scanner error, timeout,
    * label drift, per-label error), so during such a fault the same text is
-   * re-scanned once per poll. A long poll REDUCES the poll rate — ~1 per 15s
-   * instead of ~1 per 2s — so it shrinks that blast radius by the same factor
-   * rather than enlarging it. The trade it makes is the other way round: a held
+   * re-scanned once per poll. A long poll REDUCES the poll rate below the ~1 per
+   * 2s short poll while a workflow is quiet — up to ~1 per 15s — so it shrinks
+   * that blast radius rather than enlarging it. ⚠️ Since the hold returns on
+   * CHANGE, a workflow whose step emits frequent job events can be read more
+   * often than that, up to whatever the event rate is; the `:poll:` bucket is
+   * the ceiling, not the hold. The trade it makes is the other way round: a held
    * request occupies an in-flight request slot for its whole duration, so
    * concurrent in-flight polls rise even as total polls fall. That is why the
    * hold is opt-in and capped, and why the SDK only requests it from a
@@ -3813,19 +6047,13 @@ export const blocksRouter = router({
       z.object({
         blockToken: z.string().min(1),
         workflowId: z.string().min(1).max(64),
-        /**
-         * Orchestrator-side hold, in SECONDS. Untrusted (it comes from a block
-         * via the host) — bounded here by the wire schema AND clamped again by
-         * `resolveBlockPollWaitSeconds`, which owns the real ceiling. The zod
-         * `.max()` is deliberately the LOOSER of the two: it rejects nonsense,
-         * the resolver decides policy, and the policy lives in one place.
-         */
-        waitSeconds: z.number().int().min(0).max(60).optional(),
+        /** Orchestrator-side hold, in SECONDS. Untrusted; `resolveBlockPollWaitSeconds` owns the policy. */
+        waitSeconds: blockPollWaitSecondsInput,
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitDelegate: true });
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       const userId = parseSubjectUserId(claims.sub);
@@ -3858,23 +6086,30 @@ export const blocksRouter = router({
       // should get. Fail-open on a redis incident.
       const pollRate = await checkBlockPollRateLimit(claims.blockInstanceId, userId);
       if (!pollRate.allowed) {
-        recordBlockBridgeRateLimitRefusal('pollWorkflow', 'poll');
-        // 🔴 IT RETURNS A NON-TERMINAL SNAPSHOT. IT DOES NOT THROW, AND THAT IS THE
-        // WHOLE DESIGN — A THROWN 429 HERE DESTROYS A PAID GENERATION.
+        recordBridgeRateLimitRefusal(
+          'pollWorkflow',
+          'poll',
+          claims,
+          pollRate.retryAfterSeconds,
+          200
+        );
+        // 🔴 IT RETURNS A NON-TERMINAL SNAPSHOT. IT DOES NOT THROW.
         //
-        // Both hosts wrap this mutation in `try { … } catch (err) { send(
-        // 'WORKFLOW_STATUS', { snapshot: failureSnapshot(err) }) }`
-        // (`components/AppBlocks/PageBlockHost.tsx`,
-        // `components/AppBlocks/IframeHost.tsx`), and `failureSnapshot` returns
-        // `status: 'failed'` — which is in the SDK's TERMINAL set. So ANY throw from
-        // this procedure reaches the block as a finished, failed workflow and its
-        // watch loop STOPS. Applied to a rate limit that means: the viewer's Buzz is
-        // already spent, the orchestrator is still working, and one refused poll
-        // makes the block render the generation as failed and stop looking. Nothing
-        // then refunds it — `reverseBlockAuthorFee` and `settleCustomComfySpend` fire
-        // only on an OBSERVED terminal status, and after the loop stops there is no
-        // observer. A limiter that converts load into lost paid work is worse than no
-        // limiter, which is exactly the asymmetry this card was told to respect.
+        // What a throw from this procedure does depends on its code. The hosts reply
+        // via `pollFailureSnapshot` (`components/AppBlocks/failureSnapshot.ts`): no
+        // tRPC code, a 5xx-class code, TIMEOUT, TOO_MANY_REQUESTS or
+        // CLIENT_CLOSED_REQUEST reaches the block as `processing` and it polls again;
+        // any other code reaches it as `failed`, which is TERMINAL for its watch loop.
+        // So with the current hosts a thrown TOO_MANY_REQUESTS would no longer end the
+        // loop. Returning still matters for two callers that do not go through them:
+        //   - a host bundle loaded before that change, still open in a browser after
+        //     this server deploys, turns ANY throw into `failed`;
+        //   - the REST twin (`/api/v1/blocks/workflows/poll`) would answer a 429
+        //     instead of a 200 non-terminal snapshot.
+        // For either, a refused poll would make the block render a paid, still-running
+        // generation as failed and stop looking. Nothing then refunds it —
+        // `reverseBlockAuthorFee` and `settleCustomComfySpend` fire only on an
+        // OBSERVED terminal status, and after the loop stops there is no observer.
         //
         // SHED THE WORK, NOT THE REQUEST. Returning here still skips everything the
         // bucket exists to bound — the orchestrator token fetch, the held GET, the
@@ -3896,7 +6131,10 @@ export const blocksRouter = router({
         // not fetch. `workflowId` echoes the caller's own id because the SDK's
         // inbound validator DROPS a snapshot with an empty one (see
         // `components/AppBlocks/failureSnapshot.ts`), which would hang the block to
-        // its 120s transport timeout instead of letting it re-poll.
+        // its 120s transport timeout instead of letting it re-poll. `throttled: true`
+        // is what tells the block so: without it this reply is indistinguishable from
+        // a real non-terminal snapshot, and the block's queue/ETA/progress display
+        // would blank on every shed poll. A real snapshot never carries it.
         //
         // ⚠️ STATED COST: while a viewer is over this ceiling, a workflow that has
         // ALREADY gone terminal has its settle and its fee reversal DEFERRED, because
@@ -3907,20 +6145,50 @@ export const blocksRouter = router({
           snapshot: {
             workflowId: input.workflowId,
             status: 'processing' as const,
+            // Not an observation: a block keeps its previous snapshot's values.
+            throttled: true as const,
+            // The meta a thrown refusal by this limit would carry, so the block can wait it out.
+            rateLimit: appRateLimitMeta('apps.poll', pollRate.retryAfterSeconds),
           },
         };
       }
       // VIEWER SCOPE, before any orchestrator call: the id must name this viewer as its owner.
       assertBlockWorkflowMintedForViewer({ workflowId: input.workflowId, userId });
       const token = await getOrchestratorToken(userId, ctx);
-      const waitSeconds = resolveBlockPollWaitSeconds(input.waitSeconds);
-      const workflow = await getWorkflow({
-        token,
-        path: { workflowId: input.workflowId },
-        // `undefined` when there is no hold, so the request is byte-identical
-        // to the pre-long-poll one rather than carrying a `?wait=0`.
-        ...(waitSeconds !== undefined ? { query: { wait: waitSeconds } } : {}),
-      });
+      const requestedWait = resolveBlockPollWaitSeconds(input.waitSeconds);
+      const releaseHoldSlot =
+        requestedWait !== undefined
+          ? await acquireBlockPollHoldSlot(
+              claims.blockInstanceId,
+              userId,
+              MAX_BLOCK_POLL_CONCURRENT_HOLDS
+            )
+          : null;
+      const waitSeconds = releaseHoldSlot ? requestedWait : undefined;
+      let workflow: Awaited<ReturnType<typeof getWorkflow>>;
+      try {
+        workflow = await getWorkflow({
+          token,
+          path: { workflowId: input.workflowId },
+          // `undefined` when there is no hold, so the request is byte-identical
+          // to the pre-long-poll one rather than carrying a `?wait=0`.
+          //
+          // `until: 'change'`: a held read returns as soon as the workflow or one
+          // of its steps moves (a status change, or a job event while a step is
+          // processing — which is what refreshes its progress), not only at
+          // completion, so the block's queue position / ETA / progress is fresh
+          // instead of up to a whole hold stale. A workflow that is already
+          // terminal is answered at once either way (the orchestrator skips the
+          // hold for a final status). Sent only with a hold: without `wait` it
+          // means nothing. More round trips per running workflow, bounded by the
+          // `:poll:` bucket above and the hold-slot cap.
+          ...(waitSeconds !== undefined
+            ? { query: { wait: waitSeconds, until: 'change' as const } }
+            : {}),
+        });
+      } finally {
+        await releaseHoldSlot?.();
+      }
       // APP SCOPE — the orchestrator's own record must agree this is the calling app's workflow.
       // It runs here, on the fetched record, because the tag lives on the record; it is still
       // ahead of every line below that publishes anything derived from it back to the block.
@@ -3948,7 +6216,7 @@ export const blocksRouter = router({
       // carries no text field and its `images` are posture-gated, so a text step
       // contributes nothing — not even a url), not this sentence.
       const snapshot = await attachModeratedStepTextOutputs(
-        snapshotFromWorkflow(workflow),
+        snapshotFromWorkflow(workflow, await resolveBlockOutputView(claims)),
         workflow,
         {
           userId,
@@ -3974,15 +6242,28 @@ export const blocksRouter = router({
       // read-model write failure must NEVER fail the poll (its contract is to
       // return the snapshot). `updateBlockWorkflowStatus` is an indexed UPDATE
       // that no-ops (0 rows) when the row was never recorded (dev:live tokens).
-      if (TERMINAL_BLOCK_WORKFLOW_STATUSES.has(snapshot.status)) {
+      //
+      // The write is TRANSITION-ONLY (1 only when the row's status changed), and
+      // that 1 is what makes the succeeded-without-media counter once-per-
+      // workflow: this branch runs on EVERY poll of a finished workflow.
+      //
+      // Keyed on the workflow's REAL status, not `snapshot.status`: the app is told
+      // `processing` while an output waits for its rating (`appWorkflowStatus`), and
+      // the read model, the counter and settle must not wait on that.
+      const finishedStatus = orchestratorBlockStatus(workflow);
+      if (TERMINAL_BLOCK_WORKFLOW_STATUSES.has(finishedStatus)) {
         try {
           const { updateBlockWorkflowStatus } = await import(
             '~/server/services/blocks/block-workflows.service'
           );
-          await updateBlockWorkflowStatus({
+          const transitioned = await updateBlockWorkflowStatus({
             workflowId: input.workflowId,
-            status: snapshot.status,
+            status: finishedStatus,
           });
+          if (transitioned === 1) {
+            const noMedia = classifySucceededWithoutMedia(workflow, { status: finishedStatus });
+            if (noMedia) recordSucceededWithoutMedia(noMedia.stepType, noMedia.reason);
+          }
         } catch {
           /* best-effort: a read-model write failure never breaks the poll */
         }
@@ -4059,7 +6340,7 @@ export const blocksRouter = router({
     )
     .query(async ({ input }) => {
       const claims = await authorizeBlockBridgeToken(input.blockToken);
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       const userId = parseSubjectUserId(claims.sub);
@@ -4137,7 +6418,7 @@ export const blocksRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const claims = await authorizeBlockBridgeToken(input.blockToken);
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       const userId = parseSubjectUserId(claims.sub);
@@ -4167,7 +6448,13 @@ export const blocksRouter = router({
       // does not guarantee a ceiling.
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
-        recordBlockBridgeRateLimitRefusal('cancelWorkflow', 'catalog');
+        recordBridgeRateLimitRefusal(
+          'cancelWorkflow',
+          'catalog',
+          claims,
+          rate.retryAfterSeconds,
+          200
+        );
         // 🔴 IT RETURNS A NON-TERMINAL SNAPSHOT, FOR EXACTLY THE REASON `pollWorkflow`
         // DOES — AND THIS SITE IS WHERE THAT INSIGHT WAS NEARLY MISSED. An earlier
         // revision of this change threw `TOO_MANY_REQUESTS` here while carefully
@@ -4196,6 +6483,10 @@ export const blocksRouter = router({
           snapshot: {
             workflowId: input.workflowId,
             status: 'processing' as const,
+            // Not an observation: a block keeps its previous snapshot's values.
+            throttled: true as const,
+            // The meta a thrown refusal by this limit would carry, so the block can wait it out.
+            rateLimit: appRateLimitMeta('apps.catalog', rate.retryAfterSeconds),
           },
         };
       }
@@ -4212,7 +6503,7 @@ export const blocksRouter = router({
       // returns a snapshot of whatever the orchestrator had produced, so it is a
       // real text-publishing surface and not a formality.
       const snapshot = await attachModeratedStepTextOutputs(
-        snapshotFromWorkflow(workflow),
+        snapshotFromWorkflow(workflow, await resolveBlockOutputView(claims)),
         workflow,
         {
           userId,
@@ -4324,7 +6615,7 @@ export const blocksRouter = router({
       const claims = await authorizeBlockBridgeToken(input.blockToken);
       // Same trust boundary as submit: an app authorized to spend the viewer's
       // Buzz on generation can read the subqueue of gens it produced.
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       const userId = parseSubjectUserId(claims.sub);
@@ -4341,10 +6632,13 @@ export const blocksRouter = router({
       // redis incident (same posture as the buzz self-read bridges).
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal(
+          'queryAppWorkflows',
+          'catalog',
+          claims,
+          rate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       const token = await getOrchestratorToken(userId, ctx);
       // HOST-FORCED per-app tag — the ONLY tag passed (the input has no `tags`
@@ -4387,8 +6681,9 @@ export const blocksRouter = router({
       // would mean up to 50 inline xGuard scans on a rate-limited read path.
       // If `AppWorkflow` ever GAINS a text field, wrapping stops being optional
       // and the per-page fan-out has to be solved, not skipped.
+      const outputView = await resolveBlockOutputView(claims);
       return {
-        workflows: items.map(projectAppWorkflow),
+        workflows: items.map((item) => projectAppWorkflow(item, outputView)),
         cursor: nextCursor ?? null,
       };
     }),
@@ -4424,7 +6719,7 @@ export const blocksRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const claims = await authorizeBlockBridgeToken(input.blockToken);
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       const userId = parseSubjectUserId(claims.sub);
@@ -4447,10 +6742,13 @@ export const blocksRouter = router({
       // on a redis incident (matches the buzz self-read bridges / query proc).
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal(
+          'cancelAppWorkflow',
+          'catalog',
+          claims,
+          rate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       // GUARD (a): the durable user+app-block-bound ownership proof. Bound
       // entirely from the verified token — a block can only ever authorize a
@@ -4478,7 +6776,7 @@ export const blocksRouter = router({
       // Both guards passed — cancel, then re-read + project the terminal state.
       await cancelWorkflow({ workflowId: input.workflowId, token });
       const canceled = await getWorkflow({ token, path: { workflowId: input.workflowId } });
-      const canceledWorkflow = projectAppWorkflow(canceled);
+      const canceledWorkflow = projectAppWorkflow(canceled, await resolveBlockOutputView(claims));
       // 🔴 THE AUTHOR FEE FOLLOWS THE GENERATION — the THIRD observer, and the one
       // slice 2b originally missed. This procedure issues a real orchestrator
       // cancel (the sibling `blocks.cancelWorkflow` above does the same thing for
@@ -4516,11 +6814,17 @@ export const blocksRouter = router({
   /**
    * PUBLISH selected outputs of ONE of the calling app's OWN workflows as bare,
    * REAL-SCANNED public `Image` rows — the write half of the Model-Benchmarking
-   * shared-grid seam. FAIL-CLOSED, and identical gate order to
-   * queryAppWorkflows/cancelAppWorkflow up to the ownership guard.
+   * shared-grid seam. FAIL-CLOSED, and the same gate order as
+   * queryAppWorkflows/cancelAppWorkflow up to the ownership guard, plus one gate
+   * those two do not carry: the request must arrive with the viewer's signed-in
+   * session (`protectedProcedure`, API-key and OAuth-token requests refused), and
+   * the token's subject must be that session's user. That comparison runs right
+   * after the non-anon subject check, before any flag read, rate bucket or
+   * orchestrator call.
    *
-   * The block sends `workflowId` + optional `imageIndexes` (indexes into the same
-   * ordered `images` array queryAppWorkflows exposes) — NEVER urls: the HOST
+   * The block sends `workflowId` + optional `imageIndexes` (POSITIONS in the
+   * `outputs` list queryAppWorkflows exposes; a restricted position is refused) —
+   * NEVER urls: the HOST
    * resolves the orchestrator urls SERVER-SIDE from the ownership-verified
    * workflow, fetches + re-uploads each selected output to civitai storage, and
    * creates each `Image` with DEFAULT ingestion (real NSFW scan; NO skipIngestion)
@@ -4533,16 +6837,21 @@ export const blocksRouter = router({
    * (userId-from-token, appBlockId-from-token, workflowId) binding the
    * orchestrator lacks; (b) the orchestrator's own record must carry the
    * `app-block:<appId>` tag. Either fails → FORBIDDEN, nothing is published.
+   * An ephemeral dev-tunnel token never gets a row (the FK rejects its synthetic
+   * app id), so when the row is absent that token class (only that class) proves
+   * (a) instead from the viewer-minted workflow id plus the server-stamped
+   * per-instance tag — see the comment at guard (a).
    *
    * MUTATION for the bearer-token-in-URL reason (see queryAppWorkflows).
    */
-  publishGenerationOutputs: publicProcedure
+  publishGenerationOutputs: protectedProcedure
+    .meta({ blockApiKeys: true })
     .input(
       z.object({
         blockToken: z.string().min(1),
         workflowId: z.string().min(1).max(64),
-        // Indexes into the workflow's available outputs (the same ordering
-        // queryAppWorkflows returns). Absent ⇒ publish ALL available outputs.
+        // Positions in the workflow's `outputs` (as queryAppWorkflows returns them).
+        // Absent ⇒ publish every available output that is not restricted.
         imageIndexes: z.number().int().nonnegative().array().max(50).optional(),
         // Advisory label (reserved; bare Image rows carry no title today).
         title: z.string().max(255).optional(),
@@ -4552,7 +6861,7 @@ export const blocksRouter = router({
       const claims = await authorizeBlockBridgeToken(input.blockToken);
       // Same trust boundary as submit/query: an app authorized to spend the
       // viewer's Buzz on generation can publish the outputs it produced.
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       const userId = parseSubjectUserId(claims.sub);
@@ -4562,6 +6871,7 @@ export const blocksRouter = router({
           message: 'publishing requires an authenticated viewer',
         });
       }
+      assertBlockSubjectIsSessionUser(userId, ctx.user.id);
       await assertAppBlocksEnabledForTokenUser(userId);
       // Publish has its OWN (image-weighted) bucket — separate from the catalog
       // read bucket. Charge a base token per call up front (bounds call frequency
@@ -4569,10 +6879,13 @@ export const blocksRouter = router({
       // the selection is known, BEFORE the heavy fetch/upload/scan loop.
       const rate = await checkBlockPublishRateLimit(claims.blockInstanceId, 1);
       if (!rate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal(
+          'publishGenerationOutputs',
+          'publish',
+          claims,
+          rate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.publish', rate.retryAfterSeconds);
       }
       // GUARD (a): durable user+app-bound ownership proof — fail-closed.
       const { blockWorkflowOwnedByAppUser } = await import(
@@ -4583,17 +6896,39 @@ export const blocksRouter = router({
         appBlockId: claims.appBlockId,
         workflowId: input.workflowId,
       });
-      if (!owned) {
+      // EPHEMERAL DEV-TUNNEL STAND-IN for the row. The row's `app_block_id` FK to `app_blocks`
+      // cannot hold a synthetic `ephemeral-<slug>` id (and most submit sites also skip the write
+      // for `claims.dev === true` — not all: the post-paid customComfy arm does not), so for a
+      // dev-tunnel / App Assistant preview app on an ephemeral id the row can never exist, and
+      // guard (a) refused every publish — after the viewer had accepted the consent dialog.
+      // For THAT token class only (`isEphemeralDevTunnelToken` — not every dev token; see its
+      // docblock for the moderator review token it excludes) and only with NO
+      // row, the same (viewer, app block, workflow) binding is proven from facts no block can
+      // write: the orchestrator-minted id names the viewer (checked HERE, before any upstream
+      // read), and the orchestrator record carries the server-stamped app tag (guard b) AND the
+      // calling token's per-instance tag (below). Every other token keeps the row as its only
+      // proof, exactly as before.
+      const devTokenProof = !owned && isEphemeralDevTunnelToken(claims);
+      if (!owned && !devTokenProof) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'workflow is not in this app subqueue' });
+      }
+      if (devTokenProof) {
+        assertBlockWorkflowMintedForViewer({ workflowId: input.workflowId, userId });
       }
       const token = await getOrchestratorToken(userId, ctx);
       // GUARD (b): re-read + assert the orchestrator's own app-tag (defense in depth).
       const workflow = await getWorkflow({ token, path: { workflowId: input.workflowId } });
       assertBlockWorkflowTaggedForApp({ tags: workflow.tags, appId: claims.appId });
+      if (devTokenProof) {
+        assertBlockWorkflowTaggedForInstance({
+          tags: workflow.tags,
+          blockInstanceId: claims.blockInstanceId,
+        });
+      }
 
-      // The SAME ordered projection queryAppWorkflows hands the block — so the
-      // block's `imageIndexes` line up exactly with what it saw. Only `available`
-      // outputs with a non-null url are present (dead/pending blobs are dropped).
+      // The SAME output positions queryAppWorkflows hands the block as `outputs` — so
+      // the block's `imageIndexes` name exactly the output it saw. Only `available`
+      // outputs with a non-null url have a position (dead/pending blobs are dropped).
       //
       // 🔴 UNWRAPPED BY `attachModeratedStepTextOutputs`, and this is the
       // HIGHEST-CONSEQUENCE of the three unwrapped `projectAppWorkflow`
@@ -4614,23 +6949,58 @@ export const blocksRouter = router({
       // `'textOutput'` step contributes NO url here to be ingested. If that gate
       // ever loosens, THIS is the call site that turns a smuggled string into
       // published content.
-      const outputs = projectAppWorkflow(workflow).images;
-      if (outputs.length === 0) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'workflow has no available outputs to publish',
-        });
+      //
+      // 🔴 THE INDEX SPACE IS THE STABLE OUTPUT POSITIONS (`AppWorkflow.outputs`),
+      // restricted outputs included, so an index never moves when a rating lands
+      // late. A NAMED restricted position is refused before anything is fetched —
+      // never replaced by the next output. An omitted `imageIndexes` means every
+      // available output that is not restricted.
+      // No mint: publish fetches each position's media itself.
+      const { positions } = projectAppWorkflowWithPositions(workflow, {
+        ...(await resolveBlockOutputRules(claims)),
+        mint: null,
+      });
+      const shape = (idx: number) => {
+        const output = positions[idx]?.output;
+        if (!output) return 'missing';
+        if ('restricted' in output) return 'restricted';
+        if ('pending' in output) return 'pending';
+        if ('blocked' in output) return 'blocked';
+        return 'usable';
+      };
+      const refuse = (message: string): never => {
+        throw new TRPCError({ code: 'BAD_REQUEST', message });
+      };
+      const publishable = positions.map((_, i) => i).filter((i) => shape(i) === 'usable');
+      if (input.imageIndexes === undefined) {
+        // "Every available output" is not knowable while one is still being rated.
+        const pending = positions.findIndex((_, i) => shape(i) === 'pending');
+        if (pending !== -1) refuse(pendingOutputMessage(pending));
+      }
+      if (
+        positions.length === 0 ||
+        (input.imageIndexes === undefined && publishable.length === 0)
+      ) {
+        refuse('workflow has no available outputs to publish');
+      }
+      // A NAMED position that is not usable is refused before anything is fetched —
+      // never skipped past to the next output.
+      for (const idx of input.imageIndexes ?? []) {
+        const kind = shape(idx);
+        if (kind === 'restricted') refuse(restrictedOutputMessage(idx));
+        if (kind === 'pending') refuse(pendingOutputMessage(idx));
+        if (kind === 'blocked') refuse(`output ${idx} is not available`);
       }
       // Resolve the selection: given indexes (validated in-range) or all outputs.
       // Dedupe + cap so a block can't drive an unbounded fetch/upload fan-out.
       const PUBLISH_MAX_IMAGES = 20;
-      const rawIndexes = input.imageIndexes ?? outputs.map((_, i) => i);
-      const selected: typeof outputs = [];
+      const rawIndexes = input.imageIndexes ?? publishable;
+      const selected: Array<(typeof positions)[number]['image']> = [];
       const seenIdx = new Set<number>();
       for (const idx of rawIndexes) {
-        if (idx < 0 || idx >= outputs.length || seenIdx.has(idx)) continue;
+        if (idx < 0 || idx >= positions.length || seenIdx.has(idx)) continue;
         seenIdx.add(idx);
-        selected.push(outputs[idx]);
+        selected.push(positions[idx].image);
         if (selected.length >= PUBLISH_MAX_IMAGES) break;
       }
       if (selected.length === 0) {
@@ -4648,10 +7018,13 @@ export const blocksRouter = router({
           selected.length - 1
         );
         if (!imageRate.allowed) {
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: 'Rate limit exceeded, please retry shortly.',
-          });
+          recordBridgeRateLimitRefusal(
+            'publishGenerationOutputs',
+            'publish',
+            claims,
+            imageRate.retryAfterSeconds
+          );
+          throwAppRateLimited('apps.publish', imageRate.retryAfterSeconds);
         }
       }
 
@@ -4685,6 +7058,314 @@ export const blocksRouter = router({
     }),
 
   /**
+   * `OPEN_IMAGE_UPLOAD { bytes }`: persist an app's own uploaded image exactly as
+   * `blockImageUpload.persist` does, except the row is stamped `blockUploadedAppId` = the verified
+   * token appId, which lets this app post it as a `{ kind: 'published' }` source.
+   *
+   * Gated as a post, because posting is the only thing the stamp unlocks: the shared post
+   * preamble (`posts:write:self`, subject = session user, runtime flag, subject hydration,
+   * post-creation flag) and page tokens only. Then the upload's ONE rate-limit charge,
+   * BEFORE the persist, so a refusal creates no Image row and starts no scan. The bytes
+   * are already in the store by then; a refused upload leaves that object unreferenced, as a
+   * picked upload refused at `blockImageUpload.persist` does.
+   *
+   * RATE LIMIT: one app-wide upload bucket, keyed on `appId`, which bounds the app across all
+   * of its viewers and installs. NOT the per-install publish bucket: a page app's install id is
+   * shared by every viewer, so charging it would let one viewer's uploads use up the allowance
+   * `publishGenerationOutputs` and post creation draw on for everyone.
+   *
+   * No per-viewer upload bucket, deliberately. The 60/h per-user `rateLimit` below is strictly
+   * tighter than any 60-per-300-s viewer bucket for every prod non-moderator, and the host's
+   * 8-per-60-s bytes window (`imageUploadBytes.ts`) holds a single-page moderator to 40 per
+   * 300 s. Accepted cost: a moderator calling this procedure directly, or with many pages
+   * open, is bounded only by the app-wide bucket (600 per 300 s).
+   *
+   * ⚠️ The 60/h `rateLimit` below does NOT bind every caller: the middleware skips moderators
+   * (the current flag audience) and dev/test/preview envs. For them the binding server bound is
+   * the app-wide upload bucket, plus the host's 8-per-60-s window per page.
+   */
+  persistAppUploadImage: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(rateLimit(usageLimits('apps.image-uploads')))
+    .input(
+      persistBlockUploadImageSchema
+        .pick({ url: true, name: true })
+        .extend({ blockToken: z.string().min(1) })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { claims, userId } = await authorizeBlockPostRequest(
+        input.blockToken,
+        'upload',
+        ctx.user.id
+      );
+      if (!isPageToken(claims)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'image byte uploads are available to page apps only',
+        });
+      }
+      const rate = await checkBlockUploadAppRateLimit(claims.appId);
+      if (!rate.allowed) {
+        recordBridgeRateLimitRefusal(
+          'persistAppUploadImage',
+          'upload-app',
+          claims,
+          rate.retryAfterSeconds
+        );
+        throwAppRateLimited(
+          'apps.upload-app',
+          rate.retryAfterSeconds,
+          'This app is handling too many uploads right now, please retry shortly.'
+        );
+      }
+      const { persistBlockUploadImage } = await import(
+        '~/server/services/blocks/block-image-upload.service'
+      );
+      return persistBlockUploadImage({
+        input: { url: input.url, name: input.name },
+        userId,
+        uploadedByAppId: claims.appId,
+      });
+    }),
+
+  /**
+   * `PERSIST_GENERATION_SOURCE { workflowId, imageIndex }`: keep ONE of the app's own finished
+   * workflow outputs as a PRIVATE, scanned generation source and return it in the
+   * `{ url, width, height }` shape a workflow's source image takes, plus `imageId` and `ready`.
+   * See `block-generation-source.service.ts`.
+   *
+   * No host dialog, because nothing is shared: the row is the viewer's, has no post, and carries
+   * `blockGenerationSourceAppId`, which no shared-grid, post or attribution read accepts.
+   *
+   * GATES. The token checks match `publishGenerationOutputs`'s first three (`ai:write:budgeted`,
+   * subject = session user, the runtime flag). Two things differ from publish, on purpose:
+   *   - NO per-install publish bucket (below);
+   *   - NO dev-token stand-in for the `block_workflows` row. Ownership is
+   *     `resolveOwnedWorkflowOutputs` (row + app tag + finished workflow), which has no
+   *     ephemeral dev-tunnel branch, so an App Assistant preview with no row is refused.
+   *
+   * BOUNDS, in order, all keyed on the token subject:
+   *   1. the per-user 60/h `rateLimit` middleware. It skips moderators (the current flag
+   *      audience) and dev, test and preview, so it is not the binding bound for them;
+   *   2. `withInFlightLimit`: at most 2 calls in flight per user, so a burst cannot hold many
+   *      30 s scan waits. Checked before the bucket, so a call it refuses spends nothing;
+   *   3. `checkBlockGenerationSourceUserRateLimit`: 60 per hour with NO exemption.
+   * NOT the per-install publish bucket: a page app's install id is shared by every viewer. A
+   * repeat call for an output already kept returns that row and writes nothing.
+   *
+   * MUTATION for the bearer-token-in-URL reason (see queryAppWorkflows).
+   */
+  persistGenerationSource: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(rateLimit(usageLimits('apps.generation-source-saves')))
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        workflowId: z.string().min(1).max(64),
+        imageIndex: z.number().int().nonnegative(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
+      }
+      const userId = parseSubjectUserId(claims.sub);
+      if (userId == null) {
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: 'saving a generation source requires an authenticated viewer',
+        });
+      }
+      assertBlockSubjectIsSessionUser(userId, ctx.user.id);
+      return persistGenerationSourceForToken(claims, userId, input, ctx);
+    }),
+
+  /**
+   * A generation source the viewer PICKED (`OPEN_IMAGE_UPLOAD { purpose: 'generationSource' }`,
+   * or a single `OPEN_MEDIA_UPLOAD` image), already uploaded by the host as a consumer blob, kept
+   * as a PRIVATE, scanned row and returned as `persistGenerationSource` returns one. The host calls
+   * it while `app-block-source-scanned-rows` is on (`blockImageUpload.
+   * generationSourceUsesScannedRows`): the gate then refuses the blob, and accepts this row once it
+   * is scanned. It also calls it when that query FAILS, so a FORBIDDEN here can be a host that
+   * could not read the flag, not a misbehaving one (`toGenerationSource`). See `persistUploadedGenerationSource` in `block-generation-source.service.ts`.
+   *
+   * GATES: `persistGenerationSource`'s preamble: `ai:write:budgeted`, subject = session user, the
+   * runtime flag. Then `app-block-source-scanned-rows` must be on for the token's app (FORBIDDEN
+   * otherwise), read as the generation gate reads it (`appUsesScannedSourceRows`). Identity comes
+   * from the token, never the body; the url is the only thing the caller supplies, and the service
+   * accepts only a consumer blob on a trusted orchestrator host.
+   *
+   * BOUNDS: the per-user 60/h `rateLimit` (keyed on this path), then
+   * `withUploadedGenerationSourceBounds`: an in-flight pool and an hourly bucket of its own, the
+   * same sizes as `persistGenerationSource`'s and not shared with it.
+   */
+  persistUploadedGenerationSource: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(rateLimit(usageLimits('apps.generation-source-saves')))
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        url: z.string().min(1).max(2048),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
+      }
+      const userId = parseSubjectUserId(claims.sub);
+      if (userId == null) {
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: 'saving a generation source requires an authenticated viewer',
+        });
+      }
+      assertBlockSubjectIsSessionUser(userId, ctx.user.id);
+      await assertAppBlocksEnabledForTokenUser(userId);
+      // Only while the gate refuses this app's blobs: the gate's own read, for the token's app.
+      if (!(await appUsesScannedSourceRows(claims.appBlockId))) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'picked generation sources are not enabled',
+        });
+      }
+      return withUploadedGenerationSourceBounds(claims, userId, async () => {
+        const { persistUploadedGenerationSource } = await import(
+          '~/server/services/blocks/block-generation-source.service'
+        );
+        return persistUploadedGenerationSource({
+          userId,
+          appId: claims.appId,
+          appBlockId: claims.appBlockId,
+          url: input.url,
+        });
+      });
+    }),
+
+  /**
+   * `OPEN_MEDIA_UPLOAD_BATCH`, step 1 of 3: the viewer confirmed a batch in host chrome. Charges
+   * their UTC-day batch quota for every file and writes the audit row; returns the batch id the
+   * two steps below name. A refusal here uploads nothing. See `media-upload-batch.service.ts`.
+   *
+   * RATE LIMIT: none of the bridge buckets. The daily quota charged here (files and bytes per
+   * viewer, across all apps) is the bound, and it fails closed. The per-install catalog bucket
+   * would be the wrong one: a page app's install id is shared by every viewer.
+   */
+  startMediaUploadBatch: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        items: z
+          .array(
+            z.object({
+              kind: z.enum(['image', 'video', 'audio']),
+              sizeBytes: z.number().int().positive(),
+            })
+          )
+          .min(1)
+          .max(MEDIA_UPLOAD_BATCH_MAX_ITEMS)
+          .refine(
+            (items) =>
+              items.reduce((sum, i) => sum + i.sizeBytes, 0) <= MEDIA_UPLOAD_BATCH_MAX_BYTES,
+            { message: MEDIA_UPLOAD_BATCH_TOO_LARGE_ERROR }
+          ),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { claims, userId } = await authorizeMediaUploadBatchRequest(
+        input.blockToken,
+        ctx.user.id
+      );
+      const { startMediaUploadBatch } = await import(
+        '~/server/services/blocks/media-upload-batch.service'
+      );
+      const { batchId, expiresAt } = await startMediaUploadBatch({
+        actor: {
+          userId,
+          appBlockId: claims.appBlockId,
+          appId: claims.appId,
+          blockId: claims.blockId,
+        },
+        items: input.items,
+      });
+      return { batchId, expiresAt: expiresAt.toISOString() };
+    }),
+
+  /**
+   * `OPEN_MEDIA_UPLOAD_BATCH`, step 2 of 3: one upload URL for one attempt at one file. 🔴 Minted
+   * with the VIEWER's orchestrator token (`getOrchestratorToken`), never a system client: these
+   * are the viewer's files, uploaded and checked as theirs.
+   *
+   * RATE LIMIT: none of the bridge buckets. Bounded by the batch instead: only for an open batch of
+   * this viewer and app, and at most three URLs per declared file, counted by its position.
+   */
+  presignMediaUploadBatchItem: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        batchId: z.number().int().positive(),
+        // The file's position among the files `startMediaUploadBatch` was told about.
+        index: z
+          .number()
+          .int()
+          .min(0)
+          .max(MEDIA_UPLOAD_BATCH_MAX_ITEMS - 1),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { claims, userId } = await authorizeMediaUploadBatchRequest(
+        input.blockToken,
+        ctx.user.id
+      );
+      const { presignMediaUploadBatchItem } = await import(
+        '~/server/services/blocks/media-upload-batch.service'
+      );
+      const token = await getOrchestratorToken(userId, ctx);
+      const { uploadUrl, expiresAt } = await presignMediaUploadBatchItem({
+        actor: { userId, appBlockId: claims.appBlockId },
+        batchId: input.batchId,
+        index: input.index,
+        token,
+      });
+      return { uploadUrl, expiresAt };
+    }),
+
+  /**
+   * `OPEN_MEDIA_UPLOAD_BATCH`, step 3 of 3: records one uploaded file's blob key on the batch's
+   * audit row, for the moderator view.
+   *
+   * RATE LIMIT: none of the bridge buckets. Bounded by the batch: one key per file it declared,
+   * no repeats, while it is open.
+   */
+  recordMediaUploadBatchItem: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        batchId: z.number().int().positive(),
+        blobKey: z.string().min(1).max(128),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { claims, userId } = await authorizeMediaUploadBatchRequest(
+        input.blockToken,
+        ctx.user.id
+      );
+      const { recordMediaUploadBatchItem } = await import(
+        '~/server/services/blocks/media-upload-batch.service'
+      );
+      const { expiresAt } = await recordMediaUploadBatchItem({
+        actor: { userId, appBlockId: claims.appBlockId },
+        batchId: input.batchId,
+        blobKey: input.blobKey,
+      });
+      return { expiresAt: expiresAt.toISOString() };
+    }),
+
+  /**
    * ── CREATE_POST_FROM_APP, part 1 of 2: the READ-ONLY preview. ───────────────
    *
    * Resolves EVERYTHING the host-chrome consent dialog renders — the exact title
@@ -4706,23 +7387,35 @@ export const blocksRouter = router({
    * a caller that skips the preview gets the identical refusals and a
    * preview/commit divergence is a UX bug, never an authorization hole.
    *
+   * Bound the same way as the write: a signed-in browser session whose user is
+   * the token subject (API-key and OAuth-token requests refused), so the preview
+   * and the write cannot disagree about who is asking.
+   *
    * MUTATION for the bearer-token-in-URL reason (see queryAppWorkflows), despite
    * being a pure read.
    */
-  previewPostFromApp: publicProcedure
+  previewPostFromApp: protectedProcedure
+    .meta({ blockApiKeys: true })
     .input(z.object({ blockToken: z.string().min(1), ...blockPostPayloadShape }))
     .mutation(async ({ ctx, input }) => {
-      const { claims, userId } = await authorizeBlockPostRequest(input.blockToken, 'preview');
+      const { claims, userId } = await authorizeBlockPostRequest(
+        input.blockToken,
+        'preview',
+        ctx.user.id
+      );
       // NOTE: the CATALOG bucket, not the post bucket. The preview writes
       // nothing, so charging it against the 3-posts/hour ceiling would let a
       // block exhaust its own posting budget by rendering dialogs — and the
       // viewer would see a rate-limit error for an action they never took.
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal(
+          'previewPostFromApp',
+          'catalog',
+          claims,
+          rate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       const { previewBlockPost } = await import('~/server/services/blocks/block-post.service');
       const { resolveViewerBrowsingLevel } = await import(
@@ -4734,7 +7427,8 @@ export const blocksRouter = router({
           userId,
           appId: claims.appId,
           appBlockId: claims.appBlockId,
-          browsingLevel: resolveViewerBrowsingLevel(claims.maxBrowsingLevel),
+          browsingLevel: resolveViewerBrowsingLevel(claims),
+          outputCeiling: await resolveBlockOutputRules(claims),
         },
         sources: input.sources,
         title: input.title,
@@ -4762,13 +7456,17 @@ export const blocksRouter = router({
    * app") is FALSE for a profile post, and that sentence is the security control.
    *
    * GUARDS, in order — those marked ✚ are additions over the publish path:
+   *   0. a signed-in browser session (`protectedProcedure`, with API-key and
+   *      OAuth-token requests refused) — the publish path carries this too.
    *   1. `authorizeBlockBridgeToken` — token validity, instance revocation, and
    *      the backing app still `approved`. All three, in one call, because that
    *      helper is the single gate for every bridge proc.
    *   2. ✚ scope `posts:write:self` — consent-GATED and sensitive, NOT
    *      `ai:write:budgeted`. An app authorised to spend the viewer's Buzz on a
    *      generation has NOT thereby been authorised to publish under their name.
-   *   3. non-anon subject — there is no anonymous profile to post to.
+   *   3. non-anon subject — there is no anonymous profile to post to — and
+   *      that subject is the signed-in user from (0); anything else is refused.
+   *      The publish path makes the same subject/session check.
    *   4. `assertAppBlocksEnabledForTokenUser` — the runtime flag, on the SUBJECT.
    *   5. ✚ `isAppBlocksPostCreationEnabled` — the DEDICATED fail-closed flag, so
    *      a GA widening of the runtime flag does not arm public post creation on
@@ -4778,9 +7476,10 @@ export const blocksRouter = router({
    *      shared-storage path: it is the platform's existing answer to "may this
    *      human write something other users see", and a public post is strictly
    *      more consequential than a 64 KB shared-storage row.
-   *   7. ✚ TWO dedicated post rate buckets — per INSTALL (3/hour/instance) and
-   *      per APP (300/hour/appId, the aggregate an install-keyed bucket cannot
-   *      express) — plus the image count charged to the existing publish bucket so
+   *   7. ✚ TWO dedicated post rate buckets — per VIEWER OF AN INSTALL
+   *      (3/hour/(instance, viewer)) and per APP (300/hour/appId, the aggregate
+   *      a viewer-and-install-keyed bucket cannot express) — plus the image count
+   *      charged to the existing publish bucket so
    *      this path cannot be used to bypass the per-image origin-cost ceiling.
    *      All three FAIL OPEN on a Redis error; they are cost ceilings, not
    *      authorization.
@@ -4796,12 +7495,14 @@ export const blocksRouter = router({
    *
    * 🔴 THE HOST CONFIRM IS NOT ONE OF THESE GUARDS AND MUST NOT BE READ AS ONE.
    * It is the CONSENT boundary and it lives in host chrome, outside this proc's
-   * reach; every line above is enforced server-side and would still refuse a
-   * caller that never rendered a dialog.
+   * reach. The server cannot see whether a dialog was rendered; what it enforces
+   * is that the request carries the viewer's own signed-in session (0, 3) and
+   * passes every check above.
    *
    * MUTATION for the bearer-token-in-URL reason (see queryAppWorkflows).
    */
-  createPostFromApp: publicProcedure
+  createPostFromApp: protectedProcedure
+    .meta({ blockApiKeys: true })
     .input(
       z.object({
         blockToken: z.string().min(1),
@@ -4814,20 +7515,13 @@ export const blocksRouter = router({
     .mutation(async ({ ctx, input }) => {
       const { claims, userId, subjectUser } = await authorizeBlockPostRequest(
         input.blockToken,
-        'create'
+        'create',
+        ctx.user.id
       );
 
-      // WRITE TRUST. Reused from the shared-storage path. "Verified email" is
-      // satisfied by emailVerified OR a linked OAuth account; only query for the
-      // link when emailVerified is absent, so a verified-email user pays nothing.
-      // No `subjectUser &&` guard here any more: the preamble refuses an
-      // unhydratable subject outright, so this is a real `SessionUser` by
-      // construction. Re-adding the null check would be dead code that quietly
-      // claims the opposite.
-      let hasLinkedOAuth = false;
-      if (!subjectUser.emailVerified) {
-        hasLinkedOAuth = (await dbRead.account.count({ where: { userId } })) > 0;
-      }
+      // WRITE TRUST. Reused from the shared-storage path. No `subjectUser &&` guard: the
+      // preamble refuses an unhydratable subject outright, so this is a real `SessionUser`.
+      const hasLinkedOAuth = await hasLinkedOAuthAccount(subjectUser);
       assertSharedWriteTrust(subjectUser, hasLinkedOAuth);
 
       // ── THE TWO POST BUCKETS. One token per POST in each, regardless of image
@@ -4835,9 +7529,13 @@ export const blocksRouter = router({
       // selection is known, so a block cannot route around the publish ceiling by
       // posting.
       //
-      // 🔴 BOTH, AND NEITHER SUBSUMES THE OTHER. The per-INSTANCE bucket bounds
-      // one install. An app has many installs, so on its own it bounds the app at
-      // N × the per-install ceiling and no ceiling anywhere sees the total — the
+      // 🔴 BOTH, AND NEITHER SUBSUMES THE OTHER. The first bucket bounds ONE
+      // VIEWER of one install: it is keyed on (instance, viewer), because a page
+      // app's instance id is shared by every viewer of that app and an
+      // instance-only key would make them share one allowance. `userId` here is
+      // the verified token subject from the preamble, never client input. An app
+      // has many viewers and installs, so on its own that bucket bounds the app at
+      // N × its ceiling and no ceiling anywhere sees the total — the
       // APP bucket is that total. A popular legitimate app never reaches it (see
       // `BLOCK_POST_APP_RATE_LIMIT_MAX` for how the number was picked, and for the
       // plain statement that it is not derived from data).
@@ -4846,19 +7544,25 @@ export const blocksRouter = router({
       // limiter follows. Do not read either as a hard cap or a security control:
       // what actually bounds abuse on this path is the self-dealing guard, the
       // per-source ownership proofs and the per-post consent confirm.
-      const postRate = await checkBlockPostRateLimit(claims.blockInstanceId);
+      const postRate = await checkBlockPostRateLimit(claims.blockInstanceId, userId);
       if (!postRate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal(
+          'createPostFromApp',
+          'post',
+          claims,
+          postRate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.post', postRate.retryAfterSeconds);
       }
       const appPostRate = await checkBlockPostAppRateLimit(claims.appId);
       if (!appPostRate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal(
+          'createPostFromApp',
+          'post-app',
+          claims,
+          appPostRate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.post-app', appPostRate.retryAfterSeconds);
       }
 
       const {
@@ -4878,7 +7582,8 @@ export const blocksRouter = router({
         userId,
         appId: claims.appId,
         appBlockId: claims.appBlockId,
-        browsingLevel: resolveViewerBrowsingLevel(claims.maxBrowsingLevel),
+        browsingLevel: resolveViewerBrowsingLevel(claims),
+        outputCeiling: await resolveBlockOutputRules(claims),
       };
 
       // ── AUDIT SCOPE. Everything below runs INSIDE `recordOutcome`, so a
@@ -4964,10 +7669,13 @@ export const blocksRouter = router({
         // two paths cannot be arbitraged against each other.
         const imageRate = await checkBlockPublishRateLimit(claims.blockInstanceId, resolved.length);
         if (!imageRate.allowed) {
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: 'Rate limit exceeded, please retry shortly.',
-          });
+          recordBridgeRateLimitRefusal(
+            'createPostFromApp',
+            'publish',
+            claims,
+            imageRate.retryAfterSeconds
+          );
+          throwAppRateLimited('apps.publish', imageRate.retryAfterSeconds);
         }
 
         // ── MATERIALISE fresh workflow outputs OUTSIDE the transaction: each is a
@@ -5038,7 +7746,7 @@ export const blocksRouter = router({
             type: 'error',
             postId: created.postId,
             error: String(error),
-          }).catch(() => undefined)
+          })
         );
 
         // ClickHouse tracking — the native create+publish pair. Issued here rather
@@ -5098,6 +7806,170 @@ export const blocksRouter = router({
     }),
 
   /**
+   * ── APP REACTIONS (image only, v1) ──────────────────────────────────────────
+   *
+   * A block sets the VIEWER'S reaction on an image a block endpoint served it. Design and
+   * maintainer decisions: civitai-app-starters#669.
+   *
+   * 🔴 THE WRITE IS THE SITE'S OWN `toggleReactionHandler`, so rewards, metrics, milestone
+   * notifications and the public reactors list behave exactly as a click on the site does.
+   * What this wrapper adds is what a direct `reaction.toggle` call cannot carry:
+   *
+   *   - WHICH APP — the token, so every change is audited in `block_scope_invocations`
+   *     (best-effort: a failed audit write does not fail the reaction);
+   *   - PROVENANCE — a ticket the serving block endpoint signed for (image, app, viewer). An
+   *     app cannot react to an image it was never shown, nor reuse another app's or another
+   *     viewer's ticket;
+   *   - SET SEMANTICS — `reacted` is the desired state; a request that already matches does
+   *     nothing, so it pays nothing and moves nothing;
+   *   - an image allowlist (no `Dislike` — invisible on the site, but rewarded);
+   *   - a fail-closed kill switch, independent of the runtime flag.
+   *
+   * 🔴 ONE QUOTA, NOT TWO. Rate-limited with the site's own `reactionRateLimits` under the
+   * site's own key (`SITE_REACTION_RATE_LIMIT_KEY`, which is what `reaction.toggle`'s path
+   * derives to), so an app's reactions and the viewer's clicks draw on one per-user budget.
+   * There is deliberately no extra per-app cap in v1 (maintainer decision); the audit trail is
+   * how an abusive app is found, and per-app caps are the first follow-up if it shows one.
+   * Like the site, a refused attempt still counts against the quota.
+   *
+   * `guardedProcedure` like `reaction.toggle` (muted / banned / unverified-email refused), plus
+   * `blockApiKeys`, so only the viewer's own browser session can call it. MUTATION for the
+   * bearer-token-in-URL reason (see queryAppWorkflows).
+   */
+  setReactionFromApp: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(setReactionFromAppSchema)
+    .use(rateLimit(reactionRateLimits, undefined, { sharedKey: SITE_REACTION_RATE_LIMIT_KEY }))
+    .mutation(async ({ ctx, input }) => {
+      const { claims, userId } = await authorizeBlockReactionRequest(input.blockToken, ctx.user.id);
+
+      // The image allowlist, server-side. The host gate checks it too; this is the authority.
+      if (!isAppImageReaction(input.reaction)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: APP_REACTION_SERVER_ERRORS.reactionNotAllowed,
+        });
+      }
+
+      // PROVENANCE. The ticket must have been signed for exactly this image, this app and this
+      // viewer, and be unexpired. Checked AFTER every identity gate so it cannot be probed by a
+      // caller who could not react anyway.
+      const verdict = verifyReactTicket(input.ticket, {
+        entityType: input.entityType,
+        entityId: input.entityId,
+        appBlockId: claims.appBlockId,
+        sub: claims.sub,
+      });
+      if (!verdict.ok) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: APP_REACTION_SERVER_ERRORS.ticket });
+      }
+
+      const [{ toggleReactionHandler }, { setImageReactionFromApp, readImageReactionStates }] =
+        await Promise.all([
+          import('~/server/controllers/reaction.controller'),
+          import('~/server/services/blocks/block-reaction.service'),
+        ]);
+
+      let outcome;
+      try {
+        outcome = await setImageReactionFromApp({
+          ctx,
+          userId,
+          imageId: input.entityId,
+          reaction: input.reaction,
+          reacted: input.reacted,
+          toggle: toggleReactionHandler,
+        });
+      } catch (err) {
+        await recordBlockReactionInvocation({
+          claims,
+          userId,
+          imageId: input.entityId,
+          reaction: input.reaction,
+          reacted: input.reacted,
+          outcome: 'failed',
+        });
+        throw err;
+      }
+      // Audited from what THIS REQUEST wrote, not from what was asked and not from a before/after
+      // diff: a racing request can make the site toggle go the other way, and the audit trail
+      // must name the direction this app actually caused.
+      if (outcome.changed) {
+        await recordBlockReactionInvocation({
+          claims,
+          userId,
+          imageId: input.entityId,
+          reaction: input.reaction,
+          reacted: outcome.wroteReacted,
+          outcome: 'ok',
+        });
+      }
+
+      // Counts come from the metric store, which updates asynchronously, so right after a change
+      // they can lag it. `reacted` / `viewerReactions` are the primary's truth: when `reacted`
+      // differs from the request, a concurrent change won and the request did not apply.
+      const states = await readImageReactionStates({ userId, imageIds: [input.entityId] });
+      const state = states[input.entityId];
+      return {
+        entityType: input.entityType,
+        entityId: input.entityId,
+        reaction: input.reaction,
+        reacted: outcome.reacted,
+        changed: outcome.changed,
+        counts: state.counts,
+        viewerReactions: outcome.viewerReactions,
+        statsUnknown: state.statsUnknown,
+      };
+    }),
+
+  /**
+   * The read half: counts and the viewer's own reactions for up to 100 images.
+   *
+   * 🔴 TICKETED, LIKE THE WRITE. Whether a viewer reacted to an image is visible on the site only
+   * to that image's owner, so an unticketed read would let an app holding the scope probe the
+   * viewer's reaction history across arbitrary ids. An id without a valid ticket is simply not
+   * answered (listed in `unavailable`) — never answered with an empty `viewerReactions`, which
+   * would read as "you have not reacted" and invite the viewer to react again.
+   *
+   * Same ladder as the write; the catalog bucket bounds it, since each call is a metric read.
+   */
+  getReactionsForApp: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(getReactionsForAppSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { claims, userId } = await authorizeBlockReactionRequest(input.blockToken, ctx.user.id);
+      const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+      if (!rate.allowed) {
+        recordBridgeRateLimitRefusal(
+          'getReactionsForApp',
+          'catalog',
+          claims,
+          rate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
+      }
+
+      const ids = [...new Set(input.ids)];
+      const ticketed: number[] = [];
+      const unavailable: number[] = [];
+      for (const id of ids) {
+        const verdict = verifyReactTicket(input.tickets?.[String(id)], {
+          entityType: input.entityType,
+          entityId: id,
+          appBlockId: claims.appBlockId,
+          sub: claims.sub,
+        });
+        (verdict.ok ? ticketed : unavailable).push(id);
+      }
+
+      const { readImageReactionStates } = await import(
+        '~/server/services/blocks/block-reaction.service'
+      );
+      const byId = await readImageReactionStates({ userId, imageIds: ticketed });
+      return { entityType: input.entityType, byId, unavailable };
+    }),
+
+  /**
    * Cross-user gated image read — the read half of the Model-Benchmarking
    * shared-grid seam. Given the image ids a benchmark grid stored, returns a
    * per-VIEWER gated projection with exactly two statuses:
@@ -5125,14 +7997,13 @@ export const blocksRouter = router({
    * owner affordance above does not widen it: an author's RATED above-ceiling
    * image is still `hidden` from them.
    *
-   * The read is scoped to bare (post-less) rows THIS app PUBLISHED (the
-   * `blockPublishedAppId` provenance marker = the token's own `appId`), so a
-   * block reads only its OWN grid — never another app's images or a
-   * post-deletion-orphaned row. Like the block catalog reads (public, maturity-
-   * clamped data), it authorizes ANY valid block token for the app — NOT the
-   * author capability (`assertViewerIsAppDeveloper`), so the grid renders for the
-   * app's real audience, not just developers. Auth is still required so the clamp
-   * + blocked-users/tags bind to a real viewer.
+   * Which rows the read may return: see `getBlockGatedImagesByIds`.
+   *
+   * Like the block catalog reads (public, maturity-clamped data), it authorizes
+   * ANY valid block token for the app — NOT the author capability
+   * (`assertViewerIsAppDeveloper`), so the grid renders for the app's real
+   * audience, not just developers. Auth is still required so the clamp +
+   * blocked-users/tags bind to a real viewer.
    *
    * MUTATION for the bearer-token-in-URL reason (see queryAppWorkflows).
    *
@@ -5181,15 +8052,174 @@ export const blocksRouter = router({
       // `no-store`, so the origin absorbs every call and Cloudflare absorbs none.
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal('getImagesByIds', 'catalog', claims, rate.retryAfterSeconds);
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
       const { resolveGatedImagesForBlockClaims } = await import(
         '~/server/services/blocks/block-gated-images-read.service'
       );
       return resolveGatedImagesForBlockClaims({ claims, imageIds: input.imageIds });
+    }),
+
+  /**
+   * `GET_WORKFLOW_MEDIA`: stored workflow media refs → viewer-bound media URLs,
+   * judged for this token's viewer. Body shared with the REST twin
+   * (`/api/v1/blocks/workflow-media`); token check and rate limit stay here for
+   * the bridge guards, as for `getImagesByIds`.
+   */
+  getWorkflowMedia: publicProcedure
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        refs: z.string().min(1).max(2048).array().min(1).max(WORKFLOW_MEDIA_MAX_REFS),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      // RATE LIMIT — the CATALOG bucket, weight 1, per `blockInstanceId`, as `getImagesByIds`.
+      const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+      if (!rate.allowed) {
+        recordBridgeRateLimitRefusal('getWorkflowMedia', 'catalog', claims, rate.retryAfterSeconds);
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
+      }
+      const { resolveWorkflowMediaForBlockClaims } = await import(
+        '~/server/services/blocks/block-media-serving'
+      );
+      return resolveWorkflowMediaForBlockClaims({ claims, refs: input.refs });
+    }),
+
+  /**
+   * ── The viewer-confirmed quote CONSENT PAIR — one pair for both kinds. ───────
+   *
+   * `previewQuoteGrant` resolves everything a host confirm shows from the
+   * server-stored quote, never from the block (a sandboxed block cannot be trusted to
+   * display a price truthfully, and the dialog is where the viewer agrees to one). It
+   * CONFERS NOTHING. `consentQuoteGrant` records that the signed-in viewer confirmed
+   * that exact quote; the submit refuses a quote no one confirmed.
+   *
+   * Both are bound to a signed-in browser session whose user is the token subject
+   * (API-key and OAuth-token requests refused).
+   *
+   * 🔴 THE CALLER NAMES THE KIND, AND THE ID MUST BE OF THAT KIND
+   * (`blockQuoteGrantConsentInputSchema`). The kind is never inferred from the id: a
+   * host showing the STEP dialog must not be able to confirm a TRAINING quote the
+   * block handed it, behind a dialog that shows none of the training details.
+   */
+  previewQuoteGrant: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(blockQuoteGrantConsentInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      return previewQuoteGrantFor(input.kind, ctx, ctx.user.id, input);
+    }),
+
+  consentQuoteGrant: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(blockQuoteGrantConsentInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
+      return consentQuoteGrantFor(input.kind, ctx, ctx.user.id, input);
+    }),
+
+  /**
+   * The host's consent to a step quote for a viewer who opted in to running this app's jobs
+   * without asking (`previewQuoteGrant` reported `standing: true`). Any error means: draw the
+   * per-job confirm. A server without this procedure answers NOT_FOUND, which hosts treat the
+   * same way.
+   */
+  consentQuoteGrantStanding: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(blockStepQuoteStandingConsentInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
+      return consentQuoteGrantStandingFor(ctx, ctx.user.id, input);
+    }),
+
+  /**
+   * ── OUTPUT UNLOCK: the host's own dialog for one restricted workflow output. ──
+   *
+   * `previewOutputUnlock` says what the host may offer for the output at `position`, judged
+   * from the live workflow and the token (never from the block): `pay` (a `'pool'` restriction:
+   * the orchestrator's yellow unlock, with no author share), `link-out` (the domain keeps it out and
+   * civitai.red would show it; never charged), `unavailable` (with the reason), or
+   * `not-restricted`. It confers nothing. `unlockOutput` runs the unlock the viewer confirmed at
+   * `expectedTotal`. Both are bound to a signed-in session whose user is the token subject. See
+   * `block-output-unlock.service` for the guards.
+   */
+  previewOutputUnlock: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(blockOutputUnlockInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const auth = await authorizeOutputUnlockRequest(input.blockToken, ctx.user.id);
+      const { deps, unlockService } = await outputUnlockDeps({
+        ctx,
+        ...auth,
+        workflowId: input.workflowId,
+      });
+      return unlockService.previewBlockOutputUnlock(
+        {
+          workflowId: input.workflowId,
+          position: input.position,
+          viewerUserId: auth.userId,
+          claims: auth.claims,
+          view: { ...(await resolveBlockOutputRules(auth.claims)), mint: null },
+        },
+        deps
+      );
+    }),
+
+  unlockOutput: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(blockOutputUnlockConfirmInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
+      const auth = await authorizeOutputUnlockRequest(input.blockToken, ctx.user.id);
+      const { deps, unlockService } = await outputUnlockDeps({
+        ctx,
+        ...auth,
+        workflowId: input.workflowId,
+      });
+      return unlockService.unlockBlockOutput(
+        {
+          workflowId: input.workflowId,
+          position: input.position,
+          viewerUserId: auth.userId,
+          claims: auth.claims,
+          view: await resolveBlockOutputView(auth.claims),
+          expectedTotal: input.expectedTotal,
+        },
+        deps
+      );
+    }),
+
+  /**
+   * ── RUN_TRAINING's consent pair, under its ORIGINAL names. ─────────────────
+   *
+   * Thin delegates to the shared handlers for the training kind, kept because hosts
+   * already call them.
+   */
+  previewTrainingQuote: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        quoteId: z.string().regex(BLOCK_TRAINING_QUOTE_ID_REGEX),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      return previewQuoteGrantFor('training', ctx, ctx.user.id, input);
+    }),
+
+  consentTrainingQuote: guardedProcedure
+    .meta({ blockApiKeys: true })
+    .input(
+      z.object({
+        blockToken: z.string().min(1),
+        quoteId: z.string().regex(BLOCK_TRAINING_QUOTE_ID_REGEX),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
+      return consentQuoteGrantFor('training', ctx, ctx.user.id, input);
     }),
 
   /**
@@ -5203,8 +8233,8 @@ export const blocksRouter = router({
     // TOKEN subject below, not the `enforceAppBlocksFlag` middleware's ctx.user.
     .input(z.object({ blockToken: z.string().min(1), body: blockWorkflowBodySchema }))
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      const claims = await authorizeBlockBridgeToken(input.blockToken, { admitDelegate: true });
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       // RATE LIMIT — the CATALOG bucket, weight 1, per `blockInstanceId`. An
@@ -5239,278 +8269,171 @@ export const blocksRouter = router({
       // not be, because there is no in-flight thing for it to describe.
       const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
       if (!rate.allowed) {
-        recordBlockBridgeRateLimitRefusal('estimateWorkflow', 'catalog');
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
+        recordBridgeRateLimitRefusal('estimateWorkflow', 'catalog', claims, rate.retryAfterSeconds);
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
-      // App Blocks customComfy bridge (v1): a fixed server-authored recipe has no
-      // whatIf-able cost, so estimate returns the recipe's per-engine DISPLAY
-      // estimate. The textToImage path below stays byte-identical (we only ADD a
-      // branch). Everything customComfy-specific lives in the helper.
-      if (input.body.kind === 'customComfy') {
-        return await estimateCustomComfyWorkflow({ claims, body: input.body });
+      // Everything below the limiter — the `kind` dispatch and the txt2img arm —
+      // lives in `estimateBlockWorkflowCell`, which `estimateWorkflowBatch` calls
+      // once per cell. One function, so a per-cell rule cannot hold here and be
+      // missing there.
+      // The SINGLE estimate is the only caller that may store a confirmable quote.
+      return await estimateBlockWorkflowCell(ctx, claims, { body: input.body, storeQuotes: true });
+    }),
+
+  /**
+   * Cost-only preview for a LIST of bodies — the batch twin of `estimateWorkflow`,
+   * for an app that prices one generation per grid cell.
+   *
+   * `snapshots[i]` answers `bodies[i]`, and `aggregate` sums the cells that priced.
+   * Nothing is submitted, reserved or charged, no workflow is created and no id is
+   * issued for the list: each cell is still submitted later through
+   * `submitWorkflow`, which runs every per-submit gate (budget, caps, rate
+   * limits) on its own. The host shows no confirmation dialog for a submit; any
+   * confirm step a viewer sees before one is the app's own UI.
+   *
+   * 🔴 IT CANNOT SUBMIT, BY CONSTRUCTION. The only thing it runs per cell is
+   * `estimateBlockWorkflowCell` — the single estimate's own tail — and nothing in
+   * this resolver names a submit, reserve or charge primitive.
+   *
+   * PER-CELL INDEPENDENCE. A cell that is malformed, refused or unpriceable
+   * becomes that cell's failure snapshot and the others still price. What fails
+   * the WHOLE call is what is wrong with the call: the token, the scope, the
+   * viewer, the rate limits, or the list itself (not an array, empty, over
+   * `BLOCK_ESTIMATE_BATCH_MAX_CELLS` — refused by the input schema).
+   *
+   * 🔴 RATE LIMIT — TWO BUCKETS, AND THE SECOND IS WHY THE FIRST CAN BE WEIGHT 1.
+   *   1. The CATALOG bucket, weight 1, per `blockInstanceId` — exactly what one
+   *      single estimate costs. A 16-cell grid used to take 16 of an allowance a
+   *      page app shares between every viewer and every other read; it now takes 1.
+   *   2. The ESTIMATE-CELLS bucket, weight = cell count, per `blockInstanceId`.
+   *      Each cell is still an orchestrator `whatif`, so weight 1 alone would let
+   *      a caller start `C × N` cost quotes per window for the price of `C`
+   *      requests. Keyed per install like the catalog bucket (not per viewer), so
+   *      the bound below does not grow with the number of viewers.
+   *
+   * Upstream cost quotes per window, per block instance (C = the catalog ceiling,
+   * K = the cell ceiling, N = the cell cap; all in `block-catalog-rate-limit.ts`
+   * and `block-estimate-batch.constants.ts`):
+   *   - before this procedure: C (single estimates only);
+   *   - after: (C - B) single estimates + min(B × N, K) batch cells for B batch
+   *     calls, at most (C - ceil(K / N)) + K, whatever the number of viewers.
+   * With weight 1 alone it would be C × N.
+   *
+   * Both fail open on a Redis incident and both THROW when they refuse, like
+   * `estimateWorkflow` and for its reason: an estimate has no workflow and no money
+   * behind it, so an error is the truthful answer.
+   *
+   * 🔴 `kind: 'training'` IS REFUSED PER CELL. A training estimate stores the quote
+   * record the viewer later confirms, so it is the one arm of the single estimate
+   * that writes state. A batch that created one record per cell would not be
+   * "estimate only". Refusing it here is the conservative direction, and admitting
+   * it later is not a wire change.
+   *
+   * Cells run with bounded concurrency so one call cannot open an unbounded number
+   * of upstream requests at once.
+   *
+   * 🔴 THE CALL HAS A TIME BUDGET (`BLOCK_ESTIMATE_BATCH_BUDGET_MS`). A cell not
+   * priced when it runs out — in flight or never started — is a failure snapshot
+   * with `BLOCK_ESTIMATE_BATCH_TIMEOUT_ERROR`, and the cells that did price are
+   * returned with it. No cell starts after the budget; a late result is discarded.
+   */
+  estimateWorkflowBatch: publicProcedure
+    // Block-JWT-authed, like `estimateWorkflow`.
+    .input(blockEstimateBatchInputSchema)
+    .mutation(async ({ ctx, input }): Promise<BlockEstimateBatchResult> => {
+      const claims = await authorizeBlockBridgeToken(input.blockToken);
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
-      // App Blocks STEP-TYPE bridge (RFC #3515 migration step 1). A registered
-      // step's cost now comes from a real `whatif` quote, with the declared
-      // billing mode as the FLOOR and the fallback — this used to read "not a
-      // whatIf", which was the defect, not the design. The textToImage path
-      // below stays byte-identical (we only ADD a branch).
-      if (input.body.kind === 'step') {
-        return isPassThroughStepBody(input.body)
-          ? await estimatePassThroughStepWorkflow({ ctx, claims, body: input.body })
-          : await estimateStepWorkflow({ ctx, claims, body: input.body });
-      }
-      // Context binding. A MODEL token pins `ctx.modelId`; the body must match
-      // it. A PAGE token (ctx.entityType==='none') has NO model binding — it
-      // lets the viewer pick a model, so the modelId match is SKIPPED and
-      // replaced (below, after the version read) by the pre-spend availability
-      // gate (assertViewerCanGeneratePageResources). That gate is a fail-fast UX
-      // layer over the body version + LoRAs only — it does NOT cover the
-      // resolved/billed checkpoint anchor; early-access + Private-subscription
-      // entitlement (and the resolved anchor) are enforced by the orchestrator
-      // resource belt over the full array. See isPageToken /
-      // assertViewerCanGeneratePageResources.
-      const isPage = isPageToken(claims);
-      if (!isPage) {
-        const ctxModelId = Number(
-          (claims.ctx as { modelId?: unknown } | undefined)?.modelId ?? NaN
+      const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+      if (!rate.allowed) {
+        recordBridgeRateLimitRefusal(
+          'estimateWorkflowBatch',
+          'catalog',
+          claims,
+          rate.retryAfterSeconds
         );
-        if (!Number.isInteger(ctxModelId) || ctxModelId !== input.body.modelId) {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'modelId mismatch with token' });
-        }
-        // Page-LoRA (Increment 1): additionalResources is a PAGE-ONLY feature.
-        // A MODEL token's checkpoint comes from resolveBlockCheckpoint (install
-        // rows), and the model branch never runs the per-resource entitlement
-        // gate — so accepting additionalResources here would fan un-gated LoRAs
-        // into the resources array. Reject them fail-closed on the model path.
-        if (input.body.additionalResources?.length) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'additionalResources are not supported for model-bound blocks',
-          });
-        }
-        // IMAGE bridge (Phase-2a): img2img via source images is a PAGE-ONLY
-        // feature. Custom Generators is a page app; model-bound img2img is out
-        // of scope and unvetted for 2a, so reject it fail-closed on the model
-        // path (mirrors the additionalResources guard above).
-        //
-        // BOTH wire shapes are gated identically — the deprecated singular
-        // `sourceImage` AND the array `sourceImages`. Gating only one would
-        // leave a model-bound token a way in through the other.
-        if (input.body.sourceImage || input.body.sourceImages?.length) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'source image (img2img) is not supported for model-bound blocks',
-          });
-        }
+        throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
       }
-      const userId = parseSubjectUserId(claims.sub);
-      if (userId == null) {
+      // Every arm of the single estimate refuses an anonymous subject, so a batch
+      // from one is refused whole, before any cell is charged.
+      if (parseSubjectUserId(claims.sub) == null) {
         throw new TRPCError({
           code: 'UNAUTHORIZED',
           message: 'estimate requires authenticated viewer',
         });
       }
-      // App-Blocks flag gate, evaluated against the TOKEN subject (not ctx.user).
-      await assertAppBlocksEnabledForTokenUser(userId);
-      const ctxSlotId = (claims.ctx as { slotId?: unknown } | undefined)?.slotId;
-      if (typeof ctxSlotId !== 'string' || ctxSlotId.length === 0) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'block token lacks slotId context' });
-      }
-      const resolved = await resolveBlockVersionContext(
-        input.body.modelVersionId,
-        input.body.modelId
+      const cellRate = await checkBlockEstimateCellsRateLimit(
+        claims.blockInstanceId,
+        input.bodies.length
       );
-      const user = await getBlockSessionUser(userId);
-      // Resolve the effective checkpoint BEFORE the page gate. This is the
-      // ACTUAL anchor buildTextToImageInput puts at the head of the resources
-      // array — for a non-Checkpoint page body it is NOT resolved.baseModel
-      // (resolveBlockCheckpoint falls through to a viewer/publisher/popular
-      // checkpoint that may belong to a different base-model family). The page
-      // LoRA family-match must anchor on THIS checkpoint, not the body model.
-      // resolveBlockCheckpoint is a pure read (install/override rows + a
-      // fail-open cache populate) with no side effect that must follow the
-      // gate, so it is safe to run before it.
-      const checkpoint = await resolveBlockCheckpoint({
-        blockInstanceId: claims.blockInstanceId,
-        modelId: resolved.modelId,
-        modelVersionId: resolved.modelVersionId,
-        baseModel: resolved.baseModel,
-        modelType: resolved.modelType,
-        userId,
-        slotId: ctxSlotId,
-      });
-      // PAGE branch: pre-spend availability gate over the resources THIS gate
-      // can see — the viewer-picked BODY version (`resolved.gate`) AND each
-      // additional LoRA — as a fail-fast UX layer in place of the skipped
-      // model-binding check. NOTE it does NOT cover the resolved/billed
-      // checkpoint ANCHOR: for a non-Checkpoint page body, resolveBlockCheckpoint
-      // picks a DIFFERENT default checkpoint (validated there only for
-      // Published + base-model family — not early-access/Private/availability).
-      // That anchor's entitlement — and early-access + Private-sub entitlement
-      // for the whole array — is enforced downstream by the orchestrator
-      // resource belt over the FULL resources array; this gate is not the sole
-      // boundary. Keep both belts.
-      // Maturity clamp (authoritative). Derived ONCE from the token's
-      // server-minted ceiling claim, NOT a client body field nor request-time
-      // `ctx.domain`. Drives both the resource-selection gate (`sfwOnly`, so a
-      // SFW-domain block can't even PICK a mature resource — defense in depth)
-      // and the generation-output clamp (`allowMatureContent`). Green AND blue
-      // → sfwOnly true; red → false. Mirrors submitWorkflow below.
-      const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
-      // Currency parity (on-site `resolveGenerationCurrencies`): blue-first +
-      // the domain currency, derived from the SAME authoritative ceiling as the
-      // output clamp. SFW → blue/green; mature → blue/yellow.
-      const currencies = resolveBlockCurrencies(isGreen);
-      // #4159: the resolved `modelVersionId → ModelType` for the LoRA stack.
-      // Declared out here because `buildTextToImageInput` below needs it to emit
-      // graph-valid `resources` entries; on the MODEL path `additionalResources`
-      // is rejected outright, so an empty map is the correct value there.
-      let additionalResourceTypes: ReadonlyMap<number, string> = new Map();
-      if (isPage) {
-        // Resolve + validate the LoRA stack first (LoRA-only + family-match)
-        // so a bad resource fails BEFORE the entitlement gate / any cost.
-        // Family-match anchors on the RESOLVED checkpoint's baseModel.
-        const { gates: loraGates, resourceTypes } = await resolvePageLoraGates({
-          additionalResources: input.body.additionalResources,
-          checkpointBaseModel: checkpoint.baseModel,
-        });
-        additionalResourceTypes = resourceTypes;
-        await assertViewerCanGeneratePageResources({
-          gates: [buildGateVersion(resolved.gate), ...loraGates],
-          viewer: { id: userId, isModerator: !!user.isModerator },
-          // SFW-only resource selection unifies with the output clamp: derive
-          // from the authoritative token maturity (green/blue → true), not the
-          // request domain. `allowMatureContent === false` ⇔ SFW ceiling.
-          sfwOnly: allowMatureContent === false,
-          wildcardsEnabled: !!ctx.features.wildcards,
-        });
+      if (!cellRate.allowed) {
+        recordBridgeRateLimitRefusal(
+          'estimateWorkflowBatch',
+          'estimate-cells',
+          claims,
+          cellRate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.estimate-cells', cellRate.retryAfterSeconds);
       }
-      const token = await getOrchestratorToken(userId, ctx);
-      const generateInput = buildTextToImageInput(input.body, {
-        ...resolved,
-        checkpointVersionId: checkpoint.versionId,
-        checkpointBaseModel: checkpoint.baseModel,
-        additionalResourceTypes,
-      });
-      // whatIf: no `metadata` on the body — matches the normal path
-      // (`generateFromGraph` builds workflowMetadata only for real submits) and
-      // `createBlockTextToImageStep` returns `workflowMetadata: undefined` here.
-      const { step, modelSubstitutions } = await createBlockTextToImageStep({
-        input: generateInput,
-        user,
-        whatIf: true,
-      });
-      const whatIfResult = await submitWorkflow({
-        token,
-        body: {
-          steps: [step],
-          tags: buildWorkflowTags(claims, resolved.baseModel),
-          currencies,
-          ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
-        },
-        query: { whatif: true },
-      });
-      // ── 🔴 THE ESTIMATE PRICES THE AUTHOR FEE TOO, AND THIS IS A DISCLOSING
-      //    QUOTE, NOT A RESERVING ONE. Nothing here gates, reserves, debits or
-      //    accrues; the returned number is added to the cost the block is shown
-      //    and then discarded. The submit runs its OWN quote (`:5557`) and that
-      //    one is what money is taken against.
-      //
-      // WHY IT HAS TO EXIST. The submit adds the fee to `cost` BEFORE every
-      // guardrail, so with the fee live a viewer shown `N` is debited `N + fee`
-      // — and where the app's token budget sits near the price, the submit is
-      // refused outright with `insufficient buzz budget`, which reads to the
-      // viewer as a broken app rather than as a price. Correcting the TOTAL is
-      // what makes the shown number true for EVERY existing app with no
-      // app-side change; an itemised field would be inert until each
-      // third-party author wrote a renderer for it.
-      //
-      // 🔴 THE PAYEE LOOKUP IS ACCEPTED, NOT SKIPPED, ON THIS UNBOUNDED PATH.
-      // `quoteBlockAuthorFee` resolves the payee (one `dbRead.oauthClient
-      // .findUnique` by primary key, two columns) and a disclosure-only variant
-      // that skipped it would be cheaper. It is not used, because the skipped
-      // arm is SELF-DEALING: an author running their own app is not charged,
-      // and a variant that cannot see that would quote them a fee they will
-      // never pay — on the surface whose entire job is to predict the charge,
-      // to the population that exercises it most. Re-creating estimate/submit
-      // divergence one layer down is the defect this change removes, not a
-      // saving. The read is also gated behind the flag AND behind a non-zero
-      // computed fee, so it costs nothing while the fee is dark, and when it is
-      // live it is one indexed row against an orchestrator round-trip this
-      // handler has already paid for.
-      //
-      // 🔴 WHAT THIS NUMBER IS AND IS NOT. It is a QUOTE, not a price lock.
-      // Estimate and submit are two independent whatIfs seconds apart, so the
-      // quoted price can differ from the charged one and NOTHING HERE BOUNDS
-      // THAT.
-      //
-      // ⚠️ THE ONE GUARANTEE, STATED AT THE WIDTH IT ACTUALLY HOLDS. An earlier
-      // revision of this comment said the two sites "agree whenever the base
-      // does". That is a SUFFICIENCY claim and it is false: base agreement is
-      // necessary, not sufficient. FIVE inputs can move between the two quotes —
-      // `cost.base`, `cost.variable` (a cap-priced submit charges nothing while
-      // the estimate showed a fee, or the reverse), the PAYEE (an ownership
-      // transfer in between is exactly what `chargeBlockAuthorFee` re-resolves
-      // for), the FLAG itself, which is read separately at each site and is
-      // operator-flippable, and — the one an earlier revision of this comment
-      // left out — the `generationType`.
-      //
-      // ⚠️ `generationType` IS NOT A PASSENGER, IT IS THE FEE'S LOOKUP KEY. It
-      // selects the `byType` override, so a type that differs between the two
-      // quotes prices a DIFFERENT fee, not merely a differently-derived one, and
-      // `chat-completion`'s 0/0 entry makes the gap total rather than marginal.
-      // On THIS arm it genuinely can differ: `resolveBlockGenerationType` is
-      // handed a body the caller supplies plus `generateInput.workflow`, which is
-      // derived through a cache-backed model-version read — two calls seconds
-      // apart are two reads. The step arm's key is the registered `step.id` and
-      // cannot move. Each site's spelling AND its derivation are pinned per site
-      // in `no-divergent-author-fee-base.test.ts`'s ledger, because a mutation of
-      // this argument on this arm survived the whole battery before it was.
-      //
-      // What IS established, and all that is: `chargeBlockAuthorFee` clamps the
-      // debit to `min(reserved, realized)` where `reserved` is the SUBMIT's own
-      // quote — so the viewer is never billed past what the SUBMIT's budget gate
-      // was measured against. THIS estimate is not that bound and must not be
-      // described as one.
-      //
-      // Degradation is CORRELATED, not guaranteed: when the orchestrator cannot
-      // supply a base the fee is not priced HERE, and the submit — which quotes
-      // the same orchestrator — typically cannot price one either, so both show
-      // and charge no fee together. Typically, not always.
-      //
-      // ⚠️ ONE SHAPE WHERE THE SHOWN NUMBER SITS BELOW THE DEBIT, RECORDED
-      // BECAUSE IT IS NOT CLOSED. If the orchestrator returns `cost.base` but no
-      // `cost.total`, `snapshotFromWorkflow` omits `cost` entirely (there is no
-      // total to correct, and inventing one would report a fee AS the price)
-      // while the submit gates and reserves `0 + fee`. The block is then shown no
-      // price at all rather than a low one, which is the recoverable direction —
-      // but it is a divergence, not an absence of one.
-      const blockGenerationType = resolveBlockGenerationType(input.body, {
-        imageWorkflowType: generateInput.workflow,
-      });
-      const authorFeeQuote = await quoteBlockAuthorFee({
-        baseGenerationBuzz: whatIfResult.cost?.base,
-        priceIsCap: whatIfResult.cost?.variable,
-        generationType: blockGenerationType,
-        appId: claims.appId,
-        viewerUserId: userId,
-        workflowLabel: BLOCK_AUTHOR_FEE_ESTIMATE_LABEL,
-        // Unbounded surface — see the flag's own note. The skip lines it silences
-        // are re-derived at the submit, once per real generation.
-        suppressQuoteLogs: true,
-      });
-      // #3520: the ESTIMATE reports the substitution too — a block that quotes a
-      // cost for model A and is silently priced for model B has the same
-      // detectability problem as the submit, one step earlier.
-      return {
-        snapshot: snapshotFromWorkflow(whatIfResult, {
-          modelSubstitutions,
-          additionalCostBuzz: authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0,
-        }),
+
+      // 🔴 THE CALL HAS A BUDGET (`BLOCK_ESTIMATE_BATCH_BUDGET_MS`). When it runs out:
+      //   - the reply is built from the cells that finished, and every other cell is
+      //     `BLOCK_ESTIMATE_BATCH_TIMEOUT_ERROR`;
+      //   - no further cell is started: a worker only ever waits INSIDE a cell, so the
+      //     one `expired` check after that wait is what stops every worker;
+      //   - a cell still in flight is not cancelled, but its result is DISCARDED: the
+      //     worker drops it, and the reply is a copy taken at expiry anyway. Letting it
+      //     finish is safe because the per-cell path only quotes — nothing it runs
+      //     reserves, debits, persists a workflow or submits for real (see
+      //     `estimateBlockWorkflowCell`); at most it warms a read cache or bumps a
+      //     metric, exactly as a single estimate would.
+      const finished = new Array<BlockWorkflowSnapshot | undefined>(input.bodies.length);
+      let next = 0;
+      let expired = false;
+      const worker = async () => {
+        while (next < input.bodies.length) {
+          const index = next++;
+          const snapshot = await estimateBatchCell(ctx, claims, input.bodies[index]);
+          if (expired) return;
+          finished[index] = snapshot;
+        }
       };
+      let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+      const budget = new Promise<void>((resolve) => {
+        budgetTimer = setTimeout(() => {
+          expired = true;
+          resolve();
+        }, BLOCK_ESTIMATE_BATCH_BUDGET_MS);
+      });
+      try {
+        await Promise.race([
+          Promise.all(
+            Array.from(
+              { length: Math.min(BLOCK_ESTIMATE_BATCH_CONCURRENCY, input.bodies.length) },
+              worker
+            )
+          ),
+          budget,
+        ]);
+      } finally {
+        expired = true;
+        clearTimeout(budgetTimer);
+      }
+      const snapshots = Array.from(
+        finished,
+        (snapshot) => snapshot ?? failedEstimateCell(BLOCK_ESTIMATE_BATCH_TIMEOUT_ERROR)
+      );
+
+      let total = 0;
+      let pricedCells = 0;
+      for (const snapshot of snapshots) {
+        const cellTotal = snapshot.cost?.total;
+        if (snapshot.status === 'failed' || typeof cellTotal !== 'number') continue;
+        total += cellTotal;
+        pricedCells += 1;
+      }
+      return { snapshots, aggregate: { total, pricedCells, cellCount: snapshots.length } };
     }),
 
   /**
@@ -5520,106 +8443,21 @@ export const blocksRouter = router({
    * as block lifecycle errors but expects budget rejections as workflow
    * outcomes the block can recover from (e.g. by opening BuyBuzzModal).
    *
-   * 🔴 RATE LIMIT: NONE, DELIBERATELY — AND HERE IS WHAT BOUNDS IT INSTEAD
-   * (clawgate #569, criterion 1). This is the one bridge procedure in the
-   * decision ledger that takes no per-request bucket, so the reason is recorded
-   * here rather than left to be re-derived.
+   * RATE LIMIT: two buckets, charged above every `kind` branch: `:submit:` per (install,
+   * token subject) and `:submit-user:` per subject across all installs, so a submit refused before
+   * `reserveAppSpend` still counts. It fails open on a Redis error like every blocks
+   * limiter; `reserveAppSpend` (per-app generation velocity, per-user and per-app daily
+   * Buzz) fails closed and still bounds accepted generations.
    *
-   * WHAT BOUNDS IT SERVER-SIDE, all inside `reserveAppSpend`
-   * (`services/blocks/app-spend-cap.service`) and the per-user reservation above
-   * it, on every `kind` (txt2img here; customComfy, step and pass-through each
-   * call the same belt in their own handler):
-   *   1. A per-app generation VELOCITY ceiling — a fixed-window count of GENS,
-   *      `velocityMaxGens` per `BLOCK_APP_SPEND_VELOCITY_WINDOW_SECONDS`. On the
-   *      `standard` tier every app has today that is 120 per 60 s, i.e. 2/s
-   *      AGGREGATE ACROSS EVERY INSTALL of the app — tighter than any per-instance
-   *      request-rate limit worth shipping here, so a second bound on the same
-   *      quantity would bound nothing while adding a way to break a generation.
-   *      🔴 THAT CONCLUSION IS TIER-SCOPED, AND AN EARLIER REVISION OF THIS
-   *      DOCBLOCK GENERALISED IT WITHOUT SAYING SO. `trusted` is 600/60 s and
-   *      `platform` is 3,000/60 s = 50 gens/s (`app-cap-limits.constants.ts`), and
-   *      a moderator `velocityOverride` is clamped only by the absolute max — so on
-   *      a promoted app this ceiling is LOOSER than the poll bucket this same
-   *      change judged appropriate. The argument below holds on `standard`, which
-   *      is every app today; it weakens as apps are promoted, and that is the
-   *      trigger to revisit rather than a reason to act now.
-   *   2. The per-user daily Buzz cap, and the per-app aggregate daily Buzz
-   *      ceiling (`dailyBuzz`), both reserved before the orchestrator is called.
-   *   3. The per-call budget the token itself carries (`claims.buzzBudget`).
-   *
-   * 🔴 THE TWO HOLES IN THAT, STATED BECAUSE THEY ARE OPEN. Do not read the
-   * paragraph above as a ceiling on REQUESTS; it is a ceiling on ACCEPTED
-   * generations.
-   *   (a) A submit REJECTED BEFORE `reserveAppSpend` never increments the
-   *       velocity counter — a version resolve, a checkpoint resolve, the
-   *       entitlement gate and the cost computation have all run by then. A block
-   *       looping on a body that fails one of those gates is doing real origin
-   *       work that no counter sees.
-   *   (b) G8 is SKIPPED for `claims.dev === true`. A dev token is self-bound (only
-   *       the owner can spend, only their own Buzz, still under the per-user daily
-   *       cap and the dev-session backstop), so the anti-Sybil aggregate does not
-   *       apply — but neither does its velocity half.
-   *   (c) 🔴 THE VELOCITY COUNTER IS NEVER REFUNDED, AND IT IS APP-WIDE. Its key is
-   *       `…:vel:<appBlockId>:<bucket>` — no user, no install — and the throw-path
-   *       rollback in this file refunds the per-user reservation, the per-app DAILY
-   *       key and the dev-session key, but not the velocity key (`refundAppSpend`
-   *       takes an `AppSpendDailyKey` and can only decrement that one). So a submit
-   *       that fails AFTER the reserve permanently consumes one slot of the app's
-   *       shared allowance at zero net Buzz cost. Since that allowance is the whole
-   *       thing standing in for a request limit here, one install can degrade
-   *       generation for every other viewer of the same app. A per-instance bucket
-   *       is precisely the control that would bound one install's share of it —
-   *       which is the sharpest argument AGAINST the decision recorded here, and it
-   *       is written down rather than omitted.
-   *
-   * 🔴 THE OTHER DIRECTION, BECAUSE THE RECORD MUST NOT BE ONE-SIDED EITHER:
-   * `reserveAppSpend` FAILS CLOSED on a Redis error (`denyAppSpend('unavailable')`),
-   * where every limiter in `block-catalog-rate-limit.ts` fails OPEN. So the one
-   * procedure left without a request bucket is the one bounded by the stricter
-   * posture, and a Redis incident stops spend here while it removes the ceiling
-   * everywhere else on this bridge.
-   *
-   * 🔴 THE DECISION WAS RE-OPENED IN THE ROUND-0 AUDIT AND IS STILL `none` — BUT THE
-   * ORIGINAL REASON WAS WRONG AND IS RETRACTED HERE RATHER THAN QUIETLY RESTATED. It
-   * read: "not shipped because the spend path is the highest-blast-radius surface in
-   * this file". That objection does not reach the placement this same docblock names —
-   * the TOP of the resolver, above the `kind` branch, where nothing has been reserved,
-   * nothing needs refunding, and the usual counter (a throw breaks a paid generation) is
-   * at its weakest because no money has moved and this procedure already returns a
-   * failed-shape snapshot for the over-budget case. An objection that does not apply to
-   * the option under discussion is not an argument; it was a reflex dressed as one.
-   *
-   * THE REASON THAT SURVIVES IS NARROWER AND IT IS ABOUT FIT, NOT RISK. Hole (c) is not
-   * "this procedure is called too often" — it is "the counter stands in for a request
-   * limit and cannot tell a burnt reservation from a delivered generation". A
-   * per-instance request bucket is a blunt instrument for that: it would bound one
-   * install's call RATE while leaving the shared velocity counter just as unrefundable,
-   * so an app with two installs still drains it. The precise fix is to make the velocity
-   * key refundable — `AppSpendResult` exposes only `dailyKey`, so the throw-path rollback
-   * has no velocity key to return even in principle — and that is a change to
-   * `app-spend-cap.service.ts`'s contract, not to this resolver.
-   * **Closing condition: a PR that returns the velocity key alongside `dailyKey` and
-   * refunds it on the same paths that refund the daily reservation.** Until then hole (c)
-   * stands, stated, as the open item it is.
-   *
-   * It is also not shipped here because the card that raised the question asks for limits
-   * to be argued rather than added reflexively, and because nothing on this surface can
-   * currently grade one: see the refusal counter noted at hole (a).
-   *
-   * 🔴 AND THE EVIDENCE THAT WOULD SETTLE IT DOES NOT EXIST — an earlier revision of
-   * this docblock named `block_scope_invocations` as the source for "the rejected-
-   * submit rate per instance", and that source is STRUCTURALLY EMPTY for exactly the
-   * population in question: this resolver's single `recordScopeInvocation` write sits
-   * AFTER every `TRPCError` throw in it, so a rejected submit — the thing hole (a) is
-   * about — records nothing, under any load. The companion claim that "nothing is
-   * under load" cited `civitai_app_block_requests_total`, which is incremented only
-   * inside the REST `withBlockScope` wrapper and never counts a bridge call at all.
-   * Both were wrong in the reassuring direction. **What would create the evidence: a
-   * counter on bridge calls and on pre-reserve submit rejections, labelled by
-   * procedure. Closing condition for reopening this decision: that counter exists and
-   * shows a non-trivial pre-reserve rejection rate on any instance.**
+   * Open: the per-app velocity counter is never refunded (`refundAppSpend` takes only the
+   * daily key), so a submit that fails after the reserve still spends one slot of the
+   * app's shared allowance. **Closing condition: a PR that returns the velocity key
+   * alongside `dailyKey` and refunds it on the same paths that refund the daily
+   * reservation.**
    */
   submitWorkflow: publicProcedure
+    .use(recordSubmitFailures)
+    .use(promptRefusalAsSnapshot)
     // Block-JWT-authed (no session for dev:live) — flag evaluated against the
     // TOKEN subject below, not the `enforceAppBlocksFlag` middleware's ctx.user.
     .input(
@@ -5642,23 +8480,98 @@ export const blocksRouter = router({
         // Charset-restricted (audit 🟢): a UUID-ish alphabet so no control chars /
         // newlines / colons flow into the orchestrator `externalId`.
         idempotencyKey: z.string().regex(BLOCK_IDEMPOTENCY_KEY_REGEX).optional(),
+        /** A recipe runner's per-run values (binding v1); only with a runner token. */
+        runnerSlots: runnerSlotsSchema.optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
-      if (!claims.scopes.includes('ai:write:budgeted')) {
+      const claims = await authorizeBlockBridgeToken(input.blockToken, {
+        admitRunner: true,
+        admitDelegate: true,
+      });
+      let runner: RunnerSubmit | undefined;
+      if (claims.mintOrigin === 'runner') {
+        runner = await prepareRunnerSubmit({
+          claims,
+          bodyKind: input.body.kind,
+          idempotencyKey: input.idempotencyKey,
+          runnerSlots: input.runnerSlots,
+        });
+      } else if (input.runnerSlots !== undefined) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'runnerSlots needs a runner token' });
+      }
+      if (claims.mintOrigin === 'delegate') {
+        assertDelegateSubmitAllowed(input.body, input.idempotencyKey);
+      }
+      ctx.blockSubmitTelemetry.appBlockIdLabel = submitFailureAppBlockLabel(claims);
+      // Above every `kind` branch: each returns early, and nothing is resolved or reserved yet.
+      const rate = await checkBlockSubmitRateLimit(claims.blockInstanceId, claims.sub);
+      if (!rate.allowed) {
+        recordBridgeRateLimitRefusal('submitWorkflow', 'submit', claims, rate.retryAfterSeconds);
+        throwAppRateLimited('apps.submit', rate.retryAfterSeconds);
+      }
+      const userRate = await checkBlockSubmitUserRateLimit(claims.sub);
+      if (!userRate.allowed) {
+        recordBridgeRateLimitRefusal(
+          'submitWorkflow',
+          'submit-user',
+          claims,
+          userRate.retryAfterSeconds
+        );
+        throwAppRateLimited('apps.submit-user', userRate.retryAfterSeconds);
+      }
+      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
       }
       if (typeof claims.buzzBudget !== 'number' || claims.buzzBudget <= 0) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'block token missing budget' });
       }
+      // After the limiters, so a flood is turned away by Redis before it reaches the primary.
+      // An anonymous subject is refused later, by each branch.
+      const subjectId = parseSubjectUserId(claims.sub);
+      if (subjectId != null) await assertAccountNotRestricted(subjectId);
+      // The global generation kill switch, as onsite generation applies it, ahead of every
+      // generation kind. Training is governed by its own status (checked on its arm), as onsite.
+      // BLOCKS_ENFORCE_GENERATION_STATUS=off skips it (the previous behaviour).
+      if (input.body.kind !== 'training' && env.BLOCKS_ENFORCE_GENERATION_STATUS) {
+        await assertBlockGenerationAllowed(subjectId);
+      }
+      // Above every `kind` branch: a host media url is never an input, on any path.
+      assertNoBlockMediaInputs(input.body, { appBlockId: claims.appBlockId, phase: 'submit' });
       // App Blocks customComfy bridge (v1) — the SECURITY-CRITICAL post-paid
       // path. Branch to the dedicated handler (page-only guard + entitlement +
       // prompt audit + the §5.3 timeout-cap budget belt). The textToImage path
       // below stays byte-identical (we only ADD a branch); after this early
       // return `input.body` narrows to the textToImage member for the rest.
       if (input.body.kind === 'customComfy') {
-        return await submitCustomComfyWorkflow({
+        const submit = () =>
+          submitCustomComfyWorkflow({
+            ctx,
+            claims,
+            body: input.body as CustomComfyBody,
+            idempotencyKey: input.idempotencyKey,
+            runner,
+          });
+        return runner ? await withRunnerAttempt(runner, submit) : await submit();
+      }
+      // App Blocks TRAINING kind — charged against the viewer-CONFIRMED quote the
+      // body names, not the token's per-call budget. Its idempotency key is that
+      // quote, so a client `idempotencyKey` is not used on this arm.
+      if (input.body.kind === 'training') {
+        return await submitTrainingWorkflow({ ctx, claims, body: input.body });
+      }
+      if (input.body.kind === 'workflow' || input.body.kind === 'step') {
+        const pending = await assertStepOrWorkflowInputsUsable(input.body, claims, {
+          phase: 'submit',
+          confirmedSubmit:
+            input.body.kind === 'step' &&
+            isPassThroughStepBody(input.body) &&
+            input.body.quoteId !== undefined,
+        });
+        if (pending) return pending;
+      }
+      if (input.body.kind === 'workflow') {
+        return await submitMultiStepWorkflow({
           ctx,
           claims,
           body: input.body,
@@ -5671,6 +8584,16 @@ export const blocksRouter = router({
       // `reserveAppSpend` per-app aggregate + dev-session) the other kinds use.
       // The textToImage path below stays byte-identical (we only ADD a branch).
       if (input.body.kind === 'step') {
+        // A pass-through body naming a `quoteId` is a CONFIRMED job, charged against
+        // the viewer-confirmed quote rather than the per-call budget. Its idempotency
+        // key is that quote, so a client `idempotencyKey` is not used on it.
+        if (isPassThroughStepBody(input.body) && input.body.quoteId !== undefined) {
+          return await submitConfirmedPassThroughStepWorkflow({
+            ctx,
+            claims,
+            body: { ...input.body, quoteId: input.body.quoteId },
+          });
+        }
         return isPassThroughStepBody(input.body)
           ? await submitPassThroughStepWorkflow({
               ctx,
@@ -5692,7 +8615,7 @@ export const blocksRouter = router({
       // 🔴 ALWAYS SET (audit 🔴-1). When the block sends no key we MINT one
       // server-side instead of leaving `externalId` undefined. The double-charge
       // this closes is server-side and unconditional: `submitWorkflow` retries the
-      // real submit up to 3× with no per-attempt timeout, and a 502/504 AFTER the
+      // real submit up to 3× (5xx, network failure, timed-out attempt), and a 502/504 AFTER the
       // orchestrator created + charged the workflow makes each retry create another
       // one. Gating `externalId` on a client key closed nothing in practice — NO
       // shipped client sends one. Minted ONCE here (not per attempt): the body built
@@ -5789,6 +8712,7 @@ export const blocksRouter = router({
         userId,
         slotId: ctxSlotId,
       });
+      assertNoRestrictedBaseModels({ baseModels: [resolved.baseModel, checkpoint.baseModel] });
       // PAGE branch: pre-spend availability gate over the resources THIS gate
       // can see — the viewer-picked BODY version (`resolved.gate`) AND each
       // additional LoRA — a fail-fast UX layer in place of the skipped
@@ -5830,9 +8754,10 @@ export const blocksRouter = router({
           checkpointBaseModel: checkpoint.baseModel,
         });
         additionalResourceTypes = resourceTypes;
+        assertNoRestrictedBaseModels({ baseModels: loraGates.map((g) => g.baseModel) });
         await assertViewerCanGeneratePageResources({
           gates: [buildGateVersion(resolved.gate), ...loraGates],
-          viewer: { id: userId, isModerator: !!user.isModerator },
+          viewer: { id: userId },
           // Unify resource selection with the output clamp: SFW-only iff the
           // authoritative token maturity is SFW (green/blue), not the request
           // domain. `allowMatureContent === false` ⇔ SFW ceiling.
@@ -5840,18 +8765,24 @@ export const blocksRouter = router({
           wildcardsEnabled: !!ctx.features.wildcards,
         });
       }
+      await countAppBlockHostSources({
+        urls: textToImageSourceUrls(input.body),
+        appBlockLog: { appBlockId: claims.appBlockId, stepTypes: 'textToImage', phase: 'submit' },
+      });
       const token = await getOrchestratorToken(userId, ctx);
 
       // Prompt audit before any orchestrator interaction (mirrors what
       // generateFromGraph does). A block can't bypass moderation by submitting
       // through this path. `isGreen` (SFW prompt audit) is domain/ceiling-
       // derived so a SFW-domain block's prompts get the stricter audit.
-      await auditPromptServer({
+      await auditAppBlockPrompt({
         prompt: input.body.params.prompt,
         negativePrompt: input.body.params.negativePrompt,
         userId,
         isGreen,
         isModerator: !!user.isModerator,
+        appBlockId: claims.appBlockId,
+        stepType: 'textToImage',
       });
 
       const generateInput = buildTextToImageInput(input.body, {
@@ -5892,12 +8823,23 @@ export const blocksRouter = router({
       // Adding the field leaks nothing the caller does not already own: it is
       // the caller's own requested id and the id that would have run, never any
       // cap value (exit 3's message stays deliberately number-free).
-      const { step: stepForCostCheck, modelSubstitutions: preflightSubstitutions } =
-        await createBlockTextToImageStep({
+      // The graph build runs the source gate (`inputGate` entry `appBlocks`). An own source still
+      // being scanned is the same failed snapshot the other kinds return, before anything is
+      // claimed or reserved; every other refusal still throws.
+      let preflight: Awaited<ReturnType<typeof createBlockTextToImageStep>>;
+      try {
+        preflight = await createBlockTextToImageStep({
           input: generateInput,
           user,
+          appBlockId: claims.appBlockId,
           whatIf: true,
         });
+      } catch (error) {
+        const pending = sourceScanPendingSnapshot(error);
+        if (!pending) throw error;
+        return pending;
+      }
+      const { step: stepForCostCheck, modelSubstitutions: preflightSubstitutions } = preflight;
       const tags = buildWorkflowTags(claims, resolved.baseModel);
       const whatIfResult = await submitWorkflow({
         token,
@@ -5919,9 +8861,11 @@ export const blocksRouter = router({
       // does NOT set while leaving the part it DOES set unbounded.
       //
       // Priced off the whatIf's `cost.base` / `cost.variable`, for the same reason
-      // the realized ones below are read off the raw response: `snapshot.cost` is
-      // deliberately `{ total }` only. Fail-closed behind the flag and
-      // non-throwing — an unavailable quote is simply no fee.
+      // the realized ones below are read off the raw response: the block-facing
+      // cost is `{ total, authorFee?, quoted? }` and never itemises the base (see the
+      // disclosure boundary on `BlockWorkflowSnapshot.cost.authorFee`).
+      // Fail-closed behind the flag and non-throwing — an unavailable quote is
+      // simply no fee.
       //
       // 🔴 RESOLVED ONCE, HERE, AND READ BY ALL THREE CONSUMERS. The fee quote,
       // the fee charge and the spend-attribution row must agree on the generation
@@ -5941,6 +8885,7 @@ export const blocksRouter = router({
         appId: claims.appId,
         viewerUserId: userId,
         workflowLabel: blockExternalId,
+        privateRun: claims.privateRun === true,
       });
       const reservedAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
       // 🔴 KEPT SEPARATE FROM `cost`, AND THE SEPARATION IS LOAD-BEARING. `cost`
@@ -5950,10 +8895,15 @@ export const blocksRouter = router({
       // reading the orchestrator's own number, not one this line inflated.
       const quotedGenerationBuzz = whatIfResult.cost?.total ?? 0;
       const cost = quotedGenerationBuzz + reservedAuthorFeeBuzz;
+      // The price every refusal reply below reports. Not for the success reply:
+      // that one's total is the realized generation cost and carries no fee.
+      const refusalCost = { total: cost, authorFee: reservedAuthorFeeBuzz };
       // `pricesAuthorFee: true` — `cost` carries the author fee (line above).
-      // The helper returns `claims.buzzBudget` either way, so this comparison is
-      // unchanged; the flag classifies the gate, it does not price it. See
-      // `blockPerCallBudget`.
+      // The flag classifies the gate, it does not price it: the helper returns the
+      // SAME number for both of its values, so this comparison is unchanged by it.
+      // 🔴 That is a statement about the FLAG only — the helper is NOT a pass-through
+      // for `claims.buzzBudget`; it returns 0 for an editor's private run whatever was
+      // minted. Do not inline the claim. See `blockPerCallBudget`.
       const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: true });
       if (cost > perCallBudget) {
         return {
@@ -5964,7 +8914,7 @@ export const blocksRouter = router({
             // top-up CTA. (Same class as failureSnapshot in IframeHost.tsx.)
             workflowId: 'failed',
             status: 'failed' as const,
-            cost: { total: cost },
+            cost: refusalCost,
             // Quotes the ceiling that was actually compared, so the sentence
             // stays true if that ceiling ever stops being the raw claim.
             error: `insufficient buzz budget: estimate ${cost} exceeds budget ${perCallBudget}`,
@@ -6047,7 +8997,13 @@ export const blocksRouter = router({
       // (no money moved → a genuine retry must be allowed to re-run) then re-throw.
       let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
       try {
-        reservation = await reserveBlockBuzzSpendForClaims(claims, userId, cost);
+        reservation = await reserveBlockBuzzSpendForClaims(
+          claims,
+          userId,
+          cost,
+          undefined,
+          blockExternalId
+        );
       } catch (e) {
         if (genClaimKey) await releaseGenIdempotency(genClaimKey);
         throw e;
@@ -6063,12 +9019,23 @@ export const blocksRouter = router({
           snapshot: {
             workflowId: 'failed',
             status: 'failed' as const,
-            cost: { total: cost },
+            cost: refusalCost,
+            // 🔴 ONE ARM PER CEILING, BECAUSE THE SENTENCE NAMES THE WINDOW AND THE
+            // SCOPE. A private run reserves against a per-(viewer, app) counter on a
+            // rolling ~25h key, so the `else` below — "already spent today across your
+            // installed apps… daily cap" — described a cap that was not the one
+            // enforced, on the one surface whose users are moderators who will file a
+            // bug about it. `reviewRunForReal` already had its own arm for exactly this
+            // reason; this adds the third.
             error:
               claims.reviewRunForReal === true
                 ? `review run-for-real Buzz cap reached: ${total - Math.ceil(cost)} already ` +
                   `spent this review session, this generation costs ${cost}, ` +
                   `session cap is ${buzzCap}`
+                : claims.privateRun === true
+                ? `private-run Buzz cap reached: ${total - Math.ceil(cost)} already spent ` +
+                  `on this app's private run, this generation costs ${cost}, ` +
+                  `cap is ${buzzCap} per app`
                 : `daily Buzz cap reached: ${total - Math.ceil(cost)} already spent today ` +
                   `across your installed apps, this generation costs ${cost}, ` +
                   `daily cap is ${buzzCap}`,
@@ -6086,7 +9053,7 @@ export const blocksRouter = router({
       // the platform cap on purpose: the platform cap is the one the user did not
       // choose, so when both are breached at once the message that explains the
       // situation is the platform one. 🔴 The refund is the load-bearing half —
-      // without it a denied attempt silently burns the user's 50k/day platform
+      // without it a denied attempt silently burns the user's daily platform
       // allowance for a generation the app was never allowed to run.
       if (consentBudgetExceeded(reservation)) {
         await refundBlockBuzzReservation(reservation, cost);
@@ -6095,12 +9062,13 @@ export const blocksRouter = router({
           snapshot: {
             workflowId: 'failed',
             status: 'failed' as const,
-            cost: { total: cost },
+            cost: refusalCost,
             error: consentBudgetRejection(
               reservation.consent,
               cost,
               `this generation costs ${cost}`
             ),
+            errorCode: CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
             ...(preflightSubstitutions?.length
               ? { modelSubstitutions: preflightSubstitutions }
               : {}),
@@ -6146,7 +9114,7 @@ export const blocksRouter = router({
             snapshot: {
               workflowId: 'failed',
               status: 'failed' as const,
-              cost: { total: cost },
+              cost: refusalCost,
               // Generic, no-number rejection — the exact aggregate ceiling is not
               // leaked to a (potentially hostile) app.
               error:
@@ -6217,7 +9185,7 @@ export const blocksRouter = router({
               snapshot: {
                 workflowId: 'failed',
                 status: 'failed' as const,
-                cost: { total: cost },
+                cost: refusalCost,
                 error:
                   `dev tunnel session Buzz cap reached: ${reserved.total} already spent ` +
                   `this dev session, this generation costs ${Math.ceil(cost)}, ` +
@@ -6250,12 +9218,13 @@ export const blocksRouter = router({
       let realizedTransactions: Awaited<ReturnType<typeof submitWorkflow>>['transactions'];
       // Hoisted for the same reason as `realizedTransactions` above: the
       // per-generation author-fee observation needs the orchestrator's BASE cost,
-      // and it is NOT reachable from `snapshot`. 🔴 `BlockWorkflowSnapshot.cost` is
-      // deliberately `{ total }` ONLY — that is the block-facing WIRE shape, and
-      // widening it would publish the platform's cost breakdown to every
-      // third-party app for a number no app has asked for. So the base is read off
-      // the raw orchestrator response here and passed to the attribution writer,
-      // never surfaced to the block.
+      // and it is NOT reachable from `snapshot`. 🔴 The block-facing WIRE shape is
+      // `{ total, authorFee?, quoted? }` — the author's own fee is itemised by decision, and
+      // every other component, the base included, stays folded into `total`; no
+      // further breakdown field without a new decision (see the disclosure
+      // boundary on `BlockWorkflowSnapshot.cost.authorFee`). So the base is read
+      // off the raw orchestrator response here and passed to the attribution
+      // writer, never surfaced to the block.
       let realizedBaseCost: number | null = null;
       // `WorkflowCost.variable` — TRUE when the price is a CAP that may settle
       // lower. Hoisted and threaded for the SAME reason as the base: nothing
@@ -6309,6 +9278,8 @@ export const blocksRouter = router({
       // rare the case is — cap-priced generations were measured at 0.94% of App
       // Blocks traffic (5 of 532, all one app). It belongs in slice 3's sizing.
       let realizedPriceIsCap: boolean | null = null;
+      // Set just before the orchestrator call: a throw after it may have created the workflow.
+      let delegateSent = false;
       try {
         // Daily-boost autoclaim. Cost cleared the install's budget cap; check
         // whether the user's actual spendable Buzz can pay for it. If they're
@@ -6333,11 +9304,14 @@ export const blocksRouter = router({
         // `createBlockTextToImageStep` returns it. Mirrors the normal form path
         // (`generateFromGraph` passes `metadata: workflowMetadata`). `removeEmpty`
         // already stripped fields the block context lacks (e.g. remixOfId).
-        const { step, workflowMetadata, modelSubstitutions } = await createBlockTextToImageStep({
-          input: generateInput,
-          user,
-          isGreen,
-        });
+        const { step, workflowMetadata, modelSubstitutions, capOutput } =
+          await createBlockTextToImageStep({
+            input: generateInput,
+            user,
+            appBlockId: claims.appBlockId,
+            isGreen,
+          });
+        delegateSent = true;
         const submitted = await submitWorkflow({
           token,
           body: {
@@ -6346,8 +9320,9 @@ export const blocksRouter = router({
             currencies,
             metadata: workflowMetadata,
             // Authoritative maturity clamp on the REAL submit — the orchestrator
-            // rejects mature output when this is false. Token-claim derived.
-            ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
+            // rejects mature output when this is false. Token-claim derived, and a private
+            // generation or a restricting base model holds it to PG-13 whatever the token allows.
+            ...outputRestrictions(capOutput, allowMatureContent),
             // Idempotency: a retry — the CLIENT's (same key) or `submitWorkflow`'s
             // OWN internal 3× retry of THIS call — collapses to the existing
             // workflow on the orchestrator (dedupe on (userId, externalId)) → no
@@ -6356,10 +9331,14 @@ export const blocksRouter = router({
             // never creates a workflow, and must never occupy a dedupe slot).
             externalId: blockExternalId,
           },
+          ...delegateSubmitAttempts(reservation),
         });
+        await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
         // #3520: fold in any checkpoint the graph silently swapped during the
         // validation inside `createBlockTextToImageStep` above.
-        snapshot = snapshotFromWorkflow(submitted, { modelSubstitutions });
+        snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims), {
+          modelSubstitutions,
+        });
         realizedTransactions = submitted.transactions;
         realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
         realizedPriceIsCap = submitted.cost?.variable === true;
@@ -6367,7 +9346,11 @@ export const blocksRouter = router({
         // No resolved submit → undo the reservation (net-equivalent to the old
         // "only record after a resolved submit" behavior) and propagate. Refund
         // against the pinned key, not a re-derived one (midnight-UTC race).
-        await refundBlockBuzzReservation(reservation, cost);
+        await refundBlockBuzzReservation(
+          reservation,
+          cost,
+          delegateSubmitOutcome(e, delegateSent, blockExternalId)
+        );
         // G8 — mirror the daily refund for the per-app aggregate reservation so a
         // failed submit doesn't permanently burn the app's daily ceiling.
         // Best-effort; present only for non-dev tokens.
@@ -6449,6 +9432,7 @@ export const blocksRouter = router({
           // inert for a synthetic appId, by design). `dev` routes it to the
           // nullable-appBlockId path so the row persists instead of FK-failing.
           dev: claims.dev === true,
+          privateRun: claims.privateRun === true,
         });
       })().catch(() => {
         /* swallowed inside helper */
@@ -6569,6 +9553,7 @@ export const blocksRouter = router({
           priceIsCap: realizedPriceIsCap,
           generationType: blockGenerationType,
           reservedAuthorFeeBuzz,
+          privateRun: claims.privateRun === true,
         });
 
         void (async () => {
@@ -6645,6 +9630,7 @@ export const blocksRouter = router({
             appId: claims.appId,
             appBlockId: claims.appBlockId,
             blockInstanceId: claims.blockInstanceId,
+            privateRun: claims.privateRun === true,
             modelId: resolved.modelId,
             // GENERIC published-content-author basis: the opaque shared-storage
             // key the app supplied for the content this generation runs on
@@ -6703,14 +9689,12 @@ export const blocksRouter = router({
   /**
    * HOST-MEDIATED balance read for the token-bound viewer (money page blocks).
    * Returns the viewer's OWN spendable buzz balances so a page can render an
-   * account picker + "you have N buzz" without the page ever holding the
-   * `buzz:read:self` scope.
+   * account picker + "you have N buzz".
    *
    * NOTE: `buzz:read:self` is page-safe (PAGE_FORBIDDEN_SCOPES is empty — see
    * slot-registry.ts), and the richer self-reads (ledger / all-pool balances /
    * per-model earnings) live on the sibling `getMyBuzz{Transactions,Accounts}` /
-   * `getMyDailyCompensation` bridges, which require that scope via
-   * `authorizeBlockBuzzRead`.
+   * `getMyDailyCompensation` bridges, which require that scope too.
    *
    * 🔴 THIS IS NO LONGER "the scope-free convenience path", AND THE CHANGE IS THE
    * POINT. It used to carry no scope check at all, relying on
@@ -6746,47 +9730,25 @@ export const blocksRouter = router({
     // is replayable within its TTL. Every block-token-authed proc in this router
     // is a mutation for exactly this reason (token in the POST body). Keep it so.
     .input(z.object({ blockToken: z.string().min(1) }))
-    .mutation(async ({ input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
-      // CONSENT gate — the user's own grant is what authorizes this read now that
-      // the author capability no longer gates the runtime. Checked BEFORE the
-      // subject is resolved, matching authorizeBlockBuzzRead's order.
-      if (!claims.scopes.includes('buzz:read:self')) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks buzz:read:self scope' });
-      }
-      // Derive the user from the SELF-BOUND token subject, never client input.
-      const userId = parseSubjectUserId(claims.sub);
-      if (userId == null) {
-        throw new TRPCError({
-          code: 'UNAUTHORIZED',
-          message: 'buzz balance requires an authenticated viewer',
-        });
-      }
-      // The App-Blocks kill-switch, evaluated against the TOKEN subject. (The
-      // author capability is deliberately NOT checked — see the docblock.)
-      await assertAppBlocksEnabledForTokenUser(userId);
-      // 🔴 RATE LIMIT — the CATALOG bucket, weight 1, per `blockInstanceId`. This
-      // closes an asymmetry the helper's own docblock describes: the three sibling
-      // buzz self-reads (`getMyBuzzAccounts`, `getMyBuzzTransactions`,
-      // `getMyDailyCompensation`) reach this limiter through
-      // `authorizeBlockBuzzRead`, and this procedure is the one that does not go
-      // through the helper — so it was the single Buzz read on the bridge with no
-      // ceiling at all. The helper's note that these three carry the limit because
-      // they are the more SENSITIVE reads is about which data is exposed; it is
-      // not an argument about origin COST, which is what a limiter bounds, and a
-      // balance read still costs a buzz-service round trip per call.
-      //
-      // It stays inline rather than moving this procedure onto the helper: the
-      // helper's error copy differs, and routing through it would change this
-      // procedure's rejection messages. Fail-open on a redis incident.
-      const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
-      if (!rate.allowed) {
-        recordBlockBridgeRateLimitRefusal('getMyBuzzBalance', 'catalog');
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
-      }
+    .use(
+      authorizeBlockBridgeViewer({
+        scope: 'buzz:read:self',
+        anonMessage: 'buzz balance requires an authenticated viewer',
+        rateLimit: {
+          // A balance read costs a buzz-service round trip per call. Fail-open on a redis
+          // incident.
+          bucket: 'catalog',
+          // Block body kept: `no-unlimited-block-bridge-proc.test.ts` mutates this exact
+          // `await` call in its controls. The refusal is counted by the middleware.
+          check: async ({ claims }) => {
+            const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+            return rate;
+          },
+        },
+      })
+    )
+    .mutation(async ({ ctx }) => {
+      const { userId } = ctx.blockViewer;
       // getUserBuzzAccounts returns every spend type; project to just the three
       // spendable types the UI needs (omit red / creator-program / cash).
       const accounts = await getUserBuzzAccounts({ userId });
@@ -6803,7 +9765,7 @@ export const blocksRouter = router({
    * pool per call. MUTATION (not query) for the same reason as getMyBuzzBalance:
    * a .query leaks the bearer block token into the ?input= URL / logs / Referer.
    *
-   * CONSENT: requires the `buzz:read:self` scope (see authorizeBlockBuzzRead) —
+   * CONSENT: requires the `buzz:read:self` scope (see buzzReadOptions) —
    * the ledger is more sensitive than the spendable-balance convenience read.
    *
    * Response rows carry the SECURITY-HARDENED projection
@@ -6815,8 +9777,9 @@ export const blocksRouter = router({
    */
   getMyBuzzTransactions: publicProcedure
     .input(getMyBuzzTransactionsInput)
-    .mutation(async ({ input }) => {
-      const { userId } = await authorizeBlockBuzzRead(input.blockToken);
+    .use(authorizeBlockBridgeViewer(buzzReadOptions()))
+    .mutation(async ({ ctx, input }) => {
+      const { userId } = ctx.blockViewer;
       const { accountType, type, cursor, start, end, limit } = input;
       const { cursor: nextCursor, transactions } = await getUserBuzzTransactions({
         accountId: userId, // SELF-BOUND — never client input.
@@ -6836,26 +9799,30 @@ export const blocksRouter = router({
    * spendable types PLUS the creator payout pools the spendable-only
    * getMyBuzzBalance omits). MUTATION + `buzz:read:self` consent, self-bound.
    */
-  getMyBuzzAccounts: publicProcedure.input(getMyBuzzAccountsInput).mutation(async ({ input }) => {
-    const { userId } = await authorizeBlockBuzzRead(input.blockToken);
-    const accounts = await getUserBuzzAccount({
-      accountId: userId, // SELF-BOUND — never client input.
-      accountTypes: [...blockBuzzAccountTypes],
-    });
-    return { accounts: accounts.map(({ accountType, balance }) => ({ accountType, balance })) };
-  }),
+  getMyBuzzAccounts: publicProcedure
+    .input(getMyBuzzAccountsInput)
+    .use(authorizeBlockBridgeViewer(buzzReadOptions()))
+    .mutation(async ({ ctx }) => {
+      const { userId } = ctx.blockViewer;
+      const accounts = await getUserBuzzAccount({
+        accountId: userId, // SELF-BOUND — never client input.
+        accountTypes: [...blockBuzzAccountTypes],
+      });
+      return { accounts: accounts.map(({ accountType, balance }) => ({ accountType, balance })) };
+    }),
 
   /**
    * HOST-MEDIATED per-modelVersion generation-compensation read for the
    * token-bound viewer (the month containing `date`). MUTATION + `buzz:read:self`
-   * consent, self-bound. Fans out to Postgres + ClickHouse — the rate limit in
-   * authorizeBlockBuzzRead runs first. Cash amounts stay in tenths-of-a-penny as
-   * the service returns them.
+   * consent, self-bound. Fans out to Postgres + ClickHouse — the middleware's rate
+   * limit runs first. Cash amounts stay in tenths-of-a-penny as the service returns
+   * them.
    */
   getMyDailyCompensation: publicProcedure
     .input(getMyDailyCompensationInput)
-    .mutation(async ({ input }) => {
-      const { userId } = await authorizeBlockBuzzRead(input.blockToken);
+    .use(authorizeBlockBridgeViewer(buzzReadOptions()))
+    .mutation(async ({ ctx, input }) => {
+      const { userId } = ctx.blockViewer;
       return getDailyCompensationRewardByUser({
         userId, // SELF-BOUND — never client input.
         date: input.date,
@@ -6981,47 +9948,36 @@ export const blocksRouter = router({
    */
   getMyViewer: publicProcedure
     // Block-JWT-authed (no session for dev:live) — flag evaluated against the
-    // TOKEN subject below, not the `enforceAppBlocksFlag` middleware's ctx.user.
+    // TOKEN subject, not the `enforceAppBlocksFlag` middleware's ctx.user.
     // MUTATION for the bearer-token-in-URL reason above (see getMyBuzzBalance).
     .input(z.object({ blockToken: z.string().min(1) }))
-    .mutation(async ({ input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
-      // CONSENT: the least-privileged "viewer identity" scope (mirrors /blocks/me).
-      if (!claims.scopes.includes('user:read:self')) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks user:read:self scope' });
-      }
-      // Derive the user from the SELF-BOUND token subject, never client input.
-      const userId = parseSubjectUserId(claims.sub);
-      if (userId == null) {
-        throw new TRPCError({
-          code: 'UNAUTHORIZED',
-          message: 'viewer read requires an authenticated viewer',
-        });
-      }
-      // The App-Blocks kill-switch, evaluated against the TOKEN subject. The
-      // `user:read:self` consent scope checked above is what authorizes the read
-      // itself; the author capability is deliberately no longer checked here.
-      await assertAppBlocksEnabledForTokenUser(userId);
-      // Per-instance rate limit (shared blocks limiter) — bounds a block
-      // hammering the PRIMARY (the ban/mute lookup below reads dbWrite). Runs
-      // BEFORE that primary read, which is the one worth bounding — but NOT
-      // before every db read: `authorizeBlockBridgeToken` above already spent a
-      // Redis GET and an indexed `appBlock.findUnique` on the REPLICA. The
-      // limiter is keyed on `claims.blockInstanceId`, so it cannot precede the
-      // verification that produces it. Fail-open on a redis incident.
-      const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
-      if (!rate.allowed) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Rate limit exceeded, please retry shortly.',
-        });
-      }
+    .use(
+      authorizeBlockBridgeViewer({
+        scope: 'user:read:self',
+        anonMessage: 'viewer read requires an authenticated viewer',
+        rateLimit: {
+          // Bounds a block hammering the PRIMARY: the ban/mute lookup below reads dbWrite.
+          // Fail-open on a redis incident.
+          bucket: 'catalog',
+          check: ({ claims }) => checkBlockCatalogRateLimit(claims.blockInstanceId),
+        },
+      })
+    )
+    .mutation(async ({ ctx }) => {
+      const { claims, userId } = ctx.blockViewer;
       // dbWrite (NOT the replica) for the ban/mute/deleted lookup — mirrors
       // /blocks/me: reading the replica lets a banned-during-replication-lag
       // viewer surface to the block as active.
       const user = await dbWrite.user.findUnique({
         where: { id: userId },
-        select: { id: true, username: true, bannedAt: true, muted: true, deletedAt: true },
+        select: {
+          id: true,
+          username: true,
+          bannedAt: true,
+          muted: true,
+          deletedAt: true,
+          ...blockViewerImageUserSelect,
+        },
       });
       if (!user || user.deletedAt) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
@@ -7035,6 +9991,8 @@ export const blocksRouter = router({
         username: user.username,
         // Muted viewers pass through so the block can suppress write UI.
         status: (user.muted ? 'muted' : 'active') as 'active' | 'muted',
+        // The viewer's avatar against this token's output ceiling (mirrors /blocks/me).
+        image: projectBlockViewerImage(user, blockOutputCeilingFromClaims(claims)),
         // Per-call spend cap the block was issued with — surfaced so the block
         // can clamp UI without a second call (mirrors /blocks/me).
         buzzBudget: claims.buzzBudget ?? null,
@@ -7124,15 +10082,15 @@ export const blocksRouter = router({
       })
     )
     .query(async ({ ctx, input }) => {
-      // Gated by the `appBlocks` feature flag (mirrors listForModel +
-      // getShowcaseImages + the block-token mint), NOT a hardcoded moderator
+      // Gated by the model-slot flags (`canMountModelSlot`, as listForModel and
+      // the block-token mint's model branch are), NOT a hardcoded moderator
       // check — otherwise anon / non-mod viewers' blocks FORBIDDEN on
       // checkpoint resolution even when the flag is public, breaking the
       // anonymous-conversion flow. Return a null checkpoint when the flag is
       // off (the block falls back to the platform per-ecosystem default).
       // getEffectiveCheckpoint already accepts userId: number | null, so anon
       // (no viewer override) resolves to the publisher/platform default.
-      if (!ctx.features.appBlocks) return { checkpoint: null };
+      if (!canMountModelSlot(ctx.features)) return { checkpoint: null };
       const checkpoint = await BlockRegistry.getEffectiveCheckpoint({
         blockInstanceId: input.blockInstanceId,
         modelId: input.modelId,
@@ -7192,7 +10150,9 @@ export const blocksRouter = router({
     }),
 
   /**
-   * Publisher revenue summary. Caller must be the app owner — the
+   * Publisher earnings: the per-generation author fee and digital-goods sales.
+   * The card-purchase revenue share is recorded but never paid out, so it is not
+   * returned here. Caller must be the app owner — the
    * service filters by `app_owner_user_id` so even if the request
    * carries a different appBlockId, the rows are scoped to the caller.
    * Auth is enforced by appDeveloperProcedure (the `appBlocksAuthor`
@@ -7202,13 +10162,15 @@ export const blocksRouter = router({
    * NO `.meta({ requiredScope })` — deliberate, and NOT an oversight left behind by
    * the getMyAppAnalytics annotation below. No CLI command calls this proc (nor
    * `getMyApps`), so it is reached only by the web panel, which is session-authed and
-   * therefore takes enforceTokenScope's Full early-return regardless. Annotate it the
+   * therefore skips enforceTokenScope's check regardless. Annotate it the
    * day something token-authed needs it — at which point AppBlocksSubmit is the
    * consistent choice, for the reasons spelled out on getMyAppAnalytics.
    *
    * 🔴 DELIBERATELY **NOT** WIDENED FOR COLLABORATORS. This proc answers "what have
-   * *I* accrued", keyed on the snapshotted `BlockBuzzAttribution.appOwnerUserId`, and
-   * that is exactly the right question for it to keep answering:
+   * *I* earned", keyed on the snapshotted `block_author_fee_accrual.app_owner_user_id`
+   * and `block_good_purchase.app_owner_user_id`, both chosen for the identical reason.
+   * Both arguments below therefore hold for both rails. That is exactly the right
+   * question for it to keep answering:
    *   - an editor calling it sees THEIR OWN portfolio, and nothing of the owner's —
    *     no leak, no change;
    *   - an owner who TRANSFERRED an app away still sees the rows they accrued before
@@ -7216,21 +10178,22 @@ export const blocksRouter = router({
    *     (`app-ownership-transfer.service` deliberately does not rewrite the column).
    * Widening it — or app-scoping it — would break that second property.
    *
-   * The collaborator surface is the SEPARATE app-scoped `getAppEarnings` below. Note
-   * the one rough edge left alone on purpose: an editor who calls THIS proc with the
-   * shared `appBlockId` gets zeros, because none of those rows are attributed to them.
-   * Making that case throw would create the ownership oracle this proc deliberately
-   * does not have (see `RevenueUnavailableReason`'s note on why there is no `notOwned`
-   * value). The client routes editors to `getAppEarnings`, which answers the question
-   * they actually mean and returns an explicit `notPermitted` rather than a zero.
+   * The collaborator surface is the SEPARATE app-scoped `appCollaborators.getAppEarnings`,
+   * read by the listing editor's Earnings tab, which accepted editors can open. It answers
+   * the question an editor means (the whole app's figures) and returns an explicit
+   * `notPermitted` rather than a zero. The one rough edge left alone on purpose: an editor
+   * who opens `/apps/<appBlockId>/revenue` reaches THIS proc and sees zeros, because none
+   * of those rows are attributed to them. Making that case throw would create the
+   * ownership oracle this proc deliberately does not have (see `RevenueUnavailableReason`'s
+   * note on why there is no `notOwned` value).
    */
   getMyRevenue: appDeveloperProcedure
     .use(enforceAppBlocksFlag)
     .input(
       z.object({
         appBlockId: z.string().min(1).max(64).optional(),
-        from: z.string().datetime().optional(),
-        to: z.string().datetime().optional(),
+        from: isoDatetimeCompat().optional(),
+        to: isoDatetimeCompat().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -7250,17 +10213,26 @@ export const blocksRouter = router({
         return emptyRevenue();
       }
       const user = ctx.user as SessionUser;
-      const { summary, topApps } = await getRevenueForOwner({
-        ownerUserId: user.id,
-        appBlockId: input.appBlockId,
-        from: input.from ? new Date(input.from) : undefined,
-        to: input.to ? new Date(input.to) : undefined,
-      });
-      const recentAttributions = await getRecentAttributionsForOwner({
-        ownerUserId: user.id,
-        appBlockId: input.appBlockId,
-      });
-      return { summary, topApps, recentAttributions };
+      const from = input.from ? new Date(input.from) : undefined;
+      const to = input.to ? new Date(input.to) : undefined;
+      // FOUR concurrent reads: three in `getAuthorFeeEarningsForOwner`, one for goods. Acceptable only
+      // because `appDeveloperProcedure` plus the `appBlocks` flag keeps the audience tiny; measure the
+      // live read pool before widening it. The pool size is deployment configuration, not set here.
+      const [authorFees, goods] = await Promise.all([
+        getAuthorFeeEarningsForOwner({
+          ownerUserId: user.id,
+          appBlockId: input.appBlockId,
+          from,
+          to,
+        }),
+        // The one branch that may degrade, and only for a missing `block_good_purchase`
+        // table; see `unreadableIfGoodsTableMissing`.
+        unreadableIfGoodsTableMissing(
+          getGoodsSalesForOwner({ ownerUserId: user.id, appBlockId: input.appBlockId, from, to }),
+          { ownerUserId: user.id }
+        ),
+      ]);
+      return { authorFees, goods };
     }),
 
   /**
@@ -7294,11 +10266,10 @@ export const blocksRouter = router({
     //   - NOT AppBlocksDevTunnel: that bit means "open an on-site dev tunnel" (its
     //     consent label is literally "Open on-site dev tunnels"). Reusing it would
     //     force analytics readers to grant tunnel-opening, and vice versa.
-    // A Full personal API key still passes — enforceTokenScope early-returns on
-    // `ctx.tokenScope === TokenScope.Full` — and createContext defaults a session (the
-    // web /apps/revenue panel) to Full.
+    // A Full personal API key and a session (the web /apps/revenue panel) still pass —
+    // enforceTokenScope skips the check for both (`isSessionOrFullUserKey`).
     //
-    // 🔴 That early return is EXACT EQUALITY, so the no-regression claim is CONDITIONAL,
+    // 🔴 That skip needs a scope EXACTLY Full, so the no-regression claim is CONDITIONAL,
     // not universal: a mask that is a strict SUPERSET of Full but lacks bit 25 (e.g.
     // `Full|AppBlocksDevTunnel` = 100663295) passed before and is FORBIDDEN now.
     //
@@ -7317,8 +10288,10 @@ export const blocksRouter = router({
     //     MIGRATIONS, which no zod schema governs.
     //   - `appblk-*` clients get `allowedScopes` written directly by
     //     publish-request.service (also bypassing zod). Safe by construction, not by cap:
-    //     `deriveOauthBitmaskFromBlockScopes` maps only bits below 25, and those clients
-    //     carry `grants: []` so they cannot mint an account bearer token at all.
+    //     `deriveOauthBitmaskFromBlockScopes` maps only bits below 25 (`appBlockOauthCeiling`
+    //     additionally keeps an operator-granted AppDataRead, bit 32, the client already
+    //     holds — never bit 25), and those clients carry `grants: []` so they cannot mint
+    //     an account bearer token at all.
     // 100777985 is not a superset of Full: it carries bits 0, 14, 15, 16, 25 and 26 —
     // UserRead, AIServicesRead, AIServicesWrite, BuzzRead, AppBlocksSubmit,
     // AppBlocksDevTunnel — and NONE of 1..13 or 17..24, so it does not contain Full
@@ -7350,8 +10323,8 @@ export const blocksRouter = router({
     .input(
       z.object({
         appBlockId: z.string().min(1).max(64).optional(),
-        from: z.string().datetime().optional(),
-        to: z.string().datetime().optional(),
+        from: isoDatetimeCompat().optional(),
+        to: isoDatetimeCompat().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -7375,41 +10348,69 @@ export const blocksRouter = router({
     }),
 
   /**
+   * The Custom events card on the owner analytics panel (`appBlockEvents`, ClickHouse). Its own
+   * procedure so the card's team-activity toggle and event selection re-run only these reads. Same
+   * scope, flag gate and ownership resolution as `getMyAppAnalytics`, and the same range
+   * resolution, so its buckets line up with the panel's charts.
+   */
+  getMyAppCustomEvents: appDeveloperProcedure
+    .meta({ requiredScope: TokenScope.AppBlocksSubmit })
+    .use(enforceAppBlocksFlag)
+    .input(
+      z.object({
+        appBlockId: z.string().min(1).max(64),
+        from: isoDatetimeCompat().optional(),
+        to: isoDatetimeCompat().optional(),
+        includeOwner: z.boolean().optional(),
+        // Declared-name shape; `__undeclared__` cannot match it.
+        event: z.string().regex(BLOCK_ANALYTICS_NAME_RE).optional(),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      const from = input.from ? new Date(input.from) : undefined;
+      const to = input.to ? new Date(input.to) : undefined;
+      if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) {
+        return deniedCustomEvents(resolveRange({ from, to }), 'notEntitled');
+      }
+      const user = ctx.user as SessionUser;
+      return getMyAppCustomEvents({
+        userId: user.id,
+        appBlockId: input.appBlockId,
+        from,
+        to,
+        includeOwner: input.includeOwner,
+        event: input.event,
+      });
+    }),
+
+  /**
    * The apps the caller can act on (OWNED + apps they hold an ACCEPTED collaborator
-   * seat on) + lifetime revenue per app. Drives the per-app dropdown on /apps/revenue.
+   * seat on). Drives the per-app dropdown on /apps/revenue. The per-app lifetime
+   * card-purchase share is NOT returned: that share is recorded but never paid out.
    *
-   * 🔴 THE LIFETIME GROUPBY IS THE PORTFOLIO-LEAK SITE, so read this before editing it.
-   * It used to be `where: { appOwnerUserId: user.id }` with NO app filter — a
-   * USER-WIDE query, bucketed by app in JS afterwards. That is safe only while the
-   * caller owns everything they can see. The moment an editor is in scope, the
-   * "obvious" widening (pass the OWNER's id, since the editor has no attribution rows
-   * of their own) returns the OWNER'S ENTIRE PORTFOLIO — every app they ever published,
-   * including ones this editor was never invited to.
+   * 🔴 THE APP SET IS THE PORTFOLIO-LEAK SITE, so read this before editing it. It once came
+   * from `where: { appOwnerUserId: user.id }` — a USER-WIDE filter. The moment an editor is
+   * in scope, the "obvious" widening (pass the OWNER's id) returns the OWNER'S ENTIRE
+   * PORTFOLIO, including apps this editor was never invited to.
    *
-   * It is now served by `getMyAppsEarnings`, which resolves the permitted app-id SET
-   * first and filters `appBlockId IN thatSet`. Never reintroduce an
-   * `appOwnerUserId`-only filter on a collaborator-reachable read.
+   * It is now served by `getMyAppRoles`, which resolves the permitted app-id SET first.
+   * Never reintroduce an `appOwnerUserId`-only filter on a collaborator-reachable read.
    *
    * `role` is surfaced so the client can distinguish an owned app from a seat (only an
    * owner sees the manage-collaborators / transfer controls).
    */
   getMyApps: appDeveloperProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
     const user = ctx.user as SessionUser;
-    const { getMyAppsEarnings } = await import(
+    const { getMyAppRoles } = await import(
       '~/server/services/blocks/app-collaborator-earnings.service'
     );
-    const earnings = await getMyAppsEarnings({ userId: user.id });
-    if (earnings.length === 0) return [];
-    const roleByApp = new Map(earnings.map((e) => [e.appBlockId, e.role] as const));
-    const lifetimeMap = new Map(
-      earnings.map(
-        (e) => [e.appBlockId, { shareCents: e.lifetimeShareCents, count: e.lifetimeCount }] as const
-      )
-    );
+    const myApps = await getMyAppRoles({ userId: user.id });
+    if (myApps.length === 0) return [];
+    const roleByApp = new Map(myApps.map((e) => [e.appBlockId, e.role] as const));
 
     const apps = await dbRead.appBlock.findMany({
       // The permitted set, not `app: { userId }` — that would drop every seated app.
-      where: { id: { in: earnings.map((e) => e.appBlockId) } },
+      where: { id: { in: myApps.map((e) => e.appBlockId) } },
       select: {
         id: true,
         blockId: true,
@@ -7437,8 +10438,6 @@ export const blocksRouter = router({
       appName: a.app?.name ?? null,
       manifest: a.manifest as Record<string, unknown>,
       role: roleByApp.get(a.id) ?? ('owner' as const),
-      lifetimeShareCents: lifetimeMap.get(a.id)?.shareCents ?? 0,
-      lifetimeCount: lifetimeMap.get(a.id)?.count ?? 0,
     }));
   }),
 
@@ -7496,6 +10495,12 @@ export const blocksRouter = router({
           message: 'Account is not eligible for git access',
         });
       }
+      // A write credential lets the caller file versions, so the caller (owner or collaborator)
+      // must have accepted, as on submitVersion.
+      const { assertAcceptedAppDeveloperTermsTrpc } = await import(
+        '~/server/services/blocks/app-developer-terms.service'
+      );
+      await assertAcceptedAppDeveloperTermsTrpc(ctx.user!.id);
 
       const slug = block.blockId;
 
@@ -7616,8 +10621,8 @@ export const blocksRouter = router({
         manifest: block.manifest as Record<string, unknown>,
         // Surfaced so the client can preview which scopes/origins the edit is
         // bounded by (the SERVER re-derives + enforces these on save — the
-        // client copy is advisory only).
-        allowedScopes: block.app?.allowedScopes ?? 0,
+        // client copy is advisory only). A JSON number on the tRPC wire.
+        allowedScopes: Number(block.app?.allowedScopes ?? 0n),
         allowedOrigins: block.app?.allowedOrigins ?? [],
       };
     }),
@@ -7758,6 +10763,13 @@ export const blocksRouter = router({
           message: 'Account is not eligible to edit apps',
         });
       }
+      // The owner too: the commit below files its review request in the owner's name, which
+      // refuses after the commit has landed if the owner has not accepted.
+      const { assertAcceptedAppDeveloperTermsTrpc, assertOwnerAcceptedAppDeveloperTerms } =
+        await import('~/server/services/blocks/app-developer-terms.service');
+      await assertAcceptedAppDeveloperTermsTrpc(ctx.user!.id);
+      if (block.app.userId !== ctx.user!.id)
+        await assertOwnerAcceptedAppDeveloperTerms(block.app.userId);
       // The canonical Forgejo repo only exists once the first version is
       // ZIP-approved (approveRequest pre-creates civitai-apps/<slug>); until
       // then there's nothing to commit to.
@@ -7847,10 +10859,15 @@ export const blocksRouter = router({
         '~/server/services/block-manifest-validator.service'
       );
       const appContext = {
-        allowedScopes: block.app?.allowedScopes ?? 0,
+        allowedScopes: block.app?.allowedScopes ?? 0n,
         allowedOrigins: (block.app?.allowedOrigins ?? []).map((o: string) => o.toLowerCase()),
       };
-      const validation = await BlockManifestValidator.validateSubmission(merged, appContext);
+      // `strictIssueTrackerLink: false`: this edits an EXISTING manifest, which may carry a `bugs`
+      // stored before that key became a string-only rule. It must stay editable; a
+      // non-conforming `bugs` is a warning and publishes no link (strict only on a new submission).
+      const validation = await BlockManifestValidator.validateSubmission(merged, appContext, {
+        strictIssueTrackerLink: false,
+      });
       if (!validation.valid) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -7863,6 +10880,19 @@ export const blocksRouter = router({
       // the push webhook regardless of which token committed, so this naturally
       // re-enters the no-trust review path. replaceAllFiles is FALSE: we only
       // touch block.manifest.json, leaving the app's source untouched.
+      // Each edit is a new pending review (and possibly a review build): bound them per user.
+      const { takePushReviewSlot } = await import('~/server/services/blocks/submit-rate-limit');
+      const slot = await takePushReviewSlot(`user:${ctx.user!.id}`, ctx.user!);
+      if (!slot.ok) {
+        throwAppRateLimited(
+          'apps.push-review',
+          slot.retryAfterSeconds,
+          `Too many manifest edits — try again in ${Math.max(
+            Math.ceil(slot.retryAfterSeconds / 60),
+            1
+          )} min`
+        );
+      }
       const { commitFiles } = await import('~/server/services/blocks/forgejo.service');
       const manifestJson = Buffer.from(JSON.stringify(merged, null, 2) + '\n', 'utf8');
       const { sha } = await commitFiles({
@@ -7878,12 +10908,19 @@ export const blocksRouter = router({
       const { recordPendingFromPush } = await import(
         '~/server/services/blocks/publish-request.service'
       );
-      const { publishRequestId } = await recordPendingFromPush({
+      const { AppDeveloperTermsNotAcceptedError } = await import(
+        '~/shared/constants/app-developer-terms.constants'
+      );
+      const { publishRequestId, advisories } = await recordPendingFromPush({
         slug,
         sha,
         appBlockId: block.id,
         manifest: merged,
         version: newVersion,
+      }).catch((err) => {
+        if (err instanceof AppDeveloperTermsNotAcceptedError)
+          throw new TRPCError({ code: 'FORBIDDEN', message: err.message, cause: err });
+        throw err;
       });
 
       return {
@@ -7892,6 +10929,8 @@ export const blocksRouter = router({
         version: newVersion,
         sha,
         status: 'pending' as const,
+        // Never refuses: e.g. the commit lacks a staff platform update (recorded for the moderator).
+        advisories: advisories ?? [],
       };
     }),
 
@@ -7908,14 +10947,20 @@ export const blocksRouter = router({
    *   - TOKEN SCOPE: this proc is `.meta({ requiredScope: AppBlocksSubmit })` (below),
    *     because the CLI drives it. getMyAppRepo is deliberately NOT annotated — it is
    *     web-only (AuthorViaGit / git-access.ts), so it is session-authed and takes
-   *     enforceTokenScope's Full early-return regardless.
+   *     skips enforceTokenScope's check regardless.
    *   - INTENT: pull/sync here vs push instructions there.
    *   - COLLABORATOR PERMISSION: `read` here vs `write` there (see the note at the
    *     addCollaborator call below).
-   * Access gating IS identical (assertAppEditAccess + bannedAt + `approved`). It returns the
-   * raw { forgejoUsername, token, cloneUrl } the CLI assembles its git command from; the
-   * token is embedded in the returned cloneUrl exactly as getMyAppRepo does (the CLI
-   * documents the token-in-URL leakage caveat).
+   * Access gating for the BUILD repo IS identical (assertAppEditAccess + bannedAt + `approved`).
+   * It returns the raw { forgejoUsername, token, cloneUrl } the CLI assembles its git command
+   * from; the token is embedded in the returned cloneUrl exactly as getMyAppRepo does.
+   *
+   * SOURCE REPOS: when the app has a `civitai-apps-src/<slug>` repo the caller may use
+   * (`resolveSourceRepoAccess`), it also grants `write` there and returns `sourceHttpUrl`, which a
+   * current CLI clones instead of the build repo. That works BEFORE any approval and before any
+   * block exists (a fork, an App Assistant app): then `httpUrl` and `cloneUrl` name the source
+   * repo and `buildHttpUrl` is null. bannedAt and the developer terms are checked on that path
+   * too, before anything is provisioned.
    */
   getMyForgejoCloneInfo: protectedProcedure
     // Same SCOPE gate and same bit as getMyAppAnalytics above — but note the base
@@ -7927,7 +10972,7 @@ export const blocksRouter = router({
     // reports that failure as "not permitted (are you the app owner, and is Apps enabled
     // for your account?)", which sends the developer looking for an ownership problem
     // they do not have. A Full personal API key is unaffected (enforceTokenScope
-    // early-returns on Full).
+    // skips the check for it).
     //
     // 🔴 But NOT the same STAKE, so the bit choice is argued separately here rather than
     // inherited. Analytics is a pure read; this proc MINTS A CREDENTIAL — it lazily
@@ -7947,9 +10992,8 @@ export const blocksRouter = router({
     // stricter but would recreate the "one command needs two different scopes" problem
     // the analytics note above argues against.
     //
-    // 🟡 Consequence worth knowing: the consent string for this bit is "Submit Apps for
-    // review", which does not mention minting a git credential. That copy lives in
-    // @civitai/auth and is a product decision, not a drive-by edit.
+    // 🟡 The consent string for this bit (`tokenScopeLabels`, in @civitai/auth) covers this as
+    // "pull source". It is product copy: change it deliberately, with whatever the bit gates.
     //
     // If an `AppBlocksRead` bit is ever introduced, THIS proc must not move to it — it is
     // not a read. getMyAppAnalytics could, but only TOGETHER WITH the REST route
@@ -7987,17 +11031,89 @@ export const blocksRouter = router({
             where: { blockId: input.slug },
             select: { id: true, blockId: true, status: true, app: { select: { userId: true } } },
           });
-      if (!block) throw throwNotFoundError('App block not found');
-      // Owner OR accepted collaborator (see `assertAppEditAccess`).
-      await assertAppEditAccess(block, ctx.user!.id);
-      if (ctx.user!.bannedAt) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Account is not eligible for git access',
+      const userId = ctx.user!.id;
+      // A credential is never issued to a banned account, and a write credential only to one
+      // that accepted the developer terms — whichever repo it is for.
+      const assertEligible = async () => {
+        if (ctx.user!.bannedAt) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Account is not eligible for git access',
+          });
+        }
+        // Gated like getMyAppRepo although it grants only `read` on the build repo: the token it
+        // returns is the same push token, and an accepted collaborator already holds `write`.
+        const { assertAcceptedAppDeveloperTermsTrpc } = await import(
+          '~/server/services/blocks/app-developer-terms.service'
+        );
+        await assertAcceptedAppDeveloperTermsTrpc(userId);
+      };
+      const publicHost = env.FORGEJO_PUBLIC_URL.replace(/^https?:\/\//, '').replace(/\/$/, '');
+      const tokenedUrl = (forgejoUsername: string, token: string, httpUrl: string) =>
+        httpUrl.replace(/^https:\/\//, `https://${encodeURIComponent(forgejoUsername)}:${token}@`);
+
+      // SOURCE REPOS (`civitai-apps-src/<slug>`): a fork or an App Assistant app has one from its
+      // first day, before any approval, so `app pull` and `git push` work for it then. Access is
+      // `resolveSourceRepoAccess`: the bound block's owner and accepted collaborators, or before a
+      // block exists the repo's own owner. Nothing pushed there builds or files a request.
+      const sourceFor = async (slug: string) => {
+        const { resolveSourceRepoAccess, grantSourceRepoForPull } = await import(
+          '~/server/services/blocks/app-source-repo.service'
+        );
+        // Checked before an identity is provisioned, so a slug that is not the caller's never
+        // mints anything.
+        const access = await resolveSourceRepoAccess({ slug, userId });
+        if (!access.ok) return null;
+        const { ensureForgejoIdentity } = await import(
+          '~/server/services/blocks/dev-git-access.service'
+        );
+        const identity = await ensureForgejoIdentity(userId);
+        const granted = await grantSourceRepoForPull({
+          slug,
+          userId,
+          forgejoUsername: identity.forgejoUsername,
         });
+        return granted ? { ...identity, ...granted } : null;
+      };
+      const sourceOnly = (
+        slug: string,
+        source: { forgejoUsername: string; token: string; sourceHttpUrl: string }
+      ) => ({
+        notYetAvailable: false as const,
+        slug,
+        forgejoUsername: source.forgejoUsername,
+        token: source.token,
+        // An older CLI reads only `httpUrl` / `cloneUrl`: for an app with no build repo yet they
+        // name the source repo, which is the developer's to push to.
+        httpUrl: source.sourceHttpUrl,
+        cloneUrl: tokenedUrl(source.forgejoUsername, source.token, source.sourceHttpUrl),
+        sourceHttpUrl: source.sourceHttpUrl,
+        buildHttpUrl: null,
+      });
+
+      if (!block) {
+        // No block yet: the only repo there can be is a source repo the caller may use.
+        const slug = input.slug;
+        if (!slug) throw throwNotFoundError('App block not found');
+        // Not the caller's (or no such repo): the missing-block answer, before any other gate.
+        const { resolveSourceRepoAccess } = await import(
+          '~/server/services/blocks/app-source-repo.service'
+        );
+        if (!(await resolveSourceRepoAccess({ slug, userId })).ok)
+          throw throwNotFoundError('App block not found');
+        await assertEligible();
+        const source = await sourceFor(slug);
+        // The same answer as a missing block: a slug is not an oracle for someone else's repo.
+        if (!source) throw throwNotFoundError('App block not found');
+        return sourceOnly(slug, source);
       }
+      // Owner OR accepted collaborator (see `assertAppEditAccess`).
+      await assertAppEditAccess(block, userId);
+      await assertEligible();
       const slug = block.blockId;
       if (block.status !== 'approved') {
+        const source = await sourceFor(slug);
+        if (source) return sourceOnly(slug, source);
         return {
           notYetAvailable: true as const,
           slug,
@@ -8010,7 +11126,7 @@ export const blocksRouter = router({
         '~/server/services/blocks/dev-git-access.service'
       );
       const { addCollaborator } = await import('~/server/services/blocks/forgejo.service');
-      const { forgejoUsername, token } = await ensureForgejoIdentity(ctx.user!.id);
+      const { forgejoUsername, token } = await ensureForgejoIdentity(userId);
       // Read is enough to pull/sync, so `read` is what this asks for. It is a
       // grant-AT-LEAST, not a set: `addCollaborator` reads the current level and
       // skips the PUT when it is already higher, so an author who got `write`
@@ -8025,12 +11141,10 @@ export const blocksRouter = router({
       // The read-then-write is not atomic, so a call racing getMyAppRepo can
       // still land on `read` — see the TOCTOU note on `addCollaborator`.
       await addCollaborator({ slug, username: forgejoUsername, permission: 'read' });
+      const source = await sourceFor(slug);
 
-      const publicHost = env.FORGEJO_PUBLIC_URL.replace(/^https?:\/\//, '').replace(/\/$/, '');
       const httpUrl = `https://${publicHost}/${FORGEJO_ORG}/${slug}.git`;
-      const cloneUrl = `https://${encodeURIComponent(
-        forgejoUsername
-      )}:${token}@${publicHost}/${FORGEJO_ORG}/${slug}.git`;
+      const cloneUrl = tokenedUrl(forgejoUsername, token, httpUrl);
 
       return {
         notYetAvailable: false as const,
@@ -8039,6 +11153,9 @@ export const blocksRouter = router({
         token,
         httpUrl,
         cloneUrl,
+        // Set when the app also has a source repo: a current CLI clones that one instead.
+        sourceHttpUrl: source?.sourceHttpUrl ?? null,
+        buildHttpUrl: httpUrl,
       };
     }),
 });
@@ -8093,6 +11210,9 @@ function compareSemver(a: string, b: string): number {
 function resolveBlockCurrencies(isGreen: boolean) {
   return BuzzTypes.toOrchestratorType(getBlockAllowedAccountTypes(isGreen));
 }
+
+/** The orchestrator `currencies` list a block workflow is quoted and submitted with. */
+type BlockCurrencies = ReturnType<typeof resolveBlockCurrencies>;
 
 // PREFERRED-FIRST + DOMAIN-CLAMPED currency selection for a viewer-picked
 // account (money page blocks). The domain-allowed set is derived from the
@@ -8150,6 +11270,471 @@ async function getBlockSessionUser(userId: number): Promise<SessionUser> {
   // belt's exemption is asserted by the subscription NOT being queried.
   const tier = row.isModerator ? undefined : (await getHighestTierSubscription(userId))?.tier;
   return { ...row, tier: tier ?? 'free' } as unknown as SessionUser;
+}
+
+/**
+ * The global generation kill switch for an App Blocks submit: the same decision onsite generation
+ * applies (`generationStatusRefusal`), so a moderator's "disabled" or "members only" also stops a
+ * generator reached through an app. The subject is looked up only when the switch is not
+ * `enabled`, so the normal path costs the one sysRedis read and no database read. An anonymous
+ * subject is refused while the switch is on (it is no moderator and holds no tier).
+ * A switch that cannot be read (sysRedis down, never read in this process) is refused for every
+ * subject, moderators included, as `buildGenerationContext` refuses it onsite: the moderator bypass
+ * applies to an operator's decision, not to a state nobody knows.
+ */
+async function assertBlockGenerationAllowed(subjectId: number | null): Promise<void> {
+  const generation = await import('~/server/services/generation/generation.service');
+  const { status, known } = await generation.getGenerationStatusState();
+  if (!known) throw generation.generationConfigUnavailableError();
+  if (status.mode === 'enabled') return;
+  const user = subjectId == null ? null : await getBlockSessionUser(subjectId);
+  assertGenerationStatusAllows(status, { isModerator: !!user?.isModerator, tier: user?.tier });
+}
+
+/**
+ * How many cells of one `estimateWorkflowBatch` call are priced at a time. Each
+ * cell is an orchestrator `whatif` plus its reads, so this is the most upstream
+ * requests one call holds open at once.
+ */
+const BLOCK_ESTIMATE_BATCH_CONCURRENCY = 4;
+
+/**
+ * The total time one `estimateWorkflowBatch` call may spend pricing cells. When it
+ * runs out the call replies with the cells that finished, and every other cell is
+ * a failure snapshot carrying `BLOCK_ESTIMATE_BATCH_TIMEOUT_ERROR`.
+ *
+ * WHY A CALL BUDGET AT ALL. One cell's orchestrator `whatif` is bounded per attempt
+ * (`WHATIF_SUBMIT_ATTEMPT_TIMEOUT_MS`, 8 s, in `services/orchestrator/workflows.ts`)
+ * and retried up to 3 attempts with 0.5 s + 1.5 s of backoff, so a single cell can
+ * take ~26 s. Cells run `BLOCK_ESTIMATE_BATCH_CONCURRENCY` (4) at a time, so a
+ * 16-cell call is 4 waves: ~104 s worst case without a budget. That is past the
+ * SDK's default request timeout (120 s for this request, minus the round trip),
+ * so one slow upstream would fail the whole grid client-side while this process
+ * kept working for a reply nobody reads.
+ *
+ * WHY 30 s. It is at least one cell's worst case (~26 s), so a cell that starts at
+ * once still ends on its own terms — priced, or failed with its own error — and
+ * the budget only cuts what an unhealthy upstream has queued behind it. And it is
+ * a quarter of the SDK's 120 s default, so the reply arrives long before a client
+ * using the default gives up, well within typical request timeouts.
+ */
+const BLOCK_ESTIMATE_BATCH_BUDGET_MS = 30_000;
+
+/**
+ * The error a cell carries when the call's budget ran out before it was priced —
+ * whether it was in flight or never started. A stable string: apps may match it to
+ * tell "not priced in time, retry later" apart from a refusal.
+ */
+const BLOCK_ESTIMATE_BATCH_TIMEOUT_ERROR = 'estimate timed out';
+
+/**
+ * A failed cell, in the shape a host builds for a failed single estimate
+ * (`failureSnapshot` in `components/AppBlocks/failureSnapshot.ts`). Every way a
+ * cell fails — a throw, or the call's budget running out — goes through this.
+ */
+function failedEstimateCell(error: string): BlockWorkflowSnapshot {
+  return { workflowId: 'failed', status: 'failed', error };
+}
+
+/**
+ * The text a block is shown for a cell whose estimate threw — the same string a
+ * host would have read off the single `estimateWorkflow` call's error.
+ *
+ * A single estimate's throw crosses tRPC before the host sees it: an unrecognised
+ * throw is wrapped by `getTRPCErrorFromUnknown`, and `errorFormatter` replaces a
+ * server fault's message with a generic one carrying a reference. A cell's throw
+ * never leaves this process, so both steps are applied here instead. Without the
+ * second, an internal error message would reach a third-party block through a
+ * batch that a single estimate would have withheld.
+ */
+function estimateBatchCellErrorMessage(err: unknown): string {
+  const trpcError = getTRPCErrorFromUnknown(err);
+  const safe = getClientSafeError(trpcError);
+  if (safe) {
+    logToAxiom({
+      name: 'block-estimate-batch-cell-fault',
+      type: 'error',
+      errorRef: safe.errorRef,
+      code: trpcError.code,
+      message: trpcError.message,
+      stack: trpcError.cause instanceof Error ? trpcError.cause.stack : trpcError.stack,
+    });
+    return safe.message;
+  }
+  return trpcError.message;
+}
+
+/**
+ * One cell of `estimateWorkflowBatch`: parse the body with the single estimate's
+ * own schema, price it with the single estimate's own function, and turn a throw
+ * into the failure-shape snapshot a host builds for a failed single estimate
+ * (`failureSnapshot` in `components/AppBlocks/failureSnapshot.ts` — the shapes are
+ * pinned equal in `blocks.router.workflow.test.ts`).
+ *
+ * It never throws: a cell's failure is that cell's result.
+ */
+async function estimateBatchCell(
+  ctx: Context,
+  claims: BlockClaims,
+  rawBody: unknown
+): Promise<BlockWorkflowSnapshot> {
+  try {
+    const parsed = blockWorkflowBodySchema.safeParse(rawBody);
+    // The same error tRPC raises when `estimateWorkflow`'s `.input()` rejects a body.
+    if (!parsed.success) throw new TRPCError({ code: 'BAD_REQUEST', cause: parsed.error });
+    if (parsed.data.kind === 'training') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'a training estimate cannot be part of a batch — estimate it on its own',
+      });
+    }
+    const { snapshot } = await estimateBlockWorkflowCell(ctx, claims, { body: parsed.data });
+    return snapshot;
+  } catch (err) {
+    return failedEstimateCell(estimateBatchCellErrorMessage(err));
+  }
+}
+
+/**
+ * ONE ESTIMATE — the per-cell half of `estimateWorkflow`, and the ONLY thing
+ * `estimateWorkflowBatch` runs per cell.
+ *
+ * It is everything the single estimate does after its token, scope and rate-limit
+ * preamble: the `kind` dispatch, the page-vs-model body restrictions, the viewer
+ * and flag gates, the entitlement and maturity gates, the orchestrator `whatif`
+ * and the author-fee disclosure. It was the tail of the `estimateWorkflow`
+ * resolver, moved here unchanged so a batch can call it; nothing in it was
+ * rewritten.
+ *
+ * 🔴 THE THIRD PARAMETER IS NAMED `input` AND SHAPED `{ body }` ON PURPOSE. The
+ * moved code reads `input.body` throughout, and the author-fee ledger
+ * (`no-divergent-author-fee-base.test.ts`) pins the fee key's derivation by that
+ * spelling. Keeping the name keeps the move a move.
+ *
+ * 🔴 IT QUOTES, IT NEVER SUBMITS. Every orchestrator call it reaches carries
+ * `whatif: true`, and it reserves, debits and accrues nothing. That is what makes
+ * it safe to call N times from the batch procedure.
+ *
+ * 🔴 AND FROM A BATCH IT PERSISTS NOTHING. The one thing an estimate can store is a
+ * viewer-confirmable QUOTE (a training quote, or a confirmed-step quote for a fixed
+ * price above the per-call budget). That happens only with `storeQuotes: true`, which
+ * the single `estimateWorkflow` passes and the batch does not: a batch cell never
+ * writes a quote record and its reply never carries a `stepQuote`. (A training body
+ * always stores its quote, and is refused in a batch before it reaches here.) An
+ * author who needs a confirmable quote estimates that one body on its own.
+ */
+async function estimateBlockWorkflowCell(
+  ctx: Context,
+  claims: BlockClaims,
+  input: { body: BlockWorkflowBody; storeQuotes?: boolean }
+) {
+  assertNoBlockMediaInputs(input.body, { appBlockId: claims.appBlockId, phase: 'estimate' });
+  // App Blocks customComfy bridge (v1): a fixed server-authored recipe has no
+  // whatIf-able cost, so estimate returns the recipe's per-engine DISPLAY
+  // estimate. The textToImage path below stays byte-identical (we only ADD a
+  // branch). Everything customComfy-specific lives in the helper.
+  if (input.body.kind === 'customComfy') {
+    return await estimateCustomComfyWorkflow({ claims, body: input.body });
+  }
+  // App Blocks TRAINING kind: prices the run and stores the quote the viewer
+  // confirms. Everything training-specific lives in the helper.
+  if (input.body.kind === 'training') {
+    return await estimateTrainingWorkflow({ ctx, claims, body: input.body });
+  }
+  if (input.body.kind === 'workflow' || input.body.kind === 'step') {
+    const pending = await assertStepOrWorkflowInputsUsable(input.body, claims, {
+      phase: 'estimate',
+    });
+    if (pending) return pending;
+  }
+  if (input.body.kind === 'workflow') {
+    return await estimateMultiStepWorkflow({ ctx, claims, body: input.body });
+  }
+  // App Blocks STEP-TYPE bridge (RFC #3515 migration step 1). A registered
+  // step's cost now comes from a real `whatif` quote, with the declared
+  // billing mode as the FLOOR — this used to read "not a whatIf", which was the
+  // defect, not the design. The textToImage path
+  // below stays byte-identical (we only ADD a branch).
+  if (input.body.kind === 'step') {
+    return isPassThroughStepBody(input.body)
+      ? await estimatePassThroughStepWorkflow({
+          ctx,
+          claims,
+          body: input.body,
+          storeQuote: input.storeQuotes === true,
+        })
+      : await estimateStepWorkflow({ ctx, claims, body: input.body });
+  }
+  // Context binding. A MODEL token pins `ctx.modelId`; the body must match
+  // it. A PAGE token (ctx.entityType==='none') has NO model binding — it
+  // lets the viewer pick a model, so the modelId match is SKIPPED and
+  // replaced (below, after the version read) by the pre-spend availability
+  // gate (assertViewerCanGeneratePageResources). That gate is a fail-fast UX
+  // layer over the body version + LoRAs only — it does NOT cover the
+  // resolved/billed checkpoint anchor; early-access + Private-subscription
+  // entitlement (and the resolved anchor) are enforced by the orchestrator
+  // resource belt over the full array. See isPageToken /
+  // assertViewerCanGeneratePageResources.
+  const isPage = isPageToken(claims);
+  if (!isPage) {
+    const ctxModelId = Number((claims.ctx as { modelId?: unknown } | undefined)?.modelId ?? NaN);
+    if (!Number.isInteger(ctxModelId) || ctxModelId !== input.body.modelId) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'modelId mismatch with token' });
+    }
+    // Page-LoRA (Increment 1): additionalResources is a PAGE-ONLY feature.
+    // A MODEL token's checkpoint comes from resolveBlockCheckpoint (install
+    // rows), and the model branch never runs the per-resource entitlement
+    // gate — so accepting additionalResources here would fan un-gated LoRAs
+    // into the resources array. Reject them fail-closed on the model path.
+    if (input.body.additionalResources?.length) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'additionalResources are not supported for model-bound blocks',
+      });
+    }
+    // IMAGE bridge (Phase-2a): img2img via source images is a PAGE-ONLY
+    // feature. Custom Generators is a page app; model-bound img2img is out
+    // of scope and unvetted for 2a, so reject it fail-closed on the model
+    // path (mirrors the additionalResources guard above).
+    //
+    // BOTH wire shapes are gated identically — the deprecated singular
+    // `sourceImage` AND the array `sourceImages`. Gating only one would
+    // leave a model-bound token a way in through the other.
+    if (input.body.sourceImage || input.body.sourceImages?.length) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'source image (img2img) is not supported for model-bound blocks',
+      });
+    }
+  }
+  const userId = parseSubjectUserId(claims.sub);
+  if (userId == null) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'estimate requires authenticated viewer',
+    });
+  }
+  // App-Blocks flag gate, evaluated against the TOKEN subject (not ctx.user).
+  await assertAppBlocksEnabledForTokenUser(userId);
+  const ctxSlotId = (claims.ctx as { slotId?: unknown } | undefined)?.slotId;
+  if (typeof ctxSlotId !== 'string' || ctxSlotId.length === 0) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'block token lacks slotId context' });
+  }
+  const resolved = await resolveBlockVersionContext(input.body.modelVersionId, input.body.modelId);
+  const user = await getBlockSessionUser(userId);
+  // Resolve the effective checkpoint BEFORE the page gate. This is the
+  // ACTUAL anchor buildTextToImageInput puts at the head of the resources
+  // array — for a non-Checkpoint page body it is NOT resolved.baseModel
+  // (resolveBlockCheckpoint falls through to a viewer/publisher/popular
+  // checkpoint that may belong to a different base-model family). The page
+  // LoRA family-match must anchor on THIS checkpoint, not the body model.
+  // resolveBlockCheckpoint is a pure read (install/override rows + a
+  // fail-open cache populate) with no side effect that must follow the
+  // gate, so it is safe to run before it.
+  const checkpoint = await resolveBlockCheckpoint({
+    blockInstanceId: claims.blockInstanceId,
+    modelId: resolved.modelId,
+    modelVersionId: resolved.modelVersionId,
+    baseModel: resolved.baseModel,
+    modelType: resolved.modelType,
+    userId,
+    slotId: ctxSlotId,
+  });
+  assertNoRestrictedBaseModels({ baseModels: [resolved.baseModel, checkpoint.baseModel] });
+  // PAGE branch: pre-spend availability gate over the resources THIS gate
+  // can see — the viewer-picked BODY version (`resolved.gate`) AND each
+  // additional LoRA — as a fail-fast UX layer in place of the skipped
+  // model-binding check. NOTE it does NOT cover the resolved/billed
+  // checkpoint ANCHOR: for a non-Checkpoint page body, resolveBlockCheckpoint
+  // picks a DIFFERENT default checkpoint (validated there only for
+  // Published + base-model family — not early-access/Private/availability).
+  // That anchor's entitlement — and early-access + Private-sub entitlement
+  // for the whole array — is enforced downstream by the orchestrator
+  // resource belt over the FULL resources array; this gate is not the sole
+  // boundary. Keep both belts.
+  // Maturity clamp (authoritative). Derived ONCE from the token's
+  // server-minted ceiling claim, NOT a client body field nor request-time
+  // `ctx.domain`. Drives both the resource-selection gate (`sfwOnly`, so a
+  // SFW-domain block can't even PICK a mature resource — defense in depth)
+  // and the generation-output clamp (`allowMatureContent`). Green AND blue
+  // → sfwOnly true; red → false. Mirrors submitWorkflow below.
+  const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
+  // Currency parity (on-site `resolveGenerationCurrencies`): blue-first +
+  // the domain currency, derived from the SAME authoritative ceiling as the
+  // output clamp. SFW → blue/green; mature → blue/yellow.
+  // 🔴 THE SAME CALL AS THE SUBMIT, viewer pick included. This used to be
+  // `resolveBlockCurrencies(isGreen)`, which ignored `body.accountType`: the
+  // estimate priced Auto order while the submit drained the picked pool first,
+  // and a disallowed pick got a price here and a BAD_REQUEST on submit.
+  const currencies = resolveBlockCurrenciesForAccount(isGreen, input.body.accountType);
+  // #4159: the resolved `modelVersionId → ModelType` for the LoRA stack.
+  // Declared out here because `buildTextToImageInput` below needs it to emit
+  // graph-valid `resources` entries; on the MODEL path `additionalResources`
+  // is rejected outright, so an empty map is the correct value there.
+  let additionalResourceTypes: ReadonlyMap<number, string> = new Map();
+  if (isPage) {
+    // Resolve + validate the LoRA stack first (LoRA-only + family-match)
+    // so a bad resource fails BEFORE the entitlement gate / any cost.
+    // Family-match anchors on the RESOLVED checkpoint's baseModel.
+    const { gates: loraGates, resourceTypes } = await resolvePageLoraGates({
+      additionalResources: input.body.additionalResources,
+      checkpointBaseModel: checkpoint.baseModel,
+    });
+    additionalResourceTypes = resourceTypes;
+    assertNoRestrictedBaseModels({ baseModels: loraGates.map((g) => g.baseModel) });
+    await assertViewerCanGeneratePageResources({
+      gates: [buildGateVersion(resolved.gate), ...loraGates],
+      viewer: { id: userId },
+      // SFW-only resource selection unifies with the output clamp: derive
+      // from the authoritative token maturity (green/blue → true), not the
+      // request domain. `allowMatureContent === false` ⇔ SFW ceiling.
+      sfwOnly: allowMatureContent === false,
+      wildcardsEnabled: !!ctx.features.wildcards,
+    });
+  }
+  await countAppBlockHostSources({
+    urls: textToImageSourceUrls(input.body),
+    appBlockLog: { appBlockId: claims.appBlockId, stepTypes: 'textToImage', phase: 'estimate' },
+  });
+  const token = await getOrchestratorToken(userId, ctx);
+  const generateInput = buildTextToImageInput(input.body, {
+    ...resolved,
+    checkpointVersionId: checkpoint.versionId,
+    checkpointBaseModel: checkpoint.baseModel,
+    additionalResourceTypes,
+  });
+  // whatIf: no `metadata` on the body — matches the normal path
+  // (`generateFromGraph` builds workflowMetadata only for real submits) and
+  // `createBlockTextToImageStep` returns `workflowMetadata: undefined` here.
+  // A pending own source is the failed snapshot the other kinds return; see the submit preflight.
+  let built: Awaited<ReturnType<typeof createBlockTextToImageStep>>;
+  try {
+    built = await createBlockTextToImageStep({
+      input: generateInput,
+      user,
+      appBlockId: claims.appBlockId,
+      whatIf: true,
+    });
+  } catch (error) {
+    const pending = sourceScanPendingSnapshot(error);
+    if (!pending) throw error;
+    return pending;
+  }
+  const { step, modelSubstitutions } = built;
+  const whatIfResult = await submitWorkflow({
+    token,
+    body: {
+      steps: [step],
+      tags: buildWorkflowTags(claims, resolved.baseModel),
+      currencies,
+      ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
+    },
+    query: { whatif: true },
+  });
+  // ── 🔴 THE ESTIMATE PRICES THE AUTHOR FEE TOO, AND THIS IS A DISCLOSING
+  //    QUOTE, NOT A RESERVING ONE. Nothing here gates, reserves, debits or
+  //    accrues; the returned number is added to the cost the block is shown
+  //    and then discarded. The submit runs its OWN quote (`:5557`) and that
+  //    one is what money is taken against.
+  //
+  // WHY IT HAS TO EXIST. The submit adds the fee to `cost` BEFORE every
+  // guardrail, so with the fee live a viewer shown `N` is debited `N + fee`
+  // — and where the app's token budget sits near the price, the submit is
+  // refused outright with `insufficient buzz budget`, which reads to the
+  // viewer as a broken app rather than as a price. Correcting the TOTAL is
+  // what makes the shown number true for EVERY existing app with no
+  // app-side change; an itemised field ALONE would be inert until each
+  // third-party author wrote a renderer for it. `snapshotFromWorkflow` also
+  // reports the addend as `cost.authorFee`.
+  //
+  // 🔴 THE PAYEE LOOKUP IS ACCEPTED, NOT SKIPPED, ON THIS UNBOUNDED PATH.
+  // `quoteBlockAuthorFee` resolves the payee (one `dbRead.oauthClient
+  // .findUnique` by primary key, two columns) and a disclosure-only variant
+  // that skipped it would be cheaper. It is not used, because the skipped
+  // arm is SELF-DEALING: an author running their own app is not charged,
+  // and a variant that cannot see that would quote them a fee they will
+  // never pay — on the surface whose entire job is to predict the charge,
+  // to the population that exercises it most. Re-creating estimate/submit
+  // divergence one layer down is the defect this change removes, not a
+  // saving. The read is also gated behind the flag AND behind a non-zero
+  // computed fee, so it costs nothing while the fee is dark, and when it is
+  // live it is one indexed row against an orchestrator round-trip this
+  // handler has already paid for.
+  //
+  // 🔴 WHAT THIS NUMBER IS AND IS NOT. It is a QUOTE, not a price lock.
+  // Estimate and submit are two independent whatIfs seconds apart, so the
+  // quoted price can differ from the charged one and NOTHING HERE BOUNDS
+  // THAT.
+  //
+  // ⚠️ THE ONE GUARANTEE, STATED AT THE WIDTH IT ACTUALLY HOLDS. An earlier
+  // revision of this comment said the two sites "agree whenever the base
+  // does". That is a SUFFICIENCY claim and it is false: base agreement is
+  // necessary, not sufficient. FIVE inputs can move between the two quotes —
+  // `cost.base`, `cost.variable` (a cap-priced submit charges nothing while
+  // the estimate showed a fee, or the reverse), the PAYEE (an ownership
+  // transfer in between is exactly what `chargeBlockAuthorFee` re-resolves
+  // for), the FLAG itself, which is read separately at each site and is
+  // operator-flippable, and — the one an earlier revision of this comment
+  // left out — the `generationType`.
+  //
+  // ⚠️ `generationType` IS NOT A PASSENGER, IT IS THE FEE'S LOOKUP KEY. It
+  // selects the `byType` override, so a type that differs between the two
+  // quotes prices a DIFFERENT fee, not merely a differently-derived one, and
+  // `chat-completion`'s 0/0 entry makes the gap total rather than marginal.
+  // On THIS arm it genuinely can differ: `resolveBlockGenerationType` is
+  // handed a body the caller supplies plus `generateInput.workflow`, which is
+  // derived through a cache-backed model-version read — two calls seconds
+  // apart are two reads. The step arm's key is the registered `step.id` and
+  // cannot move. Each site's spelling AND its derivation are pinned per site
+  // in `no-divergent-author-fee-base.test.ts`'s ledger, because a mutation of
+  // this argument on this arm survived the whole battery before it was.
+  //
+  // What IS established, and all that is: `chargeBlockAuthorFee` clamps the
+  // debit to `min(reserved, realized)` where `reserved` is the SUBMIT's own
+  // quote — so the viewer is never billed past what the SUBMIT's budget gate
+  // was measured against. THIS estimate is not that bound and must not be
+  // described as one.
+  //
+  // Degradation is CORRELATED, not guaranteed: when the orchestrator cannot
+  // supply a base the fee is not priced HERE, and the submit — which quotes
+  // the same orchestrator — typically cannot price one either, so both show
+  // and charge no fee together. Typically, not always.
+  //
+  // ⚠️ ONE SHAPE WHERE THE SHOWN NUMBER SITS BELOW THE DEBIT, RECORDED
+  // BECAUSE IT IS NOT CLOSED. If the orchestrator returns `cost.base` but no
+  // `cost.total`, `snapshotFromWorkflow` omits `cost` entirely (there is no
+  // total to correct, and inventing one would report a fee AS the price)
+  // while the submit gates and reserves `0 + fee`. The block is then shown no
+  // price at all rather than a low one, which is the recoverable direction —
+  // but it is a divergence, not an absence of one.
+  const blockGenerationType = resolveBlockGenerationType(input.body, {
+    imageWorkflowType: generateInput.workflow,
+  });
+  const authorFeeQuote = await quoteBlockAuthorFee({
+    baseGenerationBuzz: whatIfResult.cost?.base,
+    priceIsCap: whatIfResult.cost?.variable,
+    generationType: blockGenerationType,
+    appId: claims.appId,
+    viewerUserId: userId,
+    workflowLabel: BLOCK_AUTHOR_FEE_ESTIMATE_LABEL,
+    privateRun: claims.privateRun === true,
+    // Unbounded surface — see the flag's own note. The skip lines it silences
+    // are re-derived at the submit, once per real generation.
+    suppressQuoteLogs: true,
+  });
+  // #3520: the ESTIMATE reports the substitution too — a block that quotes a
+  // cost for model A and is silently priced for model B has the same
+  // detectability problem as the submit, one step earlier.
+  return {
+    snapshot: snapshotFromWorkflow(
+      whatIfResult,
+      { ...blockOutputCeilingFromClaims(claims), serving: false, mint: null },
+      {
+        modelSubstitutions,
+        additionalCostBuzz: authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0,
+      }
+    ),
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -8247,7 +11832,7 @@ async function estimateCustomComfyWorkflow(opts: { claims: BlockClaims; body: Cu
   if (!isPageToken(claims)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'customComfy recipes are page-only' });
   }
-  if (!claims.scopes.includes('ai:write:budgeted')) {
+  if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
   }
   const userId = parseSubjectUserId(claims.sub);
@@ -8272,7 +11857,20 @@ async function estimateCustomComfyWorkflow(opts: { claims: BlockClaims; body: Cu
   // as a definite price will overstate an inline job's cost. That is a copy
   // change in `@civitai/app-sdk` / the block, tracked separately — nothing here
   // edits another repo.
+  //
+  // A graph that cannot run (not API format, or a model named by filename) is
+  // refused first, with the same `errorCode` the submit refuses it with, so an
+  // app learns it before quoting a ceiling it can never spend.
   if (isInlineComfyBody(body)) {
+    const verdict = checkInlineComfyGraph(body.workflow);
+    if (!verdict.runnable) return { snapshot: verdict.snapshot };
+    const pending = await checkInlineComfySources({
+      graph: verdict.graph,
+      userId,
+      claims,
+      phase: 'estimate',
+    });
+    if (pending) return pending;
     return {
       snapshot: {
         workflowId: 'wf_estimate',
@@ -8287,6 +11885,10 @@ async function estimateCustomComfyWorkflow(opts: { claims: BlockClaims; body: Cu
   // the per-engine display estimate) is validated/bounded; an invalid param
   // throws a ZodError → BAD_REQUEST, exactly as submit fails closed.
   const params = recipe.paramSchema.parse(body.params);
+  // The submit's own currency call, for its refusal only: a disallowed
+  // `params.accountType` is a BAD_REQUEST on this estimate too. There is no whatIf
+  // here, so the order itself is not used.
+  resolveBlockCurrenciesForAccount(resolveBlockMaturity(claims).isGreen, params.accountType);
   return {
     snapshot: {
       // Non-empty sentinel: the SDK's inbound validator drops empty-workflowId
@@ -8313,8 +11915,10 @@ async function submitCustomComfyWorkflow(opts: {
   body: CustomComfyBody;
   /** OPTIONAL client idempotency key (item 2, gen half) → orchestrator externalId. */
   idempotencyKey?: string;
+  /** A recipe runner's submit, from `prepareRunnerSubmit`. */
+  runner?: RunnerSubmit;
 }) {
-  const { ctx, claims, body, idempotencyKey } = opts;
+  const { ctx, claims, body, idempotencyKey, runner } = opts;
   // Namespaced idempotency externalId — same shape as the txt2img branch, and like
   // it ALWAYS SET (audit 🔴-1): a server-minted `bls<uuid>` when the block sends no
   // key, so `submitWorkflow`'s own 3× retry of the real submit can never create (and
@@ -8335,7 +11939,7 @@ async function submitCustomComfyWorkflow(opts: {
   // missing and must not be counted as the gate. It replaces the author-capability
   // belt that used to sit in this slot, keeping the helper safe on its own terms
   // if it ever gains a caller that does not pre-check.
-  if (!claims.scopes.includes('ai:write:budgeted')) {
+  if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
   }
   // The outer proc already gated this, but re-narrow here (defense-in-depth) so
@@ -8355,7 +11959,19 @@ async function submitCustomComfyWorkflow(opts: {
   // Narrow ONCE, into two mutually-exclusive locals. Exactly one is non-null for
   // any schema-valid body, which is what lets the shared belt below stay a single
   // code path instead of two forked copies of the spend logic.
-  const inlineBody = isInlineComfyBody(body) ? body : null;
+  //
+  // ── INLINE RUNNABILITY. A graph that cannot run (not API format, or a model
+  // named by filename) is refused here, before the session read, the gates, the
+  // orchestrator token, any reservation and the submit, so nothing is charged and
+  // nothing needs refunding. It returns the same failed snapshot, with the same
+  // `errorCode`, as the inline estimate. `inlineBody` carries the graph the check
+  // typed, so every use below reads the checked graph.
+  const inlineVerdict = isInlineComfyBody(body) ? checkInlineComfyGraph(body.workflow) : null;
+  if (inlineVerdict && !inlineVerdict.runnable) return { snapshot: inlineVerdict.snapshot };
+  const inlineBody: (CustomComfyInlineBody & { workflow: ComfyGraph }) | null =
+    isInlineComfyBody(body) && inlineVerdict?.runnable
+      ? { ...body, workflow: inlineVerdict.graph }
+      : null;
   const recipeBody = isInlineComfyBody(body) ? null : body;
   const recipe = recipeBody ? resolveCustomComfyRecipe(recipeBody) : null;
   // The recipe's OWN `.strict()` schema is the real param contract (the wire
@@ -8380,6 +11996,13 @@ async function submitCustomComfyWorkflow(opts: {
     // (a) CONTAINMENT — every AIR in the graph must be declared in `resources`,
     //     which is what makes gating that flat array sufficient.
     assertInlineGraphAirsDeclared(inlineBody.workflow, inlineBody.resources);
+    const pending = await checkInlineComfySources({
+      graph: inlineBody.workflow,
+      userId,
+      claims,
+      phase: 'submit',
+    });
+    if (pending) return pending;
     // (b) ENTITLEMENT — the real belt (early-access `hasAccess` + Private
     //     subscription + anti-drop + anti-substitute) over the declared AIRs.
     await assertViewerEntitledToInlineResources({
@@ -8399,11 +12022,10 @@ async function submitCustomComfyWorkflow(opts: {
   // ── Entitlement gate (plan §6). A raw customComfy step submits its `resources`
   // AIR array DIRECTLY, bypassing the generation-graph path's automatic
   // resolveCanGenerateForVersions. Run the SAME belt the txt2img page branch uses
-  // over EVERY civitai version the recipe pins (v1 = fixed public LoRAs) BEFORE
-  // emitting the step — so the code-reviewed registry can't be quietly edited to
-  // point at a gated / early-access / Private / unpublished version without the
-  // belt catching it. The huggingface staticAirs carry no civitai entitlement
-  // (exempt-by-construction). checkpointPolicy:'pinned' → no user checkpoint in v1.
+  // over the recipe's `checkpoints` and `loras` BEFORE emitting the step — so the
+  // code-reviewed registry can't be quietly edited to point at a gated /
+  // early-access / Private / unpublished version without the belt catching it.
+  // `staticAirs` are checked by `checkAppStepResources` below.
   const versionIds = recipe ? recipeCivitaiVersionIds(recipe) : [];
   if (recipe && versionIds.length > 0) {
     const gates: ReturnType<typeof buildGateVersion>[] = [];
@@ -8413,11 +12035,39 @@ async function submitCustomComfyWorkflow(opts: {
     }
     await assertViewerCanGeneratePageResources({
       gates,
-      viewer: { id: userId, isModerator: !!user.isModerator },
+      viewer: { id: userId },
       sfwOnly: allowMatureContent === false,
       wildcardsEnabled: !!ctx.features.wildcards,
     });
   }
+
+  // 🔴 THE STEP INPUT IS CONSTRUCTED SERVER-SIDE FROM AN ALLOWLISTED SET OF
+  // FIELDS — the app's body is NEVER spread into it. `CustomComfyInput` also
+  // carries `sessionOwnerApiToken` (a Civitai API token forwarded to the
+  // claiming worker), `comfyImage` (an arbitrary OCI container), `minVramGb`
+  // (changes the worker tier, and therefore the Buzz/second rate the whole
+  // ceiling argument rests on), `sessionId`, `useSageAttention` and
+  // `minimumDurationSeconds`. A spread would hand every one of those to the
+  // app. Only these three keys are ever emitted; the wire schema's `.strict()`
+  // is the second belt, rejecting a body that names any of them at all.
+  const stepInput = inlineBody
+    ? {
+        resources: inlineBody.resources,
+        trace: 'binary' as const,
+        workflow: inlineBody.workflow,
+      }
+    : buildCustomComfyWorkflowInput(recipe!, recipeBody!.params, {});
+  await assertStepPositionsAllowed(
+    claims,
+    userId,
+    [{ $type: 'comfy', input: stepInput }],
+    undefined,
+    true
+  );
+  // Every resource the graph loads must be a Civitai version; their base models, and any
+  // `ecosystem` field in the graph, decide the cap. @stopgap: app-step-ecosystem-cap (the
+  // `ecosystem` clause)
+  const { capOutput } = await checkAppStepResources(stepInput, userId);
 
   const token = await getOrchestratorToken(userId, ctx);
 
@@ -8436,12 +12086,14 @@ async function submitCustomComfyWorkflow(opts: {
   // no-op — with every gate green. `collectInlineAuditText` (above) joins the
   // declared prompt AND every distinct string leaf in the graph, so a clean
   // declared prompt cannot launder a graph prompt.
-  await auditPromptServer({
+  await auditAppBlockPrompt({
     prompt: inlineBody ? inlineAuditText : params!.prompt,
     negativePrompt: inlineBody ? inlineBody.negativePrompt : recipe!.negativePrompt,
     userId,
     isGreen,
     isModerator: !!user.isModerator,
+    appBlockId: claims.appBlockId,
+    stepType: 'customComfy',
   });
 
   // ── Post-paid budget belt (plan §5.3 — THE crux) ─────────────────────────
@@ -8486,9 +12138,10 @@ async function submitCustomComfyWorkflow(opts: {
   // Deterministic, no orchestrator round-trip.
   // 🔴 `pricesAuthorFee: false` — THIS PATH CHARGES NO AUTHOR FEE (no pre-submit
   // `cost.base` to price one from), so `ceiling` is a raw generation price. The
-  // helper returns `claims.buzzBudget` either way, so this comparison is
-  // unchanged; the flag records that a raised ceiling must never reach here. See
-  // `blockPerCallBudget`.
+  // helper returns the SAME number for both values of the flag, so this comparison
+  // is unchanged by it; the flag records that a raised ceiling must never reach
+  // here. 🔴 It is NOT a pass-through for `claims.buzzBudget` — it returns 0 for an
+  // editor's private run whatever was minted. See `blockPerCallBudget`.
   const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: false });
   if (ceiling > perCallBudget) {
     return {
@@ -8501,6 +12154,39 @@ async function submitCustomComfyWorkflow(opts: {
     };
   }
 
+  if (runner) {
+    // Derived from the request as sent, slot values filled in, so a value that changes the
+    // ceiling or the resources is refused here.
+    const binding = checkRunnerBinding(
+      body as RunnerBindingBody,
+      runner.slots,
+      { ceiling, resources: stepInput.resources },
+      runner.authorized
+    );
+    if (!binding.ok) {
+      logToAxiom({
+        name: 'runner-submit',
+        type: 'info',
+        // The audit record: both derived hashes, never which one differed.
+        payload: {
+          outcome: 'refused',
+          reason: 'runner_binding_mismatch',
+          detail: binding.refusal,
+          runId: runner.runId,
+          authorizationId: runner.authorizationId,
+          recipeVersionHash: binding.derived?.recipeVersionHash ?? null,
+          paramsHash: binding.derived?.paramsHash ?? null,
+        },
+      });
+      refuseRunnerSubmit(runner.runId, 'binding');
+    }
+    // After the binding check, so a mismatched request does not spend the token.
+    const fresh = await claimRunnerSubmitJti(claims.jti).catch(() => {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'runner submit unavailable' });
+    });
+    if (!fresh) refuseRunnerSubmit(runner.runId, 'replay');
+  }
+
   // ── GEN IDEMPOTENCY CLAIM (audit 🔴-1) — same guard as the txt2img path. Taken
   //    BEFORE the cap reservation + orchestrator submit so two CONCURRENT same-key
   //    submits can't BOTH reserve + BOTH charge, and a replay can't double-INCR the
@@ -8508,7 +12194,9 @@ async function submitCustomComfyWorkflow(opts: {
   //    CLOSED on a redis error; a resolved submit FINALIZEs, every non-committed
   //    exit RELEASEs. The orchestrator externalId dedupe stays as a 2nd layer.
   let genClaimKey: string | null = null;
-  if (idempotencyKey) {
+  // Not for a runner: the ledger's one live attempt per run is its idempotency, and a replay
+  // must be refused there rather than answered from cache with no attempt.
+  if (idempotencyKey && !runner) {
     let claim: BlockGenIdempotencyClaim<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>;
     try {
       claim = await claimGenIdempotency<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>(
@@ -8535,11 +12223,11 @@ async function submitCustomComfyWorkflow(opts: {
   // (2) Reserve the CEILING (not the 0 estimate) against the cumulative cap so
   // post-paid spend can't slip past it counted at ~0. A RUN-FOR-REAL review token
   // reserves against the tight per-(mod, publishRequestId) session ceiling; every
-  // other token keeps the per-user 50k/day cap (byte-identical).
+  // other token keeps the per-user daily cap (`resolveUserAppCaps`).
   // The reservation THROWS fail-closed on a redis error; release the claim first.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, ceiling);
+    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, ceiling, runner);
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -8583,6 +12271,7 @@ async function submitCustomComfyWorkflow(opts: {
           ceiling,
           `this generation may cost up to ${ceiling}`
         ),
+        errorCode: CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
       },
     };
   }
@@ -8632,7 +12321,21 @@ async function submitCustomComfyWorkflow(opts: {
   // persisted in the settle record below. This is what makes adding the third
   // reservation safe (it can't over-count the session for the 25h TTL).
   let devSessionReserve: { sessionId: string; cost: number } | null = null;
-  {
+  // The app and dev-session legs are refunded only when the reservation's were (a runner attempt
+  // another writer moved keeps every leg counting).
+  const refundAllLegs = async () => {
+    if (!(await refundBlockBuzzReservation(reservation, ceiling))) return;
+    if (appSpendReserve) {
+      const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+      await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+    }
+    if (devSessionReserve) {
+      const { refundDevSessionBuzz } = await import('~/server/services/blocks/dev-tunnel.service');
+      await refundDevSessionBuzz(devSessionReserve.sessionId, devSessionReserve.cost);
+    }
+  };
+  // Not for a runner: a runner run is no dev session, and its attempt row names no such leg.
+  if (!runner) {
     const { getActiveDevTunnel, reserveDevSessionBuzz } = await import(
       '~/server/services/blocks/dev-tunnel.service'
     );
@@ -8648,11 +12351,7 @@ async function submitCustomComfyWorkflow(opts: {
         // above (the session reserve rolled ITSELF back on deny) and the G8
         // per-app reservation (present only for non-dev tokens; a token with
         // `dev !== true` can still have an active dev tunnel). Then fail-snapshot.
-        await refundBlockBuzzReservation(reservation, ceiling);
-        if (appSpendReserve) {
-          const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
-          await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
-        }
+        await refundAllLegs();
         // No money moved → release the idempotency claim so a genuine retry runs.
         if (genClaimKey) await releaseGenIdempotency(genClaimKey);
         return {
@@ -8667,6 +12366,8 @@ async function submitCustomComfyWorkflow(opts: {
           },
         };
       }
+      // Below the deny: refundAllLegs reads this when called, and the deny's reserve already rolled
+      // its session leg back, so an assignment above it would refund that leg twice.
       devSessionReserve = { sessionId: devTunnel.sessionId, cost: Math.ceil(ceiling) };
     }
   }
@@ -8688,27 +12389,38 @@ async function submitCustomComfyWorkflow(opts: {
   // `WorkflowCost.variable` — TRUE when the price is a CAP that may settle lower;
   // the author fee is skipped on one. Same hoist, same reason.
   let realizedPriceIsCap: boolean | null = null;
+  // A runner attempt is sent only by the submit that moves it to `submitting`. Not moved (another
+  // writer moved it, or the ledger failed): never sent.
+  if (reservation.runner) {
+    const { attemptId } = reservation.runner;
+    // The move records the legs just reserved, so the sweeper and reconciler settle from the row.
+    const legs: RunnerReservation = {
+      buzzCapKey,
+      consentBudgetKey: reservation.consent?.key ?? null,
+      appSpendKey: appSpendReserve?.key ?? null,
+      amount: Math.ceil(ceiling),
+    };
+    const moved = await ledgerDb()
+      .then((db) =>
+        transitionRunnerAttempt(db, attemptId, 'reserved', 'submitting', { reservation: legs })
+      )
+      .catch((error: unknown) => {
+        logRunnerLedgerError('submitting', attemptId, error);
+        return false;
+      });
+    if (!moved) {
+      await refundAllLegs();
+      if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+      throw new TRPCError({ code: 'CONFLICT', message: 'runner attempt is no longer reserved' });
+    }
+    reservation.runner.state = 'submitting';
+  }
+
   // Captured just before the orchestrator submit → the server-side proxy for the
   // job's submit instant, so the settle-time wall-clock metric measures
   // submit→terminal-observation (incl. GPU queue-wait). Observability-only.
   const submittedAt = Date.now();
   try {
-    // 🔴 THE STEP INPUT IS CONSTRUCTED SERVER-SIDE FROM AN ALLOWLISTED SET OF
-    // FIELDS — the app's body is NEVER spread into it. `CustomComfyInput` also
-    // carries `sessionOwnerApiToken` (a Civitai API token forwarded to the
-    // claiming worker), `comfyImage` (an arbitrary OCI container), `minVramGb`
-    // (changes the worker tier, and therefore the Buzz/second rate the whole
-    // ceiling argument rests on), `sessionId`, `useSageAttention` and
-    // `minimumDurationSeconds`. A spread would hand every one of those to the
-    // app. Only these three keys are ever emitted; the wire schema's `.strict()`
-    // is the second belt, rejecting a body that names any of them at all.
-    const stepInput = inlineBody
-      ? {
-          resources: inlineBody.resources,
-          trace: 'binary' as const,
-          workflow: inlineBody.workflow,
-        }
-      : buildCustomComfyWorkflowInput(recipe!, recipeBody!.params, {});
     // Stamp the SAME per-engine timeout the ceiling above was reserved against —
     // the timeout is the physical cap for that reservation (v1.1). For an inline
     // body that timeout IS the declared `maxBuzz`.
@@ -8723,35 +12435,89 @@ async function submitCustomComfyWorkflow(opts: {
         tags,
         currencies,
         // Authoritative maturity clamp on the real submit — token-claim derived.
-        ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
+        ...outputRestrictions(capOutput, allowMatureContent),
         // Idempotency: a retry — the CLIENT's (same key) or `submitWorkflow`'s OWN
         // internal 3× retry of THIS call — collapses to the existing workflow on the
         // orchestrator → no second Buzz charge. Always present.
         externalId: blockExternalId,
+        // Tips are billed on top of the step's runtime and are not in a runner's reservation.
+        ...(runner ? { tips: { civitai: 0, creators: 0 } } : {}),
       },
     });
-    snapshot = snapshotFromWorkflow(submitted);
+    snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
     realizedTransactions = submitted.transactions;
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, ceiling);
-    if (appSpendReserve) {
-      const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
-      await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+    if (reservation.runner && !isDefiniteOrchestratorSubmitRefusal(e)) {
+      // Ambiguous: the orchestrator may have created and charged the workflow. Held, never
+      // refunded: every leg keeps counting until the attempt is resolved by hand.
+      const { attemptId } = reservation.runner;
+      await ledgerDb()
+        .then((db) => transitionRunnerAttempt(db, attemptId, 'submitting', 'unknown'))
+        .catch((error: unknown) => logRunnerLedgerError('unknown', attemptId, error));
+      logToAxiom({
+        name: 'runner-attempt-unknown',
+        type: 'error',
+        payload: { attemptId, runId: runner?.runId },
+        error: safeError(e),
+      });
+      throw e;
     }
-    // F4 — mirror the daily/app refund for the dev-session reservation so a failed
-    // submit doesn't permanently burn the session ceiling. Best-effort; present
-    // only when an active dev tunnel was reserved above.
-    if (devSessionReserve) {
-      const { refundDevSessionBuzz } = await import('~/server/services/blocks/dev-tunnel.service');
-      await refundDevSessionBuzz(devSessionReserve.sessionId, devSessionReserve.cost);
-    }
+    await refundAllLegs();
     // No resolved submit → no money moved; release the idempotency claim so a
     // genuine retry can re-run (orchestrator externalId dedupe still covers a retry
     // that DID create a workflow server-side despite a lost response).
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
+  }
+
+  if (reservation.runner) {
+    const { attemptId } = reservation.runner;
+    const moved = await ledgerDb()
+      .then((db) =>
+        transitionRunnerAttempt(db, attemptId, 'submitting', 'submitted', {
+          workflowId: snapshot.workflowId,
+        })
+      )
+      .catch((error: unknown) => {
+        logRunnerLedgerError('submitted', attemptId, error);
+        return false;
+      });
+    // Lost to the sweeper, which moved it to `unknown` while the submit was in flight: adopt it.
+    const adopted =
+      !moved &&
+      (await ledgerDb()
+        .then((db) =>
+          transitionRunnerAttempt(db, attemptId, 'unknown', 'submitted', {
+            workflowId: snapshot.workflowId,
+          })
+        )
+        .catch((error: unknown) => {
+          logRunnerLedgerError('adopt', attemptId, error);
+          return false;
+        }));
+    if (moved || adopted) {
+      logToAxiom({
+        name: 'runner-submit',
+        type: 'info',
+        payload: {
+          outcome: 'submitted',
+          runId: runner?.runId,
+          attemptId,
+          workflowId: snapshot.workflowId,
+        },
+      });
+    }
+    // Adopted: alarmed as the sweeper race. Unrecorded (neither move landed): the attempt stays in
+    // its current state and keeps counting.
+    if (!moved) {
+      logToAxiom({
+        name: adopted ? 'runner-attempt-adopted' : 'runner-attempt-unrecorded',
+        type: 'error',
+        payload: { attemptId, workflowId: snapshot.workflowId },
+      });
+    }
   }
 
   // A resolved submit is money-COMMITTED. Cache the terminal result under the
@@ -8767,20 +12533,24 @@ async function submitCustomComfyWorkflow(opts: {
   // included ONLY when a dev tunnel was reserved above (spread) — so a non-dev
   // submit persists the SAME record shape it did before (settle no-ops that leg).
   if (snapshot.workflowId && snapshot.workflowId !== 'failed' && snapshot.workflowId !== 'whatif') {
-    await persistCustomComfySettle({
-      workflowId: snapshot.workflowId,
-      buzzCapKey,
-      // The consent-budget leg, when the viewer set a per-app budget. Absent
-      // otherwise, so the record shape is unchanged for everyone else.
-      consentBudgetKey: reservation.consent?.key ?? null,
-      appSpendKey: appSpendReserve?.key ?? null,
-      ...(devSessionReserve ? { devSessionId: devSessionReserve.sessionId } : {}),
-      ceiling,
-      // Observability-only (per-engine runtime/cost at settle) — never affects the refund.
-      engine,
-      recipe: recipeId,
-      submittedAt,
-    });
+    // No settle record for a runner: the reconciler settles it from the attempt row, so a poll or
+    // cancel of the same workflow (by another of the user's tokens) has nothing to settle.
+    if (!runner) {
+      await persistCustomComfySettle({
+        workflowId: snapshot.workflowId,
+        buzzCapKey,
+        // The consent-budget leg, when the viewer set a per-app budget. Absent
+        // otherwise, so the record shape is unchanged for everyone else.
+        consentBudgetKey: reservation.consent?.key ?? null,
+        appSpendKey: appSpendReserve?.key ?? null,
+        ...(devSessionReserve ? { devSessionId: devSessionReserve.sessionId } : {}),
+        ceiling,
+        // Observability-only (per-engine runtime/cost at settle) — never affects the refund.
+        engine,
+        recipe: recipeId,
+        submittedAt,
+      });
+    }
     // G6 — persistent output queue (best-effort, non-dev). Same posture as
     // txt2img so a customComfy gen rebuilds in listMyWorkflows on reload.
     if (claims.dev !== true) {
@@ -8843,6 +12613,7 @@ async function submitCustomComfyWorkflow(opts: {
         // Dev token → route a synthetic non-FK appBlockId to the nullable-appBlockId
         // + synthetic_app_id path so the pre-approval audit row persists.
         dev: claims.dev === true,
+        privateRun: claims.privateRun === true,
       });
     })().catch(() => {
       /* swallowed inside helper */
@@ -8937,6 +12708,7 @@ async function submitCustomComfyWorkflow(opts: {
         appId: claims.appId,
         appBlockId: claims.appBlockId,
         blockInstanceId: claims.blockInstanceId,
+        privateRun: claims.privateRun === true,
         // customComfy is recipe-based (no single user-picked model to attribute).
         modelId: null,
         // customComfy has no sharedContentKey field (recipe+params only) → omit.
@@ -8978,9 +12750,8 @@ async function submitCustomComfyWorkflow(opts: {
 // builder, a declared BILLING MODE, and a declared MODERATION POSTURE.
 //
 // 🔴 THE DISPATCH RULE. These two handlers contain NO per-step branch and NO
-// per-billing-mode branch. Estimate reads `estimateStepBuzz(entry, params)` and
-// submit reads `planStepSpend(entry, params)`; both dispatch on the entry's
-// declared `billingMode` inside the registry module. Registering a capability
+// per-billing-mode branch. Both read `planStepSpend(entry, params)`, which
+// dispatches on the entry's declared `billingMode` inside the registry module. Registering a capability
 // touches one new file plus one registry line — never this router. If you find
 // yourself adding `if (step.id === …)` or `if (billingMode === …)` here, the
 // abstraction has been defeated and the RFC's whole premise with it.
@@ -9004,7 +12775,7 @@ type RegistryStepBody = Exclude<StepBody, PassThroughStepBody>;
  * Narrow a `kind:'step'` body to its PASS-THROUGH arm.
  *
  * 🔴 KEYED ON THE VALUE OF `step`, NOT `'step' in body`. The pass-through arm
- * declares `step: z.undefined()`, so a body carrying `step` as an own key is a
+ * declares `step: z.undefined().optional()`, so a body carrying `step` as an own key is a
  * LEGAL pass-through body (an SDK spreading an optional variable produces one,
  * and `undefined` survives superjson); a presence test routes it to
  * `resolveBlockStep`, which answers BAD_REQUEST. Same rule as
@@ -9013,6 +12784,152 @@ type RegistryStepBody = Exclude<StepBody, PassThroughStepBody>;
 function isPassThroughStepBody(body: StepBody): body is PassThroughStepBody {
   return body.step === undefined;
 }
+
+/**
+ * The failed snapshot every generation kind answers an own source still being scanned with
+ * (`errorCode: 'source-scan-pending'`), or `null` for any other error, which the caller rethrows.
+ * One place, so `kind:'textToImage'`, `kind:'step'` / `kind:'workflow'` and inline customComfy
+ * cannot disagree about how a pending source reaches the app.
+ */
+function sourceScanPendingSnapshot(error: unknown): { snapshot: BlockWorkflowSnapshot } | null {
+  if (!isAppSourcePendingError(error)) return null;
+  return {
+    snapshot: {
+      workflowId: 'failed',
+      status: 'failed',
+      error: (error as TRPCError).message,
+      errorCode: SOURCE_SCAN_PENDING_ERROR_CODE,
+    } satisfies BlockWorkflowSnapshot,
+  };
+}
+
+/** A text-to-image body's source image urls, both wire shapes. */
+function textToImageSourceUrls(body: {
+  sourceImage?: { url: string };
+  sourceImages?: { url: string }[];
+}) {
+  return [body.sourceImage?.url, ...(body.sourceImages ?? []).map((image) => image.url)];
+}
+
+/** Every url a `kind:'step'` or `kind:'workflow'` body carries must pass the generation input gate. */
+async function assertStepOrWorkflowInputsUsable(
+  body: StepBody | Extract<BlockWorkflowBody, { kind: 'workflow' }>,
+  claims: BlockClaims,
+  {
+    phase,
+    confirmedSubmit = false,
+  }: {
+    phase: GenerationInputPhase;
+    /** A confirmed step's submit: its own, stricter token gate and refusal run instead. */
+    confirmedSubmit?: boolean;
+  }
+) {
+  // The arm's own token checks first: a caller refused those never pays for the walk below.
+  const userId = confirmedSubmit
+    ? parseSubjectUserId(claims.sub)
+    : await assertStepRequestAllowed(claims);
+  if (userId == null) {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'step requires authenticated viewer' });
+  }
+  const [entry, inputs] =
+    body.kind === 'workflow'
+      ? (['appBlocksWorkflow', [body.steps.map((step) => step.input), body.arguments]] as const)
+      : isPassThroughStepBody(body)
+      ? (['appBlocksPassThrough', body.input] as const)
+      : (['appBlocksStep', body.params] as const);
+  // A registry step declares free text in its params (`freeTextParamPaths`, pinned against its
+  // param schema); a lone pass-through step by its `$type`. A workflow is read whole: there any
+  // step can `$ref` any field, so a link in a text field may be wired into an image input.
+  const freeTextPaths =
+    body.kind === 'workflow'
+      ? undefined
+      : isPassThroughStepBody(body)
+      ? PASS_THROUGH_FREE_TEXT_PATHS.get(foldStepTypeCase(body.$type))
+      : getStep(body.step)?.freeTextParamPaths;
+  const { urls, tooDeep, tooLarge } = opaqueInputUrlsIn(inputs, freeTextPaths);
+  if (tooDeep) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'step input nests too deeply' });
+  }
+  if (tooLarge) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'step input is too large to check' });
+  }
+  try {
+    await assertGenerationInputsUsable({
+      urls,
+      userId,
+      entry,
+      isApiCaller: false,
+      opaqueInput: true,
+      appBlockLog: { appBlockId: claims.appBlockId, stepTypes: bodyStepTypes(body), phase },
+    });
+  } catch (error) {
+    const pending = sourceScanPendingSnapshot(error);
+    if (!pending) throw error;
+    return pending;
+  }
+}
+
+/**
+ * The source images an inline customComfy graph reads must pass the app-block source gate. Read
+ * the whole graph: a node may link a text field into an image input. A pending source returns
+ * the failed snapshot; anything else throws.
+ */
+async function checkInlineComfySources(opts: {
+  graph: ComfyGraph;
+  userId: number;
+  claims: BlockClaims;
+  phase: GenerationInputPhase;
+}): Promise<{ snapshot: BlockWorkflowSnapshot } | null> {
+  const { urls, tooDeep, tooLarge } = opaqueInputUrlsIn(opts.graph);
+  if (tooDeep) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'workflow graph nests too deeply' });
+  }
+  if (tooLarge) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'workflow graph is too large to check' });
+  }
+  try {
+    await assertGenerationInputsUsable({
+      urls,
+      userId: opts.userId,
+      entry: 'appBlocksInlineComfy',
+      isApiCaller: false,
+      opaqueInput: true,
+      appBlockLog: {
+        appBlockId: opts.claims.appBlockId,
+        stepTypes: 'customComfy',
+        phase: opts.phase,
+      },
+    });
+  } catch (error) {
+    const pending = sourceScanPendingSnapshot(error);
+    if (!pending) throw error;
+    return pending;
+  }
+  return null;
+}
+
+/** The step types a body runs, for a log line: a registry step's id, else each `$type`. */
+function bodyStepTypes(body: StepBody | Extract<BlockWorkflowBody, { kind: 'workflow' }>) {
+  if (body.kind === 'step' && !isPassThroughStepBody(body)) return body.step;
+  const steps = body.kind === 'workflow' ? body.steps : [body];
+  return steps.map((step) => foldStepTypeCase(step.$type)).join(',');
+}
+
+/**
+ * Free-text fields of a pass-through step's orchestrator input, by case-folded `$type`: text the
+ * orchestrator never fetches (message text, tool schemas). A media part beside them is still read.
+ */
+const PASS_THROUGH_FREE_TEXT_PATHS: ReadonlyMap<string, readonly string[]> = new Map([
+  [
+    'chatcompletion',
+    [
+      'messages[].content',
+      'messages[].tool_calls.**',
+      'tools[].function.**',
+      'tools[].parameters.**',
+    ],
+  ],
+]);
 
 /**
  * Settle-time observability labels for a pass-through submit.
@@ -9039,15 +12956,26 @@ const PASS_THROUGH_RECIPE_LABEL = '__passthrough__';
  * `cause` is what keeps that test honest; it is the reason
  * `PlatformInternalStepTypeError` is its own class.
  */
-function assertPassThroughStepTypeAllowed($type: string): void {
+function assertPassThroughStepTypeAllowed($type: string, input: unknown): void {
+  // `null` is a `repeat` whose nested step cannot be read for certain; refused
+  // rather than checked in part.
+  const stepTypes = collectBlockStepTypes($type, input);
+  if (stepTypes === null) throw new TRPCError({ code: 'BAD_REQUEST', message: REPEAT_SHAPE_ERROR });
   try {
-    assertStepTypeAllowed($type, 'block pass-through step');
+    for (const stepType of stepTypes) assertStepTypeAllowed(stepType, 'block pass-through step');
   } catch (e) {
     if (e instanceof PlatformInternalStepTypeError) {
       throw new TRPCError({ code: 'FORBIDDEN', message: e.message, cause: e });
     }
     throw e;
   }
+  // This arm's body has no `arguments`, so there is nothing a `repeat` may iterate.
+  const unbounded = repeatUnboundedProblem($type, input, undefined);
+  if (unbounded) throw new TRPCError({ code: 'BAD_REQUEST', message: unbounded });
+  const writeTarget = writeTargetProblem(input);
+  if (writeTarget) throw new TRPCError({ code: 'BAD_REQUEST', message: writeTarget });
+  const chatImages = chatImageModalityProblem($type, input);
+  if (chatImages) throw new TRPCError({ code: 'BAD_REQUEST', message: chatImages });
 }
 
 /**
@@ -9093,6 +13021,31 @@ function stampUnquotedTimeout(
   maxBuzz: number
 ): void {
   step.timeout = formatStepTimeout(maxBuzz);
+}
+
+/**
+ * The refusal for a training `$type` the orchestrator would not quote, or `null`
+ * when the step may proceed. Shared by the estimate and the submit of the
+ * pass-through and multi-step arms, so none can disagree about which steps are
+ * refused.
+ *
+ * A training run takes far longer than the timeout the no-quote fallback stamps
+ * (`stampUnquotedTimeout`), which would cancel the run partway through. Refusing up front lets the block retry
+ * once a quote is available.
+ *
+ * The snapshot carries no `cost`: there is no price to show, and a ceiling is
+ * not one.
+ */
+function refuseUnquotedTraining(
+  stepType: string,
+  quote: PassThroughQuote
+): { snapshot: BlockWorkflowSnapshot } | null {
+  // The CALLER-supplied `$type`, so matched case-insensitively (see
+  // `isTrainingStepTypeIgnoringCase`).
+  if (quote.quotedBuzz !== null || !isTrainingStepTypeIgnoringCase(stepType)) return null;
+  return {
+    snapshot: { workflowId: 'failed', status: 'failed', ...unquotedTrainingRefusal(quote.failure) },
+  };
 }
 
 /**
@@ -9154,7 +13107,7 @@ async function assertStepRequestAllowed(claims: BlockClaims): Promise<number> {
   // already rejected a token missing `ai:write:budgeted`, so this line is not
   // reachable with the scope absent — see estimateCustomComfyWorkflow for why it
   // is written anyway, and why it must not be reported as closing a gap.
-  if (!claims.scopes.includes('ai:write:budgeted')) {
+  if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
   }
   const userId = parseSubjectUserId(claims.sub);
@@ -9168,7 +13121,8 @@ async function assertStepRequestAllowed(claims: BlockClaims): Promise<number> {
 /**
  * Build the orchestrator step this registry entry will actually submit, and
  * re-assert on the BUILT value the two properties the registry could only check
- * at load time.
+ * at load time, then hold it to the step position rule every app-built step
+ * gets (`assertStepPositionsAllowed`).
  *
  * 🔴 SHARED BY THE QUOTE AND THE SUBMIT ON PURPOSE. Both the estimate's
  * `whatif:true` quote and the real submit go through here, so neither can be
@@ -9192,10 +13146,11 @@ async function assertStepRequestAllowed(claims: BlockClaims): Promise<number> {
  * `buildStep` that varies a PRICED field breaks this outright. Keep
  * per-request variation confined to fields the quote cannot see.
  */
-function buildStepOrchestratorStep(
+async function buildStepOrchestratorStep(
   step: ReturnType<typeof resolveBlockStep>,
   params: unknown,
-  plan: Pick<ReturnType<typeof planStepSpend>, 'stepTimeoutSeconds'>
+  plan: Pick<ReturnType<typeof planStepSpend>, 'stepTimeoutSeconds'>,
+  auth: { claims: BlockClaims; userId: number }
 ) {
   const built = step.buildStep(params);
 
@@ -9291,6 +13246,10 @@ function buildStepOrchestratorStep(
     });
   }
 
+  await assertStepPositionsAllowed(auth.claims, auth.userId, [
+    { $type: built.$type, input: built.input },
+  ]);
+
   return {
     $type: built.$type,
     name: BLOCK_STEP_NAME,
@@ -9302,8 +13261,9 @@ function buildStepOrchestratorStep(
 }
 
 /**
- * STEP ESTIMATE. Quotes the ORCHESTRATOR, and falls back to the registry's
- * declared estimate only when no quote can be had.
+ * STEP ESTIMATE. Quotes the ORCHESTRATOR; with no quote it is a failed snapshot
+ * with no `cost` and an `errorCode` naming the cause (`step_quote_*`), never the
+ * declared estimate shown as a price.
  *
  * 🔴 THIS USED TO RETURN THE DECLARED CONSTANT AND NEVER ASK ANYONE, AND THAT
  * WAS THE BUG. `kind: 'step'` was the only branch of `estimateWorkflow` that did
@@ -9324,20 +13284,16 @@ function buildStepOrchestratorStep(
  * Real sends were being charged the live price while a published store listing
  * quoted the constant. Figures and derivation: the internal tracker.
  *
- * 🔴 THE FALLBACK IS THE DECLARED ESTIMATE, NOT A THROW, and that is deliberate.
- * An unquotable step is exactly today's behaviour, so this can only ever be more
- * accurate than what it replaces — it never turns a working estimate into an
- * error. The SUBMIT still fails closed on a missing quote (`recordStepPriceCheck
- * (step.id, 'absent')` + a recoverable failed snapshot), because that is the path
- * where the number bounds real money; an estimate binds nothing.
+ * The SUBMIT handles a missing quote its own way and is unchanged: a thrown quote
+ * propagates, and an answer without a price is a failed snapshot carrying the
+ * declared price as `cost` and no `errorCode`.
  *
  * Fail-closed on an out-of-bounds param (BAD_REQUEST via `parseStepParams`),
  * exactly as submit does — the same `.strict()` schema runs on both paths.
  *
  * 🔴 AND fail-closed on an out-of-set VARIANT, which it previously was not.
- * `estimateStepBuzz` resolves through `resolveStepVariant` before dispatching, so
- * a resolution outside the entry's declared `variants` throws here exactly as it
- * does on submit. Before that bound existed the two paths disagreed: for an entry
+ * `resolveStepVariant` throws on a resolution outside the entry's declared
+ * `variants` here exactly as it does on submit. Before that bound existed the two paths disagreed: for an entry
  * whose variant is its model, an out-of-set model returned HTTP 200 with
  * `cost: { total: undefined }` here while the submit threw — estimate/submit
  * drift on the surface whose entire job is to predict the submit.
@@ -9360,7 +13316,6 @@ async function estimateStepWorkflow(opts: {
   const step = resolveBlockStep(body);
   const params = parseStepParams(step, body.params);
   const variant = resolveStepVariant(step, params);
-  const declaredBuzz = estimateStepBuzz(step, params, variant);
 
   // ── BUILT HERE, OUTSIDE THE QUOTE'S CATCH, SO ITS REFUSALS PROPAGATE. ───────
   //
@@ -9375,27 +13330,45 @@ async function estimateStepWorkflow(opts: {
   // misleading `1` this change exists to stop showing.
   //
   // These throws are DETERMINISTIC — the same params refuse identically on both
-  // paths — so surfacing them is what makes the estimate honest. Only the
-  // orchestrator ROUND-TRIP, which is transient, is allowed to degrade.
+  // paths — so surfacing them is what makes the estimate honest. A failed
+  // orchestrator ROUND-TRIP becomes a coded `step_quote_*` snapshot instead.
   const plan = planStepSpend(step, params, variant);
-  const orchestratorStep = buildStepOrchestratorStep(step, params, plan);
+  const orchestratorStep = await buildStepOrchestratorStep(step, params, plan, { claims, userId });
+  // The submit's own call, so the estimate prices the order the submit drains.
+  const currencies = resolveBlockCurrenciesForAccount(
+    resolveBlockMaturity(claims).isGreen,
+    body.accountType
+  );
 
-  const stepQuote = await quoteStepBuzz({ ctx, claims, step, orchestratorStep, userId });
-  const quotedBuzz = stepQuote?.quotedBuzz ?? null;
-  // `undefined` when the orchestrator round-trip degraded. The fee quote below
-  // reads it with `?.`, so an absent quote prices no fee — the same degradation
-  // the shown price already takes (it falls back to `declaredBuzz`).
-  const whatIfResult = stepQuote?.whatIfResult;
+  const stepQuote = await quoteStepBuzz({
+    ctx,
+    claims,
+    step,
+    orchestratorStep,
+    userId,
+    callerText: JSON.stringify(body.params),
+    currencies,
+  });
+  if (stepQuote.quotedBuzz === null) {
+    return {
+      snapshot: {
+        workflowId: 'failed',
+        status: 'failed' as const,
+        ...unquotedStepEstimateRefusal(stepQuote.failure),
+      },
+    };
+  }
+  const { quotedBuzz, whatIfResult } = stepQuote;
 
   // 🔴 NEVER SHOW LESS THAN THE SUBMIT WILL RESERVE. The submit gates and
   // reserves `max(Math.ceil(plan.reserveBuzz), quotedBuzz)`, so an estimate that
   // merely preferred the quote would under-display whenever the quote falls
   // below the floor — the one direction a block cannot defend against.
   //
-  // 🔴 THE FLOOR IS THE SUBMIT'S OWN, NOT `estimateStepBuzz`'s — they are
-  // DIFFERENT DERIVATIONS and only one of them binds. `estimateStepBuzz` is
-  // params-driven and un-ceiled (`step.estimateBuzz(params)`); the submit
-  // reserves `Math.ceil(plan.reserveBuzz)`, i.e. variant-driven and ceiled.
+  // 🔴 THE FLOOR IS THE SUBMIT'S OWN, NOT the entry's display estimate — they
+  // are DIFFERENT DERIVATIONS and only one of them binds. `step.estimateBuzz` is
+  // params-driven and un-ceiled; the submit reserves `Math.ceil(plan.reserveBuzz)`,
+  // i.e. variant-driven and ceiled.
   // Registry load asserts the two agree only at CANONICAL params
   // (`steps/index.ts` — `estimateBuzz(canonicalParamsFor(v)) === priceForVariant(v)`)
   // and nothing re-checks it at request time, so an entry whose `estimateBuzz`
@@ -9407,30 +13380,8 @@ async function estimateStepWorkflow(opts: {
   // So this computes the SAME expression the submit does. "The estimate is never
   // below what the submit reserves" is then a property of the code, not of an
   // invariant that holds only at canonical params.
-  //
-  // 🔴 `declaredBuzz` IS DELIBERATELY NOT A THIRD OPERAND — because it would
-  // OVER-display, not because it is inert.
-  //
-  // ⚠️ AN EARLIER VERSION OF THIS COMMENT SAID IT "can only differ upward from
-  // the submit floor" AND THAT NO MUTATION COULD KILL IT. Both were wrong, and
-  // the counterexample to the first ships in this repo: `fixture-split-floor-step`
-  // answers `estimateBuzz` 1 against a `priceForVariant` of 5, i.e. DOWNWARD.
-  // The direction is not fixed at all — `estimateBuzz` takes params and
-  // `priceForVariant` does not, so the two can diverge either way for a
-  // request, and only the canonical-params case is pinned by registry load.
-  //
-  // What is true, and is the actual reason: taking the max of all three would
-  // show `max(9, 5, 2) = 9` for an entry whose `estimateBuzz` answers 9 where
-  // `priceForVariant` is 5 — an 80% OVER-display against a submit that reserves
-  // 5. Over-display is the safe direction for a spend gate but it is still a
-  // wrong number quoted to a block, and the whole point of this change is that
-  // the estimate tells the truth. Flooring on the submit's own value alone is
-  // both necessary and sufficient for "never below what the submit reserves".
-  //
-  // It stays as the no-quote FALLBACK, where it is the entry's own declared
-  // display estimate and is what the block was shown before this change.
   const submitFloorBuzz = Math.ceil(plan.reserveBuzz);
-  const shownGenerationBuzz = Math.max(submitFloorBuzz, quotedBuzz ?? declaredBuzz);
+  const shownGenerationBuzz = Math.max(submitFloorBuzz, quotedBuzz);
 
   // ── 🔴 DISCLOSING QUOTE — the step arm's half of the same correction made on
   //    the txt2img estimate. See the long note at that site for why the payee
@@ -9450,16 +13401,19 @@ async function estimateStepWorkflow(opts: {
   // fee inside the `max` would let a large fee be swallowed by the floor and
   // under-display.
   const authorFeeQuote = await quoteBlockAuthorFee({
-    baseGenerationBuzz: whatIfResult?.cost?.base,
-    priceIsCap: whatIfResult?.cost?.variable,
+    baseGenerationBuzz: whatIfResult.cost?.base,
+    priceIsCap: whatIfResult.cost?.variable,
     generationType: step.id,
     appId: claims.appId,
     viewerUserId: userId,
     workflowLabel: BLOCK_AUTHOR_FEE_ESTIMATE_LABEL,
+    privateRun: claims.privateRun === true,
     // Unbounded surface — see the flag's own note on `quoteBlockAuthorFee`.
     suppressQuoteLogs: true,
   });
-  const shownBuzz = shownGenerationBuzz + (authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0);
+  // One local feeds both the sum and `cost.authorFee`, so they cannot disagree.
+  const shownAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
+  const shownBuzz = shownGenerationBuzz + shownAuthorFeeBuzz;
 
   return {
     snapshot: {
@@ -9467,26 +13421,24 @@ async function estimateStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: shownBuzz },
+      // `quoted` is the orchestrator's GENERATION quote, un-floored and without the
+      // fee — so an app can tell the price from the reservation when the floor wins.
+      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quotedBuzz },
     },
   };
 }
 
 /**
- * The orchestrator's live price for an ALREADY-BUILT step, or `null` if it could
- * not be had.
+ * The orchestrator's live price for an ALREADY-BUILT step, or a `null` price and
+ * why it could not be had.
  *
  * Takes the built step rather than building it, so the caller's deterministic
  * refusals stay outside this catch — see the note at the build site. What IS
- * swallowed here is the transient half: token mint and the orchestrator
- * round-trip. A quote failure must degrade an estimate to the pre-existing
- * declared number, never turn it into an error the block has no way to act on.
- * The SUBMIT path runs its own quote and does NOT swallow.
+ * caught here is token mint and the orchestrator round-trip, classified by
+ * `classifyQuoteFailure` so the estimate can tell the block which cause it was.
+ * The SUBMIT path runs its own quote and does NOT catch.
  *
- * 🔴 EVERY OUTCOME IS COUNTED, INCLUDING THE DEGRADED ONE. A silent fallback
- * would make "the block saw a live quote" and "the orchestrator was down and the
- * block saw the floor again" indistinguishable in production — which is the same
- * shape of unmeasured assertion this whole change exists to remove. The pair is
+ * 🔴 EVERY OUTCOME IS COUNTED, INCLUDING THE FAILED ONE. The pair is
  * deliberate: `estimate_absent` alone is unreadable, because a flat zero cannot
  * be told apart from an estimate path that never runs. Read the ratio.
  *
@@ -9506,15 +13458,22 @@ async function quoteStepBuzz(opts: {
   ctx: Context;
   claims: BlockClaims;
   step: ReturnType<typeof resolveBlockStep>;
-  orchestratorStep: ReturnType<typeof buildStepOrchestratorStep>;
+  orchestratorStep: Awaited<ReturnType<typeof buildStepOrchestratorStep>>;
   userId: number;
-}): Promise<{
-  quotedBuzz: number;
-  whatIfResult: Awaited<ReturnType<typeof submitWorkflow>>;
-} | null> {
-  const { ctx, claims, step, orchestratorStep, userId } = opts;
+  /** The caller's own submitted params, serialized — see `classifyQuoteFailure`. */
+  callerText: string;
+  /**
+   * Resolved by the CALLER, outside this catch: a disallowed `accountType` is a
+   * BAD_REQUEST, and inside the catch it would become "no quote".
+   */
+  currencies: BlockCurrencies;
+}): Promise<
+  | { quotedBuzz: number; whatIfResult: Awaited<ReturnType<typeof submitWorkflow>> }
+  | { quotedBuzz: null; failure: PassThroughQuoteFailure }
+> {
+  const { ctx, claims, step, orchestratorStep, userId, callerText, currencies } = opts;
   try {
-    const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
+    const { allowMatureContent } = resolveBlockMaturity(claims);
     const token = await getOrchestratorToken(userId, ctx);
     const quote = await submitWorkflow({
       token,
@@ -9522,7 +13481,7 @@ async function quoteStepBuzz(opts: {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         steps: [orchestratorStep as any],
         tags: buildWorkflowTags(claims, step.id, 'step'),
-        currencies: resolveBlockCurrenciesForAccount(isGreen, undefined),
+        currencies,
         ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
       },
       query: { whatif: true },
@@ -9530,7 +13489,7 @@ async function quoteStepBuzz(opts: {
     const total = quote.cost?.total;
     if (typeof total !== 'number' || !Number.isFinite(total)) {
       recordStepPriceCheck(step.id, 'estimate_absent');
-      return null;
+      return { quotedBuzz: null, failure: { kind: 'unpriced' } };
     }
     recordStepPriceCheck(step.id, 'estimate_quoted');
     // 🔴 THE WHOLE RESPONSE, NOT JUST THE ROUNDED TOTAL. The caller prices the
@@ -9540,9 +13499,9 @@ async function quoteStepBuzz(opts: {
     // a percentage of BASE, and `total` already carries per-resource licensing
     // fees, the lineage fee and tips (see `no-divergent-author-fee-base`).
     return { quotedBuzz: Math.ceil(total), whatIfResult: quote };
-  } catch {
+  } catch (e) {
     recordStepPriceCheck(step.id, 'estimate_absent');
-    return null;
+    return { quotedBuzz: null, failure: classifyQuoteFailure(e, callerText) };
   }
 }
 
@@ -9596,10 +13555,10 @@ async function submitStepWorkflow(opts: {
   // THUNK: only a handler that reads it pays for the round-trip, and this
   // function keeps no per-posture branch.
   const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
-  // A registry step has no `accountType` field on its wire body (params are the
-  // step's own bounded contract), so currency selection is Auto — the
-  // domain-allowed set, drained blue-first.
-  const currencies = resolveBlockCurrenciesForAccount(isGreen, undefined);
+  // The viewer's pick (`body.accountType`) goes first, the rest of the
+  // domain-allowed set stays as fallback; absent → Auto (blue-first). A pick
+  // outside the set is a BAD_REQUEST here, before any quote or reservation.
+  const currencies = resolveBlockCurrenciesForAccount(isGreen, body.accountType);
 
   // ── MODERATION POSTURE — dispatched on the entry's DECLARED posture, the same
   // way spend dispatches on its declared billing mode. No per-step and no
@@ -9624,6 +13583,7 @@ async function submitStepWorkflow(opts: {
     userId,
     isGreen,
     loadIsModerator: async () => !!(await getBlockSessionUser(userId)).isModerator,
+    appBlockId: claims.appBlockId,
   });
 
   const token = await getOrchestratorToken(userId, ctx);
@@ -9661,7 +13621,7 @@ async function submitStepWorkflow(opts: {
   // reservation, so a rejection costs nothing and has nothing to refund.
   // (`timeout` is stamped ONLY for a billing mode whose cap IS a timeout; see
   // the helper.)
-  const orchestratorStep = buildStepOrchestratorStep(step, params, plan);
+  const orchestratorStep = await buildStepOrchestratorStep(step, params, plan, { claims, userId });
   // Parameterized tags: emit the step id as both the workflow-type tag and the
   // `baseModel` slot (a registry step has no base model), preserving the
   // `app-block:*` provenance tags the per-app subqueue read depends on.
@@ -9752,6 +13712,7 @@ async function submitStepWorkflow(opts: {
     appId: claims.appId,
     viewerUserId: userId,
     workflowLabel: blockExternalId,
+    privateRun: claims.privateRun === true,
   });
   const reservedAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
   // 🔴 TWO NUMBERS, BECAUSE THE OVERAGE CORRECTION BELOW COMPARES AGAINST ONE OF
@@ -9763,18 +13724,23 @@ async function submitStepWorkflow(opts: {
   // and leave the counters genuinely under-corrected.
   const reserveGenerationBuzz = Math.max(declaredBuzz, quotedBuzz);
   const reserveBuzz = reserveGenerationBuzz + reservedAuthorFeeBuzz;
+  // The price every refusal reply below reports. Not for the success reply:
+  // that one's total is the realized generation cost and carries no fee.
+  const refusalCost = { total: reserveBuzz, authorFee: reservedAuthorFeeBuzz };
 
   // (1) Pre-submit gate against the token's per-call budget — now enforced
   // against the ORCHESTRATOR'S OWN NUMBER, not a declared constant.
   // `pricesAuthorFee: true` — `reserveBuzz` carries the author fee (line above).
-  // Classification only; the helper returns `claims.buzzBudget` either way.
+  // Classification only; the helper returns the same number for both values of the
+  // flag. 🔴 It is NOT a pass-through for `claims.buzzBudget` — it returns 0 for an
+  // editor's private run. See `blockPerCallBudget`.
   const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: true });
   if (reserveBuzz > perCallBudget) {
     return {
       snapshot: {
         workflowId: 'failed',
         status: 'failed' as const,
-        cost: { total: reserveBuzz },
+        cost: refusalCost,
         error: `insufficient buzz budget: step price ${reserveBuzz} exceeds budget ${perCallBudget}`,
       },
     };
@@ -9815,7 +13781,13 @@ async function submitStepWorkflow(opts: {
   // redis error; release the claim first.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, reserveBuzz);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      reserveBuzz,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -9829,7 +13801,7 @@ async function submitStepWorkflow(opts: {
       snapshot: {
         workflowId: 'failed',
         status: 'failed' as const,
-        cost: { total: reserveBuzz },
+        cost: refusalCost,
         error:
           claims.reviewRunForReal === true
             ? `review run-for-real Buzz cap reached: ${total - reserveBuzz} already ` +
@@ -9852,12 +13824,13 @@ async function submitStepWorkflow(opts: {
       snapshot: {
         workflowId: 'failed',
         status: 'failed' as const,
-        cost: { total: reserveBuzz },
+        cost: refusalCost,
         error: consentBudgetRejection(
           reservation.consent,
           reserveBuzz,
           `this step costs ${reserveBuzz}`
         ),
+        errorCode: CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
       },
     };
   }
@@ -9882,7 +13855,7 @@ async function submitStepWorkflow(opts: {
         snapshot: {
           workflowId: 'failed',
           status: 'failed' as const,
-          cost: { total: reserveBuzz },
+          cost: refusalCost,
           error:
             appSpend.reason === 'velocity'
               ? 'app generation rate limit reached: this app has run too many generations in a short window — please retry shortly'
@@ -9921,7 +13894,7 @@ async function submitStepWorkflow(opts: {
           snapshot: {
             workflowId: 'failed',
             status: 'failed' as const,
-            cost: { total: reserveBuzz },
+            cost: refusalCost,
             error:
               `dev tunnel session Buzz cap reached: ${reserved.total} already spent ` +
               `this dev session, this step costs ${reserveBuzz}, ` +
@@ -9962,13 +13935,19 @@ async function submitStepWorkflow(opts: {
         ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
         externalId: blockExternalId,
       },
+      ...delegateSubmitAttempts(reservation),
     });
-    snapshot = snapshotFromWorkflow(submitted);
+    await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
+    snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
     realizedTransactions = submitted.transactions;
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, reserveBuzz);
+    await refundBlockBuzzReservation(
+      reservation,
+      reserveBuzz,
+      delegateSubmitOutcome(e, true, blockExternalId)
+    );
     if (appSpendReserve) {
       const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
       await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
@@ -10091,7 +14070,9 @@ async function submitStepWorkflow(opts: {
           // deliberately has no deny path, so a consent budget that this pushes over
           // its cap simply binds on the NEXT submit rather than retroactively refusing
           // one that already billed.
-          await reserveBlockBuzzSpendForClaims(claims, userId, capOverage);
+          // The platform and consent legs only: a delegate attempt is settled to the actual charge
+          // by its reconciler, and a runner token never reaches this arm.
+          await reservePlatformAndConsentLegs(claims, userId, capOverage);
         } catch {
           /* best-effort correction — a lost one under-counts by the overage only */
         }
@@ -10255,6 +14236,7 @@ async function submitStepWorkflow(opts: {
           ...(snapshot.workflowId ? { workflowId: snapshot.workflowId } : {}),
         },
         dev: claims.dev === true,
+        privateRun: claims.privateRun === true,
       });
     })().catch(() => {
       /* swallowed inside helper */
@@ -10293,6 +14275,7 @@ async function submitStepWorkflow(opts: {
       priceIsCap: realizedPriceIsCap,
       generationType: step.id,
       reservedAuthorFeeBuzz,
+      privateRun: claims.privateRun === true,
     });
 
     void (async () => {
@@ -10308,6 +14291,7 @@ async function submitStepWorkflow(opts: {
         appId: claims.appId,
         appBlockId: claims.appBlockId,
         blockInstanceId: claims.blockInstanceId,
+        privateRun: claims.privateRun === true,
         // A registry step is not model-based (no user-picked model to attribute).
         modelId: null,
         // A step body is `{ kind, step, params }` `.strict()` — no sharedContentKey.
@@ -10359,13 +14343,15 @@ async function submitStepWorkflow(opts: {
 // copy, because four operator decisions stated twice disagree the first time one
 // of them changes.
 //
-// 🔴 THE SPEND SHAPE IS THE INLINE-COMFY ONE, REUSED RATHER THAN REINVENTED. The
-// app declares ONE number; the server derives `stepTimeoutSeconds = maxBuzz` and
-// stamps it as the step timeout, which is the physical per-job Buzz cap. The
-// reservation is `max(maxBuzz, whatIf quote)` — the quote is what makes a cap
-// counter honest when the orchestrator prices a `$type` above the declared
-// ceiling — and the whole post-paid belt (static gate, three reservations,
-// settle-to-actual at terminal) is the one `customComfy` already runs.
+// 🔴 THE SPEND SHAPE BORROWS THE INLINE-COMFY BELT, BUT `maxBuzz` IS NOT A CAP HERE.
+// The app declares ONE number. The reservation is `max(maxBuzz, whatIf quote)` —
+// the quote is what makes a cap counter honest when the orchestrator prices a
+// `$type` above the declared amount — and only an UNQUOTED step gets
+// `stepTimeoutSeconds = maxBuzz` stamped as its timeout (see `ceiling` in
+// `submitPassThroughStepWorkflow`: that bounds wall-clock time, not a per-unit
+// price). The per-call budget gate is what refuses a job. The post-paid belt
+// (static gate, three reservations, settle-to-actual at terminal) is the one
+// `customComfy` already runs.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -10385,15 +14371,29 @@ async function submitStepWorkflow(opts: {
  * at the `ceiling` in `submitPassThroughStepWorkflow`: the stamped `timeout`
  * bounds a GPU-second-metered step and nothing else, so for a per-unit-priced
  * `$type` an unquotable submit reserves `maxBuzz` and may bill more.
+ *
+ * Training `$type`s are the exception on BOTH paths: with no quote, the estimate
+ * returns a failed snapshot and the submit refuses (`refuseUnquotedTraining`).
  */
 async function estimatePassThroughStepWorkflow(opts: {
   ctx: Context;
   claims: BlockClaims;
   body: PassThroughStepBody;
+  /** TRUE only from the single estimate; a batch cell never stores a quote. */
+  storeQuote: boolean;
 }) {
-  const { ctx, claims, body } = opts;
+  const { ctx, claims, body, storeQuote } = opts;
   const userId = await assertStepRequestAllowed(claims);
-  assertPassThroughStepTypeAllowed(body.$type);
+  assertPassThroughStepTypeAllowed(body.$type, body.input);
+  await assertBlockTrainingTriggerWordsAllowed({ claims, userId, steps: [body] });
+  await assertBlockTrainingModelsAllowed([body]);
+  await assertStepPositionsAllowed(claims, userId, [body]);
+  await checkAppStepResources(body.input, userId);
+  // Before the mint and the quote: a disallowed pick refuses here, as on the submit.
+  const currencies = resolveBlockCurrenciesForAccount(
+    resolveBlockMaturity(claims).isGreen,
+    body.accountType
+  );
 
   const orchestratorStep = buildPassThroughOrchestratorStep(body);
   // The token mint is INSIDE the quote's catch on this path and outside it on
@@ -10401,18 +14401,41 @@ async function estimatePassThroughStepWorkflow(opts: {
   // an estimate must degrade to the declared ceiling when the mint fails, while a
   // submit that cannot mint must throw before it reserves anything.
   const token = await getOrchestratorToken(userId, ctx).catch(() => null);
-  let quotedBuzz: number | null = null;
+  let quote: PassThroughQuote = { quotedBuzz: null, failure: { kind: 'unavailable' } };
   if (token) {
-    quotedBuzz = await quotePassThroughBuzz({
+    quote = await quotePassThroughBuzz({
       claims,
-      body,
-      orchestratorStep,
+      steps: [orchestratorStep],
+      tags: buildPassThroughWorkflowTags(claims, body.$type),
+      callerText: JSON.stringify(body.input),
+      stepType: body.$type,
+      priceCheckLabel: PASS_THROUGH_RECIPE_LABEL,
       token,
+      currencies,
       phase: 'estimate',
     });
   } else {
     recordStepPriceCheck(PASS_THROUGH_RECIPE_LABEL, 'estimate_absent');
   }
+  const { quotedBuzz } = quote;
+
+  const refusal = refuseUnquotedTraining(body.$type, quote);
+  if (refusal) return refusal;
+
+  // A fixed price above the per-call budget (and within the per-job ceiling) becomes
+  // a server-stored quote the viewer can confirm — `null` everywhere else, so every
+  // other estimate reply is byte-identical to before. Never from a batch cell.
+  const stepQuote = storeQuote
+    ? await grantConfirmedStepQuote({ claims, body, userId, quote })
+    : null;
+
+  // The submit's own ceiling, compared with the submit's own budget
+  // (`submitPassThroughStepWorkflow`, `pricesAuthorFee: false`). A granted `stepQuote`
+  // is the confirmable path that may run a job above the budget, so it is not flagged.
+  const total = Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz);
+  const budgetFields = stepQuote
+    ? {}
+    : estimateBudgetFields(total, blockPerCallBudget(claims, { pricesAuthorFee: false }));
 
   return {
     snapshot: {
@@ -10420,26 +14443,48 @@ async function estimatePassThroughStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz) },
+      // `total` is the RESERVATION (`max(maxBuzz, quote)`); `quoted` is the quote on
+      // its own, `null` when there is none (mint failed, or the whatif was
+      // rejected, unpriced or unavailable).
+      cost: { total, quoted: quotedBuzz },
+      ...(stepQuote ? { stepQuote } : {}),
+      ...budgetFields,
     },
   };
 }
 
+type PassThroughQuote =
+  | {
+      quotedBuzz: number;
+      /**
+       * The same price when it is FAIL-CLOSED confirmable — positive, finite and not a
+       * variable/cap price — else `null`. The one rule a viewer-confirmed step quote
+       * may be granted on: the viewer confirms what they are charged, so a price the
+       * orchestrator says may move is never grantable. Same rule as
+       * `quoteBlockTrainingStep`.
+       */
+      fixedPrice: number | null;
+      /** The whole `whatif` response — `cost.base` / `cost.variable` price an author fee. */
+      whatIfResult: Awaited<ReturnType<typeof submitWorkflow>>;
+    }
+  | { quotedBuzz: null; failure: PassThroughQuoteFailure };
+
 /**
- * The orchestrator's live price for an already-built pass-through step, or
- * `null` if it could not be had.
+ * The orchestrator's live price for already-built step(s) — one pass-through
+ * step, or every step of a `kind:'workflow'` body — or a `null` price and why it
+ * could not be had.
  *
  * Only the orchestrator ROUND-TRIP is swallowed. The `$type` refusal is
- * deliberately outside this, at both call sites, so a deterministic denial can
+ * deliberately outside this, at every call site, so a deterministic denial can
  * never degrade into "no quote" and then into a price. (The registry arm learned
  * that the expensive way; see the note at `estimateStepWorkflow`'s build site.)
  *
  * 🔴 EVERY OUTCOME IS COUNTED, and it matters MORE here than on the registry arm
  * it borrows the counter from. There a missing quote fails the submit closed, so
- * the outage is loud; here the arm deliberately falls back to the declared
- * `maxBuzz` and proceeds — so without this pair, an orchestrator that stopped
- * pricing would move every pass-through job onto its declared ceiling with
- * nothing anywhere moving. Read the ratio, not `estimate_absent` alone.
+ * the outage is loud; here both arms' SUBMITS proceed at their ceiling (a training
+ * `$type` or a `repeat` excepted) — so without this pair, an orchestrator that
+ * stopped pricing would move every submitted job onto its ceiling unnoticed. Read
+ * the ratio, not `estimate_absent` alone.
  *
  * 🔴 LABELLED WITH A CONSTANT, never the submitted `$type` — `step` is a metric
  * label and the `$type` set is open by construction on this arm. Same reasoning
@@ -10447,14 +14492,34 @@ async function estimatePassThroughStepWorkflow(opts: {
  */
 async function quotePassThroughBuzz(opts: {
   claims: BlockClaims;
-  body: PassThroughStepBody;
-  orchestratorStep: ReturnType<typeof buildPassThroughOrchestratorStep>;
+  /**
+   * The built step(s) to price — the SAME objects the submit sends. One for the
+   * pass-through arm; every step of a `kind:'workflow'` body, priced as one
+   * workflow.
+   */
+  steps: ReadonlyArray<ReturnType<typeof buildPassThroughOrchestratorStep>>;
+  /** The tags the submit will send, so the quote prices the same workflow. */
+  tags: string[];
+  /** A `kind:'workflow'` body's `arguments`, forwarded as the workflow's own. */
+  workflowArguments?: Record<string, unknown>;
+  /** The caller's own submitted input, serialized — see `classifyQuoteFailure`. */
+  callerText: string;
+  /** The submitted `$type`(s), for the failure log line only. */
+  stepType: string;
+  /** The CONSTANT `step` label the price-check counter is emitted under. */
+  priceCheckLabel: string;
   token: string;
   /**
+   * The currencies the submit sends, resolved by the CALLER from the body's
+   * `accountType` — outside this catch, so a disallowed pick is a BAD_REQUEST
+   * rather than "no quote", and the quote prices the order the submit drains.
+   */
+  currencies: BlockCurrencies;
+  /**
    * 🔴 THE PHASE, THREADED, NOT ASSUMED. `estimate_*` is defined by the counter
-   * as "one emit per estimate, BEFORE any spend exists". This helper serves both
-   * call sites, so a fixed label would file the one event that precedes a
-   * reservation — a submit proceeding at the declared ceiling because no quote
+   * as "one emit per estimate, BEFORE any spend exists". This helper serves
+   * estimates and submits, so a fixed label would file the one event that precedes a
+   * reservation — a submit proceeding at its ceiling because no quote
    * was had — into the estimate bucket, blended with estimate traffic under one
    * constant `step` label.
    *
@@ -10462,35 +14527,57 @@ async function quotePassThroughBuzz(opts: {
    * denominator and falls when submit volume falls, which reads as healthy.
    */
   phase: 'estimate' | 'submit';
-}): Promise<number | null> {
-  const { claims, body, orchestratorStep, token, phase } = opts;
+}): Promise<PassThroughQuote> {
+  const { claims, steps, tags, workflowArguments, callerText, stepType, token, phase } = opts;
+  const { priceCheckLabel, currencies } = opts;
   const [quoted, absent] =
     phase === 'estimate'
       ? (['estimate_quoted', 'estimate_absent'] as const)
       : (['quoted', 'absent'] as const);
   try {
-    const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
+    const { allowMatureContent } = resolveBlockMaturity(claims);
     const quote = await submitWorkflow({
       token,
       body: {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        steps: [orchestratorStep as any],
-        tags: buildWorkflowTags(claims, PASS_THROUGH_ENGINE_LABEL, 'step'),
-        currencies: resolveBlockCurrenciesForAccount(isGreen, undefined),
+        steps: steps as any,
+        tags,
+        currencies,
         ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
+        ...(workflowArguments ? { arguments: workflowArguments } : {}),
       },
       query: { whatif: true },
     });
     const total = quote.cost?.total;
     if (typeof total !== 'number' || !Number.isFinite(total)) {
-      recordStepPriceCheck(PASS_THROUGH_RECIPE_LABEL, absent);
-      return null;
+      recordStepPriceCheck(priceCheckLabel, absent);
+      return { quotedBuzz: null, failure: { kind: 'unpriced' } };
     }
-    recordStepPriceCheck(PASS_THROUGH_RECIPE_LABEL, quoted);
-    return Math.ceil(total);
-  } catch {
-    recordStepPriceCheck(PASS_THROUGH_RECIPE_LABEL, absent);
-    return null;
+    recordStepPriceCheck(priceCheckLabel, quoted);
+    const quotedBuzz = Math.ceil(total);
+    // `total > 0` on the RAW price, not the ceiled one: `Math.ceil(0.2)` is 1.
+    const fixedPrice = total > 0 && quote.cost?.variable !== true ? quotedBuzz : null;
+    return { quotedBuzz, fixedPrice, whatIfResult: quote };
+  } catch (e) {
+    recordStepPriceCheck(priceCheckLabel, absent);
+    const failure = classifyQuoteFailure(e, callerText);
+    const response = getOrchestratorSubmitFailure(e);
+    void Promise.resolve(
+      logToAxiom({
+        name: 'block-pass-through-quote-failed',
+        type: quoteFailureLogLevel(failure, e),
+        outcome: failure.kind,
+        phase,
+        stepType,
+        appBlockId: claims.appBlockId,
+        code: e instanceof TRPCError ? e.code : null,
+        attempt: response?.attempt ?? null,
+        status: response?.status ?? null,
+        error: e instanceof Error ? e.message : String(e),
+        cause: e instanceof Error && e.cause instanceof Error ? e.cause.message : null,
+      })
+    ).catch(() => undefined);
+    return { quotedBuzz: null, failure };
   }
 }
 
@@ -10538,39 +14625,44 @@ async function submitPassThroughStepWorkflow(opts: {
   // before the orchestrator token, before the quote, before every reservation.
   // A refusal here therefore costs no orchestrator call and has nothing to
   // refund. A denylist the wire does not consult is decoration.
-  assertPassThroughStepTypeAllowed(body.$type);
+  assertPassThroughStepTypeAllowed(body.$type, body.input);
+  await assertBlockTrainingTriggerWordsAllowed({ claims, userId, steps: [body] });
+  await assertBlockTrainingModelsAllowed([body]);
+  await assertBlockTrainingLicensesAccepted(userId, [body]);
+  const { capOutput } = await checkAppStepResources(body.input, userId);
 
   const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
-  // A pass-through body carries no `accountType` (its `.strict()` wire shape has
-  // no such field), so currency selection is Auto — the domain-allowed set,
-  // drained blue-first.
-  const currencies = resolveBlockCurrenciesForAccount(isGreen, undefined);
+  await auditPassThroughPrompts({
+    ...passThroughAuditContext(claims, userId, isGreen),
+    steps: [body],
+  });
+  // After the audit, whose refusal of a non-literal prompt is the more specific one.
+  await assertStepPositionsAllowed(claims, userId, [body]);
+  // The viewer's pick (`body.accountType`) goes first, the rest of the
+  // domain-allowed set stays as fallback; absent → Auto (blue-first). The quote
+  // below is priced with the same array.
+  const currencies = resolveBlockCurrenciesForAccount(isGreen, body.accountType);
 
   const orchestratorStep = buildPassThroughOrchestratorStep(body);
-  // 🔴 A CONSTANT IN THE `baseModel` SLOT, NOT THE SUBMITTED `$type`. The other
-  // arms pass a bounded server-side id there (a registry step id, a recipe id);
-  // `$type` is app-supplied free text, and `buildWorkflowTags` emits that slot
-  // verbatim into the same array as `app-block:<appId>` — the tag
-  // `assertBlockWorkflowTaggedForApp` and `queryAppWorkflows` treat as the
-  // app-scoping boundary. The argument that it is safe anyway (an unknown
-  // `$type` fails the submit, so no workflow persists the forged tag) delegates
-  // the control to an orchestrator behaviour this repo does not own and has not
-  // measured. A constant needs no such argument. The per-`$type` dimension is
-  // kept on the audit row's `detail` JSON, which has no scoping meaning and no
-  // cardinality budget.
-  const tags = buildWorkflowTags(claims, PASS_THROUGH_ENGINE_LABEL, 'step');
+  // `$type` never reaches the tag array as text — see `buildPassThroughWorkflowTags`.
+  const tags = buildPassThroughWorkflowTags(claims, body.$type);
 
   const token = await getOrchestratorToken(userId, ctx);
-  const quotedBuzz = await quotePassThroughBuzz({
+  const quote = await quotePassThroughBuzz({
     claims,
-    body,
-    orchestratorStep,
+    steps: [orchestratorStep],
+    tags,
+    callerText: JSON.stringify(body.input),
+    stepType: body.$type,
+    priceCheckLabel: PASS_THROUGH_RECIPE_LABEL,
     token,
+    currencies,
     phase: 'submit',
   });
+  const { quotedBuzz } = quote;
 
-  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND THE TIMEOUT IS STILL
-  // `maxBuzz`. The declared ceiling is the floor because the job may accrue up
+  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND ONLY AN UNQUOTED STEP GETS
+  // `maxBuzz` AS ITS TIMEOUT. The declared ceiling is the floor because the job may accrue up
   // to it; the quote raises the reservation when the orchestrator prices this
   // `$type` above it. Over-reserving only makes a cap stricter, and the terminal
   // settle refunds `ceiling - actual` back down.
@@ -10585,6 +14677,9 @@ async function submitPassThroughStepWorkflow(opts: {
   // GPU-second-metered `$type` the stamped `timeout` still bounds it, but most
   // reachable types are priced per unit at submit, where a timeout bounds
   // wall-clock and nothing else. Operator decision, recorded in the PR.
+  //
+  // The exception is a training `$type`, refused after the idempotency claim
+  // below — see `refuseUnquotedTraining`.
   const ceiling = Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz);
 
   if (quotedBuzz === null) stampUnquotedTimeout(orchestratorStep, body.maxBuzz);
@@ -10596,9 +14691,18 @@ async function submitPassThroughStepWorkflow(opts: {
   // reserves below and what the terminal settle bills against. That is why the
   // classification matters even though it changes nothing today — a ceiling
   // raised above what the app declared would be BILLED here, not just compared.
-  // The helper returns `claims.buzzBudget` either way. See `blockPerCallBudget`.
+  // The helper returns the same number for both values of the flag. 🔴 It is NOT a
+  // pass-through for `claims.buzzBudget` — it returns 0 for an editor's private run.
+  // See `blockPerCallBudget`.
+  //
+  // A job refused here can still run as a CONFIRMED job — a fixed-price quote the
+  // viewer confirms, named by `quoteId` and charged by
+  // `submitConfirmedPassThroughStepWorkflow`, never by this function.
   const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: false });
-  if (ceiling > perCallBudget) {
+  // `exceedsBuzzBudget` is the predicate the estimate's `overBudget` uses. Its `<= 0`
+  // clause changes nothing here: `ceiling >= maxBuzz >= 1` (schema), so with no budget the
+  // `ceiling > perCallBudget` half already refuses.
+  if (exceedsBuzzBudget(ceiling, perCallBudget)) {
     return {
       snapshot: {
         workflowId: 'failed',
@@ -10637,10 +14741,26 @@ async function submitPassThroughStepWorkflow(opts: {
     genClaimKey = claim.key;
   }
 
+  // 🔴 AFTER THE CLAIM, NOT BEFORE IT: a same-key retry of a submit that already
+  // went through must get its replay (or CONFLICT while it is in flight), never
+  // a "try again" that invites a second paid run. Still before any reservation,
+  // and the claim is released so the key can be retried once a quote exists.
+  const refusal = refuseUnquotedTraining(body.$type, quote);
+  if (refusal) {
+    if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+    return refusal;
+  }
+
   // (2) Reserve the CEILING against the per-user cumulative cap.
   let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
   try {
-    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, ceiling);
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      ceiling,
+      undefined,
+      blockExternalId
+    );
   } catch (e) {
     if (genClaimKey) await releaseGenIdempotency(genClaimKey);
     throw e;
@@ -10681,6 +14801,7 @@ async function submitPassThroughStepWorkflow(opts: {
           ceiling,
           `this step may cost up to ${ceiling}`
         ),
+        errorCode: CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
       },
     };
   }
@@ -10782,16 +14903,22 @@ async function submitPassThroughStepWorkflow(opts: {
         steps: [orchestratorStep as any],
         tags,
         currencies,
-        ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
+        ...outputRestrictions(capOutput, allowMatureContent),
         externalId: blockExternalId,
       },
+      ...delegateSubmitAttempts(reservation),
     });
-    snapshot = snapshotFromWorkflow(submitted);
+    await markDelegateSubmitted(reservation, submitted.id, blockExternalId);
+    snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
     realizedTransactions = submitted.transactions;
     realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
     realizedPriceIsCap = submitted.cost?.variable === true;
   } catch (e) {
-    await refundBlockBuzzReservation(reservation, ceiling);
+    await refundBlockBuzzReservation(
+      reservation,
+      ceiling,
+      delegateSubmitOutcome(e, true, blockExternalId)
+    );
     if (appSpendReserve) {
       const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
       await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
@@ -10875,6 +15002,7 @@ async function submitPassThroughStepWorkflow(opts: {
           ...(snapshot.workflowId ? { workflowId: snapshot.workflowId } : {}),
         },
         dev: claims.dev === true,
+        privateRun: claims.privateRun === true,
       });
     })().catch(() => {
       /* swallowed inside helper */
@@ -10902,14 +15030,10 @@ async function submitPassThroughStepWorkflow(opts: {
     spendWorkflowId !== 'whatif' &&
     snapshot.status !== 'failed'
   ) {
-    // 🔴 THIS PATH CHARGES NO AUTHOR FEE — same reason as customComfy, and the
-    // same retired no-op call. This arm is POST-PAID and reserves a CEILING; its
-    // pre-submit quote goes through `quotePassThroughStepBuzz`, which returns
-    // `cost.total` and nothing else, so there is no `cost.base` at reservation
-    // time to price a fee from and nothing is reserved for one. Widening that
-    // helper to surface a base is what would wire a fee here; until then the
-    // exemption in the seam ledger is what keeps the population closed, and it
-    // fails if this path silently grows a charge OR if the exemption outlives it.
+    // 🔴 THIS PATH CHARGES NO AUTHOR FEE. It is POST-PAID and reserves the app's
+    // declared CEILING, which settles down, so nothing is reserved for a fee. The
+    // exemption in the seam ledger keeps the population closed: it fails if this
+    // path silently grows a charge OR if the exemption outlives it.
     void (async () => {
       const { recordSpendAttribution } = await import(
         '~/server/services/blocks/buzz-attribution.service'
@@ -10927,6 +15051,7 @@ async function submitPassThroughStepWorkflow(opts: {
         appId: claims.appId,
         appBlockId: claims.appBlockId,
         blockInstanceId: claims.blockInstanceId,
+        privateRun: claims.privateRun === true,
         // A pass-through step carries no model binding and no sharedContentKey
         // (its `.strict()` wire shape has neither).
         modelId: null,
@@ -10970,6 +15095,2390 @@ async function submitPassThroughStepWorkflow(opts: {
   }
 
   return genResult;
+}
+
+// App Blocks MULTI-STEP bridge (`kind: 'workflow'`): N pass-through steps as ONE
+// workflow. 🔴 The quote is not a maximum for a chained workflow — the
+// orchestrator prices a step again once the values it references resolve — so the
+// settle corrects the cap counters UP as well as down (`correctOverage`).
+
+type MultiStepWorkflowBody = Extract<BlockWorkflowBody, { kind: 'workflow' }>;
+
+/** Constant observability labels — never a submitted `$type` (metric cardinality). */
+const MULTI_STEP_ENGINE_LABEL = 'multistep';
+const MULTI_STEP_RECIPE_LABEL = '__workflow__';
+
+/** A refusal a block can branch on: failed-shape snapshot plus an `errorCode`. */
+function multiStepRefusal(
+  errorCode: NonNullable<BlockWorkflowSnapshot['errorCode']>,
+  error: string
+): { snapshot: BlockWorkflowSnapshot } {
+  return { snapshot: { workflowId: 'failed', status: 'failed', error, errorCode } };
+}
+
+/**
+ * The checks a `kind:'workflow'` body passes before anything is spent or sent:
+ * the step graph, then the step-type denylist on every step. Shared by the
+ * estimate and the submit so the two refuse the same bodies.
+ *
+ * Returns the refusal rather than throwing it: a throw reaches a block as a bare
+ * failed snapshot with no `errorCode`.
+ */
+function prepareMultiStepWorkflow(
+  body: MultiStepWorkflowBody
+): { refusal: { snapshot: BlockWorkflowSnapshot } } | { steps: ResolvedBlockWorkflowStep[] } {
+  const graph = resolveBlockWorkflowGraph(body);
+  if (!graph.ok) return { refusal: multiStepRefusal(graph.errorCode, graph.error) };
+  for (const [index, step] of graph.steps.entries()) {
+    for (const stepType of step.stepTypes) {
+      try {
+        assertStepTypeAllowed(stepType, `workflow step ${index}`);
+      } catch (e) {
+        if (!(e instanceof PlatformInternalStepTypeError)) throw e;
+        return { refusal: multiStepRefusal('workflow_step_denied', e.message) };
+      }
+    }
+    if (step.stepTypes.some(isTrainingStepTypeIgnoringCase)) {
+      return {
+        refusal: multiStepRefusal(
+          'workflow_step_denied',
+          `workflow step ${index}: a training step cannot run inside kind:'workflow' — use kind:'training'`
+        ),
+      };
+    }
+  }
+  return { steps: graph.steps };
+}
+
+/** Each `input` is the app's own object, forwarded unmodified. */
+function buildMultiStepOrchestratorSteps(
+  steps: readonly ResolvedBlockWorkflowStep[]
+): Array<ReturnType<typeof buildPassThroughOrchestratorStep>> {
+  return steps.map((step) => ({ $type: step.$type, name: step.name, input: step.input }));
+}
+
+/**
+ * The multi-step arm's tags — constants only, like the pass-through arm's (see
+ * `buildPassThroughWorkflowTags` for why no app text may reach this array), plus
+ * the training tag when any step runs a training `$type`.
+ */
+function buildMultiStepWorkflowTags(
+  claims: BlockClaims,
+  steps: readonly ResolvedBlockWorkflowStep[]
+): string[] {
+  const tags = buildWorkflowTags(claims, MULTI_STEP_ENGINE_LABEL, 'workflow');
+  return steps.some((step) => step.stepTypes.some(isTrainingStepTypeIgnoringCase))
+    ? [...tags, TRAINING_WORKFLOW_TAG]
+    : tags;
+}
+
+/**
+ * The refusal, on both the estimate and the submit, for an unpriced workflow the
+ * submit may not run at its ceiling: one running a training step (see
+ * `refuseUnquotedTraining`), or one with a `repeat` at any depth. A step
+ * `timeout` is a deadline from workflow creation shared by every child of a
+ * `repeat`, so it cannot bound their spend.
+ */
+function refuseUnpricedMultiStep(
+  steps: readonly ResolvedBlockWorkflowStep[],
+  quote: PassThroughQuote
+): { snapshot: BlockWorkflowSnapshot } | null {
+  const training = refuseUnquotedTraining(multiStepTrainingType(steps), quote);
+  if (training) return training;
+  if (quote.quotedBuzz !== null) return null;
+  const index = steps.findIndex((step) => step.stepTypes.some(isRepeatStepType));
+  if (index === -1) return null;
+  return multiStepRefusal(
+    'workflow_repeat_unbounded',
+    `workflow step ${index}: a workflow with a repeat needs a price quote and ` +
+      quoteFailureCause(quote.failure)
+  );
+}
+
+function multiStepTrainingType(steps: readonly ResolvedBlockWorkflowStep[]): string {
+  return steps.flatMap((step) => step.stepTypes).find(isTrainingStepTypeIgnoringCase) ?? '';
+}
+
+/** The most one `kind:'workflow'` call may be quoted or reserved at, author fee included. */
+function multiStepWorkflowCeiling(perStepBudget: number, stepCount: number): number {
+  return Math.min(perStepBudget * stepCount, BLOCK_WORKFLOW_MAX_BUZZ_PER_CALL);
+}
+
+/**
+ * The timeout, in seconds, each step of an UNQUOTED workflow is stamped with. The
+ * timeouts are the only bound on what such a workflow spends, so they share the
+ * ceiling that was reserved: summed over the steps, the seconds never exceed it.
+ */
+function multiStepUnquotedStepTimeout(workflowCeiling: number, stepCount: number): number {
+  return Math.floor(workflowCeiling / stepCount);
+}
+
+/** The serialized step inputs and arguments — the caller's own text, for a quote refusal. */
+function multiStepCallerText(body: MultiStepWorkflowBody): string {
+  return JSON.stringify([body.steps.map((step) => step.input), body.arguments ?? null]);
+}
+
+/**
+ * MULTI-STEP ESTIMATE. One `whatif` for the whole workflow, plus the author fee
+ * the submit will reserve — so the number shown is the number reserved.
+ *
+ * With no quote it is a failed snapshot with no `cost` and an `errorCode` naming
+ * the cause, never the spend ceiling shown as a price.
+ *
+ * 🔴 THE SUBMIT DIFFERS ON PURPOSE (owner decision): the same unquoted body still
+ * proceeds there, reserved at the ceiling — only a training `$type` or a `repeat`
+ * is refused on both paths (`refuseUnpricedMultiStep`). So a failed estimate does
+ * not predict a refused submit.
+ */
+async function estimateMultiStepWorkflow(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  body: MultiStepWorkflowBody;
+}) {
+  const { ctx, claims, body } = opts;
+  const userId = await assertStepRequestAllowed(claims);
+  const prepared = prepareMultiStepWorkflow(body);
+  if ('refusal' in prepared) return prepared.refusal;
+  await assertBlockTrainingTriggerWordsAllowed({ claims, userId, steps: prepared.steps });
+  await assertBlockTrainingModelsAllowed(prepared.steps);
+  await assertStepPositionsAllowed(claims, userId, prepared.steps, body.arguments);
+  await checkAppStepResources(body, userId, { workflow: true });
+  // Per-WORKFLOW pick: the orchestrator takes one `currencies` list per workflow.
+  const currencies = resolveBlockCurrenciesForAccount(
+    resolveBlockMaturity(claims).isGreen,
+    body.accountType
+  );
+
+  const orchestratorSteps = buildMultiStepOrchestratorSteps(prepared.steps);
+  // A mint failure is a missing quote here (`unavailable`), not a throw as on the
+  // submit, which must not reserve anything it cannot send.
+  const token = await getOrchestratorToken(userId, ctx).catch(() => null);
+  let quote: PassThroughQuote = { quotedBuzz: null, failure: { kind: 'unavailable' } };
+  if (token) {
+    quote = await quotePassThroughBuzz({
+      claims,
+      steps: orchestratorSteps,
+      tags: buildMultiStepWorkflowTags(claims, prepared.steps),
+      workflowArguments: body.arguments,
+      callerText: multiStepCallerText(body),
+      stepType: prepared.steps.map((step) => step.$type).join(','),
+      priceCheckLabel: MULTI_STEP_RECIPE_LABEL,
+      token,
+      currencies,
+      phase: 'estimate',
+    });
+  } else {
+    recordStepPriceCheck(MULTI_STEP_RECIPE_LABEL, 'estimate_absent');
+  }
+
+  const refusal = refuseUnpricedMultiStep(prepared.steps, quote);
+  if (refusal) return refusal;
+  if (quote.quotedBuzz === null) {
+    const { errorCode, error } = unquotedWorkflowEstimateRefusal(quote.failure);
+    return multiStepRefusal(errorCode, error);
+  }
+
+  const { whatIfResult } = quote;
+  const workflowGenerationType = resolveBlockGenerationType(body);
+  // DISCLOSING QUOTE — the same call the submit makes, on the same `cost.base`.
+  const authorFeeQuote = await quoteBlockAuthorFee({
+    baseGenerationBuzz: whatIfResult.cost?.base,
+    priceIsCap: whatIfResult.cost?.variable,
+    generationType: workflowGenerationType,
+    appId: claims.appId,
+    viewerUserId: userId,
+    workflowLabel: BLOCK_AUTHOR_FEE_ESTIMATE_LABEL,
+    privateRun: claims.privateRun === true,
+    // Unbounded surface — see the flag's own note on `quoteBlockAuthorFee`.
+    suppressQuoteLogs: true,
+  });
+  // One local feeds both the sum and `cost.authorFee`, so they cannot disagree.
+  const shownAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
+  const shownBuzz = quote.quotedBuzz + shownAuthorFeeBuzz;
+  // The submit's static gate: the whole workflow, fee included, against the workflow
+  // ceiling (`submitMultiStepWorkflow`, `pricesAuthorFee: true`). No confirmable path.
+  const workflowCeiling = multiStepWorkflowCeiling(
+    blockPerCallBudget(claims, { pricesAuthorFee: true }),
+    prepared.steps.length
+  );
+
+  return {
+    snapshot: {
+      // Non-empty sentinel: the SDK's inbound validator drops empty-workflowId
+      // snapshots. The block treats estimate as a cost quote and never polls it.
+      workflowId: 'wf_estimate',
+      status: 'pending' as const,
+      // quoted: the workflow's generation quote, without the fee (== total - authorFee; no floor on this kind).
+      cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quote.quotedBuzz },
+      ...estimateBudgetFields(shownBuzz, workflowCeiling),
+    },
+  };
+}
+
+/**
+ * MULTI-STEP SUBMIT. Same order and refund rules as
+ * `submitPassThroughStepWorkflow`, plus the author fee priced in before the gate.
+ */
+async function submitMultiStepWorkflow(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  body: MultiStepWorkflowBody;
+  /** OPTIONAL client idempotency key → orchestrator externalId. */
+  idempotencyKey?: string;
+}) {
+  const { ctx, claims, body, idempotencyKey } = opts;
+
+  const blockExternalId = idempotencyKey
+    ? composeBlockExternalId(claims.appBlockId, idempotencyKey)
+    : mintServerBlockExternalId();
+
+  const userId = await assertStepRequestAllowed(claims);
+
+  // 🔴 BEFORE EVERYTHING THAT COSTS SOMETHING — the orchestrator token, the quote
+  // and every reservation. A refusal here costs no orchestrator call and has
+  // nothing to refund.
+  const prepared = prepareMultiStepWorkflow(body);
+  if ('refusal' in prepared) return prepared.refusal;
+  await assertBlockTrainingTriggerWordsAllowed({ claims, userId, steps: prepared.steps });
+  await assertBlockTrainingModelsAllowed(prepared.steps);
+  await assertBlockTrainingLicensesAccepted(userId, prepared.steps);
+  const { capOutput } = await checkAppStepResources(body, userId, { workflow: true });
+  const stepCount = prepared.steps.length;
+
+  const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
+  await auditPassThroughPrompts({
+    ...passThroughAuditContext(claims, userId, isGreen),
+    steps: prepared.steps,
+  });
+  // After the audit, whose refusal of a non-literal prompt is the more specific one.
+  await assertStepPositionsAllowed(claims, userId, prepared.steps, body.arguments);
+  // Per-WORKFLOW pick (see the schema): one `currencies` list for every step.
+  const currencies = resolveBlockCurrenciesForAccount(isGreen, body.accountType);
+
+  const orchestratorSteps = buildMultiStepOrchestratorSteps(prepared.steps);
+  const tags = buildMultiStepWorkflowTags(claims, prepared.steps);
+  const workflowGenerationType = resolveBlockGenerationType(body);
+
+  const token = await getOrchestratorToken(userId, ctx);
+  const quote = await quotePassThroughBuzz({
+    claims,
+    steps: orchestratorSteps,
+    tags,
+    workflowArguments: body.arguments,
+    callerText: multiStepCallerText(body),
+    stepType: prepared.steps.map((step) => step.$type).join(','),
+    priceCheckLabel: MULTI_STEP_RECIPE_LABEL,
+    token,
+    currencies,
+    phase: 'submit',
+  });
+  const { quotedBuzz } = quote;
+  const whatIfResult = quote.quotedBuzz === null ? null : quote.whatIfResult;
+
+  // `pricesAuthorFee: true` — the number compared against it carries the fee.
+  // 🔴 NOT a pass-through for `claims.buzzBudget`: it is 0 for an editor's
+  // private run. See `blockPerCallBudget`.
+  const perStepBudget = blockPerCallBudget(claims, { pricesAuthorFee: true });
+  const workflowCeiling = multiStepWorkflowCeiling(perStepBudget, stepCount);
+
+  // 🔴 THE AUTHOR FEE IS PRICED IN BEFORE THE GATE AND BEFORE EVERY RESERVATION,
+  // as on the txt2img and registered-step paths: `reserveBuzz` is what the budget
+  // gate and all four reservations are taken against, so the fee has to be inside
+  // it. ONE fee for the whole workflow, on the whole workflow's `cost.base`; with
+  // no quote there is no base and no fee.
+  const authorFeeQuote = await quoteBlockAuthorFee({
+    baseGenerationBuzz: whatIfResult?.cost?.base,
+    priceIsCap: whatIfResult?.cost?.variable,
+    generationType: workflowGenerationType,
+    appId: claims.appId,
+    viewerUserId: userId,
+    workflowLabel: blockExternalId,
+    privateRun: claims.privateRun === true,
+  });
+  const reservedAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
+  // 🔴 TWO NUMBERS, for the reason spelled out in `submitStepWorkflow`: the settle
+  // compares the orchestrator's GENERATION cost against the generation leg alone.
+  // Quoted → the quote. Unquoted → the ceiling.
+  const reserveGenerationBuzz = quotedBuzz ?? workflowCeiling;
+  const reserveBuzz = reserveGenerationBuzz + reservedAuthorFeeBuzz;
+  const refusalCost = { total: reserveBuzz, authorFee: reservedAuthorFeeBuzz };
+
+  // With no quote each step gets an equal share of the ceiling as its timeout —
+  // the pass-through arm's fallback. (An unpriced workflow with a `repeat` never
+  // gets here; see `refuseUnpricedMultiStep`.)
+  if (quotedBuzz === null) {
+    const stepTimeout = multiStepUnquotedStepTimeout(workflowCeiling, stepCount);
+    for (const step of orchestratorSteps) stampUnquotedTimeout(step, stepTimeout);
+  }
+
+  // (1) STATIC pre-submit gate: the whole workflow, fee included, must fit under
+  // the ceiling. A zero ceiling refuses everything — without that clause an
+  // unquoted workflow would reserve 0 against a ceiling of 0 and pass.
+  // `exceedsBuzzBudget` (the estimate's `overBudget` predicate) is exactly
+  // `workflowCeiling <= 0 || reserveBuzz > workflowCeiling`.
+  if (exceedsBuzzBudget(reserveBuzz, workflowCeiling)) {
+    return {
+      snapshot: {
+        workflowId: 'failed',
+        status: 'failed' as const,
+        cost: refusalCost,
+        // Two bounds, two sentences: the app's own budget, or the platform limit on
+        // one multi-step call, which no budget raises.
+        error:
+          workflowCeiling < perStepBudget * stepCount
+            ? `insufficient buzz budget: workflow price ${reserveBuzz} exceeds the limit of ` +
+              `${BLOCK_WORKFLOW_MAX_BUZZ_PER_CALL} Buzz for one multi-step call`
+            : `insufficient buzz budget: workflow price ${reserveBuzz} exceeds budget ` +
+              `${workflowCeiling} (${stepCount} steps at ${perStepBudget} each)`,
+      },
+    };
+  }
+
+  // ── GEN IDEMPOTENCY CLAIM — before the reservations and the orchestrator
+  //    submit, so two concurrent same-key submits cannot both reserve and both
+  //    charge. Fail-CLOSED on a redis error; every non-committed exit RELEASEs.
+  let genClaimKey: string | null = null;
+  if (idempotencyKey) {
+    let claim: BlockGenIdempotencyClaim<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>;
+    try {
+      claim = await claimGenIdempotency<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>(
+        userId,
+        claims.appBlockId,
+        idempotencyKey
+      );
+    } catch {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'generation idempotency unavailable; please retry',
+      });
+    }
+    if (claim.state === 'replay') return claim.result;
+    if (claim.state === 'in_progress') {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'a generation with this idempotency key is already in progress',
+      });
+    }
+    genClaimKey = claim.key;
+  }
+
+  // After the claim, not before it — see the same line in
+  // `submitPassThroughStepWorkflow`.
+  const unpricedRefusal = refuseUnpricedMultiStep(prepared.steps, quote);
+  if (unpricedRefusal) {
+    if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+    return unpricedRefusal;
+  }
+
+  // (2) Reserve against the per-user cumulative cap.
+  let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
+  try {
+    reservation = await reserveBlockBuzzSpendForClaims(
+      claims,
+      userId,
+      reserveBuzz,
+      undefined,
+      blockExternalId
+    );
+  } catch (e) {
+    if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+    throw e;
+  }
+  const { total, key: buzzCapKey, cap: buzzCap } = reservation;
+  if (total > buzzCap) {
+    await refundBlockBuzzReservation(reservation, reserveBuzz);
+    if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+    return {
+      snapshot: {
+        workflowId: 'failed',
+        status: 'failed' as const,
+        cost: refusalCost,
+        error:
+          claims.reviewRunForReal === true
+            ? `review run-for-real Buzz cap reached: ${total - reserveBuzz} already ` +
+              `spent this review session, this workflow may cost up to ${reserveBuzz}, ` +
+              `session cap is ${buzzCap}`
+            : `daily Buzz cap reached: ${total - reserveBuzz} already spent today ` +
+              `across your installed apps, this workflow may cost up to ${reserveBuzz}, ` +
+              `daily cap is ${buzzCap}`,
+      },
+    };
+  }
+
+  // ── CONSENT BUDGET — the viewer's own per-app ceiling, on the same number.
+  if (consentBudgetExceeded(reservation)) {
+    await refundBlockBuzzReservation(reservation, reserveBuzz);
+    if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+    return {
+      snapshot: {
+        workflowId: 'failed',
+        status: 'failed' as const,
+        cost: refusalCost,
+        error: consentBudgetRejection(
+          reservation.consent,
+          reserveBuzz,
+          `this workflow may cost up to ${reserveBuzz}`
+        ),
+        errorCode: CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
+      },
+    };
+  }
+
+  // 🔴 (3) Reserve against the PER-APP aggregate cap (daily Buzz + velocity).
+  // The velocity ceiling counts generations: one per step, or one per iteration
+  // of a `repeat`. Skipped ONLY for DEV tokens, as every kind does.
+  const units = prepared.steps.reduce((sum, step) => sum + step.generations, 0);
+  let appSpendReserve: { key: AppSpendDailyKey; cost: number } | null = null;
+  if (claims.dev !== true) {
+    const { reserveAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+    const appSpend = await reserveAppSpend(claims.appBlockId, reserveBuzz, { units });
+    if (!appSpend.allowed) {
+      await refundBlockBuzzReservation(reservation, reserveBuzz);
+      if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+      return {
+        snapshot: {
+          workflowId: 'failed',
+          status: 'failed' as const,
+          cost: refusalCost,
+          error:
+            appSpend.reason === 'velocity'
+              ? 'app generation rate limit reached: this app has run too many generations in a short window — please retry shortly'
+              : appSpend.reason === 'unavailable'
+              ? 'generation temporarily unavailable — please retry shortly'
+              : 'app daily spend cap reached: this app has hit its aggregate daily generation-spend ceiling — please try again later',
+        },
+      };
+    }
+    if (appSpend.dailyKey) appSpendReserve = { key: appSpend.dailyKey, cost: reserveBuzz };
+  }
+
+  // (4) APP DEV TUNNEL per-session spend backstop.
+  let devSessionReserve: { sessionId: string; cost: number } | null = null;
+  {
+    const { getActiveDevTunnel, reserveDevSessionBuzz } = await import(
+      '~/server/services/blocks/dev-tunnel.service'
+    );
+    const devTunnel = await getActiveDevTunnel(userId, claims.blockId).catch(() => null);
+    if (devTunnel) {
+      const reserved = await reserveDevSessionBuzz(
+        devTunnel.sessionId,
+        reserveBuzz,
+        devTunnel.spendCapBuzz
+      );
+      if (!reserved.allowed) {
+        await refundBlockBuzzReservation(reservation, reserveBuzz);
+        if (appSpendReserve) {
+          const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+          await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+        }
+        if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+        return {
+          snapshot: {
+            workflowId: 'failed',
+            status: 'failed' as const,
+            cost: refusalCost,
+            error:
+              `dev tunnel session Buzz cap reached: ${reserved.total} already spent ` +
+              `this dev session, this workflow may cost up to ${reserveBuzz}, ` +
+              `session cap is ${devTunnel.spendCapBuzz}`,
+          },
+        };
+      }
+      devSessionReserve = { sessionId: devTunnel.sessionId, cost: reserveBuzz };
+    }
+  }
+
+  // ── Submit. On ANY throw AFTER reserving, refund on ALL keys and re-throw.
+  let snapshot: ReturnType<typeof snapshotFromWorkflow>;
+  let realizedTransactions: Awaited<ReturnType<typeof submitWorkflow>>['transactions'];
+  // Read off the raw response, never `snapshot` — see the txt2img path.
+  let realizedBaseCost: number | null = null;
+  let realizedPriceIsCap: boolean | null = null;
+  const submittedAt = Date.now();
+  try {
+    const submitted = await submitWorkflow({
+      token,
+      body: {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        steps: orchestratorSteps as any,
+        tags,
+        currencies,
+        ...outputRestrictions(capOutput, allowMatureContent),
+        ...(body.arguments ? { arguments: body.arguments } : {}),
+        // Which steps this submit named, so a later poll can tell them from a
+        // step the orchestrator added. See `WORKFLOW_METADATA_BLOCK_STEPS_KEY`.
+        metadata: {
+          [WORKFLOW_METADATA_BLOCK_STEPS_KEY]: buildBlockWorkflowStepsMetadata(prepared.steps),
+        },
+        externalId: blockExternalId,
+      },
+    });
+    snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
+    realizedTransactions = submitted.transactions;
+    realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
+    realizedPriceIsCap = submitted.cost?.variable === true;
+  } catch (e) {
+    await refundBlockBuzzReservation(reservation, reserveBuzz);
+    if (appSpendReserve) {
+      const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+      await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+    }
+    if (devSessionReserve) {
+      const { refundDevSessionBuzz } = await import('~/server/services/blocks/dev-tunnel.service');
+      await refundDevSessionBuzz(devSessionReserve.sessionId, devSessionReserve.cost);
+    }
+    if (genClaimKey) await releaseGenIdempotency(genClaimKey);
+    throw e;
+  }
+
+  const genResult = { snapshot };
+  if (genClaimKey) await finalizeGenIdempotency(genClaimKey, genResult);
+
+  if (snapshot.workflowId && snapshot.workflowId !== 'failed' && snapshot.workflowId !== 'whatif') {
+    // ── The settle record. The terminal poll/cancel hook refunds
+    // `ceiling − actual` on every reservation key and, because this record asks
+    // for it, ADDS `actual − ceiling` when the workflow billed above its quote.
+    await persistCustomComfySettle({
+      workflowId: snapshot.workflowId,
+      buzzCapKey,
+      consentBudgetKey: reservation.consent?.key ?? null,
+      appSpendKey: appSpendReserve?.key ?? null,
+      ...(devSessionReserve ? { devSessionId: devSessionReserve.sessionId } : {}),
+      // 🔴 The GENERATION leg, not `reserveBuzz`: settle compares it against the
+      // generation's realized `cost.total`; the fee is a separate charge.
+      ceiling: reserveGenerationBuzz,
+      engine: MULTI_STEP_ENGINE_LABEL,
+      recipe: MULTI_STEP_RECIPE_LABEL,
+      submittedAt,
+      correctOverage: true,
+    });
+    // G6 — persistent output queue (best-effort, non-dev), as every kind does.
+    if (claims.dev !== true) {
+      const realWorkflowId = snapshot.workflowId;
+      void (async () => {
+        const { upsertBlockWorkflowOnSubmit } = await import(
+          '~/server/services/blocks/block-workflows.service'
+        );
+        await upsertBlockWorkflowOnSubmit({
+          workflowId: realWorkflowId,
+          appBlockId: claims.appBlockId,
+          blockInstanceId: claims.blockInstanceId,
+          userId,
+          status: snapshot.status,
+        });
+      })().catch(() => {
+        /* best-effort: a failed queue write never breaks (or slows) submit */
+      });
+    }
+  }
+
+  // ── Durable audit row, server-derived from the VERIFIED claims, fire-and-forget.
+  {
+    const realizedCost = snapshot.cost?.total;
+    const invocationCost = typeof realizedCost === 'number' ? realizedCost : reserveBuzz;
+    void (async () => {
+      const { recordScopeInvocation } = await import(
+        '~/server/services/blocks/user-app-surface.service'
+      );
+      await recordScopeInvocation({
+        userId,
+        appBlockId: claims.appBlockId,
+        blockInstanceId: claims.blockInstanceId,
+        scope: 'ai:write:budgeted',
+        endpoint: 'workflow:submit',
+        statusCode: snapshot.status === 'failed' ? 500 : 200,
+        detail: {
+          action: 'workflow.submit',
+          amount: -Math.abs(invocationCost),
+          outcome: snapshot.status === 'failed' ? 'failed' : 'ok',
+          // The submitted `$type` of every step, in order — a JSON column, so no
+          // cardinality budget (unlike the metric labels above).
+          steps: prepared.steps.map((step) => step.$type),
+          variant: 'workflow',
+          ...(snapshot.workflowId ? { workflowId: snapshot.workflowId } : {}),
+        },
+        dev: claims.dev === true,
+        privateRun: claims.privateRun === true,
+      });
+    })().catch(() => {
+      /* swallowed inside helper */
+    });
+  }
+
+  const spendWorkflowId = snapshot.workflowId;
+  // 🔴 `'whatif'` EXCLUDED — see the txt2img guard: the fee's idempotency key and
+  // its UNIQUE accrual row are both derived from this id.
+  if (
+    spendWorkflowId &&
+    spendWorkflowId !== 'failed' &&
+    spendWorkflowId !== 'whatif' &&
+    snapshot.status !== 'failed'
+  ) {
+    const realizedGenerationCost = snapshot.cost?.total;
+    const spendBasis = deriveBlockSpendBasis(
+      realizedTransactions,
+      isGreen,
+      // The GENERATION leg; the author fee is a separate charge with its own row.
+      typeof realizedGenerationCost === 'number' ? realizedGenerationCost : reserveGenerationBuzz
+    );
+
+    // 🔴 THE VIEWER-FACING DEBIT, AWAITED, CLAMPED TO WHAT WAS RESERVED ABOVE —
+    // one charge for the whole workflow. See the txt2img path for the reasoning.
+    await chargeBlockAuthorFee({
+      workflowId: spendWorkflowId,
+      appId: claims.appId,
+      appBlockId: claims.appBlockId,
+      viewerUserId: userId,
+      buzzType: spendBasis.buzzType,
+      baseGenerationBuzz: realizedBaseCost,
+      priceIsCap: realizedPriceIsCap,
+      generationType: workflowGenerationType,
+      reservedAuthorFeeBuzz,
+      privateRun: claims.privateRun === true,
+    });
+
+    void (async () => {
+      const { recordSpendAttribution } = await import(
+        '~/server/services/blocks/buzz-attribution.service'
+      );
+      const { buzzType, buzzAmount } = spendBasis;
+      await recordSpendAttribution({
+        userId,
+        buzzAmount,
+        buzzType,
+        workflowId: spendWorkflowId,
+        appId: claims.appId,
+        appBlockId: claims.appBlockId,
+        blockInstanceId: claims.blockInstanceId,
+        privateRun: claims.privateRun === true,
+        modelId: null,
+        sharedContentKey: null,
+        generationType: workflowGenerationType,
+        baseGenerationBuzz: realizedBaseCost,
+        generationPriceIsCap: realizedPriceIsCap,
+      });
+    })().catch(() => {
+      /* best-effort: a failed attribution write never breaks submit */
+    });
+  }
+
+  return genResult;
+}
+
+// ── App Blocks VIEWER-CONFIRMED QUOTES (`kind:'training'` + the confirmed step) ──
+//
+// Two kinds of job may be charged ABOVE the token's per-call budget, and only
+// against a price the viewer confirmed in host chrome:
+//   - `kind:'training'` — an ai-toolkit LoRA run (`tq_…` quotes);
+//   - a CONFIRMED pass-through step — one `kind:'step'` `$type` job whose FIXED
+//     orchestrator price exceeds the per-call budget (`sq_…` quotes).
+//
+// 🔴 ONE PATH, NOT TWO COPIES. Everything both kinds do is here once: the token gate
+// (`quotedGrantTokenGate` / `assertQuotedGrantRequestAllowed`), the session-only
+// consent preamble (`authorizeQuotedGrantConsentRequest`), the preview and consent
+// handlers (`previewQuoteGrantFor` / `consentQuoteGrantFor`) and the submit
+// (`submitConfirmedQuoteWorkflow`). What genuinely differs is a kind ARM built by the
+// kind's own entry point (`submitTrainingWorkflow`, `submitConfirmedPassThroughStepWorkflow`):
+// run resolution, the run identity (`trainingRunKey` vs the
+// consumed quote), the ceiling (training clamps, a step refuses above its maximum),
+// what the preview adds, and the copy. Neither kind charges an author fee.
+//
+// The quote store is `block-quote-grant.service`; the grant check is
+// `blockQuoteGrantRefusal` in block-scope.middleware. The flags are per kind
+// (`app-blocks-training-kind`, `app-blocks-confirmed-step`).
+
+type QuotedGrantAuth = {
+  userId: number;
+  user: SessionUser;
+  features: Record<string, boolean | undefined>;
+};
+
+/**
+ * The per-kind words in every refusal and log line. Strings only — the training ones
+ * are the exact strings that arm has always sent, which a block may already match on.
+ */
+const QUOTED_GRANT_COPY = {
+  training: {
+    /** Subject of the token-gate refusals. */
+    noun: 'training',
+    /** `<x> quote not found …`, `the <x> price …`, `the <x> body …`. */
+    quoteNoun: 'training',
+    /** Cost clause subject: `<x> costs N`. */
+    costNoun: 'this training run',
+    /** `insufficient buzz budget: <x> N exceeds the per-<unit> limit M`. */
+    unitNoun: 'training run',
+    unit: 'run',
+    notConfirmed: 'this training run has not been confirmed by the viewer in this session',
+    notEnoughBuzz: 'Not enough Buzz for this training run.',
+    flagOff: 'training from apps is not enabled',
+    submitFailedLog: 'block-training-submit-failed',
+    unconfirmed:
+      'the training run could not be confirmed — it may be running; check your trainings before retrying',
+  },
+  step: {
+    noun: 'a confirmed step',
+    quoteNoun: 'step',
+    costNoun: 'this job',
+    unitNoun: 'job',
+    unit: 'job',
+    notConfirmed: 'this step has not been confirmed by the viewer in this session',
+    notEnoughBuzz: 'Not enough Buzz for this job.',
+    flagOff: 'confirmed steps from apps are not enabled',
+    submitFailedLog: 'block-confirmed-step-submit-failed',
+    unconfirmed:
+      'the job could not be confirmed — it may be running; check your generations before retrying',
+  },
+} as const satisfies Record<BlockQuoteGrantKind, Record<string, string>>;
+
+/**
+ * THE token rule for every viewer-confirmed quote, both kinds, and every phase that
+ * touches one (estimate grant, preview, consent, submit) — the
+ * refusal message, or the token's per-call budget.
+ *
+ * 🔴 ONE RULE FOR BOTH KINDS, AND THE TEST FOR IT IS "CAN THE VIEWER REACH A HOST
+ * CONFIRM?". The grant exists because the viewer confirmed THIS price in host chrome,
+ * so a token may use it exactly when the page that minted it renders that chrome:
+ *   - PAGE tokens only. The model slot registers no confirm handler; the shared
+ *     dispatcher NACKs the run messages there.
+ *   - DEV tokens are refused — the local harness, the dev tunnel and the mod-review
+ *     sandbox (a review token is `dev`). The harness has no host page; the tunnel and
+ *     the review sandbox run on synthetic ids (`ephemeral-…`, `pubreq_…`) with no
+ *     grant row, no consent leg and no per-app reservation, so a confirmed charge
+ *     there would bypass caps the confirm does not replace. `reviewRunForReal` is
+ *     named too, belt and braces, though it is always `dev`.
+ *   - A PRIVATE RUN IS ALLOWED, for its owner (or a moderator). It renders in the same `PageBlockHost`
+ *     on the run page (surface `private-run`), whose confirm handlers are not gated
+ *     on that surface, so they see and click the same host-owned confirm. Its
+ *     spend reserves against the private-run cap (`PRIVATE_RUN_BUZZ_CAP`) instead of
+ *     the daily one. An EDITOR's private run is read-only: `blockPerCallBudget`
+ *     returns 0 for it, so it is refused below as "missing budget".
+ *   This was the training arm's rule already; the step arm briefly refused private
+ *   runs too, which was the drift this unification removed.
+ *   - The spend scope, and a positive per-call budget (0 = none minted, or editor).
+ */
+async function quotedGrantTokenGate(
+  kind: BlockQuoteGrantKind,
+  claims: BlockClaims
+): Promise<{ refusal: string } | { perCallBudget: number }> {
+  const copy = QUOTED_GRANT_COPY[kind];
+  if (!isPageToken(claims)) return { refusal: `${copy.noun} is page-only` };
+  if (claims.dev === true || claims.reviewRunForReal === true) {
+    return { refusal: `${copy.noun} is not available from a development or review session` };
+  }
+  if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
+    return { refusal: 'block lacks ai:write:budgeted scope' };
+  }
+  const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: false });
+  if (perCallBudget <= 0) return { refusal: 'block token missing budget' };
+  return { perCallBudget };
+}
+
+/** The kind's own flag, for the token SUBJECT's hydrated session user (never `ctx.user`). */
+async function isQuotedGrantKindEnabled(
+  kind: BlockQuoteGrantKind,
+  user: SessionUser
+): Promise<boolean> {
+  const { isAppBlocksConfirmedStepEnabled, isAppBlocksTrainingKindEnabled } = await import(
+    '~/server/services/app-blocks-flag'
+  );
+  return kind === 'training'
+    ? isAppBlocksTrainingKindEnabled({ user })
+    : isAppBlocksConfirmedStepEnabled({ user });
+}
+
+/**
+ * The hard gate every viewer-confirmed request passes first — training estimate,
+ * preview, consent and submit, for both kinds — so a caller can never price or
+ * confirm a job it could not submit. See
+ * `quotedGrantTokenGate` for the token rule; then the subject, the App Blocks
+ * kill-switch, the kind's flag and the subject's feature flags. Hub/OAuth claims never
+ * reach the tRPC bridge (`verifyBlockToken` admits only signed block JWTs).
+ */
+async function assertQuotedGrantRequestAllowed(
+  kind: BlockQuoteGrantKind,
+  claims: BlockClaims,
+  ctx: Context
+): Promise<QuotedGrantAuth> {
+  const copy = QUOTED_GRANT_COPY[kind];
+  const gate = await quotedGrantTokenGate(kind, claims);
+  if ('refusal' in gate) throw new TRPCError({ code: 'FORBIDDEN', message: gate.refusal });
+  const userId = parseSubjectUserId(claims.sub);
+  if (userId == null) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: `${copy.noun} requires an authenticated viewer`,
+    });
+  }
+  await assertAppBlocksEnabledForTokenUser(userId);
+  const user = await getBlockSessionUser(userId);
+  if (!(await isQuotedGrantKindEnabled(kind, user))) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: copy.flagOff });
+  }
+  const { getFeatureFlagsLazy } = await import('~/server/services/feature-flags.service');
+  const features = getFeatureFlagsLazy({ user, req: ctx.req });
+  return { userId, user, features: features as Record<string, boolean | undefined> };
+}
+
+/**
+ * The preamble of the SESSION-bound preview and consent procedures, both kinds: the
+ * bridge token, the spend scope, a real subject, that subject being the signed-in user
+ * the request arrived with, then the same gate the estimate and submit run.
+ */
+async function authorizeQuotedGrantConsentRequest(
+  kind: BlockQuoteGrantKind,
+  blockToken: string,
+  ctx: Context,
+  sessionUserId: number
+): Promise<{ claims: BlockClaims; auth: QuotedGrantAuth }> {
+  const claims = await authorizeBlockBridgeToken(blockToken);
+  if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
+  }
+  const subject = parseSubjectUserId(claims.sub);
+  if (subject == null) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: `${QUOTED_GRANT_COPY[kind].noun} requires an authenticated viewer`,
+    });
+  }
+  assertBlockSubjectIsSessionUser(subject, sessionUserId);
+  const auth = await assertQuotedGrantRequestAllowed(kind, claims, ctx);
+  return { claims, auth };
+}
+
+/**
+ * The read-only consent PREVIEW, both kinds: every number the host's confirm shows,
+ * resolved from the server-stored quote, never from the block. Confers nothing.
+ *
+ * Shared fields: `quoteId`, `total`, `expiresAt`, `shortfall` (Buzz the viewer is short
+ * by; `null` when the balance could not be read), and the viewer's own daily limit
+ * (`dailyLimit`, `exceedsDailyLimit` — on an ordinary page token the submit refuses
+ * such a job too, whatever the viewer clicks; on a private run this read is the only
+ * check, see the note at the read below). The kind adds what its dialog shows: the run and its
+ * blob keys for training (the host shows its own uploads for them), the `$type` for a step.
+ */
+async function previewQuoteGrantFor(
+  kind: BlockQuoteGrantKind,
+  ctx: Context,
+  sessionUserId: number,
+  input: { blockToken: string; quoteId: string }
+) {
+  const { claims, auth } = await authorizeQuotedGrantConsentRequest(
+    kind,
+    input.blockToken,
+    ctx,
+    sessionUserId
+  );
+  const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+  if (!rate.allowed) {
+    recordBridgeRateLimitRefusal('previewQuoteGrant', 'catalog', claims, rate.retryAfterSeconds);
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
+  }
+  const binding = {
+    userId: auth.userId,
+    appBlockId: claims.appBlockId,
+    blockInstanceId: claims.blockInstanceId,
+  };
+  const { readQuoteGrant } = await import('~/server/services/blocks/block-quote-grant.service');
+  const quote = await readQuoteGrant<BlockQuoteGrantRecord & Record<string, unknown>>(
+    kind,
+    input.quoteId,
+    binding
+  );
+  if (!quote) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: `${QUOTED_GRANT_COPY[kind].quoteNoun} quote not found or expired`,
+    });
+  }
+  // Fail-open to `null` (unknown): here it only decides whether the dialog offers a
+  // top-up; the submit runs the same read as its own gate.
+  let shortfall: number | null = null;
+  try {
+    shortfall = Math.max(0, quote.total - (await readBlockSpendableBuzz(claims, auth.userId)));
+  } catch {
+    shortfall = null;
+  }
+  // 🔴 PER KIND, DELIBERATELY — AND DO NOT RELAX THE STEP SIDE.
+  //
+  // STEP: fail-CLOSED. Its dialog shows the limit and refuses on it, so a limit it
+  // cannot read must not be shown as "no limit" — the preview fails.
+  //
+  // 🔴 ON A PRIVATE RUN THIS READ IS THE ONLY DAILY-LIMIT CHECK THERE IS. The submit
+  // enforces the limit through its reservation's consent leg, and
+  // `reserveBlockBuzzSpendForClaims` returns `consent: null` for a private-run token
+  // (it reserves against the private-run cap instead). So for an ordinary page token
+  // the submit backs this read up; for a private run nothing does. An earlier version
+  // of this comment said "either way the submit enforces the limit" — that was false
+  // for private runs.
+  //
+  // TRAINING: fail-open. The limit fields are an additive extra its dialog does not
+  // use, and before they existed the training preview made no limit read at all; a
+  // failed read yields "unknown" (`null` / `false`) and the preview still succeeds. On
+  // an ordinary token the submit still enforces the limit. A training PRIVATE run NEVER
+  // gets a daily-limit check, whether or not this read succeeds: the submit has no
+  // consent leg there and the training host does not act on `exceedsDailyLimit`. That
+  // is how training private runs behaved before this read existed; the private-run cap
+  // bounds them.
+  const { readConsentDailyLimit } = await import('~/server/services/blocks/scope-grant.service');
+  let limit: Awaited<ReturnType<typeof readConsentDailyLimit>>;
+  try {
+    limit = await readConsentDailyLimit(auth.userId, claims.appBlockId, quote.total);
+  } catch (e) {
+    if (kind !== 'training') throw e;
+    limit = null;
+  }
+  const shared = {
+    quoteId: quote.quoteId,
+    total: quote.total,
+    expiresAt: quote.expiresAt,
+    shortfall,
+    dailyLimit: limit
+      ? { limit: limit.limit, spentToday: limit.spentToday, remaining: limit.remaining }
+      : null,
+    exceedsDailyLimit: limit?.exceeds ?? false,
+  };
+  if (kind === 'step') {
+    return {
+      ...shared,
+      stepType: String(quote.stepType),
+      fundingOrder: confirmedStepFundingOrder(claims, quote.accountType),
+      ...(await previewStandingConsent(claims, auth, quote.total, limit)),
+    };
+  }
+  return {
+    ...shared,
+    imageCount: quote.imageCount as number,
+    modelName: quote.modelName as string,
+    epochs: quote.epochs as number | null,
+    steps: quote.steps as number | null,
+    itemKeys: quote.itemKeys as string[],
+  };
+}
+
+/**
+ * The viewer's CONFIRMATION, both kinds: records that the signed-in viewer confirmed
+ * this exact quote. Only this can confirm one, and it requires the viewer's own session,
+ * which the block (holding nothing but its token) cannot present — that is the control;
+ * the host dialog before it is the consent surface. It does not extend the quote's
+ * life, and a confirmed quote is still single-use, still re-quoted at submit and still
+ * bound by every cap the submit reserves against (on an ordinary page token that
+ * includes the viewer's daily limit; a private run reserves against its own cap).
+ */
+async function consentQuoteGrantFor(
+  kind: BlockQuoteGrantKind,
+  ctx: Context,
+  sessionUserId: number,
+  input: { blockToken: string; quoteId: string }
+) {
+  const { claims, auth } = await authorizeQuotedGrantConsentRequest(
+    kind,
+    input.blockToken,
+    ctx,
+    sessionUserId
+  );
+  // The read bucket, like the preview: one Redis read + write per call.
+  const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+  if (!rate.allowed) {
+    recordBridgeRateLimitRefusal('consentQuoteGrant', 'catalog', claims, rate.retryAfterSeconds);
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
+  }
+  const { recordQuoteGrantConsent } = await import(
+    '~/server/services/blocks/block-quote-grant.service'
+  );
+  const updated = await recordQuoteGrantConsent(
+    kind,
+    input.quoteId,
+    { userId: auth.userId, appBlockId: claims.appBlockId, blockInstanceId: claims.blockInstanceId },
+    sessionUserId
+  );
+  if (!updated) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: `${QUOTED_GRANT_COPY[kind].quoteNoun} quote not found or expired`,
+    });
+  }
+  return { quoteId: updated.quoteId, total: updated.total, consented: true as const };
+}
+
+/**
+ * `standing`: may this job run without a prompt; `standingOffer`: should the confirm offer the
+ * opt-in. Both false on any error (the host draws the per-job confirm). A private run never
+ * qualifies: its spend has no daily-limit reservation.
+ */
+async function previewStandingConsent(
+  claims: BlockClaims,
+  auth: QuotedGrantAuth,
+  total: number,
+  limit: { exceeds: boolean } | null
+): Promise<{ standing: boolean; standingOffer: boolean }> {
+  const none = { standing: false, standingOffer: false };
+  if (claims.privateRun === true || total > BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB) return none;
+  try {
+    const { isAppConfirmedStepWithinLimitEnabled } = await import(
+      '~/server/services/app-blocks-flag'
+    );
+    if (!(await isAppConfirmedStepWithinLimitEnabled({ user: auth.user }))) return none;
+    const { readConfirmWithinLimit, resolveConsentSpendPosture } = await import(
+      '~/server/services/blocks/scope-grant.service'
+    );
+    const maxJob = await readConfirmWithinLimit(auth.userId, claims.appBlockId, 'read');
+    if (maxJob != null && total <= maxJob) {
+      return { standing: limit != null && !limit.exceeds, standingOffer: false };
+    }
+    if (limit) return { standing: false, standingOffer: !limit.exceeds };
+    const posture = await resolveConsentSpendPosture({
+      userId: auth.userId,
+      appBlockId: claims.appBlockId,
+      db: 'read',
+    });
+    return { standing: false, standingOffer: posture.kind === 'no-budget' };
+  } catch {
+    return none;
+  }
+}
+
+/**
+ * Records a STANDING consent to one step quote: no click, because the viewer opted in for this
+ * app and the job fits what is left of their daily limit. Session only, like the click. Every
+ * condition the preview reported is checked again here on the primary, then one burst slot is
+ * taken; any refusal tells the host to draw the per-job confirm instead.
+ */
+async function consentQuoteGrantStandingFor(
+  ctx: Context,
+  sessionUserId: number,
+  input: { blockToken: string; quoteId: string }
+) {
+  const { claims, auth } = await authorizeQuotedGrantConsentRequest(
+    'step',
+    input.blockToken,
+    ctx,
+    sessionUserId
+  );
+  const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+  if (!rate.allowed) {
+    recordBridgeRateLimitRefusal(
+      'consentQuoteGrantStanding',
+      'catalog',
+      claims,
+      rate.retryAfterSeconds
+    );
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
+  }
+  const refuse = (message: string): never => {
+    throw new TRPCError({ code: 'FORBIDDEN', message });
+  };
+  if (claims.privateRun === true) refuse('a private run asks for each job');
+  const { isAppConfirmedStepWithinLimitEnabled } = await import(
+    '~/server/services/app-blocks-flag'
+  );
+  if (!(await isAppConfirmedStepWithinLimitEnabled({ user: auth.user }))) {
+    refuse('running jobs without asking is not enabled');
+  }
+  const binding = {
+    userId: auth.userId,
+    appBlockId: claims.appBlockId,
+    blockInstanceId: claims.blockInstanceId,
+  };
+  const [{ readStepQuote, recordStepQuoteStandingConsent }, scopeGrant, rateLimit] =
+    await Promise.all([
+      import('~/server/services/blocks/block-quote-grant.service'),
+      import('~/server/services/blocks/scope-grant.service'),
+      import('~/server/utils/block-catalog-rate-limit'),
+    ]);
+  const quote = await readStepQuote(input.quoteId, binding);
+  if (!quote) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'step quote not found or expired' });
+  }
+  if (quote.total > BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB)
+    refuse('this job is above the per-job maximum');
+  const maxJob = await scopeGrant.readConfirmWithinLimit(auth.userId, claims.appBlockId);
+  if (maxJob == null) refuse("you have not chosen to run this app's jobs without asking");
+  if (quote.total > maxJob!)
+    refuse('this job costs more than the jobs you chose to run without asking');
+  const limit = await scopeGrant.readConsentDailyLimit(auth.userId, claims.appBlockId, quote.total);
+  if (!limit || limit.exceeds) refuse('this job does not fit what is left of your daily limit');
+  if (!(await rateLimit.claimBlockStandingConsentSlot(auth.userId, claims.appBlockId))) {
+    // The claim reads no TTL: the window's length bounds the wait.
+    throwAppRateLimited(
+      'apps.standing-consent',
+      BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+      'too many jobs without asking in the last minute'
+    );
+  }
+  const updated = await recordStepQuoteStandingConsent(input.quoteId, binding, sessionUserId);
+  if (!updated) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'step quote not found or expired' });
+  }
+  return { quoteId: updated.quoteId, total: updated.total, consented: true as const };
+}
+
+/**
+ * The preamble of the two OUTPUT UNLOCK procedures: the bridge token, the spend scope, a real
+ * subject who is the signed-in user the request arrived with (the host's own dialog is the
+ * consent; the block, holding only its token, cannot present the session), App Blocks on for
+ * them, and the catalog rate limit. A development or review session is refused, as for the
+ * viewer-confirmed quotes: a dev tunnel or review sandbox must not move a viewer's real Yellow
+ * Buzz.
+ */
+async function authorizeOutputUnlockRequest(blockToken: string, sessionUserId: number) {
+  const claims = await authorizeBlockBridgeToken(blockToken);
+  if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
+  }
+  if (claims.dev === true || claims.reviewRunForReal === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'unlocking an output is not available from a development or review session',
+    });
+  }
+  const userId = parseSubjectUserId(claims.sub);
+  if (userId == null) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'unlocking an output requires an authenticated viewer',
+    });
+  }
+  assertBlockSubjectIsSessionUser(userId, sessionUserId);
+  await assertAppBlocksEnabledForTokenUser(userId);
+  const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
+  if (!rate.allowed) {
+    recordBridgeRateLimitRefusal('unlockOutput', 'catalog', claims, rate.retryAfterSeconds);
+    throwAppRateLimited('apps.catalog', rate.retryAfterSeconds);
+  }
+  return { claims, userId };
+}
+
+/**
+ * The real-world side of `block-output-unlock.service`, bound to one verified viewer, app and
+ * workflow. Operator decisions: an unlock is NET ZERO against every limit (no reservation of the
+ * viewer's daily limit, the app's aggregate cap or the platform cap: the original spend already
+ * counted, and the orchestrator's swap moves the same amount from Blue to Yellow), and it carries
+ * no author share. The only funds check is the orchestrator's own Yellow balance.
+ */
+async function outputUnlockDeps(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  userId: number;
+  workflowId: string;
+}) {
+  const { ctx, claims, userId, workflowId } = opts;
+  const [unlockService, { acquireOutputUnlockLock }, orchestration, workflows] = await Promise.all([
+    import('~/server/services/blocks/block-output-unlock.service'),
+    import('~/server/services/blocks/block-output-unlock-lock'),
+    import('~/server/services/orchestrator/orchestration-new.service'),
+    import('~/server/services/orchestrator/workflows'),
+  ]);
+  let tokenPromise: Promise<string> | undefined;
+  const token = () => (tokenPromise ??= getOrchestratorToken(userId, ctx));
+  const deps: OutputUnlockDeps = {
+    readWorkflow: async () => getWorkflow({ token: await token(), path: { workflowId } }),
+    assertUnlockAllowed: () =>
+      orchestration.assertUnlockAllowed({
+        domain: resolveBlockMaturity(claims).isGreen ? 'green' : 'red',
+      }),
+    assertUnlockReleasesOutput: async () =>
+      orchestration.assertUnlockReleasesOutput({
+        token: await token(),
+        workflowId,
+        outsideComicEditor: true,
+      }),
+    liftRestriction: async () => {
+      await assertCallerCanSpendOnRunningWork(userId, ctx.req);
+      return workflows.liftWorkflowMatureRestriction({
+        token: await token(),
+        workflowId,
+        signal: AbortSignal.timeout(unlockService.OUTPUT_UNLOCK_ORCHESTRATOR_TIMEOUT_MS),
+      });
+    },
+    acquireLock: () => acquireOutputUnlockLock(workflowId),
+    warnChargedNotReleased: (entry) => {
+      recordBlockUnlockChargedNotReleased(entry.readBackFailed);
+      logToAxiom({
+        type: 'warning',
+        name: 'app-block-unlock-charged-not-released',
+        details: entry,
+      });
+    },
+    warnOutcomeUnknown: (entry) => {
+      recordBlockUnlockOutcomeUnknown();
+      logToAxiom({ type: 'warning', name: 'app-block-unlock-outcome-unknown', details: entry });
+    },
+  };
+  return { deps, unlockService };
+}
+
+/** What a kind's arm hands the shared submit once the quote is claimed and checked. */
+type QuotedGrantSubmitPlan = {
+  /** The orchestrator step — the SAME object is re-quoted and submitted. */
+  step: Record<string, unknown>;
+  tags: string[];
+  /**
+   * The orchestrator's fail-closed fixed price for `step`, or `null`, priced with
+   * the `currencies` the submit sends.
+   */
+  requote: (token: string, currencies: BlockCurrencies) => Promise<number | null>;
+  /** `detail.step` / `detail.variant` on the scope-invocation row. */
+  invocation: { step: string; variant: string };
+  /** Constant settle labels (metric cardinality). */
+  settle: { engine: string; recipe: string };
+  /** Hold the output to PG-13 (`outputRestrictions`). */
+  capOutput?: boolean;
+};
+
+/**
+ * The kind-specific half of a confirmed-quote submit. Built by the kind's entry point;
+ * every hook runs inside the shared sequence below, in this order.
+ */
+type QuotedGrantSubmitArm = {
+  kind: BlockQuoteGrantKind;
+  /** The body's `quoteId`, if any. */
+  quoteId: string | undefined;
+  /** Refused with this when the body names no quote. */
+  missingQuoteMessage: string;
+  /**
+   * The body's preferred Buzz pool, or `undefined` (Auto). A training body names
+   * none. Resolved before the quote is claimed, so a disallowed pick consumes nothing.
+   */
+  accountType: BuzzSpendType | undefined;
+  /**
+   * The quote-binding hash of this body — the quote must have been priced for exactly
+   * it. A FUNCTION, called after the quote is claimed and its ceiling checked, so a
+   * body the kind refuses to hash is refused there, behind the gate.
+   */
+  bodyHash: () => Promise<string>;
+  /** `resolveBlockGenerationType(body)` — the attribution row's generation type. */
+  generationType: ReturnType<typeof resolveBlockGenerationType>;
+  /** Extra fields on the submit-failure log line. */
+  logFields: Record<string, unknown>;
+  /** Kind refusals that must run before anything costs something (after the gate). */
+  preflight?: (auth: QuotedGrantAuth) => void | Promise<void>;
+  /**
+   * The orchestrator `externalId` this job is submitted under, and what a DEFINITE
+   * submit records. Computed before the replay claim.
+   */
+  runIdentity: (
+    auth: QuotedGrantAuth,
+    quoteId: string
+  ) => Promise<{ externalId: string; onDefiniteSubmit: () => Promise<void> }>;
+  /**
+   * THE money gate: the per-job ceiling for this claimed quote, or the refusal. `standing`: the
+   * quote was consented by the viewer's opt-in, which holds only if the reservation has a
+   * daily-limit leg.
+   */
+  ceiling: (
+    quote: BlockQuoteGrantRecord,
+    userId: number
+  ) => { ceiling: number; standing?: boolean } | { refusal: TRPCError };
+  /** Resolve the step to quote and submit (and run the kind's own admission checks). */
+  plan: (auth: QuotedGrantAuth, quote: BlockQuoteGrantRecord) => Promise<QuotedGrantSubmitPlan>;
+};
+
+/**
+ * CONFIRMED-QUOTE SUBMIT, both kinds. Post-paid on the pass-through arm's reservation
+ * belt, but the ceiling is the viewer-confirmed quote, not the token's per-call budget.
+ *
+ * Order: gate → kind preflight → currencies (a disallowed `accountType` refused) → a
+ * quote named → run identity → per-quote replay claim (a lost-response retry of this submit replays) → consume the quote once → the
+ * kind's ceiling (binding, confirmation, validity, maximum) → body hash → the kind's
+ * plan → a fail-closed re-quote, refused if it rose → the balance → reservations
+ * (per-user daily cap → the viewer's daily limit → per-app cap → dev-session) →
+ * submit → owner check. Nothing that costs Buzz happens before the re-quote check, and
+ * every refusal before the submit releases the claim and refunds what it reserved.
+ */
+async function submitConfirmedQuoteWorkflow(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  arm: QuotedGrantSubmitArm;
+}) {
+  const { ctx, claims, arm } = opts;
+  const copy = QUOTED_GRANT_COPY[arm.kind];
+  const auth = await assertQuotedGrantRequestAllowed(arm.kind, claims, ctx);
+  const { userId } = auth;
+  await arm.preflight?.(auth);
+  const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
+  // Before the replay claim and the quote consume: a disallowed pick is a
+  // BAD_REQUEST that leaves the quote usable. The re-quote and the submit both
+  // send this array.
+  const currencies = resolveBlockCurrenciesForAccount(isGreen, arm.accountType);
+  const quoteId = arm.quoteId;
+  if (!quoteId) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: arm.missingQuoteMessage });
+  }
+  const { externalId: blockExternalId, onDefiniteSubmit } = await arm.runIdentity(auth, quoteId);
+
+  // The replay claim is per QUOTE. The colon is outside the client key charset, so this
+  // claim can never collide with a key a block chose.
+  let claim: BlockGenIdempotencyClaim<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>;
+  try {
+    claim = await claimGenIdempotency<{ snapshot: ReturnType<typeof snapshotFromWorkflow> }>(
+      userId,
+      claims.appBlockId,
+      `${arm.kind}-quote:${quoteId}`
+    );
+  } catch {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'generation idempotency unavailable; please retry',
+    });
+  }
+  if (claim.state === 'replay') return claim.result;
+  if (claim.state === 'in_progress') {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: `${copy.costNoun} is already being submitted`,
+    });
+  }
+  const genClaimKey = claim.key;
+
+  // Everything before a reservation. Any refusal releases the claim.
+  let jobBuzz: number;
+  let confirmedTotal: number;
+  let standing = false;
+  let plan: QuotedGrantSubmitPlan;
+  let token: string;
+  try {
+    const { claimQuoteGrant } = await import('~/server/services/blocks/block-quote-grant.service');
+    const quote = await claimQuoteGrant(arm.kind, quoteId);
+    if (!quote) {
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: `${copy.quoteNoun} quote not found, expired or already used — estimate again`,
+      });
+    }
+    // THE money gate, and the ONLY check of the quote's binding and confirmation —
+    // deliberately not repeated here, so the kind's ceiling is load-bearing rather
+    // than a shadowed second copy.
+    const grant = arm.ceiling(quote, userId);
+    if ('refusal' in grant) throw grant.refusal;
+    standing = grant.standing === true;
+    // The burst bound on jobs that run without a confirm is taken HERE, when the job runs: a
+    // quote can be submitted long after its standing consent, so a slot taken at consent alone
+    // would let earlier-consented quotes be bunched. After the quote claim, so the slot is spent
+    // on a real attempt; fails closed (a store error refuses), and the quote is used up.
+    if (standing && !(await claimBlockStandingSubmitSlot(userId, claims.appBlockId))) {
+      throwAppRateLimited(
+        'apps.standing-submit',
+        BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+        'too many jobs without asking in the last minute'
+      );
+    }
+    if (quote.bodyHash !== (await arm.bodyHash())) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `the ${copy.quoteNoun} body differs from the one that was quoted — estimate again`,
+      });
+    }
+    confirmedTotal = quote.total;
+    plan = await arm.plan(auth, quote);
+    token = await getOrchestratorToken(userId, ctx);
+
+    const requote = await plan.requote(token, currencies);
+    if (requote === null) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: `the ${copy.quoteNoun} price could not be confirmed — estimate again`,
+      });
+    }
+    if (requote > quote.total) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `the ${copy.quoteNoun} price changed from ${quote.total} to ${requote} Buzz since it was confirmed — estimate again`,
+      });
+    }
+    // The per-job maximum half of the ceiling. Training CLAMPS its ceiling to its
+    // maximum, so a confirmed quote above it is refused HERE; a step's ceiling refuses
+    // such a quote itself (its ceiling is the confirmed total, so this line cannot fire
+    // for a step — the check above already did).
+    if (requote > grant.ceiling) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: `insufficient buzz budget: ${copy.unitNoun} ${requote} exceeds the per-${copy.unit} limit ${grant.ceiling}`,
+      });
+    }
+    // A definite refusal before anything is reserved: the orchestrator's own funds
+    // refusal is definite only on its first attempt. Fail-open on a balance-read error
+    // — the orchestrator still checks.
+    let spendable: number | null = null;
+    try {
+      spendable = await readBlockSpendableBuzz(claims, userId);
+    } catch {
+      spendable = null;
+    }
+    if (spendable !== null && spendable < requote) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: copy.notEnoughBuzz });
+    }
+    jobBuzz = requote;
+  } catch (e) {
+    await releaseGenIdempotency(genClaimKey);
+    throw e;
+  }
+
+  const costClause = `${copy.costNoun} costs ${jobBuzz}`;
+
+  // ── Reserve the re-quoted price against the per-user cumulative cap.
+  let reservation: Awaited<ReturnType<typeof reserveBlockBuzzSpendForClaims>>;
+  try {
+    reservation = await reserveBlockBuzzSpendForClaims(claims, userId, jobBuzz);
+  } catch (e) {
+    await releaseGenIdempotency(genClaimKey);
+    throw e;
+  }
+  const { total, key: buzzCapKey, cap: buzzCap } = reservation;
+  if (total > buzzCap) {
+    await refundBlockBuzzReservation(reservation, jobBuzz);
+    await releaseGenIdempotency(genClaimKey);
+    return {
+      snapshot: {
+        workflowId: 'failed',
+        status: 'failed' as const,
+        cost: { total: jobBuzz },
+        error:
+          claims.privateRun === true
+            ? `private run Buzz cap reached: ${costClause}, cap is ${buzzCap}`
+            : `daily Buzz cap reached: ${total - jobBuzz} already spent today ` +
+              `across your installed apps, ${costClause}, daily cap is ${buzzCap}`,
+      },
+    };
+  }
+
+  // 🔴 THE VIEWER'S OWN DAILY LIMIT — never overridden by the confirm, and refused with
+  // a machine-readable code (both kinds) so a host can name the limit and where to
+  // raise it rather than show a generic failure. This fires only where the reservation
+  // HAS a consent leg: a private-run token has none (`consent: null`), so there the
+  // step preview's fail-closed read is the only daily-limit check.
+  if (consentBudgetExceeded(reservation)) {
+    await refundBlockBuzzReservation(reservation, jobBuzz);
+    await releaseGenIdempotency(genClaimKey);
+    return {
+      snapshot: {
+        workflowId: 'failed',
+        status: 'failed' as const,
+        cost: { total: jobBuzz },
+        error: consentBudgetRejection(reservation.consent, jobBuzz, costClause),
+        errorCode: CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
+      },
+    };
+  }
+  // A standing consent is bounded by the viewer's daily limit; with no limit leg (the limit was
+  // removed since) nothing bounds it, so it is refused like an unconfirmed quote.
+  if (standing && !reservation.consent) {
+    await refundBlockBuzzReservation(reservation, jobBuzz);
+    await releaseGenIdempotency(genClaimKey);
+    throw new TRPCError({ code: 'FORBIDDEN', message: copy.notConfirmed });
+  }
+
+  // Per-app aggregate (daily Buzz + velocity). `claims.dev` is refused by the gate, so
+  // this always runs; the condition is kept so the shape matches every other arm.
+  let appSpendReserve: { key: AppSpendDailyKey; cost: number } | null = null;
+  if (claims.dev !== true) {
+    const { reserveAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+    const appSpend = await reserveAppSpend(claims.appBlockId, jobBuzz);
+    if (!appSpend.allowed) {
+      await refundBlockBuzzReservation(reservation, jobBuzz);
+      await releaseGenIdempotency(genClaimKey);
+      return {
+        snapshot: {
+          workflowId: 'failed',
+          status: 'failed' as const,
+          cost: { total: jobBuzz },
+          error:
+            appSpend.reason === 'velocity'
+              ? 'app generation rate limit reached: this app has run too many generations in a short window — please retry shortly'
+              : appSpend.reason === 'unavailable'
+              ? 'generation temporarily unavailable — please retry shortly'
+              : 'app daily spend cap reached: this app has hit its aggregate daily generation-spend ceiling — please try again later',
+        },
+      };
+    }
+    if (appSpend.dailyKey) appSpendReserve = { key: appSpend.dailyKey, cost: jobBuzz };
+  }
+
+  // Dev-tunnel per-session backstop, as on every other arm.
+  let devSessionReserve: { sessionId: string; cost: number } | null = null;
+  {
+    const { getActiveDevTunnel, reserveDevSessionBuzz } = await import(
+      '~/server/services/blocks/dev-tunnel.service'
+    );
+    const devTunnel = await getActiveDevTunnel(userId, claims.blockId).catch(() => null);
+    if (devTunnel) {
+      const reserved = await reserveDevSessionBuzz(
+        devTunnel.sessionId,
+        jobBuzz,
+        devTunnel.spendCapBuzz
+      );
+      if (!reserved.allowed) {
+        await refundBlockBuzzReservation(reservation, jobBuzz);
+        if (appSpendReserve) {
+          const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+          await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+        }
+        await releaseGenIdempotency(genClaimKey);
+        return {
+          snapshot: {
+            workflowId: 'failed',
+            status: 'failed' as const,
+            cost: { total: jobBuzz },
+            error:
+              `dev tunnel session Buzz cap reached: ${reserved.total} already spent ` +
+              `this dev session, ${costClause}, ` +
+              `session cap is ${devTunnel.spendCapBuzz}`,
+          },
+        };
+      }
+      devSessionReserve = { sessionId: devTunnel.sessionId, cost: jobBuzz };
+    }
+  }
+
+  // ── Submit — the SAME step object the re-quote priced. No `timeout`: the job is
+  // bounded by its confirmed price, never by an app-supplied number.
+  const submittedAt = Date.now();
+  let submitted: Awaited<ReturnType<typeof submitWorkflow>>;
+  try {
+    try {
+      submitted = await submitWorkflow({
+        token,
+        body: {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          steps: [plan.step as any],
+          tags: plan.tags,
+          currencies,
+          ...outputRestrictions(!!plan.capOutput, allowMatureContent),
+          externalId: blockExternalId,
+        },
+      });
+    } catch (e) {
+      // DEFINITE only for a 4xx on the first attempt (see
+      // `isDefiniteOrchestratorSubmitRefusal`): refunded below. Anything else is
+      // AMBIGUOUS — an earlier attempt may have created and charged the job.
+      const definite = isDefiniteOrchestratorSubmitRefusal(e);
+      const failure = getOrchestratorSubmitFailure(e);
+      logToAxiom({
+        name: copy.submitFailedLog,
+        type: definite ? 'warning' : 'error',
+        outcome: definite ? 'refused' : 'unconfirmed',
+        userId,
+        appBlockId: claims.appBlockId,
+        quoteId,
+        ...arm.logFields,
+        externalId: blockExternalId,
+        code: e instanceof TRPCError ? e.code : null,
+        attempt: failure?.attempt ?? null,
+        status: failure?.status ?? null,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      if (definite) throw e;
+      // AMBIGUOUS: the reservations are NOT refunded. With no workflow id there is no
+      // settle record, so nothing reconciles them later — each stays counted until its
+      // own window key expires. The run identity is not advanced.
+      await releaseGenIdempotency(genClaimKey);
+      return {
+        snapshot: {
+          workflowId: 'failed',
+          status: 'failed' as const,
+          cost: { total: jobBuzz },
+          error: copy.unconfirmed,
+        },
+        submissionUnconfirmed: true as const,
+      };
+    }
+    // The owner check the training form's own submit runs: a job the orchestrator
+    // attributed to someone else is torn down and refused — a definite outcome for
+    // this viewer, so it is refunded below like a refusal.
+    const { assertWorkflowOwner } = await import(
+      '~/server/services/orchestrator/assert-workflow-owner'
+    );
+    await assertWorkflowOwner(submitted, userId, token);
+  } catch (e) {
+    // A DEFINITE refusal (a first-attempt orchestrator 4xx, or an owner mismatch): no
+    // job is charged to this viewer, so every reservation is refunded.
+    await refundBlockBuzzReservation(reservation, jobBuzz);
+    if (appSpendReserve) {
+      const { refundAppSpend } = await import('~/server/services/blocks/app-spend-cap.service');
+      await refundAppSpend(appSpendReserve.key, appSpendReserve.cost);
+    }
+    if (devSessionReserve) {
+      const { refundDevSessionBuzz } = await import('~/server/services/blocks/dev-tunnel.service');
+      await refundDevSessionBuzz(devSessionReserve.sessionId, devSessionReserve.cost);
+    }
+    await releaseGenIdempotency(genClaimKey);
+    throw e;
+  }
+  const snapshot = snapshotFromWorkflow(submitted, await resolveBlockOutputView(claims));
+  const realizedTransactions = submitted.transactions;
+  const realizedBaseCost = typeof submitted.cost?.base === 'number' ? submitted.cost.base : null;
+  const realizedPriceIsCap = submitted.cost?.variable === true;
+
+  // 🔴 THE CONFIRMED PRICE IS A PROMISE TO THE VIEWER; DETECT IT BEING BROKEN. The
+  // re-quote and the real submit are separate orchestrator calls, so a submit billed
+  // ABOVE what the viewer is charged here (a price change between the two, or a job
+  // whose submit-time price differs from its `whatif`) cannot be prevented — the charge
+  // has already happened — and the settle refund clamps at 0, so no cap counter would
+  // show it. Counted (`civitai_app_block_confirmed_quote_overcharge_total{kind}`) and
+  // logged with the detail the counter must not carry.
+  const realizedTotal = submitted.cost?.total;
+  if (typeof realizedTotal === 'number' && realizedTotal > jobBuzz) {
+    recordConfirmedQuoteOvercharge(arm.kind);
+    logToAxiom({
+      name: 'block-confirmed-quote-overcharge',
+      type: 'error',
+      kind: arm.kind,
+      userId,
+      appBlockId: claims.appBlockId,
+      quoteId,
+      ...arm.logFields,
+      workflowId: submitted.id ?? null,
+      confirmedBuzz: confirmedTotal,
+      chargedBuzz: jobBuzz,
+      realizedBuzz: realizedTotal,
+    });
+  }
+
+  if (arm.kind === 'step') {
+    recordConfirmedStepSubmit(submitFailureAppBlockLabel(claims), standing ? 'standing' : 'click');
+  }
+  const genResult = { snapshot };
+  await finalizeGenIdempotency(genClaimKey, genResult);
+  // Only a DEFINITE submit advances the run identity; an ambiguous failure (above) does not.
+  await onDefiniteSubmit();
+
+  // ── Settle record + persistent output queue, as on the other post-paid arms.
+  if (snapshot.workflowId && snapshot.workflowId !== 'failed' && snapshot.workflowId !== 'whatif') {
+    await persistCustomComfySettle({
+      workflowId: snapshot.workflowId,
+      buzzCapKey,
+      consentBudgetKey: reservation.consent?.key ?? null,
+      appSpendKey: appSpendReserve?.key ?? null,
+      ...(devSessionReserve ? { devSessionId: devSessionReserve.sessionId } : {}),
+      ceiling: jobBuzz,
+      engine: plan.settle.engine,
+      recipe: plan.settle.recipe,
+      submittedAt,
+    });
+    const realWorkflowId = snapshot.workflowId;
+    void (async () => {
+      const { upsertBlockWorkflowOnSubmit } = await import(
+        '~/server/services/blocks/block-workflows.service'
+      );
+      await upsertBlockWorkflowOnSubmit({
+        workflowId: realWorkflowId,
+        appBlockId: claims.appBlockId,
+        blockInstanceId: claims.blockInstanceId,
+        userId,
+        status: snapshot.status,
+      });
+    })().catch(() => {
+      /* best-effort: a failed queue write never breaks (or slows) submit */
+    });
+  }
+
+  // ── Durable audit row, server-derived and fire-and-forget.
+  {
+    const invocationCost = snapshot.cost?.total ?? jobBuzz;
+    void (async () => {
+      const { recordScopeInvocation } = await import(
+        '~/server/services/blocks/user-app-surface.service'
+      );
+      await recordScopeInvocation({
+        userId,
+        appBlockId: claims.appBlockId,
+        blockInstanceId: claims.blockInstanceId,
+        scope: 'ai:write:budgeted',
+        endpoint: 'workflow:submit',
+        statusCode: snapshot.status === 'failed' ? 500 : 200,
+        detail: {
+          action: 'workflow.submit',
+          amount: typeof invocationCost === 'number' ? -Math.abs(invocationCost) : undefined,
+          outcome: snapshot.status === 'failed' ? 'failed' : 'ok',
+          step: plan.invocation.step,
+          variant: plan.invocation.variant,
+          ...(snapshot.workflowId ? { workflowId: snapshot.workflowId } : {}),
+          ...(arm.kind === 'step' ? { consentKind: standing ? 'standing' : 'click' } : {}),
+        },
+        dev: claims.dev === true,
+        privateRun: claims.privateRun === true,
+      });
+    })().catch(() => {
+      /* swallowed inside helper */
+    });
+  }
+
+  // 🔴 SPEND ATTRIBUTION IS DELIBERATELY SKIPPED FOR THE 'whatif' SENTINEL ID ON
+  // THIS PATH, AND THAT EXCLUSION IS A DEFENSIVE GUARD RATHER THAN AN ACTIVE
+  // BEHAVIOUR CHANGE. Same reasoning as the pass-through arm. No author fee for either
+  // kind (ledgered in `NO_FEE_PATHS`): the viewer confirms ONE exact price, so a fee on
+  // top would charge more than they confirmed.
+  const spendWorkflowId = snapshot.workflowId;
+  if (
+    spendWorkflowId &&
+    spendWorkflowId !== 'failed' &&
+    spendWorkflowId !== 'whatif' &&
+    snapshot.status !== 'failed'
+  ) {
+    void (async () => {
+      const { recordSpendAttribution } = await import(
+        '~/server/services/blocks/buzz-attribution.service'
+      );
+      const { buzzType, buzzAmount } = deriveBlockSpendBasis(
+        realizedTransactions,
+        isGreen,
+        snapshot.cost?.total ?? jobBuzz
+      );
+      await recordSpendAttribution({
+        userId,
+        buzzAmount,
+        buzzType,
+        workflowId: spendWorkflowId,
+        appId: claims.appId,
+        appBlockId: claims.appBlockId,
+        blockInstanceId: claims.blockInstanceId,
+        privateRun: claims.privateRun === true,
+        modelId: null,
+        sharedContentKey: null,
+        baseGenerationBuzz: realizedBaseCost,
+        generationPriceIsCap: realizedPriceIsCap,
+        generationType: arm.generationType,
+      });
+    })().catch(() => {
+      /* best-effort: a failed attribution write never breaks submit */
+    });
+  }
+
+  return genResult;
+}
+
+// ── The confirmed pass-through STEP kind (`sq_…`) ──────────────────────────────
+//
+// ONE pass-through job whose FIXED orchestrator price exceeds the token's per-call
+// budget. The estimate stores the price as a quote (`grantConfirmedStepQuote`); the
+// host reads it back and records the viewer's confirmation through the shared
+// session-only preview/consent pair; `submitConfirmedPassThroughStepWorkflow` builds
+// the step arm for the shared submit.
+//
+// 🔴 DELIBERATE LIMITS, all decided by the product owner:
+//   - FIXED PRICES ONLY. A quote is grantable only when the orchestrator priced the job
+//     with a positive, non-variable total — the viewer confirms what they are charged.
+//   - ANY pass-through `$type` (the platform denylist still applies), up to
+//     `BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB`.
+//   - The token rule is `quotedGrantTokenGate`'s, shared with training.
+//   - The viewer's own opted-in DAILY LIMIT binds and the confirm never overrides it:
+//     at the submit's reservation on an ordinary page token, and at the preview (the
+//     only check on a private run, which reserves against its own cap instead).
+
+/**
+ * The refusal per `blockConfirmedStepCeiling` reason — one message per reason. A
+ * FUNCTION, not a module-scope table: it reads `BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB`,
+ * and many router suites mock the middleware module with an explicit export list, so a
+ * module-load read of a new export would fail every one of them at import.
+ */
+function confirmedStepCeilingRefusal(
+  reason: Exclude<ReturnType<typeof blockConfirmedStepCeiling>, { ceiling: number }>['refusal']
+): TRPCError {
+  switch (reason) {
+    case 'no-budget':
+      return new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'confirmed step: block token missing budget',
+      });
+    case 'not-bound':
+      return new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'this step quote belongs to a different viewer, app or install — estimate again',
+      });
+    case 'not-confirmed':
+      return new TRPCError({ code: 'FORBIDDEN', message: QUOTED_GRANT_COPY.step.notConfirmed });
+    case 'invalid-total':
+      return new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'this step quote has no valid price — estimate again',
+      });
+    case 'above-max':
+      return new TRPCError({
+        code: 'FORBIDDEN',
+        message: `this job costs more than the per-job limit of ${BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB} Buzz for apps`,
+      });
+  }
+}
+
+/** What a block is told when it tries to run a TRAINING `$type` as a confirmed step. */
+const CONFIRMED_STEP_TRAINING_TYPE_MESSAGE =
+  "a training step type cannot run as a confirmed step — use kind:'training'";
+
+/**
+ * A training `$type` (`training`, `imageResourceTraining`) is never a CONFIRMED step.
+ *
+ * A confirmed quote is what lets a job cost more than the per-call budget. For training
+ * that grant belongs to `kind:'training'`, which resolves the run against the training
+ * service's own gates, checks the training flag, and is confirmed in the page host,
+ * which shows only images it uploaded. A training `$type` granted
+ * a STEP quote would run above the budget, under the step flag, with none of that.
+ *
+ * ⚠️ WHAT THIS DOES NOT CHANGE: a training `$type` priced WITHIN the per-call budget
+ * still runs through the ordinary pass-through arm, exactly as it did before confirmed
+ * steps existed. This only keeps the ABOVE-budget grant on the training kind.
+ *
+ * Checked at BOTH the grant and the submit. Step types are matched case-insensitively,
+ * consistent with the denylist (`isTrainingStepTypeIgnoringCase`).
+ */
+function assertNotTrainingStepType(stepType: string): void {
+  if (isTrainingStepTypeIgnoringCase(stepType)) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: CONFIRMED_STEP_TRAINING_TYPE_MESSAGE });
+  }
+}
+
+/**
+ * The quote-binding hash of a confirmed-step body, or a BAD_REQUEST naming the offending
+ * path when its `input` is not plain JSON.
+ *
+ * 🔴 THE HASH IS ONLY A BINDING IF EVERY VALUE IN THE BODY REACHES IT. `input` is
+ * `Record<string, unknown>` and the transport can carry a `Date`, `Map`, `Set` or
+ * `BigInt`; hashed loosely those all collapse to the same bytes, so a quote confirmed
+ * for one such body would also match a different one. The store's canonical form
+ * therefore REFUSES anything that is not plain JSON, and this turns that refusal into
+ * the caller-facing error — at the grant and again at the submit.
+ */
+async function hashConfirmedStepBodyOrRefuse(body: PassThroughStepBody): Promise<string> {
+  const { hashPassThroughStepBody, isNonJsonQuotedBodyError } = await import(
+    '~/server/services/blocks/block-quote-grant.service'
+  );
+  try {
+    return hashPassThroughStepBody(body);
+  } catch (e) {
+    if (isNonJsonQuotedBodyError(e)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `a confirmed step needs plain JSON input (objects, arrays, strings, finite numbers, booleans, null) — ${e.message}`,
+      });
+    }
+    throw e;
+  }
+}
+
+/**
+ * The order a confirmed step's pools are tried in, for the consent dialog — the
+ * submit's own `orderBlockCurrencyTypes` over the stored pick — or `null` when the
+ * quote names no pick (the dialog then shows nothing new, as before picks existed).
+ * Also `null` for a pick the token no longer allows: the submit refuses that one.
+ */
+function confirmedStepFundingOrder(claims: BlockClaims, accountType: unknown) {
+  if (accountType !== 'blue' && accountType !== 'green' && accountType !== 'yellow') return null;
+  const { ordered, disallowed } = orderBlockCurrencyTypes(
+    resolveBlockMaturity(claims).isGreen,
+    accountType
+  );
+  return disallowed ? null : ordered;
+}
+
+/**
+ * The estimate's half: store a confirmable quote, or `null` (and the estimate reply is
+ * unchanged). Granted only for a FIXED price strictly above the per-call budget and at
+ * most `BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB`, to a token the shared gate admits, with
+ * the flag on for a hydratable subject. Below the budget the ordinary arm runs the job.
+ *
+ * Never throws for an INELIGIBLE request — this rides the ordinary pass-through
+ * estimate, which must behave exactly as before for every such caller. It throws only
+ * where a quote would otherwise be granted and must not be: a training `$type`, or an
+ * `input` that is not plain JSON.
+ */
+async function grantConfirmedStepQuote(opts: {
+  claims: BlockClaims;
+  body: PassThroughStepBody;
+  userId: number;
+  quote: PassThroughQuote;
+}): Promise<BlockStepQuote | null> {
+  const { claims, body, userId, quote } = opts;
+  if (quote.quotedBuzz === null || quote.fixedPrice === null) return null;
+  const price = quote.fixedPrice;
+  if (price > BLOCK_CONFIRMED_STEP_MAX_BUZZ_PER_JOB) return null;
+  const gate = await quotedGrantTokenGate('step', claims);
+  if ('refusal' in gate || price <= gate.perCallBudget) return null;
+  let enabled = false;
+  try {
+    enabled = await isQuotedGrantKindEnabled('step', await getBlockSessionUser(userId));
+  } catch {
+    enabled = false;
+  }
+  if (!enabled) return null;
+
+  // From here a quote WOULD be granted, so the two things that must never be granted
+  // are refused out loud rather than silently skipped — the author needs to know why
+  // no confirmable quote came back.
+  assertNotTrainingStepType(body.$type);
+  const { storeStepQuote } = await import('~/server/services/blocks/block-quote-grant.service');
+  const record = await storeStepQuote({
+    userId,
+    appBlockId: claims.appBlockId,
+    blockInstanceId: claims.blockInstanceId,
+    total: price,
+    bodyHash: await hashConfirmedStepBodyOrRefuse(body),
+    stepType: body.$type,
+    // Shown by the consent dialog ("paid from … first"); absent with no pick.
+    ...(body.accountType ? { accountType: body.accountType } : {}),
+  });
+  return {
+    quoteId: record.quoteId,
+    total: record.total,
+    stepType: record.stepType,
+    expiresAt: record.expiresAt,
+  };
+}
+
+/**
+ * CONFIRMED PASS-THROUGH SUBMIT — the step arm of `submitConfirmedQuoteWorkflow`.
+ *
+ * 🔴 KEYED ON THE QUOTE, NOT THE BODY. The orchestrator `externalId` is derived from the
+ * consumed quote id (`composeConfirmedStepBlockExternalId`), so every confirmation is a
+ * distinct run: two confirms of an identical body are two jobs, and no counter can
+ * expire into reusing an earlier job's id. A lost-response retry of THIS submit still
+ * replays through the per-quote claim. What it gives up is the training arm's
+ * ambiguous-failure dedupe: a retry after `submission-unconfirmed` needs a fresh quote,
+ * hence a fresh id, so if the first attempt did run, the retry is a second job — which
+ * is why that reply tells the viewer to check before retrying.
+ */
+async function submitConfirmedPassThroughStepWorkflow(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  body: PassThroughStepBody & { quoteId: string };
+}) {
+  const { ctx, claims, body } = opts;
+  let capOutput = false;
+  // Read again at submit so switching the opt-in off reaches the next job.
+  let standingMaxJob: number | null = null;
+  return submitConfirmedQuoteWorkflow({
+    ctx,
+    claims,
+    arm: {
+      kind: 'step',
+      quoteId: body.quoteId,
+      missingQuoteMessage: 'a confirmed step submit must name the confirmed quoteId',
+      // Part of the body hash too, so a quote priced with one pool cannot run with another.
+      accountType: body.accountType,
+      bodyHash: () => hashConfirmedStepBodyOrRefuse(body),
+      generationType: resolveBlockGenerationType(body),
+      logFields: { stepType: body.$type },
+      // Before anything that costs something: the platform denylist (the same rule as
+      // the unconfirmed arm), then no training `$type` through this door, then the prompt gate.
+      preflight: async ({ userId, user }) => {
+        assertPassThroughStepTypeAllowed(body.$type, body.input);
+        assertNotTrainingStepType(body.$type);
+        const { isGreen } = resolveBlockMaturity(claims);
+        await auditPassThroughPrompts({
+          ...passThroughAuditContext(claims, userId, isGreen),
+          steps: [body],
+        });
+        await assertBlockTrainingModelsAllowed([body]);
+        await assertStepPositionsAllowed(claims, userId, [body]);
+        capOutput = (await checkAppStepResources(body.input, userId)).capOutput;
+        const { isAppConfirmedStepWithinLimitEnabled } = await import(
+          '~/server/services/app-blocks-flag'
+        );
+        if (await isAppConfirmedStepWithinLimitEnabled({ user })) {
+          const { readConfirmWithinLimit } = await import(
+            '~/server/services/blocks/scope-grant.service'
+          );
+          standingMaxJob = await readConfirmWithinLimit(userId, claims.appBlockId);
+        }
+      },
+      runIdentity: async (_auth, quoteId) => ({
+        externalId: composeConfirmedStepBlockExternalId(quoteId),
+        onDefiniteSubmit: async () => undefined,
+      }),
+      ceiling: (quote, userId) => {
+        // The shared grant check knows only a click; a standing consent stands in for one here.
+        const standing =
+          standingMaxJob != null &&
+          quote.total <= standingMaxJob &&
+          quote.consentedBy == null &&
+          quote.standingConsentBy === userId;
+        const grant = blockConfirmedStepCeiling(
+          claims,
+          standing ? { ...quote, consentedBy: userId } : quote,
+          userId
+        );
+        return 'refusal' in grant
+          ? { refusal: confirmedStepCeilingRefusal(grant.refusal) }
+          : { ceiling: grant.ceiling, standing };
+      },
+      plan: async () => {
+        const step = buildPassThroughOrchestratorStep(body);
+        // `$type` never reaches the tag array as text — see `buildPassThroughWorkflowTags`.
+        const tags = buildPassThroughWorkflowTags(claims, body.$type);
+        return {
+          step,
+          tags,
+          requote: async (token, currencies) => {
+            const q = await quotePassThroughBuzz({
+              claims,
+              steps: [step],
+              tags,
+              callerText: JSON.stringify(body.input),
+              stepType: body.$type,
+              priceCheckLabel: PASS_THROUGH_RECIPE_LABEL,
+              token,
+              currencies,
+              phase: 'submit',
+            });
+            // Fail-closed: no quote, a ≤0 quote or a variable price is not a price the
+            // viewer confirmed.
+            return q.quotedBuzz === null ? null : q.fixedPrice;
+          },
+          invocation: { step: body.$type, variant: PASS_THROUGH_ENGINE_LABEL },
+          settle: { engine: PASS_THROUGH_ENGINE_LABEL, recipe: PASS_THROUGH_RECIPE_LABEL },
+          capOutput,
+        };
+      },
+    },
+  });
+}
+
+// ── The TRAINING kind (`kind:'training'`, `tq_…`) ──────────────────────────────
+//
+// An ai-toolkit LoRA run on consumer blobs the page host uploaded for the viewer. Its
+// confirmation, gate and submit are the shared ones above; what is training-specific
+// is below: run resolution, the trigger-word rule, the run-keyed identity
+// (`trainingRunKey`), and its preview fields.
+//
+// Labels are constants (metric cardinality), like the pass-through arm's.
+const TRAINING_ENGINE_LABEL = 'training';
+const TRAINING_RECIPE_LABEL = '__training__';
+
+/**
+ * The training run's tags: the provenance set every block workflow carries, with
+ * `TRAINING_WORKFLOW_TAG` in the workflow-type slot (it admits the run to the
+ * training publish wizard and the viewer's Training Studio list) and the engine in
+ * the baseModel slot — server constants only, never app text. Shared by the quote
+ * and the submit.
+ */
+function buildBlockTrainingTags(claims: BlockClaims): string[] {
+  return buildWorkflowTags(claims, 'ai-toolkit', TRAINING_WORKFLOW_TAG);
+}
+
+/**
+ * The orchestrator's `whatif` price for an already-built training step, or `null`.
+ *
+ * 🔴 FAIL-CLOSED, UNLIKE THE PASS-THROUGH QUOTE. `null` — and therefore a refusal
+ * at both call sites — for a throw, a missing or non-finite total, a total that is
+ * not positive, and a VARIABLE (cap) price. A training run is charged against a
+ * number a person confirmed, so there is no declared ceiling to fall back to.
+ */
+async function quoteBlockTrainingStep(opts: {
+  claims: BlockClaims;
+  step: Record<string, unknown>;
+  token: string;
+}): Promise<number | null> {
+  const { claims, step, token } = opts;
+  try {
+    const { allowMatureContent, isGreen } = resolveBlockMaturity(claims);
+    const quote = await submitWorkflow({
+      token,
+      body: {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        steps: [step as any],
+        tags: buildBlockTrainingTags(claims),
+        currencies: resolveBlockCurrenciesForAccount(isGreen, undefined),
+        ...(allowMatureContent === false ? { allowMatureContent: false } : {}),
+      },
+      query: { whatif: true },
+    });
+    const total = quote.cost?.total;
+    if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) return null;
+    if (quote.cost?.variable === true) return null;
+    return Math.ceil(total);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The viewer's Buzz across the accounts a training run or a confirmed step charges: the block's allowed
+ * set for its maturity (`getBlockAllowedAccountTypes`), the same set
+ * `resolveBlockCurrenciesForAccount` sends with the submit (a pick only reorders it,
+ * and the sum does not depend on the order).
+ * Throws when the balance cannot be read — including a response naming none of
+ * those accounts, which is an unreadable balance, not a zero one.
+ */
+async function readBlockSpendableBuzz(claims: BlockClaims, userId: number) {
+  const { isGreen } = resolveBlockMaturity(claims);
+  const accounts = (await getUserBuzzAccounts({ userId })) as Record<string, number | null>;
+  const types = getBlockAllowedAccountTypes(isGreen);
+  if (!types.some((type) => typeof accounts[type] === 'number')) {
+    throw new Error('balance response names none of the charged accounts');
+  }
+  return types.reduce((sum, type) => sum + (accounts[type] ?? 0), 0);
+}
+
+/**
+ * TRAINING ESTIMATE — prices the run and stores the quote the viewer will confirm.
+ * Creates nothing and reserves nothing.
+ */
+async function estimateTrainingWorkflow(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  body: BlockTrainingBody;
+}) {
+  const { ctx, claims, body } = opts;
+  const { userId, user, features } = await assertQuotedGrantRequestAllowed('training', claims, ctx);
+
+  const { getTrainingServiceStatus } = await import('~/server/services/training.service');
+  const { resolveBlockTrainingRun, hashTrainingBody, storeTrainingQuote } = await import(
+    '~/server/services/blocks/block-training-quote.service'
+  );
+  const run = resolveBlockTrainingRun({
+    body,
+    status: await getTrainingServiceStatus(),
+    features,
+    isModerator: !!user.isModerator,
+  });
+  await assertBlockTrainingTriggerWordsAllowed({
+    claims,
+    userId,
+    steps: trainingBodyTriggerWordSteps(body),
+  });
+
+  const step = { ...run.step, name: BLOCK_STEP_NAME };
+  const token = await getOrchestratorToken(userId, ctx);
+  const total = await quoteBlockTrainingStep({ claims, step, token });
+  if (total === null) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'the training price could not be determined — please retry',
+    });
+  }
+  if (total > BLOCK_TRAINING_MAX_BUZZ_PER_RUN) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `this training run costs ${total} Buzz, above the per-run limit of ${BLOCK_TRAINING_MAX_BUZZ_PER_RUN} for apps`,
+    });
+  }
+
+  const quote = await storeTrainingQuote({
+    userId,
+    appBlockId: claims.appBlockId,
+    blockInstanceId: claims.blockInstanceId,
+    total,
+    bodyHash: hashTrainingBody(body),
+    itemKeys: body.items.map((item) => item.air),
+    imageCount: body.items.length,
+    modelKey: run.modelKey,
+    modelName: run.modelName,
+    ecosystem: run.ecosystem,
+    epochs: run.epochs,
+    steps: run.steps,
+  });
+
+  return {
+    snapshot: {
+      // Non-empty sentinel, as on the other estimate arms: the block treats an
+      // estimate as a quote and never polls it.
+      workflowId: 'wf_estimate',
+      status: 'pending' as const,
+      cost: { total },
+      trainingQuote: {
+        quoteId: quote.quoteId,
+        total,
+        imageCount: body.items.length,
+        expiresAt: quote.expiresAt,
+      },
+    },
+  };
+}
+
+/**
+ * THE trigger-word rule for every App Blocks carrier of a training run — `kind:'training'`,
+ * a pass-through `kind:'step'`, every step of a `kind:'workflow'` — called by each
+ * estimate and submit before any quote or reservation. Which input field is the trigger
+ * word, per training `$type`, is `collectTrainingTriggerWords`'s. One that cannot be read
+ * as a literal string is refused; each other one gets the check every training path
+ * applies (`assertTrainingTriggerWordAllowed`).
+ */
+async function assertBlockTrainingTriggerWordsAllowed(opts: {
+  claims: BlockClaims;
+  userId: number;
+  steps: ReadonlyArray<{ $type: string; input: unknown }>;
+}): Promise<void> {
+  const { claims, userId, steps } = opts;
+  const collected = collectTrainingTriggerWords(steps);
+  if ('error' in collected) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: collected.error });
+  }
+  const words = collected.triggerWords.map((word) => word.trim()).filter((word) => word.length > 0);
+  if (words.length === 0) return;
+  const { assertTrainingTriggerWordAllowed } = await import(
+    '~/server/services/orchestrator/training/training-trigger-word-check'
+  );
+  for (const triggerWord of words) {
+    await assertTrainingTriggerWordAllowed({
+      triggerWord,
+      log: { userId, source: 'app-blocks', appBlockId: claims.appBlockId },
+    });
+  }
+}
+
+/**
+ * The training-model rule for a training `$type` an app names itself (a pass-through
+ * `kind:'step'`, every step of a `kind:'workflow'`): the training service's status and the
+ * blocked and disabled base models, as `kind:'training'` applies them through
+ * `resolveBlockTrainingRun`. Called by each estimate and submit before any quote or reservation.
+ */
+async function assertBlockTrainingModelsAllowed(
+  steps: ReadonlyArray<{ $type: string; input: unknown }>
+): Promise<void> {
+  const { collectTrainingStepModels, trainingStepModelRefusal } = await import(
+    '~/server/services/blocks/block-training-model-check'
+  );
+  const collected = collectTrainingStepModels(steps);
+  if ('error' in collected) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: collected.error });
+  }
+  if (collected.models.length === 0) return;
+  const { getTrainingServiceStatus } = await import('~/server/services/training.service');
+  const refusal = trainingStepModelRefusal(collected.models, await getTrainingServiceStatus());
+  if (refusal) throw new TRPCError({ code: 'BAD_REQUEST', message: refusal });
+}
+
+/** Which values an app-built step may place outside its media inputs (`app-step-positions`). */
+async function assertStepPositionsAllowed(
+  claims: { appBlockId: string },
+  userId: number,
+  steps: ReadonlyArray<{ $type: string; input: unknown }>,
+  workflowArguments?: unknown,
+  inlineGraph = false
+): Promise<void> {
+  const { stepPositionsRefusal } = await import('~/server/services/blocks/app-step-positions');
+  const refusal = await stepPositionsRefusal({
+    appBlockId: claims.appBlockId,
+    viewerId: userId,
+    steps,
+    workflowArguments,
+    inlineGraph,
+  });
+  if (refusal) throw new TRPCError({ code: 'BAD_REQUEST', message: refusal });
+}
+
+/** The base model licence rule for the training `$type`s an app names itself, as `kind:'training'`
+ *  applies it. Submit only: a quote binds the user to nothing. */
+async function assertBlockTrainingLicensesAccepted(
+  userId: number,
+  steps: ReadonlyArray<{ $type: string; input: unknown }>
+): Promise<void> {
+  const { collectTrainingStepModels } = await import(
+    '~/server/services/blocks/block-training-model-check'
+  );
+  const collected = collectTrainingStepModels(steps);
+  if ('error' in collected) throw new TRPCError({ code: 'BAD_REQUEST', message: collected.error });
+  const { assertTrainingLicenseAccepted } = await import(
+    '~/server/services/generation-license.service'
+  );
+  for (const ecosystem of new Set(collected.models.flatMap((model) => model.ecosystem)))
+    await assertTrainingLicenseAccepted({ ecosystem, userId });
+}
+
+function passThroughAuditContext(claims: BlockClaims, userId: number, isGreen: boolean) {
+  return {
+    userId,
+    appBlockId: claims.appBlockId,
+    isGreen,
+    loadIsModerator: async () => !!(await getBlockSessionUser(userId)).isModerator,
+  };
+}
+
+/** A `kind:'training'` body as the one training step the trigger-word rule reads. */
+function trainingBodyTriggerWordSteps(body: BlockTrainingBody) {
+  return [{ $type: 'training', input: { triggerWord: body.triggerWord } }];
+}
+
+/**
+ * TRAINING SUBMIT — the training arm of `submitConfirmedQuoteWorkflow`.
+ *
+ * The orchestrator `externalId` is keyed on the RUN (`trainingRunKey`): a retry after an
+ * ambiguous failure — which needs a fresh quote — dedupes there instead of charging
+ * twice, and a deliberate re-run after a definite submit is a new run (the run
+ * generation advances only on a definite submit). The run is re-resolved against fresh
+ * service status and flags, and its trigger word re-checked, before anything is charged.
+ */
+async function submitTrainingWorkflow(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  body: BlockTrainingBody;
+}) {
+  const { ctx, claims, body } = opts;
+  const {
+    bumpTrainingRunGeneration,
+    hashTrainingBody,
+    readTrainingRunGeneration,
+    resolveBlockTrainingRun,
+    trainingRunKey,
+  } = await import('~/server/services/blocks/block-training-quote.service');
+  return submitConfirmedQuoteWorkflow({
+    ctx,
+    claims,
+    arm: {
+      kind: 'training',
+      quoteId: body.quoteId,
+      missingQuoteMessage: 'a training submit must name the confirmed quoteId from its estimate',
+      // A training body has no `accountType` (its `.strict()` schema names none): Auto.
+      accountType: undefined,
+      bodyHash: async () => hashTrainingBody(body),
+      generationType: resolveBlockGenerationType(body),
+      logFields: {},
+      preflight: async ({ userId }) => {
+        const { isGreen } = resolveBlockMaturity(claims);
+        await auditTrainingSamplePrompts({
+          ...passThroughAuditContext(claims, userId, isGreen),
+          samplePrompts: body.samplePrompts,
+        });
+      },
+      runIdentity: async (auth) => {
+        const owner = { userId: auth.userId, appBlockId: claims.appBlockId };
+        return {
+          externalId: composeTrainingBlockExternalId(
+            trainingRunKey(claims.appBlockId, body, await readTrainingRunGeneration(owner, body))
+          ),
+          onDefiniteSubmit: () => bumpTrainingRunGeneration(owner, body),
+        };
+      },
+      // 0 = refused. The per-run maximum is the clamp inside the ceiling; the shared
+      // submit refuses a re-quote above it.
+      ceiling: (quote, userId) => {
+        const ceiling = blockTrainingRunCeiling(claims, quote, userId);
+        return ceiling > 0
+          ? { ceiling }
+          : {
+              refusal: new TRPCError({
+                code: 'FORBIDDEN',
+                message: QUOTED_GRANT_COPY.training.notConfirmed,
+              }),
+            };
+      },
+      plan: async ({ userId, user, features }) => {
+        const { getTrainingServiceStatus } = await import('~/server/services/training.service');
+        const run = resolveBlockTrainingRun({
+          body,
+          status: await getTrainingServiceStatus(),
+          features,
+          isModerator: !!user.isModerator,
+        });
+        await assertBlockTrainingTriggerWordsAllowed({
+          claims,
+          userId,
+          steps: trainingBodyTriggerWordSteps(body),
+        });
+        const { assertTrainingLicenseAccepted } = await import(
+          '~/server/services/generation-license.service'
+        );
+        await assertTrainingLicenseAccepted({ ecosystem: run.ecosystem, userId });
+        // `name` is what the snapshot/publish extractors key on.
+        const step = { ...run.step, name: BLOCK_STEP_NAME };
+        return {
+          step,
+          tags: buildBlockTrainingTags(claims),
+          requote: (token) => quoteBlockTrainingStep({ claims, step, token }),
+          invocation: { step: TRAINING_ENGINE_LABEL, variant: run.ecosystem },
+          settle: { engine: TRAINING_ENGINE_LABEL, recipe: TRAINING_RECIPE_LABEL },
+        };
+      },
+    },
+  });
 }
 
 /**
@@ -11038,20 +17547,49 @@ function buildWorkflowTags(
   // recipe id here (with `baseModel` also the recipe id) so a customComfy job is
   // NOT mislabeled 'txt2img' — while the `app-block:*` provenance tags below are
   // preserved verbatim, so the per-app subqueue read (appBlockTag) is unaffected.
-  workflowType: string = 'txt2img'
+  workflowType = 'txt2img'
 ): string[] {
   return [
     WORKFLOW_TAGS.GENERATION,
     WORKFLOW_TAGS.IMAGE,
     workflowType,
     baseModel,
-    'app-block',
+    WORKFLOW_TAGS.APP_BLOCK,
     // Per-app subqueue tag — the SAME helper `blocks.queryAppWorkflows` filters
     // on, so the STAMP and the READ can never desync (see appBlockTag).
     appBlockTag(claims.appId),
-    `app-block:block:${claims.blockId}`,
-    `app-block:instance:${claims.blockInstanceId}`,
+    `${APP_BLOCK_TAG_PREFIX}block:${claims.blockId}`,
+    // Per-instance tag — the SAME helper the dev-token publish proof reads
+    // (`assertBlockWorkflowTaggedForInstance`).
+    appBlockInstanceTag(claims.blockInstanceId),
   ];
+}
+
+/**
+ * The pass-through arm's tags — the quote and the submit both build them here.
+ *
+ * 🔴 A CONSTANT IN THE `baseModel` SLOT, NOT THE SUBMITTED `$type`. The other
+ * arms pass a bounded server-side id there (a registry step id, a recipe id);
+ * `$type` is app-supplied free text, and `buildWorkflowTags` emits that slot
+ * verbatim into the same array as `app-block:<appId>` — the tag
+ * `assertBlockWorkflowTaggedForApp` and `queryAppWorkflows` treat as the
+ * app-scoping boundary. The argument that it is safe anyway (an unknown
+ * `$type` fails the submit, so no workflow persists the forged tag) delegates
+ * the control to an orchestrator behaviour this repo does not own and has not
+ * measured. A constant needs no such argument. The per-`$type` dimension is
+ * kept on the audit row's `detail` JSON, which has no scoping meaning and no
+ * cardinality budget.
+ *
+ * A training `$type` ALSO gets `TRAINING_WORKFLOW_TAG` — a server constant chosen
+ * by a closed-set test, so still no app text — because that tag is what admits a
+ * workflow to `/models/train/from-orchestrator`, the publish wizard a block hands
+ * its viewer to. It also lists the run in the viewer's Training Studio.
+ */
+function buildPassThroughWorkflowTags(claims: BlockClaims, stepType: string): string[] {
+  const tags = buildWorkflowTags(claims, PASS_THROUGH_ENGINE_LABEL, 'step');
+  // The CALLER-supplied `$type`, so matched case-insensitively (see
+  // `isTrainingStepTypeIgnoringCase`).
+  return isTrainingStepTypeIgnoringCase(stepType) ? [...tags, TRAINING_WORKFLOW_TAG] : tags;
 }
 
 /**
@@ -11110,7 +17648,7 @@ async function maybeAutoClaimDailyBoost({
         err: (err as Error).message,
       },
       'webhooks'
-    ).catch(() => null);
+    );
     return undefined;
   }
 
@@ -11143,7 +17681,7 @@ async function maybeAutoClaimDailyBoost({
         err: (err as Error).message,
       },
       'webhooks'
-    ).catch(() => null);
+    );
     return undefined;
   }
 

@@ -2,6 +2,7 @@ import { Alert, Center, Loader, Stack, Text, Anchor } from '@mantine/core';
 import { IconInbox } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { GeneratedOutput } from '~/components/ImageGeneration/GeneratedOutput';
+import { openGeneratedOutputLightbox } from '~/components/Dialog/triggers/generated-output-lightbox';
 import type { AudioBlob, ImageBlob, VideoBlob } from '~/shared/orchestrator/workflow-data';
 import { useGeneratedRequestsContext } from '~/components/ImageGeneration/GeneratedRequestsProvider';
 import { matchesMarkerTags } from '~/components/ImageGeneration/utils/generationRequestHooks';
@@ -51,7 +52,7 @@ export function Feed() {
       </Center>
     );
 
-  if (!images.length)
+  if (!images.length && !hasNextPage)
     return (
       <Center h="100%">
         <Stack gap="xs" align="center" py="16">
@@ -95,7 +96,11 @@ export function Feed() {
       {/* <GeneratedImagesBuzzPrompt /> */}
       <div className={classes.grid} data-testid="generation-feed-list">
         {images.map((image) => (
-          <GeneratedOutput key={`${image.workflow.id}_${image.id}`} image={image} />
+          <GeneratedOutput
+            key={`${image.workflow.id}_${image.id}`}
+            image={image}
+            onOpen={() => openGeneratedOutputLightbox(image)}
+          />
         ))}
       </div>
 

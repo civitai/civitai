@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { baseModelRecords, getBaseModelLicense } from '@civitai/shared/basemodel.constants';
 import { sql } from '@civitai/db/kysely';
 import { dbRead, dbWrite } from '$lib/server/db';
 import {
@@ -8,10 +9,11 @@ import {
   maxLicensingFeeCeiling,
   raisesOverCap,
   licensingFeeBlockedFor,
+  lockedLicensingFeeRefusal,
 } from '@civitai/buzz';
 import { type Membership } from '$lib/server/membership';
 import {
-  assertPricingAllowed,
+  assertFeePricingAllowed,
   recordPricingSlots,
   releasableVersionIds,
   releasePricingSlots,
@@ -61,10 +63,10 @@ export const licensingFeeRatioSchema = z
     return perImage;
   });
 
-// Base models whose license forbids commercial use → can't carry a fee. Mirrors `nonCommercialBaseModels` in
-// the main app's server/common/constants.ts (derived from the `nonCommercial` license flag — the source of
-// truth). Keep in sync when a non-commercial base model is added there.
-const NON_COMMERCIAL_BASE_MODELS = new Set(['Ideogram 4.0']);
+// Base models whose licence forbids commercial use can't carry a fee.
+const NON_COMMERCIAL_BASE_MODELS = new Set(
+  baseModelRecords.filter((m) => getBaseModelLicense(m.id)?.nonCommercial).map((m) => m.name)
+);
 
 export type SetFeeResult = { ok: true } | { ok: false; status: 400 | 403; error: string };
 export type BulkFeeResult =
@@ -84,6 +86,10 @@ type OwnedVersion = {
   baseModel: string;
   modelType: string;
   currentFee: number;
+  /** A percent-of-compute fee, which only staff set; this editor speaks Buzz per generation. */
+  percentFee: boolean;
+  /** Staff-locked: only a moderator may change or clear the fee. */
+  locked: boolean;
   affirmed: boolean;
   poi: boolean;
 };
@@ -115,6 +121,8 @@ async function ownedVersions(userId: number, versionIds: number[]): Promise<Owne
       'ModelVersion.baseModel as baseModel',
       'Model.type as modelType',
       'ModelVersion.licensingFee as currentFee',
+      'ModelVersion.licensingFeeType as feeType',
+      'ModelVersion.licensingFeeLocked as locked',
       'ModelVersion.meta as meta',
       'Model.poi as poi',
     ])
@@ -128,10 +136,24 @@ async function ownedVersions(userId: number, versionIds: number[]): Promise<Owne
     baseModel: r.baseModel,
     modelType: r.modelType,
     currentFee: r.currentFee == null ? 0 : Number(r.currentFee),
+    percentFee: r.feeType === 'PercentOfCompute',
+    locked: !!r.locked,
     affirmed: hasCurrentRightsAffirmation(r.meta, userId),
     poi: !!r.poi,
   }));
 }
+
+// Creator Studio only acts for the owner, so a staff lock always applies here.
+const refusesLockedFee = (v: OwnedVersion, normalized: number | null) =>
+  lockedLicensingFeeRefusal({
+    isModerator: false,
+    locked: v.locked,
+    stored: { fee: v.currentFee, type: null, currency: null },
+    next: { fee: normalized, type: undefined, currency: undefined },
+  });
+
+const PERCENT_FEE_LOCKED_ERROR =
+  'This version has a percentage license fee set by Civitai; contact support to change it.';
 
 export const RIGHTS_AFFIRMATION_REQUIRED_ERROR =
   'You must confirm you hold the rights to monetize before setting a fee.';
@@ -223,6 +245,13 @@ export async function setLicensingFee(
       error: "A model depicting a real person can't be monetized.",
     };
 
+  // Stricter than the main app's percentOfComputeFeeRefusal on purpose: this editor has no fee type and
+  // writes Buzz per generation, so a "lowered" number here would silently become a percent. Clearing works.
+  if (normalized != null && owned[0].percentFee)
+    return { ok: false, status: 403, error: PERCENT_FEE_LOCKED_ERROR };
+  const lockRefusal = refusesLockedFee(owned[0], normalized);
+  if (lockRefusal) return { ok: false, status: 403, error: lockRefusal };
+
   // The ceiling is the same for every creator; only the media axis moves it.
   const cap = maxLicensingFeeCeiling(capMediaType(owned[0].baseModel));
   if (raisesOverCap(normalized, owned[0].currentFee, cap))
@@ -238,7 +267,7 @@ export async function setLicensingFee(
   // "Has none" means no fee AND no permanent gate — `currentFee` alone would charge a creator a second
   // time for a version they already sell, and refuse it outright at a full month.
   const newlyPricedIds = normalized == null ? [] : await unpricedVersionIds(userId, [versionId]);
-  const gate = await assertPricingAllowed(userId, membership, newlyPricedIds.length);
+  const gate = await assertFeePricingAllowed(userId, membership, newlyPricedIds.length);
   if (!gate.ok) return gate;
 
   const needsAffirmation = normalized != null && !owned[0].affirmed;
@@ -339,6 +368,15 @@ export async function bulkSetLicensingFee(
     return { ok: false, status: 400, error: 'Select at least one version.' };
 
   const owned = await ownedVersions(userId, versionIds);
+  const locked = owned.filter((v) => refusesLockedFee(v, normalized));
+  if (locked.length > 0)
+    return {
+      ok: false,
+      status: 403,
+      error: `Some license fees are set by Civitai; contact support to change them. Deselect: ${nameList(
+        locked
+      )}.`,
+    };
   if (normalized != null) {
     const nonCommercial = owned.filter((v) => NON_COMMERCIAL_BASE_MODELS.has(v.baseModel));
     if (nonCommercial.length > 0)
@@ -360,6 +398,14 @@ export async function bulkSetLicensingFee(
         error: `${poi.length} selected version(s) depict a real person and can't be monetized: ${nameList(
           poi
         )}. Deselect them and try again.`,
+      };
+
+    const percent = owned.filter((v) => v.percentFee);
+    if (percent.length > 0)
+      return {
+        ok: false,
+        status: 403,
+        error: `${PERCENT_FEE_LOCKED_ERROR} Deselect: ${nameList(percent)}.`,
       };
 
     // Increase-only, per version: the batch is rejected only if it would RAISE some version past the
@@ -390,7 +436,7 @@ export async function bulkSetLicensingFee(
           userId,
           owned.map((v) => v.id)
         );
-  const gate = await assertPricingAllowed(userId, membership, newlyPricedIds.length);
+  const gate = await assertFeePricingAllowed(userId, membership, newlyPricedIds.length);
   if (!gate.ok) return gate;
 
   const toAffirm = normalized == null ? [] : owned.filter((v) => !v.affirmed).map((v) => v.id);

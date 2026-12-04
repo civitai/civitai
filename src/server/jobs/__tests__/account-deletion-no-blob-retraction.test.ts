@@ -3,14 +3,14 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { BlockedReason } from '~/server/common/enums';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import { PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
 
 /**
  * 🔴 REACHABILITY GUARD, not a unit test of a filter.
  *
- * `remove-blocked-images` is the one job allowed to ask the image-cache service to destroy the
- * SHARED, content-addressed stored object behind an image — which removes the full-resolution
- * original for every byte-identical image of every other owner. It first asked for that on the
+ * `remove-blocked-images` asks the image-cache service to retract an image's public copies on a
+ * moderator takedown. It first asked for that on the
  * reasoning that "Blocked, still Blocked, not AiNotVerified, and past the retention window" made
  * every image it deletes a moderation takedown.
  *
@@ -97,6 +97,13 @@ vi.mock('~/server/services/image.service', () => ({
   queueImageSearchIndexUpdate: vi.fn(async () => undefined),
 }));
 
+// Hand-listed, as above: the takedown sync loads clients this file does not boot.
+vi.mock('~/server/services/cdn-access.service', () => ({
+  persistDeletedTakedowns: vi.fn(async () => ({ sent: 0, queued: 0, skipped: 0 })),
+  reserveTakedownRetractions: vi.fn(async () => null),
+  settleTakedownReservations: vi.fn(async () => undefined),
+}));
+
 vi.mock('~/server/services/post.service', () => ({
   bustCachesForPosts: vi.fn(async () => undefined),
 }));
@@ -113,8 +120,13 @@ const { removeBlockedImages } = await import('~/server/jobs/image-ingestion');
 
 /** The ids carried by a `Prisma.join(...)` fragment, which arrives as one interpolated value. */
 function joinedIds(values: unknown[]): number[] {
+  // The first fragment that binds anything: `csamBlockedSql()` is a fragment that binds nothing.
   const frag = values.find(
-    (v) => !!v && typeof v === 'object' && Array.isArray((v as { values?: unknown }).values)
+    (v) =>
+      !!v &&
+      typeof v === 'object' &&
+      Array.isArray((v as { values?: unknown }).values) &&
+      (v as { values: unknown[] }).values.length > 0
   ) as { values: number[] } | undefined;
   return frag?.values ?? [];
 }
@@ -152,10 +164,28 @@ function candidates(within: (deletedAt: Date) => boolean, direction: 'asc' | 'de
 }
 
 async function runQuery(strings: TemplateStringsArray, ...values: unknown[]) {
-  const sql = strings.join('?');
+  // Some reads arrive as one `Prisma.sql` value rather than a template.
+  const sql = Array.isArray(strings)
+    ? strings.join('?')
+    : (strings as unknown as { sql: string }).sql;
 
-  // remove-blocked-images: open CSAM reports. None in this fixture.
-  if (sql.includes('FROM "CsamReport"') && sql.includes('GROUP BY')) return [];
+  // No CSAM reports in this fixture.
+  if (sql.includes('FROM "CsamReport"')) return [];
+
+  // remove-blocked-images: its two queue reads, each passed as one `Prisma.sql` value.
+  if (sql.includes('FROM "JobQueue" j')) {
+    const bound = Array.isArray(strings)
+      ? values
+      : (strings as unknown as { values: unknown[] }).values;
+    const ids = (bound.find(Array.isArray) as number[] | undefined) ?? [];
+    if (sql.includes('AND EXISTS (SELECT 1 FROM unnest(')) {
+      const cutoff = bound.find((v) => v instanceof Date) as Date;
+      return store.queue.filter((q) => ids.includes(q.entityId) && q.createdAt <= cutoff);
+    }
+    return store.queue
+      .filter((q) => !ids.includes(q.entityId))
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
 
   // remove-deleted-user-images: the two account-state re-reads. They differ by whether the
   // predicate also inspects the stored removal choice.
@@ -184,7 +214,7 @@ async function runQuery(strings: TemplateStringsArray, ...values: unknown[]) {
   }
 
   // remove-deleted-user-images: the hide branch. Bindings, in order: the blocked nsfwLevel, the
-  // blockedFor reason, the metadata key, the id list, userId, userId.
+  // CSAM test (`csamBlockedSql()`), the blockedFor reason, the two metadata keys, the id list, userId, userId.
   //
   // The metadata key is taken from the BINDING, never from the constant imported at the top of
   // this file, so what the grace pass writes is what the restore path is later asserted against.
@@ -194,14 +224,24 @@ async function runQuery(strings: TemplateStringsArray, ...values: unknown[]) {
   // job splits on is the positive `ModActivity` lookup routed below. Left in place because the key
   // is still the restore path's own breadcrumb; do not re-read it as the retraction discriminator.
   if (sql.includes('UPDATE "Image"') && sql.includes("SET ingestion = 'Blocked'")) {
-    const [, blockedFor, priorIngestionKey] = values as [number, string, string];
+    const [, , blockedFor, priorIngestionKey, priorBlockedForKey] = values as [
+      number,
+      unknown,
+      string,
+      string,
+      string
+    ];
     const ids = joinedIds(values);
     const touched: { id: number; postId: number | null }[] = [];
     for (const img of store.images) {
       if (!ids.includes(img.id) || img.ingestion === 'Blocked') continue;
-      img.metadata = { ...img.metadata, [priorIngestionKey]: img.ingestion };
+      img.metadata = {
+        ...img.metadata,
+        [priorIngestionKey]: img.ingestion,
+        [priorBlockedForKey]: img.blockedFor,
+      };
       img.ingestion = 'Blocked';
-      img.blockedFor = blockedFor;
+      if (!blockedForNamesCsam(img.blockedFor)) img.blockedFor = blockedFor;
       touched.push({ id: img.id, postId: img.postId });
     }
     return touched;
@@ -224,11 +264,13 @@ async function runQuery(strings: TemplateStringsArray, ...values: unknown[]) {
   // remove-deleted-user-images: the two worklists. Fresh is ascending and bounded below by the
   // high-water mark; backlog is descending and bounded above by its cursor and by that mark.
   if (sql.includes('CROSS JOIN LATERAL')) {
+    // The bounds are the statement's dates; the mode and hold arrive as nested fragments.
+    const dates = values.filter((v): v is Date => v instanceof Date);
     if (sql.includes('ORDER BY u."deletedAt" DESC')) {
-      const [cursor, freshMark] = values as [Date, Date];
+      const [cursor, freshMark] = dates;
       return candidates((d) => d <= cursor && d < freshMark, 'desc');
     }
-    const freshMark = values[0] as Date;
+    const freshMark = dates[0];
     return candidates((d) => d >= freshMark, 'asc');
   }
 
@@ -250,11 +292,13 @@ async function runQuery(strings: TemplateStringsArray, ...values: unknown[]) {
     return [...out].map(([entityId, lastActedAt]) => ({ entityId, lastActedAt }));
   }
 
-  // remove-blocked-images: images held back because an appeal is pending on them.
-  if (sql.includes(`"needsReview" = 'appeal'`)) {
+  // remove-blocked-images: images held back by a pending review flag the query names.
+  const reviewFlags = sql.match(/"needsReview" IN \(([^)]*)\)/);
+  if (reviewFlags) {
+    const named = [...reviewFlags[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
     return store.images
-      .filter((i) => i.needsReview === 'appeal' && i.ingestion === 'Blocked')
-      .map((i) => ({ id: i.id }));
+      .filter((i) => i.needsReview && named.includes(i.needsReview) && i.ingestion === 'Blocked')
+      .map((i) => ({ id: i.id, needsReview: i.needsReview }));
   }
 
   // remove-blocked-images: the batch fetch, scoped to the ids that survived the queue exclusion.
@@ -309,7 +353,7 @@ const ctx = {} as Parameters<typeof removeBlockedImages.run>[0];
 function retractionFor(id: number) {
   const call = mockDeleteImages.mock.calls.find((c) => (c[0] as number[]).includes(id));
   if (!call) return undefined;
-  return Boolean((call[2] as { retractPublicBlobs?: boolean } | undefined)?.retractPublicBlobs);
+  return Boolean((call[1] as { retractPublicBlobs?: boolean } | undefined)?.retractPublicBlobs);
 }
 
 beforeEach(() => {
@@ -358,13 +402,6 @@ beforeEach(() => {
   dbMock.dbRead.$queryRaw.mockImplementation(runQuery);
   dbMock.dbWrite.$queryRaw.mockImplementation(runQuery);
   dbMock.dbWrite.$executeRaw.mockImplementation(runExec);
-  dbMock.dbRead.jobQueue.findMany.mockImplementation(
-    async ({ where }: { where?: { entityId?: { notIn?: number[] } } }) => {
-      // Stand in for the DB actually applying the held-media exclusion.
-      const excluded = where?.entityId?.notIn ?? [];
-      return store.queue.filter((q) => !excluded.includes(q.entityId));
-    }
-  );
 });
 
 describe('self-service account deletion never reaches blob retraction', () => {
@@ -399,13 +436,12 @@ describe('self-service account deletion never reaches blob retraction', () => {
     expect(retractionFor(GRACE_IMAGE)).not.toBeUndefined();
     expect(retractionFor(MODERATED_IMAGE)).not.toBeUndefined();
 
-    // 🔴 THE REGRESSION. Nothing about this image was moderated, so destroying the shared stored
-    // object — and with it the original of every byte-identical image of every other owner — is
-    // not something this flow may ask for.
+    // 🔴 THE REGRESSION. Nothing about this image was moderated, so retracting its public copies
+    // is not something this flow may ask for.
     expect(
       retractionFor(GRACE_IMAGE),
       'an account-deletion grace block reached the retracting call: a user deleting their own ' +
-        'account must not destroy other owners’ stored bytes'
+        'account is not a takedown'
     ).toBe(false);
 
     // Both directions. Turning retraction off wholesale would satisfy the assertion above while

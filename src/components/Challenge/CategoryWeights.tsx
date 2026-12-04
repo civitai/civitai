@@ -1,8 +1,10 @@
-import { ActionIcon, Badge, Button, Group, Paper, Progress, Stack, Text, Tooltip } from '@mantine/core';
+import { ActionIcon, Badge, Button, Group, Paper, Progress, Stack, Text } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import { IconLock, IconPlus, IconX } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
-import { InputNumber, InputSelect } from '~/libs/form';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
 import {
   type CategoryWeightRow,
   CHALLENGE_CATEGORY_KEYS,
@@ -55,10 +57,7 @@ export default function CategoryWeights({ disabled = false }: { disabled?: boole
     staleTime: 5 * 60 * 1000,
   });
   const categories = fetchedCategories ?? PRESET_FALLBACK_OPTIONS;
-  const categoryByKey = useMemo(
-    () => new Map(categories.map((c) => [c.key, c])),
-    [categories]
-  );
+  const categoryByKey = useMemo(() => new Map(categories.map((c) => [c.key, c])), [categories]);
   const addable = useMemo(() => categories.filter((c) => c.key !== 'theme'), [categories]);
 
   const total = rows.reduce((sum, row) => sum + (row.weight || 0), 0);

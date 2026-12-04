@@ -1,6 +1,11 @@
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 
-import { validateRepositoryUrl } from '~/server/schema/blocks/external-app.schema';
+import {
+  platformSourceRepoUrl,
+  validateIssueTrackerUrl,
+  validateRepositoryUrl,
+  type PlatformSourceRepo,
+} from '~/server/schema/blocks/external-app.schema';
 import { newAppListingId } from '~/server/utils/app-block-ids';
 
 /**
@@ -87,11 +92,67 @@ export function resolveListingTagline(manifest: unknown): string | null {
  * `resolveListingTagline`'s "a legacy row can never crash the mapper" posture, one step
  * stronger: it can never SERVE a now-disallowed link either.
  */
-export function resolveListingSourceRepo(manifest: unknown): string | null {
+export function resolveListingSourceRepo(
+  manifest: unknown,
+  published?: PublishedSourceLink
+): string | null {
   const m = (manifest ?? {}) as { repository?: unknown };
-  if (typeof m.repository !== 'string') return null;
-  const validated = validateRepositoryUrl(m.repository);
+  if (typeof m.repository === 'string') {
+    const validated = validateRepositoryUrl(m.repository);
+    if (validated.ok) return validated.url;
+  }
+  return keptPublishedSourceLink(published);
+}
+
+/**
+ * The listing's current link and the app's own source view, for a sync that must keep a
+ * link the source-publish service set (`app-source-publish.service`): a manifest with a valid
+ * `repository` still replaces it, and a manifest without one keeps it rather than clearing it.
+ */
+export type PublishedSourceLink = { current: string | null; repo: PlatformSourceRepo };
+
+/** `current` when it is exactly the app's own source view link, else `null`. */
+export function keptPublishedSourceLink(published?: PublishedSourceLink): string | null {
+  if (!published?.current) return null;
+  const canonical = platformSourceRepoUrl(published.repo);
+  const validated = validateRepositoryUrl(published.current, published.repo);
+  return canonical && validated.ok && validated.url === canonical ? canonical : null;
+}
+
+/**
+ * Extract the optional PUBLIC ISSUE-TRACKER / SUPPORT link from the manifest's `bugs` key — a
+ * URL STRING only, like `repository` (the validator refuses any other shape at submit). Null when
+ * absent, blank, not a string, or no longer valid, for the reason {@link resolveListingSourceRepo} gives:
+ * a public store page must never serve a link the current rules would reject.
+ *
+ * Returns the NORMALISED form (`validateIssueTrackerUrl`), so stored values compare stably.
+ *
+ * 🔴 NOT PART OF {@link buildListingScalarSync} / {@link mapAppBlockToListing}'s PRISMA
+ * PAYLOADS. `issue_tracker_url` is a no-type column (absent from the generated client), so it
+ * cannot ride a Prisma `data` object. The callers of those two builders resolve this beside
+ * them and write it by raw SQL (`app-listing-issue-tracker.service.ts`), gated on the column
+ * probe — see {@link buildListingIssueTrackerSync}.
+ */
+export function resolveListingIssueTracker(manifest: unknown): string | null {
+  const m = (manifest ?? {}) as { bugs?: unknown };
+  if (typeof m.bugs !== 'string') return null;
+  const validated = validateIssueTrackerUrl(m.bugs);
   return validated.ok ? validated.url : null;
+}
+
+/**
+ * The manifest-governed issue-tracker value an on-site listing write carries, as the
+ * companion of {@link buildListingScalarSync} and {@link mapAppBlockToListing}: `{ write: false }`
+ * when the manual-apply column is unavailable (the sync then leaves it alone), otherwise the
+ * value resolved from the manifest — `null` included, so removing `bugs` CLEARS the link,
+ * exactly as removing `repository` clears the source link.
+ */
+export function buildListingIssueTrackerSync(args: {
+  manifest: unknown;
+  issueTrackerAvailable: boolean;
+}): { write: false } | { write: true; value: string | null } {
+  if (!args.issueTrackerAvailable) return { write: false };
+  return { write: true, value: resolveListingIssueTracker(args.manifest) };
 }
 
 /**
@@ -103,9 +164,11 @@ export function resolveListingSourceRepo(manifest: unknown): string | null {
  * drift into showing different copy for the same manifest.
  *
  * NOT included — these are curated/mod-owned and must never be clobbered by an
- * approve: assets (icon/cover/screenshots), `featured`/`featuredOrder`,
- * `contentRating` (mod override, floored at the derived rating), `status`,
- * `slug`, `externalUrl`.
+ * approve: assets (icon/cover/screenshots), `featured`/`featuredOrder`, `status`,
+ * `slug`, `externalUrl`. `contentRating` is not in this set either, because it is
+ * not a straight copy: the re-sync writes it beside these, from
+ * `resolveVersionListingRating` (the manifest's declared rating floored at the store media,
+ * keeping a moderator's raise).
  *
  * `category` is passed in RATHER than read from the manifest on purpose: the
  * approve path resolves it from `AppBlock.category`, which is the manifest value
@@ -143,6 +206,8 @@ export function buildListingScalarSync(args: {
    * therefore loses the new field, never the old behaviour.
    */
   sourceRepoAvailable?: boolean;
+  /** The listing's published platform source link to keep (`resolveListingSourceRepo`). */
+  publishedSource?: PublishedSourceLink;
 }): ListingScalarSync {
   return {
     name: resolveListingName(args.manifest, args.blockId),
@@ -155,8 +220,12 @@ export function buildListingScalarSync(args: {
     // (or removed) `repository` in v1.1.0 staring at the v1.0.0 link forever — the
     // identical bug #3441 fixed for name/description/tagline. Removing the manifest key
     // resolves to `null`, which CLEARS the column: manifest-governed means the manifest
-    // is the whole truth, not a one-way seed.
-    ...(args.sourceRepoAvailable ? { sourceRepoUrl: resolveListingSourceRepo(args.manifest) } : {}),
+    // is the whole truth, not a one-way seed. The one exception is `publishedSource`: when
+    // the manifest has no valid `repository`, the app's own source view on this site,
+    // linked by its owner outside the manifest, stays; a valid `repository` replaces it.
+    ...(args.sourceRepoAvailable
+      ? { sourceRepoUrl: resolveListingSourceRepo(args.manifest, args.publishedSource) }
+      : {}),
   };
 }
 

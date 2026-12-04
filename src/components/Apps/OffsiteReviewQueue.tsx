@@ -18,8 +18,8 @@ import {
   Text,
   Textarea,
   ThemeIcon,
-  Tooltip,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import {
   IconAlertTriangle,
   IconCheck,
@@ -33,6 +33,9 @@ import {
 } from '@tabler/icons-react';
 import { useRef, useState } from 'react';
 import { AppListingCard } from '~/components/Apps/AppListingCard';
+import { ReviewListingMedia } from '~/components/Apps/ReviewListingMedia';
+import { ReviewMediaReveal } from '~/components/Apps/ReviewMediaReveal';
+import { mostMatureReviewImage } from '~/components/Apps/reviewMediaRevealRule';
 import { AppListingDetailBody } from '~/components/Apps/AppListingDetailBody';
 import { useOpenerFocusReturn } from '~/components/Apps/useOpenerFocusReturn';
 import {
@@ -54,17 +57,19 @@ import {
   driftPanelState,
   identicalAssetsNotice,
   listingAssetSnapshot,
+  proposedWithUnstagedRedSlots,
   revisionApplyScope,
   screenshotDriftSummary,
   uncomparedApplyFieldsSentence,
   type AssetSlotDrift,
 } from '~/components/Apps/listingRevisionDrift';
 import { ConnectScopesPanel } from '~/components/Apps/ConnectScopesPanel';
+import { AgentReviewPanel } from '~/components/Apps/AgentReviewPanel';
 import { getReportReasonLabel } from '~/components/Apps/appListingReportView';
 import {
   isDestructiveAction,
   listingStatusChip,
-  moderationActionChip,
+  moderationHistoryTarget,
   reportActionLabel,
   reportRowActions,
   reportStatusChip,
@@ -77,16 +82,41 @@ import {
 } from '~/server/schema/blocks/offsite-listing.schema';
 import { validateExternalUrl } from '~/server/schema/blocks/external-app.schema';
 import { OFFSITE_CONTENT_RATING_OPTIONS } from '~/components/Apps/offsiteSubmitFormConfig';
+import { RatingMismatchAlert } from '~/components/Apps/ListingRatingNotices';
+import {
+  ListingMediaSplitControl,
+  MEDIA_SPLIT_UNREADABLE_COPY,
+  MEDIA_SPLIT_UNREADABLE_REVISION_COPY,
+} from '~/components/Apps/ListingMediaSplitControl';
+import {
+  ratingFloorAssets,
+  resolveListingMediaSplitDecision,
+  type ListingMediaSplitDecision,
+} from '~/shared/utils/listing-media-split';
 import { marketplaceCategoryLabel } from '~/server/services/blocks/marketplace-categories.constants';
 import {
-  deriveContentRatingFromAssets,
   nsfwLevelFromContentRating,
   offsiteContentRatingLabel,
 } from '~/shared/constants/browsingLevel.constants';
+import {
+  listingRatingAssetLabel,
+  listingRatingAssetsFromView,
+  summarizeListingRating,
+} from '~/shared/utils/listing-rating-display';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { formatDate as formatDateHelper } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import { withLiveNote } from '~/components/Apps/appListingDetailModActions';
+import { showOfflineCutFailureWarning } from '~/components/Apps/offlineCutNotice';
+import { openListingModerationHistory } from '~/components/Apps/ListingModerationHistoryModal';
+import type { ReviewSubmitterChip } from '~/components/Apps/unifiedReviewRow';
+import {
+  holdOverrideSatisfied,
+  PublishRequestHoldsPanel,
+  useOpenPublishRequestHolds,
+} from '~/components/Apps/PublishRequestHoldsPanel';
 
 /**
  * /apps/review — the OFF-SITE (external-link) pending review section (W13 P3a).
@@ -97,8 +127,6 @@ import { trpc } from '~/utils/trpc';
  * `rejectExternalRequest`). Data is `appListings.listPendingRequests`
  * (moderatorProcedure); the whole /apps/review page already requires isModerator.
  */
-
-type OffsiteUser = { id: number; username: string | null; image: string | null };
 
 export type OffsitePendingRow = {
   id: string;
@@ -134,7 +162,17 @@ export type OffsitePendingRow = {
      */
     revisionOfId?: string | null;
   } | null;
-  submittedBy: OffsiteUser | null;
+  /**
+   * 🔴 THE SHARED CHIP, not a local narrowing. This field used to be typed
+   * `{ id, username, image }` here while the SAME tRPC payload was read as
+   * `ReviewSubmitterChip` (with `deletedAt`) two files away — and the two meet in
+   * `unifiedReviewRow`, where assigning the wider object through a non-fresh reference is
+   * structurally legal, so nothing objected. The server now ships `deletedAt` on this
+   * payload; a type that discards it hands the next person who swaps this queue's plain-text
+   * submitter for `UserAvatar` a silent `undefined` ⇒ falsy ⇒ a closed account rendered live
+   * and linked. The on-site half of this very list already made that swap.
+   */
+  submittedBy: ReviewSubmitterChip;
 };
 
 function formatDate(d: string | Date | null | undefined): string {
@@ -148,8 +186,7 @@ function formatDate(d: string | Date | null | undefined): string {
  * review SUBMITTED timestamps — the modal's submitted line + the review queue's
  * "Submitted" column. A mod deciding on a submission cares about the calendar day,
  * not the minute. Audit-trail timestamps (report "Reported", moderation history)
- * keep the full local formatter above where time-of-day matters. Matches
- * `MySubmissionsList.formatSubmissionDate`.
+ * keep the full local formatter above where time-of-day matters.
  */
 function formatSubmittedDate(d: string | Date | null | undefined): string {
   if (!d) return '—';
@@ -333,6 +370,8 @@ export function OffsiteReviewModal({
       <Modal
         stackId="offsite-review"
         returnFocus={false}
+        // The × had no accessible name — a screen reader announced "button".
+        closeButtonProps={{ 'aria-label': 'Close review' }}
         opened={!!request}
         onClose={() => {
           if (busyRef.current) return;
@@ -381,6 +420,26 @@ export function OffsiteReviewModal({
  * `busyRef` (optional) is written each render so a hosting modal shell can refuse an
  * in-flight close (the pre-split close-guard); the combined surface uses it too.
  */
+/**
+ * The agent review for a PENDING OAuth-connect listing request — the connect lane of the same
+ * panel the on-site modal mounts. Advisory: it never approves or rejects. Hidden on history
+ * (read-only) views, on external-link and on-site media rows, and unless the mod-only
+ * `app-listings-agentic-review` client flag resolves (absent ⇒ nothing renders).
+ */
+function ConnectAgentReviewSection({
+  request,
+  readOnly,
+}: {
+  request: OffsitePendingRow;
+  readOnly: boolean;
+}) {
+  const features = useFeatureFlags();
+  if (readOnly || request.status !== 'pending' || request.kind === 'onsite') return null;
+  if (!request.appListing?.connectClientId) return null;
+  if (!features?.appListingsAgenticReview) return null;
+  return <AgentReviewPanel publishRequestId={request.id} slug={request.slug} />;
+}
+
 export function OffsiteReviewModalBody({
   request,
   onClose,
@@ -407,6 +466,9 @@ export function OffsiteReviewModalBody({
   const features = useFeatureFlags();
   const [rejectionReason, setRejectionReason] = useState('');
   const [approvalNotes, setApprovalNotes] = useState('');
+  const openHolds = useOpenPublishRequestHolds(request?.slug);
+  const [holdOverrideReason, setHoldOverrideReason] = useState('');
+  const holdBlocked = !holdOverrideSatisfied(openHolds.length, holdOverrideReason);
   // 'view' shows only the two entry buttons; 'reject' / 'approve' each reveal their
   // own notes textarea + confirm (approve gated behind an explicit "Approve…" click,
   // mirroring reject — so a stray click can't approve with un-reviewed notes).
@@ -415,6 +477,7 @@ export function OffsiteReviewModalBody({
   // Select shows the derived rating as its default); a non-null value is an explicit
   // override. The server FLOORS an under-rating override at the derived value.
   const [ratingOverride, setRatingOverride] = useState<OffsiteContentRating | null>(null);
+  const [mediaSplitChoice, setMediaSplitChoice] = useState<ListingMediaSplitDecision | null>(null);
 
   // Asset presence for the content checklist (author/mod-gated; a mod passes the
   // author floor). Only enabled once a row with a draft listing is open.
@@ -455,6 +518,7 @@ export function OffsiteReviewModalBody({
     setApprovalNotes('');
     setActionMode('view');
     setRatingOverride(null);
+    setMediaSplitChoice(null);
     onClose();
   }
 
@@ -469,17 +533,36 @@ export function OffsiteReviewModalBody({
   const hasCover = assetsQuery.data?.coverId != null;
 
   // Content rating: DERIVE from the assets' max detected nsfwLevel (icon + cover +
-  // screenshots), surface it ALONGSIDE the author-declared rating, and FLAG when the
+  // screenshots + the civitai.red icon / cover overrides, which a split leaves out), surface it
+  // ALONGSIDE the author-declared rating, and FLAG when the
   // assets are more mature than declared. The Select defaults to the derived value;
   // the mod may rate UP (an under-rating is floored server-side).
-  const assetLevels: (number | null | undefined)[] = [
-    (assetsQuery.data as { iconNsfwLevel?: number | null } | undefined)?.iconNsfwLevel,
-    (assetsQuery.data as { coverNsfwLevel?: number | null } | undefined)?.coverNsfwLevel,
-    ...screenshots.map((s) => s.nsfwLevel),
-  ];
-  const derivedRating = deriveContentRatingFromAssets(
-    assetLevels.map((nsfwLevel) => ({ nsfwLevel: nsfwLevel ?? null }))
-  );
+  // A split floors the rating by the civitai.com-eligible images only, so the default below
+  // follows the moderator's split choice rather than offering a value that would undo it.
+  const ratingAssets = listingRatingAssetsFromView(assetsQuery.data ?? {});
+  // Until the listing's media and split state have loaded, an approve would send a decision
+  // nobody has seen — and for a split listing, end its split.
+  // Same condition the asset query is enabled on, so a request it never reads is never blocked.
+  const splitStateUnknown = !!features?.appBlocks && !!request.appListingId && !assetsQuery.data;
+  // A `null` split is one this environment cannot read. No choice is offered and approve sends NO
+  // decision; any explicit decision would be refused. The server then reads the listing as unsplit:
+  // the approve floors its rating by all of its media (an on-site media revision rewrites no
+  // rating, and its next re-rate floors by all media), and a split stamped earlier stays in the
+  // record, not applied.
+  const splitUnreadable = assetsQuery.data?.mediaSplitApproved === null;
+  const resolvedMediaSplit = resolveListingMediaSplitDecision({
+    assets: ratingAssets,
+    currentlySplit: assetsQuery.data?.mediaSplitApproved === true,
+    choice: mediaSplitChoice,
+  }).value;
+  const mediaSplit: ListingMediaSplitDecision | undefined = splitUnreadable
+    ? undefined
+    : resolvedMediaSplit;
+  const ratingSummary = summarizeListingRating({
+    declaredRating: request.appListing?.contentRating,
+    assets: ratingFloorAssets(ratingAssets, mediaSplit === 'split'),
+  });
+  const derivedRating = ratingSummary.derived ?? 'g';
   // On-site listing-MEDIA revision: reviewed by this same shadow-asset + content
   // modal, but the rating discipline INVERTS. For an offsite listing the declared
   // rating is a FLOOR the assets must meet (rate UP; the server floors an under-
@@ -511,9 +594,7 @@ export function OffsiteReviewModalBody({
     (OFFSITE_CONTENT_RATINGS as readonly string[]).includes(declaredRating)
       ? (declaredRating as OffsiteContentRating)
       : null;
-  const ratingExceeds =
-    !assetsQuery.isLoading &&
-    nsfwLevelFromContentRating(derivedRating) > nsfwLevelFromContentRating(declaredRating);
+  const ratingExceeds = !assetsQuery.isLoading && ratingSummary.projected.raised;
   // Keep the offsite name for the unchanged offsite paths below.
   const ratingMismatch = ratingExceeds;
   // Onsite media REVISION defaults to the app's rating (the cap — media inherits it); the
@@ -570,20 +651,27 @@ export function OffsiteReviewModalBody({
         iconScanStatus?: 'scanned' | 'pending' | 'blocked' | null;
         coverScanStatus?: 'scanned' | 'pending' | 'blocked' | null;
         screenshots?: { scanStatus?: 'scanned' | 'pending' | 'blocked' | null }[];
+        redIconScanStatus?: 'scanned' | 'pending' | 'blocked' | null;
+        redCoverScanStatus?: 'scanned' | 'pending' | 'blocked' | null;
         hasBlockedAsset?: boolean;
         hasPendingScan?: boolean;
       }
     | undefined;
-  const blockedScanKinds = [
-    assetsData?.iconScanStatus === 'blocked' ? 'icon' : null,
-    assetsData?.coverScanStatus === 'blocked' ? 'cover' : null,
-    (assetsData?.screenshots ?? []).some((s) => s.scanStatus === 'blocked') ? 'screenshots' : null,
-  ].filter((v): v is string => v != null);
-  const pendingScanKinds = [
-    assetsData?.iconScanStatus === 'pending' ? 'icon' : null,
-    assetsData?.coverScanStatus === 'pending' ? 'cover' : null,
-    (assetsData?.screenshots ?? []).some((s) => s.scanStatus === 'pending') ? 'screenshots' : null,
-  ].filter((v): v is string => v != null);
+  const scanKinds = (status: 'blocked' | 'pending') =>
+    [
+      assetsData?.iconScanStatus === status ? 'icon' : null,
+      assetsData?.coverScanStatus === status ? 'cover' : null,
+      (assetsData?.screenshots ?? []).some((s) => s.scanStatus === status) ? 'screenshots' : null,
+      // The civitai.red overrides are held to the same go-live scan gate.
+      assetsData?.redIconScanStatus === status
+        ? listingRatingAssetLabel({ kind: 'red-icon', nsfwLevel: null })
+        : null,
+      assetsData?.redCoverScanStatus === status
+        ? listingRatingAssetLabel({ kind: 'red-cover', nsfwLevel: null })
+        : null,
+    ].filter((v): v is string => v != null);
+  const blockedScanKinds = scanKinds('blocked');
+  const pendingScanKinds = scanKinds('pending');
   const hasBlockedAsset = !assetsQuery.isLoading && (assetsData?.hasBlockedAsset ?? false);
   const hasPendingScan = !assetsQuery.isLoading && (assetsData?.hasPendingScan ?? false);
 
@@ -706,7 +794,7 @@ export function OffsiteReviewModalBody({
             request targets a shadow revision (`revisionOfId` set). */}
       <RevisionDriftSection request={request} />
 
-      <ListingPreviewSection request={request} />
+      <ListingPreviewSection request={request} rating={selectedRating} />
 
       {isConnect && (
         <ConnectScopesPanel
@@ -715,6 +803,8 @@ export function OffsiteReviewModalBody({
           justifications={request.appListing?.connectScopeJustifications ?? null}
         />
       )}
+
+      <ConnectAgentReviewSection request={request} readOnly={readOnly} />
 
       <Stack gap={4}>
         <Text size="sm" fw={600}>
@@ -809,11 +899,9 @@ export function OffsiteReviewModalBody({
       )}
 
       {ratingMismatch && (
-        <Alert
-          color="red"
-          variant="light"
-          icon={<IconAlertTriangle size={16} />}
-          data-testid="apps-offsite-rating-mismatch"
+        <RatingMismatchAlert
+          testId="apps-offsite-rating-mismatch"
+          drivingAssets={ratingSummary.drivingAssets}
         >
           {isOnsiteRepublishReview ? (
             <Text size="sm">
@@ -837,9 +925,20 @@ export function OffsiteReviewModalBody({
               defaults to the detected value; rate it at least that high.
             </Text>
           )}
-        </Alert>
+        </RatingMismatchAlert>
       )}
 
+      {!readOnly && (
+        <PublishRequestHoldsPanel
+          slug={request.slug}
+          publishRequestId={request.id}
+          kind="listing"
+          holds={openHolds}
+          overrideReason={holdOverrideReason}
+          onOverrideReasonChange={setHoldOverrideReason}
+          disabled={busy}
+        />
+      )}
       {!readOnly &&
         (actionMode === 'reject' ? (
           <Stack gap="xs">
@@ -875,6 +974,21 @@ export function OffsiteReviewModalBody({
           </Stack>
         ) : actionMode === 'approve' ? (
           <Stack gap="xs">
+            {assetsQuery.data && !splitUnreadable && (
+              <ListingMediaSplitControl
+                assets={ratingAssets}
+                currentlySplit={assetsQuery.data.mediaSplitApproved === true}
+                value={resolvedMediaSplit}
+                // An on-site media REVISION records the decision but keeps the app's rating
+                // (`applyApprovedRevision` is assets-only), so it must not preview ratings.
+                appliesRating={!(isOnsite && !isOnsiteRepublishReview)}
+                onChange={(v) => {
+                  setMediaSplitChoice(v);
+                  setRatingOverride(null);
+                }}
+                disabled={busy}
+              />
+            )}
             <Select
               label="Final content rating"
               description={
@@ -901,12 +1015,26 @@ export function OffsiteReviewModalBody({
               autosize
               minRows={2}
               maxRows={6}
-              placeholder="Optional notes attached to the approval record."
+              placeholder="Optional. Sent to the developer with the approval notice, and shown on their app history."
               value={approvalNotes}
               onChange={(e) => setApprovalNotes(e.currentTarget.value)}
               disabled={busy}
               data-testid="apps-offsite-approve-notes"
             />
+            {splitUnreadable && (
+              <Text size="xs" c="dimmed" data-testid="apps-media-split-unreadable">
+                {isOnsite && !isOnsiteRepublishReview
+                  ? MEDIA_SPLIT_UNREADABLE_REVISION_COPY
+                  : MEDIA_SPLIT_UNREADABLE_COPY}
+              </Text>
+            )}
+            {splitStateUnknown && (
+              <Text size="xs" c="dimmed" data-testid="apps-media-split-unknown">
+                {assetsQuery.isError
+                  ? 'Could not load the listing’s media, so approve is unavailable. Close and reopen this request to retry.'
+                  : 'Approve is available once the listing’s media has loaded.'}
+              </Text>
+            )}
             <Group justify="flex-end" gap="xs">
               <Button variant="default" onClick={() => setActionMode('view')} disabled={busy}>
                 Cancel
@@ -919,9 +1047,16 @@ export function OffsiteReviewModalBody({
                     publishRequestId: request.id,
                     approvalNotes: approvalNotes.trim() || undefined,
                     contentRating: selectedRating,
+                    ...(mediaSplit ? { mediaSplit } : {}),
+                    ...(openHolds.length
+                      ? {
+                          holdOverrideReason: holdOverrideReason.trim(),
+                          holdOverrideIds: openHolds.map((h) => h.id),
+                        }
+                      : {}),
                   })
                 }
-                disabled={busy}
+                disabled={busy || splitStateUnknown || holdBlocked}
                 loading={approveMut.isPending}
                 data-testid="apps-offsite-approve-confirm"
               >
@@ -983,7 +1118,14 @@ export function OffsiteReviewModalBody({
  * row via the pure `reviewListingPreview` builders — so the review surface never
  * crashes or blanks.
  */
-function ListingPreviewSection({ request }: { request: OffsitePendingRow }) {
+function ListingPreviewSection({
+  request,
+  rating,
+}: {
+  request: OffsitePendingRow;
+  /** The rating this approve stamps, which decides where each image shows. */
+  rating?: string | null;
+}) {
   const features = useFeatureFlags();
   // Mod-only projection of the SHADOW listing's real media + scalars. Enabled only
   // once a row with a backing listing id is open.
@@ -995,6 +1137,21 @@ function ListingPreviewSection({ request }: { request: OffsitePendingRow }) {
   // from the row while loading / on error / when there's no listing id.
   const card = previewQuery.data?.card ?? buildListingCardPreview(request);
   const detail = previewQuery.data?.detail ?? buildListingDetailPreview(request);
+  const media = previewQuery.data?.media ?? null;
+  // 🔴 The store-layout preview shows every image as attached (moderator view), so on
+  // civitai.com the whole preview is held behind ONE reveal, by its most mature image — the
+  // card and the detail render that image in several places at once. The per-image reveal and
+  // audience labels are in the media panel above it.
+  const previewGuard = media
+    ? mostMatureReviewImage([
+        media.icon,
+        media.cover,
+        ...media.screenshots,
+        media.redIcon,
+        media.redCover,
+      ])
+    : null;
+  const name = request.appListing?.name ?? request.slug;
   return (
     <Stack gap="xs" data-testid="apps-listing-preview">
       <Divider
@@ -1008,20 +1165,32 @@ function ListingPreviewSection({ request }: { request: OffsitePendingRow }) {
         }
         labelPosition="left"
       />
+      {media && (
+        <ReviewListingMedia
+          slug={request.slug}
+          name={name}
+          iconUrl={media.icon?.url ?? null}
+          coverUrl={media.cover?.url ?? null}
+          reviewMedia={media}
+          rating={rating}
+        />
+      )}
       <Text size="xs" c="dimmed">
         Listing preview — how it will appear in the store once approved.
       </Text>
-      {/* 🔴 `preview` — the SAME posture the detail body below it takes. Without it
-          this card offers a moderator (which every viewer of this queue is) the `⋮`
-          menu's live takedown actions against a listing that is NOT approved and
-          whose `id` may be the publish REQUEST's rather than an `AppListing`'s. See
-          `appListingDetailModActions.detailListingStatus`. */}
-      <div style={{ maxWidth: 340 }} data-testid="apps-listing-preview-card">
-        <AppListingCard card={card} preview />
-      </div>
-      <Card withBorder p="md" data-testid="apps-listing-preview-detail">
-        <AppListingDetailBody detail={detail} preview />
-      </Card>
+      <ReviewMediaReveal image={previewGuard} testId="apps-listing-preview-reveal">
+        {/* 🔴 `preview` — the SAME posture the detail body below it takes. Without it
+            this card offers a moderator (which every viewer of this queue is) the `⋮`
+            menu's live takedown actions against a listing that is NOT approved and
+            whose `id` may be the publish REQUEST's rather than an `AppListing`'s. See
+            `appListingDetailModActions.detailListingStatus`. */}
+        <div style={{ maxWidth: 340 }} data-testid="apps-listing-preview-card">
+          <AppListingCard card={card} preview />
+        </div>
+        <Card withBorder p="md" data-testid="apps-listing-preview-detail">
+          <AppListingDetailBody detail={detail} preview />
+        </Card>
+      </ReviewMediaReveal>
     </Stack>
   );
 }
@@ -1089,7 +1258,13 @@ function RevisionDriftSection({ request }: { request: OffsitePendingRow }) {
   // `listingRevisionDrift`.
   const applyScope = revisionApplyScope(request.kind);
   const drift =
-    live && proposed ? computeListingRevisionDrift(live, proposed, { applyScope }) : null;
+    live && proposed
+      ? computeListingRevisionDrift(
+          live,
+          proposedWithUnstagedRedSlots(proposed, live, shadowAssetsQuery.data),
+          { applyScope }
+        )
+      : null;
   // 🔴 `retry: false` on both queries means an error is TERMINAL. Without this the
   // panel sat on an indefinite "Comparing with the live listing…" spinner — a mod
   // next to the destructive-replace case would see a spinner, not "could not load".
@@ -1208,6 +1383,38 @@ function RevisionDriftSection({ request }: { request: OffsitePendingRow }) {
                 {assetSlotDriftLabel(drift.cover)}
               </Badge>
             </Group>
+            {/* The civitai.red overrides: shown only when either side has one, so a listing
+                that never had one is not given two permanently-"Unchanged" badges. */}
+            {(drift.redIcon !== 'same' || live?.redIconId != null) && (
+              <Group gap={6}>
+                <Text size="xs" c="dimmed">
+                  {listingRatingAssetLabel({ kind: 'red-icon', nsfwLevel: null })}
+                </Text>
+                <Badge
+                  size="sm"
+                  variant="light"
+                  color={slotDriftColor(drift.redIcon)}
+                  data-testid="apps-listing-revision-drift-red-icon"
+                >
+                  {assetSlotDriftLabel(drift.redIcon)}
+                </Badge>
+              </Group>
+            )}
+            {(drift.redCover !== 'same' || live?.redCoverId != null) && (
+              <Group gap={6}>
+                <Text size="xs" c="dimmed">
+                  {listingRatingAssetLabel({ kind: 'red-cover', nsfwLevel: null })}
+                </Text>
+                <Badge
+                  size="sm"
+                  variant="light"
+                  color={slotDriftColor(drift.redCover)}
+                  data-testid="apps-listing-revision-drift-red-cover"
+                >
+                  {assetSlotDriftLabel(drift.redCover)}
+                </Badge>
+              </Group>
+            )}
             <Group gap={6}>
               <Text size="xs" c="dimmed">
                 Screenshots
@@ -1229,10 +1436,19 @@ function RevisionDriftSection({ request }: { request: OffsitePendingRow }) {
       )}
 
       {parentPreviewQuery.data && (
-        <div style={{ maxWidth: 340 }} data-testid="apps-listing-revision-drift-live-card">
-          {/* `preview` — read-only drift comparison; no live action belongs on it. */}
-          <AppListingCard card={parentPreviewQuery.data.card} preview />
-        </div>
+        <ReviewMediaReveal
+          image={mostMatureReviewImage([
+            parentPreviewQuery.data.media?.icon,
+            parentPreviewQuery.data.media?.cover,
+            ...(parentPreviewQuery.data.media?.screenshots ?? []),
+          ])}
+          testId="apps-listing-revision-drift-live-reveal"
+        >
+          <div style={{ maxWidth: 340 }} data-testid="apps-listing-revision-drift-live-card">
+            {/* `preview` — read-only drift comparison; no live action belongs on it. */}
+            <AppListingCard card={parentPreviewQuery.data.card} preview />
+          </div>
+        </ReviewMediaReveal>
       )}
     </Stack>
   );
@@ -1271,11 +1487,11 @@ type ReportStatusFilter = 'pending' | 'resolved' | 'dismissed';
 
 export function OffsiteReportsQueue() {
   const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
   const [statusFilter, setStatusFilter] = useState<ReportStatusFilter>('pending');
   const [pending, setPending] = useState<{ action: ReportRowAction; report: ReportRow } | null>(
     null
   );
-  const [historyFor, setHistoryFor] = useState<ReportRow | null>(null);
 
   const queue = trpc.appListings.listListingReports.useQuery(
     { status: statusFilter, limit: 50 },
@@ -1308,7 +1524,14 @@ export function OffsiteReportsQueue() {
             <Text size="sm" fw={600}>
               {STANDALONE_KIND_LABEL} listing reports
             </Text>
-            <Badge size="sm" variant="light" color={items.length > 0 ? 'red' : 'gray'}>
+            {/* Red only for PENDING reports — the ones waiting on a moderator. A count of
+                resolved or dismissed history is not an alarm. */}
+            <Badge
+              size="sm"
+              variant="light"
+              color={statusFilter === 'pending' && items.length > 0 ? 'red' : 'gray'}
+              data-testid="apps-reports-count"
+            >
               {items.length}
             </Badge>
           </Group>
@@ -1372,6 +1595,10 @@ export function OffsiteReportsQueue() {
                 const actions = reportRowActions({
                   reportStatus: r.status,
                   listingStatus: r.appListing?.status,
+                });
+                const historyTarget = moderationHistoryTarget(currentUser, {
+                  appListingId: r.appListingId,
+                  slug: r.appListing?.slug ?? r.appListingId,
                 });
                 return (
                   <Table.Tr key={r.id}>
@@ -1438,14 +1665,16 @@ export function OffsiteReportsQueue() {
                             {reportActionLabel(action)}
                           </Button>
                         ))}
-                        <Button
-                          size="xs"
-                          variant="subtle"
-                          leftSection={<IconHistory size={12} />}
-                          onClick={() => setHistoryFor(r)}
-                        >
-                          History
-                        </Button>
+                        {historyTarget && (
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            leftSection={<IconHistory size={12} />}
+                            onClick={() => openListingModerationHistory(historyTarget)}
+                          >
+                            History
+                          </Button>
+                        )}
                       </Group>
                     </Table.Td>
                   </Table.Tr>
@@ -1457,7 +1686,6 @@ export function OffsiteReportsQueue() {
       )}
 
       <ReportActionModal pending={pending} onClose={() => setPending(null)} />
-      <ModerationHistoryModal report={historyFor} onClose={() => setHistoryFor(null)} />
     </Stack>
   );
 }
@@ -1494,7 +1722,16 @@ function ReportActionModal({
   }
 
   const delistMut = trpc.appListings.delistListing.useMutation({
-    onSuccess: () => afterSuccess('Listing delisted.'),
+    onSuccess: (result, vars) => {
+      showOfflineCutFailureWarning(result, {
+        appListingId: vars.appListingId,
+        slug:
+          pending?.report.appListingId === vars.appListingId
+            ? pending.report.appListing?.slug ?? ''
+            : '',
+      });
+      return afterSuccess(withLiveNote('Listing delisted.', result));
+    },
     onError: onError('Delist failed'),
   });
   const relistMut = trpc.appListings.relistListing.useMutation({
@@ -1634,120 +1871,5 @@ function ReportActionModal({
       submitTestId="apps-report-action-confirm"
       onSubmit={submit}
     />
-  );
-}
-
-type ModEvent = {
-  id: string;
-  appListingId: string | null;
-  slug: string;
-  action: string;
-  reason: string | null;
-  detail: string | null;
-  before: unknown;
-  after: unknown;
-  reportId: string | null;
-  createdAt: string | Date;
-  actor: { id: number; username: string | null; image: string | null } | null;
-};
-
-type ModEventList = { items: ModEvent[]; nextCursor: string | null };
-
-/**
- * The ownership transfer carried by a `claim` event's `{userId}`-shaped before/after.
- * Returns null for any non-claim event (delist/relist/purge/report-* carry a
- * `{status}`-shaped before/after instead), so the history row only renders the
- * transfer for claims — it never mis-reads a status event's payload. before/after are
- * typed `unknown` (JSON columns), so each userId is narrowed to a number defensively.
- */
-function claimOwnerTransfer(e: ModEvent): { from: number | null; to: number | null } | null {
-  if (e.action !== 'claim') return null;
-  const before = (e.before ?? null) as { userId?: unknown } | null;
-  const after = (e.after ?? null) as { userId?: unknown } | null;
-  const from = typeof before?.userId === 'number' ? before.userId : null;
-  const to = typeof after?.userId === 'number' ? after.userId : null;
-  if (from === null && to === null) return null;
-  return { from, to };
-}
-
-/** Read-only per-listing moderation history (newest-first audit trail). */
-function ModerationHistoryModal({
-  report,
-  onClose,
-}: {
-  report: ReportRow | null;
-  onClose: () => void;
-}) {
-  const features = useFeatureFlags();
-  const query = trpc.appListings.listModerationEvents.useQuery(
-    { appListingId: report?.appListingId ?? '', limit: 50 },
-    { enabled: !!features?.appBlocks && !!report?.appListingId, retry: false }
-  );
-
-  if (!report) return null;
-  const events = (query.data?.items ?? []) as ModEvent[];
-
-  return (
-    <Modal
-      opened={!!report}
-      onClose={onClose}
-      title={
-        <Group gap={6}>
-          <IconHistory size={16} />
-          <Text fw={600}>
-            Moderation history — {report.appListing?.slug ?? report.appListingId}
-          </Text>
-        </Group>
-      }
-      size="lg"
-      centered
-    >
-      {query.isLoading ? (
-        <Group gap="xs">
-          <Loader size="xs" />
-          <Text size="sm" c="dimmed">
-            Loading…
-          </Text>
-        </Group>
-      ) : events.length === 0 ? (
-        <Text size="sm" c="dimmed">
-          No moderation events recorded for this listing yet.
-        </Text>
-      ) : (
-        <Stack gap="xs">
-          {events.map((e) => {
-            const chip = moderationActionChip(e.action);
-            const transfer = claimOwnerTransfer(e);
-            return (
-              <Card key={e.id} withBorder p="sm">
-                <Group justify="space-between" gap="xs">
-                  <Group gap={6}>
-                    <Badge size="sm" color={chip.color} variant="light">
-                      {chip.label}
-                    </Badge>
-                    <Text size="xs" c="dimmed">
-                      by {e.actor?.username ?? `#${e.actor?.id ?? '?'}`}
-                    </Text>
-                  </Group>
-                  <Text size="xs" c="dimmed">
-                    {formatDate(e.createdAt)}
-                  </Text>
-                </Group>
-                {transfer && (
-                  <Text size="xs" c="dimmed" mt={4} data-testid={`apps-mod-event-owner-${e.id}`}>
-                    owner: {transfer.from ?? '?'} → {transfer.to ?? '?'}
-                  </Text>
-                )}
-                {e.reason && (
-                  <Text size="sm" mt={4} style={{ whiteSpace: 'pre-wrap' }}>
-                    {e.reason}
-                  </Text>
-                )}
-              </Card>
-            );
-          })}
-        </Stack>
-      )}
-    </Modal>
   );
 }

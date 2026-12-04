@@ -5,8 +5,7 @@ export { ReportReason, ReportStatus };
 
 export const ReportEntity = {
   Model: 'model',
-  Comment: 'comment',
-  CommentV2: 'commentV2',
+  CommentV3: 'commentV3',
   Image: 'image',
   ResourceReview: 'resourceReview',
   Article: 'article',
@@ -20,10 +19,21 @@ export const ReportEntity = {
   Model3D: 'model3d',
   Model3DReview: 'model3dReview',
   Announcement: 'announcement',
+  Crucible: 'crucible',
+  Challenge: 'challenge',
+  GameFrameGame: 'gameFrameGame',
+  Storyline: 'storyline',
+  ServiceOffering: 'serviceOffering',
+  PostText: 'postText',
+  ServiceDealReview: 'serviceDealReview',
 } as const;
 export type ReportEntity = (typeof ReportEntity)[keyof typeof ReportEntity];
 
 export const reportEntities = Object.values(ReportEntity);
+
+export const isReportEntity = (v: string): v is ReportEntity =>
+  (reportEntities as readonly string[]).includes(v);
+
 export const reportStatuses = Object.values(ReportStatus);
 export const reportReasons = Object.values(ReportReason);
 
@@ -52,6 +62,13 @@ export const DEFAULT_REPORT_STATUSES: ReportStatus[] = [
   ReportStatus.Processing,
 ];
 
+/** The statuses a moderator can set from a report queue: the outcome, and nothing in between. Pending
+ *  and Processing are states a report arrives in or was left in, not decisions — claiming was removed,
+ *  and the queues still FILTER on them because older reports carry them. */
+export const REPORT_RULINGS = [ReportStatus.Actioned, ReportStatus.Unactioned] as const;
+export const isReportRuling = (v: string): v is (typeof REPORT_RULINGS)[number] =>
+  (REPORT_RULINGS as readonly string[]).includes(v);
+
 /** What a queue badge counts: reports nobody has picked up. `Processing` is deliberately excluded —
  *  a moderator sets it while investigating an ownership claim, which can run for weeks, so counting it
  *  makes an idle queue read as a growing backlog. The queue page still LANDS on both. */
@@ -76,8 +93,7 @@ export const DEFAULT_REPORT_REASONS: ReportReason[] = reportReasons.filter(
 
 export const reportEntityLabels: Record<ReportEntity, string> = {
   model: 'Model',
-  comment: 'Model Comment',
-  commentV2: 'Comment',
+  commentV3: 'Comment',
   image: 'Image',
   resourceReview: 'Review',
   article: 'Article',
@@ -91,14 +107,21 @@ export const reportEntityLabels: Record<ReportEntity, string> = {
   model3d: '3D Model',
   model3dReview: '3D Review',
   announcement: 'Announcement',
+  crucible: 'Crucible',
+  challenge: 'Challenge',
+  gameFrameGame: 'Game',
+  storyline: 'Storyline',
+  serviceOffering: 'Service',
+  postText: 'Text',
+  serviceDealReview: 'Service review',
 };
 
 // URL segment for each entity's report page. Part of shareable URLs and of the nav paths that grants match
 // against — renaming one breaks saved links, so extend rather than reshuffle.
 export const reportEntitySlugs: Record<ReportEntity, string> = {
   model: 'model',
-  comment: 'model-comment',
-  commentV2: 'comment',
+  // Keeps the slug of the retired CommentV2 queue, so saved links still open it.
+  commentV3: 'comment',
   image: 'image',
   resourceReview: 'review',
   article: 'article',
@@ -112,16 +135,40 @@ export const reportEntitySlugs: Record<ReportEntity, string> = {
   model3d: '3d-model',
   model3dReview: '3d-review',
   announcement: 'announcement',
+  crucible: 'crucible',
+  challenge: 'challenge',
+  gameFrameGame: 'game',
+  storyline: 'storyline',
+  serviceOffering: 'service',
+  postText: 'text',
+  serviceDealReview: 'service-review',
 };
 
+/**
+ * Report types worked in another type's queue rather than one of their own: a storyline text's
+ * report sits in the post queue, beside the post's own reports, and a buyer review's in its offering's.
+ */
+export const REPORT_QUEUE_OF: Partial<Record<ReportEntity, ReportEntity>> = {
+  postText: 'post',
+  serviceDealReview: 'serviceOffering',
+};
+
+/** The queue a report of this type is worked in. */
+export const reportQueueOf = (entity: ReportEntity): ReportEntity =>
+  REPORT_QUEUE_OF[entity] ?? entity;
+
+export const reportQueueEntities = reportEntities.filter((e) => !REPORT_QUEUE_OF[e]);
+
+// Only the types with a queue of their own have a page: a text's report opens in the post queue.
 const entityBySlug = new Map(
-  Object.entries(reportEntitySlugs).map(([entity, slug]) => [slug, entity as ReportEntity])
+  reportQueueEntities.map((entity) => [reportEntitySlugs[entity], entity] as const)
 );
 
 export const reportEntityForSlug = (slug: string): ReportEntity | undefined =>
   entityBySlug.get(slug);
 
-export const reportPath = (entity: ReportEntity) => `/reports/${reportEntitySlugs[entity]}`;
+export const reportPath = (entity: ReportEntity) =>
+  `/reports/${reportEntitySlugs[reportQueueOf(entity)]}`;
 
 export const reportActionPath = (entity: ReportEntity, reportId: number) =>
   `${reportPath(entity)}?report=${reportId}`;
@@ -152,6 +199,23 @@ export const reportedPlacementId = (details: unknown, reason: string): number | 
   const raw = (details as Record<string, unknown>).placementId;
   const id = typeof raw === 'string' ? Number(raw) : raw;
   return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : null;
+};
+
+/**
+ * The player picture a Civitai Games report is about, or null when it is about the game itself.
+ * Https only: the URL comes from the report's details and ends up in an `<img src>` and a link.
+ */
+export const gameFrameReportImage = (details: unknown): string | null => {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return null;
+  const image = (details as Record<string, unknown>).image;
+  if (!image || typeof image !== 'object' || Array.isArray(image)) return null;
+  const url = (image as Record<string, unknown>).url;
+  if (typeof url !== 'string') return null;
+  try {
+    return new URL(url).protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
 };
 
 /** The label Retool showed for a report: the violation, else the stated reason, else the enum. */
@@ -189,20 +253,32 @@ export const getReportItemUrl = (
   /** Site-relative path resolved server-side for entities with no page of their own — comments hang
    *  off a parent, so their URL cannot be derived from the entity id alone. */
   contextUrl?: string | null
+) => reportItemUrl(base, reportQueueOf(type), entityId, contextUrl);
+
+const reportItemUrl = (
+  base: string,
+  type: ReportEntity,
+  entityId: number | null,
+  contextUrl?: string | null
 ) =>
   type === 'chat'
     ? entityId
       ? chatAuditChatUrl(entityId)
       : null
     : // Same reasoning as chat, and the same reason it read as broken: a report against an ACCOUNT
-      // carries a userId, profiles are addressed by username, so `entityUrl` can derive nothing and
-      // the row fell through to dead grey text — reported as "reportedUser renders greyed out". The
-      // destination exists, it just lives in this app: User Lookup takes an id.
-      type === 'reportedUser'
-      ? entityId
-        ? userLookupUrl(entityId)
-        : null
-      : contextUrl
+    // carries a userId, profiles are addressed by username, so `entityUrl` can derive nothing and
+    // the row fell through to dead grey text — reported as "reportedUser renders greyed out". The
+    // destination exists, it just lives in this app: User Lookup takes an id.
+    type === 'reportedUser'
+    ? entityId
+      ? userLookupUrl(entityId)
+      : null
+    : // A Civitai Games game lives on another origin; its mirror row stores the absolute URL.
+    type === 'gameFrameGame'
+    ? contextUrl?.startsWith('https://')
+      ? contextUrl
+      : null
+    : contextUrl
     ? `${base}${contextUrl}`
     : entityUrl(base, type, entityId);
 

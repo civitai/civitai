@@ -6,57 +6,42 @@ import {
   Group,
   Input,
   Loader,
-  LoadingOverlay,
   Paper,
   Select,
   Stack,
-  Switch,
   Tabs,
   Text,
   TextInput,
   Textarea,
 } from '@mantine/core';
-import { Dropzone } from '@mantine/dropzone';
 import { useDebouncedValue } from '@mantine/hooks';
-import {
-  IconCalendar,
-  IconCalendarDue,
-  IconPhoto,
-  IconTrash,
-  IconUpload,
-  IconX,
-} from '@tabler/icons-react';
+import { IconCalendar, IconCalendarDue, IconX } from '@tabler/icons-react';
 import React, { forwardRef, useEffect, useMemo, useState } from 'react';
 import type * as z from 'zod';
-import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useQueryCosmetic, useQueryCosmeticsPaged } from '~/components/Cosmetics/cosmetics.util';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { QuickSearchDropdown } from '~/components/Search/QuickSearchDropdown';
-import { validateCosmeticImage } from '~/components/CreatorShop/creator-shop.validation';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
-import { useCFImageUpload } from '~/hooks/useCFImageUpload';
-import { constants } from '~/server/common/constants';
+import type { CardGlow } from '~/server/selectors/cosmetic.selector';
+import type { CosmeticData } from '~/components/Cosmetics/CosmeticDataFields';
+import { CosmeticDataFields, DEFAULT_GLOW } from '~/components/Cosmetics/CosmeticDataFields';
 
-import {
-  Form,
-  InputDatePicker,
-  InputNumber,
-  InputRTE,
-  InputSwitch,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import { upsertCosmeticShopItemInput } from '~/server/schema/cosmetic-shop.schema';
 import type { GetPaginatedCosmeticsInput } from '~/server/schema/cosmetic.schema';
-import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
 import { STICKER_SLUG_ERROR, isValidStickerSlug } from '~/shared/utils/sticker-token';
 import { CosmeticSource, CosmeticType, MediaType } from '~/shared/utils/prisma/enums';
 import type { CosmeticGetById, CosmeticShopItemGetById } from '~/types/router';
-import { formatBytes } from '~/utils/number-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { isDefined } from '~/utils/type-guards';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -93,6 +78,8 @@ const cosmeticTypeOptions: { value: CosmeticType; label: string }[] = [
   { value: CosmeticType.ProfileBackground, label: 'Profile Background' },
   { value: CosmeticType.NamePlate, label: 'Name Plate' },
   { value: CosmeticType.Sticker, label: 'Sticker' },
+  { value: CosmeticType.CardDecoration, label: 'Creator Card Glow' },
+  { value: CosmeticType.SidebarBackground, label: 'Profile Sidebar Background' },
 ];
 
 const cosmeticSourceOptions: { value: CosmeticSource; label: string }[] = [
@@ -103,12 +90,47 @@ const cosmeticSourceOptions: { value: CosmeticSource; label: string }[] = [
   { value: CosmeticSource.Claim, label: 'Claim' },
 ];
 
-const isImageBasedCosmeticType = (type: CosmeticType) =>
-  type === CosmeticType.Badge ||
-  type === CosmeticType.ProfileDecoration ||
-  type === CosmeticType.ContentDecoration ||
-  type === CosmeticType.ProfileBackground ||
-  type === CosmeticType.Sticker;
+const creatorDataKeys = (type: CosmeticType): string[] => {
+  switch (type) {
+    case CosmeticType.Badge:
+    case CosmeticType.ProfileDecoration:
+    case CosmeticType.Sticker:
+      return ['url', 'animated'];
+    case CosmeticType.ContentDecoration:
+    case CosmeticType.ProfileBackground:
+    case CosmeticType.SidebarBackground:
+      return ['url'];
+    case CosmeticType.CardDecoration:
+      return ['glow'];
+    default:
+      return [];
+  }
+};
+
+const newCosmeticData = (
+  type: CosmeticType,
+  fields: CosmeticData,
+  slug: string
+): Record<string, unknown> => {
+  const { url, animated = false } = fields;
+  switch (type) {
+    case CosmeticType.Badge:
+    case CosmeticType.ProfileDecoration:
+      return { url, animated };
+    case CosmeticType.ContentDecoration:
+      return { url };
+    case CosmeticType.ProfileBackground:
+    case CosmeticType.SidebarBackground:
+      return { url, type: MediaType.image };
+    case CosmeticType.Sticker:
+      return { url, slug, animated };
+    case CosmeticType.CardDecoration:
+      return { glow: { ...DEFAULT_GLOW, ...(fields.glow as object | undefined) } };
+    // NamePlate gets `data: {}`: its styling is set afterwards in the cosmetic editor.
+    default:
+      return {};
+  }
+};
 
 /**
  * Inline cosmetic creator. Lets a moderator drop in an image and basic
@@ -117,16 +139,13 @@ const isImageBasedCosmeticType = (type: CosmeticType) =>
  */
 const NewCosmeticInlineCreator = ({ onCreated }: { onCreated: (cosmeticId: number) => void }) => {
   const { upsertCosmetic, upsertingCosmetic } = useMutateCosmeticShop();
-  const { uploadToCF, files: imageFiles, resetFiles } = useCFImageUpload();
 
   const [type, setType] = useState<CosmeticType>(CosmeticType.Badge);
   const [source, setSource] = useState<CosmeticSource>(CosmeticSource.Purchase);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [animated, setAnimated] = useState(false);
   const [slug, setSlug] = useState('');
-  const [imageId, setImageId] = useState<string | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [fields, setFields] = useState<CosmeticData>({});
 
   const features = useFeatureFlags();
   // Mirrors the server gate on upsertCosmetic.
@@ -134,49 +153,8 @@ const NewCosmeticInlineCreator = ({ onCreated }: { onCreated: (cosmeticId: numbe
     ? cosmeticTypeOptions
     : cosmeticTypeOptions.filter((o) => o.value !== CosmeticType.Sticker);
 
-  const requiresImage = isImageBasedCosmeticType(type);
-
-  const handleDrop = async (files: File[]) => {
-    const [file] = files;
-    if (!file) return;
-
-    const maxSize = constants.mediaUpload.maxImageFileSize;
-    if (file.size > maxSize) {
-      showErrorNotification({
-        title: 'File too large',
-        error: new Error(`File should not exceed ${formatBytes(maxSize)}`),
-      });
-      return;
-    }
-
-    // Client-side only, like every other cosmetic type — this catches the
-    // mistake, it doesn't guarantee the artwork.
-    if (type === CosmeticType.Sticker) {
-      const { checks, allRequiredPassed } = await validateCosmeticImage(file, type, maxSize);
-      if (!allRequiredPassed) {
-        showErrorNotification({
-          title: 'Artwork does not meet sticker requirements',
-          error: new Error(
-            checks
-              .filter((c) => !c.passed)
-              .map((c) => `${c.label}${c.detail ? ` (got ${c.detail})` : ''}`)
-              .join('; ')
-          ),
-        });
-        return;
-      }
-    }
-
-    const result = await uploadToCF(file);
-    setImageId(result.id);
-    setPreviewUrl(result.objectUrl ?? result.id);
-  };
-
-  const handleRemoveImage = () => {
-    setImageId(null);
-    setPreviewUrl(null);
-    resetFiles();
-  };
+  const keys = creatorDataKeys(type);
+  const data = newCosmeticData(type, fields, slug);
 
   const handleCreate = async () => {
     if (!name.trim()) {
@@ -187,7 +165,7 @@ const NewCosmeticInlineCreator = ({ onCreated }: { onCreated: (cosmeticId: numbe
       return;
     }
 
-    if (requiresImage && !imageId) {
+    if (keys.includes('url') && !fields.url) {
       showErrorNotification({
         title: 'Missing image',
         error: new Error('Upload an image for this cosmetic type'),
@@ -202,18 +180,6 @@ const NewCosmeticInlineCreator = ({ onCreated }: { onCreated: (cosmeticId: numbe
       });
       return;
     }
-
-    let data: Record<string, unknown> = {};
-    if (type === CosmeticType.Badge || type === CosmeticType.ProfileDecoration) {
-      data = { url: imageId, animated };
-    } else if (type === CosmeticType.ContentDecoration) {
-      data = { url: imageId };
-    } else if (type === CosmeticType.ProfileBackground) {
-      data = { url: imageId, type: MediaType.image };
-    } else if (type === CosmeticType.Sticker) {
-      data = { url: imageId, slug, animated };
-    }
-    // NamePlate gets `data: {}` — moderator can fill styling later via DB tools.
 
     try {
       const cosmetic = await upsertCosmetic({
@@ -234,9 +200,6 @@ const NewCosmeticInlineCreator = ({ onCreated }: { onCreated: (cosmeticId: numbe
       // notification surfaced by mutation hook
     }
   };
-
-  const imageFile = imageFiles[0];
-  const showLoading = imageFile && imageFile.progress < 100;
 
   return (
     <Paper withBorder p="md" radius="md">
@@ -295,83 +258,24 @@ const NewCosmeticInlineCreator = ({ onCreated }: { onCreated: (cosmeticId: numbe
           />
         )}
 
-        {requiresImage ? (
-          <div>
-            <Text fw={500} size="sm" mb={4}>
-              Image <span style={{ color: 'var(--mantine-color-red-6)' }}>*</span>
-            </Text>
-            {showLoading ? (
-              <Paper style={{ position: 'relative', width: '100%', height: 150 }} withBorder>
-                <LoadingOverlay visible />
-              </Paper>
-            ) : previewUrl ? (
-              <div style={{ position: 'relative', display: 'inline-block' }}>
-                <LegacyActionIcon
-                  size="sm"
-                  variant="filled"
-                  color="red"
-                  onClick={handleRemoveImage}
-                  className="absolute right-1 top-1 z-[1]"
-                >
-                  <IconTrash size={14} />
-                </LegacyActionIcon>
-                <Paper withBorder p="sm" radius="md">
-                  <EdgeMedia
-                    src={previewUrl}
-                    type={MediaType.image}
-                    width={120}
-                    style={{ width: 120, height: 120, objectFit: 'contain' }}
-                    anim
-                  />
-                </Paper>
-              </div>
-            ) : (
-              <Dropzone
-                accept={IMAGE_MIME_TYPE}
-                onDrop={handleDrop}
-                maxFiles={1}
-                style={{ maxWidth: 400 }}
-              >
-                <Dropzone.Accept>
-                  <Group justify="center" gap="xs">
-                    <IconUpload size={32} stroke={1.5} className="text-blue-6 dark:text-blue-4" />
-                    <Text c="dimmed">Drop image here</Text>
-                  </Group>
-                </Dropzone.Accept>
-                <Dropzone.Reject>
-                  <Group justify="center" gap="xs">
-                    <IconX size={32} stroke={1.5} className="text-red-6 dark:text-red-4" />
-                    <Text>File not accepted</Text>
-                  </Group>
-                </Dropzone.Reject>
-                <Dropzone.Idle>
-                  <Group justify="center" gap="xs" p="sm">
-                    <IconPhoto size={32} stroke={1.5} />
-                    <Text c="dimmed">Drop image here or click to browse</Text>
-                  </Group>
-                </Dropzone.Idle>
-              </Dropzone>
-            )}
-          </div>
+        {keys.length ? (
+          <CosmeticDataFields
+            type={type}
+            keys={keys}
+            value={fields}
+            onChange={setFields}
+            removableImage
+          />
         ) : (
           <Text size="sm" c="dimmed">
-            Name plates do not have an image — additional styling fields can be added later via the
-            existing cosmetics tools.
+            Name plates have no image. Set their style in the cosmetic editor once created.
           </Text>
         )}
 
-        {(type === CosmeticType.Badge ||
-          type === CosmeticType.ProfileDecoration ||
-          type === CosmeticType.Sticker) && (
-          <Switch
-            label="Animated"
-            description={
-              type === CosmeticType.Sticker
-                ? 'Toggle on for animated WebP sources. Animated PNG is accepted but its frame count and rate are not checked.'
-                : 'Toggle on for animated GIF/APNG sources'
-            }
-            checked={animated}
-            onChange={(e) => setAnimated(e.currentTarget.checked)}
+        {type === CosmeticType.CardDecoration && (
+          <CosmeticSample
+            cosmetic={{ id: 0, name, type, data: data as { glow: CardGlow } }}
+            size="md"
           />
         )}
 
@@ -565,15 +469,7 @@ export const CosmeticShopItemUpsertForm = ({ shopItem, onSuccess, onCancel }: Pr
             description="This description will be shown in the shop"
             label="Content"
             editorSize="xl"
-            includeControls={[
-              'heading',
-              'formatting',
-              'list',
-              'link',
-              'media',
-              'colors',
-              'blurb',
-            ]}
+            includeControls={['heading', 'formatting', 'list', 'link', 'media', 'colors', 'blurb']}
             withAsterisk
             stickyToolbar
           />

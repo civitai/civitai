@@ -6,7 +6,7 @@ import type * as TrpcMod from '~/utils/trpc';
 
 /**
  * W13 P3b — the off-site listing REPORT modal. Browser-mode surface test
- * (report-only in Tekton): the modal renders the 6 schema reasons + submits the
+ * (`Component tests` in CI): the modal renders the 6 schema reasons + submits the
  * picked reason via `appListings.reportListing`.
  *
  * 🔴 THIS FILE USED TO DRIVE `ReportListingButton`, a self-contained button that
@@ -44,10 +44,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   },
 }));
 
-vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 42, username: 'viewer' }),
-}));
-
 vi.mock('~/utils/notifications', () => ({
   showSuccessNotification: vi.fn(),
   showErrorNotification: vi.fn(),
@@ -63,7 +59,8 @@ beforeEach(() => {
 /** The modal renders no trigger — the caller owns `opened`. Mount it open. */
 function renderOpenModal() {
   renderWithProviders(
-    <ReportListingModal appListingId="apl_target" opened onClose={() => undefined} />
+    <ReportListingModal appListingId="apl_target" opened onClose={() => undefined} />,
+    { user: { id: 42, username: 'viewer' } }
   );
 }
 

@@ -172,11 +172,19 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
   },
   'src/pages/api/v1/blocks/gated-images.ts': {
     exposure: 'READ_VIEWER_SCOPED',
-    why: 'The per-viewer gated image read — the REST twin of GET_IMAGES_BY_IDS. It shares "no requiredScope" with images.ts and nothing else, and the difference is the corpus: not the public catalog but the rows carrying metadata.blockPublishedAppId = THIS token’s appId, i.e. the calling app’s OWN published outputs. What it returns per id is then decided against the VERIFIED subject — their maxBrowsingLevel ceiling, their blocked-users / blocked-tags sets, and the one owner branch that shows an author their own not-yet-rated image — so it is viewer-scoped twice over. It is also the only route on this surface that MINTS A MODERATED EDGE URL for bytes the caller cannot otherwise reach: the raw storage key never leaves the server, so a `visible` entry hands out a url nothing else could construct. A suspended app left reachable here would keep serving its users’ generated images — including, on the owner path, unrated ones no scan has cleared — after the takedown, which is exactly the retained reach a suspension exists to end. Anon is refused inside the shared body (parseSubjectUserId → UNAUTHORIZED), so nothing here is reachable without a signed-in subject.',
+    why: 'The per-viewer gated image read — the REST twin of GET_IMAGES_BY_IDS. It shares "no requiredScope" with images.ts and nothing else, and the difference is the corpus: not the public catalog but the bare rows carrying metadata.blockPublishedAppId or metadata.blockSharedUploadAppId = THIS token’s appId, i.e. the calling app’s OWN published outputs and the viewer uploads it opted in to share (those only once scanned and SFW). What it returns per id is then decided against the VERIFIED subject — their maxBrowsingLevel ceiling, their blocked-users / blocked-tags sets, and the one owner branch that shows an author their own not-yet-rated image — so it is viewer-scoped twice over. It is also the only route on this surface that MINTS A MODERATED EDGE URL for bytes the caller cannot otherwise reach: the raw storage key never leaves the server, so a `visible` entry hands out a url nothing else could construct. A suspended app left reachable here would keep serving its users’ generated images — including, on the owner path, unrated ones no scan has cleared — after the takedown, which is exactly the retained reach a suspension exists to end. Anon is refused inside the shared body (parseSubjectUserId → UNAUTHORIZED), so nothing here is reachable without a signed-in subject.',
+  },
+  'src/pages/api/v1/blocks/workflow-media.ts': {
+    exposure: 'READ_VIEWER_SCOPED',
+    why: 'The REST twin of GET_WORKFLOW_MEDIA: stored workflow media refs become media URLs judged for the VERIFIED subject (their browsing level, privateGen ownership), and a ref opens only for the appBlockId that stored it. Each visible entry hands out a ticket URL for bytes the caller cannot otherwise reach, so a suspended app left reachable here would keep serving its users generated clips. Anon is refused inside the shared body.',
   },
   'src/pages/api/v1/blocks/generation-resources.ts': {
     exposure: 'READ_PUBLIC',
     why: 'Public, maturity-clamped resource data. Thinnest gate of the set: no requiredScope, so no scope check and no context binding either.',
+  },
+  'src/pages/api/v1/blocks/generation-samplers.ts': {
+    exposure: 'READ_PUBLIC',
+    why: 'The generator’s per-family sampler options, derived from the generation graph: static configuration that is identical for every caller. No requiredScope, no catalog content (so no maturity clamp to apply), nothing viewer-scoped, nothing written.',
   },
   'src/pages/api/v1/blocks/images.ts': {
     exposure: 'READ_PUBLIC',
@@ -189,6 +197,10 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
   'src/pages/api/v1/blocks/models.ts': {
     exposure: 'READ_PUBLIC',
     why: 'The public, maturity-clamped model catalog. No requiredScope.',
+  },
+  'src/pages/api/v1/blocks/resource-intent.ts': {
+    exposure: 'READ_PUBLIC',
+    why: 'Jev resource-intent suggestions: public, maturity-clamped resource data projected through projectSafeGenerationResource — no requiredScope, nothing viewer-scoped, nothing written. It costs vendor LLM spend per call (the reason it keeps the default fail-closed 503 on an approval-lookup failure, unlike its READ_PUBLIC siblings), but the RESPONSE discloses only what the catalog routes disclose.',
   },
   'src/pages/api/v1/blocks/shared-storage/append.ts': {
     exposure: 'WRITE',
@@ -234,6 +246,14 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
     exposure: 'WRITE',
     why: 'DELETEs the viewer’s own shared_kv row, cascading away its votes, counter and reports. The most destructive route on the whole shared surface: what it removes cannot be reconstructed from anything left behind, so a suspended app left reachable here could erase a user’s published history in a loop. ALREADY refused before this gate, incidentally, for the same delegation reason as increment.ts.',
   },
+  'src/pages/api/v1/blocks/storage/[[...path]].ts': {
+    exposure: 'WRITE',
+    why: 'The document store, every operation behind one catch-all: it reads the viewer’s PRIVATE documents, reads and writes the app’s SHARED documents (public within the app, attributed to the viewer), sets marks and counters other users see, and files reports. A suspended app left reachable here could keep reading a signed-in user’s stored data, keep publishing under their name and keep moving public tallies after the takedown. ALREADY refused before this gate as well, by delegation: its resolver (apps/doc-store-access.ts) takes the strict approval read (resolveStrictAppBlockApproval) and gives an app that is not approved no storage at all.',
+  },
+  'src/pages/api/v1/blocks/moderation/reports.ts': {
+    exposure: 'WRITE',
+    why: 'Files the viewer’s moderation report on one of the app’s shared documents (a report row the moderator queue reads), attributed to that signed-in user. A suspended app left reachable here could keep filing reports in a viewer’s name and keep pushing documents into the moderators’ queue after the takedown. ALREADY refused before this gate as well, by delegation: it resolves the same storage access as the storage route (apps/doc-store-access.ts), which gives an app that is not approved no storage at all.',
+  },
   'src/pages/api/v1/blocks/user-checkpoint/set.ts': {
     exposure: 'WRITE',
     why: 'Upserts the VIEWER’s own checkpoint override into block_user_settings, keyed on (block_instance_id, user_id) — and that row is not inert configuration, it is the FIRST link in the precedence chain resolveBlockCheckpoint walks on every subsequent generation, ahead of the publisher’s own default. A suspended app left reachable here could therefore keep steering which Checkpoint a signed-in viewer’s generations anchor to, silently and durably: the override outlives the session and outlives the takedown, and the viewer has no reason to suspect the model they are generating against is not the one the publisher configured. It spends no Buzz and no storage quota — the write is a single bounded upsert on an already-resolved install — so it is not SPEND, but it is the one write on this surface whose effect lands on FUTURE spending rather than on present state. Neither half of the key is a request parameter: both come from the verified JWT, which is what keeps an override from leaking across installs or across viewers.',
@@ -242,9 +262,25 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
     exposure: 'READ_VIEWER_SCOPED',
     why: 'Lists the DIGITAL GOODS the viewer owns from THIS app — the goodId, the manifest-sourced payload and the grant time of every entitlement the app has sold them. Scoped to claims.appBlockId in the query, so it discloses nothing about what the viewer bought elsewhere, which is why it is not a broader read; but a suspended app left reachable here keeps reading a signed-in user’s purchase history with this app after the takedown, and the payload is whatever that app chose to put on the entitlement.',
   },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    exposure: 'WRITE',
+    why: 'Keeps one finished output of the viewer’s own workflow as a private generation source in their library, for a delegate agent token only. A suspended app left reachable here would keep writing images into a signed-in user’s account from generations it started before the takedown.',
+  },
   'src/pages/api/v1/blocks/goods/purchase.ts': {
     exposure: 'SPEND',
     why: 'Debits the viewer’s Buzz for a manifest-declared good and pays the app owner 70% immediately. The third SPEND route this table carries, and the only one whose counterparty is the app’s own owner: a suspended app left reachable here would keep selling its catalog to signed-in users and keep paying its own owner out of their balances, which is precisely the revenue a takedown exists to stop. The charge is bounded per purchase and per viewer per day, but neither bound is a substitute for refusing a suspended app.',
+  },
+  'src/pages/api/v1/blocks/sub-listings/upsert.ts': {
+    exposure: 'WRITE',
+    why: 'Publishes or edits the viewer’s own app item as an App Store card. The card is public, so a suspended app left reachable here could keep putting new store entries — titles, taglines and images under its users’ names — in front of every store visitor after the takedown. Moderator approval bounds what appears, but refusing a suspended app is the gate.',
+  },
+  'src/pages/api/v1/blocks/sub-listings/withdraw.ts': {
+    exposure: 'WRITE',
+    why: 'Takes the viewer’s own store item out of the App Store. Bounded to the caller’s own rows, but a suspended app left reachable here could still pull its users’ approved cards in a loop, and an approved card cannot come back without another moderator review.',
+  },
+  'src/pages/api/v1/blocks/sub-listings/mine.ts': {
+    exposure: 'READ_VIEWER_SCOPED',
+    why: 'Lists the viewer’s own store items for this app with their review status and any moderator reason. Scoped to the calling app and the token subject, but the reasons are moderator-written text about that user, which a suspended app should not keep reading.',
   },
   'src/pages/api/v1/blocks/tip-allowance.ts': {
     exposure: 'READ_VIEWER_SCOPED',
@@ -280,7 +316,7 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
   },
   'src/pages/api/v1/models/[id].ts': {
     exposure: 'READ_PUBLIC',
-    why: 'Dual-auth. With no block JWT this is a plain PublicEndpoint, so the body a block receives here is byte-for-byte what an unauthenticated caller can already fetch: refusing it removes NO exposure. It inherits the gate to keep one rule in one place.',
+    why: 'Dual-auth. With no block JWT this is a plain PublicEndpoint, and with one the request is forwarded to the Go feed service exactly as an anonymous one (its Node implementation is deleted), so the body a block receives here is never more than what an unauthenticated caller can already fetch: refusing it removes NO exposure. It inherits the gate to keep one rule in one place.',
   },
 };
 
@@ -329,6 +365,8 @@ function mustFailClosedRoutes(): string[] {
 const LOOKUP_FAILURE_SERVE_RATIONALE: Record<string, string> = {
   'src/pages/api/v1/blocks/generation-resources.ts':
     'Public, maturity-clamped resource data; no requiredScope, nothing viewer-scoped, nothing written. The clamp rides the token’s own signed claim, not the approval row.',
+  'src/pages/api/v1/blocks/generation-samplers.ts':
+    'Static generator configuration, identical for every caller; no requiredScope, nothing viewer-scoped, nothing written. A suspended app reaching it learns the sampler names the public generator page already shows.',
   'src/pages/api/v1/blocks/images.ts':
     'Public, maturity-clamped image catalog; no requiredScope, nothing viewer-scoped, nothing written.',
   'src/pages/api/v1/blocks/models.ts':
@@ -336,7 +374,7 @@ const LOOKUP_FAILURE_SERVE_RATIONALE: Record<string, string> = {
   'src/pages/api/v1/blocks/tools.ts':
     'GET is a static in-process registry; POST is a catalog search on the same clamped path models.ts serves. No requiredScope, nothing viewer-scoped, nothing written.',
   'src/pages/api/v1/models/[id].ts':
-    'Dual-auth: the block-JWT branch differs from the anonymous one only in skipping the origin cache — same builder, same arguments, same body. An unauthenticated caller already gets this at 200, so refusing it on a replica blip removes NO exposure and costs a 503.',
+    'Dual-auth: the block-JWT branch is forwarded to the Go feed service exactly as the anonymous one (its Node implementation is deleted), so it answers nothing an unauthenticated caller does not already get at 200. Refusing it on a replica blip removes NO exposure and costs a 503.',
 };
 
 /**
@@ -355,6 +393,8 @@ const LOOKUP_FAILURE_SERVE_RATIONALE: Record<string, string> = {
 const DELIBERATELY_UNWRAPPED: Record<string, string> = {
   'src/pages/api/v1/me.ts':
     'NOT a block route. AuthedEndpoint (session cookie / API key / OAuth token). Wrapping it would dead-code the block path — the inner session check 401s before block claims do anything — so blocks use the dedicated /api/v1/blocks/me, which IS wrapped. Nothing here reads a block token, so there is no app to approve.',
+  'src/pages/api/internal/blocks/storage/[[...path]].ts':
+    'WRAPPED, one module away. The document store’s internal route (app-data-go’s forwarded writes) is the public storage route’s exact chain, withBlockScope included with the same options, behind a caller signature that must run BEFORE the middleware; so the chain is built in src/server/services/apps/doc-store-internal-route.ts and the page re-exports it. The entries into that chain are pinned there by doc-store-internal-route.test.ts, which fails if the set grows or shrinks.',
 };
 
 /** The file extensions Next.js dispatches as an API page. */
@@ -1328,12 +1368,15 @@ describe('no unguarded block-REST token verification', () => {
     // The per-viewer gated image read. It sits NEXT TO images.ts in the route
     // tree and on the opposite side of this line from it, which is the pairing
     // worth noticing: images.ts is READ_PUBLIC and opts out, this one may not.
-    // The corpus is the calling app's OWN published rows rather than the public
+    // The corpus is the calling app's OWN published and shared-upload rows rather than the public
     // catalog, every verdict is computed against the verified subject, and a
     // `visible` entry hands out a minted edge url for bytes that are otherwise
     // unreachable — so a suspended app left serving it keeps delivering its
     // users' generated images after the takedown.
     'src/pages/api/v1/blocks/gated-images.ts',
+    // Its media sibling: stored workflow media refs become viewer-bound media
+    // URLs, so a suspended app left serving it keeps delivering generated clips.
+    'src/pages/api/v1/blocks/workflow-media.ts',
     // The DIGITAL GOODS pair. `goods/purchase.ts` is the third SPEND route this
     // table has ever carried and `entitlements.ts` reads the viewer's purchase
     // history with the app. Neither may opt out: a suspended app reaching the
@@ -1341,7 +1384,11 @@ describe('no unguarded block-REST token verification', () => {
     // reaching the second keeps reading what it sold them.
     'src/pages/api/v1/blocks/entitlements.ts',
     'src/pages/api/v1/blocks/goods/purchase.ts',
+    // A delegate agent keeping a finished output in the viewer's library: WRITE.
+    'src/pages/api/v1/blocks/generation-sources/persist.ts',
     'src/pages/api/v1/blocks/me.ts',
+    // The report moderation API: files a report in the viewer's name.
+    'src/pages/api/v1/blocks/moderation/reports.ts',
     'src/pages/api/v1/blocks/shared-storage/append.ts',
     'src/pages/api/v1/blocks/shared-storage/counts.ts',
     'src/pages/api/v1/blocks/shared-storage/increment.ts',
@@ -1353,6 +1400,12 @@ describe('no unguarded block-REST token verification', () => {
     'src/pages/api/v1/blocks/shared-storage/update.ts',
     'src/pages/api/v1/blocks/shared-storage/vote.ts',
     'src/pages/api/v1/blocks/shared-storage/withdraw.ts',
+    // The document store: viewers' private documents, shared writes, marks and reports.
+    'src/pages/api/v1/blocks/storage/[[...path]].ts',
+    // App Store items: two writes of public store cards and the author's own status read.
+    'src/pages/api/v1/blocks/sub-listings/mine.ts',
+    'src/pages/api/v1/blocks/sub-listings/upsert.ts',
+    'src/pages/api/v1/blocks/sub-listings/withdraw.ts',
     'src/pages/api/v1/blocks/tip-allowance.ts',
     'src/pages/api/v1/blocks/tip.ts',
     // The per-viewer checkpoint override write. WRITE, so it may not opt out: a
@@ -1519,12 +1572,12 @@ const BACKING_ROW_SCAN_ROOTS = ['src/server', 'src/pages'];
 const BACKING_ROW_LOOKUP_RE = /\bappId_blockId\b/;
 
 const BACKING_ROW_LOOKUP_LEDGER: Record<string, string> = {
+  // ⚠️ `app-storage.service.ts` and `apps-shared.router.ts` USED TO HAVE THEIR OWN ENTRIES, one
+  // per strict row read. Both reads now go through `resolveStrictAppBlockApproval` in the entry
+  // below (via `resolveBlockToken`'s `strict` policies), so neither file names the unique any
+  // more and the derivation dropped them. Their rationales moved into that entry, not away.
   'src/server/services/blocks/block-approval.service.ts':
-    'THE PREDICATE. The one place the row is resolved from token claims and compared against `approved`. Both halves of the runtime — withBlockScope (REST) and assertAppBlockApproved (the tRPC bridge) — resolve their verdict here. Its exemptions are THREE named cases, not the bare `dev` claim (clawgate #571): a signed reviewRunForReal review token, a synthetic id with no backing row, and the owner-dev-tunnel case re-derived from the row owner plus an ACTIVE tunnel. A new approval check belongs in this file or calling it, not beside it.',
-  'src/server/services/apps/app-storage.service.ts':
-    'resolveStorageContext — per-user KV. Reads the row and refuses a non-approved one itself, and is STRICTER than the predicate: it exempts ONLY reviewRunForReal, because per-user KV must resolve to a real Postgres schema and a plain dev token names none. Since clawgate #571 the predicate answers reviewRunForReal first too, so the two now agree about the review sandbox and differ by exactly the owner-dev-tunnel case — correctly, since a suspended app being debugged in its owner tunnel has a page to render but no per-user KV schema to write. Folding this into the predicate would widen an exemption it deliberately does not have. (This lived in `routers/apps.router.ts` until the `/api/v1/blocks/app-storage/*` REST twins landed; it moved so a route module could import the implementation without module-evaluating `appsRouter`. Same function, same single call site, new file.)',
-  'src/server/routers/apps-shared.router.ts':
-    'resolveSharedContext — shared, app-global KV. Same shape, exempts NOTHING: shared storage is cross-user state and run-for-real never grants apps:storage:shared:* at all, so there is no case to exempt. Stricter than both the predicate and resolveStorageContext, for a reason about its target rather than about approval.',
+    "TWO READS, ONE FILE. (1) THE PREDICATE, `resolveAppBlockApprovalVerdict`: the row resolved from token claims and compared against `approved` for both halves of the runtime — withBlockScope (REST) and the `bridge` policy of resolveBlockToken (the tRPC bridge). Its exemptions are named cases, not the bare `dev` claim (clawgate #571): a signed reviewRunForReal review token, a private run (the privateRun + audience pair), a synthetic id with no backing row, and the owner-dev-tunnel case re-derived from the row owner plus an ACTIVE tunnel. (2) THE STRICT READ, `resolveStrictAppBlockApproval`: row must exist and be approved, NO exemption, and it also selects `id` (the storage quota key). Called today from resolveBlockToken's `strict` and `strict+reviewPreview` policies, i.e. by the two legacy storage resolvers (which policy each caller passes is pinned below), and directly by the document store's resolver apps/doc-store-access.ts, which answers a reviewRunForReal token before it and exempts nothing else (who calls this function is not pinned). resolveSharedContext (shared, app-global KV) takes `strict` and exempts NOTHING: shared storage is cross-user state and run-for-real never grants apps:storage:shared:* at all. resolveStorageContext (per-user KV) takes `strict+reviewPreview`, which answers a reviewRunForReal token before this read and exempts nothing else — per-user KV must resolve to a real Postgres schema and a plain dev token names none, so it differs from the predicate by the private-run, owner-dev-tunnel and no-backing-row cases. Folding (2) into (1) would widen an exemption storage deliberately does not have. A new approval check belongs in this file or calling it, not beside it.",
   'src/pages/api/v1/developer/block-manifests.ts':
     'NOT an approval check. The developer manifest-upload path, keyed on an authenticated appId rather than on token claims: it reads the existing row to refuse server-controlled trustTier/renderMode changes, then upserts on the same unique. It gates on trust tier, never on status.',
 };
@@ -1607,6 +1660,75 @@ describe('the approval predicate is not open-coded a second time', () => {
     ).toEqual(Object.keys(BACKING_ROW_LOOKUP_LEDGER).sort());
   });
 
+  /**
+   * 🔴 WHICH APPROVAL POLICY EACH `resolveBlockToken` CALLER PASSES — the half of the backing-row
+   * ledger the consolidation moved out of reach of the derivation above.
+   *
+   * Before the three tRPC resolvers shared `resolveBlockToken`, each storage resolver named the
+   * `appId_blockId` unique itself, so switching one of them onto the lenient shared predicate
+   * deleted its lookup and the ledger above went red on SHRINK. Both strict reads now live in
+   * `block-approval.service.ts`, and a storage caller changes policy by editing one option value,
+   * which no file-level derivation can see. So the option is pinned per caller, in both
+   * directions (the caller set is derived), and the predicate module's two reads are counted.
+   */
+  const APPROVAL_POLICY_BY_CALLER: Record<string, string> = {
+    'src/server/routers/apps-shared.router.ts': 'strict',
+    'src/server/services/apps/app-storage.service.ts': 'strict+reviewPreview',
+    'src/server/services/blocks/block-bridge-auth.service.ts': 'bridge',
+  };
+
+  /** Every `approval:` option value in a CODE position, in source order. */
+  function approvalOptions(rel: string): string[] {
+    return [
+      ...codeWithLiterals(read(rel), rel).matchAll(/\bapproval:\s*\u0000([^\u0000]*)\u0000/g),
+    ].map((m) => m[1]);
+  }
+
+  it('pins the approval policy each resolveBlockToken caller passes', () => {
+    // Walks `src` whole, through the same derivation as the consent seams below — not the
+    // backing-row roots, a bound that would leave a caller under `src/shared` unpinned.
+    // `verifyTokenCallers` skips the REST middleware as the DEFINER of `verifyBlockToken`; that
+    // exclusion is about the OTHER function, so the file is added back here.
+    const callers = [...verifyTokenCallers(), 'src/server/middleware/block-scope.middleware.ts']
+      .filter((rel) => RESOLVER_CALL_RE.test(stripNonCode(read(rel))))
+      .sort();
+    // Positive control: the walk finds the callers at all.
+    expect(callers.length).toBeGreaterThan(2);
+    expect(
+      callers,
+      'the set of resolveBlockToken callers changed — ledger the new one with the approval ' +
+        'policy it passes, and say why that policy is right for its target'
+    ).toEqual(Object.keys(APPROVAL_POLICY_BY_CALLER).sort());
+    for (const [rel, policy] of Object.entries(APPROVAL_POLICY_BY_CALLER)) {
+      expect(
+        approvalOptions(rel),
+        `${rel} must pass approval: '${policy}' — and only that. The storage resolvers' strict ` +
+          'policies are deliberate (see BACKING_ROW_LOOKUP_LEDGER); moving one onto the shared ' +
+          'predicate widens its exemptions and is a decision, not a refactor.'
+      ).toEqual([policy]);
+    }
+    // Discrimination: the matcher reads a code-position value and ignores a comment.
+    expect(
+      [
+        ...codeWithLiterals("f({ approval: 'strict' }); // approval: 'bridge'").matchAll(
+          /\bapproval:\s*\u0000([^\u0000]*)\u0000/g
+        ),
+      ].map((m) => m[1])
+    ).toEqual(['strict']);
+  });
+
+  it('the predicate module resolves the backing row in exactly TWO reads', () => {
+    // The shared predicate and the strict read. Folding one into the other — or adding a third —
+    // leaves the FILE-level ledger above green, so the reads are counted here.
+    const lines = codeWithLiterals(
+      read('src/server/services/blocks/block-approval.service.ts'),
+      'src/server/services/blocks/block-approval.service.ts'
+    )
+      .split('\n')
+      .filter((line) => BACKING_ROW_LOOKUP_RE.test(line));
+    expect(lines).toHaveLength(2);
+  });
+
   it('every ledger entry says what the site does with the row', () => {
     const thin = Object.entries(BACKING_ROW_LOOKUP_LEDGER)
       .filter(([, why]) => why.trim().length < 40)
@@ -1640,5 +1762,291 @@ describe('the approval predicate is not open-coded a second time', () => {
     expect(BACKING_ROW_LOOKUP_LEDGER).not.toHaveProperty(
       'src/server/services/blocks/block-bridge-auth.service.ts'
     );
+  });
+
+  /**
+   * 🔴 WHICH TOKEN SEAMS APPLY PER-SCOPE CONSENT REVOCATIONS — a growth/shrink ledger, because
+   * the enforcement is a STRIP and a strip is invisible where it is absent.
+   *
+   * FOUR seams verify a block token: the REST middleware calls `verifyBlockToken` directly; the
+   * tRPC bridge reaches it through `resolveBlockToken` with `consent: 'strip'`, and the two
+   * storage resolvers through `resolveBlockToken` with `consent: 'exempt-only'`. Two of them apply revocations
+   * (`consent-revocation.service`'s `applyRevocations`); two do not, and that is safe ONLY
+   * because each of those authorizes exclusively `apps:storage:*` / `apps:storage:shared:*`,
+   * every one of which is in `CONSENT_EXEMPT_SCOPES` — so no marker can ever name a scope they
+   * check. Nothing asserted that property, which means a gated scope added to the storage family
+   * would be silently unenforced on those two paths. This is that assertion.
+   *
+   * ⚠️ Until the three tRPC resolvers were consolidated onto `resolveBlockToken`, all four seams
+   * called `verifyBlockToken` themselves, and the "applies revocations" half was a property of
+   * each FILE. The strip now lives in the shared resolver, so for a seam that goes through it the
+   * property is the `consent` option it passes, and that is what the arm below reads.
+   *
+   * 🔴 IT FAILS IN BOTH DIRECTIONS **BECAUSE IT DERIVES THE CALLER SET**, and the first version did
+   * not. That version asserted a growth property it could not observe: every `walk()` in this file
+   * targets `src/pages/api`, while all four real `verifyBlockToken` call sites of the time lived
+   * under `src/server/**` — so a fifth caller was invisible and the "fails on growth" sentence was
+   * false. Same description-wider-than-body defect this commit fixed twice elsewhere, reproduced
+   * inside its own new guard. The callers are now enumerated from **`src`**, whole.
+   *
+   * ⚠️ IT WAS `src/server` + `src/pages`, WHICH IS A BOUND NOTHING JUSTIFIED. No caller lives
+   * outside those two today, but the guard's whole claim is "a FIFTH caller is loud", and a caller
+   * added under `src/shared`, `src/utils` or `src/libs` would have been exactly as invisible as
+   * the `src/server` ones were to the version before it. Walking one root instead of two costs
+   * nothing — 2,012 files become 4,503, an 8 ms walk and a 29 ms read — and removes the residual.
+   *
+   * ⚠️ AND THE ENUMERATION HERE USED TO BE WRONG, in the commit whose stated purpose included
+   * correcting three un-derived counts. It claimed "the only other mentions of the name anywhere
+   * in `src` are comments in `src/env/server-schema.ts` and
+   * `src/shared/constants/block-scope.constants.ts`". Re-derived by round-5 review: **13**
+   * non-test files under `src` mention the name, **5** match the raw call-shape regex, and **3**
+   * survive `stripNonCode` as real callers. Of the files the widening newly brought into scope,
+   * exactly one matches the raw regex — `block-scope.constants.ts`, twice, both inside a
+   * block comment that `stripNonCode` removes. The argument never depended on the enumeration; the
+   * number is the part that rots, so read the derivation rather than this sentence.
+   */
+  const CONSENT_STRIP_SEAMS: Record<string, string> = {
+    'src/server/middleware/block-scope.middleware.ts':
+      "REST. Refuses with `code: consent_revoked` when the route's own requiredScope is revoked, " +
+      'and strips every other revoked scope so in-handler sub-checks — which is how ' +
+      '`collections:read:private` is gated — honour the revoke too.',
+    'src/server/services/blocks/block-bridge-auth.service.ts':
+      'tRPC bridge. Strips, so all of its procedures honour the revoke through their own ' +
+      '`claims.scopes.includes(...)` gates. This is the only path that authorizes ' +
+      '`posts:write:self`.',
+  };
+
+  /** The seams that verify a token but apply NO revocations, with the property that makes it safe. */
+  const EXEMPT_ONLY_SEAMS: Record<string, readonly string[]> = {
+    'src/server/routers/apps-shared.router.ts': [
+      'apps:storage:shared:read',
+      'apps:storage:shared:write',
+    ],
+    'src/server/services/apps/app-storage.service.ts': ['apps:storage:read', 'apps:storage:write'],
+  };
+
+  /**
+   * Every production file that VERIFIES a token — calls `verifyBlockToken` or `resolveBlockToken`
+   * (see `VERIFYING_CALL_RE`) — derived by walking `src` whole.
+   * `block-scope.middleware.ts` is excluded as the DEFINER — it exports the function, and its own
+   * call is the REST seam, which is ledgered by name. The exclusion is safe because both sides of
+   * the equality use the same constant, so a RENAME breaks the comparison loudly rather than
+   * quietly dropping a caller.
+   */
+  function verifyTokenCallers(): string[] {
+    /** Every `.ts`/`.tsx` under a repo-relative dir, excluding tests. Uses this file's own
+     *  `toPosix` so the keys compare on win32 as well. */
+    function tsFiles(relDir: string, out: string[] = []): string[] {
+      for (const entry of fs.readdirSync(path.join(REPO_ROOT, relDir), { withFileTypes: true })) {
+        const rel = toPosix(path.join(relDir, entry.name));
+        if (entry.isDirectory()) {
+          if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+          tsFiles(rel, out);
+          continue;
+        }
+        if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) out.push(rel);
+      }
+      return out;
+    }
+    const DEFINER = 'src/server/middleware/block-scope.middleware.ts';
+    return tsFiles('src')
+      .filter((rel) => rel !== DEFINER)
+      .filter((rel) => VERIFYING_CALL_RE.test(stripNonCode(read(rel))))
+      .sort();
+  }
+
+  /**
+   * A seam VERIFIES a token by calling `verifyBlockToken` directly, or by calling
+   * `resolveBlockToken` (`block-bridge-auth.service.ts`), the one tRPC-side resolver, which
+   * calls it once for all three tRPC resolvers. Until that consolidation each of the three
+   * called `verifyBlockToken` itself, so the derivation keyed on that name alone; keyed on it
+   * alone now, it would lose the two storage seams and the exempt-only arm below would assert
+   * nothing about them.
+   */
+  const VERIFYING_CALL_RE = /\b(?:verifyBlockToken|resolveBlockToken)\s*(?:<[^()]*>)?\s*\(/;
+
+  /**
+   * A call to the shared resolver. Explicit type arguments are tolerated between the name and
+   * the paren: the function is not generic, so `tsc` rejects that spelling, but a ledger that
+   * looked only for the bare call would not have seen it — and once did not.
+   */
+  const RESOLVER_CALL_RE = /\bresolveBlockToken\s*(?:<[^()]*>)?\s*\(/;
+
+  /** A `resolveBlockToken` options object naming this consent mode, in a CODE position. */
+  const consentOption = (rel: string, mode: 'strip' | 'exempt-only') =>
+    new RegExp(`\\bconsent:\\s*\\u0000${mode}\\u0000`).test(codeWithLiterals(read(rel), rel));
+
+  it('POSITIVE CONTROL: the token-verifying caller set (verifyBlockToken or resolveBlockToken) is derived and complete', () => {
+    const callers = verifyTokenCallers();
+    // A broken walk makes every equality below vacuous.
+    expect(callers.length).toBeGreaterThan(2);
+    // …and the widened derivation still SEES a direct caller, and still DISCRIMINATES: the
+    // regex matches a real call to either name and not a mention of either.
+    expect(callers).toContain('src/server/services/blocks/block-bridge-auth.service.ts');
+    expect(VERIFYING_CALL_RE.test('const r = await resolveBlockToken(t, o);')).toBe(true);
+    expect(VERIFYING_CALL_RE.test('const c = await verifyBlockToken(t);')).toBe(true);
+    expect(VERIFYING_CALL_RE.test('import { resolveBlockToken } from "x";')).toBe(false);
+    // The explicit-type-argument spelling is a call too, to both matchers.
+    const typed = "await resolveBlockToken<'bridge', 'exempt-only', false>(t, o);";
+    expect(VERIFYING_CALL_RE.test(stripNonCode(typed))).toBe(true);
+    expect(RESOLVER_CALL_RE.test(stripNonCode(typed))).toBe(true);
+    expect(RESOLVER_CALL_RE.test('import { resolveBlockToken } from "x";')).toBe(false);
+    // And it really is the union of the two ledgers — this is the GROWTH check the first version
+    // claimed and could not perform.
+    // The REST seam IS `block-scope.middleware.ts`, which is also the DEFINER and therefore
+    // excluded from the derivation — so compare against the ledgers minus that one key.
+    const DEFINER = 'src/server/middleware/block-scope.middleware.ts';
+    expect(callers).toEqual(
+      [...Object.keys(CONSENT_STRIP_SEAMS), ...Object.keys(EXEMPT_ONLY_SEAMS)]
+        .filter((k) => k !== DEFINER)
+        .sort()
+    );
+  });
+
+  it('every verifyBlockToken seam either applies revocations or authorizes only exempt scopes', async () => {
+    const { isConsentExemptScope } = await import('~/server/services/blocks/scope-grant.service');
+    const seams = [...Object.keys(CONSENT_STRIP_SEAMS), ...Object.keys(EXEMPT_ONLY_SEAMS)].sort();
+
+    // POSITIVE CONTROL on the enumeration itself: every ledgered seam must really verify a
+    // token, or this whole block is a claim about a list rather than the tree.
+    for (const rel of seams) {
+      expect(stripNonCode(read(rel)), `${rel} does not verify a block token`).toMatch(
+        VERIFYING_CALL_RE
+      );
+    }
+
+    for (const [rel, why] of Object.entries(CONSENT_STRIP_SEAMS)) {
+      expect(
+        stripNonCode(read(rel)),
+        `${rel} is ledgered as applying consent revocations (${why}) and does not call ` +
+          `applyRevocations. A strip that is absent is invisible: every scope the viewer ` +
+          `withdrew keeps working on that seam for the rest of the token's life.`
+      ).toMatch(/applyRevocations\s*\(/);
+      // A seam that goes through the shared resolver must also ASK it to strip: the resolver
+      // file contains `applyRevocations` whatever any one caller passes.
+      if (RESOLVER_CALL_RE.test(stripNonCode(read(rel)))) {
+        // …and ONLY strip: a second call in this file asking for `exempt-only` would be a seam
+        // that verifies without stripping, with no ledger entry of its own.
+        expect(
+          consentOption(rel, 'strip') && !consentOption(rel, 'exempt-only'),
+          `${rel} must pass consent: 'strip' to resolveBlockToken, and nothing else`
+        ).toBe(true);
+      }
+    }
+
+    for (const [rel, scopes] of Object.entries(EXEMPT_ONLY_SEAMS)) {
+      const code = stripNonCode(read(rel));
+      expect(code, `${rel} now applies revocations — move it to CONSENT_STRIP_SEAMS.`).not.toMatch(
+        /applyRevocations\s*\(/
+      );
+      // Since the consolidation the strip lives in the shared resolver, so "does not call
+      // applyRevocations" is true of these files whatever they ask for. What decides it now is
+      // the option they pass — and it must be exempt-only, never strip.
+      expect(
+        consentOption(rel, 'exempt-only') && !consentOption(rel, 'strip'),
+        `${rel} must pass consent: 'exempt-only' to resolveBlockToken, and nothing else`
+      ).toBe(true);
+      for (const scope of scopes) {
+        expect(
+          isConsentExemptScope(scope),
+          `${rel} authorizes "${scope}", which is NO LONGER consent-exempt. That seam applies ` +
+            `no revocations, so a viewer withdrawing it would be silently ignored there. Either ` +
+            `wire the strip in, or re-exempt the scope deliberately.`
+        ).toBe(true);
+      }
+      // …and the scopes it authorizes are still the ones ledgered here. Read the RAW source for
+      // this one: `stripNonCode` blanks string literals, so the scope names are gone from `code`.
+      const raw = read(rel);
+      for (const scope of scopes) {
+        expect(raw, `${rel} no longer authorizes "${scope}" — re-derive this ledger`).toContain(
+          scope
+        );
+      }
+    }
+  });
+
+  /**
+   * 🔴 THE ANY-TOKEN ROUTES READ NO SCOPES — DERIVED, NOT LISTED.
+   *
+   * The middleware skips the consent-marker read entirely when a route declares no
+   * `requiredScope`, on the ground that such a route exercises no scope and a marker can therefore
+   * neither refuse nor usefully strip. That holds only while those routes really do ignore
+   * `claims.scopes`; if one starts reading them, a viewer's revoke is silently unenforced there.
+   *
+   * ⚠️ THE FIRST VERSION HARDCODED FIVE PATHS AND THE POPULATION IS SIX — `generation-resources.ts`
+   * was missing. A hand-list ALONE is exactly what this file's own preamble forbids ("A
+   * RELATIONSHIP, NOT A COUNT … the KEY SET must equal the DERIVED set, in both directions"), and
+   * it is the shape that let the skip's soundness guard cover 5 of 6 while claiming the population.
+   * So the set is DERIVED from the same `blockScopedRoutes()` walk every other ledger here uses,
+   * and a seventh route is covered the day it is added.
+   *
+   * ⚠️ THE FIX THAT CLAIMED SIX SAID SEVEN. The commit adding this derivation asserted a population
+   * of seven by also counting `blocks/me.ts` — which declares `requiredScope: 'user:read:self'` and
+   * is therefore not in this population at all. Both the five and the seven were stated without
+   * being derived; that is why the ledger below exists.
+   */
+  function anyTokenRoutes(): string[] {
+    return blockScopedRoutes()
+      .filter((rel) => !/requiredScope\s*:/.test(stripNonCode(read(rel))))
+      .sort();
+  }
+
+  /**
+   * 🔴 THE LEDGER THE DERIVATION IS GRADED AGAINST — the idiom this file's preamble mandates, and
+   * the only control that fails when the derivation SHRINKS.
+   *
+   * `expect(routes.length).toBeGreaterThan(3)` was measured too loose to be worth keeping: with a
+   * derived population of six, a walk that silently lost 2 of 6 still passed, which is a WEAKER
+   * property than the hand-list defect it replaced (missing 1 of 6). Established by mutating
+   * `stripNonCode` to the identity function — the population collapsed from 6 to 3 and the control
+   * failed by exactly one. The companion `toBeLessThan(blockScopedRoutes().length)` was free: that
+   * side is 35.
+   *
+   * Set equality in BOTH directions is what makes a lost route and a new route each loud. Adding a
+   * route here is a deliberate act: it asserts the route reads no `claims.scopes`, which the arm
+   * below then verifies mechanically.
+   */
+  const ANY_TOKEN_ROUTES = [
+    'src/pages/api/v1/blocks/gated-images.ts',
+    'src/pages/api/v1/blocks/generation-resources.ts',
+    'src/pages/api/v1/blocks/generation-samplers.ts',
+    'src/pages/api/v1/blocks/images.ts',
+    'src/pages/api/v1/blocks/models.ts',
+    'src/pages/api/v1/blocks/resource-intent.ts',
+    'src/pages/api/v1/blocks/tools.ts',
+    'src/pages/api/v1/blocks/user-checkpoint/set.ts',
+    'src/pages/api/v1/blocks/workflow-media.ts',
+  ];
+
+  it('POSITIVE CONTROL: the any-token population is derived and equals its ledger', () => {
+    const routes = anyTokenRoutes();
+    // Non-vacuous first: an empty derivation makes the soundness arm below assert nothing.
+    expect(routes.length).toBeGreaterThan(3);
+    // …and it is a strict subset of the wrapped routes, i.e. the filter really filtered.
+    expect(routes.length).toBeLessThan(blockScopedRoutes().length);
+    // 🔴 BOTH DIRECTIONS. A route that STOPS being any-token (it gained a `requiredScope`) and a
+    // route that STARTS being one (a new catalog route) are both findings: the first means this
+    // ledger over-claims, the second means the middleware's marker skip just widened without
+    // anyone checking the new route ignores `claims.scopes`.
+    expect(
+      routes,
+      'the derived any-token population no longer matches its ledger. A route ADDED here must be ' +
+        'confirmed to read no claims.scopes (the arm below does that); a route REMOVED here now ' +
+        'declares a requiredScope and is consulted normally — update the list either way. A ' +
+        'SHRINKING derivation is the dangerous direction: it silently reduces what the soundness ' +
+        'arm covers, which is how a list of five stood in for a population of six.'
+    ).toEqual([...ANY_TOKEN_ROUTES].sort());
+  });
+
+  it('every any-token route reads no scopes, so the marker skip is sound', () => {
+    for (const rel of anyTokenRoutes()) {
+      const code = stripNonCode(read(rel));
+      expect(
+        code,
+        `${rel} declares no requiredScope, so the consent-marker read is SKIPPED for it — but it ` +
+          `reads claims.scopes, which means a viewer's revoke is silently unenforced there. ` +
+          `Either give the route a requiredScope, or stop reading scopes in it.`
+      ).not.toMatch(/\bscopes\b/);
+    }
   });
 });

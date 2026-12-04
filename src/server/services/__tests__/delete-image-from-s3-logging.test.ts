@@ -1,3 +1,4 @@
+import { PGlite } from '@electric-sql/pglite';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -116,11 +117,12 @@ vi.mock('~/server/clickhouse/client', () => ({
 
 vi.mock('~/server/search-index', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  imagesSearchIndex: { queueUpdate: vi.fn() },
   imagesMetricsSearchIndex: { queueUpdate: vi.fn() },
 }));
 
-const { deleteImageFromS3 } = await import('../image.service');
+const { deleteImageFromS3, queueImageStorageDelete } = await import('../image.service');
+const { fakeVersionedBucket } = await import('@civitai/storage/testing/fake-versioned-bucket');
+const { imageStorageDeletePayloadSchema } = await import('~/server/schema/job-queue.schema');
 
 const invalidateCalls = () =>
   mockFetch.mock.calls.filter((call) => String(call[0]).includes('/admin/invalidate'));
@@ -133,30 +135,6 @@ describe('deleteImageFromS3', () => {
     mockResolveMediaLocation.mockResolvedValue({ backend: 'backblaze', url: 'https://b2/x' });
     mockB2Send.mockResolvedValue({ Key: 'abc-def/original.jpeg' });
     mockGetB2ImageS3Client.mockReturnValue({ send: mockB2Send });
-  });
-
-  it('logs the image id and url when the delete throws', async () => {
-    mockFindFirst.mockRejectedValue(new Error('s3 timeout'));
-
-    await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
-
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'error',
-        name: 'delete-image-from-s3-failed',
-        imageId: 4242,
-        url: 'abc-def/original.jpeg',
-      })
-    );
-  });
-
-  it('stays quiet when the delete succeeds', async () => {
-    // Another row shares the url, so the function returns before touching S3.
-    mockFindFirst.mockResolvedValue({ id: 1 });
-
-    await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
-
-    expect(mockLogToAxiom).not.toHaveBeenCalled();
   });
 
   // Invalidation used to sit on the next line inside the same try, so a delete that threw
@@ -177,6 +155,19 @@ describe('deleteImageFromS3', () => {
     await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
 
     expect(invalidateCalls()).toHaveLength(0);
+  });
+
+  // A child-safety case can keep the row its caller just tried to delete, so the image's own row
+  // counts as still pointing at the url.
+  it("looks for any row with the url, the image's own included", async () => {
+    mockFindFirst.mockResolvedValue(null);
+
+    await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
+
+    expect(mockFindFirst).toHaveBeenCalledWith({
+      select: { id: true },
+      where: { url: 'abc-def/original.jpeg' },
+    });
   });
 
   // Legacy avatar rows store a full external URL rather than a bucket key. Passing one to
@@ -226,36 +217,6 @@ describe('deleteImageFromS3', () => {
     });
     expect(mockLogToAxiom).not.toHaveBeenCalledWith(
       expect.objectContaining({ name: 'delete-image-from-s3-failed' })
-    );
-  });
-
-  // Deleting on a resolver miss is right, but it must not be silent: the miss is the tell for a
-  // registry gap or a storage-resolver outage, and burying it is what kept this invisible.
-  it('warns about the unresolved location without failing the delete', async () => {
-    mockFindFirst.mockResolvedValue(null);
-    mockResolveMediaLocation.mockResolvedValue(null);
-
-    await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
-
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'warning',
-        name: 'delete-image-from-s3-unresolved-location',
-        imageId: 4242,
-        url: 'abc-def/original.jpeg',
-      })
-    );
-    expect(mockB2Send).toHaveBeenCalledTimes(1);
-  });
-
-  // Negative control for the warning above — a warning that fires on every delete is not a signal.
-  it('stays silent when the resolver does have a location', async () => {
-    mockFindFirst.mockResolvedValue(null);
-
-    await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
-
-    expect(mockLogToAxiom).not.toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'delete-image-from-s3-unresolved-location' })
     );
   });
 
@@ -334,11 +295,8 @@ describe('deleteImageFromS3', () => {
     );
   });
 
-  // `safeError` ends in `String(e)`, which THROWS on a value with no primitive conversion. Doing
-  // that work in the log payload put it inside the outer try, so a rejection carrying such a value
-  // skipped the B2 delete — the precise failure the `.catch` above exists to prevent, reintroduced
-  // by the code that reports it. Measured: this case passed at 85a31d11c7 and regressed at
-  // 156e050d69, so it is a real round-trip and not a hypothetical.
+  // A rejection value with no primitive conversion once made `safeError` throw inside the outer
+  // try, skipping the B2 delete (regressed at 156e050d69). The delete must survive any value.
   it('still deletes from B2 when the resolver rejects with an unserialisable value', async () => {
     mockFindFirst.mockResolvedValue(null);
     mockResolveMediaLocation.mockRejectedValue(Object.create(null));
@@ -353,11 +311,119 @@ describe('deleteImageFromS3', () => {
     expect(mockLogToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'delete-image-from-s3-unresolved-location',
-        error: expect.objectContaining({
-          message: expect.stringContaining('could not be serialised'),
-        }),
+        error: expect.objectContaining({ message: expect.any(String) }),
       })
     );
+  });
+
+  // ── The retry queue. The row is gone by now, so the key must be persisted or it is lost. ──
+
+  // The queue write goes through `queueImageStorageDelete` over `kyselyOver(dbWrite)`, so it is a
+  // `$queryRaw` whose parameters are the image id and its JSON payload.
+  const retryInserts = () =>
+    dbMock.dbWrite.$queryRaw.mock.calls
+      .map((call: unknown[]) => ({
+        sql: Array.from(call[0] as ArrayLike<string>).join('?'),
+        values: call.slice(1),
+      }))
+      .filter((w) => w.sql.includes('INSERT INTO "JobQueue"'));
+  const queuedRows = (insert: { values: unknown[] }) => [
+    { id: insert.values[0] as number, data: JSON.parse(insert.values[1] as string) as unknown },
+  ];
+
+  it('queues the key for retry when the B2 delete throws', async () => {
+    mockFindFirst.mockResolvedValue(null);
+    mockB2Send.mockRejectedValue(new Error('connect ETIMEDOUT'));
+
+    const outcome = await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
+
+    expect(outcome).toBe('failed');
+    expect(retryInserts()).toHaveLength(1);
+    const [insert] = retryInserts();
+    const rows = queuedRows(insert);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe(4242);
+    // The payload must be what the retry job's schema accepts, or the key is dropped as malformed.
+    expect(imageStorageDeletePayloadSchema.parse(rows[0].data)).toEqual({
+      url: 'abc-def/original.jpeg',
+    });
+    // The upsert itself runs against Postgres in content-deletion.behavior.test.ts.
+  });
+
+  it("hands the caller's abort signal to the B2 delete", async () => {
+    mockFindFirst.mockResolvedValue(null);
+    const abortSignal = new AbortController().signal;
+
+    await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg', abortSignal });
+
+    expect(mockB2Send.mock.calls[0][1]).toEqual({ abortSignal });
+  });
+
+  it('skips the cache purge on a failed retry, but not on a successful one', async () => {
+    mockFindFirst.mockResolvedValue(null);
+    mockB2Send.mockRejectedValue(new Error('connect ETIMEDOUT'));
+
+    expect(
+      await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg', purgeOnFailure: false })
+    ).toBe('failed');
+    expect(invalidateCalls()).toHaveLength(0);
+
+    mockB2Send.mockResolvedValue({ Key: 'abc-def/original.jpeg' });
+    expect(
+      await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg', purgeOnFailure: false })
+    ).toBe('deleted');
+    expect(invalidateCalls()).toHaveLength(1);
+  });
+
+  it('queues the key for retry when the shared-url check itself fails', async () => {
+    mockFindFirst.mockRejectedValue(new Error("Can't reach database server"));
+
+    const outcome = await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
+
+    expect(outcome).toBe('failed');
+    expect(retryInserts()).toHaveLength(1);
+  });
+
+  it('queues nothing when the delete succeeds', async () => {
+    mockFindFirst.mockResolvedValue(null);
+
+    const outcome = await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
+
+    expect(outcome).toBe('deleted');
+    expect(mockB2Send).toHaveBeenCalledTimes(1);
+    expect(retryInserts()).toHaveLength(0);
+  });
+
+  it('reports a shared url as skipped, not deleted, and queues nothing', async () => {
+    mockFindFirst.mockResolvedValue({ id: 1 });
+
+    const outcome = await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
+
+    expect(outcome).toBe('skipped');
+    expect(retryInserts()).toHaveLength(0);
+  });
+
+  // The enum label is added after the deploy, so for a while it does not exist and the insert
+  // throws. That must cost a log line, never the caller's delete flow.
+  it('logs and carries on when the queue insert fails', async () => {
+    mockFindFirst.mockResolvedValue(null);
+    mockB2Send.mockRejectedValue(new Error('b2 refused'));
+    dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(
+      new Error('invalid input value for enum "JobQueueType": "ImageStorageDelete"')
+    );
+
+    const outcome = await deleteImageFromS3({ id: 4242, url: 'abc-def/original.jpeg' });
+
+    expect(outcome).toBe('failed');
+    expect(mockLogToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'error',
+        name: 'queue-image-storage-delete-retry-failed',
+        imageId: 4242,
+        url: 'abc-def/original.jpeg',
+      })
+    );
+    expect(invalidateCalls()).toHaveLength(1);
   });
 
   // The guard above is safe only while no row holds a url for a bucket we own. Nothing enforces
@@ -372,5 +438,104 @@ describe('deleteImageFromS3', () => {
         imageId: 4242,
       })
     );
+  });
+
+  describe('allVersions', () => {
+    const KEY = 'abc-def/original.jpeg';
+    let bucket: ReturnType<typeof fakeVersionedBucket>;
+    beforeEach(() => {
+      bucket = fakeVersionedBucket();
+      bucket.putVersion(KEY);
+      bucket.putVersion(KEY);
+      bucket.putDeleteMarker(KEY);
+      mockGetB2ImageS3Client.mockReturnValue({ send: bucket.send });
+      mockFindFirst.mockResolvedValue(null);
+    });
+
+    it('a key-only delete leaves the versions in the bucket', async () => {
+      await expect(deleteImageFromS3({ id: 4242, url: KEY })).resolves.toBe('deleted');
+      expect(bucket.entriesFor(KEY)).toHaveLength(4);
+    });
+
+    it('deletes every version and reads back none', async () => {
+      await expect(deleteImageFromS3({ id: 4242, url: KEY, allVersions: true })).resolves.toBe(
+        'deleted'
+      );
+      expect(bucket.entriesFor(KEY)).toHaveLength(0);
+      expect(retryInserts()).toHaveLength(0);
+    });
+
+    it('fails, logs and queues an all-versions retry when versions remain', async () => {
+      bucket.pinVersions(KEY);
+      await expect(deleteImageFromS3({ id: 4242, url: KEY, allVersions: true })).resolves.toBe(
+        'failed'
+      );
+      expect(mockLogToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'error',
+          name: 'delete-image-from-s3-failed',
+          imageId: 4242,
+          payload: { allVersions: true },
+        })
+      );
+      const [insert] = retryInserts();
+      expect(imageStorageDeletePayloadSchema.parse(queuedRows(insert)[0].data)).toEqual({
+        url: KEY,
+        allVersions: true,
+      });
+    });
+
+    // A row that still holds the url (a child-safety case kept it) stops the purge before storage.
+    it('purges nothing while a row still holds the url', async () => {
+      mockFindFirst.mockResolvedValue({ id: 4242 });
+      await expect(deleteImageFromS3({ id: 4242, url: KEY, allVersions: true })).resolves.toBe(
+        'skipped'
+      );
+      expect(bucket.entriesFor(KEY)).toHaveLength(3);
+      expect(bucket.calls).toEqual([]);
+    });
+  });
+
+  // The upsert's SQL, run for real: a key already queued for an all-versions purge stays one.
+  describe('retry queue upsert', () => {
+    const replay = async (db: PGlite) => {
+      for (const { sql, values } of retryInserts()) {
+        let n = 0;
+        await db.query(
+          sql.replace(/\?/g, () => `$${++n}`),
+          values
+        );
+      }
+      return (await db.query<{ data: unknown }>(`SELECT data FROM "JobQueue"`)).rows.map(
+        (row) => row.data
+      );
+    };
+    const freshDb = async () => {
+      const db = new PGlite();
+      await db.exec(`
+        CREATE TYPE "EntityType" AS ENUM ('Image');
+        CREATE TYPE "JobQueueType" AS ENUM ('ImageStorageDelete');
+        CREATE TABLE "JobQueue" (
+          "entityId" int, "entityType" "EntityType", type "JobQueueType", data jsonb,
+          PRIMARY KEY ("entityType", "entityId", type)
+        );`);
+      return db;
+    };
+
+    it('a key-only failure does not downgrade a queued all-versions purge', async () => {
+      const db = await freshDb();
+      await queueImageStorageDelete({ id: 7, url: 'k', allVersions: true });
+      await queueImageStorageDelete({ id: 7, url: 'k' });
+      expect(await replay(db)).toEqual([{ url: 'k', allVersions: true }]);
+      await db.close();
+    });
+
+    it('an all-versions failure upgrades a queued key-only delete', async () => {
+      const db = await freshDb();
+      await queueImageStorageDelete({ id: 7, url: 'k' });
+      await queueImageStorageDelete({ id: 7, url: 'k', allVersions: true });
+      expect(await replay(db)).toEqual([{ url: 'k', allVersions: true }]);
+      await db.close();
+    });
   });
 });

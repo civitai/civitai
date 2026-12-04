@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { recordBlockClaimsRateLimitRefusal } from '~/server/services/blocks/rate-limit-refusal.service';
 import { withAxiom } from '@civitai/next-axiom';
 import * as z from 'zod';
 
@@ -7,14 +8,14 @@ import {
   type BlockScopedNextApiRequest,
 } from '~/server/middleware/block-scope.middleware';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { getResourceData } from '~/server/services/generation/generation.service';
-import {
-  resolveCatalogBrowsingLevel,
-  resourceExceedsCatalogCeiling,
-} from '~/server/utils/block-catalog-maturity';
+import { resourceExceedsCatalogCeiling } from '~/server/utils/block-catalog-maturity';
+import { resolveCatalogViewerMaturity } from '~/server/utils/block-catalog-viewer-level';
 import { checkBlockCatalogRateLimit } from '~/server/utils/block-catalog-rate-limit';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { projectSafeGenerationResource } from '~/server/schema/blocks/generation-resource-projection';
+import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
 
 /**
  * GET /api/v1/blocks/generation-resources?ids=1,2,3
@@ -82,13 +83,25 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
   // block catalog endpoints — bounds a block hammering this private,no-store route.
   const rateLimit = await checkBlockCatalogRateLimit(claims.blockInstanceId);
   if (!rateLimit.allowed) {
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
+    recordBlockClaimsRateLimitRefusal({
+      claims,
+      surface: 'rest',
+      bucket: 'catalog',
+      endpoint: 'generation_resources',
+      retryAfterSeconds: rateLimit.retryAfterSeconds,
+    });
+    sendAppRateLimited(
+      res,
+      appRateLimitMeta('apps.catalog', rateLimit.retryAfterSeconds),
+      'Rate limit exceeded, please retry shortly.'
+    );
     return;
   }
 
   const regionRestricted = isRegionRestricted(getRegion(req));
-  const { browsingLevel, isSfwCeiling } = resolveCatalogBrowsingLevel(claims, { regionRestricted });
+  const { browsingLevel, isSfwCeiling } = resolveCatalogViewerMaturity(claims, {
+    regionRestricted,
+  });
 
   try {
     // Anon read (like models.ts, the viewer is NOT threaded — the clamp is the
@@ -103,6 +116,8 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
       // words of non-public versions by enumerating ids. The computed `hasAccess`
       // (anon read) encodes "Published & Public".
       .filter((r) => r.hasAccess)
+      // Anonymous read, so flagged models are dropped (see canViewPoiModel).
+      .filter((r) => canViewPoiModel(r.model.poi, r.model.userId, null))
       // Maturity clamp: on a SFW ceiling, drop any resource that exceeds the clamped
       // browsing level (never leak a mature resource's public data to a SFW-domain
       // block). `model.nsfw` is the ACTIVE clamp signal in this path; `imageNsfwLevel`

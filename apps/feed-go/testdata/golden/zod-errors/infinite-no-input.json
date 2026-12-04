@@ -1,0 +1,39 @@
+{
+  "name": "infinite-no-input",
+  "description": "GET image.getInfinite with no `input` query parameter (or an empty one): tRPC passes `undefined` to the schema, whose z.object rejects it.",
+  "answers": [
+    {
+      "query": "",
+      "superjson": {
+        "status": 400,
+        "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"object\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"Invalid input: expected object, received undefined\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"image.getInfinite\"}}}}"
+      },
+      "devalue": {
+        "status": 400,
+        "body": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"object\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected object, received undefined\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"image.getInfinite\\\"]\"}"
+      }
+    },
+    {
+      "query": "?input=",
+      "superjson": {
+        "status": 400,
+        "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"object\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"Invalid input: expected object, received undefined\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"image.getInfinite\"}}}}"
+      },
+      "devalue": {
+        "status": 400,
+        "body": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"object\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected object, received undefined\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"image.getInfinite\\\"]\"}"
+      }
+    },
+    {
+      "query": "?json%5Bsort%5D=Newest",
+      "superjson": {
+        "status": 400,
+        "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"object\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"Invalid input: expected object, received undefined\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"image.getInfinite\"}}}}"
+      },
+      "devalue": {
+        "status": 400,
+        "body": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"object\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected object, received undefined\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"image.getInfinite\\\"]\"}"
+      }
+    }
+  ]
+}

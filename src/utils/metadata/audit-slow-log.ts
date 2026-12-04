@@ -17,7 +17,7 @@
  * a couple of timestamps — no allocation below threshold) and, only when the total
  * audit OR any single sub-check exceeds `AUDIT_SLOW_LOG_MS`, emits ONE structured
  * `logToAxiom` line identifying the slowest sub-check and a fingerprint (and,
- * privacy-gated, the raw prompt) sufficient to reproduce the input.
+ * only when opted in, the raw prompt) sufficient to reproduce the input.
  *
  * Design guarantees:
  *  - NEVER throws, NEVER delays the hot path. All hashing + logging is best-effort
@@ -29,18 +29,20 @@
  *    `typeof window === 'undefined'` runtime guard and never pulled into a client
  *    import graph at module-eval time.
  *
- * PRIVACY: `AUDIT_SLOW_LOG_RAW` (default true) attaches the raw prompt, truncated
- * to `AUDIT_SLOW_LOG_RAW_MAX` bytes (first+last half), to make a backtrack
- * reproducible. Logs go to internal Axiom/Loki, never public. Because this is an
- * active DoS, capturing the raw triggering prompt is worth the tradeoff — but an
- * operator can set `AUDIT_SLOW_LOG_RAW=false` to drop it and rely on the shape
- * fingerprint alone.
+ * PRIVACY: the line carries the prompt's shape fingerprint, never its text, unless
+ * an operator opts in with `AUDIT_SLOW_LOG_RAW=true` (or `1`) while chasing a
+ * stall: the raw prompt is then attached, truncated to `AUDIT_SLOW_LOG_RAW_MAX`
+ * bytes (first+last half), to make a backtrack reproducible.
+ *
+ * Callers auditing private text (a batch job over users' generator prompts) pass
+ * `privateInput: true`: the line then omits the raw text and both hashes, whatever
+ * `AUDIT_SLOW_LOG_RAW` says.
  */
 
 // Env knobs — read lazily per-call from process.env so they're tunable without a
 // rebuild and so this file pulls in no `~/env/*` (client-leaky) imports.
 const DEFAULT_SLOW_MS = 500;
-const DEFAULT_RAW = true;
+const DEFAULT_RAW = false;
 const DEFAULT_RAW_MAX = 2048; // first 1KB + last 1KB
 
 function envNumber(name: string, fallback: number): number {
@@ -56,6 +58,11 @@ function envBool(name: string, fallback: boolean): boolean {
   return raw.toLowerCase() === 'true' || raw === '1';
 }
 
+export type AuditTimerOptions = {
+  /** The audited text is private: a slow line never carries it, nor a hash of it. */
+  privateInput?: boolean;
+};
+
 /**
  * Per-audit timing accumulator. One is created per `auditPrompt` call (cheap —
  * a small object + a number array). `time()` wraps a sub-check, records its
@@ -64,6 +71,8 @@ function envBool(name: string, fallback: boolean): boolean {
 export class AuditTimer {
   private readonly perCheckMs: Record<string, number> = {};
   private readonly startedAt = performance.now();
+
+  constructor(private readonly options: AuditTimerOptions = {}) {}
 
   /** Run `fn` (a sub-check), record its wall-clock ms under `name`, return its result verbatim. */
   time<T>(name: string, fn: () => T): T {
@@ -106,6 +115,7 @@ export class AuditTimer {
         prompt,
         negativePrompt,
         slowMs,
+        privateInput: this.options.privateInput === true,
       });
     } catch {
       // Instrumentation must never throw into the audit hot path.
@@ -121,6 +131,7 @@ interface SlowLogInput {
   prompt: string;
   negativePrompt?: string;
   slowMs: number;
+  privateInput: boolean;
 }
 
 /**
@@ -137,7 +148,7 @@ function emitSlowLog(input: SlowLogInput): void {
   const { totalMs, slowestCheck, slowestMs, perCheckMs, prompt, negativePrompt, slowMs } = input;
 
   const fingerprint = shapeFingerprint(prompt);
-  const includeRaw = envBool('AUDIT_SLOW_LOG_RAW', DEFAULT_RAW);
+  const includeRaw = !input.privateInput && envBool('AUDIT_SLOW_LOG_RAW', DEFAULT_RAW);
   const rawMax = envNumber('AUDIT_SLOW_LOG_RAW_MAX', DEFAULT_RAW_MAX);
 
   // Round per-check ms so the payload is small + readable (sub-ms precision is noise here).
@@ -158,12 +169,14 @@ function emitSlowLog(input: SlowLogInput): void {
         thresholdMs: slowMs,
         perCheckMs: roundedPerCheck,
         promptLength: prompt.length,
-        promptHash: await stableHash(prompt),
         ...fingerprint,
       };
+      // An unsalted hash of a short prompt can be reversed by guessing, so it is logged only
+      // when raw prompts are opted in (includeRaw already excludes private input).
+      if (includeRaw) payload.promptHash = await stableHash(prompt);
       if (negativePrompt) {
         payload.negativePromptLength = negativePrompt.length;
-        payload.negativePromptHash = await stableHash(negativePrompt);
+        if (includeRaw) payload.negativePromptHash = await stableHash(negativePrompt);
       }
       if (includeRaw) {
         payload.rawPrompt = truncateMiddle(prompt, rawMax);
@@ -174,7 +187,7 @@ function emitSlowLog(input: SlowLogInput): void {
       // guard on `typeof window !== 'undefined'`. It is still compiled into the client
       // chunk graph: a dynamic import splits the chunk, it does not remove the edge.
       const { logToAxiom } = await import('~/server/logging/client');
-      await logToAxiom(payload);
+      logToAxiom(payload);
     } catch {
       // Instrumentation/log failure must never surface.
     }

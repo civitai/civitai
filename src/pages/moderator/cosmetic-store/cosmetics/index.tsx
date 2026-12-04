@@ -59,7 +59,7 @@ export default function CosmeticStoreProducts() {
         </Stack>
         <Group justify="space-between" mb="md">
           <TextInput
-            label="Filter by name"
+            label="Filter by name or id"
             value={filters.name ?? ''}
             onChange={(e) => setFilters({ ...filters, name: e.target.value || undefined })}
             size="sm"
@@ -112,7 +112,11 @@ export default function CosmeticStoreProducts() {
                         </Badge>
                       </Table.Td>
                       <Table.Td>
-                        <LegacyActionIcon component={Link} href="/moderator/rewards/update/test">
+                        <LegacyActionIcon
+                          component={Link}
+                          href={`/moderator/cosmetic-store/cosmetics/${cosmetic.id}`}
+                          aria-label={`Edit ${cosmetic.name}`}
+                        >
                           <IconEdit />
                         </LegacyActionIcon>
                       </Table.Td>

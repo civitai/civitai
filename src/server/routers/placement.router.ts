@@ -1,3 +1,6 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
+import { eventViewerOf } from '~/server/events/event-viewer';
 import {
   actOnRemixGallerySubmissionSchema,
   declineOutOfBandRemixGallerySubmissionsSchema,
@@ -18,6 +21,9 @@ import {
   getRemixGalleryCardSummariesSchema,
   getStickerPlacementDetailSchema,
   getStickerPlacementsSchema,
+  getStickerAutoTrackSchema,
+  getStickerTracksSchema,
+  startStickerAutoTrackSchema,
   placementPriceRangeSchema,
   placementSpaceSchema,
   placerSchema,
@@ -27,6 +33,13 @@ import {
   setStickerCommentHiddenSchema,
   submitToRemixGallerySchema,
   suspendPlacerSchema,
+  actOnStorylineContinuationSchema,
+  setStorylineSpaceSchema,
+  storylineContinuationCursorSchema,
+  storylineContinuePriceSchema,
+  storylineIdSchema,
+  storylinePlacementIdSchema,
+  submitStorylineContinuationSchema,
 } from '~/server/schema/placement.schema';
 import {
   getFreePlacementAllowance,
@@ -38,8 +51,10 @@ import {
   getPlacementSpaceRow,
   getPlacementSpaces,
   resolvePlacementSpaceFor,
+  resolvePlacementSpaceForDisplay,
   setPlacementSpace,
 } from '~/server/services/placement-space.service';
+import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import {
   countPendingPlacementsFrom,
   isPlacementSuspended,
@@ -57,8 +72,14 @@ import {
   getPlacementSettlementStates,
   getStickerPlacementCounts,
   getStickerPlacements,
+  getStickerPlacementsAndCounts,
+  getStickerPlacementTracks,
   setStickerCommentHidden,
 } from '~/server/services/sticker-placement.service';
+import {
+  getStickerAutoTrack,
+  startStickerAutoTrack,
+} from '~/server/services/sticker-auto-track.service';
 import {
   actOnRemixGallerySubmission,
   declineOutOfBandRemixGallerySubmissions,
@@ -84,6 +105,20 @@ import { domainSpendType } from '~/server/utils/buzz-helpers';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
 import type { PlacementSurface } from '~/shared/utils/placement';
+import {
+  actOnStorylineContinuation,
+  createStorylinePlacement,
+  getMyStorylineContinuations,
+  getPendingStorylineContinuations,
+  getStorylineContinuePrice,
+  getStorylineSpace,
+  retractStorylineContinuation,
+  setStorylineSpace,
+} from '~/server/services/storyline-placement.service';
+import { rateLimit } from '~/server/middleware.trpc';
+import { STORYLINE_REFUSALS } from '~/shared/utils/storyline-placement';
+import { isPromotionSurface } from '~/shared/utils/promotion';
+import { assertPromotionsEnabled } from '~/server/utils/promotion-gate';
 import type { Context } from '~/server/createContext';
 
 /**
@@ -102,6 +137,12 @@ import type { Context } from '~/server/createContext';
 function assertPlacementEnabled(ctx: Context) {
   if (!ctx.features.stickers || !ctx.features.stickerPlacement)
     throw throwAuthorizationError('placement: sticker placement is not available yet');
+}
+
+function assertAutoTrackEnabled(ctx: Context) {
+  assertPlacementEnabled(ctx);
+  if (!ctx.features.stickerVideoTracks || !ctx.features.stickerAutoTrack)
+    throw throwAuthorizationError('placement: auto-track is not available yet');
 }
 
 /**
@@ -127,33 +168,61 @@ function assertRemixGalleryEnabled(ctx: Context) {
  * everywhere except the one endpoint that turns it on.
  */
 function assertSurfaceEnabled(ctx: Context, surface: PlacementSurface) {
+  assertSurfaceRouted(surface);
   if (surface === 'remixGallery') return assertRemixGalleryEnabled(ctx);
+  if (isPromotionSurface(surface)) return assertPromotionsEnabled(ctx);
   return assertPlacementEnabled(ctx);
 }
 
+/** Reads of a space are open for stickers and remixes; a promotion space is not. */
+function assertPromotionSurfaceReadable(ctx: Context, surface: PlacementSurface) {
+  assertSurfaceRouted(surface);
+  if (isPromotionSurface(surface)) assertPromotionsEnabled(ctx);
+}
+
+/**
+ * Storyline spaces are reached only through the storyline procedures below, which
+ * run the feature flag and the chapter check. Left unrouted here, the surface
+ * would fall through to the sticker flags above, and a storyline space opens at
+ * price 0 by default.
+ */
+function assertSurfaceRouted(surface: PlacementSurface) {
+  if (surface === 'storyline') throw throwAuthorizationError(STORYLINE_REFUSALS.notAvailable);
+}
+
+function assertStorylinesEnabled(ctx: Context) {
+  if (!ctx.features.storylines) throw throwAuthorizationError(STORYLINE_REFUSALS.notAvailable);
+}
+
 export const placementRouter = router({
-  getSpace: publicProcedure
-    .input(getPlacementSpaceSchema)
-    .query(({ input }) => resolvePlacementSpaceFor(input)),
+  getSpace: publicProcedure.input(getPlacementSpaceSchema).query(({ input, ctx }) => {
+    assertPromotionSurfaceReadable(ctx, input.surface);
+    return isFliptSync(FLIPT_FEATURE_FLAGS.PLACEMENT_SPACE_READ_CACHE) === true
+      ? resolvePlacementSpaceForDisplay(input)
+      : resolvePlacementSpaceFor(input);
+  }),
 
   // The row for one level, so a toggle shows what that level is set to rather
   // than what it inherits.
-  getSpaceRow: protectedProcedure
-    .input(getPlacementSpaceRowSchema)
-    .query(({ input, ctx }) => getPlacementSpaceRow({ ...input, userId: ctx.user.id })),
+  getSpaceRow: protectedProcedure.input(getPlacementSpaceRowSchema).query(({ input, ctx }) => {
+    assertPromotionSurfaceReadable(ctx, input.surface);
+    return getPlacementSpaceRow({ ...input, userId: ctx.user.id });
+  }),
 
   clearSpace: protectedProcedure.input(getPlacementSpaceRowSchema).mutation(({ input, ctx }) => {
     assertSurfaceEnabled(ctx, input.surface);
     return clearPlacementSpace({ ...input, userId: ctx.user.id });
   }),
 
-  getMySpaces: protectedProcedure
-    .input(placementPriceRangeSchema)
-    .query(({ input, ctx }) => getPlacementSpaces({ surface: input.surface, userId: ctx.user.id })),
+  getMySpaces: protectedProcedure.input(placementPriceRangeSchema).query(({ input, ctx }) => {
+    assertPromotionSurfaceReadable(ctx, input.surface);
+    return getPlacementSpaces({ surface: input.surface, userId: ctx.user.id });
+  }),
 
-  getPriceRange: protectedProcedure
-    .input(placementPriceRangeSchema)
-    .query(({ input, ctx }) => placementPriceRange(ctx.user.id, input.surface)),
+  getPriceRange: protectedProcedure.input(placementPriceRangeSchema).query(({ input, ctx }) => {
+    assertPromotionSurfaceReadable(ctx, input.surface);
+    return placementPriceRange(ctx.user.id, input.surface);
+  }),
 
   setSpace: protectedProcedure.input(placementSpaceSchema).mutation(({ input, ctx }) => {
     assertSurfaceEnabled(ctx, input.surface);
@@ -180,6 +249,7 @@ export const placementRouter = router({
   getFreeStanding: protectedProcedure
     .input(getPlacementSpaceSchema)
     .query(async ({ input, ctx }) => {
+      assertPromotionSurfaceReadable(ctx, input.surface);
       const [allowance, usedHere] = await Promise.all([
         getFreePlacementAllowance({ placerId: ctx.user.id }),
         hasUsedFreePlacementOn({ ...input, placerId: ctx.user.id }),
@@ -188,11 +258,13 @@ export const placementRouter = router({
       return { ...allowance, usedHere };
     }),
 
-  getStickerPlacements: publicProcedure
-    .input(getStickerPlacementsSchema)
-    .query(({ input, ctx }) =>
-      getStickerPlacements({ imageIds: input.imageIds, viewerId: ctx.user?.id })
-    ),
+  getStickerPlacements: publicProcedure.input(getStickerPlacementsSchema).query(({ input, ctx }) =>
+    getStickerPlacements({
+      imageIds: input.imageIds,
+      viewerId: ctx.user?.id,
+      isModerator: ctx.user?.isModerator,
+    })
+  ),
 
   // Its own query, hit only when someone hovers a sticker. Folding it into the
   // listing would pay for it on every sticker in a feed.
@@ -210,6 +282,45 @@ export const placementRouter = router({
     .input(getStickerPlacementsSchema)
     .query(({ input }) => getStickerPlacementCounts(input.imageIds)),
 
+  // The listing and the counts in one call, for every surface that wants both —
+  // which is every surface a signed-in viewer sees. Same input cap as the two it
+  // replaces there. Both of those stay: anonymous viewers who have not revealed
+  // stickers still ask for counts alone (an edge-cacheable call), and clients
+  // built before this procedure keep calling the pair for hours after a release.
+  getStickerPlacementsAndCounts: publicProcedure
+    .input(getStickerPlacementsSchema)
+    .query(({ input, ctx }) =>
+      getStickerPlacementsAndCounts({
+        imageIds: input.imageIds,
+        viewerId: ctx.user?.id,
+        isModerator: ctx.user?.isModerator,
+      })
+    ),
+
+  getStickerTracks: publicProcedure.input(getStickerTracksSchema).query(({ input, ctx }) =>
+    ctx.features.stickerVideoTracks
+      ? getStickerPlacementTracks({
+          imageId: input.imageId,
+          viewerId: ctx.user?.id,
+          isModerator: ctx.user?.isModerator,
+        })
+      : []
+  ),
+
+  startStickerAutoTrack: guardedProcedure
+    .input(startStickerAutoTrackSchema)
+    .mutation(({ input, ctx }) => {
+      assertAutoTrackEnabled(ctx);
+      return startStickerAutoTrack({ ...input, user: ctx.user });
+    }),
+
+  getStickerAutoTrack: protectedProcedure
+    .input(getStickerAutoTrackSchema)
+    .query(({ input, ctx }) => {
+      assertAutoTrackEnabled(ctx);
+      return getStickerAutoTrack({ ...input, userId: ctx.user.id });
+    }),
+
   // Derived from the ledger, never from `Placement.status` — that column says a
   // placement was processed, not that anyone was paid.
   getSettlementStates: protectedProcedure
@@ -224,6 +335,8 @@ export const placementRouter = router({
    */
   createSticker: guardedProcedure.input(createStickerPlacementSchema).mutation(({ input, ctx }) => {
     assertPlacementEnabled(ctx);
+    if (input.track && !ctx.features.stickerVideoTracks)
+      throw throwAuthorizationError('placement: moving stickers are not available yet');
     return createStickerPlacement({
       ...input,
       // After the spread, and the schema has no `placerId` to strip anyway —
@@ -232,6 +345,7 @@ export const placementRouter = router({
       // it. Read off the payload it would spend someone else's daily
       // allowance and place under their name with nothing raising.
       placerId: ctx.user.id,
+      placerIsModerator: eventViewerOf(ctx).isModerator,
       // From the request's own domain, never the input: `...input` spreads
       // first, so a client-sent `spendType` cannot survive this line.
       spendType: domainSpendType(ctx.features),
@@ -383,6 +497,7 @@ export const placementRouter = router({
       // preferences — a gallery is other people's content on someone else's
       // page, so it is exactly where a block should still bite.
       user: ctx.user ?? undefined,
+      ...credentialViews(ctx),
     })
   ),
 
@@ -397,6 +512,10 @@ export const placementRouter = router({
       getRemixGalleryCardSummaries({
         imageIds: input.imageIds,
         browsingLevel: viewerBrowsingLevel(ctx, input.browsingLevel),
+        storylinesFor:
+          ctx.features.storylines && ctx.features.remixGallery
+            ? { viewer: ctx.user && { id: ctx.user.id, isModerator: ctx.user.isModerator } }
+            : undefined,
       })
     ),
 
@@ -525,5 +644,89 @@ export const placementRouter = router({
         domainLevels: domainServableLevels(ctx),
         viewerLevels: viewerBrowsingLevel(ctx, input.browsingLevel),
       })
+    ),
+
+  getStorylineSpace: protectedProcedure.input(storylineIdSchema).query(({ input, ctx }) => {
+    assertStorylinesEnabled(ctx);
+    return getStorylineSpace({
+      storylineId: input.storylineId,
+      userId: ctx.user.id,
+      isModerator: ctx.user.isModerator,
+    });
+  }),
+
+  setStorylineSpace: protectedProcedure
+    .input(setStorylineSpaceSchema)
+    .mutation(({ input, ctx }) => {
+      assertStorylinesEnabled(ctx);
+      return setStorylineSpace({ ...input, userId: ctx.user.id });
+    }),
+
+  getStorylineContinuePrice: publicProcedure
+    .input(storylineContinuePriceSchema)
+    .query(({ input, ctx }) => {
+      assertStorylinesEnabled(ctx);
+      return getStorylineContinuePrice({
+        parentPostId: input.parentPostId,
+        viewerId: ctx.user?.id,
+      });
+    }),
+
+  getPendingStorylineContinuations: protectedProcedure
+    .input(storylineContinuationCursorSchema)
+    .query(({ input, ctx }) => {
+      assertStorylinesEnabled(ctx);
+      return getPendingStorylineContinuations({
+        ownerId: ctx.user.id,
+        cursor: input.cursor,
+        domainLevels: domainServableLevels(ctx),
+      });
+    }),
+
+  /**
+   * Not flag-gated, for the same reason `actOnStickers` isn't: turning the flag
+   * off must not leave a creator holding continuations with no way to answer
+   * them. Ownership is enforced in the service.
+   */
+  actOnStorylineContinuation: protectedProcedure
+    .input(actOnStorylineContinuationSchema)
+    .mutation(({ input, ctx }) =>
+      actOnStorylineContinuation({
+        placementId: input.placementId,
+        ownerId: ctx.user.id,
+        action: input.action,
+      })
+    ),
+
+  /**
+   * `guardedProcedure` for the same reason `createSticker` is, and rate-limited
+   * because a zero-priced continuation costs the placer nothing: the pending
+   * cap bounds one placer per creator, not one placer across many.
+   */
+  submitStorylineContinuation: guardedProcedure
+    .use(rateLimit(usageLimits('storylines.continuations')))
+    .input(submitStorylineContinuationSchema)
+    .mutation(({ input, ctx }) => {
+      assertStorylinesEnabled(ctx);
+      return createStorylinePlacement({
+        ...input,
+        // From the session, never the input, as on every other create.
+        placerId: ctx.user.id,
+        spendType: domainSpendType(ctx.features),
+      });
+    }),
+
+  getMyStorylineContinuations: protectedProcedure
+    .input(storylineContinuationCursorSchema)
+    .query(({ input, ctx }) => {
+      assertStorylinesEnabled(ctx);
+      return getMyStorylineContinuations({ placerId: ctx.user.id, cursor: input.cursor });
+    }),
+
+  // Ungated: a contributor must be able to get their Buzz back whatever the flag says.
+  retractStorylineContinuation: protectedProcedure
+    .input(storylinePlacementIdSchema)
+    .mutation(({ input, ctx }) =>
+      retractStorylineContinuation({ placementId: input.placementId, placerId: ctx.user.id })
     ),
 });

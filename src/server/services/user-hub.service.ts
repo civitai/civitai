@@ -25,6 +25,7 @@ import {
   hubLimits,
   hubSourceKey,
   hubSourceScopeSchema,
+  type SourceModelState,
   hubTagGroupKey,
 } from '~/server/schema/user-hub.schema';
 import {
@@ -44,6 +45,9 @@ import {
   UserHubSourceType,
 } from '~/shared/utils/prisma/enums';
 import { ImageSort, NsfwLevel } from '~/server/common/enums';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { Flags } from '~/shared/utils/flags';
+import { intersectLevels } from '~/server/utils/held-level';
 import { getUserCollectionPermissionsByIds } from '~/server/services/collection.service';
 import { getReplacedTagIds } from '~/server/services/system-cache';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
@@ -323,7 +327,49 @@ export async function getUserHubById({ id, userId, isModerator }: { id: number }
     select: hubSelect,
   });
   if (!hub) throw throwNotFoundError('Hub not found');
-  return toHubDetail(hub, userId);
+  const detail = toHubDetail(hub, userId);
+  const states = detail.isOwner
+    ? await getSourceModelStates(detail.sources, hub.userId)
+    : new Map<string, SourceModelState>();
+  return {
+    ...detail,
+    sources: detail.sources.map((source) => ({
+      ...source,
+      modelState: states.get(hubSourceKey(source)),
+    })),
+  };
+}
+
+/** Of a hub's Model and ModelVersion sources: the owner's own deleted models, and other users' models that are not published. */
+async function getSourceModelStates(
+  sources: { type: UserHubSourceType; targetId: number }[],
+  hubOwnerId: number
+) {
+  const states = new Map<string, SourceModelState>();
+  const ids = (type: UserHubSourceType) =>
+    sources.filter((source) => source.type === type).map((source) => source.targetId);
+  const modelIds = ids(UserHubSourceType.Model);
+  // Loaded on demand: the model service imports the image service, which imports this one.
+  const { getModelIdsOfVersions } = await import('~/server/services/model.service');
+  const modelOfVersion = await getModelIdsOfVersions(ids(UserHubSourceType.ModelVersion));
+  const allModelIds = [...new Set([...modelIds, ...modelOfVersion.values()])];
+  if (!allModelIds.length) return states;
+  const models = await dbRead.model.findMany({
+    where: { id: { in: allModelIds }, status: { not: ModelStatus.Published } },
+    select: { id: true, userId: true, status: true },
+  });
+  const stateOf = new Map<number, SourceModelState>();
+  for (const model of models) {
+    if (model.userId !== hubOwnerId) stateOf.set(model.id, 'unavailable');
+    else if (model.status === ModelStatus.Deleted) stateOf.set(model.id, 'deleted');
+  }
+  const set = (type: UserHubSourceType, targetId: number, modelId: number) => {
+    const state = stateOf.get(modelId);
+    if (state) states.set(hubSourceKey({ type, targetId }), state);
+  };
+  for (const id of modelIds) set(UserHubSourceType.Model, id, id);
+  for (const [id, modelId] of modelOfVersion) set(UserHubSourceType.ModelVersion, id, modelId);
+  return states;
 }
 
 /**
@@ -1317,6 +1363,19 @@ export type ResolvedHubSources = {
   /** The hub's stored browsing-level cap. 0 means the hub imposes none. */
   forcedBrowsingLevel: number;
   /**
+   * The cap on the whole feed of a hub made only of minor or SFW-only models' versions: the
+   * intersection of their held gallery levels. Undefined for every other hub, which is held per image
+   * through `heldVersionLevels` instead.
+   */
+  heldBrowsingLevel?: number;
+  /**
+   * Every version of each minor or SFW-only model the hub names (resolved or not, deleted included),
+   * with the level its images may be served at in this hub, as `[versionId, level]` pairs. An image
+   * attributed to one of them in any way is served only within that level, whichever source brought
+   * it in.
+   */
+  heldVersionLevels: [number, number][];
+  /**
    * What the hub refuses. Never truncated, unlike the positive sets above: a
    * trimmed inclusion shows less than the owner asked for, where a trimmed
    * exclusion shows content they said to keep out. `exclusionsPerHub` is what
@@ -1333,10 +1392,16 @@ export async function resolveHubSources({
   hubId,
   userId,
   isModerator,
+  holdExempt,
+  galleryOwnerId,
   excludedSources,
 }: {
   hubId: number;
   excludedSources?: HubSourceExclusionInput[];
+  /** Not held by the hub's held models: a moderator on a session or a full-access key. */
+  holdExempt?: boolean;
+  /** The viewer a taken-down model's images still show to when it is theirs, on the same credentials. */
+  galleryOwnerId?: number;
 } & HubViewer): Promise<ResolvedHubSources | null> {
   const hub = await dbRead.userHub.findFirst({
     where: { id: hubId, ...hubViewerWhere({ userId, isModerator }) },
@@ -1426,6 +1491,7 @@ export async function resolveHubSources({
   // is quietly missing content looks exactly like a feed.
   let truncated = false;
   const versionIdsOfModels: number[] = [];
+  const modelOfVersion = new Map<number, number>();
   if (modelIds.length && perModel > 0) {
     // One round trip, and the row count is bounded by the share rather than by how
     // many versions the models happen to have. The extra rank is only read to tell
@@ -1442,7 +1508,10 @@ export async function resolveHubSources({
     `;
     for (const row of ranked) {
       if (Number(row.rn) > perModel) truncated = true;
-      else versionIdsOfModels.push(row.id);
+      else {
+        versionIdsOfModels.push(row.id);
+        modelOfVersion.set(row.id, row.modelId);
+      }
     }
   } else if (modelIds.length) {
     truncated = true;
@@ -1450,16 +1519,60 @@ export async function resolveHubSources({
 
   const excluded = await excludedPromise;
   const allVersionIds = [...new Set([...explicitVersionIds, ...versionIdsOfModels])];
-  const modelVersionIds = allVersionIds.slice(0, hubLimits.resolvedVersionIds);
-  if (allVersionIds.length > modelVersionIds.length) truncated = true;
+  const cappedVersionIds = allVersionIds.slice(0, hubLimits.resolvedVersionIds);
+  if (allVersionIds.length > cappedVersionIds.length) truncated = true;
+  // Loaded on demand: the model service imports the image service, which imports this one.
+  const { getDeletedModelVersionIds, getHeldVersionLevelsOfModels, getWithheldVersionIds } =
+    await import('~/server/services/model.service');
+  // A deleted model's versions leave the hub's sources; its images stay held (`heldVersionLevels`).
+  const deletedVersionIds = await getDeletedModelVersionIds(cappedVersionIds, modelOfVersion);
+  const liveVersionIds = cappedVersionIds.filter((id) => !deletedVersionIds.has(id));
+  // Moderators are neither held nor withheld, when the caller says so: they must see what they may
+  // need to remove. A taken-down model's versions leave the hub, except for its owner. The hold is
+  // by model, over every positive source, those the viewer switched off included: a held model's
+  // images can come in through another source, from versions the budget never resolved.
+  const ofSources = (type: UserHubSourceType) =>
+    positive.filter((s) => s.type === type).map((s) => s.targetId);
+  const [withheldVersionIds, heldLevels] = holdExempt
+    ? [new Set<number>(), new Map<number, number>()]
+    : await Promise.all([
+        liveVersionIds.length
+          ? getWithheldVersionIds(liveVersionIds, galleryOwnerId)
+          : new Set<number>(),
+        getHeldVersionLevelsOfModels(
+          ofSources(UserHubSourceType.Model),
+          ofSources(UserHubSourceType.ModelVersion)
+        ),
+      ]);
+  const modelVersionIds = liveVersionIds.filter((id) => !withheldVersionIds.has(id));
+  const userIds = byType(UserHubSourceType.User);
+  const collectionIds = byType(UserHubSourceType.Collection);
+  const tagGroups = groupTagIds(positiveSources);
+  const heldVersionLevels = [...heldLevels];
+
+  // A hub of only held versions is those models' galleries, so the feed itself is capped. Any other
+  // hub is served at its own level and each held image is dropped at hydrate (`holdHubRows`).
+  const heldOnly =
+    modelVersionIds.length > 0 &&
+    modelVersionIds.every((id) => heldLevels.has(id)) &&
+    !userIds.length &&
+    !collectionIds.length &&
+    !tagGroups.length;
+  // Over the versions the hub serves only: a deleted or switched-off model holds its images per
+  // image, never the whole feed.
+  const heldBrowsingLevel = heldOnly
+    ? intersectLevels(modelVersionIds.map((id) => heldLevels.get(id) ?? allBrowsingLevelsFlag))
+    : undefined;
 
   return {
-    userIds: byType(UserHubSourceType.User),
+    userIds,
     modelVersionIds,
     truncated,
-    collectionIds: byType(UserHubSourceType.Collection),
-    tagGroups: groupTagIds(positiveSources),
+    collectionIds,
+    tagGroups,
     forcedBrowsingLevel: hub.forcedBrowsingLevel,
+    heldBrowsingLevel,
+    heldVersionLevels,
     excluded,
   };
 }
@@ -1537,6 +1650,15 @@ export function groupTagIds(sources: HubSourceRow[]) {
   return groups;
 }
 
+/** A loaded page of a hub's images without those its held versions do not allow (`holdHubRows`). */
+export async function holdHubPage<
+  T extends { id: number; user: { id: number }; postId?: number | null; nsfwLevel: number }
+>(rows: T[], heldVersionLevels: [number, number][], ownerId: number | undefined) {
+  // Loaded on demand: the model service imports the image service, which imports this one.
+  const { holdHubRows } = await import('~/server/services/model.service');
+  return holdHubRows(rows, heldVersionLevels, ownerId);
+}
+
 /**
  * The hub's own content cap, intersected with whatever the viewer was already
  * allowed. Returns 0 for "this viewer can see nothing in this hub", which callers
@@ -1546,12 +1668,16 @@ export function groupTagIds(sources: HubSourceRow[]) {
  * from one of them is a hub quietly serving past its own setting.
  */
 export function hubBrowsingLevel(browsingLevel: number | undefined, sources: ResolvedHubSources) {
-  if (!sources.forcedBrowsingLevel) return browsingLevel;
+  const { forcedBrowsingLevel, heldBrowsingLevel } = sources;
+  if (!forcedBrowsingLevel && heldBrowsingLevel === undefined) return browsingLevel;
   // An absent level means PG here, exactly as it does in the level block each
   // caller runs next. Defaulting to "every level" instead would let a hub's cap
   // WIDEN a request that asked for no level at all, which is the opposite of what
   // a cap is for.
-  return (browsingLevel || NsfwLevel.PG) & sources.forcedBrowsingLevel;
+  let level = browsingLevel || NsfwLevel.PG;
+  if (forcedBrowsingLevel) level &= forcedBrowsingLevel;
+  if (heldBrowsingLevel !== undefined) level &= heldBrowsingLevel;
+  return level;
 }
 
 // Collection sources are served by the indexed `collectionIds` field, which only

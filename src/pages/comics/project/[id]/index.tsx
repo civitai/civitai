@@ -11,10 +11,9 @@ import {
   Stack,
   Text,
   Title,
-  Tooltip,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import { useDisclosure } from '@mantine/hooks';
-import { openConfirmModal } from '@mantine/modals';
 import {
   IconAlertCircle,
   IconArrowLeft,
@@ -42,7 +41,8 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { slugit } from '~/utils/string-helpers';
+import { defaultPresetRatio, PRESET_MODEL_SIZES } from '~/shared/generation/preset-sizes';
+import { slugitOr } from '~/utils/string-helpers';
 import { abbreviateNumber } from '~/utils/number-helpers';
 
 import type { DragEndEvent } from '@dnd-kit/core';
@@ -53,11 +53,16 @@ import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { ChapterSettingsModal } from '~/components/Comics/ChapterSettingsModal';
 import {
   COMIC_MODEL_MAX_IMAGES,
-  COMIC_MODEL_SIZES,
   type BulkPanelItem,
+  notifyIfReferenceImagesSkipped,
 } from '~/components/Comics/comic-project-constants';
 import { PanelCard, SortablePanel, getNsfwLabel } from '~/components/Comics/PanelCard';
 import { PanelDetailDrawer } from '~/components/Comics/PanelDetailDrawer';
+import {
+  isImageSelectionEmpty,
+  selectionAfterMentionChange,
+  storedImageSelection,
+} from '~/components/Comics/panel-selection';
 
 import { PanelModal } from '~/components/Comics/PanelModal';
 import { ProjectSettingsModal } from '~/components/Comics/ProjectSettingsModal';
@@ -77,6 +82,7 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 import { ComicChapterStatus, ComicPanelStatus } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 import styles from './ProjectWorkspace.module.scss';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -142,8 +148,6 @@ function ProjectWorkspace() {
     | 'Flux2'
     | 'Seedream'
     | 'SeedreamLite'
-    | 'OpenAI'
-    | 'OpenAI2'
     | 'OpenAI25Flare'
     | 'OpenAI25Sunburst'
     | 'Qwen'
@@ -237,7 +241,15 @@ function ProjectWorkspace() {
   );
 
   const effectiveModel = generationModel ?? project?.baseModel ?? 'NanoBanana2';
-  const activeAspectRatios = COMIC_MODEL_SIZES[effectiveModel] ?? COMIC_MODEL_SIZES.NanoBanana2;
+  const activeAspectRatios = PRESET_MODEL_SIZES[effectiveModel] ?? PRESET_MODEL_SIZES.NanoBanana2;
+  // Reset a stored ratio the model's list lacks (a model change, an old Flux.2 label), but only once
+  // the project has loaded: until then the list is the NanoBanana2 fallback and would clobber a valid one.
+  useEffect(() => {
+    if (!project) return;
+    if (!activeAspectRatios.some((s) => s.label === aspectRatio))
+      setAspectRatio(defaultPresetRatio(activeAspectRatios));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- aspectRatio is read, not a trigger
+  }, [project, activeAspectRatios]);
 
   const { data: enhanceCostEstimate } = trpc.comics.getPromptEnhanceCostEstimate.useQuery(
     undefined,
@@ -401,11 +413,9 @@ function ProjectWorkspace() {
       }
     }
 
-    // Filter out removed images, add new ones
-    const next = selectedImageIds.filter((id) => !removedImageIds.has(id)).concat(addedImageIds);
-
-    // If result is empty (shouldn't happen normally), reset to null
-    setSelectedImageIds(next.length > 0 ? next : null);
+    setSelectedImageIds(
+      selectionAfterMentionChange(selectedImageIds, removedImageIds, addedImageIds)
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mentionedIdKey]);
 
@@ -416,7 +426,8 @@ function ProjectWorkspace() {
   const refImageBudget = maxReferenceImages - reservedSlots;
 
   const needsImageSelection =
-    mentionedReferences.length > 0 && mentionedRefImageCount > refImageBudget;
+    mentionedReferences.length > 0 &&
+    (mentionedRefImageCount > refImageBudget || isImageSelectionEmpty(selectedImageIds));
 
   // Extract reference IDs for cost estimation (images fetched server-side)
   const mentionedReferenceIds = useMemo(
@@ -520,7 +531,8 @@ function ProjectWorkspace() {
   };
 
   const createPanelMutation = trpc.comics.createPanel.useMutation({
-    onSuccess: () => {
+    onSuccess: (data) => {
+      notifyIfReferenceImagesSkipped(data);
       closePanelModal();
       setPrompt('');
       setRegeneratingPanelId(null);
@@ -531,7 +543,8 @@ function ProjectWorkspace() {
   });
 
   const enhancePanelMutation = trpc.comics.enhancePanel.useMutation({
-    onSuccess: () => {
+    onSuccess: (data) => {
+      notifyIfReferenceImagesSkipped(data);
       closePanelModal();
       setPrompt('');
       setInsertAtPosition(null);
@@ -693,6 +706,7 @@ function ProjectWorkspace() {
 
   const smartCreateMutation = trpc.comics.smartCreateChapter.useMutation({
     onSuccess: (data) => {
+      notifyIfReferenceImagesSkipped(data);
       closeSmartModal();
       goToChapter(data.position);
       invalidateProjectQueries();
@@ -701,7 +715,8 @@ function ProjectWorkspace() {
   });
 
   const bulkCreateMutation = trpc.comics.bulkCreatePanels.useMutation({
-    onSuccess: () => {
+    onSuccess: (data) => {
+      notifyIfReferenceImagesSkipped(data);
       closePanelModal();
       setInsertAtPosition(null);
       invalidateProjectQueries();
@@ -731,18 +746,8 @@ function ProjectWorkspace() {
   });
 
   // ── Handlers ──
-  const handleModelChange = (value: string | null) => {
+  const handleModelChange = (value: string | null) =>
     setGenerationModel(value as typeof generationModel);
-    const newSizes =
-      COMIC_MODEL_SIZES[value ?? project?.baseModel ?? 'NanoBanana2'] ??
-      COMIC_MODEL_SIZES.NanoBanana2;
-    const defaultLabel =
-      newSizes.find((s) => s.label === '3:4' || s.label === 'Portrait' || s.label === '2:3')
-        ?.label ?? newSizes[0].label;
-    if (!newSizes.some((s) => s.label === aspectRatio)) {
-      setAspectRatio(defaultLabel);
-    }
-  };
 
   const handlePanelModalClose = () => {
     closePanelModal();
@@ -752,7 +757,7 @@ function ProjectWorkspace() {
     setUseContext(true);
     setReferencePanelId(null);
     setQuantity(1);
-    setAspectRatio('3:4');
+    setAspectRatio(defaultPresetRatio(activeAspectRatios));
     setGenerationModel(null);
     setSelectedImageIds(null);
     setEnhanceExistingSource(null);
@@ -989,9 +994,9 @@ function ProjectWorkspace() {
 
   const handleDeleteChapter = (chapterPosition: number, chapterName: string) => {
     if (!project || project.chapters.length <= 1) return;
-    openConfirmModal({
+    openConfirm({
       title: 'Delete Chapter',
-      children: (
+      message: (
         <Text size="sm">
           Are you sure you want to delete &quot;{chapterName}&quot;? All panels in this chapter will
           be permanently deleted.
@@ -1014,10 +1019,10 @@ function ProjectWorkspace() {
       currentStatus === ComicChapterStatus.Published ||
       currentStatus === ComicChapterStatus.Scheduled
     ) {
-      openConfirmModal({
+      openConfirm({
         title:
           currentStatus === ComicChapterStatus.Scheduled ? 'Cancel Schedule' : 'Unpublish Chapter',
-        children: (
+        message: (
           <Text size="sm">
             {currentStatus === ComicChapterStatus.Scheduled
               ? 'This will cancel the scheduled publish and revert the chapter to draft.'
@@ -1070,9 +1075,9 @@ function ProjectWorkspace() {
           }
 
           // Drop the creator into their published work — basking is mandatory.
-          const publicUrl = `/comics/${projectId}/${slugit(project.name)}/${
+          const publicUrl = `/comics/${projectId}/${slugitOr(project.name, 'comic')}/${
             chapterPosition + 1
-          }/${slugit(chapterName)}`;
+          }/${slugitOr(chapterName, 'chapter')}`;
           showSuccessNotification({
             title: 'Chapter published! 🎉',
             message: (
@@ -1103,9 +1108,9 @@ function ProjectWorkspace() {
   };
 
   const handleDeleteReferencePermanently = (referenceId: number, referenceName: string) => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete Reference Permanently',
-      children: (
+      message: (
         <Text size="sm">
           This will permanently delete &quot;{referenceName}&quot; from ALL your projects. This
           cannot be undone. Existing panels will be preserved but unlinked.
@@ -1130,7 +1135,7 @@ function ProjectWorkspace() {
     setUseContext(meta?.useContext ?? true);
     setReferencePanelId(meta?.referencePanelId ?? null);
     setQuantity(meta?.quantity ?? 1);
-    setSelectedImageIds(meta?.selectedImageIds ?? null);
+    setSelectedImageIds(storedImageSelection(meta));
     openPanelModal();
   };
 
@@ -1464,7 +1469,9 @@ function ProjectWorkspace() {
               </ActionIcon>
               <button
                 className={styles.gradientBtn}
-                onClick={() => router.push(`/comics/${projectId}/${slugit(project.name)}`)}
+                onClick={() =>
+                  router.push(`/comics/${projectId}/${slugitOr(project.name, 'comic')}`)
+                }
                 disabled={!hasReadyPanelsWithImages}
               >
                 <IconBook size={16} />
@@ -1682,9 +1689,9 @@ function ProjectWorkspace() {
                                       }
                                       onClick={(e: React.MouseEvent) => {
                                         e.stopPropagation();
-                                        openConfirmModal({
+                                        openConfirm({
                                           title: 'Duplicate chapter',
-                                          children: `This will create a copy of "${chapter.name}" with all its panels. Continue?`,
+                                          message: `This will create a copy of "${chapter.name}" with all its panels. Continue?`,
                                           labels: { confirm: 'Duplicate', cancel: 'Cancel' },
                                           onConfirm: () =>
                                             duplicateChapterMutation.mutate({
@@ -1991,9 +1998,9 @@ function ProjectWorkspace() {
                           onDelete={() => deletePanelMutation.mutate({ panelId: panel.id })}
                           onRegenerate={() => handleRegenerate(panel as any)}
                           onDuplicate={() =>
-                            openConfirmModal({
+                            openConfirm({
                               title: 'Duplicate panel',
-                              children: 'This will create a copy of this panel. Continue?',
+                              message: 'This will create a copy of this panel. Continue?',
                               labels: { confirm: 'Duplicate', cancel: 'Cancel' },
                               onConfirm: () => duplicatePanelMutation.mutate({ panelId: panel.id }),
                             })
@@ -2055,9 +2062,9 @@ function ProjectWorkspace() {
         onRegenerate={handleDrawerRegenerate}
         onInsertAfter={handleDrawerInsertAfter}
         onDuplicate={(panelId) =>
-          openConfirmModal({
+          openConfirm({
             title: 'Duplicate panel',
-            children: 'This will create a copy of this panel. Continue?',
+            message: 'This will create a copy of this panel. Continue?',
             labels: { confirm: 'Duplicate', cancel: 'Cancel' },
             onConfirm: () => duplicatePanelMutation.mutate({ panelId }),
           })

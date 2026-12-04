@@ -19,9 +19,7 @@
 /** Max length for a stored external URL (defensive bound; well above any real URL). */
 export const MAX_EXTERNAL_URL_LENGTH = 2048;
 
-export type ExternalUrlValidation =
-  | { ok: true; url: string }
-  | { ok: false; error: string };
+export type ExternalUrlValidation = { ok: true; url: string } | { ok: false; error: string };
 
 /**
  * Validate a candidate external-link URL. Returns the parsed (whitespace-trimmed)
@@ -89,7 +87,8 @@ export function validateExternalUrl(raw: unknown): ExternalUrlValidation {
 export const MAX_REPOSITORY_URL_LENGTH = 200;
 
 /**
- * The ONLY hosts a source-repository link may point at.
+ * The ONLY hosts a source-repository link may point at, besides the app's own source view on this
+ * site (`platformSource` of {@link validateRepositoryUrl}).
  *
  * 🔴 AN EXACT-HOST ALLOWLIST, NOT A SUFFIX MATCH. The link is rendered on a public
  * store page, so a suffix test (`endsWith('github.com')`) would admit
@@ -108,6 +107,24 @@ export const REPOSITORY_HOST_ALLOWLIST = ['github.com', 'gitlab.com', 'codeberg.
  * segment carrying anything else (a percent-escape, a `@`, a `:`) is not a repo root.
  */
 const REPO_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * An app's published source view on this site (`/apps/source/<slug>`, served from the app's private
+ * source repo): the one URL on the site's own host a source link may name. Passed in rather than
+ * read from env, because this module is imported by client code.
+ */
+export type PlatformSourceRepo = { siteUrl: string; slug: string };
+
+/** The canonical link to {@link PlatformSourceRepo}, or `null` when `siteUrl` does not parse. */
+export function platformSourceRepoUrl(repo: PlatformSourceRepo): string | null {
+  let host: string;
+  try {
+    host = new URL(repo.siteUrl).host.toLowerCase();
+  } catch {
+    return null;
+  }
+  return host ? `https://${host}/apps/source/${repo.slug}` : null;
+}
 
 /**
  * Validate + NORMALISE a public source-repository URL.
@@ -131,8 +148,17 @@ const REPO_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * fragment are all dropped, and the host is emitted lower-cased.
  *
  * Returns the same `{ok:true,url} | {ok:false,error}` shape as `validateExternalUrl`.
+ *
+ * `platformSource` additionally admits this site's host, for exactly that app's source view
+ * (`/apps/source/<slug>`, compared case-insensitively, returned in the canonical
+ * {@link platformSourceRepoUrl} form); any other path on that host is refused. Without it the
+ * site's host is refused like any host off the allowlist. The caller vouches that the source is
+ * published and is this app's: only the source-publish service and the listing sync pass it.
  */
-export function validateRepositoryUrl(raw: unknown): ExternalUrlValidation {
+export function validateRepositoryUrl(
+  raw: unknown,
+  platformSource?: PlatformSourceRepo
+): ExternalUrlValidation {
   if (typeof raw !== 'string') return { ok: false, error: 'sourceRepoUrl must be a string' };
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { ok: false, error: 'sourceRepoUrl must not be empty' };
@@ -155,6 +181,23 @@ export function validateRepositoryUrl(raw: unknown): ExternalUrlValidation {
     // Unreachable in practice (`base.url` came out of a successful parse); keeps the
     // function total rather than relying on that.
     return { ok: false, error: `sourceRepoUrl "${trimmed}" is not a valid absolute URL` };
+  }
+
+  const platformUrl = platformSource ? platformSourceRepoUrl(platformSource) : null;
+  if (platformUrl && parsed.host.toLowerCase() === new URL(platformUrl).host) {
+    const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
+    const matches =
+      segments.length === 3 &&
+      segments[0].toLowerCase() === 'apps' &&
+      segments[1].toLowerCase() === 'source' &&
+      segments[2].toLowerCase() === platformSource!.slug.toLowerCase();
+    if (!matches) {
+      return {
+        ok: false,
+        error: `sourceRepoUrl on ${parsed.host} must be this app's own source view (${platformUrl})`,
+      };
+    }
+    return { ok: true, url: platformUrl };
   }
 
   if (parsed.port) {
@@ -193,6 +236,60 @@ export function validateRepositoryUrl(raw: unknown): ExternalUrlValidation {
   return { ok: true, url: `https://${host}/${owner}/${repo}` };
 }
 
+// ---------------------------------------------------------------------------
+// ISSUE TRACKER URL — the optional "report a bug / get support" link on a store
+// listing (`app_listings.issue_tracker_url`; manifest key `bugs`).
+// ---------------------------------------------------------------------------
+
+/**
+ * Max length of a stored issue-tracker URL. The same bound as the source link: both are one
+ * labelled row on the store page. Applied BEFORE delegating to {@link validateExternalUrl},
+ * whose bound is ten times looser and would otherwise decide first.
+ */
+export const MAX_ISSUE_TRACKER_URL_LENGTH = 200;
+
+/**
+ * Validate + normalise a public issue-tracker / support URL.
+ *
+ * ANY HOST, unlike {@link validateRepositoryUrl}: a project may track issues on its forge, on
+ * its own site or on a support desk, so there is no allowlist to keep. What is bounded is the
+ * shape: `https://` only (so no `mailto:`, `http:` or `javascript:`), a host, no embedded
+ * credentials (all three inherited from {@link validateExternalUrl}), no port, and at most
+ * {@link MAX_ISSUE_TRACKER_URL_LENGTH} characters. The store renders it with
+ * `rel="noopener noreferrer nofollow ugc"` because the destination is author-chosen.
+ *
+ * Returns the WHATWG-serialised URL, so two spellings of one URL compare equal in the material
+ * change check.
+ */
+export function validateIssueTrackerUrl(raw: unknown): ExternalUrlValidation {
+  if (typeof raw !== 'string') return { ok: false, error: 'issueTrackerUrl must be a string' };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: false, error: 'issueTrackerUrl must not be empty' };
+  if (trimmed.length > MAX_ISSUE_TRACKER_URL_LENGTH) {
+    return {
+      ok: false,
+      error: `issueTrackerUrl must be ≤ ${MAX_ISSUE_TRACKER_URL_LENGTH} chars`,
+    };
+  }
+  const base = validateExternalUrl(trimmed);
+  if (!base.ok) return { ok: false, error: base.error.replace('externalUrl', 'issueTrackerUrl') };
+  let parsed: URL;
+  try {
+    parsed = new URL(base.url);
+  } catch {
+    return { ok: false, error: `issueTrackerUrl "${trimmed}" is not a valid absolute URL` };
+  }
+  if (parsed.port) return { ok: false, error: 'issueTrackerUrl must not specify a port' };
+  // The serialised form can be longer than the input (percent-encoding), so bound it again.
+  if (parsed.toString().length > MAX_ISSUE_TRACKER_URL_LENGTH) {
+    return {
+      ok: false,
+      error: `issueTrackerUrl must be ≤ ${MAX_ISSUE_TRACKER_URL_LENGTH} chars`,
+    };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
 /**
  * Minimal manifest shape an external-link registration may carry. An external
  * app is a pure listing, so the only honoured fields are display metadata. A
@@ -209,16 +306,16 @@ export type ExternalAppManifestInput = {
   iframe?: unknown;
 };
 
-export type ExternalManifestValidation =
-  | { ok: true }
-  | { ok: false; error: string };
+export type ExternalManifestValidation = { ok: true } | { ok: false; error: string };
 
 /**
  * Assert a manifest does NOT declare any on-platform hosting surface. Used at
  * external-app registration: an external app links OUT, so a page / iframe /
  * target slot is a contradiction.
  */
-export function assertNoOnPlatformSurface(manifest: ExternalAppManifestInput): ExternalManifestValidation {
+export function assertNoOnPlatformSurface(
+  manifest: ExternalAppManifestInput
+): ExternalManifestValidation {
   const page = manifest.page;
   if (page && typeof page === 'object') {
     return {

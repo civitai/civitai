@@ -25,7 +25,6 @@ vi.mock('~/server/search-index', () => ({
   articlesSearchIndex: { queueUpdate: vi.fn() },
   collectionsSearchIndex: { queueUpdate: mockCollectionsQueueUpdate },
   imagesMetricsSearchIndex: { queueUpdate: vi.fn() },
-  imagesSearchIndex: { queueUpdate: vi.fn() },
   modelsSearchIndex: { queueUpdate: vi.fn() },
 }));
 
@@ -129,6 +128,35 @@ describe('update-nsfw-levels-collections', () => {
         }),
       })
     );
+  });
+
+  it('clears a backlog of 2,000 queued collections in one run, oldest first', async () => {
+    mockUpdateCollectionsNsfwLevels.mockResolvedValue([]);
+    const queue = Array.from({ length: 2500 }, (_, i) => ({
+      entityId: 100_000 + i,
+      entityType: EntityType.Collection,
+      type: JobQueueType.UpdateNsfwLevel,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
+    }));
+    dbMock.dbRead.jobQueue.findMany.mockImplementation((async (args: {
+      take?: number;
+      orderBy?: { createdAt: 'asc' | 'desc' };
+    }) => {
+      // Stored newest first, so a run that does not ask for oldest first gets the wrong rows.
+      const rows = [...queue].reverse();
+      if (args.orderBy) {
+        const dir = args.orderBy.createdAt === 'desc' ? -1 : 1;
+        rows.sort((a, b) => dir * (+a.createdAt - +b.createdAt));
+      }
+      return rows.slice(0, args.take ?? rows.length);
+    }) as never);
+
+    await runJob();
+
+    const cleared = dbMock.dbWrite.jobQueue.deleteMany.mock.calls.flatMap(
+      (c) => (c[0] as { where: { entityId: { in: number[] } } }).where.entityId.in
+    );
+    expect(cleared.sort((a, b) => a - b)).toEqual(queue.slice(0, 2000).map((r) => r.entityId));
   });
 
   it('enqueues nothing when the queue is empty', async () => {

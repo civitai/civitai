@@ -1,9 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { dbRead, dbWrite } from '~/server/db/client';
 import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 const schema = z.object({
   modelVersionId: z.preprocess((val) => Number(val), z.number()),
@@ -11,7 +11,7 @@ const schema = z.object({
   partnerId: z.preprocess((val) => Number(val), z.number()).optional(),
 });
 
-export default async function runModel(req: NextApiRequest, res: NextApiResponse) {
+async function runModel(req: NextApiRequest, res: NextApiResponse) {
   const results = schema.safeParse(req.query);
   if (!results.success)
     return res
@@ -75,3 +75,5 @@ export default async function runModel(req: NextApiRequest, res: NextApiResponse
 
   res.redirect(runUrl.href);
 }
+
+export default withPreviewApiGate(runModel);

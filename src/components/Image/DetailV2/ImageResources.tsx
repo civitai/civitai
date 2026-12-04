@@ -1,11 +1,13 @@
 import { Alert, Badge, Skeleton, Stack, Text } from '@mantine/core';
 import { useSessionStorage } from '@mantine/hooks';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { IconX } from '@tabler/icons-react';
 import { uniqBy } from 'lodash-es';
 import { useMemo } from 'react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { ModeratorLookupIcon } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
+import { moderatorModelVersionLookupPath } from '~/shared/constants/moderator-app';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { sortByModelTypes } from '~/utils/array-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -80,10 +82,18 @@ export function ImageResources({ imageId }: { imageId: number }) {
                         </Badge>
                       )}
                       {currentUser?.isModerator && (
-                        <RemoveResource
-                          imageId={imageId}
-                          modelVersionId={resource.modelVersionId}
-                        />
+                        <>
+                          {/* Version-scoped, not model-scoped: an image names the exact version that
+                              produced it, and that is the row a report about this image is about. */}
+                          <ModeratorLookupIcon
+                            path={moderatorModelVersionLookupPath(resource.modelVersionId)}
+                            label="Lookup version"
+                          />
+                          <RemoveResource
+                            imageId={imageId}
+                            modelVersionId={resource.modelVersionId}
+                          />
+                        </>
                       )}
                     </div>
                   )}
@@ -140,10 +150,9 @@ function RemoveResource({ imageId, modelVersionId }: { imageId: number; modelVer
   const queryUtils = trpc.useUtils();
   const { mutate, isPending: isLoading } = trpc.image.removeResource.useMutation();
   const handleRemoveResource = () => {
-    openConfirmModal({
-      centered: true,
+    openConfirm({
       title: 'Remove Resource',
-      children:
+      message:
         'Are you sure you want to remove this resource from this image? This action is destructive and cannot be reverted.',
       labels: { confirm: 'Yes, remove it', cancel: 'Cancel' },
       confirmProps: { color: 'red' },

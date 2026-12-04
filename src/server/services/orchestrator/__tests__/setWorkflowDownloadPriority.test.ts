@@ -2,8 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /**
  * The boost quote and the boost charge are the SAME orchestrator call, told apart only by
- * `whatif=true` — and that flag rides through an `as never` cast, because the pinned client predates
- * the query. So a dropped spread or a `whatIf` typo still compiles, and "show me the price" silently
+ * `whatif=true`, sent through a conditional spread. Drop the spread and "show me the price" silently
  * becomes "charge me": the quote fires when the queue card renders the panel, and again on confirm.
  * Nothing else in the suite would print anything.
  */
@@ -19,7 +18,7 @@ vi.mock('~/server/utils/errorHandling', () => ({
     .mockImplementation((msg) => new Error(`unavailable: ${msg}`)),
 }));
 
-vi.mock('@civitai/client', () => ({
+vi.mock('@civitai/orchestration-client', () => ({
   addWorkflowTag: vi.fn(),
   deleteWorkflow: vi.fn(),
   getWorkflow: vi.fn(),
@@ -34,7 +33,7 @@ vi.mock('@civitai/client', () => ({
   }),
 }));
 
-import { updateWorkflow as clientUpdateWorkflow } from '@civitai/client';
+import { updateWorkflow as clientUpdateWorkflow } from '@civitai/orchestration-client';
 import { setWorkflowDownloadPriority } from '../workflows';
 
 const ok = (data: unknown) => ({ data, error: undefined, response: { ok: true, status: 200 } });

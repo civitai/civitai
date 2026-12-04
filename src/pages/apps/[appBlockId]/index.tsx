@@ -28,12 +28,14 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useMemo } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { appListingDescriptionToPlainText } from '~/components/Apps/appListingDescriptionText';
 import { AppListingDescription } from '~/components/Apps/AppListingDescription';
 import { openAppSettingsModal } from '~/components/Apps/AppSettingsModal';
 import { STANDALONE_KIND_LABEL } from '~/components/Apps/listingKindLabels';
 import {
   approvedListingSlugQuery,
+  legacyListingSlugForViewer,
   resolveLegacyAppRoute,
 } from '~/components/Apps/resolveLegacyAppRedirect';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
@@ -53,6 +55,9 @@ import {
 import { dbRead } from '~/server/db/client';
 import { resolveStoreVisibilityScope } from '~/server/services/app-blocks-flag';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { matureRatingsAllowed } from '~/server/services/blocks/app-listing-store-gate';
+import { getServerBrowsingLevel } from '~/server/utils/browsing-level';
+import { isRedCapableHost } from '~/server/utils/server-domain';
 import { offsiteContentRatingLabel } from '~/shared/constants/browsingLevel.constants';
 import { hasInstallSlot } from '~/shared/constants/slot-registry';
 import { trpc } from '~/utils/trpc';
@@ -159,14 +164,33 @@ export const getServerSideProps = createServerSideProps({
   // `app-listings-public-external` is enabled an external-only viewer would pass
   // the (now-widened) page gate and get a 302 carrying an on-site listing's slug.
   // See the block comment on `resolveLegacyAppRoute`.
-  resolver: async ({ ctx, features, session }) =>
-    resolveLegacyAppRoute({
+  //
+  // The store gate runs FIRST and on its own (`resolveStorePageGate`): a viewer without store
+  // access is sent to Request access (or sign-in) before the id is read, so that redirect is the
+  // same for every id, real or not. `resolveLegacyAppRoute` keeps its own store gate too.
+  resolver: async ({ ctx, features, session }) => {
+    const gate = resolveStorePageGate({
+      features,
+      user: session?.user,
+      resolvedUrl: ctx.resolvedUrl,
+    });
+    if (!('props' in gate)) return gate;
+    return resolveLegacyAppRoute({
       features,
       storeScope: await resolveStoreVisibilityScope({ user: session?.user }),
       appBlockId: ctx.params?.appBlockId,
+      // The R/X gate (site + the viewer's browsing level), so an app they may not see is not
+      // redirected to — the route 404s instead of disclosing its slug.
       findApprovedListingSlug: async (appBlockId) =>
-        (await dbRead.appListing.findFirst(approvedListingSlugQuery(appBlockId)))?.slug ?? null,
-    }),
+        legacyListingSlugForViewer(
+          await dbRead.appListing.findFirst(approvedListingSlugQuery(appBlockId)),
+          matureRatingsAllowed(
+            isRedCapableHost(ctx.req.headers.host),
+            getServerBrowsingLevel({ canViewNsfw: !!features?.canViewNsfw, user: session?.user })
+          )
+        ),
+    });
+  },
 });
 
 function slotLabel(slotId?: string): string {

@@ -14,19 +14,28 @@
  *     wire contracts (edge-url composed, maturity already clamped upstream).
  *
  * NOTE the maturity clamp itself is NOT applied here — the caller resolves the
- * token ceiling via `resolveCatalogBrowsingLevel(claims)` and passes the clamped
- * `browsingLevel` into the collection item service, so items are filtered at the
- * source (identical authority surface to /api/v1/blocks/images). Discovery
+ * viewer's level held to the token's domain ceiling via
+ * `resolveCatalogViewerBrowsingLevel(claims, { regionRestricted })` and passes it
+ * into the collection item service, so items are filtered at the source (the
+ * same clamp /api/v1/blocks/images uses). Discovery
  * additionally drops collections whose own `nsfwLevel` exceeds the ceiling.
  */
 
 import { Prisma } from '@prisma/client';
+import { heldGalleryImageSql } from '~/server/utils/held-gallery-level.sql';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead } from '~/server/db/client';
 import { sessionClient } from '~/server/auth/session-client';
 import type { SessionUser } from '~/types/session';
 import { Flags } from '~/shared/utils/flags';
+import { imageNotRestrictedSql, imageRestrictedSql } from '~/server/common/image-visibility';
+import { getCoverBrowsingLevels } from '~/server/utils/public-cover-image';
 import { CollectionItemStatus } from '~/shared/utils/prisma/enums';
+import { classifyGatedImageForViewer } from '~/server/services/blocks/block-gated-images.logic';
+import {
+  collectionItemExtraFields,
+  type CollectionItemExtraFields,
+} from '~/server/services/blocks/block-collection-item-fields';
 
 /**
  * Resolve the FULL server-side SessionUser for a verified block-token subject
@@ -151,18 +160,68 @@ export function toCoverFields(
 }
 
 /**
- * Fallback cover source for collections whose own cover is null OR is itself over
- * the ceiling: the media (url,type,nsfwLevel) of each collection's most-recent
- * ACCEPTED item WHOSE OWN `Image.nsfwLevel` is PERMITTED by the token's clamped
- * `browsingLevel`. This is the maturity clamp the discovery cover MUST apply — a
+ * The cover fields the blocks collections endpoint selects for `isPublicCollectionImage`.
+ * Every moderation field is required, so a select that omits one fails to compile
+ * instead of reading `undefined` as "not flagged".
+ */
+export type PublicCollectionImageFields = {
+  ingestion: string;
+  nsfwLevel: number;
+  needsReview: string | null;
+  poi: boolean;
+  minor: boolean;
+  acceptableMinor: boolean;
+  tosViolation: boolean;
+  blockedFor: string | null;
+};
+
+/**
+ * Whether a collection image (a cover or an item) may be served to a block at the
+ * token's `browsingLevel`: scanned, rated within the ceiling, and carrying none of
+ * the moderation flags. `getFallbackCoverImages` applies the same rule in SQL.
+ * A field the caller leaves out reads as "not flagged", so a caller must either
+ * select every field (`PublicCollectionImageFields`) or have its query already
+ * refuse the missing ones, as `getAllImages` does for `acceptableMinor`.
+ */
+export function isPublicCollectionImage(
+  image: Parameters<typeof classifyGatedImageForViewer>[0],
+  browsingLevel: number
+): boolean {
+  if (classifyGatedImageForViewer(image, browsingLevel).status !== 'visible') return false;
+  return true;
+}
+
+/**
+ * Of `imageIds`, the ones restricted by their base model (`imageRestrictedSql`).
+ */
+export async function getModelRestrictedImageIds(imageIds: number[]): Promise<Set<number>> {
+  if (imageIds.length === 0) return new Set();
+  const rows = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT i."id" as "id"
+    FROM "Image" i
+    WHERE i."id" IN (${Prisma.join(imageIds)})
+      AND ${imageRestrictedSql()}
+  `;
+  return new Set(rows.map((r) => r.id));
+}
+
+/**
+ * Fallback cover source for collections whose own cover is null OR fails
+ * `isPublicCollectionImage`: the media (url,type,nsfwLevel) of each collection's
+ * most-recent ACCEPTED item that passes the same rule, written here in SQL —
+ * scanned, rated within the token's clamped `browsingLevel`, and carrying none of
+ * the moderation flags — and whose post is published and not private, as
+ * `getAllImages` requires of the items the detail endpoint serves. The nsfwLevel
+ * test is the maturity clamp the discovery
+ * cover MUST apply — a
  * MIXED-bucket collection (nsfwLevel 29) intersects a SFW ceiling and passes the
  * collection-level discovery gate, but its newest item can be R/X; surfacing that
  * thumbnail on a SFW-domain / region-restricted token would leak mature media.
  *
- * The nsfw test is BITWISE (`nsfwLevel & browsingLevel != 0`, plus unrated 0 —
- * the identical authority the detail path + images service use), applied IN the
- * WHERE so `DISTINCT ON (collectionId)` picks the newest *permitted* item per
- * collection (filtering after `distinct` would drop the cover entirely). Returns
+ * The nsfw test is BITWISE (`nsfwLevel & browsingLevel != 0`, which also refuses
+ * an unrated 0, as `getAllImages` does for a non-owner), applied INSIDE the
+ * per-collection `LATERAL ... LIMIT 1` so the limit picks the newest *permitted*
+ * item (filtering after the limit would drop the cover entirely). Returns
  * a Map keyed by collectionId; a collection with no permitted item is absent
  * (→ placeholder tile).
  *
@@ -179,22 +238,54 @@ export async function getFallbackCoverImages(
 ): Promise<Map<number, { url: string | null; type: string | null; nsfwLevel: number }>> {
   if (collectionIds.length === 0) return new Map();
   const rows = await dbRead.$queryRaw<
-    { collectionId: number; url: string | null; type: string | null; nsfwLevel: number | null }[]
+    {
+      collectionId: number;
+      url: string | null;
+      type: string | null;
+      nsfwLevel: number | null;
+      postId: number | null;
+    }[]
   >`
-    SELECT DISTINCT ON (ci."collectionId")
-      ci."collectionId" as "collectionId",
-      i."url" as "url",
-      i."type"::text as "type",
-      i."nsfwLevel" as "nsfwLevel"
-    FROM "CollectionItem" ci
-    JOIN "Image" i ON i."id" = ci."imageId"
-    WHERE ci."collectionId" IN (${Prisma.join(collectionIds)})
-      AND ci."status" = ${CollectionItemStatus.ACCEPTED}::"CollectionItemStatus"
-      AND ((i."nsfwLevel" & ${browsingLevel}) != 0 OR i."nsfwLevel" = 0)
-    ORDER BY ci."collectionId", ci."createdAt" DESC
+    SELECT
+      c."collectionId" as "collectionId",
+      cover."url" as "url",
+      cover."type" as "type",
+      cover."nsfwLevel" as "nsfwLevel",
+      cover."postId" as "postId"
+    FROM unnest(ARRAY[${Prisma.join(collectionIds)}]::int[]) AS c("collectionId")
+    CROSS JOIN LATERAL (
+      SELECT i."url", i."type"::text as "type", i."nsfwLevel", i."postId"
+      FROM "CollectionItem" ci
+      JOIN "Image" i ON i."id" = ci."imageId"
+      JOIN "Post" p ON p."id" = i."postId"
+      LEFT JOIN "ModelVersion" mv ON mv."id" = p."modelVersionId"
+      LEFT JOIN "Model" m ON m."id" = mv."modelId"
+      WHERE ci."collectionId" = c."collectionId"
+        AND ci."status" = ${CollectionItemStatus.ACCEPTED}::"CollectionItemStatus"
+        AND (i."nsfwLevel" & ${browsingLevel}) != 0
+        AND i."ingestion" = 'Scanned'
+        AND i."needsReview" IS NULL
+        AND i."poi" != TRUE
+        AND i."minor" != TRUE
+        AND i."acceptableMinor" != TRUE
+        AND i."tosViolation" != TRUE
+        AND i."blockedFor" IS NULL
+        AND p."publishedAt" < now()
+        AND p."availability" != 'Private'
+        AND ${imageNotRestrictedSql()}
+        AND ${heldGalleryImageSql()}
+      -- Walks CollectionItem_collectionId_status_covered ("createdAt" DESC) and stops at
+      -- the first item that passes, per collection.
+      ORDER BY ci."createdAt" DESC
+      LIMIT 1
+    ) cover
   `;
+  const levelOf = await getCoverBrowsingLevels(rows, browsingLevel);
   const map = new Map<number, { url: string | null; type: string | null; nsfwLevel: number }>();
   for (const r of rows) {
+    // The SQL read the stored gallery level; the cached one can be stricter until it is rebuilt,
+    // and then the tile is a placeholder rather than the next item.
+    if (r.nsfwLevel != null && !Flags.intersects(levelOf(r), r.nsfwLevel)) continue;
     if (r.collectionId != null && r.url) {
       // An unrated image stores 0; a null column read is the same "unrated" claim.
       map.set(r.collectionId, { url: r.url, type: r.type ?? null, nsfwLevel: r.nsfwLevel ?? 0 });
@@ -371,21 +462,28 @@ export type BlockCollectionMediaItem = {
   height: number | null;
   creator: { userId: number; username: string | null } | null;
   nsfwLevel: number;
-};
+} & CollectionItemExtraFields;
 
 /**
  * Map an IMAGE-type expanded collection item (`getCollectionItemsByCollectionId`
- * → `{ type: 'image', data: ImagesInfiniteModel }`) to the block media contract.
+ * → `{ type: 'image', createdAt, data: ImagesInfiniteModel }`) to the block media
+ * contract. `collectionItem` is the expanded item itself: its `createdAt` is the
+ * time the image was added to the collection, which `data.createdAt` (the image's
+ * own) is not.
  */
-export function mapImageItemToMedia(data: {
-  id: number;
-  url?: string | null;
-  type?: string | null;
-  width?: number | null;
-  height?: number | null;
-  nsfwLevel?: number | null;
-  user?: { id: number; username?: string | null } | null;
-}): BlockCollectionMediaItem {
+export function mapImageItemToMedia(
+  data: {
+    id: number;
+    url?: string | null;
+    type?: string | null;
+    width?: number | null;
+    height?: number | null;
+    nsfwLevel?: number | null;
+    metadata?: unknown;
+    user?: { id: number; username?: string | null } | null;
+  },
+  collectionItem: { createdAt?: Date | string | null }
+): BlockCollectionMediaItem {
   const mediaType: 'image' | 'video' = data.type === 'video' ? 'video' : 'image';
   return {
     mediaId: data.id,
@@ -395,5 +493,10 @@ export function mapImageItemToMedia(data: {
     height: data.height ?? null,
     creator: data.user ? { userId: data.user.id, username: data.user.username ?? null } : null,
     nsfwLevel: data.nsfwLevel ?? 0,
+    ...collectionItemExtraFields({
+      mediaType,
+      metadata: data.metadata,
+      addedAt: collectionItem.createdAt,
+    }),
   };
 }

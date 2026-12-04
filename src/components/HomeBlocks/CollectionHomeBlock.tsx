@@ -6,11 +6,11 @@ import {
   Text,
   ThemeIcon,
   Box,
-  Popover,
   Anchor,
   AspectRatio,
   Skeleton,
 } from '@mantine/core';
+import { Popover } from '~/components/MantineOverlays';
 import { useMemo } from 'react';
 import {
   IconArrowRight,
@@ -26,17 +26,31 @@ import { RemixFlyoutLayoutProvider } from '~/components/RemixGallery/remix-flyou
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
+import { FlagRacePanel } from '~/components/HatTurf/FlagRace/FlagRacePanel';
+import flagClasses from '~/components/HatTurf/FlagRace/FlagRacePanel.module.scss';
+import { TreeFarmHomeHeader } from '~/components/Events/TreeFarm/TreeFarmHomeHeader';
+import { useTreeFarmAccess } from '~/components/Events/TreeFarm/tree-farm.data';
+import partyClasses from '~/components/HomeBlocks/ScoredEventHomeBlock.module.scss';
+import { FlagEnterButton } from '~/components/HatTurf/FlagRace/FlagEnterButton';
+import { HiddenFlagCard } from '~/components/HatTurf/FlagRace/HiddenFlagCard';
+import { useFlagReveal } from '~/components/HatTurf/FlagRace/useFlagReveal';
+import { useRevealableImages } from '~/components/HiddenPreferences/useRevealableImages';
+import { FlagRaceHomeRow } from '~/components/HatTurf/FlagRace/FlagRaceCollapsedBar';
+import { SelectionNote } from '~/components/HomeBlocks/SelectionNote';
 import { dedupeOrder, useDedupedCappedItems } from '~/components/HomeBlocks/homeBlockDedupe';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { PostCard } from '~/components/Cards/PostCard';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { trpc } from '~/utils/trpc';
 import { shuffle } from '~/utils/array-helpers';
+import { FlagRowProviders, useFlagRow } from '~/components/HatTurf/FlagRace/FlagRowProviders';
 import classes from '~/components/HomeBlocks/HomeBlock.module.scss';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
 import { useHydratedImageReactions } from '~/components/Reaction/useHydratedImageReactions';
+import { useViewerEventDecorations } from '~/components/Decorations/useViewerEventDecorations';
 import { CollectionMode } from '~/shared/utils/prisma/enums';
+import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { contestCollectionReactionsHidden } from '~/components/Collections/collection.utils';
@@ -56,11 +70,7 @@ export const CollectionHomeBlock = ({ showAds, ...props }: Props) => {
   // No other easy way to hide the block if the feature is disabled
   if (props.metadata.link?.includes('/articles') && !features.articles) return null;
 
-  return (
-    <HomeBlockWrapper py={32}>
-      <CollectionHomeBlockContent {...props} />
-    </HomeBlockWrapper>
-  );
+  return <CollectionHomeBlockContent {...props} />;
 };
 
 const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props) => {
@@ -69,12 +79,17 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
     { trpc: { context: { skipBatch: true } } }
   );
 
-  const rows = metadata.collection?.rows ?? 2;
-
   const currentUser = useCurrentUser();
 
   const { collection } = homeBlock ?? {};
 
+  const features = useFeatureFlags();
+  const treeFarmAccess = useTreeFarmAccess({ enabled: !!metadata.collection?.treeFarm });
+  const treeFarm = treeFarmAccess.canRead && !!metadata.collection?.treeFarm;
+  const flagEvent = features.flagRace ? metadata.collection?.flagRace : undefined;
+  // A Flag Race row is one row that scrolls, holding every one of today's flags.
+  const rows = flagEvent ? 1 : metadata.collection?.rows ?? 2;
+  const flagRow = useFlagRow(flagEvent);
   const shuffled = useMemo(() => {
     if (!collection?.items) return [];
     return shuffle([...collection.items]);
@@ -84,10 +99,29 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
 
   // TODO - find a different way to return collections so that the type isn't set on the individual item
   const type = shuffled[0]?.type ?? 'model';
-  const { loadingPreferences, items: filtered } = useApplyHiddenPreferences({
+  const { loadingPreferences, items: preferred } = useApplyHiddenPreferences({
     type: `${type}s`,
     data: shuffledData,
   });
+
+  const servedFlags = useMemo(
+    () =>
+      (flagRow && !loadingPreferences ? shuffledData : []) as { id: number; nsfwLevel?: number }[],
+    [flagRow, loadingPreferences, shuffledData]
+  );
+  const flagReveal = useFlagReveal(
+    servedFlags,
+    preferred,
+    useRevealableImages(servedFlags, preferred)
+  );
+  const filtered = useMemo(() => {
+    if (!flagReveal.revealed.length) return preferred;
+    const revealedIds = new Set(flagReveal.revealed.map((item) => item.id));
+    const visibleIds = new Set(preferred.map((item) => item.id));
+    return shuffledData.filter(
+      (item) => visibleIds.has(item.id) || revealedIds.has(item.id)
+    ) as typeof preferred;
+  }, [preferred, shuffledData, flagReveal.revealed]);
 
   const maxPerUser = metadata.collection?.maxPerUser;
   // Served from the same shared, viewer-agnostic entry the feed block is, so image items arrive
@@ -95,14 +129,16 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
   // binding of its own, which removes the INVITED mistake of rendering the un-hydrated list —
   // not every one: `filtered` is still in scope, and so is what `ImagesProvider` is handed below.
   const items = useDedupedCappedItems(
-    useHydratedImageReactions(filtered, { entity: type }) as {
+    useHydratedImageReactions(useViewerEventDecorations(filtered, { entity: type }), {
+      entity: type,
+    }) as {
       id: number;
       user?: { id: number } | null;
     }[],
     {
       order: dedupeOrder(blockIndex),
       entity: type,
-      rows,
+      rows: flagEvent ? Math.max(1, Math.ceil(filtered.length / ITEMS_PER_ROW)) : rows,
       maxPerUser,
     }
   ) as typeof filtered;
@@ -111,9 +147,62 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
 
   // useEffect(() => console.log('items'), [items]);
 
-  if (!metadata.link) metadata.link = `/collections/${collection?.id ?? metadata.collection?.id}`;
+  // A block this viewer may not see answers not-found: render nothing rather than an empty frame.
+  if (!isLoading && !homeBlock) return null;
+  // A Flag Race row with no flags today (between race days, or before the first) hides, header and all.
+  // Judged on the day's summary, not on what this viewer may see: a viewer blocked by every flag's
+  // creator still gets the race panel.
+  if (
+    flagEvent &&
+    !isLoading &&
+    !loadingPreferences &&
+    !(flagRow ? flagRow.summary.flags.length : items.length)
+  )
+    return null;
+
+  if (flagRow) {
+    const loading = isLoading || loadingPreferences;
+    return (
+      <FlagRaceHomeRow event={flagRow.event} summary={flagRow.summary}>
+        <div className={flagClasses.flags}>
+          {loading ? (
+            Array.from({ length: flagRow.summary.flags.length }).map((_, index) => (
+              <AspectRatio ratio={7 / 9} key={index}>
+                <Skeleton width="100%" />
+              </AspectRatio>
+            ))
+          ) : (
+            <FlagRowProviders row={flagRow}>
+              <RemixFlyoutLayoutProvider layout="side">
+                <ImagesProvider
+                  hideHatTurf={collectionHidesHatTurf(collection)}
+                  images={type === 'image' ? (items as any) : undefined}
+                >
+                  {items.map((item) =>
+                    type === 'image' ? <ImageCard key={item.id} data={item as any} /> : null
+                  )}
+                </ImagesProvider>
+                {flagReveal.stillHidden.map((item) => (
+                  <HiddenFlagCard
+                    key={item.id}
+                    imageId={item.id}
+                    reason={flagReveal.reasons.get(item.id)}
+                    onShow={() => flagReveal.reveal(item.id)}
+                  />
+                ))}
+              </RemixFlyoutLayoutProvider>
+            </FlagRowProviders>
+          )}
+        </div>
+      </FlagRaceHomeRow>
+    );
+  }
+
+  const link = metadata.link || `/collections/${collection?.id ?? metadata.collection?.id}`;
   const itemType = collection?.items?.[0]?.type || 'model';
   const Icon = icons[itemType];
+
+  const hasInfo = !!(metadata.description || metadata.selectionNote);
 
   const MetaDataTop = (
     <Stack gap="sm">
@@ -122,7 +211,7 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
           <Title className={classes.title} order={1} lineClamp={1}>
             {metadata.title ?? collection?.name ?? 'Collection'}{' '}
           </Title>
-          {!metadata.descriptionAlwaysVisible && currentUser && metadata.description && (
+          {!metadata.descriptionAlwaysVisible && currentUser && hasInfo && (
             <Popover withArrow width={380}>
               <Popover.Target>
                 <Box
@@ -147,8 +236,8 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
                     </CustomMarkdown>
                   </div>
                 )}
-                {metadata.link && (
-                  <Link legacyBehavior href={metadata.link} passHref>
+                {link && (
+                  <Link legacyBehavior href={link} passHref>
                     <Anchor size="sm">
                       <Group gap={4}>
                         <Text inherit>{metadata.linkText ?? 'View All'} </Text>
@@ -157,22 +246,26 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
                     </Anchor>
                   </Link>
                 )}
+                <SelectionNote note={metadata.selectionNote} />
               </Popover.Dropdown>
             </Popover>
           )}
         </Group>
-        {metadata.link && (
-          <Link legacyBehavior href={metadata.link} passHref>
-            <Button
-              className={classes.expandButton}
-              component="a"
-              variant="subtle"
-              rightSection={<IconArrowRight size={16} />}
-            >
-              {metadata.linkText ?? 'View All'}
-            </Button>
-          </Link>
-        )}
+        <Group gap="xs" wrap="nowrap">
+          {flagEvent && <FlagEnterButton event={flagEvent} />}
+          {link && (
+            <Link legacyBehavior href={link} passHref>
+              <Button
+                className={classes.expandButton}
+                component="a"
+                variant="subtle"
+                rightSection={<IconArrowRight size={16} />}
+              >
+                {metadata.linkText ?? 'View All'}
+              </Button>
+            </Link>
+          )}
+        </Group>
       </Group>
       {metadata.description && (metadata.descriptionAlwaysVisible || !currentUser) && (
         <div className="text-base">
@@ -203,9 +296,9 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
           </CustomMarkdown>
         </div>
       )}
-      {metadata.link && (
+      {link && (
         <div>
-          <Link legacyBehavior href={metadata.link} passHref>
+          <Link legacyBehavior href={link} passHref>
             <Button
               size="md"
               component="a"
@@ -227,64 +320,80 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
     (!currentUser || metadata.descriptionAlwaysVisible);
 
   return (
-    <div
-      style={
-        {
-          '--count': items.length ?? 0,
-          '--rows': rows,
-        } as React.CSSProperties
-      }
-    >
-      <Box mb="md" className={clsx({ [classes.meta]: useGrid })}>
-        {MetaDataTop}
-      </Box>
-      {isLoading || loadingPreferences ? (
-        <div className={classes.grid}>
-          {useGrid && <div className={classes.gridMeta}>{MetaDataGrid}</div>}
-          {Array.from({ length: ITEMS_PER_ROW * rows }).map((_, index) => (
-            <AspectRatio ratio={7 / 9} key={index} className="m-2">
-              <Skeleton width="100%" />
-            </AspectRatio>
-          ))}
-        </div>
-      ) : (
-        <div className={classes.grid}>
-          <RemixFlyoutLayoutProvider layout="side">
-            <ImagesProvider
-              hideReactionCount={collection?.mode === CollectionMode.Contest}
-              images={type === 'image' ? (items as any) : undefined}
-            >
-              <ReactionSettingsProvider
-                settings={{
-                  hideReactionCount: collection?.mode === CollectionMode.Contest,
-                  hideReactions: collection && contestCollectionReactionsHidden(collection),
-                }}
-              >
-                {useGrid && <div className={classes.gridMeta}>{MetaDataGrid}</div>}
-                {items.map((item) => (
-                  <div key={item.id} className="p-2">
-                    {type === 'model' && <ModelCard data={item as any} forceInView />}
-                    {type === 'image' && <ImageCard data={item as any} />}
-                    {type === 'post' && <PostCard data={item as any} />}
-                    {type === 'article' && <ArticleCard data={item as any} />}
-                  </div>
-                ))}
-              </ReactionSettingsProvider>
-            </ImagesProvider>
-          </RemixFlyoutLayoutProvider>
-        </div>
-      )}
-
-      {metadata.footer && (
-        <Stack mt="md">
-          <div className="mb-2 text-sm">
-            <CustomMarkdown allowedElements={['a']} unwrapDisallowed>
-              {metadata.footer}
-            </CustomMarkdown>
+    <HomeBlockWrapper py={32}>
+      <div
+        style={
+          {
+            '--count': items.length ?? 0,
+            '--rows': rows,
+          } as React.CSSProperties
+        }
+      >
+        {treeFarm && <TreeFarmHomeHeader />}
+        <Box mb="md" className={clsx({ [classes.meta]: useGrid })}>
+          {MetaDataTop}
+        </Box>
+        {isLoading || loadingPreferences ? (
+          <div
+            className={clsx(classes.grid, {
+              [classes.gridRow]: !!flagEvent,
+              [classes.gridFlag]: !!flagEvent,
+            })}
+          >
+            {useGrid && <div className={classes.gridMeta}>{MetaDataGrid}</div>}
+            {Array.from({ length: ITEMS_PER_ROW * rows }).map((_, index) => (
+              <AspectRatio ratio={7 / 9} key={index} className="m-2">
+                <Skeleton width="100%" />
+              </AspectRatio>
+            ))}
           </div>
-        </Stack>
-      )}
-    </div>
+        ) : (
+          <div
+            className={clsx(classes.grid, {
+              [classes.gridRow]: !!flagEvent,
+              [classes.gridFlag]: !!flagEvent,
+            })}
+          >
+            <FlagRowProviders row={flagRow}>
+              <RemixFlyoutLayoutProvider layout="side">
+                <ImagesProvider
+                  hideReactionCount={collection?.mode === CollectionMode.Contest}
+                  hideHatTurf={collectionHidesHatTurf(collection)}
+                  images={type === 'image' ? (items as any) : undefined}
+                >
+                  <ReactionSettingsProvider
+                    settings={{
+                      hideReactionCount: collection?.mode === CollectionMode.Contest,
+                      hideReactions: collection && contestCollectionReactionsHidden(collection),
+                    }}
+                  >
+                    {useGrid && <div className={classes.gridMeta}>{MetaDataGrid}</div>}
+                    {items.map((item) => (
+                      <div key={item.id} className="p-2">
+                        {type === 'model' && <ModelCard data={item as any} forceInView />}
+                        {type === 'image' && <ImageCard data={item as any} />}
+                        {type === 'post' && <PostCard data={item as any} />}
+                        {type === 'article' && <ArticleCard data={item as any} />}
+                      </div>
+                    ))}
+                  </ReactionSettingsProvider>
+                </ImagesProvider>
+              </RemixFlyoutLayoutProvider>
+            </FlagRowProviders>
+          </div>
+        )}
+
+        {metadata.footer && (
+          <Stack mt="md">
+            <div className="mb-2 text-sm">
+              <CustomMarkdown allowedElements={['a']} unwrapDisallowed>
+                {metadata.footer}
+              </CustomMarkdown>
+            </div>
+          </Stack>
+        )}
+      </div>
+    </HomeBlockWrapper>
   );
 };
 

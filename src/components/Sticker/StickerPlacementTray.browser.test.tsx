@@ -1,3 +1,4 @@
+import { NsfwLevel } from '~/server/common/enums';
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as PlacementUtil from '~/components/Sticker/placement.util';
@@ -5,6 +6,7 @@ import type * as StickerUtil from '~/components/Sticker/sticker.util';
 import type * as Trpc from '~/utils/trpc';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 import { StickerPlacementTray } from '~/components/Sticker/StickerPlacementTray';
 
@@ -66,6 +68,7 @@ vi.mock('~/store/sticker-placement-draft.store', () => ({
       targetImageId: IMAGE_ID,
       trayOpen: true,
       drafts: [],
+      readyPlacements: {},
       closeTray: () => undefined,
       setTray: () => undefined,
       begin: () => undefined,
@@ -95,7 +98,6 @@ vi.mock('~/components/Sticker/StickerShopTile', () => ({ StickerShopTile: () => 
 vi.mock('~/components/Sticker/use-sticker-drag-out', () => ({
   useStickerDragOut: () => ({ grab: () => undefined, dragging: false }),
 }));
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 7 }) }));
 
 // The tray calls two cosmetic queries directly. The scaffold is network-free and
 // provides no tRPC client, so an unmocked `trpc.*` render throws and this file
@@ -103,13 +105,11 @@ vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 7 }) }))
 // hooks are mocked per test.
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof Trpc>()),
-  trpc: {
-    cosmetic: {
-      getStickerBalances: { useQuery: () => ({ data: [] }) },
-      getStickerRecentUse: { useQuery: () => ({ data: [] }) },
-      getStickerOffers: { useQuery: () => ({ data: [] }) },
-    },
-  },
+  trpc: makeTrpcProxy({
+    'cosmetic.getStickerBalances': { useQuery: () => ({ data: [] }) },
+    'cosmetic.getStickerRecentUse': { useQuery: () => ({ data: [] }) },
+    'cosmetic.getStickerOffers': { useQuery: () => ({ data: [] }) },
+  }),
 }));
 
 const renderTray = async () => {
@@ -120,10 +120,11 @@ const renderTray = async () => {
   // that is exactly the flag this provider flips.
   renderWithProviders(
     <IsClientProvider>
-      <StickerPlacementTray imageId={IMAGE_ID} />
-    </IsClientProvider>
+      <StickerPlacementTray imageId={IMAGE_ID} imageNsfwLevel={NsfwLevel.PG} />
+    </IsClientProvider>,
+    { user: { id: 7 } }
   );
-  await expect.element(page.getByText(/Drag a sticker onto the image/)).toBeInTheDocument();
+  await expect.element(page.getByText(/Tap or drag a sticker onto the image/)).toBeInTheDocument();
 };
 
 describe('StickerPlacementTray — the reason free is unavailable', () => {

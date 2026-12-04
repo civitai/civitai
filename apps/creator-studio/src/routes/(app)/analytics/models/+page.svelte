@@ -14,55 +14,47 @@
   import { formatRange } from '$lib/date-range';
   import { impressionsComparable } from '$lib/impressions';
   import ImpressionsNotice from '$lib/components/ImpressionsNotice.svelte';
+  import BuzzCurrencyToggleGroup from '$lib/components/BuzzCurrencyToggleGroup.svelte';
   import { currencyMeta, currencySort, hasDisplayValue } from '$lib/earnings';
   import {
-    BANKABLE_CURRENCIES,
-    FILTERABLE_CURRENCIES,
-    currencySelectionKind,
-  } from '$lib/buzz-currency-filter';
+    CHANNEL_HEAD,
+    CHANNEL_SORT_PREFIX,
+    PERFORMANCE_CHANNELS,
+    shownChannels,
+    type PerformanceChannel,
+  } from '$lib/analytics/earning-channels';
+  import { currencySelectionKind } from '$lib/buzz-currency-filter';
   import { buzzCurrencyState } from '$lib/state/buzz-currency.svelte';
   import { modelGroupingState } from '$lib/state/model-grouping.svelte';
   import { analyticsPageSize } from '$lib/stores/analytics-page-size';
   import Pagination from '$lib/components/Pagination.svelte';
   import AnalyticsHeader from '$lib/components/AnalyticsHeader.svelte';
+  import { CookieState } from '$lib/state/cookie-state.svelte';
+  import { MODEL_PERIOD_COOKIE, type ModelPeriod } from '$lib/model-period';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
   const num = (n: number) => n.toLocaleString();
-  const periodLabel = $derived(`for ${formatRange(data.range)}`);
+  const period = new CookieState<ModelPeriod>(MODEL_PERIOD_COOKIE, () => data.period);
+  const periodLabel = $derived(
+    data.period === 'all' ? 'across all time' : `for ${formatRange(data.range)}`
+  );
   const impressionsDeltaOk = $derived(impressionsComparable(data.compare.from));
   const perPage = $derived(analyticsPageSize.value);
 
   type Row = NonNullable<PageData['modelPerformance']>[number];
 
   // One column per earning channel. Currency no longer gets its own columns — it moved into the
-  // expandable breakdown, so the header stays flat however many account types a creator has.
-  const CHANNELS = [
-    'licenseFee',
-    'compensation',
-    'earlyAccess',
-    'permanentAccess',
-    'donation',
-  ] as const;
-  // Short headers: eight columns at full width push the last one past the container's right edge and
-  // behind the horizontal scroll, where it reads as missing. Full names live in the header tooltip and
-  // in the expanded breakdown, which has room for them.
-  const CHANNEL_HEAD: Record<(typeof CHANNELS)[number], string> = {
-    licenseFee: 'License Fees',
-    compensation: 'Compensation',
-    earlyAccess: 'Early Access',
-    permanentAccess: 'Perm. Access',
-    donation: 'Donations',
-  };
-  const CHANNEL_FULL: Record<(typeof CHANNELS)[number], string> = {
+  // expandable breakdown, so the header stays flat however many account types a creator has. The headers
+  // are short; full names live in the header tooltip.
+  const CHANNEL_FULL: Record<PerformanceChannel, string> = {
     licenseFee: 'License fees earned from generations using this model',
     compensation: 'Generation compensation',
+    tip: 'Tips from people generating with this model, paid with generation compensation',
     earlyAccess: 'Early access sales (timed window), as sold',
     permanentAccess: 'Permanent paid-access sales, as sold',
     donation: 'Donations to goals attached to this model',
   };
-  // Namespaced so a channel key can never collide with `generations` / `downloads` in sortValue.
-  const CHANNEL_SORT_PREFIX = 'channel:';
   const CASH_SORT_PREFIX = 'cash:';
 
   const grouping = modelGroupingState(() => data.grouping);
@@ -98,7 +90,7 @@
           versionName: null,
           currencies: v.currencies.map((c) => ({ ...c })),
           channels: Object.fromEntries(
-            CHANNELS.map((c) => [
+            PERFORMANCE_CHANNELS.map((c) => [
               c,
               { ...v.channels[c], received: v.channels[c].received.map((r) => ({ ...r })) },
             ])
@@ -125,7 +117,7 @@
           hit.prev = (hit.prev ?? 0) + (c.prev ?? 0);
         } else existing.currencies.push({ ...c });
       }
-      for (const ch of CHANNELS) {
+      for (const ch of PERFORMANCE_CHANNELS) {
         const target = existing.channels[ch];
         const src = v.channels[ch];
         target.total += src.total;
@@ -164,12 +156,12 @@
         : selected.map((c: string) => currencyMeta(c).label).join(' + ')
   );
 
-  const channelTotal = (m: Row, c: (typeof CHANNELS)[number]) =>
+  const channelTotal = (m: Row, c: PerformanceChannel) =>
     m.channels[c].received.reduce(
       (sum, r) => (selectedSet.has(r.currency) ? sum + r.total : sum),
       0
     );
-  const channelPrev = (m: Row, c: (typeof CHANNELS)[number]) =>
+  const channelPrev = (m: Row, c: PerformanceChannel) =>
     m.channels[c].received.reduce(
       (sum, r) => (selectedSet.has(r.currency) ? sum + r.prev : sum),
       0
@@ -202,6 +194,7 @@
   });
   const sortKey = $derived(sorting.key);
   const sortDir = $derived(sorting.dir);
+  const visibleChannels = $derived(shownChannels(data.modelPerformance ?? [], sortKey));
   const pageNum = $derived(Math.max(1, Number(page.url.searchParams.get('page')) || 1));
 
   const sortValue = (m: Row, key: string): number =>
@@ -214,7 +207,7 @@
             ? m.impressions
             : m.generations
           : key.startsWith(CHANNEL_SORT_PREFIX)
-            ? channelTotal(m, key.slice(CHANNEL_SORT_PREFIX.length) as (typeof CHANNELS)[number])
+            ? channelTotal(m, key.slice(CHANNEL_SORT_PREFIX.length) as PerformanceChannel)
             : key.startsWith(CASH_SORT_PREFIX)
               ? cashCell(m, key.slice(CASH_SORT_PREFIX.length))
               : m.generations;
@@ -228,7 +221,24 @@
   const pageRows = $derived(sorted.slice((curPage - 1) * perPage, curPage * perPage));
 </script>
 
-<AnalyticsHeader range={data.range} compare={data.compare} />
+<AnalyticsHeader
+  range={period.value === 'month' ? data.range : undefined}
+  compare={period.value === 'month' ? data.compare : undefined}
+>
+  <ToggleGroup.Root
+    type="single"
+    variant="outline"
+    size="sm"
+    spacing={1}
+    bind:value={() => period.value, (v: string) => v && period.set(v as ModelPeriod)}
+    aria-label="Show one month or all time"
+  >
+    <ToggleGroup.Item value="month" class="text-xs">Month</ToggleGroup.Item>
+    <ToggleGroup.Item value="all" class="text-xs" title="Everything since your first model version"
+      >All time</ToggleGroup.Item
+    >
+  </ToggleGroup.Root>
+</AnalyticsHeader>
 
 {#if showImpressions}
   <ImpressionsNotice />
@@ -244,7 +254,7 @@
           {selectionLabel}
         </span>
       </p>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <span class="text-xs text-dark-3">View</span>
         <ToggleGroup.Root
           type="single"
@@ -263,29 +273,10 @@
           >
         </ToggleGroup.Root>
         <span class="ml-2 text-xs text-dark-3">Counting</span>
-        <ToggleGroup.Root
-          type="multiple"
-          variant="outline"
-          size="sm"
-          spacing={1}
-          value={[...selected]}
-          onValueChange={(v: string[]) => currencies.set(v)}
-          aria-label="Which buzz types the earnings columns count"
-        >
-          {#each FILTERABLE_CURRENCIES as c (c)}
-            <ToggleGroup.Item
-              value={c}
-              title={(BANKABLE_CURRENCIES as readonly string[]).includes(c)
-                ? `${currencyMeta(c).label} — can be withdrawn`
-                : `${currencyMeta(c).label} — cannot be withdrawn`}
-              class="gap-1.5 text-xs"
-            >
-              <span class="size-2 shrink-0 rounded-full" style="background:{currencyMeta(c).color}"
-              ></span>
-              {currencyMeta(c).label}
-            </ToggleGroup.Item>
-          {/each}
-        </ToggleGroup.Root>
+        <BuzzCurrencyToggleGroup
+          {currencies}
+          ariaLabel="Which buzz types the earnings columns count"
+        />
       </div>
     </div>
     <!-- `title` is required, not optional: Svelte strips the TS annotation from a snippet parameter but
@@ -339,7 +330,7 @@
           <Table.Head class="p-0">
             {@render sortButton('downloads', 'Downloads', 'Downloads of this model')}
           </Table.Head>
-          {#each CHANNELS as c (c)}
+          {#each visibleChannels as c (c)}
             <Table.Head class="p-0">
               {@render sortButton(CHANNEL_SORT_PREFIX + c, CHANNEL_HEAD[c], CHANNEL_FULL[c])}
             </Table.Head>
@@ -428,7 +419,7 @@
                 </div>
               {/if}
             </Table.Cell>
-            {#each CHANNELS as c (c)}
+            {#each visibleChannels as c (c)}
               {@const total = channelTotal(m, c)}
               {@const show = hasDisplayValue(total, 'yellow')}
               <Table.Cell class="align-top text-right">

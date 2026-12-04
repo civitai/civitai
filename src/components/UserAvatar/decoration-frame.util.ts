@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
+import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 
 // Offsets are authored in pixels at this reference avatar size and rendered as
 // percentages, so a frame looks identical on every surface (a 60px creator-card
@@ -37,4 +38,55 @@ export function decorationFrameStyle(
     width: offset ? `calc(100% + ${offset})` : '100%',
     height: offset ? `calc(100% + ${offset})` : '100%',
   };
+}
+
+/**
+ * `decorationFrameStyle` resolved to pixels for one avatar size, for a renderer without `calc()` or
+ * `transform` (the og image's satori). Left and top are relative to the avatar box.
+ */
+export function decorationFrameBox(
+  size: number,
+  data: { offset?: string; offsets?: CosmeticOffsets } | null | undefined
+) {
+  const { offset, offsets } = data ?? {};
+  if (offsets) {
+    const px = (side: number) => (side / DECORATION_OFFSET_BASE_SIZE) * size;
+    return {
+      left: px(offsets.left),
+      top: px(offsets.top),
+      width: size - px(offsets.left + offsets.right),
+      height: size - px(offsets.top + offsets.bottom),
+    };
+  }
+  // `calc(100% + <offset>)`: a percentage of the avatar, or a length in pixels.
+  const amount = parseFloat(offset ?? '');
+  const grow = !Number.isFinite(amount)
+    ? 0
+    : offset?.endsWith('%')
+    ? (amount / 100) * size
+    : amount;
+  const frame = size + grow;
+  return { left: (size - frame) / 2, top: (size - frame) / 2, width: frame, height: frame };
+}
+
+/** How far a frame reaches above an avatar `size` px across, for a container that clips there. */
+export const decorationFrameOverhang = (
+  size: number,
+  data: { offset?: string; offsets?: CosmeticOffsets } | null | undefined
+) => Math.ceil(Math.max(0, -decorationFrameBox(size, data).top));
+
+/** The frame a user's avatar draws: their `ProfileDecoration` with an image, unless the user is deleted. */
+export function shownDecorationFrame(
+  user:
+    | {
+        deletedAt?: Date | string | null;
+        cosmetics?: { cosmetic?: { type: string; data?: unknown } | null }[] | null;
+      }
+    | null
+    | undefined
+) {
+  if (!user || user.deletedAt) return undefined;
+  const data = user.cosmetics?.find((c) => c.cosmetic?.type === 'ProfileDecoration')?.cosmetic
+    ?.data as ContentDecorationCosmetic['data'] | null | undefined;
+  return data?.url ? { ...data, url: data.url } : undefined;
 }

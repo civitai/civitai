@@ -24,6 +24,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Collapse the heavy sibling-service graph — the arms under test are pure control
 // flow, but importing generation.service pulls in DB / search-index / image infra.
+import type * as ImageMediaVisibility from '~/server/utils/image-media-visibility';
+
 vi.mock('~/server/redis/client', () => {
   const make = (): any => new Proxy(() => 'k', { get: () => make() });
   const keyProxy = make();
@@ -43,9 +45,6 @@ vi.mock('~/server/db/db-lag-helpers', () => ({
   getDbWithoutLag: vi.fn(),
   getDbWithoutLagBatch: vi.fn(),
 }));
-vi.mock('~/server/services/orchestrator/ecosystems/wan.handler', () => ({
-  wanBaseModelGroupIdMap: {},
-}));
 vi.mock('~/server/search-index', () => ({ modelsSearchIndex: {} }));
 vi.mock('~/server/services/common.service', () => ({ hasEntityAccess: vi.fn() }));
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: vi.fn() }));
@@ -56,6 +55,15 @@ vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
 }));
 vi.mock('~/server/services/image.service', () => ({ imagesForModelVersionsCache: {} }));
+// Visibility is covered by image-generation-data-visibility.behavior.test.ts.
+vi.mock('~/server/services/image-visibility.service', () => ({
+  assertImageVisibleToViewer: vi.fn(async () => ({ userId: 555, nsfwLevel: 1, postId: null })),
+}));
+vi.mock('~/server/utils/image-media-visibility', async (importOriginal) => ({
+  ...(await importOriginal<typeof ImageMediaVisibility>()),
+  viewerCanSeeImageMedia: vi.fn(async () => true),
+  viewerCanSeeSourceMedia: vi.fn(async () => true),
+}));
 vi.mock('~/server/services/generation/version-generation-state.service', () => ({
   getVisibleSystemWildcardSetIdsByVersionId: vi.fn(),
 }));
@@ -73,7 +81,7 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
   it('an unsupported generation data type raises BAD_REQUEST with its own text', async () => {
     const query = { type: 'audio', id: 1 } as unknown as GetGenerationDataSchema;
 
-    const thrown = await getGenerationData({ query }).then(
+    const thrown = await getGenerationData({ query, mediaViewer: {} as never }).then(
       () => undefined,
       (e: unknown) => e
     );
@@ -113,7 +121,7 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
     });
     const query = { type: 'image', id: 7, generation: false } as unknown as GetGenerationDataSchema;
 
-    const thrown = await getGenerationData({ query }).then(
+    const thrown = await getGenerationData({ query, mediaViewer: {} as never }).then(
       () => undefined,
       (e: unknown) => e
     );
@@ -131,7 +139,7 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
     // "keeps its exact text" claim above depends on it.
     const { isDriverAuthoredMessage } = await import('~/server/utils/errorHandling');
     const query = { type: 'audio', id: 1 } as unknown as GetGenerationDataSchema;
-    const thrown = (await getGenerationData({ query }).then(
+    const thrown = (await getGenerationData({ query, mediaViewer: {} as never }).then(
       () => undefined,
       (e: unknown) => e
     )) as TRPCError;

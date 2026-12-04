@@ -11,15 +11,14 @@ import {
   Grid,
   Group,
   Paper,
-  Popover,
   Progress,
   Stack,
   Text,
   ThemeIcon,
   Title,
-  Tooltip,
   UnstyledButton,
 } from '@mantine/core';
+import { Popover, Tooltip } from '~/components/MantineOverlays';
 import {
   IconAlertTriangle,
   IconAward,
@@ -44,7 +43,6 @@ import {
   IconUsersGroup,
   IconX,
 } from '@tabler/icons-react';
-import { openConfirmModal } from '@mantine/modals';
 import clsx from 'clsx';
 import { Fragment, useMemo, useState } from 'react';
 import { FEATURE_NOTICES } from '~/components/Alerts/notice-registry';
@@ -58,8 +56,10 @@ import {
   computeRecruiterScore,
   getRankForScore,
   MILESTONE_NAMES,
+  RECRUITER_RANK_ACCENT,
   type ReferralDashboardProps,
 } from './dashboard.types';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 const tierLabels: Record<string, string> = {
   bronze: 'Bronze',
@@ -71,14 +71,6 @@ const tierColors: Record<string, string> = {
   bronze: '#fd7e14',
   silver: '#adb5bd',
   gold: '#fab005',
-};
-
-const rankAccent: Record<string, string> = {
-  rookie: 'gray',
-  recruit: 'teal',
-  advocate: 'blue',
-  champion: 'grape',
-  legend: 'yellow',
 };
 
 const INITIAL_ACTIVITY_COUNT = 10;
@@ -128,7 +120,7 @@ export function ReferralDashboardFull({
   const rankProgressPct = nextRank
     ? Math.min(100, Math.round(((score - rank.min) / (nextRank.min - rank.min)) * 100))
     : 100;
-  const rankColor = rankAccent[rank.key];
+  const rankColor = RECRUITER_RANK_ACCENT[rank.key];
 
   const hitMilestones = useMemo(
     () => new Set(data.milestones.map((m) => m.threshold)),
@@ -244,7 +236,7 @@ export function ReferralDashboardFull({
         rank={rank}
         rankColor={rankColor}
         nextRank={nextRank}
-        nextRankColor={nextRank ? rankAccent[nextRank.key] : rankColor}
+        nextRankColor={nextRank ? RECRUITER_RANK_ACCENT[nextRank.key] : rankColor}
         score={score}
         scoreToNextRank={scoreToNextRank}
         rankProgressPct={rankProgressPct}
@@ -895,9 +887,9 @@ function ShopTierCard({
         tierLabels[activeMembership.tier] ?? activeMembership.tier ?? 'Membership';
       const targetTier = tierLabels[tier] ?? tier;
       const expiresOn = new Date(activeMembership.currentPeriodEnd).toLocaleDateString();
-      openConfirmModal({
+      openConfirm({
         title: `Redeem ${targetTier} on top of your active ${existingTier} plan?`,
-        children: (
+        message: (
           <Stack gap="xs">
             <Text size="sm">
               Your paid {existingTier} membership runs until <strong>{expiresOn}</strong>. Redeemed

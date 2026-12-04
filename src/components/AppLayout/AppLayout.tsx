@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect } from 'react';
 import { useRouter } from 'next/router';
 import { AppFooter } from '~/components/AppLayout/AppFooter';
 import type { RenderSearchComponentProps } from '~/components/AppLayout/AppHeader/AppHeader';
@@ -9,23 +9,46 @@ import { SubNav2 } from '~/components/AppLayout/SubNav';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
-import { Announcements } from '~/components/Announcements/Announcements';
 import type { ScrollAreaProps } from '~/components/ScrollArea/ScrollArea';
 import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useHideOnScroll } from '~/hooks/useHideOnScroll';
 import { openReadOnlyModal } from '~/components/Dialog/triggers/read-only';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useIsMounted } from '~/hooks/useIsMounted';
 import { ChatPortal } from '~/components/Chat/ChatPortal';
-import { RewardsBonusBanner } from '~/components/Buzz/RewardsBonusBanner';
+import { NavAnnouncementSlot } from '~/components/AppLayout/NavAnnouncementSlot/NavAnnouncementSlot';
 import { VerifyEmailBanner } from '~/components/User/VerifyEmailBanner';
 import { useRegionWarning } from '~/components/RegionBlock/useRegionWarning';
 import { useRegionRedirectDetection } from '~/components/RegionBlock/useRegionRedirectDetection';
 import { useToSUpdateModal } from '~/hooks/useToSUpdateModal';
 import { useTosReacceptancePrompt } from '~/hooks/useTosReacceptancePrompt';
+import { useMusicPlayerActive } from '~/store/music-player.store';
 
 let shownReadonly = false;
 const readonlyAlertCutoff = Date.now() - 1000 * 60 * 30; // 30 minutes
+
+/** Site-wide prompts. A layout that renders without `AppLayout` must call this itself. */
+export function useAppLayoutPrompts() {
+  const isMounted = useIsMounted();
+  const features = useFeatureFlags();
+  useRegionWarning();
+  useRegionRedirectDetection();
+  useToSUpdateModal();
+  useTosReacceptancePrompt();
+
+  useEffect(() => {
+    if (isMounted() && !features.canWrite && !shownReadonly) {
+      const lastReadOnly = Number(localStorage.getItem('lastReadOnlyNotice') ?? '0');
+      if (lastReadOnly < readonlyAlertCutoff) {
+        openReadOnlyModal();
+        localStorage.setItem('lastReadOnlyNotice', Date.now().toString());
+        shownReadonly = true;
+      }
+    }
+  }, [isMounted, features.canWrite]);
+}
+
 export function AppLayout({
   children,
   renderSearchComponent,
@@ -56,25 +79,9 @@ export function AppLayout({
   footer?: React.ReactNode | null;
   loading?: boolean;
   notFound?: boolean;
-  announcements?: boolean;
+  announcements?: React.ReactNode;
 }) {
-  const isMounted = useIsMounted();
-  const features = useFeatureFlags();
-  useRegionWarning();
-  useRegionRedirectDetection();
-  useToSUpdateModal();
-  useTosReacceptancePrompt();
-
-  useEffect(() => {
-    if (isMounted() && !features.canWrite && !shownReadonly) {
-      const lastReadOnly = Number(localStorage.getItem('lastReadOnlyNotice') ?? '0');
-      if (lastReadOnly < readonlyAlertCutoff) {
-        openReadOnlyModal();
-        localStorage.setItem('lastReadOnlyNotice', Date.now().toString());
-        shownReadonly = true;
-      }
-    }
-  }, [isMounted, features.canWrite]);
+  useAppLayoutPrompts();
 
   return (
     <div className="flex h-full flex-1 flex-col">
@@ -108,13 +115,15 @@ export function AppLayout({
   );
 }
 
-function AdhesiveFooter() {
+export function AdhesiveFooter() {
   const currentUser = useCurrentUser();
   const router = useRouter();
+  // The music player takes the ad's place at the bottom while it is active.
+  const musicPlayerActive = useMusicPlayerActive();
 
-  if (currentUser?.isPaidMember || router.asPath.includes('/moderator')) return null;
-  // Reserve the footer height up front for logged-out users (the bulk of ad
-  // traffic) so the bar doesn't shove content when it fills ~1-2s after paint.
+  if (musicPlayerActive || currentUser?.isPaidMember || router.asPath.includes('/moderator'))
+    return null;
+  // Reserve the bar's height for logged-out users so it doesn't shove content when it fills.
   return <AdhesiveAd preserveLayout={!currentUser} />;
 }
 
@@ -132,7 +141,7 @@ export function MainContent({
   pageNav?: React.ReactNode;
   scrollable?: boolean;
   footer?: React.ReactNode | null;
-  announcements?: boolean;
+  announcements?: React.ReactNode;
 } & ScrollAreaProps) {
   return scrollable ? (
     <ScrollArea {...props}>
@@ -140,17 +149,17 @@ export function MainContent({
         {subNav || pageNav ? (
           <SubNav>
             <VerifyEmailBanner />
-            <RewardsBonusBanner />
+            <NavAnnouncementSlot />
             {subNav}
             {pageNav}
           </SubNav>
         ) : (
           <>
             <VerifyEmailBanner />
-            <RewardsBonusBanner />
+            <NavAnnouncementSlot />
           </>
         )}
-        {announcements && <Announcements className="mb-3" />}
+        {announcements}
         {children}
       </main>
       {footer}
@@ -161,14 +170,14 @@ export function MainContent({
         {subNav || pageNav ? (
           <SubNav>
             <VerifyEmailBanner />
-            <RewardsBonusBanner />
+            <NavAnnouncementSlot />
             {subNav}
             {pageNav}
           </SubNav>
         ) : (
           <>
             <VerifyEmailBanner />
-            <RewardsBonusBanner />
+            <NavAnnouncementSlot />
           </>
         )}
         {children}
@@ -184,33 +193,8 @@ export function SubNav({
   visible,
   ...props
 }: { children: React.ReactNode; visible?: boolean } & React.HTMLProps<HTMLDivElement>) {
-  const lastScrollRef = useRef(0);
-  const lastDirectionChangeRef = useRef(0);
-  const lastScrollDirectionRef = useRef('up');
-  const [showNav, setShowNav] = useState(true);
-  useScrollAreaRef({
-    onScroll: (node) => {
-      const diff = node.scrollTop - lastScrollRef.current;
-      const scrollDirection = diff > 0 ? 'down' : 'up';
-      const lastScrollDirection = lastScrollDirectionRef.current;
-      if (scrollDirection !== lastScrollDirection) {
-        lastScrollDirectionRef.current = scrollDirection;
-        lastDirectionChangeRef.current = node.scrollTop;
-      }
-
-      const lastDirectionChangeDiff = node.scrollTop - lastDirectionChangeRef.current;
-
-      if (node.scrollTop < 100) setShowNav(true);
-      else if (lastDirectionChangeDiff > 100) setShowNav(false);
-      else if (lastDirectionChangeDiff < -100) setShowNav(true);
-
-      lastScrollRef.current = node.scrollTop;
-    },
-  });
-
-  useEffect(() => {
-    if (visible) setShowNav(true);
-  }, [visible]);
+  // `visible` brings it back; a later scroll down can hide it again.
+  const hidden = useHideOnScroll(useScrollAreaRef(), { resetKey: visible });
 
   return (
     <div
@@ -223,7 +207,7 @@ export function SubNav({
         'sticky inset-x-0 top-0 z-50 mb-3 bg-gray-1 shadow transition-transform dark:bg-dark-6',
         className
       )}
-      style={!showNav ? { transform: 'translateY(-200%)' } : undefined}
+      style={hidden ? { transform: 'translateY(-200%)' } : undefined}
     >
       {children}
     </div>

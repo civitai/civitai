@@ -13,8 +13,8 @@ import {
   Stack,
   Text,
   Title,
-  Tooltip,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import {
   IconCalendar,
   IconCalendarDue,
@@ -28,6 +28,11 @@ import React, { useEffect, useState } from 'react';
 import * as z from 'zod';
 import { BackButton, NavigateBack } from '~/components/BackButton/BackButton';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
+import {
+  paymentIntentKeyMintedAt,
+  submissionIntent,
+  withPaymentIntentKey,
+} from '~/components/Buzz/payment-intent-keys';
 
 import { ContainerGrid2 } from '~/components/ContainerGrid/ContainerGrid';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
@@ -39,22 +44,20 @@ import { ImageMetaPopover } from '~/components/ImageMeta/ImageMeta';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFormStorage } from '~/hooks/useFormStorage';
-import {
-  Form,
-  InputCheckbox,
-  InputDatePicker,
-  InputMultiFileUpload,
-  InputMultiSelect,
-  InputNumber,
-  InputRadioGroup,
-  InputRTE,
-  InputSegmentedControl,
-  InputSelect,
-  InputSwitch,
-  InputTags,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputMultiFileUpload } from '~/libs/form/inputs/InputMultiFileUpload';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSegmentedControl } from '~/libs/form/inputs/InputSegmentedControl';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputTags } from '~/libs/form/inputs/InputTags';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { DEFAULT_EDGE_IMAGE_WIDTH, constants } from '~/server/common/constants';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { upsertBountyInputSchema } from '~/server/schema/bounty.schema';
@@ -67,7 +70,7 @@ import {
   TagTarget,
 } from '~/shared/utils/prisma/enums';
 import type { BountyGetById } from '~/types/router';
-import { dateWithoutTimezone, stripTime } from '~/utils/date-helpers';
+import { calendarDay, dateWithoutTimezone } from '~/utils/date-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
@@ -85,6 +88,8 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { stringToDate } from '~/utils/zod-helpers';
 import { activeBaseModels } from '~/shared/constants/basemodel.constants';
 import { useAvailableBuzz } from '../Buzz/useAvailableBuzz';
+
+const sortedBaseModels = [...activeBaseModels].sort((a, b) => a.localeCompare(b));
 
 const bountyModeDescription: Record<BountyMode, string> = {
   [BountyMode.Individual]:
@@ -192,7 +197,7 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
     schema: formSchema,
     form,
     timeout: 1000,
-    key: `bounty_new`,
+    key: `bounty_${bounty?.id ?? 'new'}`,
     watch: ({ mode, name, type, currency, description, entryMode, unitAmount }) => ({
       mode,
       name,
@@ -263,20 +268,34 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
     const filteredImages = bounty ? [...bountyImages, ...completedUploads] : completedUploads;
     const { startsAt, expiresAt, ...rest } = data;
 
-    if (filteredImages.length === 0) {
+    if (!bounty && filteredImages.length === 0) {
       return setImagesError('At least one example image must be uploaded');
     }
 
     const performTransaction = async () => {
       try {
-        const result = await upsertBounty({
+        const payload = {
           ...bounty,
           ...rest,
           buzzType: mainBuzzType as 'green' | 'yellow',
-          startsAt: stripTime(startsAt),
-          expiresAt: stripTime(expiresAt),
+          startsAt: calendarDay(startsAt),
+          expiresAt: calendarDay(expiresAt),
           images: filteredImages,
-        });
+          shownImageIds: bounty?.images.map((image) => image.id),
+        };
+        // A new Buzz bounty: one key per submission (its content), held across a failure that
+        // may have charged, so submitting it again is the same bounty, charged once. The key's
+        // mint time goes with it: the server files the charge under both.
+        const result =
+          currency === Currency.BUZZ && !bounty
+            ? await withPaymentIntentKey(submissionIntent('bounty-create', payload), (key) =>
+                upsertBounty({
+                  ...payload,
+                  idempotencyKey: key,
+                  chargedAt: paymentIntentKeyMintedAt(key) ?? Date.now(),
+                })
+              )
+            : await upsertBounty(payload);
 
         await router.push(`/bounties/${result?.id}`);
 
@@ -407,7 +426,8 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
                           label="Base model"
                           placeholder="Please select a base model"
                           withAsterisk
-                          data={[...activeBaseModels]}
+                          data={sortedBaseModels}
+                          searchable
                         />
                       )}
                     </Group>
@@ -584,7 +604,7 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
                       <Text fw={590}>
                         With the selected dates, your bounty will expire{' '}
                         <Text fw="bold" c="red.5" span>
-                          <DaysFromNow date={stripTime(expiresAt)} inUtc />
+                          <DaysFromNow date={calendarDay(expiresAt)} inUtc />
                         </Text>
                         . All times are in{' '}
                         <Text fw="bold" c="red.5" span>

@@ -3,13 +3,22 @@ import { APPS_RAIL_COOKIE } from '~/shared/utils/cookies';
 /**
  * `/apps/*` LEFT RAIL — the pure geometry + persistence VOCABULARY.
  *
- * 🔴 DEPENDENCY-FREE ON PURPOSE. `appListingGrid.ts` derives the store's four-column
- * threshold from {@link appsRailChromeWidth}, and that module is read by node-tier unit
- * tests and by `AppListingsMarketplaceBody.module.scss`'s seam test. Splitting the
- * constants out of `appsRailState.tsx` keeps React (and, through
- * `~/hooks/useSubnavBottom`, the scroll-area context) off that path entirely. The React
- * half re-exports everything here, so a consumer never has to know which file a name
- * lives in.
+ * 🔴 DEPENDENCY-FREE ON PURPOSE. Splitting these constants out of `appsRailState.tsx`
+ * keeps React (and, through `~/hooks/useSubnavBottom`, the scroll-area context) off the
+ * path of any node-tier importer. The React half re-exports everything here, so a consumer
+ * never has to know which file a name lives in.
+ *
+ * ⚠️ THIS PARAGRAPH USED TO CLAIM `appListingGrid.ts` DERIVES THE STORE'S FOUR-COLUMN
+ * THRESHOLD FROM {@link appsRailChromeWidth}. IT DOES NOT. `appListingGrid.ts` imports
+ * exactly one module — `~/components/Apps/appsPageWidths` (`APPS_CONTAINER_GUTTER`,
+ * `APPS_PAGE_CONTAINER_WIDTH`) — and never reads anything from this file. The rail's cost
+ * IS an input to how that ladder was chosen (see `APPS_RAIL_MIN_VIEWPORT` below), but that
+ * is provenance recorded in prose, not a code dependency. `appsRailChromeWidth` in fact has
+ * no non-test consumers at all today: the layout applies the width inline, the stylesheet
+ * only names the function in a comment, and every live call site is a geometry test.
+ * Keeping the function is still right — it is the one place "292 open / 88 collapsed" is
+ * arithmetic rather than a literal, and the tests that assert the rendered rect read it —
+ * but do not reason about this module's dependents from the sentence that was here.
  */
 
 /** The open rail's width, px. */
@@ -21,14 +30,14 @@ export const APPS_RAIL_COLLAPSED_WIDTH = 56;
 /**
  * The gap between the rail and the page body, px.
  *
- * 🔴 IT IS THE SAME 16 AS `SUBNAV_STICKY_GAP`, AND THAT EQUALITY IS ASSERTED RATHER
- * THAN IMPORTED. The rail is pinned to `subnavBottom + SUBNAV_STICKY_GAP`, so its top
- * gap and its side gap must be one number or the rail sits in an asymmetric corner.
- * Importing `~/hooks/useSubnavBottom` here would drag React into this module and undo
- * the whole reason it is separate, so `__tests__/appsRailGeometry.test.ts` pins the two
- * together instead. Move one and that test goes red.
+ * 32 because the rail panel paints 8px into this gap (see `.railSurface`), so the gap a
+ * reader sees is 24px, in line with the collections and hubs sidebars. It is deliberately
+ * NOT `SUBNAV_STICKY_GAP` (16, the rail's distance from the subnav above it): the side
+ * gap is the one the design asked to widen, and the sticky offset is not.
+ * `__tests__/appsRailGeometry.test.ts` pins the value against `.railRow`'s `gap` in the
+ * stylesheet.
  */
-export const APPS_RAIL_GAP = 16;
+export const APPS_RAIL_GAP = 32;
 
 /**
  * The narrowest VIEWPORT at which the rail renders at all. Below this the sections move
@@ -58,7 +67,7 @@ export const APPS_RAIL_GAP = 16;
  * ladder re-tune shipped alongside the rail moves the four-column rung to 2242 of grid,
  * which no viewport near 1300 reaches with or without a rail — so the ladder no longer
  * discriminates between 1280 and 1300 at all, and 1300 now stands purely on "is there
- * room for 276px of chrome plus a usable body". Do not re-derive the old arithmetic as
+ * room for 292px of chrome plus a usable body". Do not re-derive the old arithmetic as
  * if it still decided this number.
  */
 export const APPS_RAIL_MIN_VIEWPORT = 1300;
@@ -83,7 +92,7 @@ export const APPS_RESERVED_SCROLLBAR = 10;
  * The horizontal chrome the rail costs the page body: the rail itself plus its gap.
  *
  * ONE function, several callers (the layout, the store ladder, every geometry test), so
- * "276 open / 72 collapsed" is arithmetic rather than literals that can drift.
+ * "292 open / 88 collapsed" is arithmetic rather than literals that can drift.
  */
 export function appsRailChromeWidth(collapsed: boolean): number {
   return (collapsed ? APPS_RAIL_COLLAPSED_WIDTH : APPS_RAIL_WIDTH) + APPS_RAIL_GAP;

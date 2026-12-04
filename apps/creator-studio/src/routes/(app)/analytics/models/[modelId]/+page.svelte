@@ -16,15 +16,19 @@
   import DeltaChip from '$lib/components/DeltaChip.svelte';
   import CurrencyDisplay from '$lib/components/CurrencyDisplay.svelte';
   import { formatRange, eachDayIso, shiftIso, dayDiff } from '$lib/date-range';
+  import BuzzCurrencyToggleGroup from '$lib/components/BuzzCurrencyToggleGroup.svelte';
   import { currencyMeta, currencySort, hasDisplayValue } from '$lib/earnings';
   import {
-    BANKABLE_CURRENCIES,
-    FILTERABLE_CURRENCIES,
-    currencySelectionKind,
-  } from '$lib/buzz-currency-filter';
+    CHANNEL_HEAD,
+    CHANNEL_SORT_PREFIX,
+    shownChannels,
+    type PerformanceChannel,
+  } from '$lib/analytics/earning-channels';
+  import { currencySelectionKind } from '$lib/buzz-currency-filter';
   import { buzzCurrencyState } from '$lib/state/buzz-currency.svelte';
   import { modelUrl } from '$lib/model-url';
   import AnalyticsHeader from '$lib/components/AnalyticsHeader.svelte';
+  import ReactorsPanel from '$lib/components/ReactorsPanel.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -45,8 +49,8 @@
   const sortValue = (v: VersionRow, key: string): number =>
     key === 'downloads'
       ? v.downloads
-      : key.startsWith('channel:')
-        ? channelTotal(v, key.slice('channel:'.length) as (typeof CHANNELS)[number])
+      : key.startsWith(CHANNEL_SORT_PREFIX)
+        ? channelTotal(v, key.slice(CHANNEL_SORT_PREFIX.length) as PerformanceChannel)
         : key.startsWith('cash:')
           ? cell(v, key.slice('cash:'.length)).total
           : v.generations;
@@ -170,20 +174,7 @@
   });
   type VersionRow = PageData['model']['versions'][number];
 
-  const CHANNELS = [
-    'licenseFee',
-    'compensation',
-    'earlyAccess',
-    'permanentAccess',
-    'donation',
-  ] as const;
-  const CHANNEL_HEAD: Record<(typeof CHANNELS)[number], string> = {
-    licenseFee: 'License Fees',
-    compensation: 'Compensation',
-    earlyAccess: 'Early Access',
-    permanentAccess: 'Perm. Access',
-    donation: 'Donations',
-  };
+  const visibleChannels = $derived(shownChannels(versions, sortKey));
 
   const currencies = buzzCurrencyState(() => data.buzzCurrencies);
   const selected = $derived(currencies.value);
@@ -197,12 +188,12 @@
         : selected.map((c: string) => currencyMeta(c).label).join(' + ')
   );
 
-  const channelTotal = (v: VersionRow, c: (typeof CHANNELS)[number]) =>
+  const channelTotal = (v: VersionRow, c: PerformanceChannel) =>
     v.channels[c].received.reduce(
       (sum, r) => (selectedSet.has(r.currency) ? sum + r.total : sum),
       0
     );
-  const channelPrev = (v: VersionRow, c: (typeof CHANNELS)[number]) =>
+  const channelPrev = (v: VersionRow, c: PerformanceChannel) =>
     v.channels[c].received.reduce(
       (sum, r) => (selectedSet.has(r.currency) ? sum + r.prev : sum),
       0
@@ -330,32 +321,12 @@
   <div class="cs-panel p-4">
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
       <span class="rounded bg-dark-5 px-1.5 py-0.5 text-xs text-dark-2">{selectionLabel}</span>
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
         <span class="text-xs text-dark-3">Counting</span>
-        <ToggleGroup
-          type="multiple"
-          variant="outline"
-          size="sm"
-          spacing={1}
-          value={[...selected]}
-          onValueChange={(v: string[]) => currencies.set(v)}
-          aria-label="Which buzz types the earnings columns count"
-        >
-          {#each FILTERABLE_CURRENCIES as c (c)}
-            {@const withdrawable = (BANKABLE_CURRENCIES as readonly string[]).includes(c)}
-            <ToggleGroupItem
-              value={c}
-              title="{currencyMeta(c).label} — {withdrawable
-                ? 'can be withdrawn'
-                : 'cannot be withdrawn'}"
-              class="gap-1.5 text-xs"
-            >
-              <span class="size-2 shrink-0 rounded-full" style="background:{currencyMeta(c).color}"
-              ></span>
-              {currencyMeta(c).label}
-            </ToggleGroupItem>
-          {/each}
-        </ToggleGroup>
+        <BuzzCurrencyToggleGroup
+          {currencies}
+          ariaLabel="Which buzz types the earnings columns count"
+        />
       </div>
     </div>
     {#snippet sortHead(key: string, label: string, extra = '')}
@@ -388,8 +359,8 @@
           {@render sortHead('baseModel', 'Base model')}
           {@render sortHead('generations', 'Generations')}
           {@render sortHead('downloads', 'Downloads')}
-          {#each CHANNELS as c (c)}
-            {@render sortHead('channel:' + c, CHANNEL_HEAD[c])}
+          {#each visibleChannels as c (c)}
+            {@render sortHead(CHANNEL_SORT_PREFIX + c, CHANNEL_HEAD[c])}
           {/each}
           {#each cashCurrencies as c (c)}
             {@render sortHead('cash:' + c, currencyMeta(c).label, 'border-l border-dark-4')}
@@ -423,7 +394,7 @@
                 </div>
               {/if}
             </Table.Cell>
-            {#each CHANNELS as c (c)}
+            {#each visibleChannels as c (c)}
               {@const total = channelTotal(v, c)}
               {@const show = hasDisplayValue(total, 'yellow')}
               <Table.Cell class="align-top text-right">
@@ -455,3 +426,12 @@
     </Table.Root>
   </div>
 {/if}
+
+<ReactorsPanel
+  endpoint="/analytics/models/{data.model.modelId}/likers"
+  noun="model"
+  types={['Like']}
+  title="Who liked"
+  verb="Liked"
+  unit="likes"
+/>

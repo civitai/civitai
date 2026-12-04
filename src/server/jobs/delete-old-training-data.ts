@@ -7,9 +7,11 @@ import {
   resolveModelFileDeleteTarget,
 } from '~/utils/s3-utils';
 import { createJob } from './job';
+import { Prisma } from '@prisma/client';
+import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
 
 const logJob = (data: MixedObject) => {
-  logToAxiom({ name: 'delete-old-training-data', type: 'error', ...data }, 'webhooks').catch();
+  logToAxiom({ name: 'delete-old-training-data', type: 'error', ...data }, 'webhooks');
 };
 
 type OldTrainingRow = {
@@ -231,6 +233,7 @@ export const deleteOldTrainingData = createJob(
     // uncapped count for this reason; so does this.
     // Resolved once, beside the switch, so a pass cannot change mode halfway through.
     const dryRun = await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN);
+    const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('mv.id'));
 
     const [{ total }] = await dbWrite.$queryRaw<{ total: bigint }[]>`
       SELECT count(*) as total
@@ -242,9 +245,11 @@ export const deleteOldTrainingData = createJob(
              (mf.metadata -> 'trainingResults' ->> 'completedAt')::timestamp) > '30 days'
         AND mf."dataPurged" is not true
         AND mf.visibility != 'Public'
+        AND NOT ${onOpenReport}
     `;
 
     const oldTraining = await dbWrite.$queryRaw<OldTrainingRow[]>`
+      WITH picked AS MATERIALIZED (
       SELECT mf.id                                        as mf_id,
              mf.metadata -> 'trainingResults' ->> 'jobId' as job_id,
              mf.url
@@ -256,6 +261,7 @@ export const deleteOldTrainingData = createJob(
              (mf.metadata -> 'trainingResults' ->> 'completedAt')::timestamp) > '30 days'
         AND mf."dataPurged" is not true
         AND mf.visibility != 'Public'
+        AND NOT ${onOpenReport}
       -- 🔴 RANDOM, AND A DETERMINISTIC ORDER WOULD BE A BUG HERE. Several outcomes leave a row
       -- eligible forever by design: a non-allowlisted bucket and an unparseable url can never
       -- succeed, and a still-referenced object must not. Under any stable order those rows hold
@@ -274,6 +280,9 @@ export const deleteOldTrainingData = createJob(
       -- parsing; no such revision was committed, so do not go looking for it in the history.)
       ORDER BY random()
       LIMIT ${DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS}
+      )
+      SELECT p.mf_id, p.job_id, p.url
+      FROM picked p
     `;
 
     if (oldTraining.length === 0) {

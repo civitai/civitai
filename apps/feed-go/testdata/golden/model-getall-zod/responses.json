@@ -1,0 +1,100 @@
+{
+  "cases": [
+    {
+      "name": "page-number",
+      "input": "{\"json\":{\"page\":2}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received number\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received number\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-string",
+      "input": "{\"json\":{\"page\":\"2\"}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received string\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received string\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-boolean",
+      "input": "{\"json\":{\"page\":true}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received boolean\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received boolean\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-false",
+      "input": "{\"json\":{\"page\":false}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received boolean\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received boolean\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-zero",
+      "input": "{\"json\":{\"page\":0}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received number\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received number\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-empty-string",
+      "input": "{\"json\":{\"page\":\"\"}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received string\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received string\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-null",
+      "input": "{\"json\":{\"page\":null}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received null\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received null\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-array",
+      "input": "{\"json\":{\"page\":[1]}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received array\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received array\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-object",
+      "input": "{\"json\":{\"page\":{}}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received object\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received object\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-beside-valid-keys",
+      "input": "{\"json\":{\"page\":3,\"limit\":20,\"sort\":\"Newest\",\"period\":\"Week\",\"browsingLevel\":1,\"types\":[\"LORA\"],\"username\":\"Some User\",\"excludedTagIds\":[5]}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received number\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received number\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-beside-unknown-key",
+      "input": "{\"json\":{\"page\":2,\"notASchemaKey\":1}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received number\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received number\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "page-and-bad-sort",
+      "input": "{\"json\":{\"page\":2,\"sort\":\"NotASort\"}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"never\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"page\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected never, received number\\\"\\n  },\\n  {\\n    \\\"code\\\": \\\"invalid_value\\\",\\n    \\\"values\\\": [\\n      \\\"Hot\\\",\\n      \\\"Highest Rated\\\",\\n      \\\"Most Downloaded\\\",\\n      \\\"Most Liked\\\",\\n      \\\"Most Discussed\\\",\\n      \\\"Most Collected\\\",\\n      \\\"Most Images\\\",\\n      \\\"Newest\\\",\\n      \\\"Oldest\\\",\\n      \\\"Recently Added\\\"\\n    ],\\n    \\\"path\\\": [\\n      \\\"sort\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"Hot\\\\\\\"|\\\\\\\"Highest Rated\\\\\\\"|\\\\\\\"Most Downloaded\\\\\\\"|\\\\\\\"Most Liked\\\\\\\"|\\\\\\\"Most Discussed\\\\\\\"|\\\\\\\"Most Collected\\\\\\\"|\\\\\\\"Most Images\\\\\\\"|\\\\\\\"Newest\\\\\\\"|\\\\\\\"Oldest\\\\\\\"|\\\\\\\"Recently Added\\\\\\\"\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"never\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"page\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected never, received number\\\\\\\"\\\\n  },\\\\n  {\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_value\\\\\\\",\\\\n    \\\\\\\"values\\\\\\\": [\\\\n      \\\\\\\"Hot\\\\\\\",\\\\n      \\\\\\\"Highest Rated\\\\\\\",\\\\n      \\\\\\\"Most Downloaded\\\\\\\",\\\\n      \\\\\\\"Most Liked\\\\\\\",\\\\n      \\\\\\\"Most Discussed\\\\\\\",\\\\n      \\\\\\\"Most Collected\\\\\\\",\\\\n      \\\\\\\"Most Images\\\\\\\",\\\\n      \\\\\\\"Newest\\\\\\\",\\\\n      \\\\\\\"Oldest\\\\\\\",\\\\n      \\\\\\\"Recently Added\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"sort\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid option: expected one of \\\\\\\\\\\\\\\"Hot\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Highest Rated\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Most Downloaded\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Most Liked\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Most Discussed\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Most Collected\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Most Images\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Newest\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Oldest\\\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\"Recently Added\\\\\\\\\\\\\\\"\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "no-page",
+      "input": "{\"json\":{\"sort\":\"Newest\"}}",
+      "status": 200,
+      "body": "{\"result\":{\"data\":{\"json\":\"schema-accepted\"}}}"
+    },
+    {
+      "name": "unknown-key-alone",
+      "input": "{\"json\":{\"sort\":\"Newest\",\"notASchemaKey\":1}}",
+      "status": 200,
+      "body": "{\"result\":{\"data\":{\"json\":\"schema-accepted\"}}}"
+    }
+  ]
+}

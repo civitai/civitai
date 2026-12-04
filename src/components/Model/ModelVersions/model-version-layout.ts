@@ -38,3 +38,38 @@ export function getModelVersionActionLayout({
       branch !== 'request-review' && !hideDownload && !isComponentOnlyModel && hasVisibleFiles,
   };
 }
+
+/** A review already pending (a Model rules hold sets `needsReview`) needs no request from the owner. */
+export function showRequestReviewFor({
+  isOwner,
+  isModerator,
+  violation,
+  underReview,
+}: {
+  isOwner: boolean;
+  isModerator: boolean;
+  violation: boolean;
+  underReview: boolean;
+}): boolean {
+  return isOwner && !isModerator && violation && !underReview;
+}
+
+export type GenerationOnlyNotice = 'owner' | 'moderator' | 'viewer';
+
+/**
+ * Whether the download section is hidden, and which Generation-Only notice to show. `isDownloadable`
+ * already applies the usage-control rule per viewer, so `downloadsDisabled` only picks the notice.
+ */
+export function getDownloadAvailability({
+  isDownloadable,
+  downloadsDisabled,
+  isOwner,
+}: {
+  isDownloadable: boolean;
+  downloadsDisabled: boolean;
+  isOwner: boolean;
+}): { hideDownload: boolean; notice: GenerationOnlyNotice | null } {
+  const hideDownload = !isDownloadable;
+  if (!downloadsDisabled) return { hideDownload, notice: null };
+  return { hideDownload, notice: isDownloadable ? (isOwner ? 'owner' : 'moderator') : 'viewer' };
+}

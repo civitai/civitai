@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import type { EdgeUrlProps } from '~/client-utils/cf-images-utils';
 import { useEdgeUrl } from '~/client-utils/cf-images-utils';
+import { edgeImageUrlOptions } from '~/client-utils/edge-url';
 
 export type EdgeImageProps = React.ImgHTMLAttributes<HTMLImageElement> & {
   src: string;
@@ -22,13 +23,7 @@ export const EdgeImage = forwardRef<HTMLImageElement, EdgeImageProps>(
     forwardedRef
   ) => {
     // const ref = useRef<HTMLImageElement>(null);
-    // TODO - determine how we can animate cosmetics
-    const { anim, ...rest } = options ?? {};
-    const { url, srcSet } = useEdgeUrl(
-      src,
-      anim !== false ? rest : { ...rest, anim: false },
-      hiDpi
-    );
+    const { url, srcSet } = useEdgeUrl(src, edgeImageUrlOptions(options), hiDpi);
 
     // useImperativeHandle(forwardedRef, () => ref.current as HTMLImageElement);
 
@@ -37,13 +32,16 @@ export const EdgeImage = forwardRef<HTMLImageElement, EdgeImageProps>(
         if (fadeIn) e.currentTarget.style.opacity = '1';
         onLoad?.(e);
       },
-      [fadeIn]
+      [fadeIn, onLoad]
     );
 
-    const handleError = useCallback((e: SyntheticEvent<HTMLImageElement, Event>) => {
-      e.currentTarget.classList.add(styles.loadError);
-      onError?.(e);
-    }, []);
+    const handleError = useCallback(
+      (e: SyntheticEvent<HTMLImageElement, Event>) => {
+        e.currentTarget.classList.add(styles.loadError);
+        onError?.(e);
+      },
+      [onError]
+    );
 
     return (
       // eslint-disable-next-line jsx-a11y/alt-text, @next/next/no-img-element

@@ -1,5 +1,21 @@
 import * as z from 'zod';
+import { BLOCK_SLUG } from '@civitai/app-assistant';
 import { OFFSITE_MOD_REASON_MIN } from '~/server/schema/blocks/offsite-moderation.schema';
+import { AGENT_REVIEW_SECTIONS } from '~/shared/constants/agent-review-section.constants';
+import {
+  AGENT_REVIEW_MODEL_ID_MAX,
+  AGENT_REVIEW_MODEL_ID_RE,
+} from '~/shared/constants/agent-review-model.constants';
+import { LISTING_MEDIA_SPLIT_DECISIONS } from '~/shared/constants/listing-media-split.constants';
+import {
+  HOLD_LABEL_MAX,
+  HOLD_REASON_MAX,
+  HOLD_REASON_MIN,
+  MAX_OPEN_HOLDS_PER_APP,
+  PUBLISH_REQUEST_HOLD_KINDS,
+} from '~/shared/constants/publish-request-holds.constants';
+
+export const holdReasonSchema = z.string().trim().min(HOLD_REASON_MIN).max(HOLD_REASON_MAX);
 
 /**
  * Schemas for the App Blocks W1 publish-request flow.
@@ -14,7 +30,8 @@ import { OFFSITE_MOD_REASON_MIN } from '~/server/schema/blocks/offsite-moderatio
  * 33% base64 overhead becomes a bottleneck. v0 prioritizes shipping.
  */
 
-export const SLUG_REGEX = /^[a-z][a-z0-9-]*[a-z0-9]$/;
+// One rule for a block slug, which App Assistant's app keys (`@civitai/app-assistant`) follow too.
+export const SLUG_REGEX = BLOCK_SLUG;
 export const SEMVER_REGEX = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 export const MAX_BUNDLE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MiB
 export const MAX_FILES_IN_BUNDLE = 2000;
@@ -123,17 +140,65 @@ export const submitVersionSchema = z.object({
     .boolean()
     .nullish()
     .transform((v) => v ?? undefined),
+  // A GitHub Actions OIDC token for the run submitting this bundle (sent by the
+  // `civitai/app-submit-action` Action through `civitai app submit`). OPTIONAL: absent means
+  // the submit behaves exactly as before.
+  //
+  // Only a length cap here, no JWT shape check: with the `app-blocks-oidc-verified-submit` flag
+  // off the token is ignored entirely, so a value this schema refused would be a submit gate the
+  // flag cannot turn off. With the flag on, `verifyGithubActionsOidcToken` checks everything,
+  // and a token that fails refuses the submit.
+  //
+  // 🔴 A DIFFERENT TRUST LEVEL FROM `sourceCommit` / `sourceDirty` above: those are claims; a
+  // verified token yields the run facts GitHub signed (`actions_run_*`). Never alias between them.
+  // 🔴 A credential-shaped value: never log or echo it.
+  githubOidcToken: z
+    .string()
+    .min(1)
+    .max(16_384)
+    .nullish()
+    .transform((v) => v ?? undefined),
+  // `civitai app submit --allow-outdated-sdk`: the packages the CLI found below the platform
+  // minimum (`GET /api/v1/blocks/sdk-floor`) and submitted anyway. OPTIONAL, same wire contract
+  // as the fields above (omit or `null` = none sent). An UNTRUSTED CLIENT CLAIM, stored as one
+  // beside the server's own reading of the bundle's lockfile and shown to the moderator labelled
+  // as the client's. A malformed value rejects, for the reason `sourceCommit`'s does.
+  sdkFloorOverride: z
+    .array(
+      z.object({
+        package: z.string().min(1).max(214),
+        installed: z.string().min(1).max(64),
+        minimum: z.string().min(1).max(64),
+      })
+    )
+    .max(8)
+    .nullish()
+    .transform((v) => v ?? undefined),
+  // `civitai app submit --allow-unmerged-platform-update`: queue the bundle even though it lacks a
+  // staff platform update no approved version has shipped. Without it such a bundle is refused
+  // (`platform_update_missing`); with it, what the bundle left out is recorded for the moderator.
+  // OPTIONAL, same wire contract as the fields above (omit or `null` = not sent). A malformed value
+  // rejects, for the reason `sourceCommit`'s does.
+  allowUnmergedPlatformUpdate: z
+    .boolean()
+    .nullish()
+    .transform((v) => v ?? undefined),
 });
 
 export type SubmitVersionInput = z.infer<typeof submitVersionSchema>;
 
 /**
- * Per-field hints for a `submitVersionSchema` rejection. Only the #4059
- * provenance fields appear here, on purpose — see below.
+ * Per-field hints for a `submitVersionSchema` rejection. Only the optional
+ * provenance fields (#4059's claim, and the GitHub Actions token) appear here, on
+ * purpose — see below.
  */
 const SUBMIT_VERSION_FIELD_HINTS: Record<string, string> = {
   sourceCommit: 'sourceCommit must be a 40-character lowercase hex git commit sha',
   sourceDirty: 'sourceDirty must be a boolean',
+  githubOidcToken: 'githubOidcToken must be a non-empty string of at most 16384 characters',
+  sdkFloorOverride:
+    'sdkFloorOverride must be a list of at most 8 { package, installed, minimum } strings',
+  allowUnmergedPlatformUpdate: 'allowUnmergedPlatformUpdate must be a boolean',
 };
 
 /** The message both submit routes have always returned for a parse failure. */
@@ -186,6 +251,12 @@ export type GetMyPendingForSlugInput = z.infer<typeof getMyPendingForSlugSchema>
 export const listPendingRequestsSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   cursor: z.string().min(1).max(64).optional(),
+  /**
+   * The build gate's split of the pending requests: `reviewable` (default) is what a moderator can
+   * act on; `unverified` is what it keeps out (build still being checked, or the app's own build
+   * failed), listed only when a moderator asks for it.
+   */
+  view: z.enum(['reviewable', 'unverified']).optional(),
 });
 
 export type ListPendingRequestsInput = z.infer<typeof listPendingRequestsSchema>;
@@ -200,9 +271,18 @@ export type ListApprovedRequestsInput = z.infer<typeof listApprovedRequestsSchem
 export const listRejectedRequestsSchema = listPendingRequestsSchema;
 export type ListRejectedRequestsInput = z.infer<typeof listRejectedRequestsSchema>;
 
+/** Mod-only: one app's publish-request history. Same column as `getMyPendingForSlug`, so
+ *  the same schema rather than a second copy of its bounds. */
+export const listVersionHistorySchema = getMyPendingForSlugSchema;
+
+export type ListVersionHistoryInput = z.infer<typeof listVersionHistorySchema>;
+
 export const approveRequestSchema = z.object({
   publishRequestId: z.string().min(1).max(64),
   approvalNotes: z.string().max(2000).optional(),
+  mediaSplit: z.enum(LISTING_MEDIA_SPLIT_DECISIONS).optional(),
+  holdOverrideReason: holdReasonSchema.optional(),
+  holdOverrideIds: z.array(z.number().int().positive()).max(MAX_OPEN_HOLDS_PER_APP).optional(),
 });
 
 export type ApproveRequestInput = z.infer<typeof approveRequestSchema>;
@@ -217,10 +297,7 @@ export const PUBLISH_REJECTION_REASON_MAX = 2000;
 
 export const rejectRequestSchema = z.object({
   publishRequestId: z.string().min(1).max(64),
-  rejectionReason: z
-    .string()
-    .min(PUBLISH_REJECTION_REASON_MIN)
-    .max(PUBLISH_REJECTION_REASON_MAX),
+  rejectionReason: z.string().min(PUBLISH_REJECTION_REASON_MIN).max(PUBLISH_REJECTION_REASON_MAX),
 });
 
 export type RejectRequestInput = z.infer<typeof rejectRequestSchema>;
@@ -246,9 +323,13 @@ export const getPublishRequestScreenshotsSchema = z.object({
   publishRequestId: z.string().min(1).max(64),
 });
 
-export type GetPublishRequestScreenshotsInput = z.infer<
-  typeof getPublishRequestScreenshotsSchema
->;
+export type GetPublishRequestScreenshotsInput = z.infer<typeof getPublishRequestScreenshotsSchema>;
+
+/** MOD: preview or re-run the version rating sync for one approved app's on-site listing. */
+export const listingRatingResyncSchema = z.object({
+  appBlockId: z.string().min(1).max(64),
+});
+export type ListingRatingResyncInput = z.infer<typeof listingRatingResyncSchema>;
 
 /** Input for the MOD-ONLY `blocks.getPublishRequestDiff` (line-level code diff). */
 export const getPublishRequestDiffSchema = z.object({
@@ -297,11 +378,53 @@ export const mintReviewBlockTokenSchema = z.object({
 
 export type MintReviewBlockTokenInput = z.infer<typeof mintReviewBlockTokenSchema>;
 
+/**
+ * 🔴 THE ZOD ENUM IS BUILT FROM THE SHARED LEDGER, not a fourth hand-typed copy.
+ * `AGENT_REVIEW_SECTIONS` lives in `~/shared/constants/agent-review-section.constants`
+ * (zod-free, Prisma-free, React-free) so this schema, the provisioning service and the
+ * client renderer cannot disagree about which analyses exist.
+ */
+
+/** An OpenRouter model id a moderator chose for an agent review run. */
+export const agentReviewModelIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(AGENT_REVIEW_MODEL_ID_MAX)
+  .regex(AGENT_REVIEW_MODEL_ID_RE, 'Not an OpenRouter model id (expected vendor/model)');
+
 /** Input for the MOD-ONLY agentic code-review `blocks.startAgentReview` (P1) —
- *  dispatches an ephemeral review agent for a PENDING request. Same shape as
- *  previewRequest (the pending request id). */
+ *  dispatches an ephemeral review agent for a PENDING request. */
 export const startAgentReviewSchema = z.object({
   publishRequestId: z.string().min(1).max(64),
+  /**
+   * Re-run only these analyses.
+   *
+   * 🔴 OMITTED MEANS ALL THREE, AND THAT IS THE DEFAULT PATH — a first dispatch and the
+   * whole-report "Re-run all analyses" both leave this out, and the provisioned Job is then
+   * byte-identical to what it was before this field existed.
+   *
+   * 🔴 WHAT A SUBSET BUYS TODAY, STATED PLAINLY SO NOBODY OVER-READS IT. Civitai-side it
+   * (a) carries the list to the agent as a contract env var, and (b) SEEDS the new report
+   * row with the previous report's surviving sections, so a targeted retry can never lose a
+   * completed analysis no matter what the runner does. Whether the runner actually SKIPS the
+   * other two — the part that saves money — depends on the agent template consuming that
+   * env var, which ships separately. Until it does, a targeted re-run costs the same as a
+   * full one; it is never WORSE than today's only option, which is a full re-run.
+   */
+  sections: z
+    .array(z.enum(AGENT_REVIEW_SECTIONS))
+    .min(1)
+    .max(AGENT_REVIEW_SECTIONS.length)
+    .optional(),
+  /**
+   * Run on this OpenRouter model (`vendor/model`, as OpenRouter lists it) instead of the review
+   * agent's default. Omitted on a full run ⇒ the default, and the provisioned Job sets no model
+   * values. On a targeted re-run it must be the
+   * latest run's own model. An id OpenRouter does not list as tool-capable is refused (the
+   * service needs its price for the cost cap).
+   */
+  model: agentReviewModelIdSchema.optional(),
 });
 
 export type StartAgentReviewInput = z.infer<typeof startAgentReviewSchema>;
@@ -311,29 +434,17 @@ export type StartAgentReviewInput = z.infer<typeof startAgentReviewSchema>;
  *  shape as previewRequest (the pending request id). */
 export const getAgentReviewSchema = z.object({
   publishRequestId: z.string().min(1).max(64),
+  /** One run of this request (the report picker). Omitted ⇒ the latest run. */
+  reportId: z.string().min(1).max(64).optional(),
+});
+
+/** Input for the MOD-ONLY `blocks.listAgentReviews` (every run of a request, for the report
+ *  picker) and `blocks.getAgentReviewModels` (the re-run model picker). */
+export const agentReviewRequestSchema = z.object({
+  publishRequestId: z.string().min(1).max(64),
 });
 
 export type GetAgentReviewInput = z.infer<typeof getAgentReviewSchema>;
-
-/** One turn of the MOD-ONLY in-modal agent chat (P3). The CLIENT sends the
- *  running conversation; the server prepends its own grounding system context. */
-export const agentReviewChatMessageSchema = z.object({
-  role: z.enum(['user', 'assistant']),
-  content: z.string().min(1).max(4000),
-});
-
-export type AgentReviewChatMessage = z.infer<typeof agentReviewChatMessageSchema>;
-
-/** Input for the MOD-ONLY in-modal agent chat proxy `blocks.agentReviewChat`
- *  (P3). The client sends the pending request id + the running conversation
- *  (bounded); the server prepends a grounding system message and proxies to the
- *  review agent pod's in-cluster gateway. */
-export const agentReviewChatSchema = z.object({
-  publishRequestId: z.string().min(1).max(64),
-  messages: z.array(agentReviewChatMessageSchema).min(1).max(20),
-});
-
-export type AgentReviewChatInput = z.infer<typeof agentReviewChatSchema>;
 
 export const teardownPreviewSchema = z.object({
   publishRequestId: z.string().min(1).max(64),
@@ -347,3 +458,20 @@ export const backfillPublishRequestSchema = z.object({
 });
 
 export type BackfillPublishRequestInput = z.infer<typeof backfillPublishRequestSchema>;
+
+export const placePublishRequestHoldSchema = z.object({
+  publishRequestId: z.string().min(1).max(64),
+  kind: z.enum(PUBLISH_REQUEST_HOLD_KINDS),
+  reason: holdReasonSchema,
+  label: z.string().trim().min(1).max(HOLD_LABEL_MAX),
+});
+
+export const clearPublishRequestHoldSchema = z.object({
+  holdId: z.number().int().positive(),
+  reason: holdReasonSchema,
+});
+
+export const listPublishRequestHoldsSchema = z.object({
+  slugs: z.array(z.string().min(1).max(128)).min(1).max(50),
+  includeCleared: z.boolean().optional(),
+});

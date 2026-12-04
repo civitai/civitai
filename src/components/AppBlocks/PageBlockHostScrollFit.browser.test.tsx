@@ -43,16 +43,14 @@ import type * as TrpcMod from '~/utils/trpc';
  * Delete the red arm and the green one stops proving anything.
  *
  * NOTE ON REACH: this suite DOES run in CI — `pnpm run test:component`, surfaced
- * as the `preview / component-tests` commit status — but REPORT-ONLY, so a break
- * here is visible without blocking a merge. The source-scan half of this contract
+ * as the `Component tests` check — so a break here turns it red without
+ * blocking a merge. The source-scan half of this contract
  * is `__tests__/pageRunScrollContract.test.ts`, in the node `unit` project —
- * report-only on a pull request too (`continue-on-error`), and an honest verdict
+ * report-only on a pull request (`continue-on-error`), and an honest verdict
  * on a push to `main` or a `workflow_dispatch`. NEITHER TIER BLOCKS A MERGE:
  * `main` requires no status check at all in this repo. This file is the empirical
  * half, and it is the one that can see layout at all.
  */
-
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
@@ -69,7 +67,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       follow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       unfollow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
-    generation: { resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
+    generation: {
+      resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      resolveResourceFile: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+    },
     blocks: {
       submitWorkflow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getMyBuzzBalance: { useMutation: () => ({ mutateAsync: vi.fn() }) },
@@ -90,6 +91,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       previewPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       createPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getImagesByIds: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      getWorkflowMedia: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     apps: {
       shared: {

@@ -1,29 +1,38 @@
 import { Prisma } from '@prisma/client';
+import { challengeCoverSql, imageNotRestrictedSql } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
+import {
+  getReportListedHiddenImageIds,
+  SIGNED_OUT_REPORT_LISTED,
+} from '~/server/services/report-listed-visibility';
 import { logToAxiom } from '~/server/logging/client';
 import {
   recordChallengeOperationSpentBuzz,
   recordChallengeWinnerConflictUnresolved,
   recordChallengeWinnerPlaceDivergence,
 } from '~/server/prom/challenge.metrics';
+import { isPrismaRawUniqueViolation, isPrismaUniqueViolation } from '~/server/utils/errorHandling';
+import { backoffDelay } from '~/utils/backoff';
 import { removeTags } from '~/utils/string-helpers';
 import type { ChallengeBuzzType } from '~/server/games/daily-challenge/challenge-currency';
-import { isImageHiddenFromGreenViewer } from '~/server/games/daily-challenge/challenge-visibility';
+import {
+  isImageHiddenFromGreenViewer,
+  winnerImageFields,
+  winnerImageStateSql,
+} from '~/server/games/daily-challenge/challenge-visibility';
 import type { PersistedChallengeWinner } from '~/server/games/daily-challenge/challenge-winner-reconcile';
 import {
   challengeJudgingCategoriesSchema,
   type ChallengeJudgingCategory,
 } from '~/server/schema/challenge.schema';
 import { challengeJudgingEngineForCreate } from '~/server/services/challenge-judge.service';
-import {
-  getIsSafeBrowsingLevel,
-  sfwBrowsingLevelsFlag,
-} from '~/shared/constants/browsingLevel.constants';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { usesNsfwRubrics } from '~/server/services/challenge-category.service';
 import {
   CHALLENGE_JOB_BATCH_SIZE,
   DEFAULT_CATEGORY_ROWS,
 } from '~/shared/constants/challenge.constants';
-import type { PoolTrigger } from '~/shared/utils/prisma/enums';
+import type { ImageIngestionStatus, PoolTrigger } from '~/shared/utils/prisma/enums';
 import {
   ChallengeReviewCostType,
   ChallengeIngestionStatus,
@@ -149,6 +158,8 @@ type ChallengeDbRow = Omit<
   judgeId: number | null;
 };
 
+const challengeCoverImageSql = Prisma.sql`${imageNotRestrictedSql()} AND ${challengeCoverSql()}`;
+
 // Shared column list for both the single-row and batched challenge lookups — keeps the two
 // queries (and their cover-image subquery hydration) from drifting apart.
 const challengeSelectFragment = Prisma.sql`
@@ -161,10 +172,10 @@ const challengeSelectFragment = Prisma.sql`
   c.theme,
   c.invitation,
   c."coverImageId",
-  (SELECT url FROM "Image" WHERE id = c."coverImageId") as "coverUrl",
-  (SELECT hash FROM "Image" WHERE id = c."coverImageId") as "coverImageHash",
-  (SELECT width FROM "Image" WHERE id = c."coverImageId") as "coverImageWidth",
-  (SELECT height FROM "Image" WHERE id = c."coverImageId") as "coverImageHeight",
+  (SELECT url FROM "Image" i WHERE i.id = c."coverImageId" AND ${challengeCoverImageSql}) as "coverUrl",
+  (SELECT hash FROM "Image" i WHERE i.id = c."coverImageId" AND ${challengeCoverImageSql}) as "coverImageHash",
+  (SELECT width FROM "Image" i WHERE i.id = c."coverImageId" AND ${challengeCoverImageSql}) as "coverImageWidth",
+  (SELECT height FROM "Image" i WHERE i.id = c."coverImageId" AND ${challengeCoverImageSql}) as "coverImageHeight",
   c."nsfwLevel",
   c."allowedNsfwLevel",
   c."modelVersionIds",
@@ -236,7 +247,23 @@ export async function getChallengesByIds(challengeIds: number[]): Promise<Challe
     WHERE c.id = ANY(${challengeIds}::int[])
   `;
 
-  return rows.map(hydrateChallengeRow);
+  const listed = await getReportListedHiddenImageIds(
+    rows.map((row) => row.coverImageId).filter((id): id is number => id != null),
+    SIGNED_OUT_REPORT_LISTED
+  );
+  return rows.map((row) =>
+    hydrateChallengeRow(
+      row.coverImageId != null && listed.has(row.coverImageId)
+        ? {
+            ...row,
+            coverUrl: null,
+            coverImageHash: null,
+            coverImageWidth: null,
+            coverImageHeight: null,
+          }
+        : row
+    )
+  );
 }
 
 export async function getChallengeById(challengeId: number): Promise<ChallengeDetails | null> {
@@ -275,9 +302,13 @@ export async function getActiveChallengesFromDb(
   return getChallengesByIds(rows.map((row) => row.id));
 }
 
+export const OWED_REVIEW_GRACE_HOURS = 2;
+
 /**
  * Gets active challenges that have ENDED (endsAt <= now).
- * These challenges need winner picking and status transition.
+ * These challenges need winner picking and status transition. One still owed reviews waits, up to
+ * OWED_REVIEW_GRACE_HOURS past its end, so an entry a re-judge or an outage left unscored can place;
+ * it stays Active meanwhile, so the review job keeps working through the list.
  * Returns challenges ordered by endsAt ASC (oldest first, id tiebreak), bounded to
  * CHALLENGE_JOB_BATCH_SIZE per run.
  */
@@ -287,6 +318,10 @@ export async function getEndedActiveChallengesFromDb(): Promise<ChallengeDetails
     FROM "Challenge"
     WHERE status = ${ChallengeStatus.Active}::"ChallengeStatus"
     AND "endsAt" <= now()
+    AND (
+      COALESCE(metadata->'pendingReview', '{}'::jsonb) = '{}'::jsonb
+      OR "endsAt" <= now() - make_interval(hours => ${Prisma.raw(String(OWED_REVIEW_GRACE_HOURS))})
+    )
     ORDER BY "endsAt" ASC, id ASC
     LIMIT ${CHALLENGE_JOB_BATCH_SIZE}
   `;
@@ -573,129 +608,149 @@ export type CreateWinnerInput = {
   reason?: string;
 };
 
+export type CreateWinnersResult =
+  | { written: true; persisted: PersistedChallengeWinner[] }
+  | { written: false; reason: 'claim-lost' | 'winners-exist' };
+
 /**
- * Create the `ChallengeWinner` record for one winner and return the placement that is actually
- * PERSISTED — which is not always the placement passed in.
+ * Write a challenge's whole podium at once, or none of it, and return the placement that is
+ * actually PERSISTED for each input (same order), which is not always the placement passed in.
  *
- * The table has a (challengeId, userId) unique key — note it is NOT the only one, see the P2002
- * handling below — so a user already recorded as a winner of this challenge normally cannot get a
- * second row: the insert conflicts (P2002) and the stored
- * row keeps its ORIGINAL place. This used to return `null` on that conflict, which read as "record
- * skipped, carry on" — and the caller then paid the freshly-picked place. Because the winner-prize
- * externalTransactionId embeds the place, that paid under a brand-new key and MINTED A SECOND
- * PRIZE for a user who had already been paid, with the stored row still showing the old place.
+ * One transaction: a partial podium would be paid as complete by the retry's
+ * `getExistingWinnersForRetry` branch. Within it:
+ *  - the Challenge row is locked on this run's claim stamp, so two runs serialise and a run whose
+ *    claim was taken over writes nothing (`claim-lost`);
+ *  - an existing winner row means another run already wrote the podium (`winners-exist`): the
+ *    unique key is only (challengeId, userId), so it cannot stop two runs that picked different
+ *    users;
+ *  - the rows go in as ONE statement. A user named twice in one batch keeps their first row and
+ *    the second entry is reconciled onto it, so the payout key follows the stored place (#3470).
  *
- * So the conflict is now resolved rather than swallowed: the row is re-read from the primary and
- * returned with `created: false`, and the caller reconciles the payout onto the stored place (see
- * `reconcileWinnerToPersisted`). Record and payment can then never diverge.
+ * A unique violation the statement cannot absorb (an `id` sequence behind the table, after a restore
+ * or a manual insert) aborts the whole write and is rethrown: no rows and no payout, rather than a
+ * prize paid with no row to key it to. The completion retries under backoff and the health check
+ * alerts mods once it keeps failing.
  */
-export async function createChallengeWinner(
-  input: CreateWinnerInput
-): Promise<PersistedChallengeWinner | null> {
-  const persistedFields = {
-    id: true,
-    place: true,
-    buzzAwarded: true,
-    pointsAwarded: true,
-  } as const;
+export async function createChallengeWinners({
+  challengeId,
+  claimedAt,
+  winners,
+}: {
+  challengeId: number;
+  claimedAt: string;
+  winners: Omit<CreateWinnerInput, 'challengeId'>[];
+}): Promise<CreateWinnersResult> {
+  if (!winners.length) return { written: true, persisted: [] };
+  type Row = {
+    id: number;
+    userId: number;
+    place: number;
+    buzzAwarded: number;
+    pointsAwarded: number;
+  };
 
+  let result:
+    | { written: false; reason: 'claim-lost' | 'winners-exist' }
+    | {
+        written: true;
+        rows: Row[];
+        insertedIds: Set<number>;
+      };
   try {
-    const winner = await dbWrite.challengeWinner.create({
-      data: {
-        challengeId: input.challengeId,
-        userId: input.userId,
-        imageId: input.imageId,
-        place: input.place,
-        buzzAwarded: input.buzzAwarded,
-        pointsAwarded: input.pointsAwarded,
-        reason: input.reason,
-      },
-      select: persistedFields,
+    result = await dbWrite.$transaction(async (tx) => {
+      const held = await tx.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "Challenge"
+        WHERE id = ${challengeId}
+          AND status = ${ChallengeStatus.Completing}::"ChallengeStatus"
+          AND COALESCE(metadata->>'completingClaimedAt', '') IN ('', ${claimedAt})
+        FOR UPDATE
+      `;
+      if (!held.length) return { written: false as const, reason: 'claim-lost' as const };
+
+      const existing = await tx.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "ChallengeWinner" WHERE "challengeId" = ${challengeId} LIMIT 1
+      `;
+      if (existing.length) return { written: false as const, reason: 'winners-exist' as const };
+
+      const values = Prisma.join(
+        winners.map(
+          (w) =>
+            Prisma.sql`(${challengeId}, ${w.userId}, ${w.imageId}, ${w.place}, ${w.buzzAwarded}, ${
+              w.pointsAwarded
+            }, ${w.reason ?? null})`
+        )
+      );
+      const inserted = await tx.$queryRaw<{ id: number }[]>`
+        INSERT INTO "ChallengeWinner"
+          ("challengeId", "userId", "imageId", place, "buzzAwarded", "pointsAwarded", reason)
+        VALUES ${values}
+        ON CONFLICT ("challengeId", "userId") DO NOTHING
+        RETURNING id
+      `;
+      const rows = await tx.$queryRaw<Row[]>`
+        SELECT id, "userId", place, "buzzAwarded", "pointsAwarded"
+        FROM "ChallengeWinner" WHERE "challengeId" = ${challengeId}
+      `;
+      return {
+        written: true as const,
+        rows,
+        insertedIds: new Set(inserted.map((r) => r.id)),
+      };
     });
-    return { ...winner, created: true };
   } catch (error) {
-    // P2002 = unique constraint violation. USUALLY that is (challengeId, userId) — this user is
-    // already recorded as a winner of this challenge, from an earlier run of the same completion or
-    // from a concurrent run that re-picked winners. Do NOT read it as a guarantee that such a row
-    // exists: this table carries more than one unique key, so the re-read below can legitimately
-    // come back empty. That case is handled and instrumented at the end of this block.
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-      // Read from the PRIMARY: the row we are conflicting with may have been written moments ago,
-      // and a replica read that missed it would send us straight back down the mint path.
-      const persisted = await dbWrite.challengeWinner.findUnique({
-        where: { challengeId_userId: { challengeId: input.challengeId, userId: input.userId } },
-        select: persistedFields,
+    if (isPrismaUniqueViolation(error) || isPrismaRawUniqueViolation(error)) {
+      logToAxiom({
+        type: 'warning',
+        name: 'challenge-winner-conflict-unresolved',
+        message: `Winner insert hit a unique key other than (challengeId, userId); nothing was written or paid: challenge=${challengeId}`,
+        challengeId,
       });
-
-      if (!persisted) {
-        // NOT structurally unreachable. (challengeId, userId) is not this table's only unique
-        // constraint — `id Int @id @default(autoincrement())` is one too — so a P2002 here does not
-        // imply that a (challengeId, userId) row exists. A sequence that has fallen behind the
-        // table, the routine aftermath of a restore or a manual insert, makes the INSERT collide on
-        // `id`; that conflict says nothing about (challengeId, userId), and the re-read above
-        // correctly finds nothing.
-        //
-        // This is the only branch left in this function that can settle an unreconciled payout key.
-        // The caller is deliberately left on its in-memory placement — refusing to pay would
-        // introduce an UNDER-payment failure mode on a path where nobody has ever been underpaid —
-        // so the prize goes out under a freshly-picked `-place-N` id with NO ChallengeWinner row to
-        // key it to. Nothing durable then records what was paid, and a later completion that re-picks
-        // this user at any other place settles a second, non-conflicting id.
-        //
-        // Hence a counter of its own, not the divergence counter below it: that one means "the
-        // payout was reconciled onto the stored row", which is exactly what did NOT happen here, and
-        // it reads 0 on this path.
-        logToAxiom({
-          type: 'warning',
-          name: 'challenge-winner-conflict-unresolved',
-          message: `Winner insert conflicted but no stored row could be read; payout left on the freshly-picked place: challenge=${input.challengeId} user=${input.userId} place=${input.place}`,
-          challengeId: input.challengeId,
-          userId: input.userId,
-          attemptedPlace: input.place,
-        });
-        recordChallengeWinnerConflictUnresolved();
-        return null;
-      }
-
-      const placeDiverged = persisted.place !== input.place;
-      const prizeDiverged = persisted.buzzAwarded !== input.buzzAwarded;
-
-      if (placeDiverged || prizeDiverged) {
-        // The anomaly that caused real duplicate payouts. Loud + alertable, never info-level: at
-        // this point a payout under the freshly-picked place would have been a second mint.
-        logToAxiom({
-          type: 'warning',
-          name: 'challenge-winner-place-divergence',
-          message: `Winner re-picked at a different placement than the one recorded; payout reconciled to the stored place: challenge=${input.challengeId} user=${input.userId} storedPlace=${persisted.place} attemptedPlace=${input.place}`,
-          challengeId: input.challengeId,
-          userId: input.userId,
-          storedPlace: persisted.place,
-          attemptedPlace: input.place,
-          storedBuzzAwarded: persisted.buzzAwarded,
-          attemptedBuzzAwarded: input.buzzAwarded,
-        });
-        recordChallengeWinnerPlaceDivergence({
-          field: placeDiverged && prizeDiverged ? 'both' : placeDiverged ? 'place' : 'prize',
-        });
-      } else {
-        logToAxiom({
-          type: 'info',
-          name: 'challenge-winner-duplicate',
-          message: `Duplicate winner skipped (recovery retry): challenge=${input.challengeId} user=${input.userId} place=${input.place}`,
-          challengeId: input.challengeId,
-        });
-      }
-
-      return { ...persisted, created: false };
+      recordChallengeWinnerConflictUnresolved();
     }
     throw error;
   }
+  if (!result.written) return result;
+
+  const byUser = new Map(result.rows.map((r) => [r.userId, r]));
+  const claimedBy = new Set<number>();
+  const persisted = winners.map((input): PersistedChallengeWinner => {
+    const row = byUser.get(input.userId);
+    if (!row) throw new Error(`Winner row missing after insert: challenge=${challengeId}`);
+    const created = result.insertedIds.has(row.id) && !claimedBy.has(row.id);
+    claimedBy.add(row.id);
+    if (!created && (row.place !== input.place || row.buzzAwarded !== input.buzzAwarded)) {
+      const placeDiverged = row.place !== input.place;
+      const prizeDiverged = row.buzzAwarded !== input.buzzAwarded;
+      logToAxiom({
+        type: 'warning',
+        name: 'challenge-winner-place-divergence',
+        message: `Winner named at a different placement than the one recorded; payout reconciled to the stored place: challenge=${challengeId} user=${input.userId} storedPlace=${row.place} attemptedPlace=${input.place}`,
+        challengeId,
+        userId: input.userId,
+        storedPlace: row.place,
+        attemptedPlace: input.place,
+        storedBuzzAwarded: row.buzzAwarded,
+        attemptedBuzzAwarded: input.buzzAwarded,
+      });
+      recordChallengeWinnerPlaceDivergence({
+        field: placeDiverged && prizeDiverged ? 'both' : placeDiverged ? 'place' : 'prize',
+      });
+    }
+    return {
+      id: row.id,
+      place: row.place,
+      buzzAwarded: row.buzzAwarded,
+      pointsAwarded: row.pointsAwarded,
+      created,
+    };
+  });
+  return { written: true, persisted };
 }
 
 export async function getChallengeWinners(
   challengeId: number,
   // On the green (SFW) site, null out any winner thumbnail whose real image level isn't SFW.
-  // Optional so internal callers (e.g. buildChallengeDetail, already domain/cover-gated) can skip it.
+  // Optional for callers with no site viewer, such as the moderator edit view.
   green?: { isGreen?: boolean; viewerId?: number }
 ): Promise<
   Array<{
@@ -722,6 +777,10 @@ export async function getChallengeWinners(
       imageUrl: string | null;
       imageNsfwLevel: number | null;
       imageHash: string | null;
+      imageIngestion: ImageIngestionStatus | null;
+      imageBlockedFor: string | null;
+      imageReviewed: boolean | null;
+      imageNotRestricted: boolean | null;
       place: number;
       buzzAwarded: number;
       pointsAwarded: number;
@@ -737,6 +796,7 @@ export async function getChallengeWinners(
       i.url as "imageUrl",
       i."nsfwLevel" as "imageNsfwLevel",
       i.hash as "imageHash",
+      ${winnerImageStateSql},
       cw.place,
       cw."buzzAwarded",
       cw."pointsAwarded",
@@ -753,14 +813,33 @@ export async function getChallengeWinners(
   `;
 
   const hideThumbs = green?.isGreen ?? false;
-  return rows.map(({ collectionItemNote, ...row }) => ({
-    ...row,
-    imageUrl:
-      hideThumbs && isImageHiddenFromGreenViewer(row.imageNsfwLevel, green?.viewerId)
-        ? null
-        : row.imageUrl,
-    judgeScore: parseJudgeScore(collectionItemNote),
-  }));
+  return rows.map(
+    ({
+      collectionItemNote,
+      imageIngestion,
+      imageBlockedFor,
+      imageReviewed,
+      imageNotRestricted,
+      ...row
+    }) => {
+      const image = winnerImageFields({
+        ...row,
+        imageIngestion,
+        imageBlockedFor,
+        imageReviewed,
+        imageNotRestricted,
+      });
+      return {
+        ...row,
+        ...image,
+        imageUrl:
+          hideThumbs && isImageHiddenFromGreenViewer(image.imageNsfwLevel, green?.viewerId)
+            ? null
+            : image.imageUrl,
+        judgeScore: parseJudgeScore(collectionItemNote),
+      };
+    }
+  );
 }
 
 /**
@@ -883,9 +962,9 @@ export async function updateChallengeField<K extends keyof CreateChallengeInput>
  * until they do this returns null and nothing is capped — which is a real limitation, not a fix
  * hiding behind a helper.
  *
- * The number is also a floor rather than a true remaining balance: `operationSpent` under-reports,
- * partly because the permissive route bills reasoning tokens it does not declare (#3815). A budget
- * set here will be overshot by roughly that margin.
+ * The number is also a floor rather than a true remaining balance: `operationSpent` records 0 for
+ * Civitai-hosted model calls, and spend recorded before #3815 under-counts the permissive route's
+ * undeclared reasoning tokens. A budget set here can be overshot by the unrecorded spend.
  */
 export async function operationBudgetRemaining(
   challengeId: number
@@ -947,14 +1026,85 @@ export async function incrementOperationSpent(challengeId: number, amount: numbe
  */
 export async function claimChallengeForCompletion(challengeId: number): Promise<string | null> {
   const claimedAt = new Date().toISOString();
+  // `completion.attempts` counts claims, so a process that dies without reaching a catch still
+  // counts. Only a JSON number is read, clamped, so no stored value can make this UPDATE throw: a
+  // claim that errors here would leave the challenge Active and never completed.
   const result = await dbWrite.$executeRaw`
     UPDATE "Challenge"
     SET status = ${ChallengeStatus.Completing}::"ChallengeStatus",
-        metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('completingClaimedAt', ${claimedAt})
+        metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+          'completingClaimedAt', ${claimedAt}::text,
+          'completion', jsonb_build_object(
+            'attempts',
+            CASE WHEN jsonb_typeof(metadata->'completion'->'attempts') = 'number'
+              THEN GREATEST(0, LEAST((metadata->'completion'->>'attempts')::numeric, 1000))::int
+              ELSE 0
+            END + 1,
+            'lastAttemptAt', ${claimedAt}::text
+          )
+        )
     WHERE id = ${challengeId}
     AND status = ${ChallengeStatus.Active}::"ChallengeStatus"
   `;
   return result > 0 ? claimedAt : null;
+}
+
+/** A claim younger than this may belong to a live run. */
+export const COMPLETION_LIVENESS_MS = 40 * 60 * 1000;
+/** Capped under 24h so a retry never slips a whole tick past its due hour. */
+const COMPLETION_BACKOFF_MAX_MS = 23.5 * 60 * 60 * 1000;
+/** Attempts after which the health check tells mods the challenge needs a human. */
+export const COMPLETION_ALERT_AFTER_ATTEMPTS = 3;
+
+/** The attempt count the claim wrote, or 1 for a missing or malformed value. */
+export function completionAttempts(metadata: unknown): number {
+  const attempts = (metadata as { completion?: { attempts?: unknown } } | null)?.completion
+    ?.attempts;
+  return typeof attempts === 'number' && Number.isFinite(attempts) && attempts >= 1
+    ? Math.floor(attempts)
+    : 1;
+}
+
+/** The claim's attempt count, for the failure log. Never throws: it runs inside a catch. */
+export async function readCompletionAttempt(challengeId: number): Promise<number | null> {
+  try {
+    const [row] = await dbWrite.$queryRaw<{ metadata: unknown }[]>`
+      SELECT metadata FROM "Challenge" WHERE id = ${challengeId}
+    `;
+    return row ? completionAttempts(row.metadata) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** When a Completing claim stamped at `claimedAt` after `attempts` claims may be retried. */
+export function completionRetryAt(claimedAt: string, attempts: number): number {
+  const stamp = Date.parse(claimedAt);
+  if (!Number.isFinite(stamp)) return 0;
+  return (
+    stamp +
+    backoffDelay(attempts - 1, { baseMs: COMPLETION_LIVENESS_MS, maxMs: COMPLETION_BACKOFF_MAX_MS })
+  );
+}
+
+export function isCompletionRetryDue(claimedAt: string, attempts: number, now = Date.now()) {
+  return now >= completionRetryAt(claimedAt, attempts);
+}
+
+/**
+ * Move a Completing challenge back to Active, only while it still carries the claim stamp that was
+ * read. Shared by the backoff reset and the moderator retry, so neither can release a claim another
+ * run took in between.
+ */
+export async function releaseCompletionClaim(challengeId: number, claimedAt: string) {
+  const result = await dbWrite.$executeRaw`
+    UPDATE "Challenge"
+    SET status = ${ChallengeStatus.Active}::"ChallengeStatus"
+    WHERE id = ${challengeId}
+      AND status = ${ChallengeStatus.Completing}::"ChallengeStatus"
+      AND metadata->>'completingClaimedAt' = ${claimedAt}
+  `;
+  return result > 0;
 }
 
 /**
@@ -1006,31 +1156,115 @@ export async function completeChallengeIfClaimHeld({
   return result > 0;
 }
 
+/** How a completion settles a challenge's money: winners are paid, or the pool is refunded. */
+export type ChallengeSettlement = 'payout' | 'refund';
+
+// Every settlement write carries this: once either kind is recorded, the other never lands.
+const settlementKindAllowedSql = (kind: ChallengeSettlement) =>
+  Prisma.sql`COALESCE(metadata->>'settlement', ${kind}) = ${kind}`;
+
 /**
- * Reset challenges stuck in 'Completing' status back to 'Active' for retry.
- * A challenge is considered stuck if it has been in Completing for longer than timeoutMinutes.
- *
- * 🔴 This is purely TIME-BASED: there is no liveness check and no ownership token, so it can revoke
- * the claim of a run that is still executing (a run slower than `timeoutMinutes` is assumed dead).
- * Callers must therefore not treat "I claimed it" as "I still own it" — re-check the claim stamp
- * (see `claimChallengeForCompletion`) before doing anything that must not happen twice.
+ * Records `kind` as the challenge's settlement before any money moves, under the run's held claim.
+ * Once one kind is recorded the other never lands, so a challenge is never both paid and refunded.
+ * The same kind recorded by an earlier, crashed run lets this run finish it: payouts and refunds
+ * are each idempotent.
  */
-export async function resetStuckCompletingChallenges(timeoutMinutes = 10): Promise<number> {
-  const result = await dbWrite.$executeRaw`
+export async function claimChallengeSettlement({
+  challengeId,
+  claimedAt,
+  kind,
+}: {
+  challengeId: number;
+  claimedAt: string;
+  kind: ChallengeSettlement;
+}): Promise<boolean> {
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
     UPDATE "Challenge"
-    SET status = ${ChallengeStatus.Active}::"ChallengeStatus"
-    WHERE status = ${ChallengeStatus.Completing}::"ChallengeStatus"
-    AND (metadata->>'completingClaimedAt')::timestamptz < now() - ${`${timeoutMinutes} minutes`}::interval
+    SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{settlement}', to_jsonb(${kind}::text))
+    WHERE id = ${challengeId}
+      AND status = ${ChallengeStatus.Completing}::"ChallengeStatus"
+      AND COALESCE(metadata->>'completingClaimedAt', '') IN ('', ${claimedAt})
+      AND ${settlementKindAllowedSql(kind)}
+      AND (
+        ${kind} = 'payout'
+        OR metadata->>'settlement' = 'refund'
+        OR NOT EXISTS (SELECT 1 FROM "ChallengeWinner" w WHERE w."challengeId" = ${challengeId})
+      )
+    RETURNING id
   `;
-  if (result > 0) {
+  return rows.length > 0;
+}
+
+/**
+ * A void's or a delete's settlement: records `refund` in the same update that moves the challenge
+ * from one of `from` to Cancelled (`from` is Cancelled itself when a refund that failed is
+ * re-run). Refused once a payout is recorded, so neither ever refunds a challenge that paid its
+ * winners. `paid-out` tells the moderator why; `lost` means another process moved the row.
+ */
+export async function claimChallengeVoidSettlement(
+  challengeId: number,
+  { from }: { from: ChallengeStatus[] }
+): Promise<'claimed' | 'paid-out' | 'lost'> {
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    UPDATE "Challenge"
+    SET status = ${ChallengeStatus.Cancelled}::"ChallengeStatus",
+        metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{settlement}', to_jsonb('refund'::text))
+    WHERE id = ${challengeId}
+      AND status::text IN (${Prisma.join(from)})
+      AND ${settlementKindAllowedSql('refund')}
+    RETURNING id
+  `;
+  if (rows.length > 0) return 'claimed';
+  const [row] = await dbWrite.$queryRaw<{ settlement: string | null }[]>`
+    SELECT metadata->>'settlement' AS settlement FROM "Challenge" WHERE id = ${challengeId}
+  `;
+  return row?.settlement === 'payout' ? 'paid-out' : 'lost';
+}
+
+/**
+ * Release `Completing` claims whose backoff has run out, so the next completion run retries them.
+ * The wait grows with each attempt (`isCompletionRetryDue`): a challenge that fails the same way
+ * every time is retried at most daily instead of hourly, and the health check alerts mods past
+ * `COMPLETION_ALERT_AFTER_ATTEMPTS`.
+ *
+ * 🔴 No liveness check: a run slower than its wait is assumed dead. Callers must
+ * re-check the claim stamp (see `claimChallengeForCompletion`) before anything that must not happen
+ * twice. Each row is released on its own, and a failing row never stops the rest.
+ */
+export async function resetStuckCompletingChallenges(now = Date.now()): Promise<number> {
+  const rows = await dbWrite.$queryRaw<
+    { id: number; claimedAt: string | null; metadata: unknown }[]
+  >`
+    SELECT id, metadata->>'completingClaimedAt' AS "claimedAt", metadata
+    FROM "Challenge"
+    WHERE status = ${ChallengeStatus.Completing}::"ChallengeStatus"
+  `;
+  let released = 0;
+  for (const row of rows) {
+    // A stampless Completing row has no claim to compare against; the completing_stuck gauge
+    // counts it, and only a human can say what happened to it.
+    if (!row.claimedAt) continue;
+    if (!isCompletionRetryDue(row.claimedAt, completionAttempts(row.metadata), now)) continue;
+    try {
+      if (await releaseCompletionClaim(row.id, row.claimedAt)) released++;
+    } catch (error) {
+      logToAxiom({
+        type: 'error',
+        name: 'challenge-completion-recovery',
+        message: `Failed to release a Completing claim: ${(error as Error).message}`,
+        challengeId: row.id,
+      });
+    }
+  }
+  if (released > 0) {
     logToAxiom({
       type: 'warning',
       name: 'challenge-completion-recovery',
-      message: `Reset ${result} stuck Completing challenge(s) back to Active`,
-      count: result,
+      message: `Reset ${released} stuck Completing challenge(s) back to Active`,
+      count: released,
     });
   }
-  return result;
+  return released;
 }
 
 // =============================================================================
@@ -1044,6 +1278,10 @@ export type RecentEntry = {
   username: string;
   url: string;
   nsfwLevel: number;
+  /** Read by the review shadow's gate; absent means not sendable. */
+  ingestion?: string;
+  blockedFor?: string | null;
+  needsReview?: string | null;
 };
 
 /** Row shape for resource selection queries (used by processing and testing). */
@@ -1100,6 +1338,42 @@ export async function resolveChallengeReviewInputs(challenge: {
 
   return {
     categories: userCategories?.map((c) => ({ key: c.key, name: c.label, criteria: c.criteria })),
-    nsfw: !getIsSafeBrowsingLevel(challenge.allowedNsfwLevel),
+    nsfw: usesNsfwRubrics(challenge.allowedNsfwLevel),
   };
+}
+
+/**
+ * SQL over `CommentV3 cm`: a live top-level comment by the judge. On an entry's image it is the
+ * durable "already reviewed" mark: unlike the judged tag, it survives the entry leaving and
+ * rejoining the collection, so a re-judge must delete exactly these comments.
+ */
+export const judgeReviewCommentSql = (judgeUserId: number) => Prisma.sql`
+  cm."entityType" = 'image' AND cm."parentId" IS NULL AND cm."deletedAt" IS NULL
+  AND cm."userId" = ${judgeUserId}`;
+
+/**
+ * Stamps a review tick and settles its owed reviews. Removes only the keys the tick read, so an
+ * entry queued after the tick read the list is kept.
+ */
+export async function saveReviewState({
+  challengeId,
+  reviewedAt,
+  resolved,
+  retry,
+}: {
+  challengeId: number;
+  reviewedAt: number;
+  resolved: string[];
+  retry: Record<string, number>;
+}) {
+  await dbWrite.$executeRaw`
+    UPDATE "Challenge"
+    SET metadata = jsonb_set(
+      COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('reviewedAt', ${reviewedAt}::bigint),
+      '{pendingReview}',
+      (COALESCE(metadata->'pendingReview', '{}'::jsonb) - ${resolved}::text[])
+        || ${JSON.stringify(retry)}::jsonb
+    )
+    WHERE id = ${challengeId}
+  `;
 }

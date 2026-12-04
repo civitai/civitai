@@ -1,3 +1,4 @@
+import { CosmeticOffsetInputs } from '~/components/Cosmetics/CosmeticOffsetInputs';
 import {
   Alert,
   Anchor,
@@ -20,7 +21,7 @@ import { IconAlertTriangle, IconBolt, IconCheck, IconInfoCircle } from '@tabler/
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { InfoPopover } from '~/components/InfoPopover/InfoPopover';
 import { CosmeticPreview } from '~/components/CosmeticShop/CosmeticPreview';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import type { CreatorShopManageItem } from '~/components/CreatorShop/creator-shop.util';
@@ -32,7 +33,7 @@ import { cosmeticTypeOptions } from '~/components/CreatorShop/Submit/submit.cons
 import { useSubmitCreatorShopForm } from '~/components/CreatorShop/Submit/useSubmitCreatorShopForm';
 import {
   CREATOR_SHOP_CREATOR_SHARE,
-  DECORATION_OFFSET_LIMIT,
+  CREATOR_OFFSET_LIMIT,
   RIGHTS_AFFIRMATION_STATEMENT,
   computeCreatorShopSplit,
   isCreatorCosmeticType,
@@ -103,6 +104,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
     earn,
     notice,
     pending,
+    showPreview,
     previewCosmetic,
   } = form;
 
@@ -133,25 +135,24 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
 
   const handleCancel = () => {
     if (!isDirty) return dialog.onClose();
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Discard changes?',
-        message: isEdit
-          ? 'Your changes to this item will be lost.'
-          : 'Your uploaded artwork and details will be lost.',
-        labels: { cancel: 'Keep editing', confirm: 'Discard' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => dialog.onClose(),
-      },
+    openConfirm({
+      title: 'Discard changes?',
+      message: isEdit
+        ? 'Your changes to this item will be lost.'
+        : 'Your uploaded artwork and details will be lost.',
+      labels: { cancel: 'Keep editing', confirm: 'Discard' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => dialog.onClose(),
     });
   };
 
   const features = useFeatureFlags();
   // Mirrors the server gate: no point offering a type the submit will reject.
-  const typeOptions = features.stickers
-    ? cosmeticTypeOptions
-    : cosmeticTypeOptions.filter((o) => o.value !== CosmeticType.Sticker);
+  const typeOptions = cosmeticTypeOptions.filter(
+    (o) =>
+      (features.stickers || o.value !== CosmeticType.Sticker) &&
+      (features.profileRedesign || o.value !== CosmeticType.SidebarBackground)
+  );
 
   return (
     <Modal {...dialog} size="lg" title={isEdit ? 'Edit item' : 'Submit an item'}>
@@ -162,7 +163,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
             {artOk && (
               <Stack gap={6}>
                 <Divider label="Preview" labelPosition="left" />
-                <CosmeticPreview cosmetic={previewCosmetic} />
+                <CosmeticPreview cosmetic={previewCosmetic} sidebarSizingGuide />
               </Stack>
             )}
             <Alert color="blue" icon={<IconInfoCircle size={18} />}>
@@ -174,11 +175,12 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
           </>
         ) : (
           <>
+            {/* The moderator "Copyright / IP" note (pages/moderator/creator-shop.tsx) quotes this rule. */}
             <Alert color="yellow" icon={<IconAlertTriangle size={18} />}>
               <Text size="xs">
-                All cosmetics must be <b>safe-for-work</b> and must not use{' '}
-                <b>copyrighted or trademarked material</b>
-                {" you don't own."} Submissions that violate this will be rejected. Review the{' '}
+                All cosmetics must be <b>safe-for-work</b> and <b>your own original design</b>. No
+                characters, logos or symbols from brands or franchises you don&apos;t own, even
+                redrawn. Submissions that violate this will be rejected. Review the{' '}
                 <Anchor
                   component="button"
                   type="button"
@@ -243,10 +245,10 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
               onReplace={form.handleReplace}
             />
 
-            {artOk && (
+            {showPreview && (
               <Stack gap={6}>
                 <Divider label="Preview" labelPosition="left" />
-                <CosmeticPreview cosmetic={previewCosmetic} />
+                <CosmeticPreview cosmetic={previewCosmetic} sidebarSizingGuide />
               </Stack>
             )}
 
@@ -254,35 +256,16 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
               <Stack gap={6}>
                 <Divider label="Adjust fit" labelPosition="left" />
                 <Text size="xs" c="dimmed">
-                  Nudge each edge of your frame by up to {DECORATION_OFFSET_LIMIT}px to fit the
-                  avatar. Negative values extend it outside the avatar (bigger); positive values
-                  pull it in. The preview above updates live.
+                  Nudge each edge of your frame by up to {CREATOR_OFFSET_LIMIT}px to fit the avatar.
+                  Negative values extend it outside the avatar (bigger); positive values pull it in.
+                  The preview above updates live.
                 </Text>
-                <Group grow>
-                  {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
-                    <NumberInput
-                      key={side}
-                      label={side.charAt(0).toUpperCase() + side.slice(1)}
-                      min={-DECORATION_OFFSET_LIMIT}
-                      max={DECORATION_OFFSET_LIMIT}
-                      step={1}
-                      allowDecimal={false}
-                      suffix="px"
-                      value={offsets[side]}
-                      onChange={(v) =>
-                        form.setOffset(
-                          side,
-                          typeof v === 'number'
-                            ? Math.max(
-                                -DECORATION_OFFSET_LIMIT,
-                                Math.min(DECORATION_OFFSET_LIMIT, Math.round(v))
-                              )
-                            : 0
-                        )
-                      }
-                    />
-                  ))}
-                </Group>
+                <CosmeticOffsetInputs
+                  value={offsets}
+                  onChange={form.setOffset}
+                  limit={CREATOR_OFFSET_LIMIT}
+                  lockedSides={form.moderatorSetSides}
+                />
               </Stack>
             )}
 

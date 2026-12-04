@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
+import { getAdViewStatus } from '~/components/Ads/ad-state';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
-// import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import type { AddViewSchema } from '~/server/schema/track.schema';
@@ -43,7 +43,7 @@ export function TrackView({
   delayMs = 1000,
 }: AddViewSchema & { delayMs?: number }) {
   const observedEntityId = useRef<number | null>(null);
-  const { adsEnabled, adsBlocked, useDirectAds } = useAdsContext();
+  const ads = useAdsContext();
 
   const nsfw = useBrowsingSettings((x) => x.showNsfw);
   const browsingLevel = useBrowsingLevelDebounced();
@@ -57,8 +57,7 @@ export function TrackView({
           entityType,
           entityId,
           details,
-          // Direct ads on .red are tracked separately; only report Snigel/programmatic ad status here.
-          ads: useDirectAds ? 'Off' : adsBlocked ? 'Blocked' : adsEnabled ? 'Served' : 'Off',
+          ads: getAdViewStatus(ads),
           nsfw: nsfwOverride ?? nsfw,
           browsingLevel,
           nsfwLevel,

@@ -1,17 +1,22 @@
-import { ActionIcon, Menu, Tooltip } from '@mantine/core';
+import { ActionIcon } from '@mantine/core';
+import { Menu, Tooltip } from '~/components/MantineOverlays';
 import { IconDownload, IconFileTypePdf, IconFileZip } from '@tabler/icons-react';
 import { useState } from 'react';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { useChapterPermission } from '~/components/Comics/comic-chapter.utils';
-import {
-  showErrorNotification,
-  showSuccessNotification,
-} from '~/utils/notifications';
+import { buildChapterCbz, type ChapterComicInfo } from '~/components/Comics/comic-info.utils';
+import { downloadBlob } from '~/utils/file-utils';
+import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
 interface ChapterExportButtonProps {
   projectName: string;
   chapterName: string;
   panels: { imageUrl: string | null }[];
+  /** Required: every download path must emit ComicInfo.xml. */
+  comicInfo: Pick<
+    ChapterComicInfo,
+    'projectId' | 'writer' | 'chapterPosition' | 'chapterNsfwLevel'
+  >;
 }
 
 async function fetchWithRetry(url: string, retries = 2): Promise<Response> {
@@ -36,11 +41,7 @@ async function fetchPanelBlobs(panels: { imageUrl: string | null }[]) {
       const url = getEdgeUrl(panel.imageUrl!, { original: true });
       const response = await fetchWithRetry(url);
       const blob = await response.blob();
-      const ext = blob.type.includes('png')
-        ? 'png'
-        : blob.type.includes('webp')
-          ? 'webp'
-          : 'jpg';
+      const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
       return { blob, ext };
     })
   );
@@ -73,11 +74,6 @@ async function fetchPanelBlobs(panels: { imageUrl: string | null }[]) {
   return results;
 }
 
-async function getSaveAs() {
-  const fileSaver = await import('file-saver');
-  return fileSaver.saveAs ?? fileSaver.default?.saveAs ?? fileSaver.default;
-}
-
 function safeName(name: string) {
   return name
     .replace(/[^a-zA-Z0-9_\- ]/g, '')
@@ -94,6 +90,7 @@ export function useChapterExport({
   projectName,
   chapterName,
   panels,
+  comicInfo,
 }: ChapterExportButtonProps) {
   const [exporting, setExporting] = useState(false);
 
@@ -102,20 +99,16 @@ export function useChapterExport({
   const exportCBZ = async () => {
     try {
       setExporting(true);
-      const JSZip = (await import('jszip')).default;
-      const saveAs = await getSaveAs();
-      const zip = new JSZip();
-
       const images = await fetchPanelBlobs(panels);
       if (images.length === 0) {
         return;
       }
-      for (let i = 0; i < images.length; i++) {
-        zip.file(`${String(i + 1).padStart(3, '0')}.${images[i].ext}`, images[i].blob);
-      }
-
-      const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `${filename}.cbz`);
+      const content = await buildChapterCbz(
+        images,
+        { ...comicInfo, projectName, chapterName },
+        window.location.origin
+      );
+      downloadBlob(content, `${filename}.cbz`);
       showSuccessNotification({ message: 'CBZ file downloaded' });
     } catch (err) {
       showErrorNotification({
@@ -130,10 +123,7 @@ export function useChapterExport({
   const exportPDF = async () => {
     try {
       setExporting(true);
-      const { pdf, Document, Page, Image, StyleSheet } = await import(
-        '@react-pdf/renderer'
-      );
-      const saveAs = await getSaveAs();
+      const { pdf, Document, Page, Image, StyleSheet } = await import('@react-pdf/renderer');
       const React = await import('react');
 
       const styles = StyleSheet.create({
@@ -179,7 +169,7 @@ export function useChapterExport({
       );
 
       const blob = await pdf(doc).toBlob();
-      saveAs(blob, `${filename}.pdf`);
+      downloadBlob(blob, `${filename}.pdf`);
       showSuccessNotification({ message: 'PDF file downloaded' });
     } catch (err) {
       showErrorNotification({
@@ -198,11 +188,13 @@ export function ChapterExportButton({
   projectName,
   chapterName,
   panels,
+  comicInfo,
 }: ChapterExportButtonProps) {
   const { exporting, exportCBZ, exportPDF } = useChapterExport({
     projectName,
     chapterName,
     panels,
+    comicInfo,
   });
 
   return (
@@ -225,11 +217,7 @@ export function ChapterExportButton({
         >
           PDF
         </Menu.Item>
-        <Menu.Item
-          leftSection={<IconFileZip size={16} />}
-          onClick={exportCBZ}
-          disabled={exporting}
-        >
+        <Menu.Item leftSection={<IconFileZip size={16} />} onClick={exportCBZ} disabled={exporting}>
           CBZ (Comic Book Archive)
         </Menu.Item>
       </Menu.Dropdown>
@@ -242,15 +230,21 @@ export function ChapterExportButton({
  * don't need hooks. Renders nothing if the user can't download.
  */
 export function ChapterDownloadButton({
+  projectId,
   projectName,
   projectUserId,
+  writer,
   chapter,
 }: {
+  projectId: number;
   projectName: string;
   projectUserId: number;
+  writer: string | null;
   chapter: {
     id: number;
     name: string;
+    position: number;
+    nsfwLevel: number;
     earlyAccessEndsAt?: Date | string | null;
     panels: { imageUrl: string | null }[];
   };
@@ -264,11 +258,22 @@ export function ChapterDownloadButton({
   if (!canDownload) return null;
 
   return (
-    <span onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}>
+    <span
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
       <ChapterExportButton
         projectName={projectName}
         chapterName={chapter.name}
         panels={chapter.panels}
+        comicInfo={{
+          projectId,
+          writer,
+          chapterPosition: chapter.position,
+          chapterNsfwLevel: chapter.nsfwLevel,
+        }}
       />
     </span>
   );

@@ -3,7 +3,7 @@ import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import { clsx } from 'clsx';
 import React from 'react';
 import type { TooltipRenderProps } from 'react-joyride';
-import { useTourContext } from '~/components/Tours/ToursProvider';
+import { useTourContext } from '~/components/Tours/tour-context';
 
 export function TourPopover(props: TooltipRenderProps) {
   const {

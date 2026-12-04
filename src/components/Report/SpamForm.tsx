@@ -1,5 +1,5 @@
 import { createReportForm } from './create-report-form';
-import { InputTextArea } from '~/libs/form';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import { reportSpamDetailsSchema } from '~/server/schema/report.schema';
 
 export const SpamForm = createReportForm({

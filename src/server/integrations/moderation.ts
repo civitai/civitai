@@ -1,4 +1,8 @@
+import { EXTERNAL_CLASSIFIER_REWRITES } from '@civitai/mod-utils/prompt-audit/lists';
 import { env } from '~/env/server';
+import { backoffDelay } from '~/utils/backoff';
+import { abortableSleep } from '~/utils/errorHandling';
+import { logToAxiom } from '~/server/logging/client';
 import { probeModerationCacheRepeat } from '~/server/integrations/moderation-cache-probe';
 import { probeShadowModel } from '~/server/integrations/moderation-shadow-probe';
 import { deriveModerationVerdict } from '~/server/integrations/moderation-verdict-policy';
@@ -26,14 +30,10 @@ import { setActiveSpanAttributes, withSpan } from '~/server/utils/otel-helpers';
  */
 const MODERATION_MODEL = 'omni-moderation-latest';
 
-const falsePositiveTriggers = Object.entries({
-  '\\d*girl': 'woman',
-  '\\d*boy': 'man',
-  '\\d*girls': 'women',
-  '\\d*boys': 'men',
-  'school uniform': 'uniform',
-  'breasts?': 'chest',
-}).map(([k, v]) => ({ regex: new RegExp(`\\b${k}\\b`, 'gi'), replacement: v }));
+const falsePositiveTriggers = Object.entries(EXTERNAL_CLASSIFIER_REWRITES).map(([k, v]) => ({
+  regex: new RegExp(`\\b${k}\\b`, 'gi'),
+  replacement: v,
+}));
 function removeFalsePositiveTriggers(prompt: string) {
   for (const trigger of falsePositiveTriggers) {
     prompt = prompt.replace(trigger.regex, trigger.replacement);
@@ -71,19 +71,16 @@ async function moderatePrompt(
   // error anywhere.
   const metricSource = clampExternalModerationSource(source);
 
-  // Read once, into locals, so the guard below narrows them for the fetch. The fetch now runs inside
-  // a callback, and TS cannot carry a narrowing of a mutable object property across a closure
-  // boundary — the values themselves are identical to what the straight-line version read.
-  const endpoint = env.EXTERNAL_MODERATION_ENDPOINT;
-  const token = env.EXTERNAL_MODERATION_TOKEN;
+  const config = externalModerationConfig();
 
-  if (!token || !endpoint) {
+  if (!config) {
     // Counted, not observed on the histogram: no request is issued, so this is not a latency
     // sample. Recorded before the span opens — a deployment with the integration switched off
     // should pay nothing beyond a counter increment.
     recordExternalModerationSkipped(metricSource);
     return { flagged: false, categories: [] };
   }
+  const { endpoint, token } = config;
 
   const preparedPrompt = removeFalsePositiveTriggers(prompt);
 
@@ -143,28 +140,40 @@ async function moderatePrompt(
     'moderation:external-prompt',
     { 'moderation.source': metricSource },
     async () => {
+      let retried = false;
       try {
         // Hard timeout via AbortSignal. Node's undici `fetch` has NO request timeout by
         // default (~300s headers/body), so a slow/hanging moderation gateway would park
         // this await — and since it runs inline on every generation submission
         // (`generateFromGraph` → `auditPromptServer`), that parks the whole tRPC request
         // off-CPU for minutes (observed ~194s api-primary tail during a moderation 503/504
-        // wave). The call is already FAIL-SOFT (the caller catches and proceeds with
-        // flagged:false) and the local regex audit still gates regardless, so aborting a
-        // slow call only drops the secondary external layer for that one request — it does
-        // not weaken the primary block. Abort → throws → caller's existing catch fails soft.
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            input: preparedPrompt,
-            model: MODERATION_MODEL,
-          }),
-          signal: AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS),
-        });
+        // wave). Abort → throws → `auditPromptServer` refuses that one submit with a
+        // retry-able 503 (it fails CLOSED on a classifier error), so a slow gateway costs a
+        // bounded wait and a refusal, never an unmoderated submit.
+        // One deadline for both attempts, so a retry never extends the wait.
+        const deadline = AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS);
+        const send = () =>
+          fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              input: preparedPrompt,
+              model: MODERATION_MODEL,
+            }),
+            signal: deadline,
+          });
+        let res = await send();
+        // A provider 5xx is usually transient; 4xx, timeouts and fetch failures are not retried.
+        if (res.status >= 500) {
+          retried = true;
+          await res.body?.cancel().catch(() => undefined);
+          // Cut short by the deadline, after which the resend rejects on the aborted signal.
+          await abortableSleep(backoffDelay(0, { baseMs: 100, jitterMs: 200 }), deadline);
+          res = await send();
+        }
         if (!res.ok) {
           let message = `External moderation failed: ${res.status} ${res.statusText}`;
           try {
@@ -182,6 +191,7 @@ async function moderatePrompt(
         );
 
         recordOutcome(metricSource, 'ok', elapsedSeconds());
+        if (retried) logRetry(metricSource, 'retried-ok');
         // Store ONLY here, on the `ok` path. A failure must cost a retry every time — see the
         // module header on why caching one transient error would be TTL-long under-moderation.
         // Fire-and-forget: nothing waits on the write.
@@ -213,10 +223,15 @@ async function moderatePrompt(
           isAbortDeadlineError(e) ? 'timeout' : 'error',
           elapsedSeconds()
         );
+        if (retried) logRetry(metricSource, 'retried-failed');
         throw e;
       }
     }
   );
+}
+
+function logRetry(source: ExternalModerationSource, outcome: 'retried-ok' | 'retried-failed') {
+  void logToAxiom({ type: 'info', name: 'external-moderation-retry', source, outcome });
 }
 
 /**
@@ -232,6 +247,21 @@ function recordOutcome(
 ) {
   observeExternalModeration(source, outcome, durationSeconds);
   setActiveSpanAttributes({ 'moderation.outcome': outcome });
+}
+
+/**
+ * The classifier's endpoint and token, or `null` when either is missing and `moderatePrompt` answers
+ * not-flagged without a request. Read into a value so a fetch inside a callback keeps the narrowing.
+ */
+function externalModerationConfig(): { endpoint: string; token: string } | null {
+  const endpoint = env.EXTERNAL_MODERATION_ENDPOINT;
+  const token = env.EXTERNAL_MODERATION_TOKEN;
+  return endpoint && token ? { endpoint, token } : null;
+}
+
+/** Whether `moderatePrompt` calls the classifier at all; when false it answers not-flagged. */
+export function isExternalModerationConfigured(): boolean {
+  return externalModerationConfig() !== null;
 }
 
 export const extModeration = {

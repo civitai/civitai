@@ -6,7 +6,7 @@ import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { useReportTarget } from '~/components/Report/report-target.context';
 import { createReportForm } from '~/components/Report/create-report-form';
 import { useStickerCosmetics } from '~/components/Sticker/sticker.util';
-import { InputTextArea } from '~/libs/form';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import { reportStickerPlacementDetailsSchema } from '~/server/schema/report.schema';
 import { trpc } from '~/utils/trpc';
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { navRegistry } from '~/components/HomeContentToggle/nav-registry';
 import { resolveNavItems } from '~/components/HomeContentToggle/resolve-nav-items';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { navigationSettingsSchema } from '~/server/schema/user.schema';
 
 /**
  * The sub nav's DEFAULT layout — what a user who never opens the customization modal sees.
@@ -31,40 +32,40 @@ describe('sub-nav default layout', () => {
   it('places every gate-passing item at its default with all flags on', () => {
     const { bar, more } = resolve(allFlags(true));
 
-    // `bounties` is the one item defaulting to More. It was one of five `grouped` items, all of
-    // which showed as pills above `xl` before placement stopped depending on viewport width.
     expect(bar.map((e) => e.key)).toEqual([
       'home',
       'models',
       'images',
       'videos',
+      // Gated on `features.music`, like `crucibles` below.
+      'music',
       '3d-models',
       'hubs',
       'articles',
       'comics',
-      'challenges',
+      // Gated on `features.crucible`, so it is absent from the all-flags-off vector below.
+      'crucibles',
       'apps',
       'updates',
       'shop',
     ]);
-    expect(more.map((e) => e.key)).toEqual(['bounties']);
+    expect(more.map((e) => e.key)).toEqual(['storylines', 'bounties', 'challenges', 'services']);
   });
 
   /**
-   * `posts` and `events` are absent because they default to `hidden`, not because a gate hides
-   * them — they carry no gate at all now, so the modal can offer them to everyone. This matches
-   * what a user who never touched account settings has always seen. The flags that used to
-   * surface them are deleted in this change; anyone who had them on re-adds them from the modal.
+   * `posts` is absent because it defaults to `hidden`, not because a gate hides it — it carries
+   * no gate at all now, so the modal can offer it to everyone. This matches what a user who never
+   * touched account settings has always seen. The flag that used to surface it is deleted in this
+   * change; anyone who had it on re-adds it from the modal.
    *
    * The four promoted user-menu destinations (leaderboard, auctions, vault, collections)
    * exist in the registry but default to hidden — the sub nav is an additional surface for them,
    * not a move, so they appear only once a user places them.
    */
-  it('leaves posts, events and the promoted user-menu items out of the default layout', () => {
+  it('leaves posts and the promoted user-menu items out of the default layout', () => {
     const { bar, more } = resolve(allFlags(true));
     const placed = [...bar, ...more].map((e) => e.key);
     expect(placed).not.toContain('posts');
-    expect(placed).not.toContain('events');
     expect(placed).not.toContain('leaderboard');
     expect(placed).not.toContain('auctions');
     expect(placed).not.toContain('vault');
@@ -79,11 +80,13 @@ describe('sub-nav default layout', () => {
 });
 
 /**
- * The `apps` pill's gate is the `/apps` page's own SSR gate (`hasAppsStoreAccess`) restated
- * as a viewer fact. The all-on/all-off vectors above cannot tell its three disjuncts apart,
- * so these isolate each one: a re-inline to `!!features.appBlocks` (the exact historical
- * defect this class of gate shipped, #3907) leaves the whole default-layout suite above
- * green while the external-only and listings-only vectors here go red.
+ * The `apps` pill's gate is the `appsNavLink` flag AND the `/apps` page's own SSR gate
+ * (`hasAppsStoreAccess`), via `appsNavVisibility` — the same answer as the user-menu entry.
+ * The all-on/all-off vectors above cannot tell its terms apart, so these isolate each one: a
+ * re-inline to `!!features.appBlocks` (the exact historical defect this class of gate
+ * shipped, #3907) leaves the whole default-layout suite above green while the external-only
+ * and listings-only vectors here go red, and dropping either half of the AND turns the
+ * store-only or the flag-only vector red.
  */
 describe('the apps pill gate', () => {
   /** A feature vector answering true ONLY for the named flags, false for everything else. */
@@ -92,8 +95,8 @@ describe('the apps pill gate', () => {
       get: (_target, key) => (names as readonly string[]).includes(key as string),
     }) as FeatureAccess;
 
-  it('shows the pill for the EXTERNAL-ONLY cohort (appListingsPublicExternal alone)', () => {
-    const { bar, more } = resolve(onlyFlags('appListingsPublicExternal'));
+  it('shows the pill for the EXTERNAL-ONLY cohort (appListingsPublicExternal + appsNavLink)', () => {
+    const { bar, more } = resolve(onlyFlags('appsNavLink', 'appListingsPublicExternal'));
     // Every OTHER gated item is hidden on this vector (`shop`'s own `cosmeticShop` gate
     // among them), so the pill's presence here rides on NOTHING but its own gate —
     // exactly the discrimination the all-on vector cannot make.
@@ -108,21 +111,34 @@ describe('the apps pill gate', () => {
     expect(more).toEqual([]);
   });
 
-  it.each([
-    ['appListings'],
-    ['appBlocks'],
-  ])('shows the pill when %s alone is on', (flag) => {
-    const { bar } = resolve(onlyFlags(flag));
+  it.each([['appListings'], ['appBlocks']])('shows the pill for %s + appsNavLink', (flag) => {
+    const { bar } = resolve(onlyFlags('appsNavLink', flag));
     expect(bar.some((e) => e.key === 'apps')).toBe(true);
+  });
+
+  // 🔴 Store access no longer shows the pill by itself: the store can be wider than the
+  // cohort that gets header links. Each store term is checked alone so a pill gated on
+  // `hasAppsStoreAccess` only (the pre-flag gate) fails here.
+  it.each([['appListings'], ['appBlocks'], ['appListingsPublicExternal']])(
+    'hides the pill when %s is on WITHOUT appsNavLink',
+    (flag) => {
+      const { bar, more } = resolve(onlyFlags(flag));
+      expect([...bar, ...more].some((e) => e.key === 'apps')).toBe(false);
+    }
+  );
+
+  it('hides the pill for appsNavLink WITHOUT store access (no pill into the /apps 404)', () => {
+    const { bar, more } = resolve(onlyFlags('appsNavLink'));
+    expect([...bar, ...more].some((e) => e.key === 'apps')).toBe(false);
   });
 
   it('shows the pill for a signed-OUT store-flag holder — the gate is flags, not auth', () => {
     // Every OTHER vector passes isAuthed: true, so the mutant
-    // `hasAppsStoreAccess(features) && ctx.isAuthed` survives the rest of the battery.
+    // `appsNavVisibility(features).marketplace && ctx.isAuthed` survives the rest of the battery.
     // /apps itself is anon-capable behind the flag (`resolveAppsPageAccess` F-E E1),
     // so a signed-OUT holder must keep the pill the day a segment widens to anon.
     const { bar } = resolveNavItems(navRegistry, {
-      features: onlyFlags('appListings'),
+      features: onlyFlags('appsNavLink', 'appListings'),
       isAuthed: false,
     });
     expect(bar.some((e) => e.key === 'apps')).toBe(true);
@@ -142,15 +158,73 @@ describe('the apps pill gate', () => {
     // neighbour, so moving `apps` earlier in the registry drags the keys that follow it into
     // that slot too.
     //
-    // 🔴 `updates` is NOT the key that anchors there — `events` is, because it is `apps`'s
-    // actual registry successor. `events` is `defaultHidden`, so it is filtered out of the
-    // rendered bar and `updates` is simply the first key behind it that survives. Do not read
-    // this vector as "`apps`'s neighbour takes its place": a `defaultHidden` entry can be the
-    // direct anchor and silently pass the slot along to ITS follower, which is the non-obvious
-    // part and the only reason this array moved the way it did.
-    //
     // The durable point: a registry REORDER changes the surviving ORDER here, not just which
     // key vanishes — which is exactly what this vector exists to pin.
     expect(bar.map((e) => e.key)).toEqual(['home', 'updates', 'models', 'images', 'videos']);
+  });
+});
+
+// The all-on and all-off vectors cannot tell `features.storylines` from any other flag.
+describe('the storylines entry', () => {
+  const flagsExcept = (...off: string[]): FeatureAccess =>
+    new Proxy({} as FeatureAccess, {
+      get: (_target, key) => !(off as readonly string[]).includes(key as string),
+    }) as FeatureAccess;
+  const onlyFlag = (on: string): FeatureAccess =>
+    new Proxy({} as FeatureAccess, { get: (_target, key) => key === on }) as FeatureAccess;
+
+  it('shows with its own flag alone, in More', () => {
+    expect(resolve(onlyFlag('storylines')).more.map((e) => e.key)).toEqual(['storylines']);
+  });
+
+  it('hides with every flag but its own', () => {
+    const { bar, more } = resolve(flagsExcept('storylines'));
+    expect([...bar, ...more].map((e) => e.key)).not.toContain('storylines');
+  });
+});
+
+// The /services page's own SSR gate is two flags; each must hide the entry on its own.
+describe('the services entry', () => {
+  const onlyFlags = (...names: string[]): FeatureAccess =>
+    new Proxy({} as FeatureAccess, {
+      get: (_target, key) => (names as readonly string[]).includes(key as string),
+    }) as FeatureAccess;
+  const placed = (features: FeatureAccess) => {
+    const { bar, more } = resolve(features);
+    return [...bar, ...more].map((e) => e.key);
+  };
+
+  it('lands in More when both of its flags are on', () => {
+    expect(resolve(onlyFlags('creatorShop', 'creatorServices')).more.map((e) => e.key)).toEqual([
+      'services',
+    ]);
+  });
+
+  it.each([['creatorShop'], ['creatorServices']])('is left out with only %s on', (flag) => {
+    expect(placed(onlyFlags(flag))).not.toContain('services');
+  });
+
+  it('honours a saved config that moved it to the bar', () => {
+    const { bar, more } = resolveNavItems(
+      navRegistry,
+      { features: onlyFlags('creatorShop', 'creatorServices'), isAuthed: true },
+      { bar: ['home', 'services', 'models'], more: [], hidden: [] }
+    );
+    expect(bar.map((e) => e.key).slice(0, 3)).toEqual(['home', 'services', 'models']);
+    expect(more.map((e) => e.key)).not.toContain('services');
+  });
+
+  it('still validates a config saved before it existed, and places it in More', () => {
+    const saved = {
+      bar: ['home', 'models', 'images', 'videos', 'updates', 'shop'],
+      more: ['storylines', 'bounties', 'challenges'],
+      hidden: [],
+    };
+    const { more } = resolveNavItems(
+      navRegistry,
+      { features: allFlags(true), isAuthed: true },
+      navigationSettingsSchema.parse(saved)
+    );
+    expect(more.map((e) => e.key)).toContain('services');
   });
 });

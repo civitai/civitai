@@ -1,7 +1,9 @@
-import * as z from 'zod';
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { credentialViews, isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbWrite } from '~/server/db/client';
-import { imageSchema } from '~/server/schema/image.schema';
 import { middleware, moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
+import { requestServableLevels } from '~/server/utils/browsing-level';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import {
   addPostTagHandler,
@@ -11,6 +13,7 @@ import {
   deletePostHandler,
   getPostContestCollectionDetailsHandler,
   getPostHandler,
+  getPostResourceCoversHandler,
   getPostResourcesHandler,
   getPostsInfiniteHandler,
   getPostTagsHandler,
@@ -28,21 +31,58 @@ import {
   addResourceToPostImageInput,
   createPostWithImagesSchema,
   getPostTagsSchema,
+  getImageMoveTargetsSchema,
+  moveImagesToPostSchema,
+  getScheduledPostsSchema,
+  plannerPostIdSchema,
+  plannerPublishNowSchema,
+  getPostResourceCoversSchema,
+  plannerRescheduleSchema,
+  plannerShiftSchema,
+  plannerUnscheduleSchema,
+  postAddImageInput,
   postCreateSchema,
+  POST_CREATE_RATE_LIMIT_KEY,
   postRateLimits,
   postsQuerySchema,
   postUpdateSchema,
   removePostTagSchema,
   removeResourceFromPostImageInput,
   reorderPostImagesSchema,
+  scheduleBatchSchema,
+  checkBatchDraftKeysSchema,
   updatePostCollectionTagIdInput,
   updatePostImageSchema,
+  validateBatchScheduleSchema,
+  setSongGenreSchema,
+  addSongTagSchema,
+  removeSongTagSchema,
+  searchSongTagsSchema,
 } from './../schema/post.schema';
-import { addPostImage, getPostEditDetail, getPostImageIds } from './../services/post.service';
-import { guardedProcedure, publicProcedure, verifiedProcedure } from './../trpc';
+import {
+  addPostImage,
+  addSongTag,
+  getPostEditDetail,
+  getPostImageIds,
+  removeSongTag,
+  setSongGenre,
+  suggestSongTags,
+} from './../services/post.service';
+import { getImageMoveTargets, moveImagesToPost } from './../services/post-image-move.service';
+import {
+  getPlannerPostDetail,
+  getScheduledPosts,
+  reschedulePlannerPost,
+  shiftPlannerPosts,
+  unschedulePlannerPosts,
+} from './../services/post-planner.service';
+import { scheduleBatch, validateBatchSchedule } from './../services/post-batch.service';
+import { clientKeysToReupload } from '~/server/services/image-url-ownership';
+import { guardedProcedure, isFlagProtected, publicProcedure, verifiedProcedure } from './../trpc';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import type { PostUpdateInput } from '~/server/schema/post.schema';
 
 const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   if (!ctx.user) throw throwAuthorizationError();
@@ -104,25 +144,43 @@ export const postRouter = router({
   getEdit: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ ctx, input }) => getPostEditDetail({ ...input, user: ctx.user })),
+    .query(({ ctx, input }) =>
+      getPostEditDetail({
+        ...input,
+        user: ctx.user,
+        servableLevels: requestServableLevels(ctx),
+        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
   getImageIds: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ ctx, input }) => getPostImageIds({ ...input, user: ctx.user })),
+    .query(({ ctx, input }) =>
+      getPostImageIds({ ...input, user: ctx.user, asOwner: credentialViews(ctx).asOwner })
+    ),
   create: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(postCreateSchema)
-    .use(rateLimit(postRateLimits, undefined, { sharedKey: 'post:create' }))
+    .use(rateLimit(postRateLimits, undefined, { sharedKey: POST_CREATE_RATE_LIMIT_KEY }))
     .mutation(createPostHandler),
   createWithImages: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(createPostWithImagesSchema)
-    .use(rateLimit(postRateLimits, undefined, { sharedKey: 'post:create' }))
+    .use(rateLimit(postRateLimits, undefined, { sharedKey: POST_CREATE_RATE_LIMIT_KEY }))
     .mutation(createPostWithImagesHandler),
   update: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(postUpdateSchema)
     .use(isOwnerOrModerator)
+    // A publish that submits a drafted continuation counts against the submit quota. Every one
+    // carries `expectedPrice`: without it the price check refuses the submission.
+    .use(
+      rateLimit(
+        usageLimits('storylines.continuations'),
+        (input: PostUpdateInput) => input.expectedPrice !== undefined
+      )
+    )
     .mutation(updatePostHandler),
   delete: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaDelete })
@@ -131,24 +189,35 @@ export const postRouter = router({
     .mutation(deletePostHandler),
   addImage: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
-    .input(
-      imageSchema.extend({
-        postId: z.number(),
-        /**
-         * The generation this upload claims to be an output of. Only ever used to
-         * look up provenance the server itself signed, against a workflow the
-         * session user owns — see remix-provenance.ts. Never stored, and kept off
-         * the shared `imageSchema` so it can't ride into a Prisma create.
-         */
-        generationWorkflowId: z.string().optional(),
-      })
-    )
-    .mutation(({ ctx, input }) => addPostImage({ ...input, user: ctx.user })),
+    .input(postAddImageInput)
+    .mutation(({ ctx, input }) =>
+      addPostImage({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
   updateImage: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(updatePostImageSchema)
     .use(isImageOwnerOrModerator)
     .mutation(updatePostImageHandler),
+  // A song's genre and tags; the service checks the song and the caller again.
+  setSongGenre: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(setSongGenreSchema)
+    .use(isImageOwnerOrModerator)
+    .mutation(({ ctx, input }) => setSongGenre({ ...input, user: ctx.user })),
+  searchSongTags: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(searchSongTagsSchema)
+    .query(({ ctx, input }) => suggestSongTags({ ...input, user: ctx.user })),
+  addSongTag: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(addSongTagSchema)
+    .use(isImageOwnerOrModerator)
+    .mutation(({ ctx, input }) => addSongTag({ ...input, user: ctx.user })),
+  removeSongTag: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(removeSongTagSchema)
+    .use(isImageOwnerOrModerator)
+    .mutation(({ ctx, input }) => removeSongTag({ ...input, user: ctx.user })),
   addResourceToImage: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(addResourceToPostImageInput)
@@ -164,6 +233,16 @@ export const postRouter = router({
     .input(reorderPostImagesSchema)
     .use(isOwnerOrModerator)
     .mutation(reorderPostImagesHandler),
+  getImageMoveTargets: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getImageMoveTargetsSchema)
+    .query(({ ctx, input }) =>
+      getImageMoveTargets({ ...input, userId: ctx.user.id, asOwner: credentialViews(ctx).asOwner })
+    ),
+  moveImages: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(moveImagesToPostSchema)
+    .mutation(({ ctx, input }) => moveImagesToPost({ ...input, userId: ctx.user.id })),
   getTags: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getPostTagsSchema)
@@ -183,6 +262,10 @@ export const postRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
     .query(getPostResourcesHandler),
+  getResourceCovers: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getPostResourceCoversSchema)
+    .query(getPostResourceCoversHandler),
   getContestCollectionDetails: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
@@ -192,6 +275,89 @@ export const postRouter = router({
     .input(updatePostCollectionTagIdInput)
     .use(isOwnerOrModerator)
     .mutation(updatePostCollectionTagIdHandler),
+  getScheduled: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getScheduledPostsSchema)
+    .use(isFlagProtected('postPlanner'))
+    .query(({ ctx, input }) =>
+      getScheduledPosts({
+        ...input,
+        user: ctx.user,
+        servableLevels: requestServableLevels(ctx),
+        asOwner: credentialViews(ctx).asOwner,
+      })
+    ),
+  getPlannerDetail: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(plannerPostIdSchema)
+    .use(isFlagProtected('postPlanner'))
+    .query(({ ctx, input }) =>
+      getPlannerPostDetail({
+        ...input,
+        user: ctx.user,
+        servableLevels: requestServableLevels(ctx),
+        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
+      })
+    ),
+  reschedule: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(plannerRescheduleSchema)
+    .use(rateLimit(usageLimits('posts.planner')))
+    .use(isFlagProtected('postPlanner'))
+    .mutation(({ ctx, input }) =>
+      reschedulePlannerPost({
+        id: input.id,
+        target: input.publishedAt,
+        expectedScope: input.expectedScope,
+        ctx,
+      })
+    ),
+  publishNow: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(plannerPublishNowSchema)
+    .use(rateLimit(usageLimits('posts.planner')))
+    .use(isFlagProtected('postPlanner'))
+    .mutation(({ ctx, input }) =>
+      reschedulePlannerPost({
+        id: input.id,
+        target: 'now',
+        expectedScope: input.expectedScope,
+        ctx,
+      })
+    ),
+  unschedule: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(plannerUnscheduleSchema)
+    .use(rateLimit(usageLimits('posts.planner')))
+    .use(isFlagProtected('postPlanner'))
+    .mutation(({ ctx, input }) => unschedulePlannerPosts({ ...input, user: ctx.user })),
+  shiftSchedule: verifiedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(plannerShiftSchema)
+    .use(rateLimit(usageLimits('posts.planner')))
+    .use(isFlagProtected('postPlanner'))
+    .mutation(({ ctx, input }) => shiftPlannerPosts({ ...input, user: ctx.user })),
+  validateBatchSchedule: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(validateBatchScheduleSchema)
+    .use(isFlagProtected('batchPostScheduling'))
+    .query(({ ctx, input }) => validateBatchSchedule({ input, user: ctx.user })),
+  /** The keys of a restored batch draft that must be uploaded again; nothing else about them. */
+  checkBatchDraftKeys: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(checkBatchDraftKeysSchema)
+    .use(isFlagProtected('batchPostScheduling'))
+    .use(rateLimit(usageLimits('posts.batch-draft-checks')))
+    .mutation(async ({ ctx, input }) => ({
+      reupload: await clientKeysToReupload({ keys: input.keys, userId: ctx.user.id }),
+    })),
+  scheduleBatch: guardedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(scheduleBatchSchema)
+    .use(isFlagProtected('batchPostScheduling'))
+    .use(rateLimit(usageLimits('posts.batch-schedules')))
+    .mutation(({ ctx, input }) => scheduleBatch({ input, ctx })),
   enqueueNsfwLevelUpdate: moderatorProcedure.input(getByIdSchema).mutation(({ input }) =>
     enqueueJobs([
       {

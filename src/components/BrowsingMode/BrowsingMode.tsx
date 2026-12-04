@@ -1,45 +1,49 @@
-import {
-  Group,
-  Text,
-  Stack,
-  Popover,
-  Checkbox,
-  Button,
-  Tooltip,
-  Anchor,
-  Indicator,
-} from '@mantine/core';
+import { Group, Text, Stack, Checkbox, Button, Anchor, Indicator } from '@mantine/core';
+import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { IconProps } from '@tabler/icons-react';
-import { IconAlertTriangle, IconEyeExclamation, IconSword } from '@tabler/icons-react';
-import dynamic from 'next/dynamic';
+import { IconAlertTriangle, IconEye, IconSword } from '@tabler/icons-react';
 import { BrowsingLevelsGrouped } from '~/components/BrowsingLevel/BrowsingLevelsGrouped';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 // import { constants } from '~/server/common/constants';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useIsRegionRestricted } from '~/hooks/useIsRegionRestricted';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
+import { getKnightsLink } from '~/shared/constants/knights.constants';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
-
-const HiddenTagsModal = dynamic(() => import('~/components/Tags/HiddenTagsModal'), { ssr: false });
+import { EventPointPopsSetting } from '~/components/HatTurf/EventPointPopsSetting';
 
 export function BrowsingModeIcon({ iconProps = {} }: BrowsingModeIconProps) {
   const { isRestricted } = useIsRegionRestricted();
 
   return (
-    <Popover zIndex={301 + 1} withArrow withinPortal>
-      <Popover.Target>
+    <BrowsingModePopover
+      target={
         <Indicator className="flex items-center" color="red" disabled={!isRestricted}>
           <LegacyActionIcon variant="subtle" color="gray" aria-label="Browsing mode">
-            <IconEyeExclamation {...iconProps} />
+            <IconEye {...iconProps} />
           </LegacyActionIcon>
         </Indicator>
-      </Popover.Target>
-      <Popover.Dropdown p="md" style={{ zIndex: 'calc(var(--dialog-z-index) + 2)' }}>
-        <BrowsingModeMenu />
-      </Popover.Dropdown>
+      }
+    >
+      <BrowsingModeMenu />
+    </BrowsingModePopover>
+  );
+}
+
+export function BrowsingModePopover({
+  target,
+  children,
+}: {
+  target: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <Popover zIndex={301 + 1} withArrow withinPortal>
+      <Popover.Target>{target}</Popover.Target>
+      <Popover.Dropdown p="md">{children}</Popover.Dropdown>
     </Popover>
   );
 }
@@ -48,18 +52,29 @@ type BrowsingModeIconProps = {
   closeMenu?: () => void;
 };
 
-export function BrowsingModeMenu({ closeMenu }: { closeMenu?: () => void }) {
+export function BrowsingModeMenu({
+  closeMenu,
+  compact = false,
+}: {
+  closeMenu?: () => void;
+  /** Type at the size of the rows around it, for the account menu on a phone. */
+  compact?: boolean;
+}) {
   const showNsfw = useBrowsingSettings((x) => x.showNsfw);
   const blurNsfw = useBrowsingSettings((x) => x.blurNsfw);
   const disableHidden = useBrowsingSettings((x) => x.disableHidden);
+  const showEventCosmetics = useBrowsingSettings((x) => x.showEventCosmetics);
   const setState = useBrowsingSettings((x) => x.setState);
   const userBrowsingLevel = useBrowsingSettings((x) => x.browsingLevel);
   const features = useFeatureFlags();
+  const knightsLink = getKnightsLink(features);
   const { isRestricted } = useIsRegionRestricted();
   const hasMatureLevelSelected = Flags.intersects(userBrowsingLevel, nsfwBrowsingLevelsFlag);
 
   const toggleBlurNsfw = () => setState((state) => ({ blurNsfw: !state.blurNsfw }));
   const toggleDisableHidden = () => setState((state) => ({ disableHidden: !state.disableHidden }));
+  const toggleEventCosmetics = () =>
+    setState((state) => ({ showEventCosmetics: !state.showEventCosmetics }));
 
   return (
     <div id="browsing-mode">
@@ -70,12 +85,12 @@ export function BrowsingModeMenu({ closeMenu }: { closeMenu?: () => void }) {
               <Stack gap={0}>
                 <Group align="flex-start">
                   <Text style={{ lineHeight: 1 }}>Browsing Level</Text>
-                  {features.newOrderGame && (
+                  {knightsLink.visible && (
                     <Tooltip label="Help us improve by playing!" withArrow>
                       <Button
                         onClick={closeMenu}
                         component={Link}
-                        href="/games/knights-of-new-order"
+                        href={knightsLink.href}
                         size="compact-xs"
                         ml="auto"
                         variant="outline"
@@ -117,7 +132,7 @@ export function BrowsingModeMenu({ closeMenu }: { closeMenu?: () => void }) {
             checked={blurNsfw}
             onChange={toggleBlurNsfw}
             label="Blur mature content (R+)"
-            size="md"
+            size={compact ? 'sm' : 'md'}
           />
         )}
 
@@ -134,13 +149,15 @@ export function BrowsingModeMenu({ closeMenu }: { closeMenu?: () => void }) {
             checked={!disableHidden}
             onChange={toggleDisableHidden}
             label={
-              <Text>
+              <Text size={compact ? 'sm' : undefined}>
                 Apply{' '}
                 <Anchor
                   onClick={(e: React.MouseEvent) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    dialogStore.trigger({ component: HiddenTagsModal, target: '#browsing-mode' });
+                    openDialog(() => import('~/components/Tags/HiddenTagsModal'), undefined, {
+                      target: '#browsing-mode',
+                    });
                   }}
                   span
                 >
@@ -148,9 +165,19 @@ export function BrowsingModeMenu({ closeMenu }: { closeMenu?: () => void }) {
                 </Anchor>
               </Text>
             }
-            size="md"
+            size={compact ? 'sm' : 'md'}
           />
         </Group>
+
+        <Checkbox
+          checked={showEventCosmetics}
+          onChange={toggleEventCosmetics}
+          label="Show event cosmetics"
+          description="Event hats on content and avatars, and Hat Turf"
+          size={compact ? 'sm' : 'md'}
+          data-testid="browsing-show-event-cosmetics"
+        />
+        <EventPointPopsSetting size={compact ? 'sm' : 'md'} />
       </Stack>
     </div>
   );

@@ -26,6 +26,17 @@ import { describe, expect, it } from 'vitest';
 const ROOT = process.cwd();
 const SRC = join(ROOT, 'src/server/services/blocks/offsite-listing.service.ts');
 const SOURCE = readFileSync(SRC, 'utf8');
+const REVISION_SOURCE = readFileSync(
+  join(ROOT, 'src/server/services/blocks/listing-revision.service.ts'),
+  'utf8'
+);
+
+/** `beginListingRevision`'s body: from its declaration to the end of its module, where it is last. */
+function beginListingRevisionBody(): string {
+  const start = REVISION_SOURCE.indexOf('export async function beginListingRevision(');
+  expect(start, 'beginListingRevision must exist — has it been renamed?').toBeGreaterThan(-1);
+  return REVISION_SOURCE.slice(start);
+}
 
 /** Slice out `applyApprovedRevision`'s body: from its declaration to the next top-level fn. */
 function applyApprovedRevisionBody(): string {
@@ -102,18 +113,12 @@ describe('beginListingRevision — the shadow clone set', () => {
     // Load-bearing for collaborators: the shadow is owner-owned, which is why
     // `submitListingRevision`'s bare `shadow.userId !== userId` refused an editor and
     // had to be widened with the seat check.
-    const start = SOURCE.indexOf('export async function beginListingRevision(');
-    const end = SOURCE.indexOf('export type SubmitListingRevisionResult', start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const body = SOURCE.slice(start, end);
+    const body = beginListingRevisionBody();
     expect(body).toContain('userId: parent.userId');
   });
 
   it('a shadow carries NO appBlockId — which is why listing access must walk to the parent', () => {
-    const start = SOURCE.indexOf('export async function beginListingRevision(');
-    const end = SOURCE.indexOf('export type SubmitListingRevisionResult', start);
-    const body = SOURCE.slice(start, end);
+    const body = beginListingRevisionBody();
     expect(body).toContain('appBlockId: null');
   });
 });

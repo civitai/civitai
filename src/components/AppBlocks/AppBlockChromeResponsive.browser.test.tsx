@@ -30,23 +30,18 @@
  * iframe, so the import does not leak into the sibling suites.
  *
  * 🔴 NOTHING HERE IS A GATE — AND NEITHER IS THE OTHER TIER. The Vitest
- * browser-mode `component` project runs in CI as the REPORT-ONLY
- * `preview / component-tests` status. Its node-tier counterpart for this change
+ * browser-mode `component` project runs in CI as the `Component tests`
+ * check. Its node-tier counterpart for this change
  * is `__tests__/chromeGeometry.test.ts` (which is unit coverage of a new module,
  * not regression coverage — see its own header); that tier is report-only on a
- * pull request too (`continue-on-error`) and renders a real verdict on a push to
- * `main` or a `workflow_dispatch`. NEITHER TIER BLOCKS A MERGE: `main` requires
- * no status check at all in this repo, so a red run here is a signal a reviewer
+ * pull request (`continue-on-error`, unlike `Component tests`, which goes red) and renders a real
+ * verdict on a push to `main` or a `workflow_dispatch`. NEITHER TIER BLOCKS A MERGE: `main`
+ * requires no status check at all in this repo, so a red run here is a signal a reviewer
  * must read, not a door that stays shut.
  */
 import '@mantine/core/styles.css';
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
-
-// The chrome calls `useCurrentUser()` (moderator gate on the platform-nav "Review"
-// item) and there is no `CivitaiSessionProvider` here — same stub the sibling
-// chrome suite uses, for the same reason.
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 
 // eslint-disable-next-line import/first
 import { AppBlockChrome } from '~/components/AppBlocks/IframeHost';

@@ -52,13 +52,79 @@ export async function tailTrace(
   return { ready: true };
 }
 
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      },
+      { once: true }
+    );
+  });
+}
+
+/** A trace's identity across polls. Its presigned query is re-signed on every workflow poll while the
+ *  path stays fixed per epoch, so keying on the full URL restarts the stream every ~5s. */
+export const tracePath = (url: string) => url.split('?')[0];
+
+/** How long a started run may go without a trace line before the panel stops calling it a normal
+ *  start-up. Loading a large base model takes minutes, not half an hour. */
+export const STARTUP_OVERDUE_MS = 30 * 60_000;
+
+/** Whether a run whose step started at `startedAt` has been silent for longer than a start-up takes. */
+export const startupOverdue = (startedAt: string | null | undefined, now: number): boolean => {
+  const started = startedAt ? Date.parse(startedAt) : NaN;
+  return Number.isFinite(started) && now - started > STARTUP_OVERDUE_MS;
+};
+
+/** How one tail attempt ended: the stream closed, it 404'd (not written yet), or it errored. */
+export type TraceAttempt = 'complete' | 'missing' | 'failed';
+
+/** Tail a trace until its stream closes, retrying while `keepTrying(attempt)` says so. `getUrl` is
+ *  re-read on every attempt: the presigned URL is re-signed on each workflow poll, so a once-captured
+ *  one expires mid-retry and 403/404-loops forever. Rejects only on abort. */
+export async function followTrace(
+  getUrl: () => string,
+  onLine: (line: string) => void,
+  signal: AbortSignal,
+  keepTrying: (attempt: TraceAttempt) => boolean
+): Promise<TraceAttempt> {
+  for (;;) {
+    let attempt: TraceAttempt;
+    try {
+      attempt = (await tailTrace(getUrl(), onLine, signal)).ready ? 'complete' : 'missing';
+    } catch (err) {
+      if (isAbort(err)) throw err;
+      attempt = 'failed';
+    }
+    if (attempt === 'complete' || !keepTrying(attempt)) return attempt;
+    await sleep(2000, signal);
+  }
+}
+
 export type ParsedTraceLine = { kind: 'event'; event: TraceEvent } | { kind: 'text'; text: string };
 
 /** Parse an `events`-mode NDJSON line to a `TraceEvent`; a non-JSON (`logs`-mode) line comes back as text. */
 export function parseTraceLine(line: string): ParsedTraceLine {
   try {
     const parsed = JSON.parse(line) as unknown;
-    if (parsed && typeof parsed === 'object') return { kind: 'event', event: parsed as TraceEvent };
+    if (parsed && typeof parsed === 'object') {
+      const event = parsed as TraceEvent;
+      // The controller wraps the trainer's structured stdout in a log event.
+      if (event.type === 'log' && typeof event.message === 'string') {
+        try {
+          const nested = JSON.parse(event.message) as TraceEvent | null;
+          if (nested?.type === 'loss')
+            return { kind: 'event', event: { ...nested, t: event.t, epoch: event.epoch } };
+        } catch {
+          // Ordinary trainer output remains a log message.
+        }
+      }
+      return { kind: 'event', event };
+    }
   } catch {
     // plain-text log line
   }
@@ -90,7 +156,8 @@ const WORKER_PHASES = new Set<string>([
 ]);
 
 /** The one signal a trace line carries for the friendly status view. `noise` = a line we keep in the raw
- *  log but that drives no status (timer blocks, "Saved optimizer", "Removing old save", unknown JSON). */
+ *  log but that drives no status (timer blocks, "Saved optimizer", "Removing old save", unknown JSON);
+ *  `loss` = a per-step loss reading, which only the loss graph shows. */
 export type TraceSignal =
   | { kind: 'phase'; phase: TrainingPhase; epoch: number | null }
   | {
@@ -102,6 +169,7 @@ export type TraceSignal =
     }
   | { kind: 'epoch-done'; epoch: number }
   | { kind: 'attempt'; epoch: number | null }
+  | { kind: 'loss' }
   | { kind: 'noise' };
 
 const finite = (v: unknown): number | null =>
@@ -120,6 +188,16 @@ export function traceLineText(line: string): string {
   const maxSteps = finite(e.maxSteps);
   const epoch = finite(e.epoch);
   switch (e.type) {
+    case 'loss': {
+      const metrics = Object.entries(lossFields(e.loss));
+      const lr = finite(e.lr);
+      if (lr !== null) metrics.push(['lr', lr]);
+      return step !== null && metrics.length
+        ? `step ${step}: ${metrics
+            .map(([key, value]) => `${key}: ${value.toPrecision(5)}`)
+            .join(', ')}`
+        : line;
+    }
     case 'step':
       return step !== null ? `step ${step}${maxSteps !== null ? ` / ${maxSteps}` : ''}` : line;
     case 'phase':
@@ -131,6 +209,19 @@ export function traceLineText(line: string): string {
     default:
       return line;
   }
+}
+
+// sd-scripts stamps its git commit into each checkpoint's metadata and logs a WARNING when the Kohya
+// worker image has no `git`, right after "saving checkpoint:". The save is unaffected, but testers
+// read the warning as a failed save. Rich wraps the message at the worker's console width, so match
+// what stays on its first line (level, opening words, source path) rather than the word "git".
+const KOHYA_GIT_WARNING = /WARNING\s+Could not\b.*\bsai_model_spec\.py:\d+/;
+
+/** An explanation to show under a readable trace line (`traceLineText`) that only looks like a problem. */
+export function traceLineNote(text: string): string | null {
+  return KOHYA_GIT_WARNING.test(text)
+    ? "Harmless: the trainer couldn't record its own version in the checkpoint's metadata. The checkpoint saved normally."
+    : null;
 }
 
 /** Interpret one trace line into a structured status signal. The `step` event's own `epoch` field is the
@@ -170,7 +261,71 @@ export function interpretTraceLine(line: string): TraceSignal {
       return epoch !== null ? { kind: 'epoch-done', epoch } : { kind: 'noise' };
     case 'attempt':
       return { kind: 'attempt', epoch };
+    case 'loss':
+      return { kind: 'loss' };
     default:
       return { kind: 'noise' };
   }
+}
+
+/** One training step's loss reading(s), keyed by the trainer's own loss names (`loss`, `fft_loss`, …). */
+export interface LossPoint {
+  step: number;
+  losses: Record<string, number>;
+  lr: number | null;
+}
+
+// ai-toolkit reports loss only in its tqdm postfix — `… 20/200 [00:08<01:12, 2.48it/s, lr: 1.0e-04 loss: 3.213e-01]`.
+// The worker's log capture strips `\r`, so a run of redraws arrives concatenated on ONE line: match globally.
+const TQDM_REDRAW = /(\d+)\/\d+ \[([^\]]*)\]/g;
+const POSTFIX_PAIR = /([A-Za-z_][\w/.-]*): ([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)/gi;
+
+function lossPointsFromText(text: string): LossPoint[] {
+  const points: LossPoint[] = [];
+  for (const [, step, postfix] of text.matchAll(TQDM_REDRAW)) {
+    const losses: Record<string, number> = {};
+    let lr: number | null = null;
+    for (const [, key, raw] of postfix.matchAll(POSTFIX_PAIR)) {
+      const value = Number(raw);
+      if (!Number.isFinite(value)) continue;
+      if (key === 'lr') lr = value;
+      else losses[key] = value;
+    }
+    if (Object.keys(losses).length) points.push({ step: Number(step), losses, lr });
+  }
+  return points;
+}
+
+function lossFields(value: unknown): Record<string, number> {
+  const single = finite(value);
+  if (single !== null) return { loss: single };
+  const out: Record<string, number> = {};
+  if (value && typeof value === 'object') {
+    for (const [key, v] of Object.entries(value)) {
+      const n = finite(v);
+      if (n !== null && key !== 'lr') out[key] = n;
+    }
+  }
+  return out;
+}
+
+/** The loss readings one trace line carries: a structured event with `step` + `loss` (a number or a
+ *  `{name: value}` map) and an optional `lr`, or tqdm redraws inside a `log` message / plain-text line. */
+export function traceLossPoints(line: string): LossPoint[] {
+  const parsed = parseTraceLine(line);
+  if (parsed.kind === 'text') return lossPointsFromText(parsed.text);
+  const e = parsed.event;
+  const step = finite(e.step);
+  const losses = lossFields(e.loss);
+  if (step !== null && Object.keys(losses).length) return [{ step, losses, lr: finite(e.lr) }];
+  return typeof e.message === 'string' ? lossPointsFromText(e.message) : [];
+}
+
+/** A run's log as one text file: each epoch's lines, every one (loss readings included) in its
+ *  readable form, under an `=== Epoch N ===` header. */
+export function traceLogText(sections: { epoch: number; lines: string[] }[]): string {
+  return sections
+    .map(({ epoch, lines }) => [`=== Epoch ${epoch} ===`, ...lines.map(traceLineText)].join('\n'))
+    .join('\n\n')
+    .concat('\n');
 }

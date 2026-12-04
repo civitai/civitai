@@ -1,3 +1,4 @@
+import { rateLimitReplyFields } from '~/components/AppBlocks/bridgeRateLimit';
 import type { BlockWorkflowSnapshot } from '~/server/schema/blocks/workflow.schema';
 
 // Failure-shape snapshot returned to the block when a host-side workflow tRPC
@@ -17,10 +18,48 @@ import type { BlockWorkflowSnapshot } from '~/server/schema/blocks/workflow.sche
 // dropped by the validator, and the block sat on its budget fallback until the
 // 120s timeout. A failed workflow has no real id, so we stamp a 'failed'
 // sentinel; the block reads `status`/`error`, never this id.
+//
+// A refusal under a rate limit carries its retry meta as `rateLimit`, read by the same rule as
+// every other bridge error reply (`rateLimitReplyFields`); any other failure carries none.
 export function failureSnapshot(err: unknown): BlockWorkflowSnapshot {
   return {
     workflowId: 'failed',
     status: 'failed',
     error: err instanceof Error ? err.message : 'workflow request failed',
+    ...rateLimitReplyFields(err),
   };
+}
+
+/**
+ * tRPC codes that say the poll could not be answered, not that the workflow failed. With no code at
+ * all (a network error, an aborted fetch, a non-JSON gateway page) the server's verdict is equally
+ * unknown. Every other code is the server refusing the request and stays terminal.
+ */
+const POLL_UNANSWERED_CODES: ReadonlySet<string> = new Set([
+  'INTERNAL_SERVER_ERROR',
+  'BAD_GATEWAY',
+  'SERVICE_UNAVAILABLE',
+  'GATEWAY_TIMEOUT',
+  'TIMEOUT',
+  'TOO_MANY_REQUESTS',
+  'CLIENT_CLOSED_REQUEST',
+]);
+
+export function isPollUnanswered(err: unknown): boolean {
+  const code = (err as { data?: { code?: unknown } | null } | null | undefined)?.data?.code;
+  return typeof code !== 'string' || POLL_UNANSWERED_CODES.has(code);
+}
+
+/**
+ * The WORKFLOW_STATUS snapshot for a poll that threw. `failed` is terminal for the block's watch
+ * loop, so a poll the server never answered gets the same "not read this time" placeholder the
+ * server's own poll rate limit returns, and the block polls again. A rate-limited throw keeps its
+ * retry meta on either arm.
+ */
+export function pollFailureSnapshot(err: unknown, workflowId: string): BlockWorkflowSnapshot {
+  // `throttled`: not an observation, so the block keeps its previous snapshot's values.
+  if (isPollUnanswered(err)) {
+    return { workflowId, status: 'processing', throttled: true, ...rateLimitReplyFields(err) };
+  }
+  return failureSnapshot(err);
 }

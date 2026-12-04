@@ -1,8 +1,23 @@
 import { TRPCError } from '@trpc/server';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import type { ImageSchema } from '~/server/schema/image.schema';
+import type { ImageReferenceInput, ImageSchema } from '~/server/schema/image.schema';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { createImage } from '~/server/services/image.service';
+import {
+  assertClientImageUrlsUsable,
+  assertClientKeysIssuedToCaller,
+  COVER_IMAGE_UNAVAILABLE_MESSAGE,
+} from '~/server/services/image-url-ownership';
+import { pickClientImageColumns } from '~/server/utils/image-columns';
+import {
+  blurhashMetadata,
+  type ImageBlurhash,
+  tryComputeImageBlurhash,
+} from '~/server/utils/image-blurhash';
+import { maxImageFileSize } from '~/server/common/constants';
+import { MediaType } from '~/shared/utils/prisma/enums';
+import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import { checkFileExists, getImageUploadBackend } from '~/utils/s3-utils';
 
 /**
@@ -40,9 +55,7 @@ import { checkFileExists, getImageUploadBackend } from '~/utils/s3-utils';
  * well beyond the bug.
  */
 
-/** Shown to the user when the uploaded object is definitively gone. Keep it actionable. */
-export const COVER_IMAGE_UNAVAILABLE_MESSAGE =
-  'This cover image is no longer available. Please re-upload it.';
+export { COVER_IMAGE_UNAVAILABLE_MESSAGE };
 
 /**
  * The subset of an `Image` row needed to decide whether it can be safely re-pointed at a new
@@ -53,6 +66,8 @@ export type ReusableCoverImageCandidate = {
   postId: number | null;
   /** `Article.coverId` is `@unique` — a row already covering an article cannot cover another. */
   article: { id: number } | null;
+  /** Same for `Article.bannerId`. */
+  articleBanner: { id: number } | null;
   _count: {
     connections: number;
     challengesCover: number;
@@ -72,13 +87,13 @@ export type ReusableCoverImageCandidate = {
  *     trading the bug being fixed here for a different broken image.
  *
  * So a row is reusable only when it is either (a) the entity's CURRENT cover — trivially safe,
- * it is already exactly this pointer — or (b) unattached as far as the FIVE relations checked
- * below are concerned: `postId`, `article`, `connections`, `challengesCover`,
+ * it is already exactly this pointer — or (b) unattached as far as the SIX relations checked
+ * below are concerned: `postId`, `article`, `articleBanner`, `connections`, `challengesCover`,
  * `challengeEventCovers`.
  *
  * 🔴 That list is PARTIAL, not exhaustive. `Image` carries many more relations than these —
  * profile pictures, club covers, collection items, comic panels, app-listing assets, challenge
- * wins, … — and a row attached only through one of those will still be accepted here. The five
+ * wins, … — and a row attached only through one of those will still be accepted here. The six
  * are the ones a cover-image reuse can actually collide with today; treat the predicate as
  * "not attached to anything a cover can conflict with", NOT as "attached to nothing at all".
  * Anyone extending cover reuse to a new surface must widen this list deliberately.
@@ -92,6 +107,7 @@ export function isReusableCoverImage(
   return (
     candidate.postId == null &&
     candidate.article == null &&
+    candidate.articleBanner == null &&
     candidate._count.connections === 0 &&
     candidate._count.challengesCover === 0 &&
     candidate._count.challengeEventCovers === 0
@@ -107,9 +123,11 @@ export type CoverImageDeps = {
     url: string;
     userId: number;
     currentCoverId?: number | null;
-  }) => Promise<number | null>;
+  }) => Promise<{ id: number; restricted: boolean } | null>;
   /** `true` present · `false` definitively absent · `null` bucket could not be consulted. */
   objectExists: (url: string) => Promise<boolean | null>;
+  /** Throws {@link COVER_IMAGE_UNAVAILABLE_MESSAGE} when the caller may not use this url. */
+  assertUrlUsable: (args: { url: string; userId: number; uploaderId?: number }) => Promise<void>;
   createImage: (args: ImageSchema & { userId: number }) => Promise<{ id: number }>;
   /**
    * Called when the existence check came back indeterminate and we therefore proceeded
@@ -117,7 +135,27 @@ export type CoverImageDeps = {
    * no-op measurable.
    */
   logExistenceUnknown: (args: { userId: number }) => void;
+  /** Refuses an image no cover may use: one its base model restricts, or a deal file's scan copy. */
+  assertUsableAsCover: (id: number) => Promise<void>;
+  /** The blurhash placeholder read from the stored object, or `null` when it could not be computed. */
+  computeBlurhash: (url: string) => Promise<ImageBlurhash | null>;
 };
+
+export const RESTRICTED_COVER_IMAGE_MESSAGE = `This image can't be used as a cover: ${RESTRICTED_IMAGE_REASON}.`;
+
+const restrictedCoverError = () =>
+  new TRPCError({ code: 'BAD_REQUEST', message: RESTRICTED_COVER_IMAGE_MESSAGE });
+
+/** A missing id passes. */
+async function assertUsableAsCover(id: number) {
+  // primary: guards the cover write, so a just-flagged image is seen.
+  const image = await dbWrite.image.findUnique({
+    where: { id },
+    select: { nsfwLevel: true, modelRestricted: true },
+  });
+  if (image && isRestrictedImage(image)) throw restrictedCoverError();
+  await assertNotDealFileImages([id], 'used here');
+}
 
 /** Reused rows must belong to the caller — see `findReusableImageId` below for why. */
 async function findReusableImageId({
@@ -137,27 +175,25 @@ async function findReusableImageId({
   // or local database. On a database without it this is a sequential scan of `Image`; keep that
   // in mind before adding a call site on a hotter path than "the user saved a cover with no id".
   //
-  // 🔴 Scoped to `userId` on purpose. `Image.url` is the bare object key and it is visible in
-  // every public image URL, so an unscoped url→row reuse would let anyone attach somebody
-  // else's (possibly unpublished, blocked or moderated) image as their own cover just by
-  // reading a key off the site. Scoping to the caller keeps the outcome identical to what
-  // `createImage` would have produced — a row owned by the caller — minus the duplicate.
+  // Keep this scoped to `userId`: a reused cover must be a row the caller owns, the same
+  // outcome `createImage` would have produced, minus the duplicate.
   const candidates = await dbWrite.image.findMany({
     where: { url, userId },
     select: {
       id: true,
       postId: true,
       article: { select: { id: true } },
+      articleBanner: { select: { id: true } },
       _count: { select: { connections: true, challengesCover: true, challengeEventCovers: true } },
+      nsfwLevel: true,
+      modelRestricted: true,
     },
     orderBy: { id: 'desc' },
     take: 5,
   });
 
-  return (
-    candidates.find((c: ReusableCoverImageCandidate) => isReusableCoverImage(c, currentCoverId))
-      ?.id ?? null
-  );
+  const reusable = candidates.find((c) => isReusableCoverImage(c, currentCoverId));
+  return reusable ? { id: reusable.id, restricted: isRestrictedImage(reusable) } : null;
 }
 
 /**
@@ -197,8 +233,6 @@ async function objectExistsInUploads(url: string): Promise<boolean | null> {
       message: 'cover image existence check could not consult the uploads bucket',
       reason: 'client-unavailable',
       error: safeError(e),
-    }).catch(() => {
-      // swallow — best-effort logging must never break the save it is observing
     });
     return null;
   }
@@ -211,22 +245,56 @@ function logExistenceUnknown({ userId }: { userId: number }) {
     message: 'cover image created without a verified object — existence check was indeterminate',
     reason: 'proceeded-unverified',
     userId,
-  }).catch(() => {
-    // swallow — best-effort logging must never break the save it is observing
   });
 }
 
 export const productionCoverImageDeps: CoverImageDeps = {
   findReusableImageId,
   objectExists: objectExistsInUploads,
+  assertUrlUsable: async ({ url, userId, uploaderId }) => {
+    await assertClientImageUrlsUsable({ urls: [url], userId, site: 'cover-image' });
+    await assertClientKeysIssuedToCaller({
+      urls: [url],
+      userId,
+      alsoIssuedTo: uploaderId,
+      site: 'cover-image',
+    });
+  },
   logExistenceUnknown,
+  assertUsableAsCover,
   // 🔴 Wrapped, not referenced directly. Reading `createImage` here would read it at MODULE
   // LOAD, and this module is now in the import graph of the article + challenge services —
   // so every existing test that wholesale-`vi.mock`s `image.service` without re-stubbing
   // `createImage` would fail to even import ("No 'createImage' export is defined on the mock"),
   // taking the whole test file down. Deferring the read to call time keeps those suites intact.
   createImage: (args) => createImage(args),
+  computeBlurhash: blurhashFromUploads,
 };
+
+/**
+ * Bounds the object read on the save path. It runs after the existence probe, so when the bucket
+ * is degraded the two stack; a timeout only loses the placeholder.
+ */
+export const COVER_IMAGE_BLURHASH_TIMEOUT_MS = 3000;
+
+async function blurhashFromUploads(url: string): Promise<ImageBlurhash | null> {
+  const { probeStoredImageWithBytes } = await import('~/server/utils/stored-image-probe');
+  try {
+    const { bytes } = await probeStoredImageWithBytes(url, {
+      maxBytes: maxImageFileSize,
+      timeoutMs: COVER_IMAGE_BLURHASH_TIMEOUT_MS,
+    });
+    return await tryComputeImageBlurhash(bytes, { source: 'cover-image' });
+  } catch (e) {
+    logToAxiom({
+      type: 'warning',
+      name: 'image-blurhash',
+      source: 'cover-image',
+      message: e instanceof Error ? e.message : String(e),
+    });
+    return null;
+  }
+}
 
 export async function resolveCoverImageId(
   {
@@ -234,9 +302,12 @@ export async function resolveCoverImageId(
     userId,
     currentCoverId,
     assertOwnership,
+    uploaderId,
   }: {
-    coverImage: ImageSchema;
+    coverImage: ImageReferenceInput;
     userId: number;
+    /** Who uploaded a new cover, when not `userId` (a moderator editing another user's entity). */
+    uploaderId?: number;
     /** The entity's existing `coverId`, when the caller already has it loaded. */
     currentCoverId?: number | null;
     /** The call site's own ownership rule for an `id` the client supplied. Must throw to deny. */
@@ -250,11 +321,19 @@ export async function resolveCoverImageId(
   // here should cost a url lookup or a bucket round-trip.
   if (id != null) {
     await assertOwnership?.(id);
+    // Keeping the cover already set (`currentCoverId`) is not choosing it, so a later flag doesn't block other edits.
+    if (id !== currentCoverId) await deps.assertUsableAsCover(id);
     return id;
   }
 
-  const reusableId = await deps.findReusableImageId({ url: image.url, userId, currentCoverId });
-  if (reusableId != null) return reusableId;
+  const reusable = await deps.findReusableImageId({ url: image.url, userId, currentCoverId });
+  if (reusable) {
+    if (reusable.id !== currentCoverId) {
+      if (reusable.restricted) throw restrictedCoverError();
+      await deps.assertUsableAsCover(reusable.id);
+    }
+    return reusable.id;
+  }
 
   const exists = await deps.objectExists(image.url);
   // 🔴 Only a DEFINITIVE `false` rejects. `null` means the bucket could not be consulted, and
@@ -275,6 +354,23 @@ export async function resolveCoverImageId(
     deps.logExistenceUnknown({ userId });
   }
 
-  const created = await deps.createImage({ ...image, userId });
+  // After the bucket check, so both refusals cost the same round-trip.
+  await deps.assertUrlUsable({ url: image.url, userId, uploaderId });
+
+  // A key uploaded outside the main app's preprocessor (Creator Studio, the public API) arrives
+  // without a blurhash, and `MediaHash` draws nothing without one: a blurred cover would be an
+  // empty box rather than the blurred placeholder every other surface shows.
+  const isImage = (image.type ?? MediaType.image) === MediaType.image;
+  const blur = !image.hash && isImage ? await deps.computeBlurhash(image.url) : null;
+  const columns = blur
+    ? {
+        ...image,
+        hash: blur.hash,
+        width: image.width ?? blur.width,
+        height: image.height ?? blur.height,
+        metadata: { ...image.metadata, ...blurhashMetadata(blur) },
+      }
+    : image;
+  const created = await deps.createImage({ ...pickClientImageColumns(columns), userId });
   return created.id;
 }

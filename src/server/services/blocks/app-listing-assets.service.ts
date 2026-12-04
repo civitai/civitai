@@ -1,9 +1,31 @@
 import { TRPCError } from '@trpc/server';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
+import { escapeHtml } from '@civitai/shared/html-escape';
 import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 
 import { dbRead, dbWrite } from '~/server/db/client';
+import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { bustAppListingCatalogCache } from '~/server/services/blocks/app-listing.service';
+import { recordListingRatingChangeAfterCommit } from '~/server/services/blocks/app-listing-rating';
+import { beginListingRevision } from '~/server/services/blocks/listing-revision.service';
+import {
+  assertModeratorMayUseShadow,
+  recordModeratorListingEdit,
+} from '~/server/services/blocks/app-listing-moderator-edit';
+import {
+  readListingMediaSplit,
+  readListingMediaSplitState,
+  readListingRedSlotAssets,
+  readListingRedSlots,
+  assertListingRedSlotsWritable,
+  cloneListingRedSlots,
+  writeListingRedSlot,
+  type ListingRedSlot,
+} from '~/server/services/blocks/listing-media-split.service';
+import { ratingFloorAssets } from '~/shared/utils/listing-media-split';
+import { checkListingMeetsFloor as checkFloor } from '~/shared/utils/listing-publish-floor';
+import { listingRatingAssetLabel } from '~/shared/utils/listing-rating-display';
 import { logToAxiom } from '~/server/logging/client';
 import { NsfwLevel } from '~/server/common/enums';
 import {
@@ -12,17 +34,31 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { newAppListingScreenshotId } from '~/server/utils/app-block-ids';
+import { isWithinSfwImageCeiling } from '~/server/services/blocks/block-image-upload.logic';
 import {
+  assetScanStatusFromIngestion,
+  type AssetScanStatus,
+} from '~/server/services/blocks/listing-asset-scans';
+import {
+  LISTING_ANIMATED_IMAGE_REASON,
+  listingAssetSizeReason,
+  MAX_LISTING_ASSET_SIZE_BYTES,
   MAX_LISTING_SCREENSHOTS,
   validateListingImage,
   type ListingAssetKind,
 } from '~/server/schema/blocks/app-listing.schema';
 import type { SessionUser } from '~/types/session';
-// TYPE-ONLY (erased at compile time) — the runtime reach into `app-access.service` stays
-// a dynamic import (it imports this module back). See `resolveListingRole`.
+import {
+  checkListingAssetsComplete,
+  type ListingAssetCompleteness,
+  type ListingAssetsCompleteResult,
+} from '~/server/services/blocks/listing-asset-completeness';
+// Type-only: erased at compile time.
 import type { AppRole } from '~/server/services/blocks/app-access.service';
+import { listingEditorRole } from '~/shared/constants/app-capabilities.constants';
 import {
   classifyStoredObjectIntegrity,
+  readRecordedAnimated,
   readRecordedEtag,
 } from '~/server/services/blocks/stored-object-integrity';
 import {
@@ -66,37 +102,12 @@ import {
  * path in P1 (that is P3) — it is pure and unit-tested only.
  */
 
-// ---------------------------------------------------------------------------
-// Mandatory-asset gate (pure — defined + tested in P1, wired to approve in P3).
-// ---------------------------------------------------------------------------
-
-export type ListingAssetCompleteness = {
-  iconId: number | null;
-  coverId: number | null;
-  screenshotCount: number;
-};
-
-export type MissingAsset = 'icon' | 'cover' | 'screenshots';
-
-export type ListingAssetsCompleteResult =
-  | { complete: true }
-  | { complete: false; missing: MissingAsset[] };
-
-/**
- * Pure completeness check: a listing is asset-complete when it has an icon AND a
- * cover AND at least one screenshot. Returns the structured set of what's
- * missing (never throws) so a caller can build a precise error. This is the gate
- * P3 will enforce at approve; in P1 it is dark (exported + tested only).
- */
-export function checkListingAssetsComplete(
-  listing: ListingAssetCompleteness
-): ListingAssetsCompleteResult {
-  const missing: MissingAsset[] = [];
-  if (listing.iconId == null) missing.push('icon');
-  if (listing.coverId == null) missing.push('cover');
-  if (!(listing.screenshotCount > 0)) missing.push('screenshots');
-  return missing.length === 0 ? { complete: true } : { complete: false, missing };
-}
+export {
+  checkListingAssetsComplete,
+  type ListingAssetCompleteness,
+  type ListingAssetsCompleteResult,
+  type MissingAsset,
+} from '~/server/services/blocks/listing-asset-completeness';
 
 /**
  * Throwing wrapper around {@link checkListingAssetsComplete}. ADVISORY-ONLY as of
@@ -127,27 +138,17 @@ export function assertListingAssetsComplete(listing: ListingAssetCompleteness): 
 // the previous full-completeness gate — nothing gets stricter.
 // ---------------------------------------------------------------------------
 
-/** The assets a listing MUST have before it can be published. Screenshots are
- * deliberately excluded — they are advisory/optional. */
-export const FLOOR_ASSETS = ['icon', 'cover'] as const;
-
-export type FloorAsset = (typeof FLOOR_ASSETS)[number];
-
-export type ListingFloorResult = { ok: true } | { ok: false; missing: FloorAsset[] };
-
-/**
- * Pure floor check: a listing meets the publish floor when it has an icon AND a
- * cover. Screenshots are ignored (optional). Returns the structured set of
- * missing FLOOR assets (never throws) so a caller can build a precise error.
- * Distinct from {@link checkListingAssetsComplete}, which additionally requires
- * ≥1 screenshot for FULL completeness (advisory).
- */
-export function checkListingMeetsFloor(listing: ListingAssetCompleteness): ListingFloorResult {
-  const missing: FloorAsset[] = [];
-  if (listing.iconId == null) missing.push('icon');
-  if (listing.coverId == null) missing.push('cover');
-  return missing.length === 0 ? { ok: true } : { ok: false, missing };
-}
+// The pure floor predicate (`FLOOR_ASSETS` / `checkListingMeetsFloor`) lives in
+// `~/shared/utils/listing-publish-floor` so the on-site approve, the moderator review UI and
+// the submit readiness all ask the SAME predicate; re-exported here for the existing
+// importers. It is distinct from {@link checkListingAssetsComplete}, which additionally
+// requires ≥1 screenshot for FULL completeness (advisory).
+export {
+  FLOOR_ASSETS,
+  checkListingMeetsFloor,
+  type FloorAsset,
+  type ListingFloorResult,
+} from '~/shared/utils/listing-publish-floor';
 
 /**
  * Throwing wrapper around {@link checkListingMeetsFloor}. This is the LIVE gate at
@@ -155,7 +156,7 @@ export function checkListingMeetsFloor(listing: ListingAssetCompleteness): Listi
  * a listing with icon+cover but ZERO screenshots passes (screenshots optional).
  */
 export function assertListingMeetsFloor(listing: ListingAssetCompleteness): void {
-  const result = checkListingMeetsFloor(listing);
+  const result = checkFloor(listing);
   if (!result.ok) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -199,16 +200,6 @@ function gradientDefs(seed: string): { hue: number; hue2: number } {
   return placeholderHues(seed);
 }
 
-/** Escape the few chars that are unsafe inside SVG text content. */
-function svgEscape(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 /**
  * Deterministic square icon SVG: a diagonal gradient (hue seeded by slug/
  * category) with the app's initial centered. Mirrors the marketplace coverless-
@@ -223,7 +214,7 @@ export function buildPlaceholderIconSvg(args: {
   const size = args.size ?? 512;
   const seed = listingPlaceholderSeed(args.slug, args.category);
   const { hue, hue2 } = gradientDefs(seed);
-  const initial = svgEscape(appInitial(args.name, args.slug));
+  const initial = escapeHtml(appInitial(args.name, args.slug));
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">`,
     `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">`,
@@ -254,8 +245,8 @@ export function buildPlaceholderCoverSvg(args: {
   const height = args.height ?? 720;
   const seed = listingPlaceholderSeed(args.slug, args.category);
   const { hue, hue2 } = gradientDefs(seed);
-  const glyph = svgEscape(categoryGlyph(args.category));
-  const name = svgEscape((args.name || args.slug).slice(0, 48));
+  const glyph = escapeHtml(categoryGlyph(args.category));
+  const name = escapeHtml((args.name || args.slug).slice(0, 48));
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">`,
@@ -435,6 +426,59 @@ async function resolveListingRole(
   return access?.role ?? null;
 }
 
+/** True when a seatless moderator is editing; refuses them a revision holding others' work. */
+async function gateModeratorAssetEdit(listing: OwnedListing, user: SessionUser): Promise<boolean> {
+  if (!user.isModerator) return false;
+  const role = await resolveListingRole(listing.id, user.id, dbWrite);
+  if (listingEditorRole(role, user.isModerator) !== 'moderator') return false;
+  if (listing.revisionOfId != null) {
+    await assertModeratorMayUseShadow(dbWrite, { shadowId: listing.id, actorUserId: user.id });
+  }
+  return true;
+}
+
+/** The in-transaction re-check, run before the write, for a moderator on a revision. */
+async function assertModeratorMediaInTx(
+  tx: Prisma.TransactionClient,
+  listing: OwnedListing,
+  user: SessionUser,
+  moderator: boolean
+): Promise<void> {
+  if (!moderator || listing.revisionOfId == null) return;
+  await assertModeratorMayUseShadow(tx, { shadowId: listing.id, actorUserId: user.id });
+}
+
+async function recordModeratorMediaEditInTx(
+  tx: Prisma.TransactionClient,
+  listing: OwnedListing,
+  user: SessionUser,
+  moderator: boolean
+): Promise<void> {
+  if (!moderator) return;
+  await recordModeratorListingEdit({
+    db: tx,
+    appListingId: listing.id,
+    actorUserId: user.id,
+    surface: 'media',
+  });
+}
+
+/** A single write, plus a seatless moderator's audit row in the same transaction. */
+async function withModeratorMediaAudit<T>(
+  listing: OwnedListing,
+  user: SessionUser,
+  moderator: boolean,
+  write: (db: Prisma.TransactionClient | typeof dbWrite) => Promise<T>
+): Promise<T> {
+  if (!moderator) return write(dbWrite);
+  return dbWrite.$transaction(async (tx) => {
+    await assertModeratorMediaInTx(tx, listing, user, moderator);
+    const result = await write(tx);
+    await recordModeratorMediaEditInTx(tx, listing, user, moderator);
+    return result;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // LAZY shadow-revision minting — "a shadow exists once you EDIT, not once you LOOK".
 // ---------------------------------------------------------------------------
@@ -470,9 +514,6 @@ async function resolveOwnerAssetEditTarget(
 ): Promise<OwnedListing> {
   if (user.isModerator) return listing;
   if (listing.status !== 'approved' || listing.revisionOfId != null) return listing;
-  // Dynamic import: `offsite-listing.service` imports THIS module (the floor gates),
-  // so a static import would close a cycle at module-eval time.
-  const { beginListingRevision } = await import('~/server/services/blocks/offsite-listing.service');
   const { shadowId } = await beginListingRevision({ listingId: listing.id, userId: user.id });
   return loadOwnedListing(shadowId, user, dbWrite);
 }
@@ -675,15 +716,7 @@ async function assertStoredObjectUnchanged(
     reason: verdict.status === 'unverifiable' ? verdict.reason : null,
     kind,
     imageId: image.id,
-  }).catch(() => null);
-  // 🔴 That `.catch(() => null)` is LOAD-BEARING, not tidiness. Nothing awaits the
-  // call above, so a rejecting sink — `logToAxiom` awaits an ingest that rejects
-  // when Axiom itself is degraded — has nowhere to go but `unhandledRejection`, and
-  // the attach it is merely OBSERVING would be taken down by the observation. Same
-  // reasoning as `~/server/redis/fail-open-log`, `~/server/meilisearch/client` and
-  // `~/server/signals/wrapper`. Pinned by
-  // `./__tests__/listing-asset-integrity-logging.test.ts`, which needs a file of its
-  // own to be falsifiable at all — a `vi.fn()` sink marks the rejection handled.
+  });
 
   if (verdict.status !== 'mismatch') return;
 
@@ -691,6 +724,54 @@ async function assertStoredObjectUnchanged(
     code: 'BAD_REQUEST',
     message: 'that image has changed since it was uploaded — upload it again',
   });
+}
+
+/**
+ * A row that recorded NO animation reading — written before readings existed, or by a
+ * path that never measured its bytes (block generation outputs and sources, ordinary
+ * site uploads attached by id) — is measured here, through the same stored-object probe
+ * the upload paths use, and refused if it has more than one frame.
+ *
+ * 🔴 FAILS CLOSED. Unlike the tag re-check above, a row whose bytes cannot be read is
+ * REFUSED rather than allowed: without a reading there is no evidence the image is a
+ * still, and an animated listing image is exactly what this exists to keep out. The
+ * read is bounded by the loosest listing byte cap; an object above it satisfies no
+ * listing kind anyway.
+ */
+async function assertUnrecordedImageStill(
+  image: { id: number; url: string },
+  kind: ListingAssetKind
+) {
+  const { probeStoredImage, StoredImageProbeError } = await import(
+    '~/server/utils/stored-image-probe'
+  );
+  let animated: boolean;
+  try {
+    ({ animated } = await probeStoredImage(image.url, {
+      maxBytes: MAX_LISTING_ASSET_SIZE_BYTES,
+    }));
+  } catch (err) {
+    if (!(err instanceof StoredImageProbeError)) throw err;
+    // Too big is a property of the file, not a failed read: re-uploading it would fail again,
+    // so it gets the same byte-cap refusal the validator gives a measured row.
+    if (err.reason === 'too-large') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        // The probe sets `sizeBytes` on every `too-large`, and it is above every kind's cap.
+        message: listingAssetSizeReason(kind, err.sizeBytes) ?? undefined,
+      });
+    }
+    throw new TRPCError({
+      code: err.reason === 'store-unavailable' ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
+      message:
+        err.reason === 'store-unavailable'
+          ? `we couldn't read that ${kind} back to check it — try again`
+          : `we couldn't read that ${kind} to check it — upload it again`,
+    });
+  }
+  if (animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
+  }
 }
 
 /**
@@ -770,8 +851,10 @@ async function loadValidatedImage(
   if (image.userId !== user.id && !user.isModerator) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You do not own this image' });
   }
+  await assertNotDealFileImages([image.id], 'used here');
   await assertStoredObjectUnchanged(image, kind);
-  const size = (image.metadata as { size?: unknown } | null)?.size;
+  const { size, duration } = (image.metadata ?? {}) as { size?: unknown; duration?: unknown };
+  const recordedAnimated = readRecordedAnimated(image.metadata);
   const result = validateListingImage(
     {
       type: image.type,
@@ -779,10 +862,18 @@ async function loadValidatedImage(
       height: image.height,
       mimeType: image.mimeType,
       sizeBytes: typeof size === 'number' ? size : null,
+      // A video cover's running time, as the cover-video persist (or the site's video probe) wrote it.
+      durationSeconds: typeof duration === 'number' ? duration : null,
+      // A recorded `true` refuses here (a video cover's is ignored: the video branch decides it).
+      // The tag re-check above refuses a row only on a tag MISMATCH; it lets through rows with no
+      // recorded tag and every `unverifiable` result, so a recorded reading is trusted as far as
+      // that goes. A row with no reading at all is measured below, after the cheap rules pass.
+      animated: recordedAnimated === true,
     },
     kind
   );
   if (!result.ok) throw new TRPCError({ code: 'BAD_REQUEST', message: result.reason });
+  if (recordedAnimated === null) await assertUnrecordedImageStill(image, kind);
 
   // Content-status gate. A TERMINAL ingestion failure (NotFound = the scanner
   // couldn't fetch the bytes; Blocked = prohibited content) still THROWS
@@ -831,6 +922,13 @@ export type ListingScanAssets = {
   coverId: number | null;
   /** The listing's screenshot Image ids (imageId-bearing rows only). */
   screenshotImageIds: number[];
+  /**
+   * The civitai.red icon / cover overrides (`readListingRedSlots`), held to the same gate: a
+   * listing may not go live while either is still scanning or `Blocked`. REQUIRED, not optional,
+   * so a new go-live site cannot leave them out without saying `null` on purpose.
+   */
+  redIconId: number | null;
+  redCoverId: number | null;
 };
 
 /** A minimal image reader — `dbRead` / `dbWrite` / an interactive `tx` all satisfy it. */
@@ -859,10 +957,26 @@ export async function assertAssetsScanClean(
   assets: ListingScanAssets,
   db: ImageIngestionReader = dbWrite
 ): Promise<void> {
-  const tagged: { kind: 'icon' | 'cover' | 'screenshot'; id: number }[] = [
-    ...(assets.iconId != null ? [{ kind: 'icon' as const, id: assets.iconId }] : []),
-    ...(assets.coverId != null ? [{ kind: 'cover' as const, id: assets.coverId }] : []),
-    ...assets.screenshotImageIds.map((id) => ({ kind: 'screenshot' as const, id })),
+  const tagged: { kind: string; id: number }[] = [
+    ...(assets.iconId != null ? [{ kind: 'icon', id: assets.iconId }] : []),
+    ...(assets.coverId != null ? [{ kind: 'cover', id: assets.coverId }] : []),
+    ...assets.screenshotImageIds.map((id) => ({ kind: 'screenshot', id })),
+    ...(assets.redIconId != null
+      ? [
+          {
+            kind: listingRatingAssetLabel({ kind: 'red-icon', nsfwLevel: null }),
+            id: assets.redIconId,
+          },
+        ]
+      : []),
+    ...(assets.redCoverId != null
+      ? [
+          {
+            kind: listingRatingAssetLabel({ kind: 'red-cover', nsfwLevel: null }),
+            id: assets.redCoverId,
+          },
+        ]
+      : []),
   ];
   if (tagged.length === 0) return;
 
@@ -924,11 +1038,14 @@ export async function assertListingAssetsScanCleanInTx(
     where: { appListingId, imageId: { not: null } },
     select: { imageId: true },
   });
+  const red = await readListingRedSlots(db, appListingId);
   await assertAssetsScanClean(
     {
       iconId: listing.iconId,
       coverId: listing.coverId,
       screenshotImageIds: shots.map((s) => s.imageId).filter((v): v is number => v != null),
+      redIconId: red.redIconId,
+      redCoverId: red.redCoverId,
     },
     db
   );
@@ -936,9 +1053,14 @@ export async function assertListingAssetsScanCleanInTx(
 
 /**
  * Go-live RATING FLOOR for a listing whose media was attached while it was directly
- * asset-editable (a pre-approval `draft` / reset `pending` listing). Re-derives the
- * rating from the current assets' max `nsfwLevel` and returns `declaredRating` RAISED
- * to the derived value when the media is more mature — never lowered.
+ * asset-editable (a pre-approval `draft` / reset `pending` listing), and the base of the
+ * rating `resolveVersionListingRating` gives a listing on every later approved version, with the
+ * new manifest's rating as `declaredRating` (so that caller can lower when the app does). Re-derives the
+ * rating from the current assets' max `nsfwLevel` — the icon, cover and screenshots, and the
+ * civitai.red icon / cover overrides — and returns `declaredRating` RAISED
+ * to the derived value when the media is more mature — never lowered. With `mediaSplit`
+ * the derive reads only the civitai.com-eligible assets, never an override
+ * (`ratingFloorAssets`).
  *
  * 🔴 The on-site counterpart of the off-site approve's `resolveApprovalContentRating`
  * floor. It upholds the invariant stated at {@link reDeriveContentRatingForModLiveEdit}:
@@ -959,7 +1081,8 @@ export async function assertListingAssetsScanCleanInTx(
 export async function resolveListingRatingFloorInTx(
   db: Prisma.TransactionClient,
   appListingId: string,
-  declaredRating: string | null
+  declaredRating: string | null,
+  mediaSplit: boolean
 ): Promise<string | null> {
   const listing = await db.appListing.findUnique({
     where: { id: appListingId },
@@ -973,17 +1096,74 @@ export async function resolveListingRatingFloorInTx(
   const imageIds = [listing.iconId, listing.coverId, ...shots.map((s) => s.imageId)].filter(
     (v): v is number => v != null
   );
-  if (imageIds.length === 0) return declaredRating;
-  const images = await db.image.findMany({
-    where: { id: { in: imageIds } },
-    select: { nsfwLevel: true },
-  });
-  const derived = deriveContentRatingFromAssets(images.map((i) => ({ nsfwLevel: i.nsfwLevel })));
+  const red = await readListingRedSlotAssets(db, appListingId);
+  if (imageIds.length === 0 && red.length === 0) return declaredRating;
+  const images = imageIds.length
+    ? await db.image.findMany({
+        where: { id: { in: imageIds } },
+        select: { nsfwLevel: true },
+      })
+    : [];
+  const derived = deriveContentRatingFromAssets(
+    ratingFloorAssets([...images.map((i) => ({ nsfwLevel: i.nsfwLevel })), ...red], mediaSplit)
+  );
   // Floor: only raise. `nsfwLevelFromContentRating` maps null → the SFW floor, so a null
   // declared rating is raised by any mature asset.
   return nsfwLevelFromContentRating(derived) > nsfwLevelFromContentRating(declaredRating)
     ? derived
     : declaredRating;
+}
+
+/**
+ * The rating an on-site listing gets when a new version of its app is approved
+ * (`approveRequest`, (3b-sync)), and the one the approve bar previews
+ * (`previewVersionListingRating`). One function, so the preview and the write cannot disagree.
+ *
+ * Normally: the new version's declared rating, raised to the store media's rating when that is
+ * more mature (`resolveListingRatingFloorInTx`, the first approve's floor). That can LOWER the
+ * listing, which the moderator approving the new manifest sees in the preview.
+ *
+ * 🔴 A MODERATOR'S RAISE IS KEPT. No override is stored for an on-site listing: a review's
+ * override and a moderator's live-edit raise write only `contentRating`. So a raise is
+ * recognised from the rating itself: a `current` rating above what every EARLIER approved
+ * version's declared rating, floored at the same media, gives was put there by something other
+ * than an approve. Then the result never goes below `current`. `earlierDeclared` holds those
+ * declarations (the highest is the one compared), read before this approve overwrites the app's
+ * rating. Every earlier version, not only the last: a listing an `x` version rated and a later
+ * `pg13` approve left at `x` (before this sync existed) is an approve's rating, not a raise.
+ *
+ * The test reads the media as it is NOW, so a rating that mature media raised and that stayed
+ * after the media was removed (an on-site revision copies assets without re-rating) also reads
+ * as a raise and is kept. That errs towards the stricter rating.
+ *
+ * The floor uses the media split a moderator granted, if any (`readListingMediaSplit`): this
+ * approve publishes no listing, so it takes no split decision.
+ */
+export async function resolveVersionListingRating(
+  db: Prisma.TransactionClient,
+  args: {
+    appListingId: string;
+    current: string | null;
+    earlierDeclared: (string | null)[];
+    nextDeclared: string | null;
+  }
+): Promise<string | null> {
+  const highestEarlier = args.earlierDeclared.reduce<string | null>(
+    (top, r) =>
+      r != null && nsfwLevelFromContentRating(r) > nsfwLevelFromContentRating(top) ? r : top,
+    args.earlierDeclared.find((r) => r != null) ?? null
+  );
+  const split = await readListingMediaSplit(db, args.appListingId);
+  const next = await resolveListingRatingFloorInTx(db, args.appListingId, args.nextDeclared, split);
+  const previous = await resolveListingRatingFloorInTx(
+    db,
+    args.appListingId,
+    highestEarlier,
+    split
+  );
+  const currentLevel = nsfwLevelFromContentRating(args.current);
+  const raisedByModerator = currentLevel > nsfwLevelFromContentRating(previous);
+  return raisedByModerator && currentLevel > nsfwLevelFromContentRating(next) ? args.current : next;
 }
 
 // ---------------------------------------------------------------------------
@@ -993,33 +1173,13 @@ export async function resolveListingRatingFloorInTx(
 // only images the caller owns (mods read any) are returned.
 // ---------------------------------------------------------------------------
 
-export type AssetScanStatus = 'scanned' | 'pending' | 'blocked';
-
-/**
- * THE `Image.ingestion` → {@link AssetScanStatus} MAPPING, in one place.
- *
- * 🔴 IT IS A FUNCTION RATHER THAN THREE INLINE TERNARIES BECAUSE THERE WERE THREE.
- * `getListingAssets`'s `scanOf`, `getAssetScanStatuses`'s ternary and
- * `assertAssetsScanClean`'s branch each open-coded "Scanned ⇒ clean, Blocked ⇒ blocked,
- * everything else ⇒ still resolving", and a fourth was about to be written for the
- * `/apps/mine` list read. A predicate at N sites is the shape that ends up wrong at N−1
- * of them; consolidating is what makes a disagreement audible.
- *
- * ABSENCE IS THE CALLER'S QUESTION, NOT THIS ONE'S. A null/undefined `ingestion` means
- * "no Image row" (deleted, or not selected), and the three call sites genuinely disagree
- * about what that means — `getListingAssets` reports `null` (nothing to show a badge
- * for), `getAssetScanStatuses` reports `pending` (still resolving), `assertAssetsScanClean`
- * refuses as `pending`. So this returns `null` for absent and each caller states its own
- * rule at its own site, in one visible `??`.
- */
-export function assetScanStatusFromIngestion(
-  ingestion: string | null | undefined
-): AssetScanStatus | null {
-  if (ingestion == null) return null;
-  if (ingestion === ImageIngestionStatus.Scanned) return 'scanned';
-  if (ingestion === ImageIngestionStatus.Blocked) return 'blocked';
-  return 'pending';
-}
+export {
+  assetScanStatusFromIngestion,
+  loadListingAssetScansBatch,
+  type AssetScanStatus,
+  type ListingAssetScanEntry,
+  type ListingScanSubject,
+} from '~/server/services/blocks/listing-asset-scans';
 
 /**
  * Read the scan status of a set of Image ids the caller owns (mods: any), from the
@@ -1049,115 +1209,10 @@ export async function getAssetScanStatuses(
 }
 
 /**
- * One attached asset's scan state, tagged with the slot it occupies.
- *
- * 🔴 STRUCTURALLY IDENTICAL TO `listing-problems::ListingAssetScan`, and deliberately
- * declared HERE rather than imported from there: `listing-problems` already imports
- * `checkListingAssetsComplete` from this module, so importing back would close a cycle.
- * The two are pinned mutually-assignable by
- * `app-listing-assets.scan-batch.test.ts` — a compile-time seam guard, because a
- * structural match is exactly the kind of agreement that decays silently.
- *
- * `kind` reuses the SCHEMA's `ListingAssetKind` (already imported above for the per-kind
- * size caps) rather than restating the union — one slot vocabulary, one declaration.
- */
-export type ListingAssetScanEntry = { kind: ListingAssetKind; status: AssetScanStatus };
-
-/** The per-listing asset ids a batched scan read starts from. */
-export type ListingScanSubject = { id: string; iconId: number | null; coverId: number | null };
-
-/** A minimal reader satisfying the two batched queries below (`dbRead` / `dbWrite` / a `tx`). */
-type ListingScanBatchReader = {
-  appListingScreenshot: {
-    findMany: (args: {
-      where: { appListingId: { in: string[] }; imageId: { not: null } };
-      select: { appListingId: true; imageId: true };
-    }) => Promise<{ appListingId: string; imageId: number | null }[]>;
-  };
-  image: {
-    findMany: (args: {
-      where: { id: { in: number[] } };
-      select: { id: true; ingestion: true };
-    }) => Promise<{ id: number; ingestion: string | null }[]>;
-  };
-};
-
-/**
- * Resolve every listing's attached-asset scan states for a WHOLE PAGE of listings, in
- * TWO batched queries — regardless of how many listings the page holds.
- *
- * 🔴 THE BATCHING IS THE ENTIRE POINT, and it is why this exists instead of calling
- * {@link getListingAssets} per row. That function is the single-listing read: it does two
- * queries PER LISTING, so driving `/apps/mine` through it would be a per-row fan-out —
- * exactly the cost `hydrateMyAppListings` refused to pay when it left `assetScans`
- * unwired. Here the screenshot ids for all N listings come back in ONE
- * `appListingScreenshot.findMany`, every asset Image id across the page is collected into
- * ONE `image.findMany`, and the grouping is done in memory. N listings ⇒ 2 queries, not
- * 2N.
- *
- * 🔴 READS THE REPLICA BY DEFAULT, unlike {@link getAssetScanStatuses} (which reads the
- * PRIMARY because it backs a poll the author is watching tick over in real time). This
- * backs a LIST read whose whole purpose is to be cheap; a few seconds of replica lag on
- * "is this icon still scanning" is the correct trade, and sending a page-sized `IN (…)`
- * to the primary is not.
- *
- * The `imageId: { not: null }` screenshot filter matches the authoritative asset gate
- * (`buildAssetStatus`) and the `_count` the completeness advisory uses: a screenshot row
- * whose Image was deleted has nothing to scan and nothing to display.
- *
- * A `null` icon/cover id contributes NO entry — presence is the completeness gate's job
- * ({@link checkListingAssetsComplete}), not this one's; and an Image row that has gone
- * missing likewise contributes none, so a deleted asset cannot masquerade as a scan
- * problem. Every listing in `subjects` gets a key in the returned Map (possibly an empty
- * array), so a caller can tell "no problems" from "not looked at".
- */
-export async function loadListingAssetScansBatch(
-  subjects: ListingScanSubject[],
-  db: ListingScanBatchReader = dbRead
-): Promise<Map<string, ListingAssetScanEntry[]>> {
-  const byListing = new Map<string, ListingAssetScanEntry[]>(subjects.map((s) => [s.id, []]));
-  if (subjects.length === 0) return byListing;
-
-  const shots = await db.appListingScreenshot.findMany({
-    where: { appListingId: { in: subjects.map((s) => s.id) }, imageId: { not: null } },
-    select: { appListingId: true, imageId: true },
-  });
-
-  // (listingId, kind, imageId) for every attached asset on the page.
-  const tagged: { listingId: string; kind: ListingAssetKind; imageId: number }[] = [];
-  for (const s of subjects) {
-    if (s.iconId != null) tagged.push({ listingId: s.id, kind: 'icon', imageId: s.iconId });
-    if (s.coverId != null) tagged.push({ listingId: s.id, kind: 'cover', imageId: s.coverId });
-  }
-  for (const s of shots) {
-    // Defensive: the query already filters `imageId: { not: null }`, but the filter lives
-    // in the DB and this narrowing lives in the type system — they are different claims.
-    if (s.imageId == null) continue;
-    if (!byListing.has(s.appListingId)) continue;
-    tagged.push({ listingId: s.appListingId, kind: 'screenshot', imageId: s.imageId });
-  }
-  if (tagged.length === 0) return byListing;
-
-  const images = await db.image.findMany({
-    where: { id: { in: [...new Set(tagged.map((t) => t.imageId))] } },
-    select: { id: true, ingestion: true },
-  });
-  const ingestionById = new Map(images.map((i) => [i.id, i.ingestion]));
-
-  for (const { listingId, kind, imageId } of tagged) {
-    // Absent Image row ⇒ no entry (see the doc above), NOT a `pending` invented out of a
-    // deleted row — that would make `scanning-media` latch forever on a dead FK.
-    const status = assetScanStatusFromIngestion(ingestionById.get(imageId));
-    if (status == null) continue;
-    byListing.get(listingId)?.push({ kind, status });
-  }
-  return byListing;
-}
-
-/**
  * After a MODERATOR directly mutates a LIVE approved listing's asset SET (the only
  * path that bypasses the shadow-revision flow — see {@link assertOwnerAssetEditable}),
- * re-derive `contentRating` from the current assets' max nsfwLevel and FLOOR the
+ * re-derive `contentRating` from the current assets' max nsfwLevel (only the
+ * civitai.com-eligible ones on a listing a moderator split) and FLOOR the
  * stored rating at the derived value (RAISE-ONLY — never auto-lower). Without this a
  * mod adding a more-mature icon/cover/screenshot to a live listing leaves it
  * UNDER-rated: the approve path re-derives, but a direct live-asset edit never runs
@@ -1194,15 +1249,15 @@ async function reDeriveContentRatingForModLiveEdit(
     contentRating: string | null;
   },
   user: SessionUser
-): Promise<void> {
-  if (!user.isModerator) return;
-  if (listing.status !== 'approved' || listing.revisionOfId != null) return;
+): Promise<{ before: string | null; after: string } | null> {
+  if (!user.isModerator) return null;
+  if (listing.status !== 'approved' || listing.revisionOfId != null) return null;
 
   const current = await tx.appListing.findUnique({
     where: { id: listing.id },
     select: { iconId: true, coverId: true, contentRating: true },
   });
-  if (!current) return;
+  if (!current) return null;
   const shots = await tx.appListingScreenshot.findMany({
     where: { appListingId: listing.id, imageId: { not: null } },
     select: { imageId: true },
@@ -1213,13 +1268,37 @@ async function reDeriveContentRatingForModLiveEdit(
   const images = imageIds.length
     ? await tx.image.findMany({ where: { id: { in: imageIds } }, select: { nsfwLevel: true } })
     : [];
-  const derived = deriveContentRatingFromAssets(images.map((i) => ({ nsfwLevel: i.nsfwLevel })));
+  const derived = deriveContentRatingFromAssets(
+    ratingFloorAssets(
+      [
+        ...images.map((i) => ({ nsfwLevel: i.nsfwLevel })),
+        ...(await readListingRedSlotAssets(tx, listing.id)),
+      ],
+      await readListingMediaSplit(tx, listing.id)
+    )
+  );
   // RAISE-ONLY floor: bump the stored rating up to `derived` only if derived's
   // ceiling is strictly higher (never auto-lower). `nsfwLevelFromContentRating`
   // maps null → the SFW floor, so a null stored rating is raised by any mature asset.
   if (nsfwLevelFromContentRating(derived) <= nsfwLevelFromContentRating(current.contentRating))
-    return;
+    return null;
   await tx.appListing.update({ where: { id: listing.id }, data: { contentRating: derived } });
+  return { before: current.contentRating, after: derived };
+}
+
+/** History for a rating {@link reDeriveContentRatingForModLiveEdit} raised, once committed. */
+async function recordModLiveEditRatingChange(
+  listing: { id: string; slug: string },
+  user: SessionUser,
+  raised: { before: string | null; after: string } | null
+): Promise<void> {
+  if (!raised) return;
+  await recordListingRatingChangeAfterCommit({
+    appListingId: listing.id,
+    slug: listing.slug,
+    ...raised,
+    actorUserId: user.id,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1258,15 +1337,19 @@ export async function setListingIcon(
     user
   );
   assertOwnerAssetEditable(listing, user);
+  const moderatorEdit = await gateModeratorAssetEdit(listing, user);
   const validated = await loadValidatedImage(args.imageId, 'icon', user, { allowPending: true });
   if (validated.pending) return { status: 'pending' };
-  await dbWrite.$transaction(async (tx) => {
+  const raised = await dbWrite.$transaction(async (tx) => {
+    await assertModeratorMediaInTx(tx, listing, user, moderatorEdit);
     await tx.appListing.update({
       where: { id: listing.id },
       data: { iconId: validated.imageId },
     });
-    await reDeriveContentRatingForModLiveEdit(tx, listing, user);
+    await recordModeratorMediaEditInTx(tx, listing, user, moderatorEdit);
+    return reDeriveContentRatingForModLiveEdit(tx, listing, user);
   });
+  await recordModLiveEditRatingChange(listing, user, raised);
   // Catalog bust: the tx may have RAISED `content_rating` via
   // `reDeriveContentRatingForModLiveEdit` — the `listingMatureFilter` axis the cached page
   // IS keyed on. That helper runs INSIDE the transaction, so its bust belongs here,
@@ -1293,15 +1376,19 @@ export async function setListingCover(
     user
   );
   assertOwnerAssetEditable(listing, user);
+  const moderatorEdit = await gateModeratorAssetEdit(listing, user);
   const validated = await loadValidatedImage(args.imageId, 'cover', user, { allowPending: true });
   if (validated.pending) return { status: 'pending' };
-  await dbWrite.$transaction(async (tx) => {
+  const raised = await dbWrite.$transaction(async (tx) => {
+    await assertModeratorMediaInTx(tx, listing, user, moderatorEdit);
     await tx.appListing.update({
       where: { id: listing.id },
       data: { coverId: validated.imageId },
     });
-    await reDeriveContentRatingForModLiveEdit(tx, listing, user);
+    await recordModeratorMediaEditInTx(tx, listing, user, moderatorEdit);
+    return reDeriveContentRatingForModLiveEdit(tx, listing, user);
   });
+  await recordModLiveEditRatingChange(listing, user, raised);
   // Catalog bust: the same in-tx `content_rating` re-derive as the icon path above — that
   // is the cached axis. (`coverUrl` is NOT: it is hydrated live, see the icon path's note.)
   await bustAppListingCatalogCache().catch(() => undefined);
@@ -1313,12 +1400,18 @@ export async function addListingScreenshot(
   args: { listingId: string; imageId: number; caption?: string | null },
   user: SessionUser
 ): Promise<AddListingScreenshotResult> {
+  // Before the lazy mint below, so a refused caption opens no shadow revision.
+  await throwOnBlockedUserContent(args.caption, {
+    isModerator: user.isModerator,
+    surface: 'app-listing',
+  });
   // LAZY MINT: an owner's first edit of a live listing opens the shadow revision here.
   const listing = await resolveOwnerAssetEditTarget(
     await loadOwnedListing(args.listingId, user),
     user
   );
   assertOwnerAssetEditable(listing, user);
+  const moderatorEdit = await gateModeratorAssetEdit(listing, user);
   const validated = await loadValidatedImage(args.imageId, 'screenshot', user, {
     allowPending: true,
   });
@@ -1347,7 +1440,8 @@ export async function addListingScreenshot(
   }
   const nextOrder = existing.length > 0 ? existing[0].order + 1 : 0;
   const id = newAppListingScreenshotId();
-  await dbWrite.$transaction(async (tx) => {
+  const raised = await dbWrite.$transaction(async (tx) => {
+    await assertModeratorMediaInTx(tx, listing, user, moderatorEdit);
     await tx.appListingScreenshot.create({
       data: {
         id,
@@ -1357,13 +1451,81 @@ export async function addListingScreenshot(
         caption: args.caption ?? null,
       },
     });
-    await reDeriveContentRatingForModLiveEdit(tx, listing, user);
+    await recordModeratorMediaEditInTx(tx, listing, user, moderatorEdit);
+    return reDeriveContentRatingForModLiveEdit(tx, listing, user);
   });
+  await recordModLiveEditRatingChange(listing, user, raised);
   // Catalog bust: a screenshot can RAISE `content_rating` via the same in-tx re-derive,
   // flipping the maturity gate the cached page is keyed on.
   await bustAppListingCatalogCache().catch(() => undefined);
 
   return { status: 'attached', id, order: nextOrder, scanPending };
+}
+
+export type SetListingRedMediaResult =
+  | { status: 'pending' }
+  | { status: 'attached'; slot: ListingRedSlot; imageId: number; scanPending?: boolean }
+  | { status: 'cleared'; slot: ListingRedSlot };
+
+/**
+ * Set (`imageId`) or clear (`null`) the listing's civitai.red-only icon or cover override: an
+ * image shown INSTEAD of the listing's own icon / cover on a red-capable host only, to viewers the
+ * store gate lets see it, and never read for any other host (`listing-media-audience`).
+ *
+ * The same rules as {@link setListingIcon} / {@link setListingCover}: an owner's first edit of a
+ * live listing opens a revision and edits that (the override then goes live with the revision);
+ * a moderator edits the live listing directly, and the rating is re-derived. The image is
+ * validated for the slot it fills (an icon's or a cover's format), a `Blocked` or unfetchable one
+ * is refused, and a still-scanning one is stored and held back at go-live by the scan gate. No
+ * ceiling is placed on its level here: XXX is allowed (it only ever renders to a civitai.red
+ * viewer who opted into it). Without a moderator's split it floors the listing's rating like any
+ * other image; a moderator splitting the listing keeps it out of the rating.
+ *
+ * Refused up front, before any revision is opened, while the slots are not available on this
+ * environment (the slot columns are absent).
+ */
+export async function setListingRedMedia(
+  args: { listingId: string; slot: ListingRedSlot; imageId: number | null },
+  user: SessionUser
+): Promise<SetListingRedMediaResult> {
+  // Before the lazy mint: an edit that cannot be saved must not open a revision as a side effect.
+  await assertListingRedSlotsWritable(dbWrite);
+  const listing = await resolveOwnerAssetEditTarget(
+    await loadOwnedListing(args.listingId, user),
+    user
+  );
+  assertOwnerAssetEditable(listing, user);
+  const moderatorEdit = await gateModeratorAssetEdit(listing, user);
+  let imageId: number | null = null;
+  let scanPending: boolean | undefined;
+  if (args.imageId != null) {
+    const validated = await loadValidatedImage(args.imageId, args.slot, user, {
+      allowPending: true,
+    });
+    if (validated.pending) return { status: 'pending' };
+    imageId = validated.imageId;
+    scanPending = validated.scanPending;
+  }
+  const raised = await dbWrite.$transaction(async (tx) => {
+    await assertModeratorMediaInTx(tx, listing, user, moderatorEdit);
+    // 🔴 On a revision, start from the live overrides first (a no-op when the revision already
+    // carries them, as `beginListingRevision` normally arranges). Otherwise writing ONE slot
+    // would create the revision's row with the OTHER slot empty, and approving would clear it.
+    if (listing.revisionOfId != null)
+      await cloneListingRedSlots(tx, {
+        fromListingId: listing.revisionOfId,
+        toListingId: listing.id,
+      });
+    await writeListingRedSlot(tx, { appListingId: listing.id, slot: args.slot, imageId });
+    await recordModeratorMediaEditInTx(tx, listing, user, moderatorEdit);
+    return reDeriveContentRatingForModLiveEdit(tx, listing, user);
+  });
+  await recordModLiveEditRatingChange(listing, user, raised);
+  // Catalog bust: an override can RAISE `content_rating` through the same in-tx re-derive (an
+  // unsplit live listing a moderator edits) — the axis the cached page is keyed on.
+  await bustAppListingCatalogCache().catch(() => undefined);
+  if (imageId == null) return { status: 'cleared', slot: args.slot };
+  return { status: 'attached', slot: args.slot, imageId, scanPending };
 }
 
 /**
@@ -1381,6 +1543,7 @@ export async function reorderListingScreenshots(
     user
   );
   assertOwnerAssetEditable(listing, user);
+  const moderatorEdit = await gateModeratorAssetEdit(listing, user);
   // 🔴 `orderedIds` are PARENT row ids whenever the mint above just happened. Re-key
   // them onto the shadow's clones BEFORE the permutation check — otherwise the check
   // fails (parent ids aren't in the shadow's set) or, worse without the retarget,
@@ -1423,6 +1586,7 @@ export async function reorderListingScreenshots(
   // written AND threw — the worst of both. All-or-nothing is the property this guard
   // claims, so it has to be the property it has.
   await dbWrite.$transaction(async (tx) => {
+    await assertModeratorMediaInTx(tx, listing, user, moderatorEdit);
     for (let index = 0; index < orderedIds.length; index++) {
       const { count } = await tx.appListingScreenshot.updateMany({
         where: { id: orderedIds[index], appListingId: listing.id },
@@ -1430,6 +1594,7 @@ export async function reorderListingScreenshots(
       });
       if (count !== 1) throwScreenshotNoLongerOnRevision();
     }
+    await recordModeratorMediaEditInTx(tx, listing, user, moderatorEdit);
   });
   return { reordered: orderedIds.length };
 }
@@ -1512,14 +1677,21 @@ export async function updateListingScreenshotCaption(
   args: { screenshotId: string; caption?: string | null },
   user: SessionUser
 ): Promise<{ id: string }> {
+  await throwOnBlockedUserContent(args.caption, {
+    isModerator: user.isModerator,
+    surface: 'app-listing',
+  });
   const { screenshotId, listing } = await resolveOwnerScreenshotTarget(args.screenshotId, user);
   assertOwnerAssetEditable(listing, user);
+  const moderatorEdit = await gateModeratorAssetEdit(listing, user);
   // 🔴 LISTING-SCOPED write — see `throwScreenshotNoLongerOnRevision`.
-  const { count } = await dbWrite.appListingScreenshot.updateMany({
-    where: { id: screenshotId, appListingId: listing.id },
-    data: { caption: args.caption ?? null },
+  await withModeratorMediaAudit(listing, user, moderatorEdit, async (db) => {
+    const { count } = await db.appListingScreenshot.updateMany({
+      where: { id: screenshotId, appListingId: listing.id },
+      data: { caption: args.caption ?? null },
+    });
+    if (count !== 1) throwScreenshotNoLongerOnRevision();
   });
-  if (count !== 1) throwScreenshotNoLongerOnRevision();
   // NB: `id` is the RESOLVED row id, which differs from `args.screenshotId` whenever
   // this call minted the shadow (the parent row id was re-keyed onto its clone).
   return { id: screenshotId };
@@ -1549,14 +1721,17 @@ export async function removeListingScreenshot(
   // review) — edits go through a shadow revision. Mods bypass (curation). Evaluated
   // on the RESOLVED target, so a re-map that failed to leave the parent throws here.
   assertOwnerAssetEditable(listing, user);
+  const moderatorEdit = await gateModeratorAssetEdit(listing, user);
   // 🔴 LISTING-SCOPED delete — see `throwScreenshotNoLongerOnRevision`. This is the
   // one write where the reparent race is destructive: an unscoped
   // `delete({ where: { id } })` would remove the row from the LIVE listing it had just
   // been moved onto.
-  const { count } = await dbWrite.appListingScreenshot.deleteMany({
-    where: { id: screenshotId, appListingId: listing.id },
+  await withModeratorMediaAudit(listing, user, moderatorEdit, async (db) => {
+    const { count } = await db.appListingScreenshot.deleteMany({
+      where: { id: screenshotId, appListingId: listing.id },
+    });
+    if (count !== 1) throwScreenshotNoLongerOnRevision();
   });
-  if (count !== 1) throwScreenshotNoLongerOnRevision();
   // (no re-derive: removal/reorder/caption can never RAISE the derived rating)
 
   // Re-pack: contiguous orders over the survivors (ordered by their old order).
@@ -1630,6 +1805,30 @@ export type ListingAssetsView = {
   /** True when at least one attached asset is still `pending` a scan — approve is
    *  refused until it lands (surfaced so the mod knows WHY approve is blocked). */
   hasPendingScan: boolean;
+  /**
+   * A moderator has granted the live listing (a shadow's parent) a media split; `null` when the
+   * app cannot read the split record on this environment, so nobody can tell.
+   */
+  mediaSplitApproved: boolean | null;
+  /**
+   * The civitai.red icon / cover overrides of THIS listing (a shadow's own, which go live with
+   * it), with their levels and scan states as for the icon / cover above. All `null` when none is
+   * set — and while `redSlotsAvailable` is `false`, when the environment does not have the slots
+   * or the app cannot read them.
+   */
+  redIconId: number | null;
+  redCoverId: number | null;
+  redIconNsfwLevel: number | null;
+  redCoverNsfwLevel: number | null;
+  redIconScanStatus: AssetScanStatus | null;
+  redCoverScanStatus: AssetScanStatus | null;
+  redSlotsAvailable: boolean;
+  /**
+   * This listing has an overrides row. On a revision, `false` means it staged no change to the
+   * overrides — approving leaves the live ones as they are (`applyRevisionRedSlots`) — which the
+   * drift panel must not read as "both cleared".
+   */
+  redSlotsStaged: boolean;
 };
 
 /**
@@ -1648,11 +1847,18 @@ export async function getListingAssets(
     select: { id: true, imageId: true, order: true, caption: true },
     orderBy: { order: 'asc' },
   });
+  // Through the WRITE client, like the split state below: the review must show the overrides
+  // the approve will act on (it reads and copies them with that client).
+  const red = await readListingRedSlots(dbWrite, listing.id);
 
   // Resolve the detected nsfwLevel of every backing Image in ONE query.
-  const imageIds = [listing.iconId, listing.coverId, ...screenshots.map((s) => s.imageId)].filter(
-    (v): v is number => v != null
-  );
+  const imageIds = [
+    listing.iconId,
+    listing.coverId,
+    ...screenshots.map((s) => s.imageId),
+    red.redIconId,
+    red.redCoverId,
+  ].filter((v): v is number => v != null);
   const images = imageIds.length
     ? await dbRead.image.findMany({
         where: { id: { in: imageIds } },
@@ -1673,12 +1879,21 @@ export async function getListingAssets(
 
   const iconScanStatus = scanOf(listing.iconId);
   const coverScanStatus = scanOf(listing.coverId);
+  const redIconScanStatus = scanOf(red.redIconId);
+  const redCoverScanStatus = scanOf(red.redCoverId);
   const screenshotViews = screenshots.map((s) => ({
     ...s,
     nsfwLevel: levelOf(s.imageId),
     scanStatus: scanOf(s.imageId),
   }));
-  const allScans = [iconScanStatus, coverScanStatus, ...screenshotViews.map((s) => s.scanStatus)];
+  // The overrides are held to the go-live scan gate too, so they count here.
+  const allScans = [
+    iconScanStatus,
+    coverScanStatus,
+    ...screenshotViews.map((s) => s.scanStatus),
+    redIconScanStatus,
+    redCoverScanStatus,
+  ];
 
   return {
     listingId: listing.id,
@@ -1699,6 +1914,24 @@ export async function getListingAssets(
     }),
     hasBlockedAsset: allScans.some((s) => s === 'blocked'),
     hasPendingScan: allScans.some((s) => s === 'pending'),
+    // Read through the WRITE client, the one every approve records or clears the split with, so
+    // the review shows what that approve will act on, whatever the read client's role may do.
+    // `null` when the write role cannot read it: rather than show a split listing as unsplit, the
+    // review then offers no split choice and approves with no decision: the listing reads as
+    // unsplit (its rating covers all of its media), and a split stamped earlier stays in the table
+    // but is not applied. A failed statement still throws.
+    mediaSplitApproved: await readListingMediaSplitState(
+      dbWrite,
+      listing.revisionOfId ?? listing.id
+    ),
+    redIconId: red.redIconId,
+    redCoverId: red.redCoverId,
+    redIconNsfwLevel: levelOf(red.redIconId),
+    redCoverNsfwLevel: levelOf(red.redCoverId),
+    redIconScanStatus,
+    redCoverScanStatus,
+    redSlotsAvailable: red.available,
+    redSlotsStaged: red.staged,
   };
 }
 
@@ -1740,8 +1973,11 @@ export type BackfillCandidate = {
   appBlockId: string | null;
   /** The backing AppBlock's stored screenshots (bundle MinIO records), if any. */
   appBlockScreenshots: unknown;
-  /** Existing AppListingScreenshot rows (imageId + order). */
-  screenshots: { imageId: number | null; order: number }[];
+  /**
+   * Existing AppListingScreenshot rows (imageId + order), with each backing Image's current
+   * `nsfwLevel` (null when the Image is gone) — the cover pick reads it.
+   */
+  screenshots: { imageId: number | null; order: number; nsfwLevel?: number | null }[];
 };
 
 export type ScreenshotSourcePlan =
@@ -1790,6 +2026,20 @@ export function chooseScreenshotSource(candidate: BackfillCandidate): Screenshot
     if (bundle.length > 0) return { mode: 'migrate', count: bundle.length };
   }
   return { mode: 'none' };
+}
+
+/**
+ * The backfill's cover pick from EXISTING screenshots: the first whose Image is SFW-eligible
+ * (`isWithinSfwImageCeiling`: unrated or PG/PG-13), never simply the first. `null` ⇒ no cover is set and the card keeps its
+ * placeholder.
+ */
+export function firstSfwEligibleScreenshotId(
+  screenshots: BackfillCandidate['screenshots']
+): number | null {
+  return (
+    screenshots.find((s) => s.imageId != null && isWithinSfwImageCeiling(s.nsfwLevel ?? 0))
+      ?.imageId ?? null
+  );
 }
 
 /**
@@ -1867,13 +2117,17 @@ export async function backfillListingAssets(
       coverId: true,
       appBlockId: true,
       appBlock: { select: { screenshots: true } },
-      screenshots: { select: { imageId: true, order: true }, orderBy: { order: 'asc' } },
+      screenshots: {
+        select: { imageId: true, order: true, image: { select: { nsfwLevel: true } } },
+        orderBy: { order: 'asc' },
+      },
     },
     orderBy: { createdAt: 'desc' },
     ...(typeof limit === 'number' ? { take: limit } : {}),
   })) as unknown as Array<
-    Omit<BackfillCandidate, 'appBlockScreenshots'> & {
+    Omit<BackfillCandidate, 'appBlockScreenshots' | 'screenshots'> & {
       appBlock: { screenshots: unknown } | null;
+      screenshots: { imageId: number | null; order: number; image: { nsfwLevel: number } | null }[];
     }
   >;
 
@@ -1902,7 +2156,11 @@ export async function backfillListingAssets(
       coverId: row.coverId,
       appBlockId: row.appBlockId,
       appBlockScreenshots: row.appBlock?.screenshots ?? null,
-      screenshots: row.screenshots,
+      screenshots: row.screenshots.map((s) => ({
+        imageId: s.imageId,
+        order: s.order,
+        nsfwLevel: s.image?.nsfwLevel ?? null,
+      })),
     };
 
     // A screenshot row whose Image was deleted (imageId → null) does NOT count
@@ -1925,10 +2183,15 @@ export async function backfillListingAssets(
         result.bySource.migrated += plan.count;
         willChange = true;
       }
-      // Cover is derived from the first screenshot; only settable when a
-      // screenshot exists ('existing') or will be migrated ('migrate'). Under
-      // plan 'none' the cover stays null → the card's category-glyph placeholder.
-      if (candidate.coverId == null && plan.mode !== 'none') {
+      // Cover is derived from the first SFW-eligible screenshot; only settable when
+      // one exists ('existing') or will be migrated at an SFW level ('migrate').
+      // Otherwise the cover stays null → the card's category-glyph placeholder.
+      const coverWillBeSet =
+        plan.mode === 'existing'
+          ? firstSfwEligibleScreenshotId(candidate.screenshots) !== null
+          : plan.mode === 'migrate' &&
+            isWithinSfwImageCeiling(nsfwLevelFromContentRating(candidate.contentRating));
+      if (candidate.coverId == null && coverWillBeSet) {
         result.coversSet += 1;
         willChange = true;
       }
@@ -1949,8 +2212,15 @@ export async function backfillListingAssets(
       const derivedNsfwLevel = nsfwLevelFromContentRating(candidate.contentRating);
 
       // 1) Ensure at least one screenshot exists.
+      // The COVER candidate: the first SFW-eligible screenshot, never simply the first one.
+      // Why it matters even though the store gates every image at render: the listing's OWN card
+      // and detail fall back from a hidden cover to the first screenshot the viewer may see
+      // (`gatedListingCoverUrl`), so a mature cover there costs nothing. A sub-listing card's
+      // parent-cover fallback does NOT — it gates the stored cover with no screenshot fallback
+      // (`projectSubListingCard`) — so a mature stored cover would leave those cards coverless for
+      // every viewer who may not see it, where a SFW screenshot was available.
       let firstScreenshotImageId: number | null = hasScreenshots
-        ? candidate.screenshots.find((s) => s.imageId != null)?.imageId ?? null
+        ? firstSfwEligibleScreenshotId(candidate.screenshots)
         : null;
       if (!hasScreenshots) {
         const plan = chooseScreenshotSource(candidate);
@@ -1983,12 +2253,16 @@ export async function backfillListingAssets(
             })),
           });
           result.screenshotsCreated += imageIds.length;
-          firstScreenshotImageId = imageIds[0] ?? null;
+          // Migrated screenshots are all stamped `derivedNsfwLevel`, so either the first one is
+          // SFW-eligible or none is.
+          firstScreenshotImageId = isWithinSfwImageCeiling(derivedNsfwLevel)
+            ? imageIds[0] ?? null
+            : null;
           changed = true;
         }
       }
 
-      // 2) Cover = the first screenshot's Image (mirrors #2838 coverUrl pattern).
+      // 2) Cover = the first SFW-eligible screenshot's Image.
       if (candidate.coverId == null && firstScreenshotImageId != null) {
         await dbWrite.appListing.update({
           where: { id: candidate.id },

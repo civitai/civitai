@@ -3,6 +3,8 @@ import { useRouter } from 'next/router';
 
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { CollectionsInfinite } from '~/components/Collections/Infinite/CollectionsInfinite';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
 import { useCollectionQueryParams } from '~/components/Collections/collection.utils';
 import { SortFilter } from '~/components/Filters';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
@@ -14,7 +16,7 @@ import { trpc } from '~/utils/trpc';
 import React from 'react';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { Page } from '~/components/AppLayout/Page';
-import { dbRead } from '~/server/db/client';
+import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
@@ -25,7 +27,7 @@ export const getServerSideProps = createServerSideProps({
         redirect: { destination: `/user/${username}`, permanent: false },
       };
 
-    const user = await dbRead.user.findUnique({ where: { username }, select: { bannedAt: true } });
+    const user = await getUserBannedAtByUsername(username);
     if (user?.bannedAt)
       return {
         redirect: { destination: `/user/${username}`, permanent: true },
@@ -42,6 +44,11 @@ function UserCollectionsPage() {
   const router = useRouter();
   const { set, ...queryFilters } = useCollectionQueryParams();
   const sort = queryFilters.sort ?? constants.collectionFilterDefaults.sort;
+  // The header bar's search of this creator's collections (pageSearch).
+  const features = useFeatureFlags();
+  const pageSearchText = useFeedSearchQuery();
+  // The collections query takes at most 100 characters.
+  const searchText = features.pageSearch ? pageSearchText?.slice(0, 100) : undefined;
 
   const username = (router.query.username as string) ?? '';
   const { data: user, isLoading } = trpc.userProfile.get.useQuery(
@@ -81,7 +88,9 @@ function UserCollectionsPage() {
                 onChange={(x) => set({ sort: x as CollectionSort })}
               />
             </Group>
-            <CollectionsInfinite filters={{ ...queryFilters, sort, userId: user.id }} />
+            <CollectionsInfinite
+              filters={{ ...queryFilters, sort, userId: user.id, query: searchText }}
+            />
           </Stack>
         </MasonryContainer>
       </MasonryProvider>

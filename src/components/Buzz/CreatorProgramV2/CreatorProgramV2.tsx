@@ -9,11 +9,11 @@ import {
   Table,
   Text,
   ThemeIcon,
-  Tooltip,
   NumberInput,
   useCombobox,
   Combobox,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import {
   IconBuildingBank,
   IconCalendar,
@@ -43,6 +43,10 @@ import {
   useUserCash,
   useWithdrawalHistory,
 } from '~/components/Buzz/CreatorProgramV2/CreatorProgram.util';
+import { BankableBuzzMeter } from '~/components/Buzz/CreatorProgramV2/BankableBuzzMeter';
+import { BankAmountForm } from '~/components/Buzz/CreatorProgramV2/BankAmountForm';
+import type { GetPaidCard } from '~/components/Buzz/CreatorProgramV2/getPaidCards';
+import { getPaidCards } from '~/components/Buzz/CreatorProgramV2/getPaidCards';
 import {
   CreatorProgramCapsInfoModal,
   openCompensationPoolModal,
@@ -56,18 +60,21 @@ import { useQueryBuzz } from '~/components/Buzz/useBuzz';
 import { Countdown } from '~/components/Countdown/Countdown';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { BankingChangeNoticeAlert } from '~/components/Buzz/CreatorProgramV2/BankingChangeNoticeAlert';
+import { CreatorScoreGateMessage } from '~/components/CreatorJourney/CreatorScoreGateMessage';
+import { creatorScoreFromSession } from '~/shared/utils/creator-score';
 import { useServerDomains } from '~/providers/AppProvider';
 import { useSyncAccount } from '~/hooks/useSyncAccount';
 import { useRefreshSession } from '~/components/Stripe/memberships.util';
 import { useSpotlight } from '~/hooks/useSpotlight';
 import { useUserPaymentConfiguration } from '~/components/UserPaymentConfiguration/util';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { NumberInputWrapper } from '~/libs/form/components/NumberInputWrapper';
 import { OnboardingSteps } from '~/server/common/enums';
 import { buzzBankTypes, type BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
@@ -76,8 +83,10 @@ import {
   getExtractionFee,
   getForecastedValue,
 } from '~/server/utils/creator-program.utils';
+import { getBankCardLimits } from '~/shared/utils/creator-program.utils';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import {
+  MIN_CREATOR_SCORE,
   MIN_WITHDRAWAL_AMOUNT,
   WITHDRAWAL_FEES,
 } from '~/shared/constants/creator-program.constants';
@@ -95,11 +104,6 @@ import {
   numberWithCommas,
 } from '~/utils/number-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
-import dynamic from 'next/dynamic';
-
-const TosModal = dynamic(() => import('~/components/ToSModal/TosModal'), {
-  ssr: false,
-});
 
 const cardProps: HTMLProps<HTMLDivElement> = {
   className:
@@ -131,9 +135,6 @@ export const CreatorProgramV2 = () => {
     return null;
   }
 
-  // Onboarded but their membership lapsed — keep the flag, but gate the
-  // earning actions and tell them to renew (withdrawing already-earned cash
-  // stays available).
   const membershipLapsed = hasOnboardedInProgram && !!requirements?.membershipLapsed;
 
   return (
@@ -149,29 +150,23 @@ export const CreatorProgramV2 = () => {
         </div>
       </div>
 
+      {hasOnboardedInProgram && <BankingChangeNoticeAlert />}
+
       {!hasOnboardedInProgram && (
         <div className="flex flex-col gap-4 md:flex-row">
           <JoinCreatorProgramCard />
           <CompensationPoolCard />
         </div>
       )}
-      {hasOnboardedInProgram &&
-        (membershipLapsed ? (
-          <div className="flex flex-col gap-4 md:flex-row">
-            {/* Extraction stays available: extractBuzz doesn't require an active
-                membership, so a lapsed member can still reclaim Buzz they banked. */}
-            {phase === 'extraction' && <ExtractBuzzCard />}
-            <MembershipLapsedCard />
-            <WithdrawCashCard />
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4 md:flex-row">
-            {phase === 'bank' && <BankBuzzCard />}
-            {phase === 'extraction' && <ExtractBuzzCard />}
-            <EstimatedEarningsCard />
-            {<WithdrawCashCard />}
-          </div>
-        ))}
+      {hasOnboardedInProgram && membershipLapsed && <MembershipLapsedCard />}
+      {hasOnboardedInProgram && (
+        <div className="flex flex-col gap-4 md:flex-row">
+          {getPaidCards({ phase, membershipLapsed }).map((card) => {
+            const Card = GET_PAID_CARDS[card];
+            return <Card key={card} />;
+          })}
+        </div>
+      )}
     </div>
   );
 };
@@ -197,9 +192,11 @@ const MembershipLapsedCard = () => {
         <Text fw={700} size="lg">
           Membership lapsed
         </Text>
-        <Text size="sm" c="dimmed" maw={320}>
-          Your Creator Program membership isn&apos;t active, so banking and earning are paused. You
-          can still withdraw any cash you&apos;ve already earned.
+        <Text size="sm" c="dimmed" maw={360}>
+          Your Creator Program membership isn&apos;t active, so you can&apos;t bank more Buzz. Buzz
+          you&apos;ve already banked still pays out at the end of the month. To withdraw cash, you
+          need ${formatPriceForDisplay(MIN_WITHDRAWAL_AMOUNT, 'USD', { decimals: false })} ready to
+          withdraw and your payment details set up; no membership is needed.
         </Text>
       </div>
 
@@ -263,6 +260,7 @@ const JoinCreatorProgramCard = () => {
     isLoading: buzzAccountsLoading,
   } = useQueryBuzz([domainBuzzType]);
   const { requirements, isLoading: isLoadingRequirements } = useCreatorProgramRequirements();
+  const currentUser = useCurrentUser();
   const { compensationPool, isLoading: isLoadingCompensationPool } = useCompensationPool();
   const { joinCreatorsProgram, joiningCreatorsProgram } = useCreatorProgramMutate();
   const isLoading = buzzAccountsLoading || isLoadingRequirements || isLoadingCompensationPool;
@@ -277,23 +275,20 @@ const JoinCreatorProgramCard = () => {
   const { refreshSession, refreshing } = useRefreshSession(false);
 
   const handleJoinCreatorsProgram = async () => {
-    dialogStore.trigger({
-      component: TosModal,
-      props: {
-        slug: 'creator-program-v2-tos',
-        fieldKey: 'creatorProgramToSAccepted' as const,
-        onAccepted: async () => {
-          try {
-            await joinCreatorsProgram();
-            showSuccessNotification({
-              title: 'Success!',
-              message: 'You have successfully joined the Creator Program.',
-            });
-            refreshSession();
-          } catch (error) {
-            // no-op. The mutation should handle it.
-          }
-        },
+    openDialog(() => import('~/components/ToSModal/TosModal'), {
+      slug: 'creator-program-v2-tos',
+      fieldKey: 'creatorProgramToSAccepted' as const,
+      onAccepted: async () => {
+        try {
+          await joinCreatorsProgram();
+          showSuccessNotification({
+            title: 'Success!',
+            message: 'You have successfully joined the Creator Program.',
+          });
+          refreshSession();
+        } catch (error) {
+          // no-op. The mutation should handle it.
+        }
       },
     });
   };
@@ -338,20 +333,16 @@ const JoinCreatorProgramCard = () => {
         <div className="flex flex-col gap-4 sm:flex-row">
           <CreatorProgramRequirement
             isMet={hasEnoughCreatorScore}
-            title={`Have a Creator Score higher than ${abbreviateNumber(
-              requirements?.score.min ?? 10000
+            title={`Have a Creator Score of at least ${numberWithCommas(
+              requirements?.score.min ?? MIN_CREATOR_SCORE
             )}`}
             content={
               <p className="my-0">
-                Your current{' '}
-                <Anchor component={NextLink} href="/user/account#creator-score" inherit>
-                  Creator Score
-                </Anchor>{' '}
-                is{' '}
-                <Anchor component={NextLink} href="/user/account#creator-score" inherit>
-                  {abbreviateNumber(requirements?.score.current ?? 0)}
-                </Anchor>
-                .
+                <CreatorScoreGateMessage
+                  score={requirements?.score.current}
+                  total={creatorScoreFromSession(currentUser)}
+                  required={requirements?.score.min ?? MIN_CREATOR_SCORE}
+                />
               </p>
             }
           />
@@ -496,12 +487,14 @@ const BankBuzzCard = () => {
 
   const hasActiveMembership = requirements?.validMembership;
 
-  const handleBankBuzz = async () => {
+  const handleBankBuzz = async (amount: number) => {
     try {
-      await bankBuzz({ amount: toBank, accountType: selectedBuzzType });
+      const { banked } = await bankBuzz({ amount, accountType: selectedBuzzType });
       showSuccessNotification({
         title: 'Success!',
-        message: 'You have successfully banked your Buzz.',
+        message: `You have banked ${numberWithCommas(banked)} ${capitalize(
+          selectedBuzzType
+        )} Buzz.`,
       });
 
       setToBank(10000);
@@ -510,8 +503,14 @@ const BankBuzzCard = () => {
     }
   };
 
-  const remainingCap = banked?.cap?.cap ? banked.cap.cap - banked.total : 0;
-  const maxBankable = Math.min(remainingCap, buzzAccount.balance ?? 0);
+  const { maxBankable, minBankable, meterBalance, meterCapRemaining } = getBankCardLimits({
+    accountBalances: accounts.map((account) => account.balance ?? 0),
+    selectedBalance: buzzAccount.balance ?? 0,
+    cap: banked?.cap?.cap,
+    bankedThisMonth: banked?.total ?? 0,
+    bankableRemaining: banked?.bankable?.remaining,
+    hasActiveMembership: !!hasActiveMembership,
+  });
 
   if (isLoading) {
     return (
@@ -547,79 +546,53 @@ const BankBuzzCard = () => {
           })}
         </div>
 
-        <div className="flex items-end">
-          <NumberInputWrapper
-            label="Buzz"
-            labelProps={{ className: 'hidden' }}
-            leftSection={
-              <CurrencyIcon currency={Currency.BUZZ} type={selectedBuzzType} size={18} />
-            }
-            value={toBank ? toBank : undefined}
-            min={10000}
-            max={maxBankable}
-            disabled={!hasActiveMembership}
-            onChange={(value) => {
-              setToBank(Math.min(Number(value ?? 10000), maxBankable));
+        <BankAmountForm
+          buzzType={selectedBuzzType}
+          amount={toBank}
+          onAmountChange={setToBank}
+          minBankable={minBankable}
+          maxBankable={maxBankable}
+          canBank={!!hasActiveMembership}
+          banking={bankingBuzz}
+          onBank={(amount) => {
+            openConfirm({
+              title: 'Bank your Buzz',
+              message: (
+                <div className="flex flex-col gap-2">
+                  <p>
+                    You are about to add{' '}
+                    <CurrencyBadge
+                      unitAmount={amount}
+                      currency={Currency.BUZZ}
+                      type={selectedBuzzType}
+                    />{' '}
+                    to the bank.{' '}
+                  </p>
+                  <p> Are you sure?</p>
+                </div>
+              ),
+              labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
+              onConfirm: () => handleBankBuzz(amount),
+            });
+          }}
+        />
+        {banked?.bankable && (
+          <BankableBuzzMeter
+            balance={meterBalance}
+            bankableRemaining={banked.bankable.remaining}
+            capRemaining={meterCapRemaining}
+            sum={{
+              snapshot: banked.bankable.snapshot,
+              earned: banked.bankable.earned,
+              bought: banked.bankable.bought ?? 0,
+              paid: banked.bankable.spent ?? 0,
+              banked: banked.bankable.banked,
+              shortfall: banked.bankable.shortfall,
             }}
-            styles={{
-              input: {
-                borderTopRightRadius: 0,
-                borderBottomRightRadius: 0,
-                border: 0,
-              },
-            }}
-            step={1000}
-            allowDecimal={false}
+            boughtBankable={banked.bankable.boughtBankable}
+            onOpenInfo={() => dialogStore.trigger({ component: CreatorProgramCapsInfoModal })}
           />
-          <Tooltip
-            label={hasActiveMembership ? 'Bank now!' : 'Active membership required to bank'}
-            position="top"
-          >
-            <LegacyActionIcon
-              miw={40}
-              variant="filled"
-              color="lime.7"
-              className="rounded-l-none"
-              h={36}
-              loading={bankingBuzz}
-              disabled={!hasActiveMembership}
-              onClick={() => {
-                dialogStore.trigger({
-                  component: ConfirmDialog,
-                  props: {
-                    title: 'Bank your Buzz',
-                    message: (
-                      <div className="flex flex-col gap-2">
-                        <p>
-                          You are about to add{' '}
-                          <CurrencyBadge
-                            unitAmount={toBank}
-                            currency={Currency.BUZZ}
-                            type={selectedBuzzType}
-                          />{' '}
-                          to the bank.{' '}
-                        </p>
-                        <p> Are you sure?</p>
-                      </div>
-                    ),
-                    labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
-                    onConfirm: handleBankBuzz,
-                  },
-                });
-              }}
-            >
-              <IconPigMoney size={24} />
-            </LegacyActionIcon>
-          </Tooltip>
-        </div>
-        <Button
-          size="compact-xs"
-          variant="outline"
-          disabled={!hasActiveMembership || toBank === maxBankable}
-          onClick={() => setToBank(maxBankable)}
-        >
-          Max
-        </Button>
+        )}
 
         <div className="mb-2 flex items-center gap-2">
           <p className="text-sm">
@@ -1057,22 +1030,19 @@ const WithdrawCashCard = () => {
                     !withdrawalMethodSetup
                   }
                   onClick={() => {
-                    dialogStore.trigger({
-                      component: ConfirmDialog,
-                      props: {
-                        title: 'Withdraw your cash',
-                        message: (
-                          <div className="flex flex-col gap-2">
-                            <p>
-                              You are about to request a withdrawal of $
-                              {formatCurrencyForDisplay(Math.round(toWithdraw * 100))}{' '}
-                            </p>
-                            <p> Are you sure?</p>
-                          </div>
-                        ),
-                        labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
-                        onConfirm: handleWithdrawal,
-                      },
+                    openConfirm({
+                      title: 'Withdraw your cash',
+                      message: (
+                        <div className="flex flex-col gap-2">
+                          <p>
+                            You are about to request a withdrawal of $
+                            {formatCurrencyForDisplay(Math.round(toWithdraw * 100))}{' '}
+                          </p>
+                          <p> Are you sure?</p>
+                        </div>
+                      ),
+                      labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
+                      onConfirm: handleWithdrawal,
                     });
                   }}
                 >
@@ -1232,36 +1202,33 @@ const ExtractBuzzCard = () => {
               styles={{ label: { width: '100%' } }}
               disabled={(banked?.total ?? 0) === 0}
               onClick={() => {
-                dialogStore.trigger({
-                  component: ConfirmDialog,
-                  props: {
-                    title: 'Extract your Buzz',
-                    message: (
-                      <div className="flex flex-col gap-2">
+                openConfirm({
+                  title: 'Extract your Buzz',
+                  message: (
+                    <div className="flex flex-col gap-2">
+                      <p>
+                        You are about to Extract{' '}
+                        <CurrencyBadge unitAmount={banked?.total ?? 0} currency={Currency.BUZZ} />{' '}
+                        from the Bank.
+                      </p>
+                      <p>
+                        This action is not reversible. You cannot Bank Buzz until the next Banking
+                        Phase.
+                      </p>
+                      <Alert color="yellow">
                         <p>
-                          You are about to Extract{' '}
-                          <CurrencyBadge unitAmount={banked?.total ?? 0} currency={Currency.BUZZ} />{' '}
-                          from the Bank.
+                          If you are intending to withdraw cash,{' '}
+                          <span className="font-bold">DO NOT EXTRACT</span>. Buzz must remain in the
+                          Bank to be eligible for payout.
                         </p>
-                        <p>
-                          This action is not reversible. You cannot Bank Buzz until the next Banking
-                          Phase.
-                        </p>
-                        <Alert color="yellow">
-                          <p>
-                            If you are intending to withdraw cash,{' '}
-                            <span className="font-bold">DO NOT EXTRACT</span>. Buzz must remain in
-                            the Bank to be eligible for payout.
-                          </p>
-                        </Alert>
-                        <p> Are you sure you want to proceed with Extraction??</p>
-                      </div>
-                    ),
-                    labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
-                    onConfirm: handleExtractBuzz,
-                    confirmProps: {
-                      color: 'red',
-                    },
+                      </Alert>
+                      <p> Are you sure you want to proceed with Extraction??</p>
+                    </div>
+                  ),
+                  labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
+                  onConfirm: handleExtractBuzz,
+                  confirmProps: {
+                    color: 'red',
                   },
                 });
               }}
@@ -1309,4 +1276,11 @@ const ExtractBuzzCard = () => {
       </div>
     </div>
   );
+};
+
+const GET_PAID_CARDS: Record<GetPaidCard, React.ComponentType> = {
+  bank: BankBuzzCard,
+  extract: ExtractBuzzCard,
+  estimatedEarnings: EstimatedEarningsCard,
+  withdraw: WithdrawCashCard,
 };

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
     Table,
@@ -16,9 +17,11 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { LINK_CLASS, dateTime, shortAge } from '$lib/format';
   import { issuesUrl, userLookupUrl } from '$lib/entity-url';
-  import { feedbackOpenHref } from '$lib/feedback-tabs';
+  import { feedbackOpenHref, feedbackReportHref } from '$lib/feedback-open';
+  import { FEEDBACK_ROW_INTERACTIVE, feedbackRowExpands } from '$lib/feedback-row-click';
   import { feedbackNextPageHref } from '$lib/feedback-sort';
   import {
+    feedbackAreaLabel,
     feedbackAttachmentCount,
     feedbackStatusBadgeClass,
     handledByLabel,
@@ -43,6 +46,16 @@
    * two `!!data.grants[...]` expressions on one page is how they drift apart.
    */
   const canSetStatus = $derived(!!data.grants['feedback.status.set']);
+
+  /**
+   * Whether the open panel holds unsaved issue-draft text, reported up by `FeedbackDetail`.
+   *
+   * 🔴 IT SURVIVES THE PANEL THAT SET IT, which is why every read pairs it with `data.openVisible`.
+   * `FeedbackDetail` writes this while mounted and cannot write `false` on the way out — a dirty
+   * panel the operator then closed would otherwise go on refusing every row click in the queue, with
+   * nothing on screen to explain it.
+   */
+  let panelDirty = $state(false);
 
   const selected = new SelectionSet<number>();
 
@@ -150,12 +163,61 @@
   );
 
   /**
-   * 🔴 `feedbackOpenHref`, NOT a bare `urlWith({ open })` — it also DELETES `?tab=`, and that
-   * deletion is the whole reason the helper exists (its docstring carries the repro). Opening a row
-   * is the one navigation that changes WHICH report is on screen, so it is the one that must not
-   * inherit the tab chosen for the previous one.
+   * 🔴 ONE SPELLING OF `?open=`, and `feedbackOpenHref` is it. The queue's filters, sort and cursor
+   * all ride the same query string, so a hand-rolled `new URL(...)` here is how one of them gets
+   * dropped on a click whose only job is to expand a row.
    */
   const rowHref = (id: number) => feedbackOpenHref(page.url, data.open === id ? null : id);
+
+  /**
+   * 🔴 PROGRESSIVE ENHANCEMENT OVER THE `Open`/`Close` ANCHOR, NEVER A REPLACEMENT FOR IT. That
+   * anchor is the no-JS surface AND the keyboard affordance: it is the one thing that makes the
+   * panel and its forms reachable for a client that never ran a handler, and it is already in the
+   * tab order. Nothing here adds a `tabindex` to the `<tr>` — a second tab stop per row that opened
+   * the same panel would make keyboard traversal of a 50-row queue twice as long for no new
+   * capability.
+   *
+   * The decision itself is `feedbackRowExpands`, a pure function, because this app has no Svelte
+   * test tier and a guard written inline here is a guard nothing can assert. What stays here is the
+   * single DOM read it cannot do: which control, if any, the click landed on.
+   *
+   * 🔴 `feedbackOpenHref(…, id)`, NOT `rowHref(id)` — this handler OPENS, it never toggles. Closing
+   * stays on the labelled anchor.
+   *
+   * 🔴 THE TWO FACTS THIS PAGE COMPUTES FOR THE PREDICATE, and they answer different questions.
+   * `openPanelDirty` is whether expanding would LOSE anything: a row expands by unmounting whatever
+   * panel is open (`?open=` is single-valued), so what matters is not that a panel is open but that
+   * it holds unsaved text. `panelDirty` is that answer lifted out of `FeedbackDetail`, and
+   * `data.openVisible` is what makes it meaningful, since the flag keeps its last value after that
+   * component is gone. `alreadyOpen` is whether there is anything to DO — this row's panel is
+   * already showing, and the handler never toggles, so the navigation would only push a duplicate
+   * history entry. Everything else the predicate declines on is read straight off the event.
+   * `feedbackRowExpands` carries the full ordering and the cost.
+   *
+   * 🔴 `noScroll`/`keepFocus` MIRROR THE ANCHOR'S OWN `data-sveltekit-*` ATTRIBUTES, and the two
+   * have to be changed together — `rowHref` only makes the URLs agree, the navigation options are
+   * set independently on each side.
+   */
+  function rowClick(event: MouseEvent, id: number) {
+    const target = event.target;
+    if (
+      !feedbackRowExpands({
+        button: event.button,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        defaultPrevented: event.defaultPrevented,
+        interactive: target instanceof Element && !!target.closest(FEEDBACK_ROW_INTERACTIVE),
+        selection: window.getSelection()?.toString() ?? '',
+        openPanelDirty: data.openVisible && panelDirty,
+        alreadyOpen: data.open === id,
+      })
+    )
+      return;
+
+    goto(feedbackOpenHref(page.url, id), { noScroll: true, keepFocus: true });
+  }
 
   /**
    * 🔴 THE NO-JS SURFACE, and only that. Deleting it as dead code is the mistake to avoid.
@@ -168,8 +230,7 @@
    * re-runs `load` ONLY on success (`@sveltejs/kit@2.66.0`, `runtime/app/forms.js:99-107` — both
    * the reset and `invalidateAll()` sit inside `if (result.type === 'success')`), so a refusal
    * leaves `data` untouched, the row open, `openVisible` true, and the panel mounted to render its
-   * own message — which since the tab strip landed is a single banner ABOVE that strip, in
-   * `FeedbackDetail.svelte`, rather than one inside each form's own section. The two surfaces still
+   * own message — one banner above every section, in `FeedbackDetail.svelte`. The two surfaces
    * cover disjoint paths; neither is redundant.
    *
    * The other half of "unreachable", which that paragraph left implicit: a LATER navigation could
@@ -177,9 +238,6 @@
    * nulls `form` on navigation and leaves it alone only on invalidation (`client.js:1380-1381`,
    * `form: invalidating ? undefined : null`) — and invalidation here happens only after a SUCCESS,
    * whose `form` carries no `error` key for the guard above to find.
-   *
-   * 🔴 The tab triggers are LINKS for this same reason (`FeedbackTabs.svelte`): a no-JS client must
-   * still be able to reach `?tab=triage`, or the form this message is about would be unreachable.
    */
   const pageError = $derived(
     refusalTarget === 'page' && form && 'error' in form && form.error ? String(form.error) : null
@@ -210,6 +268,8 @@
     // Not sortable — a SQL ordering would need a second implementation of the attachment count;
     // `$lib/feedback-sort.ts` has the reasoning.
     { id: 'attachments', label: '📎', sortable: null, class: 'text-right' },
+    // `apps-platform` rows only. Not sortable: an unindexed expression over `context`.
+    { id: 'reporters', label: 'Reporters', sortable: null, class: 'text-right' },
     { id: 'status', label: 'Status', sortable: 'status' },
     { id: 'handled', label: 'Handled', sortable: 'handled' },
     { id: 'issue', label: 'Issue', sortable: 'issue' },
@@ -260,7 +320,7 @@
     render above the table while an orphaned bulk refusal rendered below it — two DIFFERENT
     messages at once, not one refusal twice.
 
-    The hint is last for the reason it always was: "clear the filters" is the wrong advice when
+    The hint is last for the reason it always was: "change the filters" is the wrong advice when
     there is a refusal to show, and `refusalTarget === 'none'` is what says there is not.
   -->
   {#if pageError}
@@ -274,13 +334,21 @@
          region — a design change, not a move. The bar-gone gap is narrowed, not closed. -->
     <ErrorAlert message={orphanedBulkFailure} class="mb-4" />
   {:else if refusalTarget === 'none' && data.open !== null && !data.openVisible}
+    <!-- 🔴 THE LINK IS THE ANSWER, changing the filters IS THE WORKAROUND. `?open=` resolves against
+         the rows this view holds, so it can name a report the queue genuinely cannot show;
+         `/feedback/<id>` resolves whatever the filters say. Offer the thing that works first.
+         Not "clear the filters": with no area picked the view leaves out
+         `FEEDBACK_AREAS_EXCLUDED_BY_DEFAULT`, so for an app-feedback report clearing them can never
+         bring it into view, and this page does not load the missing row's area to say which. -->
     <p class="mb-4 text-sm text-dark-2">
-      Report #{data.open} is not in this view — clear the filters to open it.
+      Report #{data.open} is not in this view —
+      <a href={feedbackReportHref(data.open)} class={LINK_CLASS}>open it on its own page</a>, or
+      change the filters to include it.
     </p>
   {/if}
 
   <!--
-    🔴 NARROW WIDTHS SCROLL, THEY DO NOT COLLAPSE — deliberate, and the operator's call. Nine columns
+    🔴 NARROW WIDTHS SCROLL, THEY DO NOT COLLAPSE — deliberate, and the operator's call. Ten columns
     do not become a card list; they stay a table and the container scrolls.
 
     `min-w-0` is the whole guard: this sits in a flex column, where a flex item's default
@@ -324,7 +392,7 @@
           {@const context = splitContext(row.context)}
           {@const attachments = feedbackAttachmentCount(context)}
           {@const open = data.open === row.id}
-          <TableRow>
+          <TableRow class="cursor-pointer" onclick={(event) => rowClick(event, row.id)}>
             {#if canSetStatus}
               <TableCell>
                 {#if isFeedbackStatus(row.status)}
@@ -345,7 +413,7 @@
             <TableCell class="whitespace-nowrap tabular-nums" title={dateTime(row.createdAt)}>
               {shortAge(row.createdAt)}
             </TableCell>
-            <TableCell><Badge variant="outline">{row.area}</Badge></TableCell>
+            <TableCell><Badge variant="outline">{feedbackAreaLabel(row.area)}</Badge></TableCell>
             <TableCell>
               {#if row.username}
                 <a href={userLookupUrl(row.username)} class={LINK_CLASS}>{row.username}</a>
@@ -361,6 +429,7 @@
               <span class="line-clamp-1 text-sm text-dark-2" title={row.message}>{row.message}</span>
             </TableCell>
             <TableCell class="text-right tabular-nums text-dark-2">{attachments || ''}</TableCell>
+            <TableCell class="text-right tabular-nums text-dark-2">{row.reporters ?? ''}</TableCell>
             <TableCell>
               <Badge class={feedbackStatusBadgeClass(row.status)}>{row.status}</Badge>
             </TableCell>
@@ -382,7 +451,26 @@
               {/if}
             </TableCell>
             <TableCell>
-              <a href={rowHref(row.id)} class={LINK_CLASS} aria-expanded={open}>
+              <!-- 🔴 `aria-label` NAMES THE REPORT. Fifty links whose accessible name is the bare
+                   word "Open" are fifty identical entries in a screen reader's links list, and
+                   `aria-expanded` announces the state without ever saying of what. The visible word
+                   stays inside the label so voice control still matches what is on screen.
+
+                   🔴 THE THREE NAVIGATION MODIFIERS, matching `FeedbackSortHeader` and `rowClick`'s
+                   `goto` options — without `noscroll` expanding a row scrolls the queue back to the
+                   top, away from the row that just opened; without `keepfocus` a keyboard operator
+                   who pressed Enter here is dropped to the top of the document and has to tab back
+                   past every preceding row to reach the panel they just opened. `replacestate` is
+                   deliberately absent: unlike a sort cycle, closing a row with Back is worth a
+                   history entry. -->
+              <a
+                href={rowHref(row.id)}
+                class={LINK_CLASS}
+                aria-expanded={open}
+                aria-label={`${open ? 'Close' : 'Open'} report #${row.id}`}
+                data-sveltekit-noscroll
+                data-sveltekit-keepfocus
+              >
                 {open ? 'Close' : 'Open'}
               </a>
             </TableCell>
@@ -398,10 +486,12 @@
                   {context}
                   siblings={data.siblings}
                   knownIssues={data.knownIssues}
+                  captureView={data.captureView}
                   grafanaUrl={data.grafanaUrl}
                   civitaiUrl={data.civitaiUrl}
                   canTriage={canSetStatus}
                   canPromote={!!data.grants['feedback.bug.promote']}
+                  bind:draftDirty={panelDirty}
                 />
               </TableCell>
             </TableRow>

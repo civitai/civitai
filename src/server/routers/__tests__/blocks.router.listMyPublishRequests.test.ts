@@ -101,6 +101,8 @@ beforeEach(() => {
   mockDbRead.blockUserSubscription.groupBy.mockResolvedValue([]);
   mockDbRead.appListing.findMany.mockResolvedValue([]);
   mockDbRead.appListingModerationEvent.findMany.mockResolvedValue([]);
+  // The caller owns no app unless a case says so (the staff on-behalf read is then skipped).
+  mockDbRead.appBlock.findMany.mockResolvedValue([]);
 });
 
 describe('listMyPublishRequests — P4 owner-control augmentation', () => {
@@ -212,7 +214,7 @@ describe('listMyPublishRequests — P4 owner-control augmentation', () => {
     expect(mockDbRead.appListing.findMany).toHaveBeenCalledTimes(1);
   });
 
-  it('a row with no backing listing (pending first version) → null listing fields, null last action', async () => {
+  it('a row with no backing listing AND no draft (legacy pending first version) → null listing fields, null last action', async () => {
     mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
       {
         id: 'req-p',
@@ -241,10 +243,176 @@ describe('listMyPublishRequests — P4 owner-control augmentation', () => {
       listingStatus: null,
       lastModerationAction: null,
       hasPage: false,
+      problems: [],
     });
-    // No app-block ids on the page → no backing-listing / moderation queries at all.
-    expect(mockDbRead.appListing.findMany).not.toHaveBeenCalled();
+    // No app-block ids on the page → only the pre-approval-draft lookup (which found
+    // nothing here), no keyed backing-listing or moderation queries.
+    expect(mockDbRead.appListing.findMany).toHaveBeenCalledTimes(1);
     expect(mockDbRead.appListingModerationEvent.findMany).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * /apps/mine and this proc must agree: a pending first version's listing is the unkeyed
+ * draft minted at submit. The fixture has no icon/cover/screenshots/description/category,
+ * so the expected list is five specific codes.
+ */
+describe('listMyPublishRequests — a pending first version reports its pre-approval DRAFT', () => {
+  const firstVersionRow = (id: string, slug: string, status: string) => ({
+    id,
+    appBlockId: null,
+    slug,
+    version: '0.1.0',
+    status,
+    submittedAt: new Date('2026-01-01'),
+    reviewedAt: null,
+    rejectionReason: null,
+    approvalNotes: null,
+    deployState: null,
+    deployDetail: null,
+    deployUpdatedAt: null,
+    fileSummary: null,
+    manifestDiffSummary: null,
+    appBlock: null,
+  });
+  const draftListing = (slug: string) => ({
+    id: `draft-${slug}`,
+    appBlockId: null,
+    slug,
+    status: 'draft',
+    kind: 'onsite',
+    iconId: null,
+    coverId: null,
+    description: null,
+    tagline: 'A tagline',
+    category: null,
+    contentRating: 'g',
+    _count: { screenshots: 0 },
+  });
+  const INCOMPLETE_DRAFT_CODES = [
+    'missing-icon',
+    'missing-cover',
+    'no-screenshots',
+    'empty-description',
+    'empty-category',
+  ];
+
+  /** Draft lookups (an `OR` of draft wheres) get the drafts; any keyed lookup gets `keyed`. */
+  function routeListingQueries(drafts: unknown[], keyed: unknown[] = []) {
+    mockDbRead.appListing.findMany.mockImplementation((async (args: {
+      where: { OR?: unknown[] };
+    }) => (args.where.OR ? drafts : keyed)) as never);
+  }
+
+  it('🔴 a PENDING first version gets the draft listing’s problems', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      firstVersionRow('req-1', 'new-app', 'pending'),
+    ]);
+    routeListingQueries([draftListing('new-app')]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems.map((p) => p.code)).toEqual(INCOMPLETE_DRAFT_CODES);
+    expect(rows[0].problems.filter((p) => p.severity === 'blocking').map((p) => p.code)).toEqual([
+      'missing-icon',
+      'missing-cover',
+    ]);
+    // The owner-control fields stay the KEYED listing's: a draft is not unpublishable.
+    expect(rows[0]).toMatchObject({ appListingId: null, listingStatus: null });
+  });
+
+  it('🔴 the draft lookup is owner-scoped, unkeyed, draft-only and on-site — the approve-transition where', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      firstVersionRow('req-1', 'new-app', 'pending'),
+    ]);
+    routeListingQueries([]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    await caller.listMyPublishRequests();
+
+    expect(mockDbRead.appListing.findMany).toHaveBeenCalledTimes(1);
+    const args = mockDbRead.appListing.findMany.mock.calls[0][0] as {
+      where: { OR: unknown[] };
+      select: Record<string, unknown>;
+    };
+    expect(args.where.OR).toEqual([
+      { slug: 'new-app', kind: 'onsite', appBlockId: null, status: 'draft', userId: owner.id },
+    ]);
+    expect(args.select.slug).toBe(true);
+  });
+
+  it('a REJECTED first version still reads its kept draft; a WITHDRAWN one does not', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      firstVersionRow('req-r', 'rej-app', 'rejected'),
+      firstVersionRow('req-w', 'wd-app', 'withdrawn'),
+    ]);
+    routeListingQueries([draftListing('rej-app'), draftListing('wd-app')]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+
+    expect(byId['req-r'].problems.map((p) => p.code)).toEqual(INCOMPLETE_DRAFT_CODES);
+    expect(byId['req-w'].problems).toEqual([]);
+    const args = mockDbRead.appListing.findMany.mock.calls[0][0] as {
+      where: { OR: { slug: string }[] };
+    };
+    expect(args.where.OR.map((w) => w.slug)).toEqual(['rej-app']);
+  });
+
+  it('a KEYED row never reads a draft, even when a draft on its slug exists', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      {
+        ...firstVersionRow('req-k', 'keyed-app', 'pending'),
+        appBlock: { id: 'blk-k', manifest: PAGE_MANIFEST, _count: { userSubscriptions: 0 } },
+      },
+    ]);
+    routeListingQueries(
+      [draftListing('keyed-app')],
+      [
+        {
+          id: 'l-k',
+          appBlockId: 'blk-k',
+          slug: 'keyed-app',
+          status: 'approved',
+          kind: 'onsite',
+          iconId: 41,
+          coverId: 53,
+          description: 'A description.',
+          tagline: 'A tagline',
+          category: 'utility',
+          contentRating: 'g',
+          _count: { screenshots: 7 },
+        },
+      ]
+    );
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems).toEqual([]);
+    expect(rows[0]).toMatchObject({ appListingId: 'l-k', listingStatus: 'approved' });
+    expect(mockDbRead.appListing.findMany).toHaveBeenCalledTimes(1);
+    const args = mockDbRead.appListing.findMany.mock.calls[0][0] as { where: { OR?: unknown } };
+    expect(args.where.OR).toBeUndefined();
+  });
+
+  // Agrees with submitVersion's readiness (null) for an update to an app with no on-site listing.
+  it('a KEYED row whose app has no on-site listing reports no problems', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      {
+        ...firstVersionRow('req-n', 'no-listing-app', 'pending'),
+        appBlock: { id: 'blk-n', manifest: PAGE_MANIFEST, _count: { userSubscriptions: 0 } },
+      },
+    ]);
+    routeListingQueries([draftListing('no-listing-app')], []);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems).toEqual([]);
+    expect(rows[0]).toMatchObject({ appListingId: null, listingStatus: null });
   });
 });
 
@@ -407,6 +575,52 @@ describe('listMyPublishRequests — OWNER-ONLY scoping (guards the build-failure
     expect(args.select.deployDetail).toBe(true);
     expect(args.select.reviewedAt).toBe(true); // the STRANDED-detection anchor
   });
+
+  /**
+   * 🔴 Authors should not see raw boot-check output: a pending row's review preview detail keeps
+   * only the fixed author reason. The marker is a value no constant can equal.
+   */
+  it('a pending row’s boot check reaches the author as a fixed reason, never the app’s output', async () => {
+    const MARKER = 'zq-bootcheck-marker-5e1d0a7c93';
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'req-p',
+        appBlockId: null,
+        slug: 'pending-app',
+        version: '1.0.0',
+        status: 'pending',
+        submittedAt: new Date('2026-01-01'),
+        reviewedAt: null,
+        rejectionReason: null,
+        approvalNotes: null,
+        deployState: 'preview-live',
+        deployDetail: JSON.stringify({
+          sha: 'b'.repeat(40),
+          bootCheck: {
+            result: 'failed',
+            ms: 4000,
+            messagesSeen: [`${MARKER}-msg`],
+            firstError: `${MARKER}-err`,
+            checkedAt: '2026-01-01T00:00:00.000Z',
+            mode: 'shadow',
+          },
+        }),
+        deployUpdatedAt: new Date('2026-01-02'),
+        fileSummary: null,
+        manifestDiffSummary: null,
+        appBlock: null,
+      },
+    ]);
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(JSON.stringify(rows)).not.toContain(MARKER);
+    expect(JSON.parse(rows[0].deployDetail as string).bootCheck).toEqual({
+      result: 'failed',
+      mode: 'shadow',
+      reason: 'page-error',
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -429,9 +643,8 @@ describe('listMyPublishRequests — OWNER-ONLY scoping (guards the build-failure
  * "spells the constant": it fails iff the value is hardcoded. That is why the router
  * projects the column instead of restating the filter's conclusion.
  *
- * 🔴 WHICH CASES ARE REGRESSION COVERAGE. Measured at `origin/main` 4bfd4c16d: 3 of the
- * 5 cases below go RED — the on-site label, the `kind` projection, and the narrow-fake
- * degrade. The other 2 PASS at base and are INVARIANT GUARDS, not coverage of this bug:
+ * 🔴 WHICH CASES ARE REGRESSION COVERAGE. Measured at `origin/main` 4bfd4c16d: 2 of the
+ * 4 cases below go RED — the on-site label and the `kind` projection. The other 2 PASS at base and are INVARIANT GUARDS, not coverage of this bug:
  * at base EVERY listing got the original label, so the off-site discriminating control
  * and the code-invariance case were green by construction. The discriminating control
  * still earns its place — it is the ONLY case that kills a hardcoded `'onsite'` at the
@@ -542,23 +755,236 @@ describe('listMyPublishRequests — the advisory is KIND-AWARE', () => {
     // The filter this projection deliberately does NOT restate at the call site.
     expect(args.where.kind).toBe('onsite');
   });
+});
 
-  it('a narrow fake omitting `kind` degrades to the on-site labels (this query only admits on-site rows)', async () => {
-    // The pre-existing cases in this file use exactly such a fake; this pins that the
-    // fallback is the honest one for THIS caller rather than an accident.
-    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([requestRow('req-n', 'blk-n')]);
-    mockDbRead.appListing.findMany.mockResolvedValue([
+describe('listMyPublishRequests — the hidden-mature-rating advisory', () => {
+  const requestRow = (id: string, blockId: string, declared: string) => ({
+    id,
+    appBlockId: null,
+    slug: `app-${id}`,
+    version: '1.0.0',
+    status: 'approved',
+    submittedAt: new Date('2026-01-01'),
+    reviewedAt: new Date('2026-01-02'),
+    rejectionReason: null,
+    approvalNotes: null,
+    deployState: 'live',
+    deployDetail: null,
+    deployUpdatedAt: new Date('2026-01-02'),
+    fileSummary: null,
+    manifestDiffSummary: null,
+    appBlock: {
+      id: blockId,
+      manifest: PAGE_MANIFEST,
+      contentRating: declared,
+      _count: { userSubscriptions: 0 },
+    },
+  });
+  /** Complete in every other dimension, so the rating problem is the only one that can fire. */
+  const listingRow = (id: string, blockId: string, status: string, contentRating: string) => ({
+    id,
+    appBlockId: blockId,
+    status,
+    kind: 'onsite',
+    iconId: 41,
+    coverId: 53,
+    description: 'A description.',
+    tagline: 'A tagline',
+    category: 'utility',
+    contentRating,
+    _count: { screenshots: 7 },
+  });
+
+  it('an approved listing rated above its app’s declared rating is reported hidden, naming both', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      requestRow('req-r', 'blk-r', 'g'),
+    ]);
+    mockDbRead.appListing.findMany.mockResolvedValue([listingRow('l-r', 'blk-r', 'approved', 'r')]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems).toEqual([
       {
-        id: 'l-n',
-        appBlockId: 'blk-n',
-        status: 'approved',
-        tagline: null,
-        _count: { screenshots: 7 },
+        code: 'hidden-mature-rating',
+        severity: 'advisory',
+        label:
+          'Rated R — hidden on civitai.com (visible on civitai.red). You declared G; a listing is rated at least as high as its most mature store image — check its images',
+      },
+    ]);
+    const args = mockDbRead.appListing.findMany.mock.calls[0][0] as {
+      select: Record<string, unknown>;
+    };
+    expect(args.select.contentRating).toBe(true);
+    const requestArgs = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0] as {
+      select: { appBlock: { select: Record<string, unknown> } };
+    };
+    expect(requestArgs.select.appBlock.select.contentRating).toBe(true);
+  });
+
+  it('an app that DECLARED R has nothing to fix, so no problem', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      requestRow('req-d', 'blk-d', 'r'),
+    ]);
+    mockDbRead.appListing.findMany.mockResolvedValue([listingRow('l-d', 'blk-d', 'approved', 'r')]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems).toEqual([]);
+  });
+
+  it('a removed listing is not flagged — it is not in the store at all', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      requestRow('req-x', 'blk-x', 'g'),
+    ]);
+    mockDbRead.appListing.findMany.mockResolvedValue([listingRow('l-x', 'blk-x', 'removed', 'r')]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems).toEqual([]);
+  });
+});
+
+describe('listMyPublishRequests — review holds never reach the developer', () => {
+  it('a request with an open hold returns no hold reason, label or count', async () => {
+    const holdRow = {
+      id: 7,
+      slug: 'held-app',
+      placedByLabel: 'code-check-label',
+      reason: 'security check still running',
+      clearedReason: 'override reason text',
+      // The count query reads `n`; a real value is what lets a leaked count show up below.
+      n: 2,
+    };
+    for (const c of [dbMock.dbRead, dbMock.dbWrite])
+      c.$queryRaw.mockImplementation((async (strings: unknown) =>
+        Array.isArray(strings) && strings.join('?').includes('app_publish_request_holds')
+          ? [holdRow]
+          : []) as never);
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'req-held',
+        appBlockId: null,
+        slug: 'held-app',
+        version: '1.0.0',
+        status: 'pending',
+        submittedAt: new Date('2026-01-01'),
+        reviewedAt: null,
+        rejectionReason: null,
+        approvalNotes: null,
+        deployState: null,
+        deployDetail: null,
+        deployUpdatedAt: null,
+        fileSummary: null,
+        manifestDiffSummary: null,
+        appBlock: null,
       },
     ]);
 
     const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const body = JSON.stringify(await caller.listMyPublishRequests());
+
+    expect(body).toContain('req-held');
+    for (const secret of [
+      'code-check-label',
+      'security check still running',
+      'override reason text',
+    ])
+      expect(body).not.toContain(secret);
+    expect(body).not.toMatch(/hold/i);
+    // Under any key: no row carries the open-hold count.
+    for (const row of JSON.parse(body) as Record<string, unknown>[])
+      expect(Object.values(row)).not.toContain(2);
+  });
+});
+
+/**
+ * A STAFF SUBMIT ON THE OWNER'S BEHALF (`fileSummary.onBehalf`) is submitted by the moderator,
+ * so the submitter-keyed read alone never lists it for the owner. A second read lists it for the
+ * app's owner, gated on the app's current owner AND the recorded owner (in the query, and again
+ * on the rows), and labels it `staffSubmission`.
+ */
+describe('listMyPublishRequests — staff submissions on the owner’s behalf', () => {
+  const UPDATE = 'apu_01JABCDEFGHJKMNPQRSTVWXYZ0';
+  const onBehalf = (ownerUserId: number) => ({
+    files: [],
+    added: [],
+    removed: [],
+    changed: [],
+    onBehalf: {
+      platformUpdateId: UPDATE,
+      staffUserId: 8001,
+      staffUsername: 'mod-ana',
+      ownerUserId,
+      ownerUsername: 'owner',
+    },
+  });
+  const row = (id: string, submittedAt: string, fileSummary: unknown) => ({
+    id,
+    appBlockId: 'block-a',
+    slug: 'garden',
+    version: '1.0.0',
+    status: 'pending',
+    submittedAt: new Date(submittedAt),
+    reviewedAt: null,
+    rejectionReason: null,
+    approvalNotes: null,
+    deployState: null,
+    deployDetail: null,
+    deployUpdatedAt: null,
+    fileSummary,
+    manifestDiffSummary: null,
+    appBlock: { id: 'block-a', manifest: PAGE_MANIFEST, _count: { userSubscriptions: 0 } },
+  });
+
+  beforeEach(() => {
+    // The caller owns block-a.
+    mockDbRead.appBlock.findMany.mockResolvedValue([{ id: 'block-a' }]);
+  });
+
+  it('a caller who owns no app is listed only their own submissions, with no on-behalf read', async () => {
+    mockDbRead.appBlock.findMany.mockResolvedValue([]);
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      row('req-own', '2026-01-01', null),
+    ]);
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
     const rows = await caller.listMyPublishRequests();
-    expect(taglineLabelOf(rows[0])).toBe(MANIFEST_TAGLINE);
+
+    expect(rows.map((r) => r.id)).toEqual(['req-own']);
+    expect(mockDbRead.appBlockPublishRequest.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists the owner’s own and the staff submission, newest first, labelling only the staff one', async () => {
+    mockDbRead.appBlockPublishRequest.findMany
+      .mockResolvedValueOnce([row('req-own', '2026-01-01', null)])
+      .mockResolvedValueOnce([row('req-staff', '2026-02-01', onBehalf(7))]);
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows.map((r) => [r.id, r.staffSubmission])).toEqual([
+      // Never the staff member's username: the owner reads it as from CivitaiOfficial.
+      ['req-staff', { platformUpdateId: UPDATE }],
+      ['req-own', null],
+    ]);
+  });
+
+  it('🔴 drops a returned row that is not an on-behalf submit for THIS caller, and never double-lists', async () => {
+    mockDbRead.appBlockPublishRequest.findMany
+      .mockResolvedValueOnce([row('req-own', '2026-01-01', null)])
+      .mockResolvedValueOnce([
+        // Someone else's on-behalf request, an ordinary collaborator submit, and a repeat.
+        row('req-other-owner', '2026-03-01', onBehalf(999)),
+        row('req-collab', '2026-03-02', { files: [], added: [], removed: [], changed: [] }),
+        row('req-own', '2026-01-01', onBehalf(7)),
+        // Records this caller as owner, but on an app they do not own (now).
+        { ...row('req-other-app', '2026-03-03', onBehalf(7)), appBlockId: 'block-z' },
+      ]);
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows.map((r) => r.id)).toEqual(['req-own']);
+    expect(rows[0]!.staffSubmission).toBeNull();
   });
 });

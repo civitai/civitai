@@ -1,3 +1,5 @@
+import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
+import { REMIX_STATUSES } from '~/shared/remix-apps/row.schema';
 import { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -11,8 +13,14 @@ import {
   validateBlockCheckpoint,
 } from '~/server/services/blocks/checkpoint.service';
 import { validateBlockSettings } from '~/server/services/blocks/settings-validator.service';
-import { clampTunnelDeclaredScopes } from '~/server/services/blocks/dev-scoped-mint.service';
+import {
+  clampTunnelDeclaredScopes,
+  parseBuzzBudgetPerGen,
+  parseManifestBuzzBudget,
+  withoutSpendScope,
+} from '~/server/services/blocks/dev-scoped-mint.service';
 import { newBlockInstanceId, newBlockUserSubscriptionId } from '~/server/utils/app-block-ids';
+import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -43,9 +51,17 @@ import {
   toPublicBlockManifest,
   toPublicScreenshots,
 } from '~/server/schema/blocks/subscription.schema';
-import { isLaunchSlot, PAGE_SLOT_ID } from '~/shared/constants/slot-registry';
+import {
+  hasInstallSlot,
+  isLaunchSlot,
+  PAGE_SLOT_ID,
+  type InstallSlotManifest,
+} from '~/shared/constants/slot-registry';
 import { effectiveBlockScopes } from '~/shared/constants/block-effective-scopes';
-import { isMatureContentRating } from '~/server/utils/server-domain';
+import {
+  matureRatingAllowed,
+  matureRatingsAllowed,
+} from '~/server/services/blocks/app-listing-store-gate';
 
 const CACHE_TTL_SECONDS = 60;
 export const MAX_BLOCKS_PER_SLOT = 3;
@@ -207,6 +223,13 @@ interface ListForModelOpts {
    * a mature app must clear BOTH the model's nsfw ladder AND the host gate.
    */
   redCapable?: boolean;
+  /**
+   * The viewer's browsing level. On a red-capable host an r/x app also needs that rating in it
+   * (the store's one rule, `matureRatingAllowed`), or the block is omitted — applied after the
+   * cache read like the host gate, so the shared cache stays viewer-agnostic. Missing reads as
+   * PG (fail-closed: no r/x).
+   */
+  viewerBrowsingLevel?: number | null;
 }
 
 // Ordered ratings for ladder comparisons. Each rating implies "and below."
@@ -289,7 +312,7 @@ export interface ResolvedBlockInstance {
     status: string;
     manifest: Record<string, unknown>;
     approvedScopes: string[];
-    app: { allowedScopes: number } | null;
+    app: { allowedScopes: bigint } | null;
     // DEPLOY-GATE: NULL ⇔ this app has NEVER successfully deployed its
     // `<slug>.<APPS_DOMAIN>` origin (set to now() ONLY on a successful apply in
     // build-callback.ts; left UNCHANGED on build failure/timeout AND while a
@@ -376,7 +399,98 @@ export interface PageBlockSsr {
    *  exists, so a declaration over an empty `#root` reaches production. A
    *  platform-build check is planned (talos-infra). */
   bootSkeleton: boolean;
+  /** `app_blocks.current_version_sha`: the current approved version's commit sha, or
+   *  NULL (never approved through the git pipeline). The run host frames
+   *  `<iframeSrc>v/<sha>/` with it when the viewer's `appBlocksVersionedFramePath` flag
+   *  is on (`~/components/AppBlocks/versionedFrameSrc`). Not a secret: it is the path
+   *  segment the frame loads. */
+  currentVersionSha: string | null;
 }
+
+/**
+ * PRIVATE RUN — the NON-APPROVED page block shape both private-run callers consume.
+ *
+ * 🔴 IT IS THE UNION OF TWO EXISTING SHAPES, AND EVERY FIELD ADDED OVER
+ * `OwnedNonApprovedPageBlockResolution` IS THERE FOR A NAMED GATE. That shape backs
+ * the dev tunnel, which serves the author's LOCAL code from a tunnel host; a private
+ * run serves the app's DEPLOYED bundle at its real origin, so it needs the fields the
+ * public SSR path uses to decide whether that bundle may be shown at all:
+ *
+ *   - `currentVersionDeployedAt` — the deploy gate. `resolveOwnedNonApprovedPageBlock`
+ *     does not even `select` this column, which is correct there (local code needs no
+ *     deployment) and a hole for any deployed-artifact path. A never-deployed app
+ *     would otherwise mint a token for an origin with no Deployment behind it.
+ *   - `contentRating` — the maturity ceiling (`ratingAllowedOnHost`).
+ *   - `trustTier` — the iframe sandbox. 🔴 THE COLUMN, never `manifest.trustTier`,
+ *     which is publisher-self-declared (the C1 self-escalation class).
+ *   - `ownerUserId` — the publisher-ban check. Ban revocation markers are TIME-BOXED
+ *     (they expire after `MAX_BLOCK_TOKEN_LIFETIME_SECONDS`), so after that window the
+ *     mint is the only remaining gate and it needs the owner's `bannedAt`.
+ *   - `listingStatus` — audit only, so the mint's forensic line records the state the
+ *     decision was taken against. NOT a gate: a delist and an owner self-unpublish are
+ *     indistinguishable at the row level, and both must stay privately runnable.
+ *
+ * It also carries the public SSR projection (`iframeSrc`, `sandbox`, `name`,
+ * `pageTitle`, `scopes`, `bootSkeleton`) so the private route renders through the same
+ * `PageBlockHost` as production rather than a second, divergent projection.
+ */
+export interface PrivateRunPageBlockResolution {
+  appBlockId: string;
+  blockId: string;
+  appId: string;
+  status: string;
+  /** The moderator-reviewed scope snapshot. The ONLY legitimate scope source here. */
+  approvedScopes: string[];
+  manifest: Record<string, unknown>;
+  iframeSrc: string;
+  sandbox: string;
+  trustTier: 'unverified' | 'verified' | 'internal';
+  name: string;
+  pageTitle: string;
+  scopes: string[];
+  contentRating: string | null;
+  bootSkeleton: boolean;
+  currentVersionDeployedAt: Date | null;
+  /** `app_blocks.current_version_sha`: the current approved version's commit sha, or
+   *  NULL. For a non-approved app it is the LAST APPROVED version, the bundle a private run serves. The run host frames
+   *  `<iframeSrc>v/<sha>/` with it when the viewer's `appBlocksVersionedFramePath` flag
+   *  is on (`~/components/AppBlocks/versionedFrameSrc`). Not a secret: it is the path
+   *  segment the frame loads. */
+  currentVersionSha: string | null;
+  ownerUserId: number | null;
+  listingStatus: string | null;
+}
+
+/**
+ * What `resolvePrivateRunPageBlock` answers.
+ *
+ * 🔴 A DISCRIMINATED REFUSAL, NOT THE BARE `null` EVERY SIBLING RESOLVER RETURNS, AND
+ * THE DIVERGENCE IS DELIBERATE. `resolveOwnedNonApprovedPageBlock` collapses "no such
+ * app", "approved app" and "not a page app" into one `null` and pushes the
+ * `status != 'approved'` test into its WHERE clause. That is right for the dev tunnel,
+ * which never has to explain itself. It is wrong here for two reasons:
+ *
+ *   1. A WHERE clause CANNOT BE WATCHED TO FAIL. The property "an APPROVED app never
+ *      resolves through the private branch" is the single most important thing this
+ *      resolver guarantees — it is what keeps the private surface from shadowing the
+ *      public one — and as a query predicate it is invisible: remove it and an
+ *      approved app returns a row that is indistinguishable from a suspended one to
+ *      every test downstream. As the named `'approved'` branch below it is a guard a
+ *      mutation can break and a test can watch go red, by its OWN reason.
+ *   2. The private-run mint's forensic audit line records WHY a request was refused,
+ *      and one `null` for three causes makes that line useless for the one question
+ *      it exists to answer.
+ *
+ * 🔴 THE REFUSAL REASON MUST NEVER REACH AN HTTP RESPONSE. Both callers map every
+ * refusal onto their OWN pre-existing bare 404 (`{ notFound: true }` for SSR,
+ * `'continue'` → `404 {"error":"Page app not found"}` for the mint). The moment a
+ * reason becomes a status code or a body, this becomes the existence oracle the whole
+ * design is built to avoid: "approved" vs "no-app" tells an unauthenticated prober
+ * whether a given slug exists.
+ */
+export type PrivateRunPageBlockResult =
+  | { ok: true; block: PrivateRunPageBlockResolution }
+  | { ok: false; reason: 'no-app' | 'approved' | 'not-a-page' };
 
 /**
  * APP DEV TUNNEL — the caller's OWN app resolved for the `/apps/dev/<blockId>`
@@ -411,6 +525,11 @@ export interface DevPageBlockResolution {
   ephemeralSource?: 'pending' | 'brand-new';
   /** The manifest's `auth`; the CLI-declared local value wins over it in the tunnel. */
   auth?: 'block-token' | 'oauth';
+  /** For an `ephemeral` resolution only: the app's declared `page.buzzBudgetPerGen`, from
+   *  the SAME source as `scopes` — the caller's own pending manifest (pending), or the
+   *  dev-tunnel session's `declaredBuzzBudget` (brand-new). A positive integer or
+   *  undefined; NOT clamped here (`resolveDevBuzzBudget` clamps it at the mint). */
+  manifestBuzzBudget?: number;
 }
 
 function manifestAuth(manifest: { auth?: unknown }): 'block-token' | 'oauth' | undefined {
@@ -510,19 +629,6 @@ function manifestTargetsSlot(manifest: unknown, slotId: string): boolean {
     const cand = (t as { slotId?: unknown }).slotId;
     return typeof cand === 'string' && cand === slotId;
   });
-}
-
-/**
- * W10 — does the manifest declare a full-page surface? A page app carries a
- * `page: { path, title, icon? }` object (validated at registration time). Used
- * to gate the page-mint + SSR resolve so a region/model-only app can't be
- * opened as a full page.
- */
-function manifestDeclaresPage(manifest: unknown): boolean {
-  const m = (manifest ?? {}) as { page?: unknown };
-  if (!m.page || typeof m.page !== 'object') return false;
-  const page = m.page as { path?: unknown };
-  return typeof page.path === 'string' && page.path.length > 0;
 }
 
 /**
@@ -629,8 +735,10 @@ export class BlockRegistry {
     // request is not on a red-capable host. The record carries `manifest.
     // contentRating` (projected below), so this works identically on a cache hit
     // and on a fresh DB read. Fail-closed: !redCapable hides mature apps.
+    // …and on a red-capable host, an r/x app the viewer's browsing level excludes is dropped too.
+    const mature = matureRatingsAllowed(redCapable, opts.viewerBrowsingLevel);
     const passesHostMaturity = (r: BlockInstallRecord): boolean =>
-      redCapable || !isMatureContentRating(r.manifest?.contentRating ?? null);
+      matureRatingAllowed(r.manifest?.contentRating ?? null, mature);
     // v1: disable the shared (modelId, slotId) cache layer whenever a
     // viewer is attached, since viewer_personal subscriptions make the
     // result per-viewer. The 60s cache for anon viewers and authed
@@ -1290,8 +1398,11 @@ export class BlockRegistry {
     // NOTE: this resolver path is read-only re-derivation for attribution. The
     // TOKEN MINT page path (block-tokens/index.ts) deliberately does NOT route
     // through here — it builds its own `resolved` from resolvePageBlock with
-    // the page-specific budget/scope gates. Both call resolvePageBlock, so they
-    // agree on which page apps exist.
+    // the page-specific budget/scope gates and the listing-level run gate
+    // (`pageAppRunVisibleTo`). Both call resolvePageBlock, so they agree on which
+    // APPROVED page apps exist — but only the mint's page branch decides who may
+    // RUN one, which is why the mint's model branch refuses a `page_` id rather
+    // than resolving it here. Do not use this branch to authorise a run.
     if (blockInstanceId.startsWith('page_')) {
       const appBlockId = blockInstanceId.slice('page_'.length);
       if (!appBlockId) return null;
@@ -1855,6 +1966,8 @@ export class BlockRegistry {
         // NSFW-APP-RED-ONLY: authoritative content rating (set on approve). The
         // SSR run-page gate uses it to 404 a mature page app off a red host.
         contentRating: true,
+        // The versioned frame path (`PageBlockSsr.currentVersionSha`).
+        currentVersionSha: true,
       },
     });
     if (!ab) return null;
@@ -1875,7 +1988,8 @@ export class BlockRegistry {
     // #3/#6: surface the page's declared scopes so the host can compute the
     // ACTUAL granted scope set (declared − missing) for BLOCK_INIT, mirroring
     // IframeHost. Money/spend scopes are rejected at mint for a page, so this is
-    // effectively the consent-exempt ambient set (apps:storage:*) once approved.
+    // effectively the consent-exempt ambient set (the exempt storage scopes) once approved;
+    // `apps:storage:publish` is consent-gated, so the host subtracts it while ungranted.
     const declaredScopes = Array.isArray((manifest as { scopes?: unknown }).scopes)
       ? (manifest as { scopes: unknown[] }).scopes.filter((s): s is string => typeof s === 'string')
       : [];
@@ -1899,6 +2013,126 @@ export class BlockRegistry {
       // NSFW-APP-RED-ONLY: NULL-safe (column is non-null on approve, but defend
       // against a pre-feature / partial row → treated as SFW by the gate).
       contentRating: typeof ab.contentRating === 'string' ? ab.contentRating : null,
+      currentVersionSha: ab.currentVersionSha ?? null,
+    };
+  }
+
+  /**
+   * PRIVATE RUN — resolve a NON-APPROVED page app by slug OR appBlockId, for the
+   * private-run surface (the `/apps/run/<slug>` fallback + the PHASE 3 page-token mint).
+   *
+   * 🔴 THIS RESOLVER TAKES NO ACCESS DECISION AND MUST NEVER BE CALLED DIRECTLY BY A
+   * ROUTE. It answers only "is there a non-approved page app here, and what does the
+   * private surface need to know about it". WHO may see it is
+   * `resolvePrivateRunAccess` (`blocks/private-run-access.service.ts`), the ONE
+   * predicate both callers share. Calling this without that predicate is a status
+   * bypass with no role check — the exact shape the shared predicate exists to make
+   * impossible.
+   *
+   * THE THREE REFUSALS, IN ORDER, EACH A NAMED BRANCH RATHER THAN A QUERY PREDICATE
+   * (see `PrivateRunPageBlockResult` for why they are not one bare `null`):
+   *   1. `no-app` — nothing by that key.
+   *   2. `approved` — an APPROVED app must NEVER resolve through the private branch.
+   *      The public path owns that case (`resolvePageBlockBySlug` / `resolvePageBlock`),
+   *      and the private path being a no-op for it is what stops the two surfaces
+   *      disagreeing. Tested post-query, mirroring `resolvePageBlock`'s own
+   *      `if (!ab || ab.status !== 'approved')` shape rather than
+   *      `resolveOwnedNonApprovedPageBlock`'s in-query `status: { not: 'approved' }`.
+   *   3. `not-a-page` — no `page` block in the manifest, so no full-page surface.
+   *
+   * 🔴 OWNERSHIP IS DELIBERATELY *NOT* IN THIS QUERY, unlike
+   * `resolveOwnedNonApprovedPageBlock`. That resolver bakes `app: { userId }` in
+   * because the dev tunnel is owner-only. A private run admits three audiences
+   * (owner, accepted editor, moderator), and a moderator is not the owner — so
+   * baking ownership here would refuse exactly the audience the feature exists for.
+   * The role resolve moves OUT to the shared predicate, which calls the real
+   * `resolveAppAccess`. That is the one structural difference between the two
+   * resolvers, and it is why this one must not be reached without the predicate.
+   *
+   * POOL DEFAULT IS `dbWrite`, matching `resolvePageBlock` /
+   * `resolveOwnedNonApprovedPageBlock` and NOT `resolveDevPageBlockForAuthor` (which
+   * defaults `dbRead` — do not copy that spelling here). The mint reads the primary
+   * throughout so a freshly-suspended or freshly-relisted block cannot be resolved
+   * through a replication-lag window in either direction.
+   *
+   * An empty key answers `no-app` without touching the database.
+   */
+  static async resolvePrivateRunPageBlock(
+    by: { slug: string } | { appBlockId: string },
+    opts?: { db?: 'read' | 'write' }
+  ): Promise<PrivateRunPageBlockResult> {
+    const key = 'slug' in by ? by.slug : by.appBlockId;
+    if (!key) return { ok: false, reason: 'no-app' };
+    const db = opts?.db === 'read' ? dbRead : dbWrite;
+    const ab = await db.appBlock.findFirst({
+      where: 'slug' in by ? { blockId: by.slug } : { id: by.appBlockId },
+      select: {
+        id: true,
+        blockId: true,
+        appId: true,
+        status: true,
+        manifest: true,
+        approvedScopes: true,
+        trustTier: true,
+        contentRating: true,
+        currentVersionDeployedAt: true,
+        // The versioned frame path (`PrivateRunPageBlockResolution.currentVersionSha`).
+        currentVersionSha: true,
+        // The publisher-ban input. `app` is the OauthClient; `userId` on it is the
+        // canonical owner — the same value `resolveAppAccess` derives.
+        app: { select: { userId: true } },
+        // Audit only; never a gate. See the interface docblock.
+        appListing: { select: { status: true } },
+      },
+    });
+    if (!ab) return { ok: false, reason: 'no-app' };
+    // 🔴 THE PUBLIC/PRIVATE SPLIT. An approved app is the PUBLIC path's business; it
+    // must never resolve here, or the private surface becomes a second way to reach an
+    // app that is already reachable, with a different gate order.
+    if (ab.status === 'approved') return { ok: false, reason: 'approved' };
+    const manifest = (ab.manifest ?? {}) as Record<string, unknown>;
+    if (!manifestDeclaresPage(manifest)) return { ok: false, reason: 'not-a-page' };
+    const iframe = (manifest.iframe ?? {}) as { src?: unknown };
+    const iframeSrc = typeof iframe.src === 'string' ? iframe.src : '';
+    // Extracted independently of `src`, for the reason given in
+    // `resolvePageBlockBySlug`: sandbox presence has nothing to do with src's type.
+    const sandbox =
+      typeof iframe === 'object' && iframe !== null
+        ? (iframe as { sandbox?: unknown }).sandbox
+        : '';
+    const page = (manifest.page ?? {}) as { title?: unknown };
+    const name = typeof manifest.name === 'string' ? manifest.name : ab.blockId;
+    const declaredScopes = Array.isArray((manifest as { scopes?: unknown }).scopes)
+      ? (manifest as { scopes: unknown[] }).scopes.filter((s): s is string => typeof s === 'string')
+      : [];
+    return {
+      ok: true,
+      block: {
+        appBlockId: ab.id,
+        blockId: ab.blockId,
+        appId: ab.appId,
+        status: ab.status,
+        approvedScopes: ab.approvedScopes ?? [],
+        manifest,
+        iframeSrc,
+        sandbox: typeof sandbox === 'string' ? sandbox : '',
+        // The COLUMN, never `manifest.trustTier` (C1 self-escalation).
+        trustTier:
+          ab.trustTier === 'verified' || ab.trustTier === 'internal'
+            ? (ab.trustTier as 'verified' | 'internal')
+            : 'unverified',
+        name,
+        pageTitle: typeof page.title === 'string' ? page.title : name,
+        scopes: declaredScopes,
+        contentRating: typeof ab.contentRating === 'string' ? ab.contentRating : null,
+        // STRICT `=== true`: publisher JSON must not flip a host behaviour with a
+        // truthy-but-not-boolean value.
+        bootSkeleton: (manifest as { bootSkeleton?: unknown }).bootSkeleton === true,
+        currentVersionDeployedAt: ab.currentVersionDeployedAt ?? null,
+        currentVersionSha: ab.currentVersionSha ?? null,
+        ownerUserId: ab.app?.userId ?? null,
+        listingStatus: ab.appListing?.status ?? null,
+      },
     };
   }
 
@@ -1936,6 +2170,10 @@ export class BlockRegistry {
        *  CLI at tunnel start). Ignored for the pending (own submission → server-read
        *  manifest) and owned-approved paths. Absent → brand-new resolves read-only. */
       sessionGrantedScopes?: string[];
+      /** BRAND-NEW budget source, beside `sessionGrantedScopes`: the session's
+       *  `declaredBuzzBudget` (the local manifest's `page.buzzBudgetPerGen`). Ignored
+       *  for pending (its own manifest is read) and owned apps. */
+      sessionDeclaredBuzzBudget?: number;
       /** Whether the dedicated `app-blocks-dev-tunnel-unsubmitted-spend` flag is ON
        *  for the caller. When false, the BRAND-NEW branch strips `ai:write:budgeted`
        *  (renders read-only). Fail-closed default (false). No effect on pending. */
@@ -1965,6 +2203,7 @@ export class BlockRegistry {
     if (!ab)
       return this.resolveEphemeralDevPageBlock(blockId, userId, db, {
         sessionGrantedScopes: opts?.sessionGrantedScopes,
+        sessionDeclaredBuzzBudget: opts?.sessionDeclaredBuzzBudget,
         unsubmittedSpendAllowed: opts?.unsubmittedSpendAllowed,
       });
     const manifest = (ab.manifest ?? {}) as Record<string, unknown>;
@@ -2052,7 +2291,11 @@ export class BlockRegistry {
     blockId: string,
     userId: number,
     db: typeof dbRead | typeof dbWrite,
-    opts?: { sessionGrantedScopes?: string[]; unsubmittedSpendAllowed?: boolean }
+    opts?: {
+      sessionGrantedScopes?: string[];
+      sessionDeclaredBuzzBudget?: number;
+      unsubmittedSpendAllowed?: boolean;
+    }
   ): Promise<DevPageBlockResolution | null> {
     // Guard (C): reject a non-CANONICAL slug BEFORE any DB read (same bare null,
     // no oracle). Canonical = the exact constraint submit enforces on
@@ -2108,24 +2351,31 @@ export class BlockRegistry {
     // to fetch.
     let ephemeralBootSkeleton = false;
     let ephemeralAuth: 'block-token' | 'oauth' | undefined;
+    // The declared per-generation budget, from the SAME source as the scopes, so the
+    // dev token's default budget is the app's own declaration on every ephemeral path
+    // (the approved, owned and private-run mints already read it from their manifest).
+    let manifestBuzzBudget: number | undefined;
     const ephemeralSource: 'pending' | 'brand-new' = pending ? 'pending' : 'brand-new';
     if (pending) {
       const pendingManifest = (pending.manifest ?? {}) as {
         scopes?: unknown;
         bootSkeleton?: unknown;
         auth?: unknown;
+        page?: unknown;
       };
       // Same strict `=== true` as every other read of this field.
       ephemeralBootSkeleton = pendingManifest.bootSkeleton === true;
       ephemeralAuth = manifestAuth(pendingManifest);
+      manifestBuzzBudget = parseManifestBuzzBudget(pendingManifest.page);
       const declared = Array.isArray(pendingManifest.scopes)
         ? pendingManifest.scopes.filter((s): s is string => typeof s === 'string')
         : [];
       ephemeralScopes = clampTunnelDeclaredScopes(declared);
     } else {
       ephemeralScopes = clampTunnelDeclaredScopes(opts?.sessionGrantedScopes ?? []);
+      manifestBuzzBudget = parseBuzzBudgetPerGen(opts?.sessionDeclaredBuzzBudget);
       if (!opts?.unsubmittedSpendAllowed) {
-        ephemeralScopes = ephemeralScopes.filter((s) => s !== 'ai:write:budgeted');
+        ephemeralScopes = withoutSpendScope(ephemeralScopes);
       }
     }
     // ALLOWED — truly-unclaimed slug, or the caller owns the pending request.
@@ -2156,6 +2406,7 @@ export class BlockRegistry {
       scopes: ephemeralScopes,
       ephemeralSource,
       auth: ephemeralAuth,
+      manifestBuzzBudget,
       // SFW default — no reviewed content rating exists pre-submit.
       contentRating: null,
     };
@@ -2838,6 +3089,20 @@ export class BlockRegistry {
     if (block.status !== 'approved') {
       throw throwBadRequestError('App block is not approved') as never;
     }
+    // INSTALL-SLOT GATE. A blanket row only takes effect through slot rendering
+    // (`listForModel`, `resolveBlockInstance`), and both require the manifest to target
+    // the slot (`manifest @> {"targets":[{"slotId": <model slot>}]}` /
+    // `manifestTargetsSlot`). An app with no non-page target (a page-only app,
+    // stateless by decision) can never match, so a row written for it renders nowhere,
+    // and the card/detail page offer no Install/Manage for it. `hasInstallSlot` is the
+    // same shared predicate those surfaces use, so "can install" and "may hold a
+    // subscription row" cannot disagree. Applies to every caller, moderators included.
+    // It admits ANY non-empty, non-page slot id, registered or not; manifest validation
+    // now refuses unknown ids, but an app approved before that validation existed can
+    // still carry one, and this check does not catch it.
+    if (!hasInstallSlot(block.manifest as InstallSlotManifest | null)) {
+      throw throwBadRequestError('This app has no install slot to subscribe to') as never;
+    }
     // Empty arrays normalised to an empty TEXT[] in Postgres — the SQL
     // `array_length(... , 1) IS NULL` predicate treats that as "no filter."
     const targetModelTypes = opts.targetModelTypes ?? [];
@@ -3216,7 +3481,10 @@ export class BlockRegistry {
     // false, a mature (r/x) app resolves to null → the router surfaces the SAME
     // NOT_FOUND as a missing app, so a mature app's DETAIL can't be read off
     // .red (mirrors the run-page SSR 404). Defaults false (fail-closed).
-    redCapable = false
+    redCapable = false,
+    // The viewer's browsing level: on a red-capable host an r/x app also needs that rating in
+    // it, or this resolves to null (no details). Missing reads as PG (fail-closed).
+    browsingLevel: number | null | undefined = undefined
   ): Promise<PublicAppDetail | null> {
     type Row = {
       id: string;
@@ -3250,7 +3518,7 @@ export class BlockRegistry {
         oc.name AS app_name,
         u.id AS owner_user_id,
         u.username AS owner_username,
-        u.image AS owner_image,
+        ${Prisma.raw(fallbackUserImageColumn)} AS owner_image,
         ab.manifest,
         ab.status,
         ab.content_rating,
@@ -3289,7 +3557,11 @@ export class BlockRegistry {
     // NSFW-APP-RED-ONLY (non-red host): a mature (r/x) app is indistinguishable
     // from a missing one off .red — return null → NOT_FOUND. Uses the
     // authoritative content_rating column (set on approve), not the manifest.
-    if (!redCapable && isMatureContentRating(row.content_rating)) return null;
+    // …and on a red-capable host an r/x app the viewer's browsing level excludes is null too —
+    // the store's one rule (`matureRatingAllowed`).
+    if (!matureRatingAllowed(row.content_rating, matureRatingsAllowed(redCapable, browsingLevel))) {
+      return null;
+    }
     return {
       id: row.id,
       blockId: row.block_id,
@@ -3489,6 +3761,9 @@ export class BlockRegistry {
       select: { id: true, status: true },
     });
     if (!existing) throwNotFoundError('App block not found');
+    // A remix app's `featuredOrder` is its menu place, edited at /moderator/remix-apps.
+    if (REMIX_STATUSES.includes(existing!.status))
+      throwBadRequestError('A remix app is edited on the remix apps page.');
 
     // Approved-only featuring: refuse to feature anything not approved (it would
     // otherwise appear in the anon-capable featured rail).
@@ -3618,9 +3893,11 @@ export class BlockRegistry {
 
     const existing = await dbWrite.appBlock.findUnique({
       where: { id: appBlockId },
-      select: { id: true },
+      select: { id: true, status: true },
     });
     if (!existing) throwNotFoundError('App block not found');
+    if (REMIX_STATUSES.includes(existing!.status))
+      throwBadRequestError('A remix app has no App Blocks spend caps.');
 
     // Build the patch from ONLY the provided fields. Override values are
     // normalised with the exact read-side rules (positive int, floored,

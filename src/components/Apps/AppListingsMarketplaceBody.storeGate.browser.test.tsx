@@ -45,6 +45,7 @@ function makeCard(id: string, name: string): ListingCard {
     recommend: { recommendedCount: 0, notRecommendedCount: 0, recommendPct: null },
     reviewCount: 0,
     openCount: 0,
+    restrictedAudience: null,
     kindData: {
       kind: 'onsite',
       appBlockId: `blk-${id}`,
@@ -61,7 +62,6 @@ const mocks = vi.hoisted(() => ({
   enabledSeen: [] as unknown[],
 }));
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 // 🔴 THE WHOLESALE FACTORY MUST NAME **BOTH** FLAG HOOKS.
 // It replaces the module outright, so a named import in the file's module graph that
 // the factory omits makes the whole file fail to IMPORT — reported as
@@ -80,7 +80,6 @@ vi.mock('~/providers/FeatureFlagsProvider', () => ({
   useFeatureFlags: () => mocks.flags,
   useOptionalFeatureFlags: () => mocks.flags,
 }));
-vi.mock('~/providers/IsClientProvider', () => ({ useIsClient: () => true }));
 // Spread the real module so newly added exports (e.g. useIsMobileDevice) keep resolving —
 // a hand-listed mock breaks COLLECTION the moment the app chrome imports a new name from it.
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({

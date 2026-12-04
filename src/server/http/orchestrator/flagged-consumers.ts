@@ -1,16 +1,15 @@
-import { env } from '~/env/server';
-
-const baseUrl = `${env.ORCHESTRATOR_ENDPOINT ?? ''}/v1/manager/consumers/flagged`;
-
-async function orchestratorFetch(path: string, opts?: RequestInit) {
-  const url = `${baseUrl}${path}`;
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
-  };
-  const response = await fetch(url, { ...opts, headers: { ...headers, ...opts?.headers } });
-  if (!response.ok) {
-    throw new Error(`Orchestrator fetch failed: ${response.status} ${response.statusText}`);
+export class FlaggedConsumerFetchError extends Error {
+  constructor(readonly status: number, statusText: string) {
+    super(`Orchestrator fetch failed: ${status} ${statusText}`);
   }
+}
+
+async function orchestratorFetch(
+  path: string,
+  opts?: Parameters<typeof systemOrchestratorFetch>[1]
+) {
+  const response = await systemOrchestratorFetch(`/v1/manager/consumers/flagged${path}`, opts);
+  if (!response.ok) throw new FlaggedConsumerFetchError(response.status, response.statusText);
   return response;
 }
 
@@ -30,6 +29,7 @@ export async function reviewConsumerStrikes(args: {
     method: 'POST',
     body: JSON.stringify({ moderatorId: args.moderatorId, notes: args.notes ?? '' }),
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(10_000),
   });
 }
 
@@ -53,3 +53,4 @@ export type ConsumerStikesGroup = {
   status: string;
   strikes: ConsumerStrike[];
 };
+import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';

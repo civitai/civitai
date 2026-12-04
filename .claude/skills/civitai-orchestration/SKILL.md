@@ -77,6 +77,14 @@ node civitai-client.js workflows --tag=user:12345
 node civitai-client.js workflows --tag=project:myproject --tag=type:image
 ```
 
+### Training Runs
+
+`user <id> --tag=...` queries the manager endpoint, where tag filters can run past 60s and time out. To find
+a training run, read its ID from the version's Training Data `ModelFile` instead:
+
+- v2 results (`trainingResults.version = 2`): `metadata->'trainingResults'->>'workflowId'`, then `workflow <id>`
+- older v1 results have no `workflowId`: `metadata->'trainingResults'->>'jobId'`, then `job <id>`
+
 ### By Metadata Search
 The `--query` option searches workflow metadata:
 ```bash
@@ -257,6 +265,8 @@ CIVITAI_API_TOKEN=your_bearer_token
 CIVITAI_API_URL=https://orchestration.civitai.com
 ```
 
+A trailing slash on `CIVITAI_API_URL` is stripped, so the app's `ORCHESTRATOR_ENDPOINT` value can be reused as-is.
+
 ## API Reference
 
 ### Workflow Query Parameters
@@ -285,7 +295,7 @@ The workflows endpoint supports these query parameters:
 
 ### Step Types (Recipes)
 
-Image/Video generation steps you might encounter:
+Generation steps you might encounter:
 - `textToImage` - Text to image generation
 - `imageGen` - General image generation
 - `videoGen` - Video generation
@@ -299,6 +309,8 @@ Image/Video generation steps you might encounter:
 - `preprocessVideo` - ControlNet preprocessor over a video (output is a `blob`, a VideoBlob)
 - `aceStepAudio` - Audio generation; blob is AudioBlob, or VideoBlob in cover-image mode
 - `miniMaxMusic3` - Music generation
+- `yuE2` - Music generation
+- `soniloAudioGen` - Music or sound-effect generation (`input.operation`)
 
 ## Examples
 

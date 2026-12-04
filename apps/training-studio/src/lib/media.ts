@@ -20,9 +20,19 @@ const KINDS: { ext: string; media: Media; mime: string }[] = [
   { ext: 'm4a', media: 'audio', mime: 'audio/mp4' },
 ];
 
+/** The extensions the orchestrator trains on; it refuses a dataset item of any other kind above. */
+const TRAINABLE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm', 'mp3', 'wav']);
+
+export const isTrainableExt = (ext: string) => TRAINABLE_EXTS.has(ext.toLowerCase());
+
 export function mediaOfExt(ext: string): Media | undefined {
   const lower = ext.toLowerCase();
   return KINDS.find((k) => k.ext === lower)?.media;
+}
+
+/** The accepted extensions for the given medias, in KINDS order — what the drop zone lists. */
+export function extsOfMedia(medias: readonly Media[]): string[] {
+  return KINDS.filter((k) => medias.includes(k.media)).map((k) => k.ext);
 }
 
 export function mimeOfExt(ext: string): string | undefined {

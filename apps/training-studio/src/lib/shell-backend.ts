@@ -1,41 +1,90 @@
+import type { TrainingQuote } from './orchestrator-core';
 // The SvelteKit shell's StudioBackend: every call is a relative fetch to this app's own /api routes
 // (the session-gated wrappers under src/routes/api/*). Flow code goes through $lib/host's backend()
 // seam and never fetches '/api/…' itself; the only other client modules that do are signals.ts
 // (the shell-only signals token) and trace.ts (its dev-only trace proxy).
-import type { AutoLabelResult, StudioBackend, TrainingRunPayload } from '$lib/backend';
-import type { GenerationItem, TrainingDetail, TrainingRow } from '$lib/data/trainingRows';
+import type {
+  AutoLabelResult,
+  EditGenerationItem,
+  EditImageOption,
+  StudioBackend,
+} from '$lib/backend';
+import type {
+  DatasetItem,
+  GenerationItem,
+  TrainingDetail,
+  TrainingRow,
+} from '$lib/data/trainingRows';
+import { parseServiceStatus } from '$lib/service-status-core';
+import type { ReadinessCheck, ReadinessProbe } from '$lib/upload-readiness';
+import { messageOf, studioServerCalls } from '$lib/studio-server-calls';
 import { UploadError, uploadProblem } from '$lib/upload';
+import { AUTO_LABEL_UNAVAILABLE_CODE, AutoLabelRefusedError } from '$lib/autolabel-errors';
 
-/** Pull `message` out of a SvelteKit error body, falling back to a status-tagged default. */
-async function messageOf(res: Response, fallback: string): Promise<string> {
-  try {
-    const body = (await res.json()) as { message?: string };
-    if (body.message) return body.message;
-  } catch {
-    // non-JSON body
-  }
-  return fallback;
+/** Why an auto-label submit failed. Our route answers 4xx only for a refusal made before any workflow
+ *  existed (its own, or the main app's gates, validation and limits), and its marked 503 when
+ *  auto-label is unavailable: those return the image's cap slot. Every other failure (a 502, a gateway
+ *  503) may have come after a workflow was created and stays counted. */
+async function autoLabelSubmitFailure(res: Response): Promise<Error> {
+  const fallback = `auto-label submit failed (${res.status})`;
+  const body = (await res.json().catch(() => null)) as { message?: string; code?: string } | null;
+  const refused =
+    (res.status >= 400 && res.status < 500) ||
+    (res.status === 503 && body?.code === AUTO_LABEL_UNAVAILABLE_CODE);
+  return refused ? new AutoLabelRefusedError(body?.message || fallback) : new Error(fallback);
+}
+
+/** GET `path` as JSON; a failure throws the route's message, else `fallback (status)`. */
+async function getFor<T>(path: string, fallback: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(path, { signal });
+  if (!res.ok) throw new Error(await messageOf(res, `${fallback} (${res.status})`));
+  return (await res.json()) as T;
+}
+
+async function quoteFrom(path: string): Promise<number | null> {
+  const res = await fetch(path);
+  if (!res.ok) return null;
+  return ((await res.json()) as { cost: number | null }).cost;
+}
+
+const READINESS_REQUEST_TIMEOUT_MS = 60_000;
+
+async function postReadiness<T>(body: unknown): Promise<T> {
+  const res = await fetch('/api/dataset-readiness', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    // A hung request would hold Start with no way out; failing releases it.
+    signal: AbortSignal.timeout(READINESS_REQUEST_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`Dataset readiness failed (${res.status})`);
+  return (await res.json()) as T;
 }
 
 export const shellBackend: StudioBackend = {
-  listTrainings: async () => {
-    const res = await fetch('/api/trainings');
-    if (!res.ok) throw new Error(await messageOf(res, `Failed to load trainings (${res.status})`));
-    return (await res.json()) as TrainingRow[];
-  },
+  ...studioServerCalls((path, init) => fetch(path, init)),
+
+  listTrainings: () => getFor<TrainingRow[]>('/api/trainings', 'Failed to load trainings'),
 
   // The /[id] page's own detail still comes from its server load (refresh() re-runs it); this seam
   // read serves RunDetail's ancestor-chain fetches (combined epochs).
-  getRunDetail: async (workflowId) => {
-    const res = await fetch(`/api/run-detail?id=${encodeURIComponent(workflowId)}`);
-    if (!res.ok) throw new Error(await messageOf(res, `Failed to load training (${res.status})`));
-    return (await res.json()) as TrainingDetail;
+  getRunDetail: (workflowId) =>
+    getFor<TrainingDetail>(
+      `/api/run-detail?id=${encodeURIComponent(workflowId)}`,
+      'Failed to load training'
+    ),
+
+  modelLive: async (modelId, modelVersionId) => {
+    const versionParam = modelVersionId ? `&versionId=${modelVersionId}` : '';
+    const res = await fetch(`/api/model-status?id=${modelId}${versionParam}`);
+    if (!res.ok) throw new Error(await messageOf(res, `Model check failed (${res.status})`));
+    return ((await res.json()) as { live: boolean }).live;
   },
 
   getRunDataset: async (workflowId) => {
     const res = await fetch(`/api/run-dataset?id=${encodeURIComponent(workflowId)}`);
     if (!res.ok) throw new Error("Couldn't load that dataset.");
-    return (await res.json()) as { air: string; caption: string }[];
+    return (await res.json()) as DatasetItem[];
   },
 
   datasetBlob: async (air, workflowId) => {
@@ -45,7 +94,7 @@ export const shellBackend: StudioBackend = {
       )}`
     );
     if (!res.ok) throw new Error(await messageOf(res, `Dataset image unavailable (${res.status})`));
-    return res.blob();
+    return { blob: await res.blob(), nsfwLevel: res.headers.get('x-nsfw-level') ?? undefined };
   },
 
   listGenerations: async (media) => {
@@ -73,7 +122,7 @@ export const shellBackend: StudioBackend = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ mode, media, items }),
     });
-    if (!res.ok) throw new Error(`auto-label submit failed (${res.status})`);
+    if (!res.ok) throw await autoLabelSubmitFailure(res);
     return (await res.json()) as { workflowId: string };
   },
 
@@ -83,16 +132,35 @@ export const shellBackend: StudioBackend = {
     return (await res.json()) as { done: boolean; results: AutoLabelResult[] };
   },
 
-  submitTraining: async (runs: TrainingRunPayload[]) => {
-    const res = await fetch('/api/train', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ runs }),
-    });
-    if (!res.ok) throw new Error(await messageOf(res, `Training could not start (${res.status})`));
-    const { workflowIds } = (await res.json()) as { workflowIds: string[] };
-    return workflowIds;
-  },
+  datasetReadiness: (blobIds) => postReadiness<ReadinessProbe>({ blobIds }),
+  datasetReadyToTrain: (run) => postReadiness<ReadinessCheck>({ run }),
+
+  listEditGenerations: async () =>
+    (
+      await getFor<{ items: EditGenerationItem[] }>(
+        '/api/generations?media=image&kind=edit',
+        'Failed to load your edits'
+      )
+    ).items,
+
+  editImageQuote: (imageUrl) =>
+    quoteFrom(`/api/edit-image?imageUrl=${encodeURIComponent(imageUrl)}`),
+
+  editImagePoll: (workflowId, signal) =>
+    getFor<{ done: boolean; options: EditImageOption[] }>(
+      `/api/edit-image/${encodeURIComponent(workflowId)}`,
+      'Image progress unavailable',
+      signal
+    ),
+
+  suggestQuote: () => quoteFrom('/api/suggest-instruction'),
+
+  suggestPoll: (workflowId, signal) =>
+    getFor<{ done: boolean; text?: string }>(
+      `/api/suggest-instruction/${encodeURIComponent(workflowId)}`,
+      'Suggestion unavailable',
+      signal
+    ),
 
   rename: async (workflowId, name) => {
     const res = await fetch('/api/rename', {
@@ -103,27 +171,11 @@ export const shellBackend: StudioBackend = {
     if (!res.ok) throw new Error(await messageOf(res, `Could not rename (${res.status})`));
   },
 
-  continueQuote: async (workflowId, fromEpoch, addEpochs) => {
-    const res = await fetch(
-      `/api/continue-training?id=${encodeURIComponent(
-        workflowId
-      )}&fromEpoch=${fromEpoch}&addEpochs=${addEpochs}`
-    );
-    if (!res.ok) throw new Error(await res.text().catch(() => 'Could not price the continuation.'));
-    return (await res.json()) as { cost: number | null; steps?: number };
-  },
-
-  continueRun: async (workflowId, fromEpoch, addEpochs, currencies) => {
-    const res = await fetch('/api/continue-training', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ workflowId, fromEpoch, addEpochs, currencies }),
+  deleteTraining: async (workflowId) => {
+    const res = await fetch(`/api/trainings?id=${encodeURIComponent(workflowId)}`, {
+      method: 'DELETE',
     });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      throw new Error(detail || 'Could not start training.');
-    }
-    return ((await res.json()) as { workflowId: string }).workflowId;
+    if (!res.ok) throw new Error(await messageOf(res, `Could not delete (${res.status})`));
   },
 
   // The shell's flow gets prices streamed from the /new server load (redis-cached, shared across
@@ -138,12 +190,18 @@ export const shellBackend: StudioBackend = {
       body: JSON.stringify(input),
     });
     if (!res.ok) return null;
-    return ((await res.json()) as { cost: number | null }).cost;
+    return (await res.json()) as TrainingQuote;
   },
 
   getBuzz: async () => {
     const res = await fetch('/api/buzz');
     if (!res.ok) return null;
     return (await res.json()) as { yellow: number; green: number; blue: number } | null;
+  },
+
+  getServiceStatus: async () => {
+    const res = await fetch('/api/training-status');
+    if (!res.ok) return null;
+    return parseServiceStatus(await res.json());
   },
 };

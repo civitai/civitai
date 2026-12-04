@@ -27,12 +27,12 @@ The full coverage rules are in [docs/features/generator-model-onboarding.md](../
 | `remove --version <id> [--writable]` | Deletes the row, then busts the cache. |
 | `bust --version <id> [--writable]` | Only the cache bust (`modelVersion.bustCache`). |
 
-- **`--name`** is a free-text label with no behaviour attached. Existing rows use the base model's display name, e.g. `Ideogram 4.0`.
+- **`--name`** is a free-text label with no behaviour attached. Existing rows use the base model's name (`BaseModelRecord.name`), e.g. `Ideogram 4.0` — not the ecosystem's `displayName`.
 - **The cache bust is part of `add` and `remove`.** `resourceDataCache` sits in front of the view with a one-hour TTL. Without the bust, the generator keeps reporting the old coverage for up to an hour.
 
 ## Setup and permission
 
-- **Database:** reads and writes go through the `postgres-query` skill (`--prod` by default, plus `--writable` for `add` and `remove`). Its production connection has to be configured.
+- **Database:** reads and writes go through the `postgres-query` skill (`--prod` by default, plus `--writable` for `add` and `remove`). Its production connection has to be configured in its own `.env`: `coverage.mjs` keeps the keys it loaded from the repo-root `.env` out of that child's environment.
 - **Choosing the database:** pass `--db dev` for the dev database. When `CIVITAI_API_URL` isn't civitai.com or civitai.red, the script refuses to guess which database goes with it.
 - **API key:** the cache bust uses `CIVITAI_API_KEY` from `.claude/skills/mod-actions/.env`, and it must belong to a moderator.
 

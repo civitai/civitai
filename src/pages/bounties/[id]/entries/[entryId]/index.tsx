@@ -5,6 +5,7 @@ import { removeEmpty } from '~/utils/object-helpers';
 import type { InferGetServerSidePropsType } from 'next';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
+import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
 import { Meta } from '~/components/Meta/Meta';
 import type { ActionIconProps, BadgeProps } from '@mantine/core';
 import {
@@ -19,16 +20,15 @@ import {
   Group,
   Loader,
   MantineProvider,
-  Menu,
   Paper,
   ScrollArea,
   SimpleGrid,
   Stack,
   Text,
   ThemeIcon,
-  Tooltip,
   useComputedColorScheme,
 } from '@mantine/core';
+import { Menu, Tooltip } from '~/components/MantineOverlays';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { NavigateBack } from '~/components/BackButton/BackButton';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
@@ -53,7 +53,6 @@ import { Reactions } from '~/components/Reaction/Reactions';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
 import { useRouter } from 'next/router';
 import { AwardBountyAction } from '~/components/Bounty/AwardBountyAction';
-import { openConfirmModal } from '@mantine/modals';
 import { showErrorNotification } from '~/utils/notifications';
 import { IconDotsVertical } from '@tabler/icons-react';
 import { ReportMenuItem } from '~/components/MenuItems/ReportMenuItem';
@@ -79,6 +78,7 @@ import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGeneration
 import { NoContent } from '~/components/NoContent/NoContent';
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { Notifications } from '@mantine/notifications';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 const querySchema = z.object({
   id: z.coerce.number(),
@@ -247,9 +247,9 @@ export default function BountyEntryDetailsPage({
             e.preventDefault();
             e.stopPropagation();
 
-            openConfirmModal({
+            openConfirm({
               title: 'Delete this entry?',
-              children: (
+              message: (
                 <Stack>
                   <Text size="sm">Are you sure you want to delete this entry?</Text>
                   <Text c="red.4" size="sm">
@@ -258,7 +258,6 @@ export default function BountyEntryDetailsPage({
                   </Text>
                 </Stack>
               ),
-              centered: true,
               labels: { confirm: 'Delete', cancel: 'Cancel' },
               confirmProps: { color: 'red' },
               onConfirm: () => {
@@ -456,7 +455,7 @@ export default function BountyEntryDetailsPage({
       </Text>
       <Card.Section pl="md" pb="md">
         <ScrollArea.Autosize mah={200} offsetScrollbars>
-          <RenderHtml html={bountyEntry.description} />
+          <RenderHtml html={bountyEntry.description} withMentions />
         </ScrollArea.Autosize>
       </Card.Section>
     </Card>
@@ -487,6 +486,13 @@ export default function BountyEntryDetailsPage({
             {userSection}
             {awardSection}
             {shareSection}
+            {bountyEntry && (
+              <OwnerRatingControls
+                entityType="BountyEntry"
+                entityId={bountyEntry.id}
+                isOwner={!!isOwner}
+              />
+            )}
             {filesSection}
             {activeImage && (
               <VotableTags

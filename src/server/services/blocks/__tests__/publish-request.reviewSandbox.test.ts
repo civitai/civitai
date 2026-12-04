@@ -24,6 +24,7 @@ const {
   mockGetReviewHead,
   mockTriggerReviewBuild,
   mockDeleteReviewResources,
+  mockTriggerReviewUnpublish,
   mockDeleteAgentReviewResources,
   mockDeleteStagedBundle,
   mockDeprovisionReviewPreview,
@@ -34,7 +35,11 @@ const {
   mockCommitFiles,
 } = vi.hoisted(() => ({
   mockDbRead: {
-    appBlockPublishRequest: { findUnique: vi.fn(), findMany: vi.fn(async () => []) },
+    appBlockPublishRequest: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(async () => []),
+      count: vi.fn(async () => 0),
+    },
     // Fix #1 (onsite): withdrawRequest now probes for a reset listing to close. No reset
     // listing in these sandbox tests → findFirst returns null → the close early-returns.
     appListing: { findFirst: vi.fn(async () => null) },
@@ -45,7 +50,11 @@ const {
       updateMany: vi.fn(async () => ({ count: 1 })),
       update: vi.fn(async () => ({})),
     },
-    $transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb({})),
+    // previewRequest records the review run it started (the stale-run guard's key).
+    appBlockBuildAttempt: { create: vi.fn(async () => ({ id: 1 })) },
+    // The build-slot claim (review-autodeploy.service) runs in a transaction; its tx reads the
+    // row through the same findUnique mock the test primes and writes through updateMany.
+    $transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(mockTx)),
     appListing: { updateMany: vi.fn(async () => ({ count: 0 })) },
     appListingModerationEvent: { create: vi.fn(async () => ({})) },
     // AGENTIC REVIEW (P1) — teardownAgentReviewForRequest first probes findFirst
@@ -78,12 +87,30 @@ const {
   mockCommitFiles: vi.fn(async () => ({ sha: 'b'.repeat(40) })),
   mockTriggerReviewBuild: vi.fn(async () => ({ name: 'review-pr-1' })),
   mockDeleteReviewResources: vi.fn(async () => undefined),
+  mockTriggerReviewUnpublish: vi.fn(async () => ({ name: 'my-app-review-unpub-aaaaaaaa' })),
   mockDeleteAgentReviewResources: vi.fn(async () => undefined),
   mockDeleteStagedBundle: vi.fn(async () => undefined),
   // #2831 — teardownReviewForRequest dynamically imports this to drop the
   // disposable run-for-real preview storage schema.
   mockDeprovisionReviewPreview: vi.fn(async () => undefined),
 }));
+
+const mockTx = {
+  $executeRawUnsafe: vi.fn(async () => 0),
+  $executeRaw: vi.fn(async () => 0),
+  // The withdraw's approve-claim read under the app lock: none running.
+  $queryRaw: vi.fn(async () => []),
+  appBlockPublishRequest: {
+    // Build slots held: none by default.
+    count: vi.fn(async () => 0),
+    findFirst: vi.fn(async (...args: unknown[]) =>
+      (mockDbRead.appBlockPublishRequest.findUnique as (...a: unknown[]) => unknown)(...args)
+    ),
+    updateMany: vi.fn(async (...args: unknown[]) =>
+      (mockDbWrite.appBlockPublishRequest.updateMany as (...a: unknown[]) => unknown)(...args)
+    ),
+  },
+};
 
 vi.mock('~/server/db/client', () => ({ dbRead: mockDbRead, dbWrite: mockDbWrite }));
 vi.mock('~/env/server', () => ({ env: { APPS_DOMAIN: 'civit.ai' } }));
@@ -99,6 +126,7 @@ vi.mock('~/server/services/blocks/apps-pipeline.service', () => ({
   getReviewRepoHeadSha: mockGetReviewHead,
   triggerReviewBuild: mockTriggerReviewBuild,
   deleteReviewResources: mockDeleteReviewResources,
+  triggerReviewUnpublish: mockTriggerReviewUnpublish,
   // pure helper used by previewRequest
   reviewHost: (sha: string, domain: string) => `review-${sha.slice(0, 16)}.${domain}`,
 }));
@@ -121,14 +149,15 @@ import {
   teardownReviewForRequest,
   teardownAgentReviewForRequest,
   teardownPreview,
-  countActiveReviewPreviews,
   listActiveReviewPreviews,
   markReviewPreviewState,
   withdrawRequest,
   parseReviewDetail,
-  MAX_CONCURRENT_REVIEW_PREVIEWS,
-  REVIEW_PREVIEW_TTL_MS,
+  releaseSettledBuildSlot,
 } from '~/server/services/blocks/publish-request.service';
+import { MAX_CONCURRENT_REVIEW_BUILDS } from '~/server/services/blocks/review-autodeploy.service';
+import { matches, type Where } from './prisma-where.fixture';
+import { REVIEW_PREVIEW_MAX_AGE_MS } from '~/shared/constants/app-review-preview.constants';
 
 const PUBREQ = 'pubreq_0123456789ABCDEFGHJKMNPQRS';
 const SHA = 'a'.repeat(40);
@@ -181,7 +210,10 @@ describe('previewRequest', () => {
       bundleKey: ZIP_BUNDLE_KEY,
       forgejoCommitSha: null,
     });
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 99 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 99 },
+    });
 
     expect(mockGetReviewHead).toHaveBeenCalledWith('my-app');
     expect(result.sha).toBe(SHA);
@@ -204,18 +236,42 @@ describe('previewRequest', () => {
     expect(buildingCall).toBeDefined();
   });
 
+  it('records the started review run under the name the trigger returned', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      slug: 'my-app',
+      bundleKey: ZIP_BUNDLE_KEY,
+      forgejoCommitSha: null,
+    });
+    mockTriggerReviewBuild.mockResolvedValue({ name: 'app-blocks-review-my-app-aaaaaaaa-111111' });
+    await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } });
+    expect(mockDbWrite.appBlockBuildAttempt.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        publishRequestId: PUBREQ,
+        slug: 'my-app',
+        sha: SHA,
+        runId: 'app-blocks-review-my-app-aaaaaaaa-111111',
+        mode: 'review',
+        status: 'triggered',
+      }),
+      select: { id: true },
+    });
+  });
+
   it('refuses a non-pending request', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: PUBREQ,
       status: 'approved',
       slug: 'my-app',
     });
-    await expect(previewRequest({ publishRequestId: PUBREQ, modUserId: 1 })).rejects.toThrow(
-      /pending/
-    );
+    await expect(
+      previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 1 } })
+    ).rejects.toThrow(/pending/);
     expect(mockTriggerReviewBuild).not.toHaveBeenCalled();
   });
 
+  // A moderator's own start: not retried automatically (the moderator is looking at it).
   it('flips to preview-failed and re-throws when the trigger fails', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: PUBREQ,
@@ -225,9 +281,9 @@ describe('previewRequest', () => {
       forgejoCommitSha: null,
     });
     mockTriggerReviewBuild.mockRejectedValue(new Error('receiver 500'));
-    await expect(previewRequest({ publishRequestId: PUBREQ, modUserId: 1 })).rejects.toThrow(
-      /could not start review build/
-    );
+    await expect(
+      previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 1 } })
+    ).rejects.toThrow(/could not start review build/);
     const failedCall = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.find(
       ([arg]: any[]) => arg.data.deployState === 'preview-failed'
     );
@@ -274,7 +330,10 @@ describe('previewRequest source tree by origin', () => {
       forgejoCommitSha: PUSH_SHA,
     });
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     // The reviewed commit — not a branch HEAD — is what gets reconstructed.
     expect(mockListRepoTreeAtRef).toHaveBeenCalledWith('my-app', PUSH_SHA);
@@ -322,7 +381,10 @@ describe('previewRequest source tree by origin', () => {
       forgejoCommitSha: null,
     });
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     expect(mockGetReviewHead).toHaveBeenCalledWith('my-app');
     expect(result.sha).toBe(SHA);
@@ -345,7 +407,10 @@ describe('previewRequest source tree by origin', () => {
       forgejoCommitSha: PUSH_SHA,
     });
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
     expect(result.sha).toBe(SHA);
     expect(mockCommitFiles).not.toHaveBeenCalled();
   });
@@ -359,9 +424,9 @@ describe('previewRequest source tree by origin', () => {
       forgejoCommitSha: null,
     });
 
-    await expect(previewRequest({ publishRequestId: PUBREQ, modUserId: 7 })).rejects.toThrow(
-      /neither a bundle nor a commit/
-    );
+    await expect(
+      previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 7 } })
+    ).rejects.toThrow(/neither a bundle nor a commit/);
     expect(mockGetReviewHead).not.toHaveBeenCalled();
     expect(mockTriggerReviewBuild).not.toHaveBeenCalled();
   });
@@ -406,7 +471,10 @@ describe('previewRequest repeat preview (push origin, unchanged tree)', () => {
   it('in-review tree already identical: does NOT commit, reuses the existing HEAD sha', async () => {
     mockListRepoTree.mockResolvedValue(matchingReviewTree());
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     // The comparison is against the IN-REVIEW repo's main, not the source repo.
     expect(mockListRepoTree).toHaveBeenCalledWith('my-app', 'main', 'civitai-apps-review');
@@ -426,7 +494,10 @@ describe('previewRequest repeat preview (push origin, unchanged tree)', () => {
     tree.set('index.html', '0'.repeat(40)); // some other blob
     mockListRepoTree.mockResolvedValue(tree);
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     expect(mockCommitFiles).toHaveBeenCalledTimes(1);
     expect(result.sha).toBe(MIRRORED_SHA);
@@ -437,7 +508,10 @@ describe('previewRequest repeat preview (push origin, unchanged tree)', () => {
     tree.delete('index.html');
     mockListRepoTree.mockResolvedValue(tree);
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     expect(mockCommitFiles).toHaveBeenCalledTimes(1);
     expect(result.sha).toBe(MIRRORED_SHA);
@@ -452,7 +526,10 @@ describe('previewRequest repeat preview (push origin, unchanged tree)', () => {
     tree.set('stale.js', '1'.repeat(40));
     mockListRepoTree.mockResolvedValue(tree);
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     expect(mockCommitFiles).toHaveBeenCalledTimes(1);
     const commitArg = mockCommitFiles.mock.calls[0][0] as { replaceAllFiles?: boolean };
@@ -463,7 +540,10 @@ describe('previewRequest repeat preview (push origin, unchanged tree)', () => {
   it('tree listing fails (repo not created yet / transport error): mirrors rather than assuming unchanged', async () => {
     mockListRepoTree.mockRejectedValue(new Error('404 repo not found'));
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     expect(mockCommitFiles).toHaveBeenCalledTimes(1);
     expect(result.sha).toBe(MIRRORED_SHA);
@@ -477,7 +557,10 @@ describe('previewRequest repeat preview (push origin, unchanged tree)', () => {
     });
     mockListRepoTree.mockResolvedValue(matchingReviewTree());
 
-    const result = await previewRequest({ publishRequestId: PUBREQ, modUserId: 7 });
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 7 },
+    });
 
     // ZIP path is byte-identical to before: straight to the in-review HEAD, no
     // tree comparison, no repo write.
@@ -490,6 +573,19 @@ describe('previewRequest repeat preview (push origin, unchanged tree)', () => {
 
 describe('getReviewStatus', () => {
   beforeEach(() => mockDbRead.appBlockPublishRequest.findUnique.mockReset());
+
+  it('a preview torn down mid-build (build detail kept) reads as no preview', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: null,
+      deployDetail: JSON.stringify({ sha: SHA, buildStartedAt: new Date().toISOString() }),
+      deployUpdatedAt: new Date(),
+    });
+    const r = await getReviewStatus({ publishRequestId: PUBREQ });
+    expect(r.state).toBeNull();
+    expect(r.detail).toEqual({});
+  });
 
   it('returns the preview state + parsed detail', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
@@ -504,6 +600,38 @@ describe('getReviewStatus', () => {
     expect(r.detail.url).toBe('https://review-x.civit.ai/my-app');
   });
 
+  // The MODERATOR read keeps the boot check's result, mode and timing but never the page output
+  // (`firstError`, `messagesSeen`): an enforced failure's browser error is the author's alone, like
+  // a build log's excerpt (operator decision "Author only", #11384). The old pin here returned
+  // the whole record, which would hand moderators the author-only error.
+  it("returns the boot check's result to the moderator, never the app's page output", async () => {
+    const MARKER = 'zq-bootcheck-marker-5e1d0a7c93';
+    const bootCheck = {
+      result: 'failed',
+      ms: 4000,
+      messagesSeen: [`${MARKER}-msg`],
+      firstError: `${MARKER}-err`,
+      checkedAt: '2026-01-01T00:00:00.000Z',
+      mode: 'enforce',
+    };
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: 'preview-failed',
+      deployDetail: JSON.stringify({ sha: SHA, bootCheck, error: `First error: ${MARKER}-err.` }),
+      deployUpdatedAt: new Date(),
+    });
+    const r = await getReviewStatus({ publishRequestId: PUBREQ });
+    expect(r.detail.bootCheck).toEqual({
+      result: 'failed',
+      ms: 4000,
+      checkedAt: '2026-01-01T00:00:00.000Z',
+      mode: 'enforce',
+    });
+    expect(JSON.stringify(r.detail.bootCheck)).not.toContain(MARKER);
+    expect(r.detail.error).toBe(`First error: ${MARKER}-err.`);
+  });
+
   it('returns state:null for a non-preview deploy_state (production building)', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: PUBREQ,
@@ -515,12 +643,105 @@ describe('getReviewStatus', () => {
     const r = await getReviewStatus({ publishRequestId: PUBREQ });
     expect(r.state).toBeNull();
   });
+
+  // 14-day max age. Boundaries measured on both sides (13d23h live, 14d1h expired) and with a
+  // queued row (which holds no resources) at 30d.
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+  it.each([
+    ['preview-live', 14 * DAY - HOUR, 'preview-live'],
+    ['preview-live', 14 * DAY + HOUR, 'preview-expired'],
+    ['preview-failed', 20 * DAY, 'preview-expired'],
+    ['preview-queued', 30 * DAY, 'preview-queued'],
+  ])('a %s row last updated %d ms ago reports %s', async (stored, ageMs, expected) => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: stored,
+      deployDetail: JSON.stringify({
+        url: 'https://review-x.civit.ai/my-app',
+        host: 'review-x.civit.ai',
+      }),
+      deployUpdatedAt: new Date(Date.now() - ageMs),
+    });
+    // A mod id only where no mint can happen: the live case would need a signing secret.
+    const modUserId = expected === 'preview-expired' ? 4242 : undefined;
+    const r = await getReviewStatus({ publishRequestId: PUBREQ, modUserId });
+    expect(r.state).toBe(expected);
+    // An expired preview mints no access URL: there is nothing left to open.
+    if (expected === 'preview-expired') expect(r.previewUrl).toBeUndefined();
+  });
+
+  // The clock is the BUILD's start, which precedes the resources' creation (the janitor's clock),
+  // not the last state change: a preview that went live an hour ago from a build started 14d1h
+  // ago has already been reaped.
+  it.each([
+    [14 * DAY + HOUR, 'preview-expired'],
+    [14 * DAY - HOUR, 'preview-live'],
+  ])(
+    'a live row whose build started %d ms ago (last write 1h ago) reports %s',
+    async (startedAgo, expected) => {
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+        id: PUBREQ,
+        status: 'pending',
+        deployState: 'preview-live',
+        deployDetail: JSON.stringify({
+          buildStartedAt: new Date(Date.now() - startedAgo).toISOString(),
+        }),
+        deployUpdatedAt: new Date(Date.now() - HOUR),
+      });
+      const r = await getReviewStatus({ publishRequestId: PUBREQ });
+      expect(r.state).toBe(expected);
+    }
+  );
 });
 
 // ---------------------------------------------------------------------------
 // getReviewStatus mint surface (#2847 auth bridge): a live preview + a calling
 // mod id → a FRESH mod-bound, host-bound, short-TTL `previewUrl` (?mr=<token>).
 // ---------------------------------------------------------------------------
+// Operator decision: the build-log excerpt is the AUTHOR's. The moderator read of a failed review
+// build returns its structured fields only; the author's view of the same row carries the excerpt.
+describe('getReviewStatus: the moderator never receives the build-log excerpt', () => {
+  const MARKER = 'zq-excerpt-marker-4d81';
+  const row = {
+    id: PUBREQ,
+    status: 'pending',
+    deployState: 'preview-build-failed',
+    deployDetail: JSON.stringify({
+      sha: SHA,
+      error: 'Review build failed at build: a problem in the app.',
+      buildFailure: {
+        cause: 'app',
+        rule: 'build-app-pattern',
+        failedStep: 'build',
+        excerpt: `npm error Missing: ${MARKER} from lock file`,
+        attempt: 1,
+        at: '2026-12-02T00:00:00.000Z',
+      },
+    }),
+    deployUpdatedAt: new Date(),
+  };
+
+  it('the moderator read: structured fields, no excerpt anywhere in it', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(row);
+    const res = await getReviewStatus({ publishRequestId: PUBREQ, modUserId: 7 });
+    expect(JSON.stringify(res)).not.toContain(MARKER);
+    expect(res.detail.buildFailure).toEqual({
+      cause: 'app',
+      rule: 'build-app-pattern',
+      failedStep: 'build',
+      attempt: 1,
+      at: '2026-12-02T00:00:00.000Z',
+    });
+  });
+
+  it("POSITIVE CONTROL: the author's view of the same row carries it", async () => {
+    const { reviewBuildAuthorView } = await import('~/shared/utils/review-build-author-view');
+    expect(reviewBuildAuthorView(row)?.excerpt).toContain(MARKER);
+  });
+});
+
 describe('getReviewStatus previewUrl mint surface', () => {
   const SECRET = 'test-nextauth-secret-cccccccccccccccccccc';
   const HOST = 'review-aaaaaaaaaaaaaaaa.civit.ai';
@@ -549,9 +770,7 @@ describe('getReviewStatus previewUrl mint surface', () => {
     expect(r.previewUrl!.startsWith(`${URL}?mr=`)).toBe(true);
 
     // The minted token verifies for THIS host + carries the calling mod id.
-    const { verifyReviewAccessToken } = await import(
-      '~/server/services/blocks/review-session'
-    );
+    const { verifyReviewAccessToken } = await import('~/server/services/blocks/review-session');
     const token = decodeURIComponent(r.previewUrl!.split('?mr=')[1]);
     expect(verifyReviewAccessToken(token, HOST, { secret: SECRET })).toEqual({
       ok: true,
@@ -602,6 +821,25 @@ describe('teardownReviewForRequest', () => {
     mockDeleteReviewResources.mockClear();
     mockDeprovisionReviewPreview.mockReset();
     mockDeprovisionReviewPreview.mockResolvedValue(undefined);
+  });
+
+  // approveRequest clears the row's detail (markRequestDeployState) before it tears down, so it
+  // hands over the detail it read first; without its sha the preview is never unpublished.
+  it('uses the detail the caller read before changing the row (sha and serving mode)', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      slug: 'my-app',
+      deployState: 'building',
+      deployDetail: null,
+    });
+    await teardownReviewForRequest(PUBREQ, {
+      reviewDetail: JSON.stringify({ sha: SHA, sharedServer: true }),
+    });
+    expect(mockDeleteReviewResources).toHaveBeenCalledWith({
+      slug: 'my-app',
+      sha: SHA,
+      publishRequestId: PUBREQ,
+      sharedServer: true,
+    });
   });
 
   it('deletes review resources by publish request (label selector is the boundary)', async () => {
@@ -751,7 +989,10 @@ describe('withdrawRequest review teardown (#2831)', () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: PUBREQ, status: 'pending' }, data: { status: 'withdrawn' } })
+      expect.objectContaining({
+        where: { id: PUBREQ, status: 'pending' },
+        data: { status: 'withdrawn' },
+      })
     );
     expect(mockDeleteReviewResources).toHaveBeenCalledWith({
       slug: 'my-app',
@@ -788,55 +1029,11 @@ describe('parseReviewDetail', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Concurrency cap — countActiveReviewPreviews builds the ACTIVE predicate
-// (pending + preview-building/deploying/live + within the TTL window). The DB
-// filtering is mocked away, so we assert the WHERE clause carries the exact
-// predicate (that's what excludes failed/null/expired/non-pending in prod) and
-// that the count is the returned row count.
+// A moderator's start and the platform BUILD cap. The cap bounds automatic
+// starts (they queue); a moderator's explicit start jumps the queue and is
+// admitted even with every slot held. The old cap on LIVE previews is gone.
 // ---------------------------------------------------------------------------
-describe('countActiveReviewPreviews', () => {
-  beforeEach(() => {
-    mockDbRead.appBlockPublishRequest.findMany.mockReset();
-    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
-  });
-
-  it('queries pending + active preview-* states within the TTL window, oldest-first', async () => {
-    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
-      { id: 'a', slug: 's1', version: '1.0.0', deployState: 'preview-live', deployDetail: null, deployUpdatedAt: new Date() },
-      { id: 'b', slug: 's2', version: '1.0.0', deployState: 'preview-building', deployDetail: null, deployUpdatedAt: new Date() },
-    ]);
-    const before = Date.now();
-    const count = await countActiveReviewPreviews();
-    expect(count).toBe(2);
-
-    const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
-    expect(arg.where.status).toBe('pending');
-    expect(arg.where.deployState).toEqual({
-      in: ['preview-building', 'preview-deploying', 'preview-live'],
-    });
-    // TTL cutoff ≈ now - REVIEW_PREVIEW_TTL_MS (excludes rows older than 6h).
-    const cutoff: Date = arg.where.deployUpdatedAt.gt;
-    expect(cutoff).toBeInstanceOf(Date);
-    expect(cutoff.getTime()).toBeLessThanOrEqual(before - REVIEW_PREVIEW_TTL_MS + 5000);
-    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - REVIEW_PREVIEW_TTL_MS - 5000);
-    // oldest-first — the natural teardown order.
-    expect(arg.orderBy).toEqual({ deployUpdatedAt: 'asc' });
-    // no exclusion by default.
-    expect(arg.where.id).toBeUndefined();
-  });
-
-  it('respects excludePublishRequestId (so a rebuild never counts itself)', async () => {
-    await countActiveReviewPreviews({ excludePublishRequestId: PUBREQ });
-    const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
-    expect(arg.where.id).toEqual({ not: PUBREQ });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// previewRequest cap enforcement — blocks a fresh request when MAX others are
-// active; allows a rebuild of an already-active request (self excluded).
-// ---------------------------------------------------------------------------
-describe('previewRequest concurrency cap', () => {
+describe('previewRequest and the build cap', () => {
   beforeEach(() => {
     process.env.NEXTAUTH_URL = 'https://civitai.com';
     mockDbRead.appBlockPublishRequest.findUnique.mockReset();
@@ -847,59 +1044,49 @@ describe('previewRequest concurrency cap', () => {
       bundleKey: ZIP_BUNDLE_KEY,
       forgejoCommitSha: null,
     });
-    mockDbRead.appBlockPublishRequest.findMany.mockReset();
     mockDbWrite.appBlockPublishRequest.updateMany.mockClear();
     mockGetReviewHead.mockClear();
     mockTriggerReviewBuild.mockReset();
     mockTriggerReviewBuild.mockResolvedValue({ name: 'review-pr-1' });
   });
-  afterEach(() => vi.clearAllMocks());
+  afterEach(() => {
+    mockTx.appBlockPublishRequest.count.mockResolvedValue(0);
+    vi.clearAllMocks();
+  });
 
-  it('throws (naming the cap + active slugs) when MAX others are active', async () => {
-    const others = Array.from({ length: MAX_CONCURRENT_REVIEW_PREVIEWS }, (_, i) => ({
-      id: `other-${i}`,
-      slug: `other-app-${i}`,
-      version: '1.0.0',
-      deployState: 'preview-live',
-      deployDetail: null,
-      deployUpdatedAt: new Date(),
-    }));
-    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue(others);
+  it('a moderator start is admitted with every build slot held', async () => {
+    mockTx.appBlockPublishRequest.count.mockResolvedValue(MAX_CONCURRENT_REVIEW_BUILDS);
+    await expect(
+      previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 1 } })
+    ).resolves.toBeDefined();
+    expect(mockTriggerReviewBuild).toHaveBeenCalledWith(expect.objectContaining({ modUserId: 1 }));
+  });
 
-    await expect(previewRequest({ publishRequestId: PUBREQ, modUserId: 1 })).rejects.toThrow(
-      new RegExp(`cap reached \\(${MAX_CONCURRENT_REVIEW_PREVIEWS}/${MAX_CONCURRENT_REVIEW_PREVIEWS} active\\)`)
+  it('the claim takes the advisory lock and records the moderator on the building row', async () => {
+    await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 5 } });
+    expect(mockTx.$executeRaw).toHaveBeenCalled();
+    const claim = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.find(
+      ([arg]: any[]) => arg.data.deployState === 'preview-building'
     );
-    await expect(previewRequest({ publishRequestId: PUBREQ, modUserId: 1 })).rejects.toThrow(
-      /other-app-0/
-    );
-    // The cap query excluded THIS request.
-    const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
-    expect(arg.where.id).toEqual({ not: PUBREQ });
+    expect(JSON.parse(claim![0].data.deployDetail)).toEqual({
+      actor: 'moderator',
+      modUserId: 5,
+      buildStartedAt: expect.any(String),
+    });
+    // The build's own mark (with the sha) carries the build start the expiry clock counts from.
+    const built = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls
+      .map(([arg]: any[]) => arg.data)
+      .find((d: any) => d.deployState === 'preview-building' && d.deployDetail.includes('"sha"'));
+    const startedAt = Date.parse(JSON.parse(built.deployDetail).buildStartedAt);
+    expect(Math.abs(Date.now() - startedAt)).toBeLessThan(60_000);
+  });
+
+  it('a request that stopped being pending before the claim is refused, nothing triggered', async () => {
+    mockTx.appBlockPublishRequest.findFirst.mockResolvedValueOnce(null);
+    await expect(
+      previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 1 } })
+    ).rejects.toThrow(/pending/);
     expect(mockTriggerReviewBuild).not.toHaveBeenCalled();
-  });
-
-  it('allows a rebuild of an already-active request when MAX total active (self excluded → 4 others)', async () => {
-    // Self is one of the 5 active, so the exclude-self query returns 4 others.
-    const others = Array.from({ length: MAX_CONCURRENT_REVIEW_PREVIEWS - 1 }, (_, i) => ({
-      id: `other-${i}`,
-      slug: `other-app-${i}`,
-      version: '1.0.0',
-      deployState: 'preview-live',
-      deployDetail: null,
-      deployUpdatedAt: new Date(),
-    }));
-    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue(others);
-
-    await expect(previewRequest({ publishRequestId: PUBREQ, modUserId: 1 })).resolves.toBeDefined();
-    expect(mockTriggerReviewBuild).toHaveBeenCalled();
-  });
-
-  it('proceeds under the cap', async () => {
-    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
-      { id: 'x', slug: 'x', version: '1.0.0', deployState: 'preview-live', deployDetail: null, deployUpdatedAt: new Date() },
-    ]);
-    await expect(previewRequest({ publishRequestId: PUBREQ, modUserId: 1 })).resolves.toBeDefined();
-    expect(mockTriggerReviewBuild).toHaveBeenCalled();
   });
 });
 
@@ -935,6 +1122,60 @@ describe('teardownPreview', () => {
     expect(updateArg.data.deployState).toBeNull();
     expect(updateArg.data.deployDetail).toBeNull();
     expect(updateArg.data.deployUpdatedAt).toBeInstanceOf(Date);
+  });
+
+  // Its build is still running: the row is no preview any more (deploy_state null) but keeps its
+  // started-build detail, so it holds the build slot until the build's callback settles it; the
+  // stale window still counts from its last state change, so deployUpdatedAt is not touched.
+  it('preview-building pending: torn down to no preview, keeping its build detail (and so its build slot)', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: 'preview-building',
+      deployDetail: JSON.stringify({ sha: SHA }),
+      slug: 'my-app',
+    });
+    const res = await teardownPreview({ publishRequestId: PUBREQ });
+    expect(res).toEqual({ publishRequestId: PUBREQ, tornDown: true });
+    const updateArg = mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0];
+    expect(updateArg.data).toEqual({ deployState: null });
+  });
+
+  // In preview-deploying the build's callback has already run, so nothing would release a slot
+  // kept here before the stale window: the row is cleared and frees its slot now.
+  it('preview-deploying pending: cleared outright (its build is over), freeing its slot', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: 'preview-deploying',
+      deployDetail: JSON.stringify({ sha: SHA, buildStartedAt: new Date().toISOString() }),
+      slug: 'my-app',
+    });
+    const res = await teardownPreview({ publishRequestId: PUBREQ });
+    expect(res).toEqual({ publishRequestId: PUBREQ, tornDown: true });
+    const updateArg = mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0];
+    expect(updateArg.data).toEqual({
+      deployState: null,
+      deployDetail: null,
+      deployUpdatedAt: expect.any(Date),
+    });
+  });
+
+  it('teardown passes the serving mode recorded on the preview detail', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: 'preview-live',
+      deployDetail: JSON.stringify({ sha: SHA, sharedServer: true }),
+      slug: 'my-app',
+    });
+    await teardownPreview({ publishRequestId: PUBREQ });
+    expect(mockDeleteReviewResources).toHaveBeenCalledWith({
+      slug: 'my-app',
+      sha: SHA,
+      publishRequestId: PUBREQ,
+      sharedServer: true,
+    });
   });
 
   it('non-pending / non-preview state: no-op, tornDown:false (no delete, no DB clear)', async () => {
@@ -987,6 +1228,23 @@ describe('teardownPreview', () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(null);
     await expect(teardownPreview({ publishRequestId: PUBREQ })).rejects.toThrow(/not found/);
   });
+
+  // THE BUILD GATE: a passed build outlives its preview, so tearing the preview down never takes
+  // a request out of the moderator queue or makes it unapprovable again.
+  it('a VERIFIED request torn down keeps only its verification (still reviewable)', async () => {
+    const verifiedAt = '2026-11-30T00:00:00.000Z';
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: 'preview-live',
+      deployDetail: JSON.stringify({ sha: SHA, host: 'h', verifiedSha: SHA, verifiedAt }),
+      slug: 'my-app',
+    });
+    await teardownPreview({ publishRequestId: PUBREQ });
+    const updateArg = mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0];
+    expect(updateArg.data.deployState).toBeNull();
+    expect(JSON.parse(updateArg.data.deployDetail)).toEqual({ verifiedSha: SHA, verifiedAt });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1037,7 +1295,10 @@ describe('markReviewPreviewState (stale-watcher sha guard)', () => {
     // Play the DB: the row's CURRENT detail belongs to build B. An updateMany
     // changes the row only when the where-clause's sha fragment is actually a
     // substring of B's stored detail (which is exactly what Postgres LIKE does).
-    const storedDetailForB = JSON.stringify({ sha: SHA_B, host: 'review-bbbbbbbbbbbbbbbb.civit.ai' });
+    const storedDetailForB = JSON.stringify({
+      sha: SHA_B,
+      host: 'review-bbbbbbbbbbbbbbbb.civit.ai',
+    });
     let rowsChanged = 0;
     mockDbWrite.appBlockPublishRequest.updateMany.mockImplementation(async ({ where }: any) => {
       const frag = where?.deployDetail?.contains as string | undefined;
@@ -1065,7 +1326,10 @@ describe('markReviewPreviewState (stale-watcher sha guard)', () => {
   });
 
   it('the OWNING watcher (sha B) still advances the row it owns', async () => {
-    const storedDetailForB = JSON.stringify({ sha: SHA_B, host: 'review-bbbbbbbbbbbbbbbb.civit.ai' });
+    const storedDetailForB = JSON.stringify({
+      sha: SHA_B,
+      host: 'review-bbbbbbbbbbbbbbbb.civit.ai',
+    });
     let rowsChanged = 0;
     mockDbWrite.appBlockPublishRequest.updateMany.mockImplementation(async ({ where }: any) => {
       const frag = where?.deployDetail?.contains as string | undefined;
@@ -1114,8 +1378,10 @@ describe('listActiveReviewPreviews', () => {
       },
     ]);
 
+    mockDbRead.appBlockPublishRequest.count.mockResolvedValueOnce(1);
     const res = await listActiveReviewPreviews();
-    expect(res.cap).toBe(MAX_CONCURRENT_REVIEW_PREVIEWS);
+    expect(res.cap).toBe(MAX_CONCURRENT_REVIEW_BUILDS);
+    expect(res.building).toBe(1);
     expect(res.active).toEqual([
       {
         publishRequestId: 'a',
@@ -1137,16 +1403,56 @@ describe('listActiveReviewPreviews', () => {
 
     const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
     expect(arg.where.status).toBe('pending');
-    expect(arg.where.deployState).toEqual({
+    // A queued preview is listed however old (it never expires); the others only within the
+    // coarse 14-day cutoff, the same rule as isReviewPreviewExpired.
+    const [queuedArm, activeArm] = arg.where.OR;
+    expect(queuedArm).toEqual({ deployState: 'preview-queued' });
+    expect(activeArm.deployState).toEqual({
       in: ['preview-building', 'preview-deploying', 'preview-live'],
     });
+    const cutoff: Date = activeArm.deployUpdatedAt.gt;
+    expect(Math.abs(cutoff.getTime() - (Date.now() - REVIEW_PREVIEW_MAX_AGE_MS))).toBeLessThan(
+      5000
+    );
     expect(arg.orderBy).toEqual({ deployUpdatedAt: 'asc' });
+  });
+
+  it('keeps a queued preview listed after 14 days', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'old-queued',
+        slug: 's1',
+        version: '1.0.0',
+        deployState: 'preview-queued',
+        deployDetail: JSON.stringify({ actor: 'system' }),
+        deployUpdatedAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
+      },
+    ]);
+    const res = await listActiveReviewPreviews();
+    expect(res.active.map((p) => p.publishRequestId)).toEqual(['old-queued']);
+  });
+
+  it('leaves out a preview whose BUILD started past the max age, though its last write is recent', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'old-build',
+        slug: 's1',
+        version: '1.0.0',
+        deployState: 'preview-live',
+        deployDetail: JSON.stringify({
+          buildStartedAt: new Date(Date.now() - REVIEW_PREVIEW_MAX_AGE_MS - 60_000).toISOString(),
+        }),
+        deployUpdatedAt: new Date(),
+      },
+    ]);
+    const res = await listActiveReviewPreviews();
+    expect(res.active).toEqual([]);
   });
 
   it('returns an empty active list + the cap when nothing is active', async () => {
     mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
     const res = await listActiveReviewPreviews();
-    expect(res).toEqual({ cap: MAX_CONCURRENT_REVIEW_PREVIEWS, active: [] });
+    expect(res).toEqual({ cap: MAX_CONCURRENT_REVIEW_BUILDS, building: 0, active: [] });
   });
 });
 
@@ -1157,12 +1463,17 @@ describe('markReviewPreviewState requireActivePreview guard', () => {
   });
 
   it('requireActivePreview=true adds a deployState preview-* filter (no resurrection of a torn-down row)', async () => {
-    await markReviewPreviewState(PUBREQ, 'preview-live', { sha: SHA }, { requireActivePreview: true });
+    await markReviewPreviewState(
+      PUBREQ,
+      'preview-live',
+      { sha: SHA },
+      { requireActivePreview: true }
+    );
     const arg = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls[0][0];
     expect(arg.where.id).toBe(PUBREQ);
     expect(arg.where.status).toBe('pending');
-    // The load-bearing guard: a torn-down row (deployState=null) won't match
-    // startsWith 'preview-', so a late build callback can't resurrect it.
+    // The load-bearing guard: a torn-down row (deployState=null, even while its build still runs
+    // and its detail is kept) is not a preview-* state, so a late build callback can't resurrect it.
     expect(arg.where.deployState).toEqual({ startsWith: 'preview-' });
   });
 
@@ -1174,5 +1485,239 @@ describe('markReviewPreviewState requireActivePreview guard', () => {
     // Initial mark transitions from null / preview-failed → preview-building, so
     // it must NOT require an existing preview-* state.
     expect(arg.where.deployState).toBeUndefined();
+  });
+});
+
+describe('releaseSettledBuildSlot', () => {
+  const STARTED = '2026-11-09T10:00:00.000Z';
+  const LATER = '2026-11-09T10:05:00.000Z';
+  const NEWER_SHA = 'c'.repeat(40);
+  const detail = (sha: string, buildStartedAt: string) =>
+    JSON.stringify({ modUserId: 7, sha, buildStartedAt });
+  type Row = {
+    id: string;
+    status: string;
+    deployState: string | null;
+    deployDetail: string | null;
+    deployUpdatedAt: Date | null;
+  };
+  let rows: Row[] = [];
+  const row = (over: Partial<Row>): Row => ({
+    id: PUBREQ,
+    status: 'withdrawn',
+    deployState: 'preview-building',
+    deployDetail: detail(SHA, STARTED),
+    deployUpdatedAt: null,
+    ...over,
+  });
+  const released = (r: Row) => r.deployState === null && r.deployDetail === null;
+
+  // The real `where` runs against rows (the same reading of it the review-autodeploy tests use),
+  // so these pin which rows it hits, not how the object is spelled.
+  beforeEach(() => {
+    rows = [];
+    mockDbWrite.appBlockPublishRequest.updateMany
+      .mockReset()
+      .mockImplementation(async ({ where, data }: { where: Where; data: Partial<Row> }) => {
+        const hit = rows.filter((r) => matches(r, where));
+        for (const r of hit) Object.assign(r, data);
+        return { count: hit.length };
+      });
+  });
+  afterEach(() => {
+    mockDbWrite.appBlockPublishRequest.updateMany.mockReset().mockResolvedValue({ count: 1 });
+  });
+
+  it.each([
+    ['superseded, withdrawn or decided while its build ran', {}],
+    [
+      'torn down mid-build (no preview, started-build detail kept)',
+      { status: 'pending', deployState: null },
+    ],
+  ])('releases the slot of THAT build: %s', async (_label, over) => {
+    rows = [row(over)];
+    await releaseSettledBuildSlot(PUBREQ, { sha: SHA, buildStartedAt: STARTED });
+    expect(released(rows[0])).toBe(true);
+    expect(rows[0].deployUpdatedAt).toBeInstanceOf(Date);
+  });
+
+  it('never touches an active pending preview', async () => {
+    rows = [row({ status: 'pending' })];
+    await releaseSettledBuildSlot(PUBREQ, { sha: SHA, buildStartedAt: STARTED });
+    expect(rows[0]).toEqual(row({ status: 'pending' }));
+  });
+
+  it("an old build's watcher leaves the slot a NEWER build of the same request holds", async () => {
+    rows = [row({ deployDetail: detail(NEWER_SHA, LATER) })];
+    await releaseSettledBuildSlot(PUBREQ, { sha: SHA, buildStartedAt: STARTED });
+    expect(rows[0]).toEqual(row({ deployDetail: detail(NEWER_SHA, LATER) }));
+  });
+
+  it('a rebuild of the same sha started later is left alone when the start time is known', async () => {
+    rows = [row({ deployDetail: detail(SHA, LATER) })];
+    await releaseSettledBuildSlot(PUBREQ, { sha: SHA, buildStartedAt: STARTED });
+    expect(rows[0]).toEqual(row({ deployDetail: detail(SHA, LATER) }));
+  });
+
+  it('another request is never touched', async () => {
+    rows = [row({ id: 'pubreq_OTHER' })];
+    await releaseSettledBuildSlot(PUBREQ, { sha: SHA, buildStartedAt: STARTED });
+    expect(rows[0]).toEqual(row({ id: 'pubreq_OTHER' }));
+  });
+
+  it('with only the sha known (the build callback), matches on the sha', async () => {
+    rows = [row({ deployDetail: detail(SHA, LATER) })];
+    await releaseSettledBuildSlot(PUBREQ, { sha: SHA });
+    expect(released(rows[0])).toBe(true);
+    rows = [row({ deployDetail: detail(NEWER_SHA, LATER) })];
+    await releaseSettledBuildSlot(PUBREQ, { sha: SHA });
+    expect(released(rows[0])).toBe(false);
+  });
+
+  it('no valid sha: releases nothing', async () => {
+    rows = [row({})];
+    await releaseSettledBuildSlot(PUBREQ, { sha: '' });
+    expect(mockDbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+    expect(released(rows[0])).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// REBUILD over a preview that was published to the shared static server.
+//
+// A rebuild (previewRequest on a row that already has a preview) claims a fresh build slot, and the
+// claim REPLACES the row's deploy detail. That detail is the only record that a review-lane meta
+// was published for the old sha, so if the rebuild does not unpublish it there, nothing ever does:
+// the old preview stays served (behind the mod-gate) until the bucket lifecycle expires it. This is
+// the state a preview-failed preview from the reachability-probe bug was left in: published, then
+// marked failed, then rebuilt.
+// ---------------------------------------------------------------------------
+describe('previewRequest — rebuild unpublishes the replaced shared-server preview', () => {
+  const OLD_SHA = 'e'.repeat(40);
+  const pendingRow = (deployState: string | null, detail: Record<string, unknown> | null) => ({
+    id: PUBREQ,
+    status: 'pending',
+    slug: 'my-app',
+    bundleKey: ZIP_BUNDLE_KEY,
+    forgejoCommitSha: null,
+    deployState,
+    deployDetail: detail ? JSON.stringify(detail) : null,
+  });
+
+  beforeEach(() => {
+    process.env.NEXTAUTH_URL = 'https://civitai.com';
+    mockDbRead.appBlockPublishRequest.findUnique.mockReset();
+    mockTriggerReviewBuild.mockReset();
+    mockTriggerReviewBuild.mockResolvedValue({ name: 'review-pr-1' });
+    mockTriggerReviewUnpublish.mockReset();
+    mockTriggerReviewUnpublish.mockResolvedValue({ name: 'my-app-review-unpub-eeeeeeee' });
+  });
+  afterEach(() => vi.clearAllMocks());
+
+  it.each(['preview-failed', 'preview-live', 'preview-deploying'])(
+    'a rebuild over a %s shared-server preview unpublishes the OLD sha',
+    async (state) => {
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+        pendingRow(state, {
+          sha: OLD_SHA,
+          host: `review-${'e'.repeat(16)}.civit.ai`,
+          sharedServer: true,
+          error: 'Preview deployed but its host did not become reachable in time',
+        })
+      );
+      await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } });
+      expect(mockTriggerReviewUnpublish).toHaveBeenCalledTimes(1);
+      expect(mockTriggerReviewUnpublish).toHaveBeenCalledWith({
+        slug: 'my-app',
+        sha: OLD_SHA,
+        publishRequestId: PUBREQ,
+      });
+      // The replaced detail is read inside the claim's transaction (the mock returns every field
+      // whatever is selected, so pin that the claim actually asks for it).
+      expect(mockTx.appBlockPublishRequest.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ select: expect.objectContaining({ deployDetail: true }) })
+      );
+      // ...and the rebuild itself still goes ahead.
+      expect(mockTriggerReviewBuild).toHaveBeenCalledWith(
+        expect.objectContaining({ publishRequestId: PUBREQ, sha: SHA })
+      );
+    }
+  );
+
+  it('a SAME-sha rebuild does NOT unpublish: it would delete the meta the new build is about to republish', async () => {
+    // With the flag on, the new build republishes review/<sha16>/ for this same sha. An unpublish
+    // Job that lands after that publish leaves the preview marked live but 404ing, and the
+    // callback's replay guard means nothing republishes it.
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRow('preview-failed', { sha: SHA, sharedServer: true })
+    );
+    await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } });
+    expect(mockTriggerReviewUnpublish).not.toHaveBeenCalled();
+    // Positive control: the rebuild ran and resolved the same sha.
+    expect(mockTriggerReviewBuild).toHaveBeenCalledWith(expect.objectContaining({ sha: SHA }));
+  });
+
+  it('the different-sha decision is made AFTER the new sha is resolved', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRow('preview-failed', { sha: OLD_SHA, sharedServer: true })
+    );
+    await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } });
+    expect(mockTriggerReviewUnpublish).toHaveBeenCalledTimes(1);
+    expect(mockGetReviewHead.mock.invocationCallOrder[0]).toBeLessThan(
+      mockTriggerReviewUnpublish.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('a rebuild whose source cannot be resolved still unpublishes the replaced preview (its detail is gone)', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRow('preview-failed', { sha: OLD_SHA, sharedServer: true })
+    );
+    mockGetReviewHead.mockRejectedValueOnce(new Error('forgejo down'));
+    await expect(
+      previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } })
+    ).rejects.toThrow(/forgejo down/);
+    expect(mockTriggerReviewUnpublish).toHaveBeenCalledWith({
+      slug: 'my-app',
+      sha: OLD_SHA,
+      publishRequestId: PUBREQ,
+    });
+  });
+
+  it.each([
+    ['a per-preview preview (sharedServer false)', { sha: OLD_SHA, sharedServer: false }],
+    ['a preview whose serving mode was never recorded', { sha: OLD_SHA }],
+    ['a shared-server detail with no sha', { sharedServer: true }],
+    ['a shared-server detail with a malformed sha', { sha: 'nope', sharedServer: true }],
+  ])('no unpublish for %s', async (_label, detail) => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRow('preview-failed', detail)
+    );
+    await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } });
+    expect(mockTriggerReviewUnpublish).not.toHaveBeenCalled();
+    // Positive control: the rebuild ran, so the zero above is not a rebuild that never started.
+    expect(mockTriggerReviewBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('a first start (no prior preview) unpublishes nothing', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRow(null, null));
+    await previewRequest({ publishRequestId: PUBREQ, actor: { kind: 'moderator', userId: 99 } });
+    expect(mockTriggerReviewUnpublish).not.toHaveBeenCalled();
+    expect(mockTriggerReviewBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failing unpublish does not block the rebuild', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRow('preview-failed', { sha: OLD_SHA, sharedServer: true })
+    );
+    mockTriggerReviewUnpublish.mockRejectedValue(new Error('k8s down'));
+    const result = await previewRequest({
+      publishRequestId: PUBREQ,
+      actor: { kind: 'moderator', userId: 99 },
+    });
+    expect(mockTriggerReviewUnpublish).toHaveBeenCalledTimes(1);
+    expect(result.sha).toBe(SHA);
+    expect(mockTriggerReviewBuild).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

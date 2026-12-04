@@ -9,9 +9,9 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useIsClient } from '~/providers/IsClientProvider';
 import { trpc } from '~/utils/trpc';
 import {
-  canAccessAppsBuild,
   hasAppsStoreAccess,
   isAppDeveloper,
+  resolveAppsBuildPageMode,
 } from '~/shared/utils/app-blocks-access';
 
 /**
@@ -78,7 +78,7 @@ export function useAppsNavSections(): AppsSection[] {
   // would serve them and this gate hides the only route to it. That is the residual
   // narrowness recorded on the Activity row, and it is the SAFE direction (an
   // unreachable page, not a link into a 404) — but do not re-derive the retired claim as
-  // proof that no gap exists. Invites / Revenue / Review are still `appBlocks`-gated
+  // proof that no gap exists. Invites / Dashboard / Review are still `appBlocks`-gated
   // pages, so the sentence remains true for them. If the server proc ever moves to
   // `enforceAppListingsReadFlag` — or gains `appBlocksPages` — move this with it.
   const { data } = trpc.blocks.getNavSummary.useQuery(undefined, {
@@ -92,7 +92,7 @@ export function useAppsNavSections(): AppsSection[] {
   // bar. After the consolidation EVERY row in `appsSections` implies store access:
   //   • Build      — `canAccessAppsBuild` has `hasAppsStoreAccess` as a hard AND;
   //   • Marketplace— `c.canSeeStore` IS `hasAppsStoreAccess`;
-  //   • Activity / Invites / Revenue / Review — all driven by `getNavSummary`, whose
+  //   • Activity / Invites / Dashboard / Review — all driven by `getNavSummary`, whose
   //     `enabled` requires `features.appBlocks`, and `appBlocks` is one of the three
   //     disjuncts of `hasAppsStoreAccess`, so the summary is all-false without it.
   // So a viewer this gate would have admitted on the second term alone qualifies for ZERO
@@ -135,7 +135,7 @@ export function useAppsNavSections(): AppsSection[] {
   // Contrast `getNavSummary` above, which really is client-only and therefore
   // really does need the `isClient` deferral.
   //
-  // 🔴 `canBuild` IS NOT RE-DERIVED HERE — it is the SHARED `canAccessAppsBuild`, the
+  // 🔴 `canBuild` IS NOT RE-DERIVED HERE — it is the SHARED `resolveAppsBuildPageMode`, the
   // same call `resolveBuildPageAccess` makes in the page's `getServerSideProps`. That is
   // the fix for the defect class this surface keeps hitting: a nav predicate written
   // separately from its page's gate WILL drift, and both #3899 and PR #4668 were that
@@ -143,16 +143,20 @@ export function useAppsNavSections(): AppsSection[] {
   //
   // 🔴 IT IS NOT SESSION-SCOPED, unlike `isAuthor`, and that asymmetry is deliberate
   // rather than an oversight. `isAppDeveloper` reads `isModerator`, so `isAuthor`
-  // collapses to `false` without a session; `canAccessAppsBuild` takes the user as an
-  // argument and handles the anon case ITSELF (the `appBlocksGetStarted` term consults
-  // no user), so folding it into the `currentUser` branch would hide the entry from a
-  // logged-out viewer the PAGE would happily serve state A to.
+  // collapses to `false` without a session; the mode takes the user as an argument and
+  // handles the anon case ITSELF (the `appBlocksGetStarted` term consults no user), so
+  // folding it into the `currentUser` branch would hide the entry from a logged-out viewer
+  // the PAGE would happily serve state A to.
+  const buildMode = resolveAppsBuildPageMode(currentUser, features);
   const context: AppsNavContext = {
     isAuthor: currentUser
       ? isAppDeveloper(currentUser, { appBlocksAuthor: features.appBlocksAuthor })
       : NO_APPS_NAV_CAPABILITIES.isAuthor,
-    canBuild: canAccessAppsBuild(currentUser, features),
+    canBuild: buildMode !== null,
     canSeeStore: hasAppsStoreAccess(features),
+    // SSR-seeded (the session is resolved server-side), so applying it on the first paint is
+    // hydration-safe, exactly like `isAuthor` above.
+    isSignedIn: !!currentUser,
   };
 
   return visibleAppsSections(summary, context);

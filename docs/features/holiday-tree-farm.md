@@ -1,0 +1,96 @@
+# Holiday Tree Farm
+
+A December event. Three bare, generated trees stand "on the line" on the event page. Players hang
+ornaments on them; a tree that reaches 20 ships about a minute later into the feed and the
+CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
+
+## Pieces
+
+| Piece                                      | Where                                                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts`                  |
+| Hanging an ornament                        | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation |
+| The line: generate, stage, ship            | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute)                                        |
+| Tree prompt                                | `src/server/events/tree-farm/recipes.ts`                                                                                  |
+| North Pole time (sky bands, crossfade)     | `src/shared/utils/north-pole-time.ts`                                                                                     |
+| Who may play                               | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts`                                                            |
+| Reads                                      | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`)                                         |
+| Table                                      | `EventTree` (migration `20271231181500_event_tree`)                                                                       |
+
+## Rules
+
+- **Ornaments are sticker placements.** A Sticker cosmetic with `data.event = 'treefarm2026'` and
+  `data.ornament = true`. Each one is an approved, free `Placement` on the tree image, marked
+  `data.waiver = 'event'`, so the existing overlays and hover cards draw it and it never counts
+  against the free sticker allowance or the team remix waiver.
+- **Trees only.** Ornaments are refused on ordinary images, in comment stickers and in chat. A tree
+  takes ornaments only. The client sticker pickers (chat, comments, image placement) read the
+  user's cosmetics and still list owned ornaments, which placement then refuses; hiding them there is
+  front-end work. The server's owned-sticker cache leaves them out.
+- **Once a day per ornament.** Owning an ornament lets a player hang it once per UTC day; nothing is
+  consumed. Several different ornaments from one player may go on one tree.
+- **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.
+- **Notes** on ornaments go through the same text checks as sticker notes, are limited per player
+  per hour, and can be switched off at runtime (`treeFarm2026Notes`).
+
+## The line
+
+- A tree on the line is an unpublished CivitaiOfficial draft post, so it appears in no feed until it
+  ships. Its post's sticker space is `off`, so nothing but the tree branch places on it.
+- Trees are generated ahead into a buffer by the job, each drawn fresh for the North Pole time band
+  (Boise wall clock) it will be staged in. Generation pauses after repeated failures and is capped
+  per day. A tree goes on the line only after its image passes the scan; it is re-checked on the line
+  and at ship.
+- A full tree ships about a minute after it fills: the event page's read ships what is due, and the
+  job is the backstop. Shipping adds the tree to Fresh Trees, publishes the post, and stamps
+  `shipDoneAt`; the job finishes any ship that stopped part way.
+- Sky bands follow Boise's December sun (MST all month; sunrise 7:58 to 8:18, sunset 5:06 to 5:18 PM):
+  dawn 07:15, day 08:45, dusk 16:45, night 18:00.
+- Staging prefers a tree for the current band and falls back to the nearest band, so a dry band never
+  leaves a slot empty.
+
+## Switches
+
+| Flag                | Default    | What it does                                                                                                                               |
+| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `treeFarm2026`      | moderators | Who can play (with the event window and preview, via event access).                                                                        |
+| `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
+| `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
+
+## Community goal milestones
+
+A ladder of claimable cosmetics (`TREE_FARM_MILESTONES` in `boards.service.ts`), unlocked in order as
+trees ship. Players see only the opened rungs and the next one. Later rungs, including their targets
+and rewards, never leave the server. Each target after the first is picked when the rung before it
+unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults
+to 50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
+
+Each rung's cosmetic is found by its exact name, `source = 'Claim'` and
+`data.treeFarmMilestone = 'treefarm2026'`. The row must not have `data.event`: a string `data.event`
+makes a cosmetic an event decoration, which profiles hide and frames skip.
+
+To set the next target, a moderator calls `treeFarm.setMilestoneTarget` with
+`{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It
+refuses:
+
+- any rung but the next unopened one;
+- a target not above the last target set;
+- a target at or below the live trees-shipped count, which would open the rung on the next run,
+  unless `allowImmediateOpen: true` is passed.
+
+The rung ids, in order, are the `id`s in `TREE_FARM_MILESTONES`. Each set is logged to Axiom as
+`tree-farm-target-set`, and each opening as `tree-farm-rung-opened`.
+
+## Launch
+
+1. Apply the `EventTree` migration by hand to each writable environment before the code merges (dry
+   run, then the scoped drift check in `.claude/rules/database.md`).
+2. Deploy with `treeFarm2026Line` off.
+3. `tree-farm.concurrency.pg.test.ts` passes in CI: placers racing for the last slot and one placer
+   on two trees at once (races), plus a deterministic check that publishTree's `shipDoneAt` guard
+   publishes a twice-claimed tree once (not a race test).
+4. Switch `treeFarm2026Line` on and watch the line's health on `treeFarm.getLine` (moderators).
+5. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
+   refills.
+6. Add Fresh Trees to the home page blocks and open the player flag. The start date is
+   `TREE_FARM_2026_STARTS_AT`.

@@ -13,16 +13,17 @@ import {
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import type { BuzzAccountType, BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
-import {
-  createBuzzTransactionMany,
-  getMultipliersForUser,
-  getTransactionByExternalId,
-} from '~/server/services/buzz.service';
 import type { ResolvedRewardConfig, RewardConfig } from '~/server/rewards/reward-config';
 import { resolveFromConfig, resolveRewardConfig } from '~/server/rewards/reward-config';
 import { clampRewardMultiplier } from '~/server/rewards/multiplier';
 import { hashify, hashifyObject } from '~/utils/string-helpers';
 import { isClickHouseConnectionError, withRetries } from '../utils/errorHandling';
+// Not buzz.service: it reaches this module back through its imports (docs/dev/import-cycles.md).
+import {
+  createBuzzTransactionMany,
+  getMultipliersForUser,
+  getTransactionByExternalId,
+} from '~/server/services/buzz-payout';
 
 // Retry budget for the batch `process` (cron) path — can afford to block.
 const BATCH_RETRY_COUNT = 5;
@@ -49,7 +50,7 @@ const log = (event: BuzzEventLog, data: MixedObject) => {
     type: 'error',
     event: JSON.stringify(event),
     ...data,
-  }).catch(() => null);
+  });
 };
 
 // Lua script for atomic on-demand reward processing.
@@ -345,7 +346,7 @@ export function createBuzzEvent<T>({
         rewardType: type,
         error: (error as Error)?.message,
         stack: (error as Error)?.stack,
-      }).catch(() => null);
+      });
       rewardFailedCounter?.inc?.();
       return null;
     });
@@ -638,7 +639,9 @@ export function createBuzzEvent<T>({
               event.awardAmount = config.awardAmount;
             }
           }
-          await updateBuzzEvents(chunk);
+          // Only the rows put back to pending: an unqualified row was already written above, and
+          // writing it again raises its version past the one its reward chose for it.
+          await updateBuzzEvents(chunk.filter((event) => event.status === 'pending'));
         }
 
         // Then throw the error
@@ -801,10 +804,12 @@ function toClickhouseBuzzEvents(events: BuzzEventLog[]): BuzzEventLog[] {
       name: 'buzz-rewards',
       type: 'error',
       message: 'Buzz event multiplier fell outside the ClickHouse column range and was coerced',
-      clampedEvents: clamped,
-      batchSize: events.length,
-      clampedTo: BUZZ_EVENTS_MAX_MULTIPLIER,
-    }).catch(() => null);
+      payload: {
+        clampedEvents: clamped,
+        batchSize: events.length,
+        clampedTo: BUZZ_EVENTS_MAX_MULTIPLIER,
+      },
+    });
   }
 
   return rows;

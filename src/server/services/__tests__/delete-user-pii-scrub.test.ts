@@ -1,6 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { userFollowsCache } from '~/server/redis/caches';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
+
+const flipt = vi.hoisted(() => ({
+  isFlipt: vi.fn<(flag?: string) => Promise<boolean>>(async () => false),
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  isFlipt: flipt.isFlipt,
+}));
 
 /**
  * Account deletion is a SOFT delete, so no FK cascade fires and nothing is removed for
@@ -18,7 +33,6 @@ import { userFollowsCache } from '~/server/redis/caches';
 import * as UserService from '~/server/services/user.service';
 
 const USER_ID = 42;
-const user = dbMock.dbWrite.user;
 
 const deleteUser = () =>
   UserService.deleteUser({ id: USER_ID, username: 'gone' } as Parameters<
@@ -64,18 +78,20 @@ const dbWriteCallsMentioning = (needle: string) => {
   return hits;
 };
 
-/** Index of the soft-delete update (the one carrying deletedAt) in user.update.mock.calls. */
-const softDeleteIndex = () =>
-  user.update.mock.calls.findIndex(
-    ([arg]) => (arg as { data?: Record<string, unknown> })?.data?.deletedAt !== undefined
+/** Index of the soft delete in user.update.mock.calls: the write that carries deletedAt. */
+const scrubIndex = () =>
+  dbMock.dbWrite.user.update.mock.calls.findIndex(
+    ([arg]) => (arg as { data?: { deletedAt?: unknown } })?.data?.deletedAt instanceof Date
   );
-
-/** The data object of the soft-delete update. */
-const softDeleteData = () => {
-  const call = user.update.mock.calls.find(
-    ([arg]) => (arg as { data?: Record<string, unknown> })?.data?.deletedAt !== undefined
-  );
-  return (call?.[0] as { data: Record<string, unknown> }).data;
+const SCRUBBED = {
+  deletedAt: expect.any(Date),
+  email: null,
+  username: null,
+  name: null,
+  paddleCustomerId: null,
+  image: null,
+  profilePictureId: null,
+  subscriptionId: null,
 };
 
 beforeEach(() => {
@@ -93,12 +109,16 @@ beforeEach(() => {
 });
 
 describe('deleteUser — what the soft delete scrubs', () => {
-  it('nulls the provider-supplied name', async () => {
+  it('scrubs this account', async () => {
     await deleteUser();
 
-    // 733,857 deleted accounts carried one, ~490k shaped "First Last". Nothing displays
-    // it, so a survivor is pure retained PII.
-    expect(softDeleteData().name).toBeNull();
+    // The write that nulls name, email, username and the payment pointers. 733,857 deleted
+    // accounts carried a name, ~490k shaped "First Last"; nothing displays it, so a survivor is
+    // pure retained PII.
+    expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith({
+      where: { id: USER_ID },
+      data: expect.objectContaining(SCRUBBED),
+    });
   });
 
   it('deletes the UserProfile row', async () => {
@@ -129,9 +149,36 @@ describe('deleteUser — what the soft delete scrubs', () => {
     const [ops] = dbMock.dbWrite.$transaction.mock.calls[0] as [unknown[]];
     expect(ops).toContain(dbMock.dbWrite.userProfile.deleteMany.mock.results[0].value);
     expect(ops).toContain(dbMock.dbWrite.userLink.deleteMany.mock.results[0].value);
-    // The soft delete itself too: without this, awaiting the user.update outside the array
-    // passed every test here, including the ones that say "inside the transaction".
-    expect(ops).toContain(user.update.mock.results[softDeleteIndex()].value);
+    // The soft delete itself too: without this, awaiting it outside the array passed every test
+    // here, including the ones that say "inside the transaction".
+    expect(ops).toContain(dbMock.dbWrite.user.update.mock.results[scrubIndex()].value);
+  });
+});
+
+describe('deleteUser — the account it acts on', () => {
+  it('writes the meta inside the transaction, keeping what was there', async () => {
+    dbMock.dbWrite.user.findFirst.mockResolvedValue({ id: USER_ID, meta: { kept: 1 } });
+    await deleteUser();
+
+    expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith({
+      where: { id: USER_ID },
+      data: { ...SCRUBBED, meta: { kept: 1, imageRemoval: 'immediate' } },
+    });
+    const [ops] = dbMock.dbWrite.$transaction.mock.calls[0] as [unknown[]];
+    expect(ops).toContain(dbMock.dbWrite.user.update.mock.results[0].value);
+  });
+
+  it('scrubs the account the lookup found, not the id it was given', async () => {
+    const FOUND = USER_ID + 1;
+    dbMock.dbWrite.user.findFirst.mockResolvedValue({ id: FOUND, meta: {} });
+    await deleteUser();
+
+    expect(dbMock.dbWrite.model.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: FOUND } })
+    );
+    expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: FOUND } })
+    );
   });
 });
 
@@ -143,49 +190,30 @@ describe('deleteUser — payment-provider ids', () => {
     // cancelSubscriptionPlan's no-row fallback, which reads the id, cannot fire on a deletion;
     // moving the null after the cancels was tried and reverted, because with seven live Paddle
     // subscriptions it bought a live API call per deletion for almost nothing to cancel.
-    expect(softDeleteData()).toHaveProperty('paddleCustomerId', null);
     const [ops] = dbMock.dbWrite.$transaction.mock.calls[0] as [unknown[]];
-    expect(ops).toContain(user.update.mock.results[softDeleteIndex()].value);
+    expect(ops).toContain(dbMock.dbWrite.user.update.mock.results[scrubIndex()].value);
   });
 
-  it('nulls subscriptionId inside the transaction, via raw SQL', async () => {
+  it('nulls subscriptionId inside the transaction, with the soft delete', async () => {
     await deleteUser();
 
-    // Prisma cannot reach this column — it is absent from the User model — so the scan over
-    // WRITE_PATHS is what sees it at all. 3,339 already-deleted accounts still held one when
-    // this shipped: a pointer to the subscription, hence the customer, hence charges carrying
-    // receipt_email. Nulling paddleCustomerId above does not close it.
-    expect(dbWriteCallsMentioning('subscriptionId')).toEqual(['dbWrite.$executeRaw']);
-
-    const rawCall = dbMock.dbWrite.$executeRaw.mock.calls.findIndex((call) =>
-      JSON.stringify(call)?.includes('subscriptionId')
-    );
-    expect(rawCall).toBeGreaterThan(-1);
-
-    // The WHOLE statement, by equality. Nothing here executes SQL, so the text is the only
-    // artifact carrying the semantics, and every substring of it is a guess about which part
-    // matters. A `toContain('SET "subscriptionId" = NULL')` was tried and let three mutants
-    // through: a neutered `AND "deletedAt" IS NULL` (false by then — the update above sets it),
-    // the wrong table, and the anchor text parked in a `/* ... */` comment beside `SET
-    // "image" = NULL`. Each left the pointer on the row with the suite green.
-    // Whitespace is normalised so reformatting the statement is not a failure.
-    const [strings] = dbMock.dbWrite.$executeRaw.mock.calls[rawCall] as [string[]];
-    expect(strings.join('?').replace(/\s+/g, ' ').trim()).toBe(
-      'UPDATE "User" SET "subscriptionId" = NULL WHERE id = ?'
-    );
-
-    // The bound id, not an interpolated one: `id = ${user.id}` in a tagged template is a
-    // parameter, so it arrives as its own argument rather than inside the SQL string.
-    expect(dbMock.dbWrite.$executeRaw.mock.calls[rawCall]).toContain(USER_ID);
+    // 3,339 already-deleted accounts still held one when this shipped: a pointer to the
+    // subscription, hence the customer, hence charges carrying receipt_email. Nulling
+    // paddleCustomerId above does not close it.
+    expect(dbWriteCallsMentioning('subscriptionId')).toEqual(['dbWrite.user.update']);
+    expect(
+      (dbMock.dbWrite.user.update.mock.calls[scrubIndex()][0] as { data: Record<string, unknown> })
+        .data.subscriptionId
+    ).toBeNull();
 
     // Atomic with the soft delete. In the post-transaction tail it would be skippable, which
     // is the defect #4978 exists to fix.
     const [ops] = dbMock.dbWrite.$transaction.mock.calls[0] as [unknown[]];
-    expect(ops).toContain(dbMock.dbWrite.$executeRaw.mock.results[rawCall].value);
+    expect(ops).toContain(dbMock.dbWrite.user.update.mock.results[scrubIndex()].value);
   });
 
   it('CONTROL: the scan reports nothing for subscriptionId when the delete does not write it', () => {
-    // A BLEED control, not a visibility one: it shows the ['dbWrite.$executeRaw'] above comes
+    // A BLEED control, not a visibility one: it shows the ['dbWrite.user.update'] above comes
     // from the call deleteUser makes rather than from mock state left by an earlier test.
     // That the scan can SEE a $executeRaw write at all is a different property, carried by
     // the tagged-raw-SQL control further down.
@@ -285,5 +313,119 @@ describe('deleteUser — payment-provider ids', () => {
     void dbMock.dbWrite.$executeRaw(['UPDATE "User" SET "customerId" = NULL'] as never);
 
     expect(dbWriteCallsMentioning('customerId')).toEqual(['dbWrite.$executeRaw']);
+  });
+});
+
+describe('deleteUser — the User row survives', () => {
+  // Creator Services deals RESTRICT deletes of their buyer and seller: they are the record of
+  // Buzz held and paid. If you are about to make account deletion a hard delete, it will fail for
+  // every user with a deal, and the retention decision for those records is not yours to make here.
+  it('anonymises the row and never deletes it', async () => {
+    await deleteUser();
+
+    expect(scrubIndex()).toBeGreaterThanOrEqual(0);
+    expect(dbMock.dbWrite.user.delete).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.user.deleteMany).not.toHaveBeenCalled();
+    expect(dbWriteCallsMentioning('DELETE FROM "User"')).toEqual([]);
+  });
+
+  // The statement itself runs as SQL in creator-service-deal-file-retention.behavior.test.ts.
+  const dealUploadsCall = () =>
+    dbMock.dbWrite.$executeRaw.mock.calls.findIndex(([sql]) => {
+      const { text, values } = sql as unknown as { text: string; values: unknown[] };
+      return (
+        text?.includes('UPDATE "ServiceDealFile" f SET "removedAt"') && values.includes(USER_ID)
+      );
+    });
+
+  const withRetentionOn = async (fn: () => Promise<unknown>) => {
+    flipt.isFlipt.mockImplementation(
+      async (flag?: string) => flag === 'service-deal-file-retention'
+    );
+    try {
+      await fn();
+    } finally {
+      flipt.isFlipt.mockImplementation(async () => false);
+    }
+  };
+
+  it("marks the user's own deal uploads removed, in the same transaction", async () => {
+    await withRetentionOn(deleteUser);
+    const rawCall = dealUploadsCall();
+    expect(rawCall).toBeGreaterThanOrEqual(0);
+    const [ops] = dbMock.dbWrite.$transaction.mock.calls[0] as [unknown[]];
+    expect(ops).toContain(dbMock.dbWrite.$executeRaw.mock.results[rawCall].value);
+  });
+
+  it('leaves deal uploads alone while retention is off, or when images are kept for restore', async () => {
+    await deleteUser();
+    expect(dealUploadsCall()).toBe(-1);
+    await withRetentionOn(() =>
+      UserService.deleteUser({ id: USER_ID, username: 'gone', removeImages: false } as Parameters<
+        typeof UserService.deleteUser
+      >[0])
+    );
+    expect(dealUploadsCall()).toBe(-1);
+  });
+});
+
+describe('the profile archive before an account deletion', () => {
+  const ACTOR = 7;
+  const named = () =>
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (s: readonly string[]) =>
+      s.join('?').includes('"CsamReport"') ? [{ named: true }] : []) as never);
+  const deleteAs = (archive: () => Promise<unknown>) =>
+    UserService.deleteUser({ id: USER_ID, username: 'gone', actorId: ACTOR, archive });
+
+  beforeEach(() => {
+    named();
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue({ bio: 'pay me offsite' });
+    dbMock.dbWrite.userLink.findMany.mockResolvedValue([
+      { id: 1, url: 'https://example.invalid/pay', type: 'Sponsorship' },
+    ]);
+  });
+
+  it('archives the profile and links of a named user before deleting them', async () => {
+    const archive = vi.fn(async () => ({}));
+    await deleteAs(archive);
+
+    expect(archive).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: USER_ID,
+        actorId: ACTOR,
+        clearedFields: [
+          'location',
+          'bio',
+          'message',
+          'showcaseSections',
+          'folderRows',
+          'about',
+          'links',
+        ],
+        profile: { bio: 'pay me offsite' },
+      })
+    );
+    expect(archive.mock.invocationCallOrder[0]).toBeLessThan(
+      dbMock.dbWrite.userProfile.deleteMany.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('archives nothing for a user no report names', async () => {
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (s: readonly string[]) =>
+      s.join('?').includes('"CsamReport"') ? [{ named: false }] : []) as never);
+    const archive = vi.fn(async () => ({}));
+    await deleteAs(archive);
+
+    expect(archive).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.userProfile.deleteMany).toHaveBeenCalled();
+  });
+
+  it('deletes nothing when the archive fails', async () => {
+    await expect(deleteAs(async () => Promise.reject(new Error('s3 down')))).rejects.toThrow(
+      's3 down'
+    );
+    expect(dbMock.dbWrite.userProfile.deleteMany).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.userLink.deleteMany).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.user.update).not.toHaveBeenCalled();
   });
 });

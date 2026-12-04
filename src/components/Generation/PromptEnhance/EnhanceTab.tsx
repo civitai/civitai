@@ -20,14 +20,14 @@ import * as z from 'zod';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useForm } from '~/libs/form';
+import { useForm } from '~/libs/form/hooks/useForm';
 import {
   GenerationFooter,
   useHasGenerationSlots,
 } from '~/components/generation_v2/GenerationLayout';
 import { getGenerationEcosystemsForMediaType } from '~/shared/constants/basemodel.constants';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
-import type { SnippetReferenceValue } from '~/shared/data-graph/schemas/snippet-schema';
+import type { SnippetReferenceValue } from '~/shared/generation/schemas/snippet-schema';
 import { showErrorNotification } from '~/utils/notifications';
 import { submitPromptEnhancement, useGetPromptEnhancementHistory } from './promptEnhanceHooks';
 import type { PromptEnhanceImage } from './promptEnhanceStore';

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -44,7 +45,7 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
 
 import { getTransactionsReport } from '~/server/services/buzz.service';
 
-const USER = 1557068;
+const USER = 990100030;
 
 // Fixed so the bucket sequence is a known length rather than whatever day the suite runs on.
 const NOW = new Date('2026-08-31T18:00:00.000Z');
@@ -83,13 +84,12 @@ describe('getTransactionsReport', () => {
     // The whole predicate, operator included: an assertion on the type names alone passes just as
     // well against `type IN (...)`, which would draw ONLY cash-outs.
     //
-    // Each excluded type now carries its NUMBER as well as its name. The ingest MV's int→string map
-    // stops at 26 and falls back to `toString(Type)`, so a member above it is stored as its digits —
-    // all three here are below it, so the numeric arms match nothing and the chart is unchanged. The
-    // arms are emitted unconditionally because the builder does not branch, which is what keeps one
-    // rule in one place; see `clickhouseTransactionTypeExclusionPredicate`.
+    // Each excluded type carries every spelling the column can hold, not just its name. All three
+    // here are stored by name, so the extra arms match nothing and the chart is unchanged. They are
+    // emitted unconditionally because the builder does not branch, which keeps one rule in one
+    // place; see `clickhouseTransactionTypeExclusionPredicate`.
     expect(branches(sqlOf()).spent).toContain(
-      "AND type NOT IN ('bank','23','withdrawal','17','extract','24')"
+      "AND type NOT IN ('bank','23','unknown_23','withdrawal','17','unknown_17','extract','24','unknown_24')"
     );
   });
 
@@ -97,7 +97,7 @@ describe('getTransactionsReport', () => {
     await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
 
     expect(branches(sqlOf()).gained).toContain(
-      "AND type NOT IN ('bank','23','withdrawal','17','extract','24')"
+      "AND type NOT IN ('bank','23','unknown_23','withdrawal','17','unknown_17','extract','24','unknown_24')"
     );
   });
 
@@ -114,8 +114,8 @@ describe('getTransactionsReport', () => {
   it('emits every bucket in the window, including the ones with no rows', async () => {
     // Two real days out of the eight the `day` window covers (7 days back through today).
     $query.mockResolvedValue([
-      { bucket: '2026-08-26', gained: '2115', spent: '1075' },
-      { bucket: '2026-08-31', gained: '1977', spent: '0' },
+      { bucket: '2026-08-26', other: '2115', refunds: '0', debits: '1075' },
+      { bucket: '2026-08-31', other: '1977', refunds: '0', debits: '0' },
     ]);
 
     const report = await getTransactionsReport({
@@ -216,13 +216,7 @@ describe('getTransactionsReport', () => {
     // Both fields the chart keys on, not just the value: it looks the bucket up by a formatted `date`
     // and picks the account by `accountType`, so a fallback returning either in an unexpected shape
     // draws every bar at zero while an assertion on `gained` alone stays green.
-    //
-    // The format, not the instant. This path runs the buzz service's payload through
-    // `getTransactionsReportResultSchema`, whose `z.coerce.date()` reads a bare timestamp as LOCAL and
-    // then formats it as UTC — so the value shifts by the host's offset (nothing on a UTC server, six
-    // hours on the box this was written on). Pre-existing on this path; pinning the literal would make
-    // the test fail by timezone rather than by defect.
-    expect(report[0].date).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+    expect(report[0].date).toBe('2026-08-31T00:00:00');
     expect(report[0].accounts[0]).toEqual({ accountType: 'yellow', spent: 10, gained: 20 });
   });
 
@@ -273,7 +267,7 @@ describe('getTransactionsReport', () => {
 
   it('buckets weeks on Monday, matching ClickHouse toMonday', async () => {
     // 2026-08-31 is a Monday; the `week` window reaches back five whole weeks.
-    $query.mockResolvedValue([{ bucket: '2026-08-31', gained: '500', spent: '0' }]);
+    $query.mockResolvedValue([{ bucket: '2026-08-31', other: '500', refunds: '0', debits: '0' }]);
 
     const report = await getTransactionsReport({
       userId: USER,
@@ -295,3 +289,194 @@ describe('getTransactionsReport', () => {
     expect(report.every((bucket) => new Date(`${bucket.date}Z`).getUTCDay() === 1)).toBe(true);
   });
 });
+
+// ── A workflow's refund is netted against spending ───────────────────────────
+// Every model step of an App Assistant run is its own workflow: a Generation charge naming
+// details.workflowId, then a Refund naming the same workflow. A workflow refund is netted against
+// spending per bucket:
+//   spent = max(0, debits - workflowRefunds), gained = otherCredits + max(0, workflowRefunds - debits)
+
+describe('getTransactionsReport workflow refund netting', () => {
+  // The one SQL-shape pin: credits are read once and split by the workflow-refund predicate, and
+  // debits never parse details. The predicate is a literal, not the production constant, so dropping
+  // any of its conditions fails here: every refund spelling, a positive amount, and a workflowId that
+  // is a non-empty STRING (JSONExtractString alone reads a numeric id as '123').
+  it('splits credits into workflow refunds and other credits in one read', async () => {
+    await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
+
+    const { gained, spent } = branches(sqlOf());
+    expect(gained).toContain(
+      "(type IN ('refund','7','unknown_7') AND amount > 0 AND JSONType(details, 'workflowId') = 'String' AND JSONExtractString(details, 'workflowId') != '') AS workflowRefund,\n" +
+        '        if(workflowRefund, 0, amount) AS other, if(workflowRefund, amount, 0) AS refunds'
+    );
+    expect(sqlOf().match(/FROM buzzTransactions/g)).toHaveLength(2);
+    expect(spent).not.toContain('details');
+  });
+
+  it('draws each bucket from its raw sums, netted and never negative', async () => {
+    // Pairwise distinct: Aug 26 nets inside the bucket, Aug 28 refunds more than it spent, Aug 29 has
+    // a refund smaller than its debits. 64-bit sums arrive as strings.
+    $query.mockResolvedValue([
+      { bucket: '2026-08-26', other: '13', refunds: '29', debits: '48' },
+      { bucket: '2026-08-28', other: '0', refunds: '41', debits: '0' },
+      { bucket: '2026-08-29', other: '7', refunds: '17', debits: '61' },
+    ]);
+
+    const report = await getTransactionsReport({
+      userId: USER,
+      window: 'day',
+      accountType: 'yellow',
+    });
+
+    expect(report[2].accounts[0]).toEqual({ accountType: 'yellow', gained: 13, spent: 19 });
+    expect(report[4].accounts[0]).toEqual({ accountType: 'yellow', gained: 41, spent: 0 });
+    expect(report[5].accounts[0]).toEqual({ accountType: 'yellow', gained: 7, spent: 44 });
+    expect(report[3].accounts[0]).toEqual({ accountType: 'yellow', gained: 0, spent: 0 });
+  });
+});
+
+// Runs the report query in a real ClickHouse (clickhouse local), so the totals below are what the SQL
+// computes, not what it looks like. Needs CLICKHOUSE_LOCAL_BIN (a `clickhouse` binary); CI does not set
+// it, so CI skips this block and relies on the tests above and on `netReportBucket`'s own tests.
+const CLICKHOUSE_BIN = process.env.CLICKHOUSE_LOCAL_BIN;
+
+type LedgerRow = {
+  at: string;
+  type: string;
+  amount: number;
+  from?: [number, string];
+  to?: [number, string];
+  details?: string;
+};
+
+const wf = (id: unknown) => JSON.stringify({ workflowId: id });
+const debit = (at: string, type: string, amount: number, details = '') => ({
+  at,
+  type,
+  amount,
+  from: [USER, 'yellow'] as [number, string],
+  details,
+});
+const credit = (
+  at: string,
+  type: string,
+  amount: number,
+  details = '',
+  to = USER,
+  toType = 'yellow'
+) => ({
+  at,
+  type,
+  amount,
+  to: [to, toType] as [number, string],
+  details,
+});
+
+// Amounts are pairwise distinct (37 29 13 11 53 41 61 17 59 23 7 31 43), and so are the totals they
+// produce, so a mutant netting the wrong row moves a total these pin.
+const LEDGER: LedgerRow[] = [
+  // Aug 26, a pair inside one bucket: charged 37 and refunded 29, plus an unrelated refund of 13 (no
+  // workflow) and an unrelated charge of 11.
+  debit('2026-08-26 10:00:03', 'generation', 37, wf('wf-alpha')),
+  credit('2026-08-26 10:00:47', 'refund', 29, wf('wf-alpha')),
+  credit('2026-08-26 11:00:00', 'refund', 13, '{}'),
+  debit('2026-08-26 12:00:00', 'generation', 11),
+  // Aug 27/28, a pair split across buckets: charged 53 before midnight, refunded 41 after it.
+  debit('2026-08-27 23:59:50', 'generation', 53, wf('wf-bravo')),
+  credit('2026-08-28 00:00:20', 'refund', 41, wf('wf-bravo')),
+  // Aug 29: a workflow refund of 17 smaller than the bucket's other debits (61).
+  debit('2026-08-29 08:00:00', 'generation', 61),
+  credit('2026-08-29 09:00:00', 'refund', 17, wf('wf-delta')),
+  // Aug 30: a numeric or boolean workflowId is not a workflow id to the row pairing, so these stay
+  // gains of 23 and 7. (JSONExtractString alone reads them as '123' and 'true'.) The debit of 59 is
+  // what makes the difference visible: netted, they would read gained 0 / spent 29.
+  debit('2026-08-30 07:00:00', 'generation', 59),
+  credit('2026-08-30 08:00:00', 'refund', 23, wf(123)),
+  credit('2026-08-30 09:00:00', 'refund', 7, wf(true)),
+  // wf-alpha's charge was yellow, its refund of 31 here comes back blue: the blue chart's business.
+  credit('2026-08-26 10:00:48', 'refund', 31, wf('wf-alpha'), USER, 'blue'),
+  // Another user's: no chart of this user's.
+  credit('2026-08-26 10:00:49', 'refund', 43, wf('wf-alpha'), USER + 1, 'yellow'),
+];
+
+function runInClickhouse(sql: string, amountType: string) {
+  const table = `CREATE TABLE buzzTransactions (
+    date DateTime, type String, amount ${amountType}, fromAccountId Int64, fromAccountType String,
+    toAccountId Int64, toAccountType String, details String
+  ) ENGINE = MergeTree ORDER BY date`;
+  const values = LEDGER.map(
+    ({ at, type, amount, from = [0, 'yellow'], to = [0, 'yellow'], details = '' }) =>
+      `('${at}', '${type}', ${amount}, ${from[0]}, '${from[1]}', ${to[0]}, '${to[1]}', '${details}')`
+  ).join(',');
+  const out = execFileSync(
+    CLICKHOUSE_BIN!,
+    [
+      'local',
+      '--query',
+      `${table}; INSERT INTO buzzTransactions VALUES ${values}; ${sql} FORMAT JSONEachRow`,
+    ],
+    { encoding: 'utf8' }
+  );
+  return out
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+async function chartByDay(accountType: 'yellow' | 'blue', amountType: string) {
+  $query.mockImplementation(async (sql: string) => runInClickhouse(sql, amountType));
+  const report = await getTransactionsReport({ userId: USER, window: 'day', accountType });
+  return Object.fromEntries(
+    report.map((bucket) => [
+      bucket.date.slice(0, 10),
+      [bucket.accounts[0].gained, bucket.accounts[0].spent],
+    ])
+  );
+}
+
+describe.skipIf(!CLICKHOUSE_BIN)(
+  'getTransactionsReport workflow refund netting (ClickHouse)',
+  () => {
+    // Both signednesses the amount column could have: an unsigned subtraction would wrap.
+    it.each(['UInt64', 'Int64'])(
+      'nets workflow refunds per bucket (%s amount)',
+      async (amountType) => {
+        expect(await chartByDay('yellow', amountType)).toEqual({
+          '2026-08-24': [0, 0],
+          '2026-08-25': [0, 0],
+          // A pair inside one bucket. gained: the unrelated refund only. spent: 37 + 11 - 29.
+          '2026-08-26': [13, 19],
+          // A pair split across buckets: the charge's bar keeps the full spend ...
+          '2026-08-27': [0, 53],
+          // ... and the refund's bar, with no other spend, shows it as gained, never as negative spend.
+          '2026-08-28': [41, 0],
+          // A refund smaller than the bucket's other debits: 61 - 17.
+          '2026-08-29': [0, 44],
+          '2026-08-30': [30, 59],
+          '2026-08-31': [0, 0],
+        });
+      }
+    );
+
+    it.each(['UInt64', 'Int64'])(
+      'shows a refund that came back in another currency as gained there (%s amount)',
+      async (amountType) => {
+        // Charged yellow 37, refunded blue 31: the blue bar has nothing to net against.
+        const blue = await chartByDay('blue', amountType);
+        expect(blue['2026-08-26']).toEqual([31, 0]);
+        expect(Object.values(blue).filter(([gained, spent]) => gained || spent)).toHaveLength(1);
+      }
+    );
+
+    it.each(['yellow', 'blue'] as const)('never draws a negative bar (%s)', async (accountType) => {
+      const days = Object.values(await chartByDay(accountType, 'UInt64'));
+      // A positive control: the ledger must put something on this chart for the check to mean anything.
+      expect(days.some(([gained, spent]) => gained > 0 || spent > 0)).toBe(true);
+      for (const [gained, spent] of days) {
+        expect(spent).toBeGreaterThanOrEqual(0);
+        expect(gained).toBeGreaterThanOrEqual(0);
+      }
+    });
+  }
+);

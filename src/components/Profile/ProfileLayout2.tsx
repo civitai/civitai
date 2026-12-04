@@ -1,39 +1,61 @@
 import { trpc } from '~/utils/trpc';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
+import sidebarSurface from '~/components/Profile/ProfileSidebarSurface.module.scss';
+import clsx from 'clsx';
 
 import React, { useMemo } from 'react';
 
-import { Box, Menu, Text } from '@mantine/core';
+import { Box, Text } from '@mantine/core';
+import { Menu } from '~/components/MantineOverlays';
 import { IconBan, IconDotsVertical, IconFlag } from '@tabler/icons-react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { Meta } from '~/components/Meta/Meta';
-import { abbreviateNumber } from '~/utils/number-helpers';
+import { buildProfileMeta } from '~/components/Profile/profile-meta';
 import { env } from '~/env/client';
 import { TrackView } from '~/components/TrackView/TrackView';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { useSpotlight } from '~/hooks/useSpotlight';
+import { useSsrDeferredShell } from '~/hooks/useSsrDeferredShell';
+import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { useRouter } from 'next/router';
 import { AppLayout } from '~/components/AppLayout/AppLayout';
-import { ProfileNavigation } from '~/components/Profile/ProfileNavigation';
+import { SubnavProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileHeader } from '~/components/Profile/ProfileHeader';
+import { ProfilePageCustomization } from '~/components/Profile/ProfilePageCustomization';
 import { usePathname } from 'next/navigation';
-import { getEdgeUrl } from '~/client-utils/cf-images-utils';
+import { profileSchemaImageUrl } from '~/components/Meta/safe-schema-image';
+import { ogImageUrl } from '~/components/Meta/og-image-url';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { BlockUserButton } from '~/components/HideUserButton/BlockUserButton';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { outerCardStyle } from '~/components/Buzz/CryptoDeposit/crypto-deposit.constants';
-import { isBlobUrl } from '~/utils/type-guards';
+import {
+  milestoneOgEndpoint,
+  parseMilestoneShareToken,
+} from '~/shared/constants/creator-journey.constants';
 
-export function ProfileLayout2({ children }: { children: React.ReactNode }) {
+export function ProfileLayout2({
+  children,
+  deferredSsr,
+}: {
+  children: React.ReactNode;
+  /** The `ssrSignedInSkipPrefetchUser` `skip` arm, from `/user/[username]`'s page props. */
+  deferredSsr?: boolean;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const { username } = router.query as { username: string };
+  const milestone = parseMilestoneShareToken(router.query.milestone);
 
   const { isInitialLoading, data: user } = trpc.userProfile.get.useQuery({ username });
+  const { data: milestoneShareable } = trpc.creatorJourney.isMilestoneShareable.useQuery(
+    { userId: user?.id ?? 0, milestone: milestone ?? 'spark' },
+    { enabled: !!user && !!milestone }
+  );
   const blockedByThem = !!(user && 'blockedByThem' in user && user.blockedByThem);
   const { data: overview } = trpc.userProfile.overview.useQuery(
     { username },
@@ -41,6 +63,11 @@ export function ProfileLayout2({ children }: { children: React.ReactNode }) {
   );
   const { blockedUsers } = useHiddenPreferencesData();
   const isBlocked = blockedUsers.some((x) => x.id === user?.id);
+  // `ssrSignedInSkipPrefetchUser`: getServerSideProps prefetched what the `<head>`, the NotFound
+  // and the blocked-by-them panel read, but not the creator card, so the server renders those with
+  // a loader in place of the sidebar, header and sections. The hydrating render matches it; the
+  // rest then renders as it does after a client-side navigation.
+  const deferredShell = useSsrDeferredShell(deferredSsr);
 
   const stats = user?.stats;
 
@@ -80,56 +107,39 @@ export function ProfileLayout2({ children }: { children: React.ReactNode }) {
 
     return false;
   }, [user, overview, pathname]);
-  // const { classes } = useStyles();
 
-  // What this creator actually has, biggest two kinds first — a profile with only images should
-  // not advertise models.
-  const metaDescription = useMemo(() => {
-    if (!user?.username) return undefined;
-    const counts: [number, string][] = [
-      [overview?.modelCount ?? 0, 'AI models'],
-      [overview?.imageCount ?? 0, 'images'],
-      [overview?.videoCount ?? 0, 'videos'],
-      [overview?.articleCount ?? 0, 'articles'],
-      [overview?.comicCount ?? 0, 'comics'],
-    ];
-    const has = counts
-      .filter(([count]) => count > 0)
-      .sort((a, b) => b[0] - a[0])
-      .slice(0, 2)
-      .map(([count, noun]) => `${abbreviateNumber(count)} ${noun}`);
+  const profileMeta = useMemo(
+    () =>
+      user?.username
+        ? buildProfileMeta({
+            username: user.username,
+            overview,
+            followers: user.stats?.followerCountAllTime,
+          })
+        : undefined,
+    [user?.username, user?.stats?.followerCountAllTime, overview]
+  );
 
-    if (!has.length)
-      return `Browse ${user.username}'s AI models, images and articles on Civitai. Download or generate online.`;
-
-    const followers = user.stats?.followerCountAllTime ?? 0;
-    const following = followers > 0 ? `, followed by ${abbreviateNumber(followers)} people` : '';
-    return `${user.username} on Civitai: ${has.join(
-      ' and '
-    )}${following}. Download or generate online.`;
-  }, [user?.username, user?.stats?.followerCountAllTime, overview]);
-
-  const userMetaImage =
-    user?.profilePicture && !isBlobUrl(user.profilePicture.url)
-      ? getEdgeUrl(user.profilePicture.url, { width: 1200 })
-      : user?.image && user.image.startsWith('http')
-      ? user.image
-      : undefined;
+  const userMetaImage = profileSchemaImageUrl(user?.profilePicture);
+  const ogEndpoint = user ? milestoneOgEndpoint(user.id, milestone, milestoneShareable) : undefined;
+  // A shared milestone link previews its card. Telegram takes the JSON-LD page image over og:image
+  // (the profile link previewed the avatar there), so the schema names the card as well.
+  const pageImage = ogEndpoint ? ogImageUrl(ogEndpoint) : userMetaImage;
   const metaSchema =
     user && user.username
       ? {
           '@context': 'https://schema.org',
           '@type': 'ProfilePage',
           name: `${user.username} Creator Profile`,
-          description: `Learn more about ${user.username} on Civitai.`,
+          description: profileMeta?.description,
           primaryImageOfPage: {
             '@type': 'ImageObject',
-            contentUrl: userMetaImage,
+            contentUrl: pageImage,
           },
           mainEntity: {
             '@type': 'Person',
             name: user.username,
-            image: userMetaImage,
+            image: pageImage,
             url: `${env.NEXT_PUBLIC_BASE_URL as string}/user/${username}`,
             interactionStatistic: stats
               ? [
@@ -158,9 +168,10 @@ export function ProfileLayout2({ children }: { children: React.ReactNode }) {
     <>
       {user && user.username && stats && !blockedByThem ? (
         <Meta
-          title={`${user.username} Creator Profile | Civitai`}
-          description={metaDescription}
+          title={profileMeta?.title ?? `${user.username} | Civitai`}
+          description={profileMeta?.description}
           images={user.profilePicture}
+          ogEndpoint={ogEndpoint}
           canonical={pathname}
           schema={metaSchema}
           deIndex={deIndex}
@@ -180,24 +191,37 @@ export function ProfileLayout2({ children }: { children: React.ReactNode }) {
         loading={isInitialLoading}
         notFound={!user || !user.username}
         left={
-          blockedByThem ? null : (
-            <div className="scroll-area relative min-h-full w-[320px] border-r border-gray-3 bg-gray-0 @max-sm:hidden dark:border-dark-4 dark:bg-dark-6">
+          blockedByThem || deferredShell ? null : (
+            <div
+              data-profile-sidebar
+              className={clsx(
+                'scroll-area relative min-h-full w-[320px] border-r border-gray-3 bg-gray-0 @max-sm:hidden dark:border-dark-4 dark:bg-dark-6 [&:has([data-profile-redesign])]:overscroll-none',
+                sidebarSurface.desktop
+              )}
+            >
               <ProfileSidebar username={username} />
             </div>
           )
         }
-        subNav={blockedByThem ? null : <ProfileNavigation username={username} />}
+        subNav={blockedByThem ? null : <SubnavProfileNavigation username={username} />}
         announcements={false}
       >
-        <div className="px-3">
+        <div
+          // Redesign only, keyed on its header: its own stacking context, at least a screen tall.
+          className="px-3 [&:has([data-profile-redesign-header])]:isolate [&:has([data-profile-redesign-header])]:min-h-full"
+          data-profile-content
+        >
           {blockedByThem && user ? (
             <BlockedByThemPanel user={user} />
           ) : isBlocked ? (
             <div className="mx-auto flex h-full items-center">
               <NoContent message="Unable to display content because you have blocked this user" />
             </div>
+          ) : deferredShell ? (
+            <PageLoader />
           ) : (
             <>
+              {user && <ProfilePageCustomization userId={user.id} />}
               <ProfileHeader username={username} />
               {children}
             </>
@@ -303,6 +327,9 @@ function BlockedByThemPanel({ user }: { user: Partial<UserWithCosmetics> & { id:
   );
 }
 
+// `page` is the page with its props; only `/user/[username]` ever sets `deferredSsr`.
 export const UserProfileLayout = (page: React.ReactElement) => (
-  <ProfileLayout2>{page}</ProfileLayout2>
+  <ProfileLayout2 deferredSsr={(page.props as { deferredSsr?: boolean }).deferredSsr}>
+    {page}
+  </ProfileLayout2>
 );

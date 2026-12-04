@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import {
   isOptInNotification,
-  notificationCategoryTypes,
+  notificationSettingGroups,
 } from '~/server/notifications/utils.notifications';
 import { showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -13,7 +13,7 @@ export const useNotificationSettings = (enabled = true) => {
     let hasNotifications = false;
     const notificationSettings: Record<string, boolean> = {};
     const hasCategory: Record<string, boolean> = {};
-    for (const [category, settings] of Object.entries(notificationCategoryTypes)) {
+    for (const [category, settings] of Object.entries(notificationSettingGroups)) {
       hasCategory[category] = false;
       for (const { type, optIn } of settings) {
         const hasRow = userNotificationSettings.some((setting) => setting.type === type);
@@ -104,6 +104,32 @@ export const useTogglePushSetting = () => {
     },
     onError(_error, _variables, context) {
       queryUtils.notification.getPushSettings.setData(undefined, context?.prevPushTypes);
+    },
+  });
+};
+
+export const useEmailNotificationSettings = (enabled = true) => {
+  const { data: emailTypes = [], isLoading } = trpc.notification.getEmailSettings.useQuery(
+    undefined,
+    { enabled }
+  );
+  return { emailTypes, isLoading };
+};
+
+export const useToggleEmailSetting = () => {
+  const queryUtils = trpc.useUtils();
+
+  return trpc.notification.updateEmailSettings.useMutation({
+    async onMutate({ type, enabled }) {
+      await queryUtils.notification.getEmailSettings.cancel();
+      const prevEmailTypes = queryUtils.notification.getEmailSettings.getData() ?? [];
+      queryUtils.notification.getEmailSettings.setData(undefined, (old = []) =>
+        enabled ? [...new Set([...old, ...type])] : old.filter((t) => !type.includes(t))
+      );
+      return { prevEmailTypes };
+    },
+    onError(_error, _variables, context) {
+      queryUtils.notification.getEmailSettings.setData(undefined, context?.prevEmailTypes);
     },
   });
 };

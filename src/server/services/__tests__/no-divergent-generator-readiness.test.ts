@@ -15,6 +15,7 @@ const HELPER = 'src/shared/generation/generator-readiness.ts';
 const ALLOWLIST = [
   HELPER,
   // Write or report the column itself — the raw fact, before the rule.
+  'src/server/services/generator-loaded.service.ts',
   'src/server/jobs/sync-generator-loaded-resources.ts',
   'src/pages/api/webhooks/resource-availability.ts',
   'src/pages/api/testing/generator-loaded.ts',
@@ -27,9 +28,9 @@ const ALLOWLIST = [
   'src/server/selectors/model.selector.ts',
   'src/server/selectors/modelVersion.selector.ts',
   'src/server/search-index/filterable-attributes.ts',
-  // Both index writers, which compose the field through the helper — pinned by the last test.
-  'src/server/search-index/models.search-index.ts',
-  'src/pages/api/mod/search/models-update.ts',
+  // The version mapping both index writers use, which composes the field through the helper —
+  // pinned by the last test.
+  'src/server/search-index/models-index-versions.ts',
   // Restates the rule in SQL, where the helper cannot be called — pinned by 'the SQL restatement
   // keeps both halves of the readiness rule' below.
   'src/server/services/generation/coverage-source.ts',
@@ -124,11 +125,27 @@ describe('generator readiness is derived in one place', () => {
     );
   });
 
+  // A second writer has to restate the cache busts too, and the last copy didn't.
+  it('only setGeneratorLoaded writes the column', () => {
+    const writers = sourceFiles
+      .filter((f) => /SET\s+"generatorLoaded"\s*=/.test(stripComments(f.text)))
+      .map((f) => f.rel);
+    expect(writers).toEqual(['src/server/services/generator-loaded.service.ts']);
+  });
+
+  it('every caller of setGeneratorLoaded also busts the caches that serve residency', () => {
+    const callers = sourceFiles.filter(
+      (f) =>
+        f.rel !== 'src/server/services/generator-loaded.service.ts' &&
+        /\bsetGeneratorLoaded\(/.test(stripComments(f.text))
+    );
+    expect(callers.length).toBeGreaterThan(0);
+    for (const f of callers)
+      expect(stripComments(f.text), f.rel).toMatch(/\bbustGeneratorLoadedCaches\b/);
+  });
+
   it('the allowlisted index writers compose the field through the helper', () => {
-    for (const rel of [
-      'src/server/search-index/models.search-index.ts',
-      'src/pages/api/mod/search/models-update.ts',
-    ]) {
+    for (const rel of ['src/server/search-index/models-index-versions.ts']) {
       const text = sourceFiles.find((f) => f.rel === rel)?.text ?? '';
       expect(text, `${rel} must write the indexed field through isGeneratorReady`).toMatch(
         /generatorLoaded:\s*isGeneratorReady\(/

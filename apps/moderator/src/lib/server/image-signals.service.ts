@@ -1,7 +1,8 @@
 import { getClickhouse } from './clickhouse';
-import { clickhouseDate } from './clickhouse-date';
+import { clickhouseDate, isClickhouseDateTime } from './clickhouse-date';
 import { usersByIds } from './users.service';
 import { INTERNAL_IP_RANGE } from './clickhouse-filters';
+import { capped } from './section';
 
 // Everything behind `/api/image-signals` — the ClickHouse half of Image Lookup. One file per endpoint,
 // same rule as the User Lookup services.
@@ -12,7 +13,7 @@ import { INTERNAL_IP_RANGE } from './clickhouse-filters';
 // 2.0s to 203ms. (`default.images` is deliberately UNBOUNDED; see `getImageEvents`.)
 //
 // The ClickHouse helper interpolates values with NO escaping, so only numbers we control and a bound
-// matched against CH_DATETIME are ever put into a query.
+// matched by isClickhouseDateTime are ever put into a query.
 //
 // The bound arrives as a STRING the database formatted, never as a JS Date. `Image.createdAt` is
 // `timestamp without time zone` and no pg type parser is registered for it, so node-pg reads it as local
@@ -20,11 +21,9 @@ import { INTERNAL_IP_RANGE } from './clickhouse-filters';
 // that pushed the bound SIX HOURS into the image's life and hid 60% of a real ring (25 accounts and 37
 // reactions became 13 and 16 on a live image) — while printing "nothing suggesting a ring" for any ring
 // that fired in the hour after upload, which is the normal shape. Callers read it with `to_char`.
-const CH_DATETIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
-
 const bounded = (createdAt: string | null, column: string) => {
   if (!createdAt) return '';
-  if (!CH_DATETIME.test(createdAt)) throw new Error('[image-signals] malformed time bound');
+  if (!isClickhouseDateTime(createdAt)) throw new Error('[image-signals] malformed time bound');
   return `AND ${column} >= toDateTime('${createdAt}')`;
 };
 
@@ -114,6 +113,38 @@ export async function hasImageEvents(imageId: number): Promise<boolean> {
     SELECT count() AS n FROM default.images WHERE imageId = ${imageId}
   `);
   return Number(rows[0]?.n ?? 0) > 0;
+}
+
+export type FlaggedRemix = {
+  key: string;
+  time: string;
+  userId: number;
+  username: string | null;
+  source: string;
+};
+
+// A remix cannot predate its source, so createdAt is a safe lower bound on the time-sorted table.
+export async function getFlaggedRemixes(
+  imageId: number,
+  createdAt: string,
+  limit = 20
+): Promise<{ rows: FlaggedRemix[]; truncated: boolean }> {
+  const rows = await getClickhouse().$query<{ time: string; userId: string; source: string }>(`
+    SELECT time, userId, source
+    FROM default.prohibitedRequests
+    WHERE remixOfId = ${imageId} ${bounded(createdAt, 'time')}
+    ORDER BY time DESC
+    LIMIT ${limit + 1}
+  `);
+
+  const byId = await usersByIds(rows.slice(0, limit).map((r) => Number(r.userId)));
+  return capped(rows, limit, (r, i) => ({
+    key: `${i}:${r.time}`,
+    time: clickhouseDate(r.time),
+    userId: Number(r.userId),
+    username: byId.get(Number(r.userId))?.username ?? null,
+    source: r.source,
+  }));
 }
 
 export type ReactionCluster = {

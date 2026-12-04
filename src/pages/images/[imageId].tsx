@@ -1,62 +1,62 @@
-import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
-import { useBrowserRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
-import { ImageDetailProvider } from '~/components/Image/Detail/ImageDetailProvider';
-import { ImageDetail2 } from '~/components/Image/DetailV2/ImageDetail2';
-import { parseImageQueryParams } from '~/components/Image/image.utils';
+import { ClientOnlySectionsProvider } from '~/components/ClientOnlySection/ClientOnlySection';
+import { ImageDetailPage } from '~/components/Image/Detail/ImageDetailPage';
+import { imageDetailId, resolveImageDetailPageData } from '~/server/page-data/image-detail';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { isNumber } from '~/utils/type-guards';
+import { ssrClientOnlySectionsOn } from '~/server/utils/ssr-client-only-sections';
+import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   useSession: true,
-  resolver: async ({ ctx, ssg, session }) => {
-    const params = (ctx.params ?? {}) as { imageId: string };
-    const id = Number(params.imageId);
-    if (!isNumber(id)) return { notFound: true };
-
-    const [image] = await Promise.all([
-      ssg?.image.get.fetch({ id }).catch(() => null),
-      ssg?.image.getGenerationData.prefetch({ id }),
-      session ? ssg?.image.getContestCollectionDetails.prefetch({ id }) : null,
-      ssg?.hiddenPreferences.getHidden.prefetch(),
-    ]);
-
-    // ImageDetail2 gates on `forcedBrowsingLevel || nsfwLevel`; the forced level comes from
-    // contest-collection details, which aren't prefetched for logged-out users, so for the
-    // traffic that matters the client lands on the same level we do.
+  // Shared with `GET /api/page-data/images/[imageId]`; see `~/server/page-data/image-detail`.
+  // The page data carries no page props, so a shell boot never defers a section (it renders on
+  // the client anyway).
+  resolver: async (args) => {
+    // `ssrSignedInSkipPrefetchImages`: the trial arm, once the id is known to be a page (a
+    // non-numeric id is a 404 in every arm). `skip` keeps `image.get` (the main image, its NotFound
+    // and the `<head>`), the contest details (the rating the page gates on) and the hidden
+    // preferences (NotFound for a creator the viewer blocked), and leaves the generation data to
+    // the client; the content renders as a loading shell until the client has mounted.
+    // Decided before `image.get` answers, so a missing image (a 200 with the client NotFound) is
+    // still counted: waiting for it would serialize the full arm's prefetches, which start together.
+    const deferredSsr =
+      imageDetailId(args.ctx.params) !== null &&
+      resolveSsrPrefetchCohort({ ...args, route: '/images/[imageId]' }) === 'skip';
+    const result = await resolveImageDetailPageData({ ...args, deferred: deferredSsr });
+    if ('notFound' in result) return result;
     return {
-      props: {},
-      gating: image
-        ? {
-            contentNsfwLevel: image.nsfwLevel,
-          }
-        : undefined,
+      ...result,
+      props: {
+        ...(result.props as Record<string, unknown>),
+        ssrClientOnlySections: ssrClientOnlySectionsOn(),
+        // Only on `skip`, so every other arm's props are exactly what they were.
+        ...(deferredSsr ? { deferredSsr } : {}),
+      },
     };
   },
+  // A request `_app` renders as the route's static shell; see `~/server/shell/shell-mode`.
+  shell: 'images',
 });
 
-export default Page(
-  function () {
-    const router = useBrowserRouter();
-    const imageId = router.query.imageId;
-    // Not `imagesQueryParamSchema.parse` — a throw here is a 500, and this page is the
-    // destination of notification links carrying `?postId=null`. See parseImageQueryParams.
-    const filters = parseImageQueryParams(router.query);
+function ImageDetailRoutePage({
+  ssrClientOnlySections,
+  deferredSsr,
+}: {
+  ssrClientOnlySections?: boolean;
+  deferredSsr?: boolean;
+}) {
+  return (
+    <ClientOnlySectionsProvider enabled={ssrClientOnlySections}>
+      <ImageDetailPage deferredSsr={deferredSsr} />
+    </ClientOnlySectionsProvider>
+  );
+}
 
-    if (!imageId) return <NotFound />;
-
-    return (
-      <ImageDetailProvider key={imageId} imageId={imageId} filters={filters}>
-        <ImageDetail2 />
-      </ImageDetailProvider>
-    );
-  },
-  {
-    header: null,
-    footer: null,
-    subNav: null,
-    scrollable: false,
-    announcements: false,
-  }
-);
+export default Page(ImageDetailRoutePage, {
+  header: null,
+  footer: null,
+  subNav: null,
+  scrollable: false,
+  announcements: false,
+});

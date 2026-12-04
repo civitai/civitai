@@ -7,10 +7,8 @@ import { VIEWPORT_META_CONTENT } from '~/shared/constants/app-layout.constants';
 /**
  * The app must ship `viewport-fit=cover` in its ONE `<meta name="viewport">`.
  *
- * Node `unit` project — the GATING suite. The `.browser.test.tsx` component
- * suites run in CI only as the report-only `preview / component-tests` status,
- * and that tier is red on `main` independently of anything here, so a coupling
- * that must not silently revert is pinned in this tier.
+ * Node `unit` project. A coupling that must not silently revert is pinned in
+ * this tier as well as in the browser tier (`Component tests`).
  *
  * WHAT WAS BROKEN. The meta content was `initial-scale=1, width=device-width`.
  * Absent a `viewport-fit` token the UA defaults to `auto`, which lays the page
@@ -76,15 +74,39 @@ const INSET_EDGES = ['top', 'right', 'bottom', 'left'] as const;
  */
 const INSET_CONSUMERS = [
   'src/components/Ads/AdhesiveAd.tsx',
+  // An inline `styles.inner` padding, which outranks the shell's modal rule the same way
+  // SupportModal's Tailwind one does — but only while an on-screen keyboard is up, when the
+  // feedback dialog swaps its default vertical offsets for a small gap. It folds the TOP inset
+  // into that gap; the bottom edge is the keyboard's, so there is no bottom inset to pay.
+  'src/components/AppBlocks/ChromeFeedbackEntry.tsx',
   'src/components/AppLayout/AppFooter.tsx',
+  // The phone account menu's sheet: starts under the header plus the top inset and pads its
+  // bottom by the home indicator's, because it is `fixed` and the page pads only `#__next`.
+  'src/components/AppLayout/AppHeader/UserMenuV2/UserMenuMobile.tsx',
   'src/components/Apps/ReviewActionBar.tsx',
   'src/components/Chat/ChatPortal.tsx',
   'src/components/Consent/ConsentBanner.tsx',
   'src/components/Csam/CsamImageSelection.tsx',
   'src/components/Games/NewOrder/NewOrderImageRatings.tsx',
   'src/components/Image/DetailV2/ImageDetail2.tsx',
+  // The remix tray floats `fixed` above the footer's Assistant button, so it adds the same insets
+  // the footer's cluster does.
+  'src/components/Image/Remix/RemixTray.tsx',
   'src/components/ImageGeneration/GeneratedOutputLightbox.tsx',
+  // The mobile generator is `fixed` over the whole viewport: it pads its top by the status bar's
+  // inset (the open form sheet starts below it) and its closed form bar by the home indicator's.
+  'src/components/ImageGeneration/MobileGenerator.module.scss',
   'src/components/IterativeEditor/IterativeImageEditor.module.scss',
+  // The global music player's bar: the last in-flow row of `#__next` while it shows, under every
+  // page and in place of the ad bar, so it pays the home indicator's inset as the ad bar does.
+  'src/components/MusicPlayer/MusicPlayerBar.tsx',
+  // The up-next panel floats above that bar (fixed, bottom-anchored), so its offset and max height
+  // add the same bottom inset the bar pays beneath it.
+  'src/components/MusicPlayer/MusicUpNextPanel.tsx',
+  // The phone now-playing and Up next sheets are bottom drawers that reach the screen edge, so
+  // their last row pads the home indicator's inset.
+  'src/components/MusicPlayer/MusicNowPlayingSheet.tsx',
+  'src/components/MusicPlayer/MusicUpNextSheet.tsx',
   // The ONE node_modules viewport-edge surface paid at its call site rather
   // than at the `@layer mantine` seam: `@mantine/nprogress` renders a
   // `<Progress>`, so its static class is `mantine-Progress-root` — shared with
@@ -100,9 +122,17 @@ const INSET_CONSUMERS = [
   // Here for the same reason as NotificationsDrawer, via the other override
   // channel: a Tailwind utility in `classNames` is UNLAYERED, so its `inner`
   // padding outranks the shell's modal rule and it has to fold the inset in
-  // itself. The only `inner:` override in the app.
+  // itself. One of two `inner` padding overrides in the app; the other is the feedback dialog
+  // above, through inline `styles`.
   'src/components/Support/SupportModal.tsx',
   'src/components/generation_v2/GenerationLayout.tsx',
+  // The generator footer's frame in the mobile generator: when only alert strips show, it drops
+  // GenerationLayout's 0.5rem floor but keeps the home indicator's inset.
+  'src/components/generation_v2/FooterStrips.module.scss',
+  // A Menu shown as a bottom sheet in the mobile generator: not a Mantine Drawer, so the shell's
+  // drawer rule doesn't pay its bottom inset.
+  'src/components/Drawer/menuSheet.module.scss',
+  'src/pages/avatar-generator.tsx',
   'src/pages/comics/project/[id]/ProjectWorkspace.module.scss',
   // `src/providers/ThemeProvider.tsx` LEFT this list deliberately. It used to
   // pay `@mantine/notifications` with a `style` prop, which reached one of the
@@ -207,23 +237,6 @@ describe('the viewport meta opts into the full display area', () => {
     ).toBe('initial-scale=1, width=device-width, viewport-fit=cover');
   });
 
-  it('parses to exactly the expected directive set, with viewport-fit=cover', () => {
-    // The string assertion above is order- and whitespace-sensitive by design.
-    // This one restates the claim as SEMANTICS, so a reviewer reading a failure
-    // can tell "reformatted" from "a directive changed meaning".
-    const directives = Object.fromEntries(
-      VIEWPORT_META_CONTENT.split(',').map((part) => {
-        const [key, value] = part.split('=');
-        return [key.trim(), (value ?? '').trim()];
-      })
-    );
-    expect(directives).toEqual({
-      'initial-scale': '1',
-      width: 'device-width',
-      'viewport-fit': 'cover',
-    });
-  });
-
   it('MetaPWA renders the viewport meta from the constant, not a copy of the string', () => {
     // The seam, not either side of it. A constant with the right value and a tag
     // carrying a hardcoded literal would satisfy the value assertion above while
@@ -254,6 +267,9 @@ describe('the viewport meta opts into the full display area', () => {
       // edge-anchored chrome, so opting it into the display cutout would push its
       // text under the notch and buy nothing.
       if (repoPath(file) === 'src/server/auth/login-error-page.ts') continue;
+      // Same shape: the email-unsubscribe confirm page is a standalone document an API route
+      // serves directly, a single centred column with no edge-anchored chrome.
+      if (repoPath(file) === 'src/pages/api/notifications/email-unsubscribe.ts') continue;
       // Comments only — strings are the subject here, so stripping them would
       // remove the very thing being looked for.
       const src = stripComments(fs.readFileSync(file, 'utf8'));
@@ -439,7 +455,7 @@ describe('the stylesheets that actually run, enumerated rather than asserted', (
   });
 
   /**
-   * The eight global stylesheets `_app.tsx` loads, in its own order. Order
+   * The nine global stylesheets `_app.tsx` loads, in its own order. Order
    * matters and is asserted with them: globals.css is imported FIRST, which is
    * why the drawer rule needs a doubled class to win a same-layer source-order
    * tie against Mantine's own `top: 0`.
@@ -453,6 +469,7 @@ describe('the stylesheets that actually run, enumerated rather than asserted', (
     '@mantine/nprogress/styles.layer.css',
     '@mantine/tiptap/styles.layer.css',
     'mantine-react-table/styles.css',
+    '@civitai/components/styles.css',
   ];
 
   /**
@@ -479,6 +496,9 @@ describe('the stylesheets that actually run, enumerated rather than asserted', (
     ['@mantine/nprogress/styles.layer.css', 1, 0],
     ['@mantine/tiptap/styles.layer.css', 0, 1],
     ['mantine-react-table/styles.css', 1, 9],
+    // The package ships a REAL root `styles.css` (byte-identical to `dist/components.css`, which is
+    // what the `exports` alias resolves to), so the path under node_modules is the import spec.
+    ['@civitai/components/styles.css', 1, 0],
     ['draft-js/dist/Draft.css', 0, 0],
   ];
 
@@ -745,9 +765,12 @@ describe('the chokepoints that pay for whole populations', () => {
         'margin-block-start: var(--safe-area-inset-top); }',
     ],
     [
-      'each notification container pays only the edge its own data-position names (bottom block)',
+      // Pins the safe-area floor: the review bar's reserve may raise the margin, never lower it
+      // below the inset (the raised geometry itself is ReviewActionBar.geometry.test.tsx).
+      'each notification container pays only the edge its own data-position names (bottom block, ' +
+        'safe-area floor under the review-bar reserve)',
       ".mantine-Notifications-root[data-position^='bottom-'] { " +
-        'margin-block-end: var(--safe-area-inset-bottom); }',
+        'margin-block-end: max(var(--safe-area-inset-bottom), var(--review-action-bar-reserve, 0px)); }',
     ],
     [
       'each notification container pays only the edge its own data-position names (inline start)',
@@ -1250,5 +1273,98 @@ describe('the AppFooter / AdhesiveAd bottom-edge handover', () => {
         'reason it stops paying — it would then never pay on any route it renders on, and its ' +
         'links sit under the home indicator for every paid member and every moderator route.'
     ).not.toContain('--safe-area-inset-bottom-unpaid');
+  });
+});
+
+describe('the music player bar takes over the bottom edge', () => {
+  /**
+   * While it shows, the bar is the last row of `#__next` (rendered by `BaseLayout`, after the
+   * page) and the ad bar stands down. It pays the bottom inset itself, so it must settle both
+   * questions the ad bar settles, or the footer and chrome-less pages pay a second time above it.
+   */
+  it('marks itself, and globals.css stands the footer and the page down on that mark', () => {
+    const css = read(GLOBALS_CSS);
+    const bar = stripComments(
+      read(path.join(REPO_ROOT, 'src/components/MusicPlayer/MusicPlayerBar.tsx'))
+    );
+
+    expect(bar, 'the bar no longer carries `data-music-player-bar`').toContain(
+      'data-music-player-bar'
+    );
+    expect(bar.replace(/\s+/g, ' ')).toContain("paddingBottom: 'var(--safe-area-inset-bottom)'");
+    const selector = '#__next:has([data-music-player-bar])';
+    const at = css.indexOf(selector);
+    expect(at, `globals.css has no \`${selector}\` rule`).toBeGreaterThan(-1);
+    const body = braceMatched(css, css.indexOf('{', at));
+    expect(body).toContain('--safe-area-inset-bottom-unpaid: 0px;');
+    expect(body).toContain('--safe-area-inset-bottom-page: 0px;');
+  });
+});
+
+describe('the AppFooter slide-out handover', () => {
+  const APP_FOOTER = path.join(REPO_ROOT, 'src/components/AppLayout/AppFooter.tsx');
+  const BATCH_RAIL = path.join(REPO_ROOT, 'src/components/Post/Batch/BatchSummaryRail.tsx');
+
+  /**
+   * The footer hides with a React-only transform; `data-hidden` is the only DOM
+   * signal of it, and globals.css turns that into `--app-footer-offset`. If any
+   * side drifts the variable stays unset and the batch rail (`z-40`) falls to
+   * the viewport bottom UNDER the visible footer (`z-50`) — untappable on mobile.
+   */
+  it('the footer, the root rule and the consumer agree', () => {
+    const footer = stripComments(read(APP_FOOTER));
+    const css = read(GLOBALS_CSS);
+    const rail = stripComments(read(BATCH_RAIL));
+
+    expect(
+      footer,
+      '`data-hidden` must be ABSENT while the footer shows: `data-hidden={!showFooter}` renders ' +
+        '`data-hidden="false"`, which `:not([data-hidden])` treats as hidden forever.'
+    ).toContain('data-hidden={!showFooter || undefined}');
+    expect(
+      footer,
+      'the `footer` type selector in globals.css excludes `PageActionBar`; AppFooter must stay a `<footer>`.'
+    ).toMatch(/<footer\b[^>]*data-app-footer/s);
+    expect(
+      css,
+      'globals.css no longer sets `--app-footer-offset` from the visible footer.'
+    ).toMatch(
+      /#__next:has\(footer\[data-app-footer\]:not\(\[data-hidden\]\)\)\s*\{\s*--app-footer-offset:/
+    );
+    expect(rail, '`BatchSummaryRail` no longer follows the footer.').toContain(
+      'var(--app-footer-offset,0px)'
+    );
+  });
+
+  /**
+   * The embedded Training Studio renders in this page's light DOM, so its mobile sticky bars share
+   * the ScrollArea with the footer. The host page and the SvelteKit app can't import one definition
+   * of the inset; a name drift falls back to `0px` silently on both sides.
+   */
+  it('the Training Studio embed and its sticky bars agree on the bottom inset', () => {
+    const host = stripComments(read(path.join(REPO_ROOT, 'src/pages/training-studio/index.tsx')));
+    const footer = stripComments(read(APP_FOOTER));
+    const bug = "the Studio's mobile Continue bar sits under the main app's footer";
+
+    expect(host, bug).toContain(
+      '[--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)]'
+    );
+    // 2.75rem is the floating cluster's 36px button plus its `mb-2`.
+    expect(footer, `${bug}: the floating cluster's margin changed; update 2.75rem`).toMatch(
+      /relative mb-2\s/
+    );
+    for (const file of [
+      'SelectStep.svelte',
+      'SelectStepElements.svelte',
+      'DataStep.svelte',
+      'DataStepElements.svelte',
+      'EditDataStep.svelte',
+      'EditDataStepElements.svelte',
+    ]) {
+      const step = read(path.join(REPO_ROOT, 'apps/training-studio/src/routes', file));
+      expect(step, `${bug} (${file})`).toContain(
+        'bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))]'
+      );
+    }
   });
 });

@@ -143,23 +143,43 @@ export function appsTableColumnProblems(label: string, columns: AppsTableColumns
 }
 
 /**
- * The `/apps/review` QUEUE table (`UnifiedReviewList`) — Kind · **App** · Submitter ·
- * date · [Deploy] · action.
+ * The `/apps/review` QUEUE table (`UnifiedReviewList`) — Kind · **App** · Version ·
+ * Submitter · Plays · date · [Deploy] · action.
  *
  * The App column is primary: it is the only cell carrying a variable-length identity
- * (a slug plus an optional title), and it is what a moderator scans down. Everything
- * else is a badge, a username, a formatted date or a button — all of which have a
- * natural width that more space does not improve.
+ * (an icon, a slug and an optional title), and it is what a moderator scans down.
+ * Everything else is a badge, a semver, a user chip, an abbreviated count, a relative
+ * age or a button — all of which have a natural width that more space does not improve.
  *
  * The Deploy column exists on the Approved tab only, so BOTH shapes are enumerated
  * rather than one being patched at the call site. Its presence is decided by whether a
  * retrigger handler was supplied — i.e. by data, never by width.
+ *
+ * 🔴 THE DATE SHARE WENT DOWN WHEN THE COLUMN WENT RELATIVE, AND THAT IS THE DIRECTION
+ * THIS MODULE'S OWN RULE REQUIRES. It was 9 against a `toLocaleString()` stamp; the cell
+ * now renders `5h` / `2mo`, whose max-content is a fraction of that, so 9 would have been
+ * ~130px of padding per row at the wide width — "a share larger than its cell needs is
+ * padding relabelled", which is the defect, not the fix.
+ *
+ * 🔴 VERSION AND SUBMITTER ARE THE TWO BIG FIXED SHARES, which is not where intuition puts
+ * them. Version is a `<Code>` semver NEXT TO a violet `first version` badge on a nowrap
+ * row. Submitter is an avatar plus a username, sized to the longest the schema allows
+ * (`usernameInputSchema.max(25)`): `UserAvatar`'s own row is `wrap="nowrap"`, so a long
+ * name moves the cell's MIN-CONTENT rather than the row height, and a share under that
+ * simply stops binding — automatic table layout hands the column its min-content anyway and
+ * the primary absorbs less.
+ *
+ * 🔴 NEITHER IS SIZED BY EYE, AND NEITHER MAY BE JUSTIFIED BY A FIGURE WRITTEN HERE. The
+ * declared-share and Version-containment arms in `AppsWideLayout.geometry.test.tsx` render
+ * the real components at the real bound and red on a share below its cell; that is the
+ * record. A pixel value in this comment is not — it moves with any font, padding or `size`
+ * change, with nothing asserting it.
  */
 export const APPS_REVIEW_QUEUE_COLUMNS = {
-  /** Pending / Rejected: Kind · App · Submitter · date · action. */
-  withoutDeploy: [6, null, 6, 9, 6] as AppsTableColumns,
-  /** Approved: Kind · App · Submitter · date · Deploy · action. */
-  withDeploy: [5, null, 5, 8, 8, 5] as AppsTableColumns,
+  /** Pending / Rejected: Kind · App · Version · Submitter · Plays · date · action. */
+  withoutDeploy: [6, null, 14, 13, 5, 5, 6] as AppsTableColumns,
+  /** Approved: Kind · App · Version · Submitter · Plays · date · Deploy · action. */
+  withDeploy: [6, null, 14, 13, 5, 5, 8, 6] as AppsTableColumns,
 } as const;
 
 /**
@@ -219,21 +239,24 @@ export const APPS_MINE_COLUMNS: AppsTableColumns = [null, 5, 18, 9];
 export const APPS_MOD_LISTINGS_COLUMNS: AppsTableColumns = [null, 5, 5, 4, 13];
 
 /**
- * The revenue attributions table (`RevenuePanel`) — Date · [App] · **Scope** · Buzz ·
- * Gross · Your share · Status.
+ * The `/apps/review` SUB-LISTINGS table (`SubListingReviewQueue`). The item cell carries the
+ * before/after diff of a staged edit, so it takes the slack; the action cell holds up to three
+ * buttons.
+ */
+export const APPS_SUB_LISTING_QUEUE_COLUMNS: AppsTableColumns = [null, 12, 10, 22];
+
+/**
+ * The recent author-fee table (`RevenuePanel`) — Date · [**App**] · Fee · Buzz type · Status.
  *
- * TWO SHAPES, and the primary column MOVES between them, which is why they are two
- * ledgers rather than one with a hole:
+ * TWO SHAPES, and the primary column MOVES between them:
  *   · unscoped (`/apps/revenue`) — App is a link to a per-app page and is primary;
- *   · scoped (`/apps/<id>/revenue`) — there IS no App column, because every row is the
- *     same app, so Scope takes the slack.
- * Both are numbers-only decisions about a fixed column set; nothing here is width-aware.
+ *   · scoped (`/apps/<id>/revenue`) — there is no App column, so Status takes the slack.
  */
 export const APPS_REVENUE_COLUMNS = {
-  /** `/apps/revenue`: Date · App · Scope · Buzz · Gross · Your share · Status. */
-  withApp: [5, null, 7, 5, 5, 6, 7] as AppsTableColumns,
-  /** `/apps/<appBlockId>/revenue`: Date · Scope · Buzz · Gross · Your share · Status. */
-  scoped: [6, null, 6, 6, 7, 8] as AppsTableColumns,
+  /** `/apps/revenue`: Date · App · Fee · Buzz type · Status. */
+  withApp: [8, null, 7, 9, 12] as AppsTableColumns,
+  /** `/apps/<appBlockId>/revenue`: Date · Fee · Buzz type · Status. */
+  scoped: [10, 9, 11, null] as AppsTableColumns,
 } as const;
 
 /**
@@ -368,6 +391,22 @@ export const APPS_ACTIVE_PREVIEWS_COLUMNS: AppsTableColumns = [3, 2, 2, 2, null]
  * (The `before` @2560 row reproduces the recorded `natural @2560` figures exactly, which
  * is the control on the re-measurement: the instrument agrees with the number that was
  * already in this comment before it was pointed at anything new.)
+ *
+ * ── ⚠️ THE SCOPE OF ALL OF THE ABOVE: CONTAINERS ≥768 ─────────────────────────
+ *
+ * Every number in this note comes from the 768 / 1200 / 1440 / 2560 ladder, and the
+ * `no-surplus` argument is "max-content sum ≈ container content width AT 768". Nothing in
+ * it is wrong; it simply never described the panel's OTHER mount.
+ * `AppPermissionsActivityDrawer` renders it in a Mantine `size="md"` drawer — 27.5rem,
+ * ~408px of content — where ~735px of max-content is ~80% over and overflow is certain.
+ *
+ * So the exemption now states its own bound: NO-SURPLUS AT ≥768, and below ~560px the panel
+ * renders the STACKED variant (`AppActivityPanel.module.scss`, a `container-type: inline-size`
+ * query) where each row is a card and there are no columns to ledger. A `<colgroup>` is inert
+ * against `display: block` cells, so the two decisions do not interact. Both halves are
+ * measured: `the activity table renders ONE LINE per cell at every width` holds the ≥768
+ * claim, and `the drawer's activity feed renders the STACKED variant, and the wide page does
+ * not` holds the narrow one — `__tests__/appsWideLayout.test.ts` requires both arms by name.
  */
 
 /**
@@ -388,6 +427,15 @@ export const APPS_ACTIVE_PREVIEWS_COLUMNS: AppsTableColumns = [3, 2, 2, 2, null]
  */
 export const APPS_AGENT_REPORT_SCOPE_COLUMNS: AppsTableColumns = [7, 5, 6, 6, 22, null];
 
+/**
+ * The analytics panel's Custom events table (`AppAnalyticsPanel`) — **Event** · Events ·
+ * Signed-in viewers · Signed-out events. Event is primary: the three counts are numbers whose
+ * natural width more space does not improve, so their shares use the shrink-to-content idiom
+ * (too small to bind) and the surplus goes to the event name beside its counts. No geometry arm
+ * measures this table.
+ */
+export const APPS_CUSTOM_EVENTS_COLUMNS: AppsTableColumns = [null, 2, 2, 2];
+
 /** Every ledger in this module, so a guard can sweep them all rather than a sample. */
 export const APPS_TABLE_COLUMN_LEDGERS: Readonly<Record<string, AppsTableColumns>> = {
   'review queue (pending/rejected)': APPS_REVIEW_QUEUE_COLUMNS.withoutDeploy,
@@ -398,6 +446,7 @@ export const APPS_TABLE_COLUMN_LEDGERS: Readonly<Record<string, AppsTableColumns
   'revenue (scoped)': APPS_REVENUE_COLUMNS.scoped,
   'active previews': APPS_ACTIVE_PREVIEWS_COLUMNS,
   'agent report scopes': APPS_AGENT_REPORT_SCOPE_COLUMNS,
+  'custom events': APPS_CUSTOM_EVENTS_COLUMNS,
 };
 
 /**

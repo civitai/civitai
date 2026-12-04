@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as ViewerBrowsingLevel from '~/server/services/blocks/viewer-browsing-level';
 
 /**
  * Unit coverage for the SHARED dev-scoped block-token mint belt
@@ -14,7 +15,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  *   - the SPEND ceiling is TWO required predicates: `ai:write:budgeted` survives
  *     only when `spendEntitled && spendRequested` (#3703 step 1),
  *   - `user:read:self` is force-granted, output deduped + sorted,
- *   - the budget clamps to the LOWER dev cap,
+ *   - the budget clamps to the dev cap,
  *   - the signed token is self-bound (userId), forced-SFW, dev:true, page ctx.
  */
 
@@ -31,6 +32,14 @@ vi.mock('~/server/services/block-token.service', () => ({
   BlockTokenService: { sign: mockSign },
 }));
 
+const { ownLevel } = vi.hoisted(() => ({
+  ownLevel: vi.fn<(userId: number) => Promise<number>>(async () => 31),
+}));
+vi.mock('~/server/services/blocks/viewer-browsing-level', async (importOriginal) => ({
+  ...(await importOriginal<typeof ViewerBrowsingLevel>()),
+  userOwnBrowsingLevel: (userId: number) => ownLevel(userId),
+}));
+
 import {
   clampDevScopes,
   clampTunnelDeclaredScopes,
@@ -43,13 +52,16 @@ import {
   REVIEW_MINT_SCOPE_ALLOWLIST,
   REVIEW_RUN_FOR_REAL_MINT_SCOPE_ALLOWLIST,
   signDevScopedPageToken,
+  signPrivateRunPageToken,
   TUNNEL_HOST_MINT_SCOPE_ALLOWLIST,
 } from '~/server/services/blocks/dev-scoped-mint.service';
+import { NsfwLevel } from '~/server/common/enums';
+import { BUZZ_BUDGET_CAP, BUZZ_BUDGET_DEFAULT } from '~/shared/constants/block-scope.constants';
 import { PAGE_SLOT_ID } from '~/shared/constants/slot-registry';
 
 // AIServicesWrite OAuth bit — models:read:self carries a DIFFERENT bit, so a
 // ceiling of just this bit strips models:read:self but keeps ai:write:budgeted.
-const AI_WRITE_BIT = 1 << 15;
+const AI_WRITE_BIT = 1n << 15n;
 
 const FULL_SOURCE = [
   'models:read:self',
@@ -364,11 +376,7 @@ describe('clampDevScopes — REVIEW_MINT_SCOPE_ALLOWLIST (mod review sandbox #28
       allowlist: REVIEW_MINT_SCOPE_ALLOWLIST,
     });
     // ONLY the render-only survivors (+ the unconditional user:read:self grant).
-    expect(granted).toEqual([
-      'collections:read:self',
-      'models:read:self',
-      'user:read:self',
-    ]);
+    expect(granted).toEqual(['collections:read:self', 'models:read:self', 'user:read:self']);
     // None of the withheld scopes can EVER reach the review JWT.
     for (const withheld of [
       'media:read:owned', // removed decorative scope — unknown → stripped
@@ -510,6 +518,7 @@ describe('signDevScopedPageToken — reviewRunForReal claim (#2831)', () => {
     // Still self-bound, forced-SFW, dev lifetime.
     expect(withFlag._input.userId).toBe(7);
     expect(withFlag._input.maxBrowsingLevel).toBe(FORCED_SFW_CEILING);
+    expect(withFlag._input.viewerBrowsingLevel).toBe(FORCED_SFW_CEILING);
     expect(withFlag._input.dev).toBe(true);
 
     const withoutFlag = (await signDevScopedPageToken({
@@ -529,7 +538,7 @@ describe('resolveDevBuzzBudget', () => {
   it('returns undefined when ai:write:budgeted was not granted', () => {
     expect(resolveDevBuzzBudget(['user:read:self'])).toBeUndefined();
   });
-  it('clamps a requested budget to the LOWER dev cap', () => {
+  it('clamps a requested budget to the dev cap', () => {
     expect(resolveDevBuzzBudget(['ai:write:budgeted'], 100000)).toBe(DEV_BUZZ_BUDGET_CAP);
     expect(resolveDevBuzzBudget(['ai:write:budgeted'], 10)).toBe(10);
   });
@@ -537,10 +546,25 @@ describe('resolveDevBuzzBudget', () => {
     expect(resolveDevBuzzBudget(['ai:write:budgeted'])).toBe(DEV_BUZZ_BUDGET_DEFAULT);
   });
 
-  // Fix 2 (dogfood follow-up): a recipe/app whose manifest budget exceeds the flat
-  // 50 default must be dev-testable without a manual budget request.
+  // Literals, so a change to either constant has to be made here on purpose. 6301
+  // overshoots the cap without being a multiple of it.
+  it.each([
+    [5000, 5000],
+    [5001, 5000],
+    [6301, 5000],
+  ])('a requested or manifest budget of %i resolves to %i', (declared, resolved) => {
+    expect(resolveDevBuzzBudget(['ai:write:budgeted'], declared)).toBe(resolved);
+    expect(resolveDevBuzzBudget(['ai:write:budgeted'], undefined, declared)).toBe(resolved);
+  });
+  it('resolves to 1000 when nothing declares a budget', () => {
+    expect(resolveDevBuzzBudget(['ai:write:budgeted'])).toBe(1000);
+  });
+  it('the dev cap and default are the install-token ones', () => {
+    expect(DEV_BUZZ_BUDGET_CAP).toBe(BUZZ_BUDGET_CAP);
+    expect(DEV_BUZZ_BUDGET_DEFAULT).toBe(BUZZ_BUDGET_DEFAULT);
+  });
+
   it('DEFAULTS to the resolved app manifest budget when present (no explicit request)', () => {
-    // manifest page.buzzBudgetPerGen = 180 (> the flat 50 default) → 180.
     expect(resolveDevBuzzBudget(['ai:write:budgeted'], undefined, 180)).toBe(180);
   });
   it('clamps a manifest default above the CAP to DEV_BUZZ_BUDGET_CAP', () => {
@@ -607,11 +631,41 @@ describe('signDevScopedPageToken', () => {
     expect(arg.dev).toBe(true); // 4h dev lifetime
     expect(arg.domain).toBeNull(); // never reads a host
     expect(arg.maxBrowsingLevel).toBe(FORCED_SFW_CEILING); // forced SFW
+    expect(arg.viewerBrowsingLevel).toBe(FORCED_SFW_CEILING);
     expect(arg.appId).toBe('ephemeral-my-app'); // synthetic, non-resolving
     expect(arg.appBlockId).toBe('ephemeral-my-app');
     expect(arg.blockInstanceId).toBe('page_ephemeral-my-app');
     expect(arg.buzzBudget).toBe(50);
     // PAGE ctx (entity=none, no modelId) — can never satisfy a model-bound check.
     expect(arg.ctx).toEqual({ slotId: PAGE_SLOT_ID, entityType: 'none' });
+  });
+});
+
+describe("dev mints narrow the forced-SFW level by the minter's own level", () => {
+  const base = {
+    userId: 42,
+    signBlockId: 'b',
+    signAppId: 'pending-x',
+    signAppBlockId: 'pubreq_x',
+    blockInstanceId: 'page_x',
+    granted: ['user:read:self'],
+    buzzBudget: undefined,
+  };
+  const signedLevel = () =>
+    (mockSign.mock.calls.at(-1)![0] as Record<string, unknown>).viewerBrowsingLevel;
+
+  it.each([
+    ['signDevScopedPageToken', () => signDevScopedPageToken(base)],
+    ['signPrivateRunPageToken', () => signPrivateRunPageToken({ ...base, audience: 'editor' })],
+  ])('🔴 %s: a PG-only minter gets a PG token', async (_, sign) => {
+    ownLevel.mockResolvedValueOnce(NsfwLevel.PG);
+    await sign();
+    expect(ownLevel).toHaveBeenCalledWith(42);
+    expect(signedLevel()).toBe(NsfwLevel.PG);
+  });
+
+  it('CONTROL: a minter at every level still gets no more than the forced-SFW ceiling', async () => {
+    await signDevScopedPageToken(base);
+    expect(signedLevel()).toBe(FORCED_SFW_CEILING);
   });
 });

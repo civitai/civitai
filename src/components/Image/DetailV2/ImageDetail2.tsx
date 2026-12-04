@@ -1,9 +1,11 @@
+import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
+import { useImageStatsFillIn } from '~/components/Image/hooks/useImageStatsFillIn';
+import { storedSongDurationSec } from '~/shared/utils/song-play';
 import type { ActionIconProps, BadgeProps, ButtonProps } from '@mantine/core';
 import {
   Anchor,
   Badge,
   Button,
-  Card,
   CloseButton,
   Group,
   RingProgress,
@@ -12,6 +14,7 @@ import {
   useMantineTheme,
   rgba,
 } from '@mantine/core';
+import { Menu } from '~/components/MantineOverlays';
 import { useLocalStorage } from '@mantine/hooks';
 import type { IconProps } from '@tabler/icons-react';
 import {
@@ -19,6 +22,7 @@ import {
   IconBolt,
   IconBookmark,
   IconBrandWechat,
+  IconPencil,
   IconBrush,
   IconChevronDown,
   IconChevronUp,
@@ -26,45 +30,67 @@ import {
   IconDownload,
   IconFlag,
   IconInfoCircle,
-  IconLayoutList,
   IconLayoutSidebarRightCollapse,
   IconLayoutSidebarRightExpand,
   IconPhoto,
   IconShare3,
 } from '@tabler/icons-react';
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  StorylineChapterDescription,
+  StorylineStageOverlay,
+  StorylineToolbarChip,
+} from '~/components/Storyline/StorylineDetail';
+import { StorylineChapterRail } from '~/components/Storyline/StorylineChapterRail';
+import { useStorylineMode } from '~/components/Storyline/StorylineModeProvider';
+import {
+  getStorylineStep,
+  withStorylineNavigation,
+} from '~/components/Storyline/storyline-mode.utils';
 import { useRouter } from 'next/router';
 import clsx from 'clsx';
 import { STICKER_REVEAL_PARAM, stickerRevealRequested } from '~/components/Placement/queue-routes';
 import { useStickerRevealParam } from '~/store/sticker-reveal.store';
-import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { env } from '~/env/client';
 import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
-import { AdUnitSide_2, AdUnitSide_3 } from '~/components/Ads/AdUnit';
+import { AdSide } from '~/components/Ads/AdPlacements';
+import { NoAdsOnPage } from '~/components/Ads/AdsProvider';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { InteractiveTipBuzzButton } from '~/components/Buzz/InteractiveTipBuzzButton';
 import { CarouselIndicators } from '~/components/Carousel/CarouselIndicators';
 import { contestCollectionReactionsHidden } from '~/components/Collections/collection.utils';
-import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
-import { AppealDialog } from '~/components/Dialog/Common/AppealDialog';
+import { OwnerBlockedImageNotice } from '~/components/Image/DetailV2/OwnerBlockedImageNotice';
 import { openAddToCollectionModal } from '~/components/Dialog/triggers/add-to-collection';
 import { openReportModal } from '~/components/Dialog/triggers/report';
-import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { EdgeVideoRef } from '~/components/EdgeMedia/EdgeVideo';
 import { EntityCollaboratorList } from '~/components/EntityCollaborator/EntityCollaboratorList';
 import { PostingToModel3DCard } from '~/components/Model3D/Posting/PostingToModel3DCard';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
+import { ReportChapterMenuItem } from '~/components/Storyline/ReportChapterMenuItem';
+import { StorylineChapterRemoveItem } from '~/components/Storyline/StorylineChapterRemoveItem';
 import { ImageDetailComments } from '~/components/Image/Detail/ImageDetailComments';
+import { CommentSection } from '~/components/CommentsV3/CommentSection';
 import { useImageDetailContext } from '~/components/Image/Detail/ImageDetailProvider';
+import { anchorImageIndex } from '~/components/Image/Detail/detail-items';
+import { TextSlideMenu } from '~/components/Image/DetailV2/TextSlideMenu';
+import { trpc } from '~/utils/trpc';
+import { useCarouselUrlSync } from '~/components/Image/DetailV2/useCarouselUrlSync';
 import { CollapsibleCard } from '~/components/Image/DetailV2/CollapsibleCard';
+import { ImageDetailPostCard } from '~/components/Image/DetailV2/ImageDetailPostCard';
 import { ImageContestCollectionDetails } from '~/components/Image/DetailV2/ImageContestCollectionDetails';
 import { ImageDetailCarousel } from '~/components/Image/DetailV2/ImageDetailCarousel';
+import {
+  ReviewWorkImageDetail,
+  type ReviewWork,
+} from '~/components/Image/DetailV2/ReviewWorkImageDetail';
+import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
 import { ImageRemixOfDetails } from '~/components/Image/DetailV2/ImageRemixOfDetails';
@@ -72,27 +98,50 @@ import { DownloadImage } from '~/components/Image/DownloadImage';
 import { useImageContestCollectionDetails } from '~/components/Image/image.utils';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { StickerPlacementBar } from '~/components/Sticker/StickerPlacementBar';
+import {
+  HatTurfDetailBadge,
+  HatTurfDetailControls,
+} from '~/components/HatTurf/detail/HatTurfDetailControls';
+import {
+  HatTurfDetailProvider,
+  HatTurfDetailReset,
+  takesHats,
+} from '~/components/HatTurf/detail/HatTurfDetailProvider';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { Gated } from '~/components/Gated/Gated';
+import { PageLoader } from '~/components/PageLoader/PageLoader';
+import { useSsrDeferredShell } from '~/hooks/useSsrDeferredShell';
 import { buildBreadcrumbSchema } from '~/components/Meta/site-schema';
+import { buildImageMediaSchema } from '~/components/Image/DetailV2/image-media-schema';
+import { imageDetailGateLevel } from '~/components/Image/DetailV2/image-detail-gate';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { Metrics } from '~/components/Metrics';
 import { Reactions } from '~/components/Reaction/Reactions';
+import { useReactionNudgeClass } from '~/components/HatTurf/reaction-nudge';
 import { ImageReactorsPreview } from '~/components/Reaction/ImageReactorsPreview';
 import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
-import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
 import { TrackView } from '~/components/TrackView/TrackView';
 import { VotableTags } from '~/components/VotableTags/VotableTags';
 import { useCarouselNavigation } from '~/hooks/useCarouselNavigation';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useIsMobile } from '~/hooks/useIsMobile';
 import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { DELETE_AFTER_REVIEW_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { Availability, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
+import { useRemixTrayClearanceRef } from '~/store/remix-tray-clearance.store';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { AdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
+import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
+import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
+import { SongContextMenu } from '~/components/Music/SongContextMenu';
+import { SongMoreFromCard } from '~/components/Music/SongDetail/SongMoreFromCard';
+import { SongStageBackdrop } from '~/components/Music/SongDetail/SongStageBackdrop';
+import { SongUpNextButton } from '~/components/Music/SongDetail/SongUpNextButton';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 
 const PREFETCH_THRESHOLD = 5;
 
@@ -123,28 +172,51 @@ const sharedIconProps: IconProps = {
   color: 'white',
 };
 
-export function ImageDetail2() {
+export function ImageDetail2({ deferredSsr }: { deferredSsr?: boolean } = {}) {
+  const { images } = useImageDetailContext();
+  return (
+    <HatTurfDetailProvider images={images}>
+      <ImageDetail2Content deferredSsr={deferredSsr} />
+    </HatTurfDetailProvider>
+  );
+}
+
+function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
   const {
     images,
+    items,
     active,
     close,
     toggleInfo,
     shareUrl,
     connect,
-    navigate,
+    navigateTo,
     loadMore,
     hasMore,
     index,
     collection,
     hideReactions,
+    highlight,
   } = useImageDetailContext();
 
-  const [sidebarOpen, setSidebarOpen] = useLocalStorage({
+  const [storedSidebarOpen, setSidebarOpen] = useLocalStorage({
     key: `image-detail-open`,
     defaultValue: true,
   });
+  // A link to a comment (`?highlight=`, as the music player's timed comments open it) shows the
+  // sidebar the comment is in, even when the reader folded it away; from the first render, since
+  // the comment section scrolls to it on mount.
+  const [sidebarShownFor, setSidebarShownFor] = useState<number>();
+  const showingHighlight = highlight !== undefined && highlight !== sidebarShownFor;
+  const sidebarOpen = storedSidebarOpen || showingHighlight;
+  useEffect(() => {
+    if (!showingHighlight) return;
+    setSidebarOpen(true);
+    setSidebarShownFor(highlight);
+  }, [showingHighlight, highlight, setSidebarOpen]);
 
   // Here rather than in the overlay: the overlay is behind the `safe` gate in
   // the carousel, so on a blurred image it never mounts and the link would
@@ -164,43 +236,94 @@ export function ImageDetail2() {
   const videoRef = useRef<EdgeVideoRef | null>(null);
   const adContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const carouselNavigation = useCarouselNavigation({ items: images, initialIndex: index });
+  const carouselNavigation = useCarouselNavigation({ items, initialIndex: index });
 
-  // Deferred to the carousel settling rather than run per slide change: the URL
-  // replace pushes a global store update that re-renders every useBrowserRouter
-  // consumer, which is too much to do inside an animating frame.
-  const lastSettledIdRef = useRef(images[index]?.id);
+  const storyline = useStorylineMode();
+  // The header's `@max-md`, for the ⋯ menu, which is portaled out of the container.
+  const narrowStage = useIsMobile({ breakpoint: 'md' });
+  const isLastImage = getStorylineStep(carouselNavigation.index, items.length, 'next') === 'end';
+  const navigation = withStorylineNavigation(
+    carouselNavigation,
+    items.length,
+    storyline.active ? () => storyline.setEndOpen(true) : undefined,
+    storyline.active && storyline.endOpen ? () => storyline.setEndOpen(false) : undefined
+  );
+
+  const settle = useCarouselUrlSync({
+    items,
+    index,
+    navigate: navigateTo,
+    carouselIndex: carouselNavigation.index,
+    carouselNavigate: carouselNavigation.navigate,
+  });
   const handleSettle = (settledIndex: number) => {
-    const settled = images[settledIndex];
-    // a drag that springs back settles on the slide it started from
-    if (!settled || lastSettledIdRef.current === settled.id) return;
-    lastSettledIdRef.current = settled.id;
-    navigate(settled.id);
+    if (!settle(settledIndex)) return;
     // keep a runway ahead of the viewer so arrow/swipe navigation doesn't
     // dead-end (and loop back) at the edge of the loaded page
-    if (hasMore && settledIndex >= images.length - PREFETCH_THRESHOLD) loadMore();
+    if (hasMore && settledIndex >= items.length - PREFETCH_THRESHOLD) loadMore();
   };
 
-  const image = images[carouselNavigation.index];
+  // On a text slide, `image` is the slide's anchor (the image its URL names) and `text` the slide;
+  // everything about the image itself is left off. With no text items this is `images[index]`.
+  const current = items[carouselNavigation.index];
+  const text = current?.type === 'text' ? current.text : undefined;
+  const anchorItem = items[anchorImageIndex(items, carouselNavigation.index)];
+  const image = anchorItem?.type === 'image' ? anchorItem.image : undefined;
+  const { data: textPost } = trpc.post.get.useQuery({ id: text?.postId ?? 0 }, { enabled: !!text });
+
+  const railChapterIds = useMemo(
+    () =>
+      storyline.active
+        ? items.map((item) =>
+            item.type === 'image'
+              ? storyline.chapterIdOfImage(item.image.id)
+              : storyline.chapterIdOfPost(item.text.postId)
+          )
+        : undefined,
+    [storyline, items]
+  );
 
   // The address bar trails the carousel until it settles, so share the image
   // that's actually on screen rather than whatever the URL still says.
   const imageShareUrl = useMemo(() => {
-    if (!image || images[index]?.id === image.id) return shareUrl;
+    if (!image || text || items[index]?.key === current?.key) return shareUrl;
     const [, queryString] = shareUrl.split('?');
     return queryString ? `/images/${image.id}?${queryString}` : `/images/${image.id}`;
-  }, [shareUrl, image, images, index]);
+  }, [shareUrl, image, text, items, index, current?.key]);
 
   const { collectionItems, post } = useImageContestCollectionDetails(
     { id: image?.id as number },
     { enabled: !!image?.id }
   );
+  const deferredShell = useSsrDeferredShell(deferredSsr);
+  const trayClearanceRef = useRemixTrayClearanceRef();
 
   if (!image) return <NotFound />;
   // Avoid showing POI images to non-mods non owners.
-  if (image.poi && image.user.id !== currentUser?.id && !currentUser?.isModerator) {
-    return <NotFound />;
-  }
+  if (isImageDetailPoiHidden(image, currentUser)) return <NotFound />;
+  // Only `image.get` carries it; a feed item never does.
+  const reviewWork = 'reviewWork' in image ? (image.reviewWork as ReviewWork | null) : null;
+  if (reviewWork)
+    return (
+      <ReviewWorkImageDetail
+        image={image}
+        reviewWork={reviewWork}
+        close={close}
+        shareUrl={imageShareUrl}
+        stage={
+          <ImageDetailCarousel
+            images={images}
+            items={items}
+            textUserId={image.user.id}
+            videoRef={videoRef}
+            connect={connect}
+            onSettle={handleSettle}
+            loop={false}
+            {...navigation}
+          />
+        }
+      />
+    );
 
   const actualCollection = collection || collectionItems[0]?.collection;
   const forcedBrowsingLevel = actualCollection?.metadata?.forcedBrowsingLevel;
@@ -214,40 +337,96 @@ export function ImageDetail2() {
     openReportModal({
       entityType: ReportEntity.Image,
       entityId: image.id,
+      // A song report carries a time in the song, which the server requires.
+      ...(isSong && {
+        song: {
+          durationSec: storedSongDurationSec(
+            image.metadata && 'duration' in image.metadata ? image.metadata.duration : undefined
+          ),
+        },
+      }),
     });
   };
 
   const handleSidebarToggle = () => setSidebarOpen((o) => !o);
 
   const isOwner = currentUser?.id === image.user.id;
+  // Only `image.get` carries it; a feed item never does.
+  const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
+  const isSong = isSongDetail(image, features);
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
   const IconLayoutSidebarRight = !sidebarOpen
     ? IconLayoutSidebarRightExpand
     : IconLayoutSidebarRightCollapse;
 
-  const LeftImageControls = (
+  const reactionsHidden =
+    hideReactions || collectionItems.some((ci) => contestCollectionReactionsHidden(ci.collection));
+
+  const pillStyling =
+    (h: number) =>
+    (_reaction: unknown, hasReacted?: boolean): Omit<ButtonProps, 'onClick'> & BadgeProps => ({
+      radius: 'xl',
+      variant: 'light',
+      px: undefined,
+      pl: 4,
+      pr: 8,
+      h,
+      style: {
+        color: 'white',
+        background: hasReacted ? rgba(theme.colors.blue[4], 0.4) : rgba(theme.colors.gray[8], 0.4),
+      },
+    });
+
+  // `withStoryline` is the desktop toolbar; without it, the phone's bottom bar, where Remix and
+  // Save are icon-only circles so the hat button and sticker pill fit beside them.
+  const renderLeftImageControls = (withStoryline: boolean) => (
     <>
-      {canRemix && (
+      {canRemix && !text && (
         <RemixMenu image={image} source="remix:image">
-          <Button {...sharedButtonProps} color="blue" data-activity="remix:image">
-            <Group gap={4} wrap="nowrap">
-              <IconBrush size={16} />
-              <Text size="xs">Remix</Text>
-            </Group>
-          </Button>
+          {withStoryline ? (
+            <Button {...sharedButtonProps} color="blue" data-activity="remix:image">
+              <Group gap={4} wrap="nowrap">
+                <IconBrush size={16} />
+                <Text size="xs">Remix</Text>
+              </Group>
+            </Button>
+          ) : (
+            <LegacyActionIcon
+              {...sharedActionIconProps}
+              color="blue"
+              data-activity="remix:image"
+              aria-label="Remix"
+            >
+              <IconBrush {...sharedIconProps} />
+            </LegacyActionIcon>
+          )}
         </RemixMenu>
       )}
-      <Button {...sharedButtonProps} onClick={handleSaveClick}>
-        <IconBookmark {...sharedIconProps} />
-        <Text size="xs" align="center" fw={500}>
-          Save
-        </Text>
-      </Button>
-      {image.postId && (
+      {text ? null : withStoryline ? (
+        <Button {...sharedButtonProps} onClick={handleSaveClick}>
+          <IconBookmark {...sharedIconProps} />
+          <Text size="xs" align="center" fw={500}>
+            Save
+          </Text>
+        </Button>
+      ) : (
+        <LegacyActionIcon {...sharedActionIconProps} onClick={handleSaveClick} aria-label="Save">
+          <IconBookmark {...sharedIconProps} />
+        </LegacyActionIcon>
+      )}
+      {withStoryline && (
+        <StorylineToolbarChip
+          imageId={image.id}
+          postId={text?.postId ?? image.postId ?? null}
+          textPostId={text?.postId}
+          placement="toolbar"
+        />
+      )}
+      {(text?.postId ?? image.postId) && (
         <NextLink
-          href={`/posts/${image.postId}`}
+          href={`/posts/${text?.postId ?? image.postId}`}
           className="hidden @md:block"
           onClick={() => {
             if (videoRef.current) videoRef.current.stop();
@@ -261,10 +440,27 @@ export function ImageDetail2() {
           </Button>
         </NextLink>
       )}
-      {!image.poi && (
+      {/* On a phone the Buzz chip in the reaction row is the tip button, unless reactions are
+          hidden: the chip goes with them, so the bar keeps a Tip circle. */}
+      {!text && !withStoryline && reactionsHidden && !image.poi && (
+        // The wrapper is the button; the circle inside it is a plain badge.
+        <InteractiveTipBuzzButton
+          toUserId={image.user.id}
+          entityId={image.id}
+          entityType="Image"
+          aria-label="Tip"
+          data-testid="image-detail-tip"
+        >
+          <Badge {...sharedBadgeProps} px={0} w={36}>
+            <IconBolt size={18} fill={theme.colors.accent[5]} color={theme.colors.accent[5]} />
+          </Badge>
+        </InteractiveTipBuzzButton>
+      )}
+      {!text && withStoryline && !image.poi && (
         <InteractiveTipBuzzButton toUserId={image.user.id} entityId={image.id} entityType="Image">
           <Badge
             {...sharedBadgeProps}
+            data-testid="image-detail-tip"
             pr={12}
             style={{
               fontSize: 12,
@@ -278,125 +474,118 @@ export function ImageDetail2() {
           </Badge>
         </InteractiveTipBuzzButton>
       )}
+      {/* On a phone the badge is in the top toolbar, by Close, and the hat button is here. */}
+      {!text && withStoryline && !narrowStage && takesHats(image) && (
+        <HatTurfDetailBadge imageId={image.id} />
+      )}
+      {!text && !withStoryline && narrowStage && takesHats(image) && (
+        <HatTurfDetailControls imageId={image.id} large />
+      )}
+      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. */}
+      {!text && !withStoryline && narrowStage && (
+        <ReactionSettingsProvider settings={{ buttonStyling: pillStyling(36) }}>
+          <StickerPlacementBar imageId={image.id} imageNsfwLevel={image.nsfwLevel} />
+        </ReactionSettingsProvider>
+      )}
     </>
   );
 
   const isVideo = image?.type === 'video';
-  const title = `${isVideo ? 'Video' : 'Image'} posted ${
+  const title = `${isVideo ? 'Video' : isSong ? 'Song' : 'Image'} posted ${
     image.user.username ? `by ${image.user.username}` : 'to civitai'
   }`;
 
-  const creator =
-    image.user.username && !image.user.deletedAt
-      ? {
-          '@type': 'Person',
-          name: image.user.username,
-          url: env.NEXT_PUBLIC_BASE_URL
-            ? `${env.NEXT_PUBLIC_BASE_URL}/user/${image.user.username}`
-            : undefined,
-        }
-      : { '@type': 'Person', name: 'Civitai user' };
-  const creditText = image.user.username && !image.user.deletedAt ? image.user.username : undefined;
-  const copyrightNotice =
-    image.user.username && !image.user.deletedAt ? `© ${image.user.username}` : undefined;
+  const mediaSchema = buildImageMediaSchema({ image, title, baseUrl: env.NEXT_PUBLIC_BASE_URL });
 
-  // Poster/thumbnail params mirror EdgeVideo's poster generation (anim=false,
-  // transcode=true) so Google fetches the same static frame we render.
-  const mediaSchema = isVideo
-    ? {
-        '@context': 'https://schema.org',
-        '@type': 'VideoObject',
-        name: title,
-        description: title,
-        contentUrl: getEdgeUrl(image.url, {
-          type: 'video',
-          width: 450,
-          transcode: true,
-          optimized: true,
-          anim: true,
-        }),
-        thumbnailUrl: getEdgeUrl(image.url, {
-          width: 450,
-          anim: false,
-          transcode: true,
-          optimized: true,
-          original: false,
-        }),
-        width: image.width ?? undefined,
-        height: image.height ?? undefined,
-        creator,
-        creditText,
-        copyrightNotice,
-        uploadDate: image.createdAt,
-      }
-    : {
-        '@context': 'https://schema.org',
-        '@type': 'ImageObject',
-        contentUrl: getEdgeUrl(image.url),
-        thumbnailUrl: getEdgeUrl(image.url, { width: 450 }),
-        caption: image.user.username ? `Image by ${image.user.username}` : 'Image on Civitai',
-        width: image.width ?? undefined,
-        height: image.height ?? undefined,
-        creator,
-        creditText,
-        copyrightNotice,
-        acquireLicensePage: env.NEXT_PUBLIC_BASE_URL
-          ? `${env.NEXT_PUBLIC_BASE_URL}/images/${image.id}`
-          : undefined,
-        uploadDate: image.createdAt,
-        datePublished: image.createdAt,
-      };
+  // One `<Gated>` (rating gate and `<head>`) for the full page and for the shell.
+  const gatedProps = {
+    contentNsfwLevel: imageDetailGateLevel(image, forcedBrowsingLevel),
+    bypassRating: isOwner || !!currentUser?.isModerator,
+    meta: {
+      title,
+      images: image,
+      ogEndpoint: `/api/og?type=image&id=${image.id}`,
+      canonical: `/images/${image.id}`,
+      schema: mediaSchema,
+      breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
+        { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
+        { name: title },
+      ]),
+      // Deindexed on every domain, videos included. The only per-page text is the prompt, which
+      // stays out of search snippets, and indexed safe videos earned effectively no search
+      // traffic over 2.5 months (GSC, Sep 2026). Video results come from the model, post and
+      // article pages that embed the media — don't re-enable this without new evidence.
+      deIndex: true,
+    },
+  };
+
+  // `ssrSignedInSkipPrefetchImages`: getServerSideProps prefetched the image, its contest details
+  // and the hidden preferences (so a deleted, hidden or blocked image is already NotFound above),
+  // so the server renders the gate and `<head>` with a loader in place of the content. The
+  // hydrating render matches it; the content then renders as it does after a client-side
+  // navigation, with the generation data loading in place.
+  if (deferredShell) {
+    return (
+      <Gated {...gatedProps}>
+        <PageLoader />
+      </Gated>
+    );
+  }
 
   return (
-    <Gated
-      contentNsfwLevel={forcedBrowsingLevel || image.nsfwLevel}
-      bypassRating={isOwner || !!currentUser?.isModerator}
-      meta={{
-        title,
-        images: image,
-        ogEndpoint: `/api/og?type=image&id=${image.id}`,
-        canonical: `/images/${image.id}`,
-        schema: mediaSchema,
-        breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
-          { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
-          { name: title },
-        ]),
-        // Deindexed on every domain, videos included. The only per-page text is the prompt, which
-        // stays out of search snippets, and indexed safe videos earned effectively no search
-        // traffic over 2.5 months (GSC, Sep 2026). Video results come from the model, post and
-        // article pages that embed the media — don't re-enable this without new evidence.
-        deIndex: true,
-      }}
-    >
+    <Gated {...gatedProps}>
       <TrackView entityId={image.id} entityType="Image" type="ImageView" nsfw={nsfw} />
+      <HatTurfDetailReset imageId={image.id} />
       <BrowsingLevelProvider browsingLevel={image.nsfwLevel}>
         <BrowsingSettingsAddonsProvider>
           <div className="flex size-full max-h-full max-w-full flex-col overflow-hidden bg-gray-2 dark:bg-dark-9">
             <div className="relative flex flex-1 overflow-hidden">
-              <div className="relative flex flex-1 flex-col @max-md:pb-[60px]">
+              <div
+                className={clsx(
+                  'relative flex min-w-0 flex-1 flex-col @max-md:pb-[calc(60px+var(--safe-area-inset-bottom-unpaid))]',
+                  isSong && 'isolate'
+                )}
+              >
                 <ImageGuard2 image={image} explain={false}>
-                  {() => (
+                  {(show) => (
                     <>
+                      {isSong && show && <SongStageBackdrop songId={image.id} />}
                       {/* HEADER */}
-                      <div className="flex justify-between gap-8 p-3">
-                        <CloseButton
-                          onClick={close}
-                          variant="filled"
-                          className="size-9 rounded-full"
-                        />
-                        <div className="flex flex-1 flex-wrap justify-between gap-1">
-                          {/* Placeholder */}
-                          <div className="@md:hidden" />
-                          <div className="flex items-center gap-1 @max-md:hidden">
-                            <ImageGuard2.BlurToggle {...sharedBadgeProps} />
-                            {LeftImageControls}
-                          </div>
-
-                          <div className="flex items-center gap-1">
+                      <div className="flex justify-between gap-3 p-3 @md:gap-8">
+                        <div className="flex shrink-0 items-center gap-1">
+                          <CloseButton
+                            onClick={close}
+                            variant="filled"
+                            className="size-9 rounded-full"
+                            data-testid="image-detail-close"
+                          />
+                          {!text && narrowStage && takesHats(image) && (
+                            <HatTurfDetailBadge imageId={image.id} />
+                          )}
+                          {!text && (
                             <ImageGuard2.BlurToggle
                               {...sharedBadgeProps}
                               className={clsx('@md:hidden', sharedBadgeProps.className)}
                             />
+                          )}
+                        </div>
+                        {/* One line on a phone: a wrapped row shrinks the image under it. */}
+                        <div className="flex flex-1 flex-wrap justify-between gap-1 @max-md:min-w-0 @max-md:flex-nowrap">
+                          <div className="flex min-w-0 items-center @md:hidden">
+                            <StorylineToolbarChip
+                              imageId={image.id}
+                              postId={text?.postId ?? image.postId ?? null}
+                              textPostId={text?.postId}
+                              placement="mobile"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1 @max-md:hidden">
+                            {!text && <ImageGuard2.BlurToggle {...sharedBadgeProps} />}
+                            {renderLeftImageControls(true)}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isSong && <SongUpNextButton buttonProps={sharedButtonProps} />}
                             {/* Disable view count  */}
                             {/* <Badge {...sharedBadgeProps}>
                         <IconEye {...sharedIconProps} />
@@ -404,52 +593,172 @@ export function ImageDetail2() {
                           {abbreviateNumber(image.stats?.viewCountAllTime ?? 0)}
                         </Text>
                       </Badge> */}
-                            <DownloadImage src={image.url} type={image.type} name={image.name}>
-                              {({ onClick, isLoading, progress }) => (
-                                <LegacyActionIcon
-                                  {...sharedActionIconProps}
-                                  onClick={onClick}
-                                  loading={isLoading && progress === 0}
+                            {/* Wraps the ⋯ menu so a download outlives the menu closing. On a phone, Download is in
+                                the menu, and so is Report image. */}
+                            {text ? (
+                              <>
+                                {textPost && textPost.user.id === currentUser?.id && (
+                                  <NextLink
+                                    href={`/posts/${text.postId}/edit`}
+                                    aria-label="Edit text"
+                                    data-testid="text-slide-edit"
+                                  >
+                                    <LegacyActionIcon {...sharedActionIconProps}>
+                                      <IconPencil {...sharedIconProps} />
+                                    </LegacyActionIcon>
+                                  </NextLink>
+                                )}
+                                <ShareButton url={imageShareUrl} title={title}>
+                                  <LegacyActionIcon {...sharedActionIconProps}>
+                                    <IconShare3 {...sharedIconProps} />
+                                  </LegacyActionIcon>
+                                </ShareButton>
+                                <TextSlideMenu
+                                  postId={text.postId}
+                                  textId={text.id}
+                                  authorId={textPost?.user.id}
                                 >
-                                  {isLoading && progress > 0 && (
-                                    <RingProgress
-                                      size={36}
-                                      sections={[{ value: progress, color: 'blue' }]}
-                                      thickness={4}
-                                    />
-                                  )}
-                                  {!isLoading && <IconDownload {...sharedIconProps} />}
-                                </LegacyActionIcon>
-                              )}
-                            </DownloadImage>
-                            <ShareButton
-                              url={imageShareUrl}
-                              title={title}
-                              collect={{ type: CollectionType.Image, imageId: image.id }}
-                            >
-                              <LegacyActionIcon {...sharedActionIconProps}>
-                                <IconShare3 {...sharedIconProps} />
-                              </LegacyActionIcon>
-                            </ShareButton>
-                            <LoginRedirect reason={'report-content'}>
-                              <LegacyActionIcon
-                                {...sharedActionIconProps}
-                                onClick={handleReportClick}
-                              >
-                                <IconFlag {...sharedIconProps} />
-                              </LegacyActionIcon>
-                            </LoginRedirect>
-                            <ImageContextMenu image={image}>
-                              <LegacyActionIcon {...sharedActionIconProps}>
-                                <IconDotsVertical {...sharedIconProps} />
-                              </LegacyActionIcon>
-                            </ImageContextMenu>
+                                  <LegacyActionIcon {...sharedActionIconProps}>
+                                    <IconDotsVertical {...sharedIconProps} />
+                                  </LegacyActionIcon>
+                                </TextSlideMenu>
+                              </>
+                            ) : (
+                              <DownloadImage src={image.url} type={image.type} name={image.name}>
+                                {({ onClick: download, isLoading: downloading, progress }) => (
+                                  <>
+                                    {/* `url` is null when the media is withheld from this viewer. */}
+                                    {!!image.url && (
+                                      <LegacyActionIcon
+                                        {...sharedActionIconProps}
+                                        className={clsx(
+                                          sharedActionIconProps.className,
+                                          '@max-md:hidden'
+                                        )}
+                                        onClick={download}
+                                        loading={downloading && progress === 0}
+                                      >
+                                        {downloading && progress > 0 && (
+                                          <RingProgress
+                                            size={36}
+                                            sections={[{ value: progress, color: 'blue' }]}
+                                            thickness={4}
+                                          />
+                                        )}
+                                        {!downloading && <IconDownload {...sharedIconProps} />}
+                                      </LegacyActionIcon>
+                                    )}
+                                    <ShareButton
+                                      url={imageShareUrl}
+                                      title={title}
+                                      collect={{
+                                        type: isSong ? CollectionType.Music : CollectionType.Image,
+                                        imageId: image.id,
+                                      }}
+                                    >
+                                      <LegacyActionIcon {...sharedActionIconProps}>
+                                        <IconShare3 {...sharedIconProps} />
+                                      </LegacyActionIcon>
+                                    </ShareButton>
+                                    <LoginRedirect reason={'report-content'}>
+                                      <LegacyActionIcon
+                                        {...sharedActionIconProps}
+                                        className={clsx(
+                                          sharedActionIconProps.className,
+                                          '@max-md:hidden'
+                                        )}
+                                        onClick={handleReportClick}
+                                      >
+                                        <IconFlag {...sharedIconProps} />
+                                      </LegacyActionIcon>
+                                    </LoginRedirect>
+                                    {isSong ? (
+                                      <SongContextMenu
+                                        image={image}
+                                        additionalMenuItems={
+                                          <>
+                                            {narrowStage && !!image.url && (
+                                              <Menu.Item
+                                                leftSection={
+                                                  <IconDownload size={14} stroke={1.5} />
+                                                }
+                                                onClick={download}
+                                                disabled={downloading}
+                                                closeMenuOnClick={false}
+                                              >
+                                                {!downloading
+                                                  ? 'Download'
+                                                  : Number.isFinite(progress) && progress > 0
+                                                  ? `Downloading ${Math.round(progress)}%`
+                                                  : 'Downloading…'}
+                                              </Menu.Item>
+                                            )}
+                                            {storyline.active &&
+                                              !isOwner &&
+                                              !!image.postId &&
+                                              storyline.chapterIdOfImage(image.id) !==
+                                                undefined && (
+                                                <ReportChapterMenuItem postId={image.postId} />
+                                              )}
+                                            <StorylineChapterRemoveItem imageId={image.id} />
+                                          </>
+                                        }
+                                      />
+                                    ) : (
+                                      <ImageContextMenu
+                                        image={image}
+                                        additionalMenuItems={
+                                          <>
+                                            {narrowStage && !!image.url && (
+                                              <Menu.Item
+                                                leftSection={
+                                                  <IconDownload size={14} stroke={1.5} />
+                                                }
+                                                onClick={download}
+                                                disabled={downloading}
+                                                closeMenuOnClick={false}
+                                              >
+                                                {!downloading
+                                                  ? 'Download'
+                                                  : Number.isFinite(progress) && progress > 0
+                                                  ? `Downloading ${Math.round(progress)}%`
+                                                  : 'Downloading…'}
+                                              </Menu.Item>
+                                            )}
+                                            {storyline.active &&
+                                              !isOwner &&
+                                              !!image.postId &&
+                                              storyline.chapterIdOfImage(image.id) !==
+                                                undefined && (
+                                                <ReportChapterMenuItem postId={image.postId} />
+                                              )}
+                                            <StorylineChapterRemoveItem imageId={image.id} />
+                                          </>
+                                        }
+                                      >
+                                        <LegacyActionIcon {...sharedActionIconProps}>
+                                          <IconDotsVertical {...sharedIconProps} />
+                                        </LegacyActionIcon>
+                                      </ImageContextMenu>
+                                    )}
+                                  </>
+                                )}
+                              </DownloadImage>
+                            )}
                           </div>
                         </div>
-                        <div className={`@max-md:hidden ${sidebarOpen ? '-mr-3 ml-3' : ''}`}>
+                        {/* A song's stage contrasts with the sidebar, so the toggle keeps the header's padding. */}
+                        <div
+                          className={clsx(
+                            '@max-md:hidden',
+                            sidebarOpen && (isSong ? 'ml-3' : '-mr-3 ml-3')
+                          )}
+                        >
                           <LegacyActionIcon
                             {...sharedActionIconProps}
                             onClick={handleSidebarToggle}
+                            aria-label={sidebarOpen ? 'Hide details' : 'Show details'}
+                            aria-expanded={sidebarOpen}
                           >
                             <IconLayoutSidebarRight {...sharedIconProps} />
                           </LegacyActionIcon>
@@ -457,48 +766,63 @@ export function ImageDetail2() {
                       </div>
 
                       {/* IMAGE CAROUSEL */}
-                      <ImageDetailCarousel
-                        images={images}
-                        videoRef={videoRef}
-                        connect={connect}
-                        onSettle={handleSettle}
-                        {...carouselNavigation}
-                      />
+                      <div className="relative flex min-h-0 flex-1 flex-col">
+                        <ImageDetailCarousel
+                          images={images}
+                          items={items}
+                          textUserId={textPost?.user.id ?? image.user.id}
+                          videoRef={videoRef}
+                          connect={connect}
+                          onSettle={handleSettle}
+                          loop={!storyline.active}
+                          {...navigation}
+                        />
+                        <StorylineStageOverlay
+                          isLastImage={isLastImage}
+                          imageId={text ? undefined : image?.id}
+                        />
+                      </div>
                       {/* FOOTER */}
                       <div className="flex flex-col gap-3 p-3">
-                        <div className="flex justify-center">
+                        <StorylineChapterDescription
+                          imageId={image?.id}
+                          textPostId={text?.postId}
+                        />
+                        <div className={clsx('flex justify-center', text && 'hidden')}>
                           <ReactionSettingsProvider
                             settings={{
                               hideReactionCount: false,
-                              hideReactions:
-                                hideReactions ||
-                                collectionItems.some((ci) =>
-                                  contestCollectionReactionsHidden(ci.collection)
-                                ),
-                              buttonStyling: (reaction, hasReacted) => ({
-                                radius: 'xl',
-                                variant: 'light',
-                                px: undefined,
-                                pl: 4,
-                                pr: 8,
-                                h: 30,
-                                style: {
-                                  color: 'white',
-                                  background: hasReacted
-                                    ? rgba(theme.colors.blue[4], 0.4)
-                                    : rgba(theme.colors.gray[8], 0.4),
-                                  // backdropFilter: 'blur(7px)',
-                                },
-                              }),
+                              hideReactions: reactionsHidden,
+                              buttonStyling: pillStyling(30),
                             }}
                           >
                             <ImageDetailReactions image={image} />
-                            {/* Inside the provider, not beside it: the bar reads
-                                the same `buttonStyling` the reactions do. */}
-                            <StickerPlacementBar imageId={image.id} className="ml-2" />
+                            {/* On a phone it is in the bottom bar. */}
+                            {!narrowStage && (
+                              <StickerPlacementBar
+                                imageId={image.id}
+                                imageNsfwLevel={image.nsfwLevel}
+                                className="ml-2"
+                              />
+                            )}
+                            {!narrowStage && takesHats(image) && (
+                              <div className="ml-2">
+                                <HatTurfDetailControls imageId={image.id} />
+                              </div>
+                            )}
                           </ReactionSettingsProvider>
                         </div>
-                        <CarouselIndicators {...carouselNavigation} />
+                        {storyline.active ? (
+                          <StorylineChapterRail
+                            storyline={storyline}
+                            images={images}
+                            chapterIds={railChapterIds}
+                            index={carouselNavigation.index}
+                            navigate={carouselNavigation.navigate}
+                          />
+                        ) : (
+                          <CarouselIndicators {...carouselNavigation} />
+                        )}
                         {/* {viewportHeight >= 1050 && (
                       <AdUnitImageDetailBanner />
                     )} */}
@@ -528,20 +852,41 @@ export function ImageDetail2() {
                   !sidebarOpen ? '@md:hidden' : ''
                 } z-10 flex flex-col bg-gray-2 dark:bg-dark-9`}
                 style={{ wordBreak: 'break-word' }}
+                data-testid="image-detail-sheet"
               >
                 {/* The padding is on the `!active` branch only. Expanded, this row
                     is at the TOP of the panel and the inset below it would be a
                     spurious 34px gap — over-payment, which is a defect here in
                     exactly the way under-payment is. */}
                 <div
+                  // Collapsed, this row is the bottom bar the Remix tray must not cover.
+                  ref={!active ? trayClearanceRef : undefined}
                   className={`@max-md:shadow-topper flex items-center justify-between rounded-md p-3 @md:hidden ${
                     !active ? '@max-md:pb-[calc(0.75rem+var(--safe-area-inset-bottom-unpaid))]' : ''
                   }`}
                 >
-                  <div className="flex gap-1">{LeftImageControls}</div>
-                  <LegacyActionIcon {...sharedActionIconProps} onClick={toggleInfo}>
-                    <IconChevron {...sharedIconProps} />
-                  </LegacyActionIcon>
+                  <div className="flex items-center gap-1">{renderLeftImageControls(false)}</div>
+                  {text ? (
+                    // A text's talk lives in this sheet, so the strip names it.
+                    <Button
+                      variant="light"
+                      size="compact-md"
+                      leftSection={<IconBrandWechat size={16} />}
+                      rightSection={<IconChevron size={16} />}
+                      onClick={toggleInfo}
+                      data-testid="image-detail-chevron"
+                    >
+                      Discussion
+                    </Button>
+                  ) : (
+                    <LegacyActionIcon
+                      {...sharedActionIconProps}
+                      onClick={toggleInfo}
+                      data-testid="image-detail-chevron"
+                    >
+                      <IconChevron {...sharedIconProps} />
+                    </LegacyActionIcon>
+                  )}
                 </div>
                 <ScrollArea className="flex-1 p-3 py-0">
                   <div className="flex flex-col gap-3 py-3 @max-md:pt-0" ref={adContainerRef}>
@@ -561,11 +906,15 @@ export function ImageDetail2() {
                       tipBuzzEntityId={image.id}
                       tipBuzzEntityType="Image"
                       className="rounded-xl"
-                      tipsEnabled={!image.poi}
+                      tipsEnabled={!image.poi && !text}
                     />
-                    {image.postId && (
+                    {/* Beside, not inside, the creator card: the card's subText sits
+                        inside the profile link on the cosmetic-shop card, and an
+                        anchor cannot nest in an anchor. */}
+                    {!text && <ImagePublishedWithApp imageId={image.id} />}
+                    {(text?.postId ?? image.postId) && (
                       <EntityCollaboratorList
-                        entityId={image.postId}
+                        entityId={(text?.postId ?? image.postId) as number}
                         entityType={EntityType.Post}
                         creatorCardProps={{
                           className: 'rounded-xl',
@@ -574,7 +923,7 @@ export function ImageDetail2() {
                         }}
                       />
                     )}
-                    {image.postId && (
+                    {!text && image.postId && (
                       // Durable data-gate: BOTH the `image.get` payload (direct
                       // image-page path) AND the feed payloads (getAllImages /
                       // getAllImagesIndex, the feed-modal path) now carry the
@@ -590,23 +939,29 @@ export function ImageDetail2() {
                         label="Posted to 3D Model"
                       />
                     )}
-                    {image.needsReview && isOwner && (
+                    {!text && (deleteAfterReview || image.needsReview) && isOwner && (
                       <AlertWithIcon
                         icon={<IconAlertTriangle />}
                         color="yellow"
                         iconColor="yellow"
                         title={
-                          image.needsReview === 'appeal' ? 'Under appeal' : 'Flagged for review'
+                          deleteAfterReview
+                            ? 'Deletion pending'
+                            : image.needsReview === 'appeal'
+                            ? 'Under appeal'
+                            : 'Flagged for review'
                         }
                         radius={0}
                         px="md"
                       >
-                        {image.needsReview === 'appeal'
+                        {deleteAfterReview
+                          ? DELETE_AFTER_REVIEW_MESSAGE
+                          : image.needsReview === 'appeal'
                           ? `Your appeal has been submitted, but the image will remain hidden until it's reviewed by our moderators.`
                           : `This image won't be visible to other users until it's reviewed by our moderators.`}
                       </AlertWithIcon>
                     )}
-                    {['AiNotVerified'].includes(image.blockedFor ?? '') && (
+                    {!text && ['AiNotVerified'].includes(image.blockedFor ?? '') && (
                       <AlertWithIcon
                         icon={<IconAlertTriangle />}
                         color="yellow"
@@ -621,33 +976,25 @@ export function ImageDetail2() {
                         &ndash; such as the prompt, tools, and resources used.
                       </AlertWithIcon>
                     )}
-                    {['Moderated', 'moderated'].includes(image.blockedFor ?? '') &&
-                      !image.needsReview &&
-                      isOwner && (
+                    {!text && isOwner && <OwnerBlockedImageNotice image={image} />}
+                    {!text &&
+                      (isOwner || currentUser?.isModerator) &&
+                      'restricted' in image &&
+                      image.restricted === true && (
                         <AlertWithIcon
                           icon={<IconAlertTriangle />}
-                          color="yellow"
-                          iconColor="yellow"
-                          title="Blocked by moderators"
+                          color="orange"
+                          iconColor="orange"
+                          title="Restricted"
                           radius={0}
                           px="md"
                         >
-                          This image has been blocked by our moderators. We can make mistakes, if
-                          you believe this was done in error,{' '}
-                          <Anchor
-                            type="button"
-                            onClick={() =>
-                              dialogStore.trigger({
-                                component: AppealDialog,
-                                props: { entityId: image.id, entityType: EntityType.Image },
-                              })
-                            }
-                          >
-                            appeal this removal
-                          </Anchor>
+                          {isOwner
+                            ? `Hidden from everyone else, because ${RESTRICTED_IMAGE_REASON}. You still see it on pages built for you, such as your profile.`
+                            : `Hidden from feeds, galleries and search (its uploader still sees it where the page is built for them), because ${RESTRICTED_IMAGE_REASON}. Moderators can still open it by id.`}
                         </AlertWithIcon>
                       )}
-                    {image.poi && (
+                    {!text && image.poi && (
                       <AlertWithIcon icon={<IconInfoCircle />} color="blue" iconColor="blue">
                         <Text>
                           This image was generated with AI and is based on the likeness of a real
@@ -658,55 +1005,76 @@ export function ImageDetail2() {
                         </Text>
                       </AlertWithIcon>
                     )}
-                    {!hideAds && image.id !== 97016897 && <AdUnitSide_2 />}
-                    {!hideAds && image.id === 97016897 && <AdUnitOutstream />}
-                    <VotableTags
-                      entityType="image"
-                      entityId={image.id}
-                      canAdd
-                      collapsible
-                      nsfwLevel={image.nsfwLevel}
-                      mediaType={image.type}
-                    />
-                    {post && (post.title || post.detail) && (
-                      <Card className="flex flex-col gap-3 rounded-xl">
-                        <Text className="flex items-center gap-2 text-xl font-semibold">
-                          <IconLayoutList />
-                          <span>{post.title}</span>
-                        </Text>
-                        {post.detail && (
-                          <ContentClamp maxHeight={75}>
-                            <RenderHtml html={post.detail} />
-                          </ContentClamp>
-                        )}
-                      </Card>
-                    )}
-                    <ImageProcess imageId={image.id} />
-                    <ImageRemixOfDetails imageId={image.id} />
-                    <RemixGalleryCard imageId={image.id} />
-                    <ImageGenerationData imageId={image.id} collapsible />
-                    {/* <ImageRemixesDetails imageId={image.id} /> */}
-                    {/* {!hideAds && <AdUnitSide_3 />} */}
-                    <CollapsibleCard
-                      title="Discussion"
-                      icon={<IconBrandWechat />}
-                      storageKey="discussion"
-                    >
-                      <ImageDetailComments imageId={image.id} userId={image.user.id} />
-                    </CollapsibleCard>
-                    <ImageContestCollectionDetails
-                      key={currentUser?.id}
-                      image={image}
-                      isOwner={isOwner}
-                      isModerator={currentUser?.isModerator}
-                      userId={currentUser?.id}
-                    />
-                    <ImageExternalMeta imageId={image.id} />
+                    {!hideAds && <AdSide />}
+                    {/* `ssr-client-only-sections`: the page is deindexed (see `deIndex` above), so
+                        nothing below is read by search engines, and it is the tail of the sidebar,
+                        so its arrival after hydration moves nothing above it. */}
+                    <ClientOnlySection name="image-detail-sidebar" minHeight={320}>
+                      {text ? (
+                        <>
+                          <ImageDetailPostCard post={textPost} />
+                          <CollapsibleCard
+                            title="Discussion"
+                            icon={<IconBrandWechat />}
+                            storageKey="discussion"
+                          >
+                            {textPost && (
+                              <CommentSection
+                                entityType="postText"
+                                entityId={text.id}
+                                ownerId={textPost.user.id}
+                                title={null}
+                                hideSort
+                                borderless
+                              />
+                            )}
+                          </CollapsibleCard>
+                        </>
+                      ) : (
+                        <>
+                          <VotableTags
+                            entityType="image"
+                            entityId={image.id}
+                            canAdd
+                            collapsible
+                            nsfwLevel={image.nsfwLevel}
+                            mediaType={image.type}
+                          />
+                          <ImageDetailPostCard post={post} />
+                          <ImageProcess imageId={image.id} />
+                          <ImageRemixOfDetails imageId={image.id} />
+                          {/* Its copy and its entries are for images and videos. */}
+                          {!isSong && <RemixGalleryCard imageId={image.id} />}
+                          <ImageGenerationData imageId={image.id} collapsible />
+                          <CollapsibleCard
+                            title="Discussion"
+                            icon={<IconBrandWechat />}
+                            storageKey="discussion"
+                            expandFor={highlight}
+                          >
+                            <ImageDetailComments
+                              imageId={image.id}
+                              userId={image.user.id}
+                              song={isSong ? image : undefined}
+                            />
+                          </CollapsibleCard>
+                          {isSong && <SongMoreFromCard song={image} />}
+                          <ImageContestCollectionDetails
+                            key={currentUser?.id}
+                            image={image}
+                            isOwner={isOwner}
+                            isModerator={currentUser?.isModerator}
+                            userId={currentUser?.id}
+                          />
+                          <ImageExternalMeta imageId={image.id} />
+                        </>
+                      )}
+                    </ClientOnlySection>
                   </div>
                 </ScrollArea>
               </div>
             </div>
-            {!hideAds && <AdhesiveAd closeable={false} preserveLayout />}
+            {hideAds ? <NoAdsOnPage /> : <AdhesiveAd closeable={false} preserveLayout />}
           </div>
         </BrowsingSettingsAddonsProvider>
       </BrowsingLevelProvider>
@@ -719,19 +1087,14 @@ function ImageDetailReactions({
 }: {
   image: ReturnType<typeof useImageDetailContext>['images'][number];
 }) {
+  const nudge = useReactionNudgeClass({
+    imageId: image.id,
+    ownerId: image.user.id,
+    reactions: image.reactions,
+  });
+  const stats = useImageStatsFillIn(image.id, image.stats);
   return (
-    <Metrics
-      entityType="Image"
-      entityId={image.id}
-      initial={{
-        likeCount: image.stats?.likeCountAllTime ?? 0,
-        dislikeCount: image.stats?.dislikeCountAllTime ?? 0,
-        heartCount: image.stats?.heartCountAllTime ?? 0,
-        laughCount: image.stats?.laughCountAllTime ?? 0,
-        cryCount: image.stats?.cryCountAllTime ?? 0,
-        tippedAmountCount: image.stats?.tippedAmountCountAllTime ?? 0,
-      }}
-    >
+    <Metrics entityType="Image" entityId={image.id} initial={imageStatsToReactionMetrics(stats)}>
       {(metrics) => (
         <ImageReactorsPreview imageId={image.id} ownerId={image.user.id}>
           <Reactions
@@ -739,9 +1102,11 @@ function ImageDetailReactions({
             entityType="image"
             reactions={image.reactions}
             metrics={metrics}
-            metricsUnknown={image.stats?.statsUnknown}
+            metricsUnknown={stats?.statsUnknown}
             targetUserId={image.user.id}
             disableBuzzTip={image.poi}
+            // Wrap, never shrink: a shrunk pill cuts its count off.
+            className={clsx('flex-wrap', nudge)}
           />
         </ImageReactorsPreview>
       )}

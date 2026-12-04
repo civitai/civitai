@@ -1,3 +1,4 @@
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { AppsStoreFeatureFlags } from '~/shared/utils/app-blocks-access';
 import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
 
@@ -44,19 +45,34 @@ import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
  * `!!features.appBlocks` fails that suite AND the external-only case in
  * `appsNavVisibility.test.ts`.
  *
+ * 🔴 THE LINKS HAVE THEIR OWN FLAG ON TOP OF STORE ACCESS. Store access is meant to
+ * widen to every signed-in user while the header links stay with a narrower cohort
+ * (`appsNavLink`, Flipt `app-blocks-nav`), so a wide store does not mean every
+ * header advertising it. The link needs BOTH: the flag alone must never point at a
+ * page `resolveAppsPageAccess` refuses. This helper is the one place that rule lives:
+ * the user menu (`hooks.tsx`) and the top-nav pill (`HomeContentToggle/nav-registry.ts`)
+ * both read `marketplace` from here. Surfaces seen only from inside `/apps` (the
+ * sub-nav, in-page links) stay on store access alone.
+ *
  * This file imports no React/Mantine so it stays a pure unit.
  */
 export type AppsNavVisibility = {
-  /** Store hub (`/apps`) — visible exactly when the store is. */
+  /**
+   * The header Apps links (user-menu entry and top-nav pill) to `/apps`: the
+   * `appsNavLink` flag AND store access. Store access alone no longer shows them.
+   */
   marketplace: boolean;
 };
 
 /**
- * The store half of the parameter is `AppsStoreFeatureFlags`, which is DERIVED
- * from `FeatureAccess` rather than hand-written — deliberately, so a rename of
- * `appListings` upstream is a compile error here instead of a silent
- * degradation to `appBlocks`-only. See that type's doc.
+ * The flags this helper reads: the store half (`AppsStoreFeatureFlags`, DERIVED from
+ * `FeatureAccess` rather than hand-written, so a rename of `appListings` upstream is a
+ * compile error here instead of a silent degradation to `appBlocks`-only) plus the
+ * `appsNavLink` flag, derived the same way.
  */
-export function appsNavVisibility(features: NonNullable<AppsStoreFeatureFlags>): AppsNavVisibility {
-  return { marketplace: hasAppsStoreAccess(features) };
+export type AppsNavFeatureFlags = NonNullable<AppsStoreFeatureFlags> &
+  Partial<Pick<FeatureAccess, 'appsNavLink'>>;
+
+export function appsNavVisibility(features: AppsNavFeatureFlags): AppsNavVisibility {
+  return { marketplace: !!features.appsNavLink && hasAppsStoreAccess(features) };
 }

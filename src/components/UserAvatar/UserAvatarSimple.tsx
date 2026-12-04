@@ -1,8 +1,11 @@
-import { Text, Tooltip, UnstyledButton } from '@mantine/core';
+import { Text, UnstyledButton } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
+import clsx from 'clsx';
 import { IconUser } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { NamePlateText } from '~/components/User/NamePlateText';
 import { UserAvatarProfilePicture } from '~/components/UserAvatar/UserAvatarProfilePicture';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type {
@@ -21,7 +24,6 @@ import { getInitials } from '~/utils/string-helpers';
 import classes from './UserAvatarSimple.module.scss';
 import { decorationFrameStyle } from '~/components/UserAvatar/decoration-frame.util';
 import { UserHoverCard } from '~/components/UserAvatar/UserHoverCard';
-import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 
 export function UserAvatarSimple({
@@ -32,6 +34,7 @@ export function UserAvatarSimple({
   cosmetics,
   autoplayAnimations,
   withHoverCard = true,
+  classNames,
 }: {
   id: number;
   profilePicture?: ProfileImage | null;
@@ -40,6 +43,11 @@ export function UserAvatarSimple({
   cosmetics?: UserWithCosmetics['cosmetics'] | null;
   autoplayAnimations?: boolean;
   withHoverCard?: boolean;
+  /**
+   * `avatar` goes on the avatar wrapper; `namePill` wraps the name in a backing element, and
+   * `namePillPlate` is added to it when the user wears a nameplate.
+   */
+  classNames?: { avatar?: string; namePill?: string; namePillPlate?: string; badge?: string };
 }) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
@@ -53,7 +61,6 @@ export function UserAvatarSimple({
   const displayProfilePicture =
     !deletedAt && profilePicture && profilePicture.ingestion !== 'Blocked';
   const router = useRouter();
-  const autoplayGifs = useBrowsingSettings((x) => x.autoplayGifs);
 
   if (id === -1) return null;
 
@@ -66,18 +73,31 @@ export function UserAvatarSimple({
   const decoration = cosmetics?.find(({ cosmetic }) =>
     cosmetic ? cosmetic.type === 'ProfileDecoration' : undefined
   )?.cosmetic as Omit<ContentDecorationCosmetic, 'description' | 'obtainedAt'>;
-  const additionalTextProps = nameplate?.data;
 
-  const anim = !autoplayGifs || autoplayAnimations === false ? false : undefined;
+  const name = (
+    <NamePlateText
+      size="sm"
+      fw={500}
+      lineClamp={1}
+      color="white"
+      className={classes.username}
+      nameplate={nameplate?.data}
+      autoplay={autoplayAnimations !== false}
+    >
+      {username}
+    </NamePlateText>
+  );
+
+  const anim = autoplayAnimations === false ? false : undefined;
 
   return (
     <UserHoverCard user={{ id, deletedAt }} disabled={!withHoverCard}>
       <UnstyledButton
         onClick={() => router.push(username ? `/user/${username}` : `/user?id=${id}`)}
-        className="flex w-fit items-center gap-2"
+        className={clsx('flex w-fit items-center gap-2', classNames?.namePill && 'max-w-full')}
       >
         {displayProfilePicture && (
-          <div className="relative ">
+          <div className={clsx('relative shrink-0', classNames?.avatar)}>
             <div className="flex size-8 items-center justify-center overflow-hidden rounded-full bg-white/30 dark:bg-black/30">
               {profilePicture &&
               (!features.canViewNsfw
@@ -116,19 +136,21 @@ export function UserAvatarSimple({
           <Text size="sm">{currentUser?.isModerator ? `[deleted] #${id}` : '[deleted]'}</Text>
         ) : (
           <>
-            <Text
-              size="sm"
-              fw={500}
-              lineClamp={1}
-              color="white"
-              className={classes.username}
-              {...additionalTextProps}
-            >
-              {username}
-            </Text>
+            {classNames?.namePill ? (
+              <div
+                className={clsx(classNames.namePill, nameplate?.data && classNames.namePillPlate)}
+              >
+                {name}
+              </div>
+            ) : (
+              name
+            )}
             {badge?.data.url && (
               <Tooltip label={badge.name} withArrow withinPortal>
-                <div style={{ display: 'flex', width: 28 }}>
+                <div
+                  className={clsx('shrink-0', classNames?.badge)}
+                  style={{ display: 'flex', width: 28 }}
+                >
                   <EdgeMedia
                     src={badge.data.url}
                     anim={badge.data.animated && anim}

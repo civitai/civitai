@@ -101,7 +101,7 @@ type Ctx = {
   // header: `responseMeta` only sets one when `errors.length === 0`.
   acceptableOrigin: boolean;
   // `enforceTokenScope` runs ahead of the cache middleware too.
-  tokenScope: number;
+  tokenScope: bigint;
   cache: CacheState;
   // Read by `applyDomainFeature` (src/server/trpc.ts) as `ctx.features.canViewNsfw`,
   // ahead of the cache middleware — but ONLY on the authenticated arm. Measured: drop
@@ -239,6 +239,34 @@ describe('homeBlock.getHomeBlock edge-cache chain', () => {
         user: { id: 1 },
         ttls: PROD_DEFAULTS.authenticated,
       });
+
+      expect(root.cache.edgeTTL).toBe(60);
+      expect(willEdgeCache(root.cache)).toBe(true);
+    });
+  });
+
+  // A flag-gated block answers per viewer (home-block-access.ts), so the viewer it was served
+  // to must not have it stored under a URL anyone can request.
+  describe('flag-gated block — the resolver opts out', () => {
+    const gated = {
+      id: 7,
+      type: HomeBlockType.Collection,
+      metadata: { featureFlag: 'birthday2026' },
+    };
+
+    it('zeroes the edge TTL for the flagged viewer it was served to', async () => {
+      getHomeBlockById.mockResolvedValue(gated);
+
+      const { root } = await callGetHomeBlock({ user: { id: 1 } });
+
+      expect(root.cache.edgeTTL).toBe(0);
+      expect(willEdgeCache(root.cache)).toBe(false);
+    });
+
+    it('control: the same block without the flag is still edge-cached', async () => {
+      getHomeBlockById.mockResolvedValue({ ...gated, metadata: {} });
+
+      const { root } = await callGetHomeBlock({ user: { id: 1 } });
 
       expect(root.cache.edgeTTL).toBe(60);
       expect(willEdgeCache(root.cache)).toBe(true);

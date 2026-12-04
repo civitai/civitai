@@ -1,21 +1,78 @@
+import type {
+  AiToolkitTrainingInput,
+  Fibo2AiToolkitTrainingInput,
+  MingAiToolkitTrainingInput,
+  MiniMaxH3ImageAiToolkitTrainingInput,
+  Qwen21AiToolkitTrainingInput,
+  YuE2AiToolkitTrainingInput,
+} from '@civitai/orchestration-client';
 import type JSZip from 'jszip';
 import { type BaseModel } from '~/shared/constants/basemodel.constants';
+import { getTrainingLicenseTerms } from '~/shared/constants/generation-license.constants';
 import { OrchEngineTypes, OrchPriorityTypes } from '~/server/common/enums';
+import type { FeatureFlagKey } from '~/server/services/feature-flags.service';
 import { getMimeTypeFromExt, MEDIA_TYPE } from '~/shared/constants/mime-types';
 import type {
   TrainingDetailsBaseModelList,
   TrainingDetailsParams,
 } from '~/server/schema/model-version.schema';
 import { getFileExtension } from '~/utils/string-helpers';
+import { TrainingStatus } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
+import { trainingStepDefault } from '@civitai/shared/training-step-default';
+
+/** Training Studio gate (a `ModelCard.flagKey`, or its Kohya engine's) -> the feature flag that
+ *  answers it in this app; the embedded element can't evaluate Flipt itself. A gate missing from
+ *  this map is hidden in the embed for everyone. */
+export const studioModelFlagFeatures = {
+  'training-studio-kohya': 'trainingStudioKohya',
+  'training-studio-tag-find-replace': 'trainingStudioTagFindReplace',
+  'training-studio-elements-ui': 'trainingStudioElementsUi',
+  'ming-training': 'mingTraining',
+  'qwen21-training': 'qwen21Training',
+  'fibo2-training': 'fibo2Training',
+  'yue2-training': 'yue2Training',
+  'flux3-klein-training': 'flux3KleinTraining',
+  'moss-image-training': 'mossImageTraining',
+  'flux2-klein-training': 'fluxTwoKleinTraining',
+  'flux2-klein-edit-training': 'flux2KleinEditTraining',
+  'training-studio-audio-training': 'trainingStudioAudioTraining',
+  'krea2-training': 'krea2Training',
+  'boogu-training': 'booguTraining',
+  'mageflow-training': 'mageflowTraining',
+  'ernie-training': 'ernieTraining',
+  'hidream-o1-training': 'hidreamO1Training',
+  'anima-training': 'animaTraining',
+  'noobai-training': 'noobaiTraining',
+  'minimaxh3-training': 'minimaxh3Training',
+  'minimaxh3-image-training': 'minimaxh3ImageTraining',
+  'zimage-turbo-training': 'zimageturboTraining',
+  'ltx25-training': 'ltx25Training',
+  'ltx23-training': 'ltx23Training',
+} as const satisfies Record<string, FeatureFlagKey>;
+
+export function enabledStudioModelFlags(
+  features: Partial<Record<FeatureFlagKey, boolean>>
+): string[] {
+  return Object.entries(studioModelFlagFeatures)
+    .filter(([, feature]) => features[feature])
+    .map(([flagKey]) => flagKey);
+}
 
 /** Whether a user may generate with UNPUBLISHED training results (epoch checkpoints). The single
  *  definition behind the training-results Generate affordances and the Training Studio embed's
- *  `canGenerateUnpublished` host config — a tier change here must reach all of them at once. */
-export function canGenerateWithEpochs(
-  user: { isMember?: boolean; isModerator?: boolean } | null | undefined
-): boolean {
-  return !!(user?.isMember || user?.isModerator);
+ *  `canGenerateUnpublished` host config — a change here must reach all of them at once. Ownership
+ *  and the epoch window are enforced on the server. */
+export function canGenerateWithEpochs(user: { id?: number } | null | undefined): boolean {
+  return !!user?.id;
+}
+
+/** The Training Studio embed's `isPaidMember` host config. `undefined` = no session to read, which the
+ *  element words as "unless you have a membership" rather than asserting either way. */
+export function paidMemberHostFlag(
+  user: { isPaidMember?: boolean } | null | undefined
+): boolean | undefined {
+  return user ? !!user.isPaidMember : undefined;
 }
 
 export const trainingBaseModelTypesImage = [
@@ -35,6 +92,12 @@ export const trainingBaseModelTypesImage = [
   'krea2',
   'mageflow',
   'ideogram4',
+  'ming',
+  'qwen21',
+  'mossimage',
+  'flux3klein',
+  'minimaxh3image',
+  'fibo2',
 ] as const;
 export const trainingBaseModelTypesVideo = [
   'hunyuan',
@@ -44,7 +107,7 @@ export const trainingBaseModelTypesVideo = [
   'ltx25',
   'minimaxh3',
 ] as const;
-export const trainingBaseModelTypesAudio = ['acestep15', 'acestep15xl'] as const;
+export const trainingBaseModelTypesAudio = ['acestep15', 'acestep15xl', 'yue2'] as const;
 export const trainingBaseModelType = [
   ...trainingBaseModelTypesImage,
   ...trainingBaseModelTypesVideo,
@@ -68,20 +131,32 @@ export const aiToolkitSaveEveryDefault = (steps: number): number =>
   Math.max(AI_TOOLKIT_SAVE_EVERY.min, Math.round(steps / AI_TOOLKIT_EPOCHS.default));
 
 export const aiToolkitStepDefault = (baseType: TrainingBaseModelType): number =>
-  baseType === 'ltx2' ||
-  baseType === 'ltx23' ||
-  baseType === 'ltx25' ||
-  baseType === 'boogu' ||
-  baseType === 'minimaxh3'
-    ? 3000
-    : baseType === 'anima'
-    ? 1500
-    : 2000;
+  trainingStepDefault(baseType);
 
 export const aiToolkitBatchMax = (baseType: TrainingBaseModelType): number => {
   if (baseType === 'sdxl' || baseType === 'sd15') return 4;
   if (baseType === 'zimage' || baseType === 'ernie' || baseType === 'flux2klein') return 2;
   return 1;
+};
+
+// LoRA file size per unit of network dim, in MB, from the median size of published trainings. Size is
+// linear in dim but the per-dim cost depends on the architecture, so only measured types are listed.
+// Same figures as the Training Studio's LORA_MB_PER_DIM.
+const loraMbPerDim: Partial<Record<TrainingBaseModelType, number>> = {
+  sdxl: 6.8,
+  flux: 10.25,
+  sd15: 1.125,
+};
+
+/** "At dim 32 the file is about 218MB (≈6.8MB per dim)." for a measured base type, else null. */
+export const networkDimSizeHint = (
+  baseType: TrainingBaseModelType,
+  dim: number | undefined
+): string | null => {
+  const mbPerDim = loraMbPerDim[baseType];
+  if (!mbPerDim || !dim || !Number.isFinite(dim) || dim <= 0) return null;
+  const perDim = Math.round(mbPerDim * 10) / 10;
+  return `At dim ${dim} the file is about ${Math.round(dim * mbPerDim)}MB (≈${perDim}MB per dim).`;
 };
 
 export const engineTypes = [
@@ -99,6 +174,28 @@ export type OptimizerTypes = (typeof optimizerTypes)[number];
 
 export const loraTypes = ['lora'] as const; // LoCon Lycoris, LoHa Lycoris
 export const lrSchedulerTypes = ['constant', 'cosine', 'cosine_with_restarts', 'linear'] as const;
+
+// AI-Toolkit's own (lowercase) enums — the single source for the submit, whatif and stored-params
+// schemas, so an optimizer can't be accepted by one and rejected or defaulted by another.
+export const aiToolkitLrSchedulerTypes = [
+  'constant',
+  'constant_with_warmup',
+  'cosine',
+  'linear',
+  'step',
+] as const satisfies readonly NonNullable<AiToolkitTrainingInput['lrScheduler']>[];
+export const aiToolkitOptimizerTypes = [
+  'adamw',
+  'adamw8bit',
+  'adam8bit',
+  'lion',
+  'lion8bit',
+  'adafactor',
+  'adagrad',
+  'prodigy',
+  'prodigy8bit',
+  'automagic',
+] as const satisfies readonly NonNullable<AiToolkitTrainingInput['optimizerType']>[];
 
 export const trainingModelInfo: {
   [key in TrainingDetailsBaseModelList]: {
@@ -186,6 +283,28 @@ export const trainingModelInfo: {
     baseModel: 'Illustrious',
     isNew: false,
     aiToolkit: { ecosystem: 'sdxl' },
+  },
+  // NoobAI trains in the Training Studio only: disabled here, present so its runs publish as NoobAI.
+  // No `aiToolkit`: that would make an SDXL step naming no AIR match this disabled entry and be refused.
+  noobai_eps: {
+    label: 'Eps 1.1',
+    pretty: 'NoobAI Eps',
+    type: 'sdxl',
+    description: 'NoobAI-XL epsilon-prediction 1.1.',
+    air: 'urn:air:sdxl:checkpoint:civitai:833294@1116447',
+    baseModel: 'NoobAI',
+    isNew: true,
+    disabled: true,
+  },
+  noobai_vpred: {
+    label: 'V-Pred 1.0',
+    pretty: 'NoobAI V-Pred',
+    type: 'sdxl',
+    description: 'NoobAI-XL v-prediction 1.0 (Kohya only).',
+    air: 'urn:air:sdxl:checkpoint:civitai:833294@1190596',
+    baseModel: 'NoobAI',
+    isNew: true,
+    disabled: true,
   },
   //
   // sd3_medium: {
@@ -399,7 +518,22 @@ export const trainingModelInfo: {
     air: 'urn:air:ideogram4:repository:huggingface:ideogram-ai/ideogram-4-nf4@main.tar',
     baseModel: 'Ideogram 4.0',
     isNew: true,
+    // Not licensed for on-site training. Kept so existing LoRAs still resolve.
+    disabled: true,
     aiToolkit: { ecosystem: 'ideogram4' },
+  },
+  //
+  minimaxh3image: {
+    label: 'Base',
+    pretty: 'MiniMax H3 Image',
+    type: 'minimaxh3image',
+    description: "MiniMax's open-weights H3 image generation and editing model.",
+    air: 'urn:air:minimaxh3image:repository:huggingface:Comfy-Org/MiniMax-H3-Image@892de7cb61df49753bf15145a711154803a355cb.tar',
+    baseModel: 'MiniMax H3 Image',
+    isNew: true,
+    aiToolkit: {
+      ecosystem: 'minimaxh3image' satisfies MiniMaxH3ImageAiToolkitTrainingInput['ecosystem'],
+    },
   },
   //
   flux2klein_4b: {
@@ -421,6 +555,40 @@ export const trainingModelInfo: {
     baseModel: 'Flux.2 Klein 9B-base',
     isNew: false,
     aiToolkit: { ecosystem: 'flux2klein', modelVariant: '9b' },
+  },
+  // Training Studio only: listed so its runs can be published as a model page, never trainable here.
+  mossimage_base: {
+    label: 'Base',
+    pretty: 'MOSS Image Base',
+    type: 'mossimage',
+    description: 'OpenMOSS MOSS Image base model.',
+    air: 'urn:air:mossimage:checkpoint:civitai:3005406@3409868',
+    baseModel: 'MOSS Image',
+    isNew: true,
+    disabled: true,
+    aiToolkit: { ecosystem: 'mossImage', modelVariant: 'base' },
+  },
+  mossimage_sft: {
+    label: 'SFT',
+    pretty: 'MOSS Image SFT',
+    type: 'mossimage',
+    description: 'OpenMOSS MOSS Image SFT model.',
+    air: 'urn:air:mossimage:checkpoint:civitai:3005406@3409867',
+    baseModel: 'MOSS Image',
+    isNew: true,
+    disabled: true,
+    aiToolkit: { ecosystem: 'mossImage', modelVariant: 'sft' },
+  },
+  flux3klein: {
+    label: 'Base',
+    pretty: 'Flux.3 Klein',
+    type: 'flux3klein',
+    description: 'Flux.3 Klein base model.',
+    air: 'urn:air:flux3klein:checkpoint:civitai:3003556@3407485',
+    baseModel: 'Flux.3 Klein-base',
+    isNew: true,
+    disabled: true,
+    aiToolkit: { ecosystem: 'flux3klein' },
   },
   //
   ltx2: {
@@ -484,13 +652,53 @@ export const trainingModelInfo: {
     isNew: false,
   },
   //
+  ming: {
+    label: 'Base',
+    pretty: 'Ming Image Design 0.1',
+    type: 'ming',
+    description: 'Train image styles and subjects with Ming Image Design.',
+    air: 'urn:air:ming:checkpoint:civitai:2961930@3355635',
+    baseModel: 'Ming Image Design 0.1',
+    isNew: true,
+    aiToolkit: { ecosystem: 'ming' satisfies MingAiToolkitTrainingInput['ecosystem'] },
+  },
+  qwen21: {
+    label: 'Base',
+    pretty: 'Qwen 2.1',
+    type: 'qwen21',
+    description: 'Train image styles and subjects with Qwen Image 2.1.',
+    air: 'urn:air:qwen21:checkpoint:civitai:2954443@3352534',
+    baseModel: 'Qwen 2.1',
+    isNew: true,
+    aiToolkit: { ecosystem: 'qwen21' satisfies Qwen21AiToolkitTrainingInput['ecosystem'] },
+  },
+  fibo2: {
+    label: 'Dev',
+    pretty: 'Fibo 2.0 Dev',
+    type: 'fibo2',
+    description: 'Train image styles and subjects with Bria Fibo 2.0 Dev.',
+    air: 'urn:air:fibo2:diffusionmodel:civitai:3050642@3469179',
+    baseModel: 'Fibo 2.0',
+    isNew: true,
+    aiToolkit: { ecosystem: 'fibo2' satisfies Fibo2AiToolkitTrainingInput['ecosystem'] },
+  },
+  yue2: {
+    label: 'Base',
+    pretty: 'YuE2',
+    type: 'yue2',
+    description: 'Train music styles with YuE2 using audio captions and lyrics.',
+    air: 'urn:air:yue2:checkpoint:civitai:2944296@3337846',
+    baseModel: 'YuE2',
+    isNew: true,
+    aiToolkit: { ecosystem: 'yue2' satisfies YuE2AiToolkitTrainingInput['ecosystem'] },
+  },
   acestep_15: {
     label: '1.5 (3.5B)',
     pretty: 'ACE-Step 1.5',
     type: 'acestep15',
     description: 'ACE-Step 1.5 audio diffusion model for music generation training.',
     air: 'urn:air:ace:checkpoint:civitai:2549270@2864864',
-    baseModel: 'ACE-Step',
+    baseModel: 'ACE Audio',
     isNew: true,
     aiToolkit: { ecosystem: 'ace_step_15' },
   },
@@ -500,7 +708,7 @@ export const trainingModelInfo: {
     type: 'acestep15xl',
     description: 'ACE-Step 1.5 XL Base 4B audio diffusion model.',
     air: 'urn:air:ace:checkpoint:civitai:2549270@2864892',
-    baseModel: 'ACE-Step',
+    baseModel: 'ACE Audio',
     isNew: true,
     aiToolkit: { ecosystem: 'ace_step_15_xl', modelVariant: 'base' },
   },
@@ -510,7 +718,7 @@ export const trainingModelInfo: {
     type: 'acestep15xl',
     description: 'ACE-Step 1.5 XL SFT (supervised fine-tuned) 4B audio diffusion model.',
     air: 'urn:air:ace:checkpoint:civitai:2549270@2864917',
-    baseModel: 'ACE-Step',
+    baseModel: 'ACE Audio',
     isNew: true,
     aiToolkit: { ecosystem: 'ace_step_15_xl', modelVariant: 'sft' },
   },
@@ -527,6 +735,14 @@ export const trainingModelInfo: {
 
 export const rapidEta = 5;
 
+/** The image and video entries a training-data zip is read for. */
+export function isTrainingMediaEntry(zname: string) {
+  if (zname.endsWith('/') || zname.startsWith('__MACOSX/') || zname.endsWith('.DS_STORE'))
+    return false;
+  const mimeType = getMimeTypeFromExt(getFileExtension(zname));
+  return !!mimeType && !!MEDIA_TYPE[mimeType];
+}
+
 export async function unzipTrainingData<T = void>(
   zData: JSZip,
   cb: (args: { imgBlob: Blob; filename: string; fileExt: string }) => Promise<T> | T
@@ -534,12 +750,9 @@ export async function unzipTrainingData<T = void>(
   return (
     await Promise.all(
       Object.entries(zData.files).map(async ([zname, zf]) => {
-        if (zf.dir) return;
-        if (zname.startsWith('__MACOSX/') || zname.endsWith('.DS_STORE')) return;
+        if (zf.dir || !isTrainingMediaEntry(zname)) return;
 
         const fileExt = getFileExtension(zname);
-        const mimeType = getMimeTypeFromExt(fileExt);
-        if (!MEDIA_TYPE[mimeType as any]) return;
         const imgBlob = await zf.async('blob');
         return cb({ imgBlob, filename: zname, fileExt });
       })
@@ -611,12 +824,17 @@ const baseTypeToEcosystem: Partial<Record<TrainingBaseModelType, string>> = {
   ltx23: 'ltx23',
   ltx25: 'ltx25',
   minimaxh3: 'minimaxh3',
+  minimaxh3image: 'minimaxh3image',
   'hidream-o1': 'hidream-o1',
   anima: 'anima',
   boogu: 'boogu',
   krea2: 'krea2',
   mageflow: 'mageflow',
   ideogram4: 'ideogram4',
+  ming: 'ming',
+  qwen21: 'qwen21',
+  fibo2: 'fibo2',
+  yue2: 'yue2',
   acestep15: 'ace_step_15',
   acestep15xl: 'ace_step_15_xl',
 };
@@ -658,6 +876,13 @@ export function getAiToolkitEcosystem(
   return null;
 }
 
+/** The site ecosystem whose licence a catalog entry trains under, when it has one. */
+export function trainingLicenseEcosystem(baseModel: string | undefined): string | undefined {
+  const ecosystem =
+    trainingModelInfo[baseModel as TrainingDetailsBaseModelList]?.aiToolkit?.ecosystem;
+  return getTrainingLicenseTerms(ecosystem)?.ecosystems[0];
+}
+
 /**
  * Get AI Toolkit model variant for a training model
  * Reads from the centralized trainingModelInfo structure
@@ -676,8 +901,8 @@ export function getAiToolkitModelVariant(
 
 /**
  * Map from TrainingBaseModelType to the per-model AI Toolkit feature flag key.
- * Only includes models where AI Toolkit is optional — mandatory models (qwen, zimage,
- * flux2klein, ltx2) are already gated by their own training feature flags.
+ * Only includes models where AI Toolkit is optional — mandatory models are gated by their own
+ * rollout flags (trainingRolloutFlagByType).
  */
 const aiToolkitFlagByBaseType: Partial<Record<TrainingBaseModelType, string>> = {
   sd15: 'aiToolkitSd15',
@@ -733,14 +958,19 @@ export const isAiToolkitSupported = (baseType: TrainingBaseModelType): boolean =
     'ltx23',
     'ltx25',
     'minimaxh3',
+    'minimaxh3image',
     'hidream-o1',
     'anima',
     'boogu',
     'krea2',
     'mageflow',
     'ideogram4',
+    'ming',
+    'qwen21',
+    'fibo2',
     'acestep15',
     'acestep15xl',
+    'yue2',
   ];
   return supportedTypes.includes(baseType);
 };
@@ -756,21 +986,111 @@ export const isAiToolkitMandatory = (baseType: TrainingBaseModelType): boolean =
     'ltx23',
     'ltx25',
     'minimaxh3',
+    'minimaxh3image',
     'hidream-o1',
     'anima',
     'boogu',
     'krea2',
     'mageflow',
     'ideogram4',
+    'ming',
+    'qwen21',
+    'fibo2',
     'acestep15',
     'acestep15xl',
+    'yue2',
   ];
   return mandatoryTypes.includes(baseType);
+};
+
+/**
+ * True when every catalog entry for this base type, or for this AI Toolkit ecosystem, is disabled.
+ * The form hides such a type entirely, but a custom-model run names an AIR rather than a catalog key,
+ * so the per-key `disabled` check alone would let it through.
+ */
+export const isRetiredTrainingTarget = ({
+  baseModelType,
+  ecosystem,
+}: {
+  baseModelType: string;
+  ecosystem?: string;
+}): boolean => {
+  const entries = Object.values(trainingModelInfo);
+  const allDisabled = (matching: typeof entries) =>
+    matching.length > 0 && matching.every((v) => v.disabled === true);
+  return (
+    allDisabled(entries.filter((v) => v.type === baseModelType)) ||
+    (!!ecosystem && allDisabled(entries.filter((v) => v.aiToolkit?.ecosystem === ecosystem)))
+  );
 };
 
 export const isAudioTrainingBaseType = (baseType: TrainingBaseModelType): boolean => {
   return (trainingBaseModelTypesAudio as readonly string[]).includes(baseType);
 };
+
+/**
+ * The rollout flag of each AI Toolkit-mandatory base type. isAiToolkitEnabled passes those types
+ * whatever the flags say, so every submit path enforces these through trainingRolloutRefusal. The
+ * ACE-Step types have no flag of their own; audioTraining gates them with every audio type.
+ */
+export const trainingRolloutFlagByType = {
+  qwen: 'qwenTraining',
+  ernie: 'ernieTraining',
+  flux2klein: 'fluxTwoKleinTraining',
+  ltx2: 'ltx2Training',
+  ltx23: 'ltx23Training',
+  ltx25: 'ltx25Training',
+  minimaxh3: 'minimaxh3Training',
+  minimaxh3image: 'minimaxh3ImageTraining',
+  'hidream-o1': 'hidreamO1Training',
+  anima: 'animaTraining',
+  boogu: 'booguTraining',
+  krea2: 'krea2Training',
+  mageflow: 'mageflowTraining',
+  ideogram4: 'ideogram4Training',
+  ming: 'mingTraining',
+  qwen21: 'qwen21Training',
+  fibo2: 'fibo2Training',
+  yue2: 'yue2Training',
+} as const satisfies Partial<Record<TrainingBaseModelType, FeatureFlagKey>>;
+
+// ZImage is one base type with two catalog entries under two flags, told apart by ecosystem.
+const trainingRolloutFlagByEcosystem: Record<string, FeatureFlagKey> = {
+  zimageturbo: 'zimageturboTraining',
+  zimagebase: 'zimagebaseTraining',
+};
+
+/**
+ * Why a run may not be submitted under the user's rollout flags, or null when it may. `types` is
+ * every base type the run trains: the caller-written baseModelType alone can be anything, so pass
+ * the catalog entry's type and the type of the params' AI Toolkit ecosystem with it.
+ */
+export function trainingRolloutRefusal(
+  { types, ecosystem }: { types: readonly TrainingBaseModelType[]; ecosystem?: string },
+  features: Partial<Record<string, boolean>>
+): string | null {
+  const notEnabled = (name: string | undefined) =>
+    `${name ?? 'This base model'} training is not currently enabled.`;
+  const prettyOf = (
+    match: (info: (typeof trainingModelInfo)[keyof typeof trainingModelInfo]) => boolean
+  ) => Object.values(trainingModelInfo).find(match)?.pretty;
+
+  if (types.some(isAudioTrainingBaseType) && !features.audioTraining)
+    return 'Audio training is not currently enabled.';
+  for (const type of types) {
+    if (type === 'zimage') {
+      if (!features.zimageturboTraining && !features.zimagebaseTraining)
+        return notEnabled(prettyOf((info) => info.type === type));
+      continue;
+    }
+    const flag = (trainingRolloutFlagByType as Partial<Record<string, FeatureFlagKey>>)[type];
+    if (flag && !features[flag]) return notEnabled(prettyOf((info) => info.type === type));
+  }
+  const ecosystemFlag = ecosystem ? trainingRolloutFlagByEcosystem[ecosystem] : undefined;
+  if (ecosystemFlag && !features[ecosystemFlag])
+    return notEnabled(prettyOf((info) => info.aiToolkit?.ecosystem === ecosystem));
+  return null;
+}
 
 // Get default engine for base type
 // Pass features to enable feature-flag-driven defaults (e.g. aiToolkitDefaultSd)
@@ -780,6 +1100,14 @@ export const getDefaultEngine = (
   features?: Record<string, boolean>,
   opts?: { ignoreDefaultPreference?: boolean }
 ): EngineTypes => {
+  if (
+    baseType === 'ming' ||
+    baseType === 'qwen21' ||
+    baseType === 'fibo2' ||
+    baseType === 'yue2' ||
+    baseType === 'minimaxh3image'
+  )
+    return 'ai-toolkit';
   if (baseType === 'qwen') return 'ai-toolkit'; // Qwen requires AI Toolkit
   if (baseType === 'zimage') return 'ai-toolkit'; // ZImage (Turbo/Base) requires AI Toolkit
   if (baseType === 'ernie') return 'ai-toolkit'; // Ernie requires AI Toolkit
@@ -813,8 +1141,7 @@ export const getDefaultEngine = (
   }
   // When Kohya is disabled via Flipt, pick best available fallback
   if (features && !features.kohyaTraining) {
-    // Flux defaults to rapid (its primary non-Kohya engine)
-    if (baseType === 'flux') return 'rapid';
+    if (baseType === 'flux') return isAiToolkitEnabled('flux', features) ? 'ai-toolkit' : 'rapid';
     // For other models, use AI Toolkit if available
     if (isAiToolkitEnabled(baseType, features)) return 'ai-toolkit';
     // Last resort — ai-toolkit even if not flagged (better than broken kohya)
@@ -880,38 +1207,7 @@ export type AudioSampleOverride = {
   cfg?: number;
 };
 
-export type ParsedAudioCaption = {
-  caption?: string;
-  lyrics?: string;
-  duration?: number;
-  language?: string;
-};
-
-const extractTag = (input: string, tag: string): string | undefined => {
-  const re = new RegExp(`<${tag}>\\s*([\\s\\S]*?)\\s*<\\/${tag}>`, 'i');
-  const m = input.match(re);
-  return m ? m[1].trim() : undefined;
-};
-
-/** Parse the XML-tagged audio caption emitted by the audioCaptioning step.
- *  Returns plain fields when present; ignores `<LANGUAGE>unknown</LANGUAGE>` and
- *  non-numeric `<DURATION>` values so callers don't need to re-validate. */
-export const parseAudioCaption = (text: string | undefined | null): ParsedAudioCaption => {
-  if (!text) return {};
-  const result: ParsedAudioCaption = {};
-  const caption = extractTag(text, 'CAPTION');
-  if (caption) result.caption = caption;
-  const lyrics = extractTag(text, 'LYRICS');
-  if (lyrics) result.lyrics = lyrics;
-  const duration = extractTag(text, 'DURATION');
-  if (duration) {
-    const n = Number(duration);
-    if (Number.isFinite(n) && n > 0) result.duration = n;
-  }
-  const language = extractTag(text, 'LANGUAGE');
-  if (language && language.toLowerCase() !== 'unknown') result.language = language;
-  return result;
-};
+export { parseAudioCaption, type ParsedAudioCaption } from '@civitai/shared/training-audio';
 
 const FIELD_LABELS: Record<string, string> = {
   samplesOverrides: 'Sample overrides',
@@ -976,3 +1272,13 @@ export const formatTrainingValidationError = (
     .filter((line, i, arr) => arr.findIndex((l) => l.message === line.message) === i);
   return lines.length > 0 ? lines : null;
 };
+
+export function isHeldForTrainingReview(
+  status: TrainingStatus | null | undefined,
+  trainingResults: unknown
+): boolean {
+  return (
+    status === TrainingStatus.Paused &&
+    (trainingResults as { heldForReview?: unknown } | null | undefined)?.heldForReview === true
+  );
+}

@@ -1,16 +1,23 @@
-import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { bustBuzzLimitCache, deleteAuthSubject } from '~/server/http/orchestrator/api-key-spend';
+import { deleteAuthSubject } from '~/server/http/orchestrator/api-key-spend';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { simpleBuzzLimitToBudgets, type BuzzLimit } from '~/server/schema/api-key.schema';
-import { invalidateCivitaiUser } from '~/server/services/orchestrator/civitai';
+import { simpleBuzzLimitToBudgets } from '~/server/schema/api-key.schema';
+import { revokeCivitaiUserTokens } from '~/server/services/orchestrator/civitai';
 import { BLOCK_SCOPE_TO_OAUTH_BIT } from '~/shared/constants/block-scope.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { consentGatedScopes, getConsentBuzzBudget } from './scope-grant.service';
+import {
+  consentGatedScopes,
+  getConsentBuzzBudget,
+  liveGrantedScopes,
+  readGrantRow,
+} from './scope-grant.service';
+import { writeOauthConsent } from './oauth-consent-write';
+
+export { writeOauthConsent };
 
 export interface OauthConsentMirror {
   clientId: string;
-  scope: number;
+  scope: bigint;
 }
 
 /**
@@ -40,17 +47,13 @@ export interface OauthConsentMirror {
  * Module-private on purpose: the only legitimate consumers are in this file. Export
  * it again and the seed becomes someone else's invariant to break.
  */
-function blockScopesToOauthScope(scopes: Iterable<string>): number {
-  let scope = 0;
+function blockScopesToOauthScope(scopes: Iterable<string>): bigint {
+  let scope = 0n;
   for (const s of scopes) {
     const bit = BLOCK_SCOPE_TO_OAUTH_BIT[s];
-    if (typeof bit === 'number') scope |= bit;
+    if (typeof bit === 'bigint') scope |= bit;
   }
   return scope;
-}
-
-function sameLimit(a: BuzzLimit | null, b: BuzzLimit | null): boolean {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
 /**
@@ -77,7 +80,7 @@ export async function syncOauthConsentFromGrant(opts: {
    * A consent-GATED scope in this list is IGNORED. ⚠️ DEFENCE IN DEPTH WITH NO
    * REACHABLE PATH TODAY — not coverage: the only mint caller passes
    * `partitionByConsent(...).signable`, so every gated scope this filter would strip
-   * is already present in `grant.grantedScopes`, read from the same `dbWrite`
+   * is already present in the grant's LIVE set, read from the same `dbWrite`
    * client. It is kept because the grant row is the right sole authority for gated
    * scopes, so a FUTURE caller passing a raw manifest list cannot ask this function
    * to assert `AIServicesWrite` / `BuzzRead` / `SocialTip` consent that does not
@@ -90,10 +93,26 @@ export async function syncOauthConsentFromGrant(opts: {
   const [block, grant] = await Promise.all([
     dbRead.appBlock.findUnique({ where: { id: appBlockId }, select: { appId: true } }),
     // Primary: this runs right after the grant write it mirrors.
-    dbWrite.appUserScopeGrant.findUnique({
-      where: { userId_appBlockId: { userId, appBlockId } },
-      select: { grantedScopes: true, revokedAt: true },
-    }),
+    //
+    // 🔴 `revokedScopes` IS SELECTED AND SUBTRACTED BELOW. Omitting it was a live fail-open:
+    // this is the ONE read of the grant row that did not honour the per-scope suppression
+    // list, on the surface the revoke mutation itself calls "a SECOND ENFORCEMENT SURFACE".
+    // The chain review found: viewer revokes `ai:write:budgeted` (row loses it from
+    // `granted_scopes`, gains it in `revoked_scopes`, `buzz_budget_per_day` → NULL, mirror
+    // deleted) → viewer installs the app again → `recordInstallConsent` UNIONS the whole
+    // consent-gated set back into `granted_scopes` → the next mint calls this function,
+    // which read the RAW column and wrote an `OauthConsent` row carrying
+    // `TokenScope.AIServicesWrite` with `buzzLimit: null`. `src/server/auth/bearer-token.ts`
+    // resolves every OAuth bearer's spend ceiling from that `buzzLimit`, so the viewer's
+    // revoke had removed their own cap and left it removed DURABLY — which is exactly what
+    // `revokeOauthConsentForBlock` exists to prevent.
+    // 🔴 THE SHARED READER, NOT A CLONE OF IT. `readGrantForMirror` — added by the previous
+    // commit to fix a production 500 — was byte-level identical to `readGrantRow`: same table,
+    // same `where`, same wide select, same `isMissingColumnError` test, same log, same narrow
+    // fallback. That function was ALREADY parameterised by `client` and `site` for precisely this
+    // reason and was private only by omission. `dbWrite` because this runs immediately after the
+    // grant write it mirrors.
+    readGrantRow(dbWrite, userId, appBlockId, 'syncOauthConsentFromGrant'),
   ]);
   // 🔴 #5127: this read `grant?.revokedAt`, which is `undefined` — falsy — for a
   // viewer who has NEVER granted anything, so the guard did not fire and an
@@ -103,6 +122,18 @@ export async function syncOauthConsentFromGrant(opts: {
   // `consent_required` fallback instead of a manufactured record.
   if (!block || !grant || grant.revokedAt) return null;
 
+  // 🔴 THE LIVE GRANTED SET, `granted_scopes ∖ revoked_scopes` — the same projection
+  // `getGrantedScopes` applies, and the reason the whole design can say "a scope listed in
+  // `revoked_scopes` is subtracted at EVERY read". Everything below reads `live`, never
+  // `grant.grantedScopes`.
+  //
+  // ⚠️ NOT `getGrantedScopes` ITSELF, deliberately: that would be a THIRD round trip to the
+  // same unique key (this function already reads the row, in parallel with the AppBlock
+  // read, precisely to avoid one). The projection is shared instead — see
+  // `liveGrantedScopes` in `scope-grant.service.ts`, which both callers use, so the rule has
+  // one statement rather than two that agree by coincidence.
+  const live = liveGrantedScopes(grant);
+
   // 🔴 #5127, SECOND SHAPE — a grant row EXISTS but does not carry the baseline. The
   // guard above is not enough: for a viewer who granted, say, `ai:write:budgeted` but
   // not `user:read:self` (exactly the "a v2 manifest adds a scope" case the per-user
@@ -111,15 +142,15 @@ export async function syncOauthConsentFromGrant(opts: {
   // here instead, so no unmintable row is written at all — see the contract above for
   // why a narrower row is worse than none.
   //
-  // Reads `grant.grantedScopes` ALONE: the caller-supplied `scopes` must not be able
-  // to answer this. Depends on `blockScopesToOauthScope` starting at 0 — restore the
-  // `UserRead` seed and this mask is always non-zero and the guard never fires.
-  if (!(blockScopesToOauthScope(grant.grantedScopes) & TokenScope.UserRead)) return null;
+  // Reads the GRANT alone: the caller-supplied `scopes` must not be able to answer this.
+  // Depends on `blockScopesToOauthScope` starting at 0 — restore the `UserRead` seed and this
+  // mask is always non-zero and the guard never fires.
+  if (!(blockScopesToOauthScope(live) & TokenScope.UserRead)) return null;
 
   const clientId = block.appId;
   const requested = [...scopes];
   const gated = new Set(consentGatedScopes(requested));
-  const consented = [...grant.grantedScopes, ...requested.filter((s) => !gated.has(s))];
+  const consented = [...live, ...requested.filter((s) => !gated.has(s))];
   const scope = blockScopesToOauthScope(consented);
   const budget = await getConsentBuzzBudget({ userId, appBlockId });
   const buzzLimit = simpleBuzzLimitToBudgets(
@@ -130,34 +161,61 @@ export async function syncOauthConsentFromGrant(opts: {
   return { clientId, scope };
 }
 
-export async function writeOauthConsent(opts: {
+/**
+ * `oauthConsent.revokeApp` runs this AFTER deleting the consent: it withdraws the store items the
+ * client's platform listed under the user's name (catalog sync). It never throws, so it cannot
+ * hold up the access teardown; a failure is logged and returned as `null` for the caller to
+ * report.
+ *
+ * Not run by `revokeOauthConsentForBlock`: that deletes an app block's consent MIRROR when the
+ * viewer narrows the app's permissions, and the mirror is rebuilt from the grant at the next
+ * token mint, so it is not the user disconnecting a platform.
+ */
+export async function withdrawCatalogItemsOnConsentRevoke(opts: {
   userId: number;
   clientId: string;
-  scope: number;
-  buzzLimit: BuzzLimit | null;
-}): Promise<void> {
-  const { userId, clientId, scope, buzzLimit } = opts;
-  const existing = await dbWrite.oauthConsent.findUnique({
-    where: { userId_clientId: { userId, clientId } },
-    select: { buzzLimit: true },
-  });
-  await dbWrite.oauthConsent.upsert({
-    where: { userId_clientId: { userId, clientId } },
-    create: { userId, clientId, scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    update: { scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    select: { id: true },
-  });
+}): Promise<number | null> {
+  try {
+    const { withdrawCatalogSubListingsForRevokedConsent } = await import(
+      '~/server/services/blocks/app-sub-listing.service'
+    );
+    return await withdrawCatalogSubListingsForRevokedConsent(opts);
+  } catch (err) {
+    logToAxiom({
+      type: 'oauth.withdraw-catalog-items.failed',
+      message: `catalog item withdraw failed for oauth client ${opts.clientId} user ${opts.userId}`,
+      error: safeError(err),
+    });
+    return null;
+  }
+}
 
-  if (existing && !sameLimit(existing.buzzLimit as BuzzLimit | null, buzzLimit)) {
-    try {
-      await bustBuzzLimitCache({ userId, subject: { type: 'oauth', id: clientId } });
-    } catch (err) {
-      logToAxiom({
-        type: 'oauth.bust-cache.failed',
-        message: `bust-cache failed for oauth client ${clientId} user ${userId}`,
-        error: safeError(err),
-      }).catch(() => undefined);
-    }
+/**
+ * `oauthClient.delete` runs this AFTER the delete succeeds: it withdraws the store items the
+ * client's platform listed under its catalog parents, for every author but each parent's owner.
+ * It never throws; a failure is logged with the parent ids (the delete has unlinked them, so
+ * the client id no longer finds them) and returned as `null`.
+ */
+export async function withdrawCatalogItemsOnClientDelete(opts: {
+  clientId: string;
+  parentListingIds: string[];
+}): Promise<number | null> {
+  try {
+    const { withdrawCatalogSubListingsForDeletedClient } = await import(
+      '~/server/services/blocks/app-sub-listing.service'
+    );
+    return await withdrawCatalogSubListingsForDeletedClient({
+      parentListingIds: opts.parentListingIds,
+    });
+  } catch (err) {
+    logToAxiom({
+      type: 'oauth.withdraw-catalog-items.failed',
+      message: `catalog item withdraw failed for deleted oauth client ${opts.clientId}`,
+      clientId: opts.clientId,
+      parentListingIds: opts.parentListingIds,
+      error: safeError(err),
+    });
+    return null;
   }
 }
 
@@ -185,7 +243,7 @@ export async function revokeOauthConsentForBlock(opts: {
       type: 'oauth.delete-subject.failed',
       message: `delete-subject failed for oauth client ${clientId} user ${userId}`,
       error: safeError(err),
-    }).catch(() => undefined);
+    });
   });
-  await invalidateCivitaiUser({ userId });
+  await revokeCivitaiUserTokens({ userId });
 }

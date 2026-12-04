@@ -1,19 +1,34 @@
 import { Button, Center, Group, Loader, LoadingOverlay } from '@mantine/core';
 import { isEqual } from 'lodash-es';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
-import { useRef } from 'react';
+import { useRouter } from 'next/router';
+import { useEffect, useRef } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards/ModelCardContext';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
+import { HidePaidNotice } from '~/components/Model/Infinite/HidePaidNotice';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { MasonryGridVirtual } from '~/components/MasonryColumns/MasonryGridVirtual';
 import type { ModelQueryParams } from '~/components/Model/model.utils';
-import { useModelFilters, useQueryModels } from '~/components/Model/model.utils';
+import {
+  useModelFilters,
+  useQueryModels,
+  useSemanticModelFeed,
+} from '~/components/Model/model.utils';
+import { normalizeFeedQuery } from '~/components/Image/Infinite/image-feed-search';
+import { FeedSearchSummary } from '~/components/Search/FeedSearchSummary';
+import { SearchRefusalNotice } from '~/components/Search/SearchRefusalNotice';
+import { useSearchRefusal } from '~/components/Search/useSearchRefusal';
+import { shownRefusalOf } from '~/components/Search/search-refusal';
+import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useEngagedModelsPrefetch } from '~/hooks/useEngagedModelMembership';
 import type { ModelFilterSchema } from '~/providers/FiltersProvider';
 import { removeEmpty } from '~/utils/object-helpers';
+import { getModelUrl } from '~/utils/string-helpers';
 
 type InfiniteModelsProps = {
   filters?: Partial<Omit<ModelQueryParams, 'view'> & Omit<ModelFilterSchema, 'view'>>;
@@ -21,24 +36,28 @@ type InfiniteModelsProps = {
   showEof?: boolean;
   showAds?: boolean;
   showEmptyCta?: boolean;
-  /** Fall back to AllTime when the period filter returns nothing on the first page.
-   *  For surfaces that exist to list one collection, where an empty grid is a dead end. */
-  periodFallback?: boolean;
+  /** The models page: with `modelFeedSearch`, its `?query=` is answered by the semantic search. */
+  searchable?: boolean;
 };
 
-export function ModelsInfinite({
+export function ModelsInfinite(props: InfiniteModelsProps) {
+  const features = useFeatureFlags();
+  // Only the models page with the flag pays for the query checks and the search.
+  return props.searchable && features.modelFeedSearch ? (
+    <SearchableModelsFeed {...props} />
+  ) : (
+    <ModelsFeed {...props} />
+  );
+}
+
+/** The feed's filters: the saved ones under the caller's, stable while their content is. */
+function useInfiniteModelFilters({
   filters: filterOverrides = {},
-  showEof = false,
   disableStoreFilters = false,
-  showAds,
-  showEmptyCta,
-  periodFallback,
 }: InfiniteModelsProps) {
   const modelFilters = useModelFilters();
   const currentUser = useCurrentUser();
-
   const pending = currentUser !== null && filterOverrides.username === currentUser.username;
-
   const computedFilters = removeEmpty({
     ...(disableStoreFilters ? filterOverrides : { ...modelFilters, ...filterOverrides }),
     pending,
@@ -46,23 +65,82 @@ export function ModelsInfinite({
   // Stabilize identity so query keys only update on real content change.
   const filtersRef = useRef(computedFilters);
   if (!isEqual(filtersRef.current, computedFilters)) filtersRef.current = computedFilters;
-  const filters = filtersRef.current;
+  return filtersRef.current;
+}
 
+function SearchableModelsFeed(props: InfiniteModelsProps) {
+  const filters = useInfiniteModelFilters(props);
   const browsingLevel = useBrowsingLevelDebounced();
-  const { models, fetchNextPage, hasNextPage, isRefetching, isFetching } = useQueryModels({
-    ...filters,
-    browsingLevel,
-    periodFallback,
-  });
-  const salesByModelId = useModelSaleBadges(models.map((m) => m.id));
+  const text = normalizeFeedQuery(filters.query);
+  // A ?query= can arrive by link or redirect, past the search bar's own checks.
+  const { refusal } = useSearchRefusal(text, 'models_semantic', 'semantic');
+  const search = useSemanticModelFeed({ ...filters, browsingLevel }, refusal ? undefined : text);
+  useScrollToTopOnChange(search.searchKey);
+  useOpenHashMatch(search.hashMatch);
+  const shown = shownRefusalOf(refusal, search.error, search.serverRefusal);
+  if (shown) return <SearchRefusalNotice {...shown} />;
+  return <ModelsFeed {...props} feedSearch={text ? { text, search } : undefined} />;
+}
+
+/**
+ * A pasted file hash opens its model, on the version holding the file. Replace, not push, so Back
+ * returns to the page before the search instead of re-running it.
+ */
+function useOpenHashMatch(match: ReturnType<typeof useSemanticModelFeed>['hashMatch']) {
+  const router = useRouter();
+  const opened = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!match) return;
+    const url = getModelUrl(match);
+    if (opened.current === url) return;
+    opened.current = url;
+    void router.replace(url);
+  }, [match, router]);
+}
+
+type FeedSearch = { text: string; search: ReturnType<typeof useSemanticModelFeed> };
+
+function ModelsFeed({
+  showEof = false,
+  showAds,
+  showEmptyCta,
+  feedSearch,
+  ...props
+}: InfiniteModelsProps & { feedSearch?: FeedSearch }) {
+  const filters = useInfiniteModelFilters(props);
+  const browsingLevel = useBrowsingLevelDebounced();
+  const search = feedSearch?.search;
+  // A failed search must not show or page the keyword feed (no server profanity check): its
+  // fetchNextPage runs even while the query is disabled.
+  const searchFailed = !!search?.isError;
+  const searching = !!search && !searchFailed;
+  const feed = useQueryModels({ ...filters, browsingLevel }, { enabled: !search });
+  const shown = search && searching ? search : feed;
+  const { fetchNextPage, isRefetching, isFetching } = shown;
+  const models = searchFailed ? [] : shown.models;
+  const hasNextPage = !searchFailed && shown.hasNextPage;
+  const modelIds = models.map((m) => m.id);
+  const salesByModelId = useModelSaleBadges(modelIds);
+  useEngagedModelsPrefetch(modelIds);
 
   return (
     <ModelCardContextProvider
-      useModelVersionRedirect={(filters?.baseModels ?? []).length > 0}
+      // Under Hide Paid the card shows a free version; the link has to open that one, not the newest.
+      useModelVersionRedirect={(filters?.baseModels ?? []).length > 0 || !!filters.hidePaid}
       activeBaseModels={filters?.baseModels}
       salesByModelId={salesByModelId}
       hasSaleProvider
     >
+      {filters.hidePaid && !props.disableStoreFilters && <HidePaidNotice />}
+      {feedSearch && (
+        <FeedSearchSummary
+          noun="Models"
+          query={feedSearch.text}
+          correctedQuery={searching ? feedSearch.search.correctedQuery : undefined}
+          failed={searchFailed}
+          onRetry={() => feedSearch.search.refetch()}
+        />
+      )}
       {!models.length && isFetching ? (
         <Center p="xl">
           <Loader size="xl" />

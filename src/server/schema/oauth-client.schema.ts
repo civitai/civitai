@@ -31,7 +31,14 @@ export const createOauthClientSchema = z.object({
   redirectUris: z.array(z.string().url()).min(1),
   allowedOrigins: z.array(originSchema).default([]),
   isConfidential: z.boolean().default(true),
-  allowedScopes: z.number().int().min(0).max(TokenScope.Full).default(TokenScope.Full),
+  // A number on the wire (JSON has no bigint), a bigint once parsed. Every bit is below 2^53.
+  allowedScopes: z
+    .number()
+    .int()
+    .min(0)
+    .max(Number(TokenScope.Full))
+    .default(Number(TokenScope.Full))
+    .transform((v) => BigInt(v)),
 });
 export type CreateOauthClientInput = z.infer<typeof createOauthClientSchema>;
 
@@ -41,7 +48,13 @@ export const updateOauthClientSchema = z.object({
   description: z.string().max(500).optional(),
   redirectUris: z.array(z.string().url()).min(1).optional(),
   allowedOrigins: z.array(originSchema).optional(),
-  allowedScopes: z.number().int().min(0).max(TokenScope.Full).optional(),
+  allowedScopes: z
+    .number()
+    .int()
+    .min(0)
+    .max(Number(TokenScope.Full))
+    .transform((v) => BigInt(v))
+    .optional(),
 });
 export type UpdateOauthClientInput = z.infer<typeof updateOauthClientSchema>;
 
@@ -75,6 +88,16 @@ export function deriveAllowedOriginsFromRedirectUris(redirectUris: string[]): st
 
 /** Hostnames treated as loopback for redirect-URI port flexibility (RFC 8252 §7.3). */
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** May an app that skips the consent screen use this redirect URI? Only https to a host that isn't loopback. */
+export function isSkipConsentRedirectUri(uri: string): boolean {
+  try {
+    const url = new URL(uri);
+    return url.protocol === 'https:' && !LOOPBACK_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Does `provided` match one of the client's registered redirect URIs?

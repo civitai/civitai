@@ -23,22 +23,18 @@ import type * as UserService from '~/server/services/user.service';
  * the database, not about a spy having been called.
  */
 
-const {
-  mockUpdateUserById,
-  mockGetUserById,
-  mockIngestImageById,
-  mockDeleteImageById,
-  mockDeleteImages,
-} = vi.hoisted(() => ({
-  mockUpdateUserById: vi.fn(),
-  mockGetUserById: vi.fn(),
-  mockIngestImageById: vi.fn(),
-  mockDeleteImageById: vi.fn(),
-  mockDeleteImages: vi.fn(),
-}));
+const { mockUpdateUserById, mockGetUserById, mockIngestImageById, mockDeleteImages } = vi.hoisted(
+  () => ({
+    mockUpdateUserById: vi.fn(),
+    mockGetUserById: vi.fn(),
+    mockIngestImageById: vi.fn(),
+    mockDeleteImages: vi.fn(),
+  })
+);
 
 vi.mock('~/server/services/orchestrator/civitai', () => ({
   invalidateCivitaiUser: vi.fn().mockResolvedValue(undefined),
+  revokeCivitaiUserTokens: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('~/utils/signal-client', () => ({
   signalClient: { send: vi.fn().mockResolvedValue(undefined) },
@@ -59,14 +55,13 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ingestImageById: mockIngestImageById,
-  deleteImageById: mockDeleteImageById,
   deleteImages: mockDeleteImages,
 }));
 vi.mock('~/server/search-index', () => ({ usersSearchIndex: { queueUpdate: vi.fn() } }));
 vi.mock('~/server/cloudflare/client', () => ({ purgeCache: vi.fn(() => ({ catch: vi.fn() })) }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { updateUserHandler } from '~/server/controllers/user.controller';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 
@@ -101,6 +96,7 @@ const replacePicture = (pictureId = NEW_PICTURE_ID) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  redisMock.redis.mGet.mockResolvedValue([String(USER_ID)] as never);
   mockGetUserById.mockResolvedValue({
     profilePictureId: OLD_PICTURE_ID,
     profilePicture: { userId: USER_ID },
@@ -115,7 +111,6 @@ describe('profile picture replacement (#4272)', () => {
 
     // The two paths that would take the old picture off the internet. Either one firing here
     // reinstates the 404: the CDN keeps serving its cached redirect to a url that is gone.
-    expect(mockDeleteImageById).not.toHaveBeenCalled();
     expect(mockDeleteImages).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.image.delete).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.image.deleteMany).not.toHaveBeenCalled();
@@ -171,7 +166,6 @@ describe('profile picture replacement (#4272)', () => {
     await replacePicture(NEW_PICTURE_ID);
 
     expect(queueInsert()).toBeUndefined();
-    expect(mockDeleteImageById).not.toHaveBeenCalled();
   });
 
   it('queues nothing when the user had no previous picture', async () => {
@@ -193,8 +187,69 @@ describe('profile picture replacement (#4272)', () => {
     );
 
     await expect(replacePicture()).resolves.toMatchObject({ id: USER_ID });
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'queue-replaced-image-deletion-failed' })
+  });
+});
+
+/**
+ * 🔴 `verifyAvatar` consumes the SAME predicate as the image-scan ingestion allowlist
+ * (`isAllowedAvatarUrl`), and these rows pin that BEHAVIOURALLY from this side of the seam.
+ *
+ * Sharing only `AVATAR_URL_PREFIXES` was not enough once: each side open-coded the test that
+ * applies the list, the ingestion side hardened to the normalized href, and this side kept
+ * matching the raw string — so a traversal was refused at ingestion and ACCEPTED here, with a
+ * comment on each side asserting the two could not drift. A unit test of the predicate cannot
+ * catch that regression: reverting this function to a raw `startsWith` passed the entire suite.
+ * These rows are the assertion that actually goes red.
+ *
+ * It matters more here than at ingestion because this path STORES the value: it lands in
+ * `User.image` and is rendered site-wide, with no ingestion or browsing-level gate behind it.
+ */
+const setAvatar = (image: string) =>
+  updateUserHandler({
+    ctx: { user: { id: USER_ID } },
+    input: { id: USER_ID, image },
+  } as never);
+
+describe('verifyAvatar shares the ingestion allowlist predicate', () => {
+  it.each([
+    ['https://cdn.discordapp.com/avatars/../attachments/1/2/e.png'],
+    ['https://cdn.discordapp.com/avatars/..%2fattachments/1/2/e.png'],
+    ['https://cdn.discordapp.com/attachments/1/2/e.png'],
+    [`https://evil.com${String.fromCharCode(9)}.civitai.com/a.png`],
+    ['https://evil.com/a.png'],
+  ])('rejects %j with Invalid avatar URL', async (image) => {
+    await expect(setAvatar(image)).rejects.toThrow('Invalid avatar URL');
+    expect(mockUpdateUserById).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a real avatar url, and refuses a CF Images UUID as a new image', async () => {
+    await setAvatar('https://cdn.discordapp.com/avatars/123/abc.png');
+    expect(mockUpdateUserById).toHaveBeenCalled();
+
+    // An upload key reaches `User.image` only through `profilePicture`.
+    mockUpdateUserById.mockClear();
+    await expect(setAvatar('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')).rejects.toThrow(
+      'Invalid avatar URL'
     );
+    expect(mockUpdateUserById).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current picture when the form re-sends its `user.image` fallback', async () => {
+    // The edit form shows `{ url: user.image }` when the read withholds the picture; saving any
+    // other field sends it back unchanged.
+    mockGetUserById.mockResolvedValue({
+      image: NEW_AVATAR,
+      profilePictureId: OLD_PICTURE_ID,
+      profilePicture: { userId: USER_ID },
+    });
+
+    await updateUserHandler({
+      ctx: { user: { id: USER_ID } },
+      input: { id: USER_ID, profilePicture: { url: NEW_AVATAR, type: 'image' } },
+    } as never);
+
+    const data = mockUpdateUserById.mock.calls[0]?.[0]?.data as { profilePicture?: unknown };
+    expect(data?.profilePicture).toBeUndefined();
+    expect(queueInsert()).toBeUndefined();
   });
 });

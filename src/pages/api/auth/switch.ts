@@ -1,6 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { createDeviceAccountClient, deviceCookieName } from '@civitai/auth';
+import { createDeviceAccountClient, readDeviceId } from '@civitai/auth';
 import { setSessionCookie } from '~/server/auth/civ-cookie';
+import { isAllowedOriginRequest, isJsonRequest } from '~/server/utils/origin-helpers';
+import { isProd } from '~/env/other';
 
 // Same-origin proxy for a device-level account switch (section E). The browser hits this so its .civitai.com
 // cookies (civ-token + civ-device) ride along; the @civitai/auth device client forwards them to the hub, which
@@ -10,19 +12,23 @@ const deviceAccounts = createDeviceAccountClient();
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'method not allowed' });
+  if (isProd && !isAllowedOriginRequest(req))
+    return res.status(403).json({ error: 'Cross-origin request blocked' });
+  if (!isJsonRequest(req)) return res.status(415).json({ error: 'expected application/json' });
 
   const userId = Number(req.body?.userId);
   if (!Number.isFinite(userId)) return res.status(400).json({ error: 'bad userId' });
 
   // The hub declines (null) when the target isn't linked to this device / has aged out / is unreachable →
   // the client falls back to a re-login.
-  const result = await deviceAccounts.switch(req.headers.cookie ?? '', userId);
+  const result = await deviceAccounts.switch(req.headers.cookie ?? '', userId, req.headers.host);
   if (!result) return res.status(403).json({ error: 'switch not allowed' });
 
   // Set the new session cookie + roll the device cookie in lockstep (the hub slid the device record).
   setSessionCookie(res, result.token, {
-    deviceCookie: req.cookies[deviceCookieName()],
+    deviceCookie: readDeviceId(req.cookies, { host: req.headers.host })?.value,
     host: req.headers.host,
+    requestCookies: req.cookies,
   });
   return res.status(200).json({ ok: true, userId });
 }

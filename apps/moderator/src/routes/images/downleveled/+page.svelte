@@ -5,11 +5,13 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { optimisticEnhancer } from '$lib/form-action';
   import { urlWith } from '$lib/url';
+  import { clearPaging } from '$lib/paging';
   import ImageQueueGrid from '$lib/components/ImageQueueGrid.svelte';
   import { browsingLevels, NsfwLevel, getBrowsingLevelLabel } from '@civitai/shared';
-  import type { PageData } from './$types';
+  import ErrorAlert from '$lib/components/ErrorAlert.svelte';
+  import type { ActionData, PageData } from './$types';
 
-  let { data }: { data: PageData } = $props();
+  let { data, form }: { data: PageData; form: ActionData } = $props();
   type Item = PageData['items'][number];
 
   // Severity tint per level (green → red); used on the chip label when the chip isn't the set one.
@@ -39,8 +41,11 @@
     return () => acted.delete(id);
   });
 
-  const navigate = (params: Record<string, string | number | null>) =>
-    goto(urlWith(page.url, params));
+  const setFilter = (params: Record<string, string | number | null>) => {
+    const url = new URL(page.url);
+    clearPaging(url.searchParams);
+    return goto(urlWith(url, params));
+  };
 
   const cardClass = (item: Item) => (acted.has(item.id) ? 'opacity-60' : '');
 </script>
@@ -51,19 +56,23 @@
     <select
       class="h-8 rounded-md border bg-background px-2 text-sm"
       value={data.originalLevel ?? ''}
-      onchange={(e) => navigate({ originalLevel: e.currentTarget.value || null, cursor: null })}
+      onchange={(e) => setFilter({ originalLevel: e.currentTarget.value || null })}
     >
       {#each levelFilters as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
     </select>
     <select
       class="h-8 rounded-md border bg-background px-2 text-sm"
       value={data.limit}
-      onchange={(e) => navigate({ limit: e.currentTarget.value, cursor: null })}
+      onchange={(e) => setFilter({ limit: e.currentTarget.value })}
     >
       {#each limitOptions as n (n)}<option value={n}>{n} items</option>{/each}
     </select>
   </div>
 </header>
+
+{#if form?.error}
+  <ErrorAlert class="mb-4" message={form.error} />
+{/if}
 
 <div class="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
   <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-5 rounded bg-teal-600"></span> currently set</span>

@@ -1,5 +1,6 @@
-import type { ChatCompletionInput } from '@civitai/client';
+import type { ChatCompletionInput } from '@civitai/orchestration-client';
 import * as z from 'zod';
+import { measureJsonLength } from '~/server/schema/blocks/json-length';
 import type { BlockStep, OrchestratorStepTemplate } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9,7 +10,7 @@ import type { BlockStep, OrchestratorStepTemplate } from './index';
 //
 //  1. A GENUINE STANDALONE `$type`. `ChatCompletionStep` /
 //     `ChatCompletionStepTemplate` with `$type: 'chatCompletion'` are first-class
-//     in the generated `@civitai/client` types, and the orchestrator runs the
+//     in the generated `@civitai/orchestration-client` types, and the orchestrator runs the
 //     step standalone (Civitai's own `xGuardModeration` scanning is implemented
 //     as `chatCompletion` jobs).
 //
@@ -203,7 +204,7 @@ import type { BlockStep, OrchestratorStepTemplate } from './index';
 //
 // 🔴 WHY THAT IS STILL NOT ENOUGH TO SCOPE THE SCAN. That paragraph is a claim
 // about the CURRENT source of a SEPARATELY DEPLOYED service. Nothing in this
-// repo can hold it true: the generated `@civitai/client` types encode the SHAPE
+// repo can hold it true: the generated `@civitai/orchestration-client` types encode the SHAPE
 // of `ChatCompletionInput`, never which of its fields get resolved, so an
 // orchestrator change that started resolving AIRs mentioned in prompt text
 // would turn a per-entry "don't scan `messages`" exemption into a silent
@@ -768,6 +769,7 @@ const MAX_TOOLS = 8;
 export const MAX_TOOL_NAME_CHARS = 64;
 const MAX_TOOL_DESCRIPTION_CHARS = 1_024;
 const MAX_TOOL_PARAMETERS_CHARS = 4_096;
+const TOOL_PARAMETERS_OVER_CAP_MESSAGE = `tool parameters exceed ${MAX_TOOL_PARAMETERS_CHARS} serialized characters`;
 const MAX_TOOL_PARAMETERS_DEPTH = 8;
 
 /**
@@ -821,6 +823,12 @@ export const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
  * app author looking for a cycle that is not there.
  */
 const toolParametersSchema = z.unknown().transform((value, ctx) => {
+  // The cap is checked before the value is serialized, without building the string. An
+  // unserializable value is left to the stringify below, so it gets that message.
+  if (measureJsonLength([value], MAX_TOOL_PARAMETERS_CHARS) === 'over') {
+    ctx.addIssue({ code: 'custom', message: TOOL_PARAMETERS_OVER_CAP_MESSAGE });
+    return z.NEVER;
+  }
   let serialized: string | undefined;
   try {
     serialized = JSON.stringify(value);
@@ -841,11 +849,9 @@ const toolParametersSchema = z.unknown().transform((value, ctx) => {
     });
     return z.NEVER;
   }
+  // Already applied by the measure above; kept on the exact string that is parsed back.
   if (serialized.length > MAX_TOOL_PARAMETERS_CHARS) {
-    ctx.addIssue({
-      code: 'custom',
-      message: `tool parameters exceed ${MAX_TOOL_PARAMETERS_CHARS} serialized characters`,
-    });
+    ctx.addIssue({ code: 'custom', message: TOOL_PARAMETERS_OVER_CAP_MESSAGE });
     return z.NEVER;
   }
   const normalized: unknown = JSON.parse(serialized);
@@ -948,17 +954,11 @@ const chatToolChoiceSchema = z.union([
  * it. `name` and `images` are still rejected, and `images` deliberately so — see
  * the `modalities` note below.
  *
- * 🔴 `content` IS A PLAIN STRING, and that is measured rather than read off the
- * generated type. `UserMessage.content` is typed `Array<ChatCompletionContentPart>`
- * in `@civitai/client`, but the orchestrator accepts a bare string and converts
- * it to a single text part — its own doc string on that field says so ("can be a
- * simple string or array of content parts"), and a live submit with string
- * content returned HTTP 200 and polled to `succeeded`. A string is also the only
- * shape this entry WANTS: `ChatCompletionContentPart` carries `imageUrl`, which
- * would put an arbitrary remote URL the orchestrator FETCHES onto the wire from
- * an untrusted iframe — the SSRF primitive `convert-image` bounds with
- * `civitaiHostedImageUrlSchema`. Not exposing the part array avoids the question
- * entirely.
+ * 🔴 `content` IS A PLAIN STRING. `UserMessage.content` also accepts
+ * `ChatCompletionContentPart[]`, but those parts carry `imageUrl`, which would
+ * put an arbitrary remote URL the orchestrator FETCHES onto the wire from an
+ * untrusted iframe — the SSRF primitive `convert-image` bounds with
+ * `civitaiHostedImageUrlSchema`. Do not expose the part array.
  *
  * 🔴 THE ASSISTANT MEMBER IS THE ONE WITH A REFINEMENT, AND IT IS NOT
  * COSMETIC. Both its fields are optional individually — a replayed assistant
@@ -1252,42 +1252,27 @@ export type ChatCompletionStepParams = z.infer<typeof chatCompletionParamsSchema
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * `ChatCompletionInput` with its two TOOL fields corrected.
+ * `ChatCompletionInput` with its two TOOL fields narrowed.
  *
- * 🔴 THE GENERATED TYPES CANNOT EXPRESS A TOOL CALL, AND THAT IS A GENERATOR
- * ARTIFACT RATHER THAN A CONTRACT. Read off `@civitai/client`'s `types.gen.d.ts`
- * at the version this repo pins:
- *
- *     ChatCompletionInput.tool_choice?: null;
- *     ChatCompletionTool.parameters?:   null;
- *     ChatCompletionFunction.parameters?: null;
- *
- * All three are `null` — not `unknown`, not a schema type. The C# side holds
- * them as free-form JSON, and the OpenAPI generator emits an untyped
- * schema-less field as `null`. Their own doc comments contradict the types they
- * carry: `tool_choice`'s says it "Can be \"auto\", \"none\", \"required\", or an
- * object specifying a particular function", and `ChatCompletionTool.parameters`
- * is documented as "Server-tool parameters for providers such as OpenRouter".
- *
- * So the generated type says a tool call is impossible while the generated DOC
- * says how to make one, and the wire accepts it — a real submit carrying a
- * `tools` array and a tool choice was accepted, echoed back in the
- * orchestrator's normalised input, and priced (its tool-definition token
- * estimator is a first-class part of its cost path).
+ * 🔴 THE GENERATED TYPES LEAVE A TOOL CALL UNCHECKED. `tool_choice` and the
+ * `parameters` of `ChatCompletionTool`/`ChatCompletionFunction` are `unknown`
+ * (the C# side holds them as free-form JSON), so they accept any value. Their
+ * doc comments give the real shapes: `tool_choice` "Can be \"auto\", \"none\",
+ * \"required\", or an object specifying a particular function". A real submit
+ * carrying a `tools` array and a tool choice was accepted, echoed back in the
+ * orchestrator's normalised input, and priced.
  *
  * 🔴 WHY A NARROW INTERSECTION AND NOT A CAST. `buildChatCompletionInput`'s
  * declared return type is the anchor that makes every field NAME load-bearing —
  * a rename on the orchestrator's input contract is a build failure here rather
  * than a request the orchestrator silently ignores. An `as ChatCompletionInput`
  * would throw that away for the whole object to fix two fields. `Omit`-ing
- * exactly the two lossy fields and re-declaring them keeps `model`, `messages`,
- * `maxTokens` and `temperature` anchored, and records IN THE TYPE which two
- * fields this repo is not able to check against the generator.
+ * exactly those two fields and re-declaring them keeps `model`, `messages`,
+ * `maxTokens` and `temperature` anchored, and checks the tool fields here even
+ * though the generator does not.
  *
- * 🔴 IF THE GENERATOR IS EVER FIXED, DELETE THIS. Once `tool_choice` and
- * `parameters` carry real types upstream, the `Omit` starts hiding a contract
- * this file could otherwise be checked against — at which point it is no longer
- * a workaround, it is the thing it was written to avoid.
+ * 🔴 ONCE UPSTREAM GIVES THESE REAL TYPES, DELETE THIS: the `Omit` would then
+ * hide a contract this file could be checked against.
  */
 type ChatCompletionToolChoiceWire =
   | 'auto'
@@ -1309,11 +1294,7 @@ type ChatCompletionInputWithTools = Omit<ChatCompletionInput, 'tools' | 'tool_ch
  *
  * Declaring the return type is what makes the field NAMES load-bearing: a
  * renamed or retyped field on the orchestrator's own input contract is a build
- * failure here rather than a request the orchestrator ignores. `messages` is
- * anchored to `ChatCompletionInput`'s own `Array<ChatCompletionMessage>` (the
- * `{ role: string }` base) rather than to `UserMessage`, because that alias's
- * `content: Array<ChatCompletionContentPart>` contradicts the measured wire
- * behaviour — see `chatMessageSchema`.
+ * failure here rather than a request the orchestrator ignores.
  *
  * 🔴 THE WIRE NAME IS `tool_choice`, SNAKE-CASED, WHILE THE PARAM IS
  * `toolChoice`. That asymmetry is deliberate and is read off the generated type,
@@ -1343,7 +1324,7 @@ function buildChatCompletionInput(params: ChatCompletionStepParams): ChatComplet
  * One assistant message, as this entry READS it.
  *
  * 🔴 `role` IS DELIBERATELY ABSENT, and that is a measured decision rather than
- * an omission. `AssistantMessage` in `@civitai/client` declares `role: 'assistant'`
+ * an omission. `AssistantMessage` in `@civitai/orchestration-client` declares `role: 'assistant'`
  * as REQUIRED, but the real orchestrator response carries **only `content`** on
  * `choices[].message` — no `role` at all. An extractor that keyed off `role`
  * would return nothing for every real reply: the step would charge 1 Buzz, reach
@@ -1517,6 +1498,29 @@ export const chatCompletionStep = {
   // through this step. ENFORCED, not just declared: clause 7 deep-scans the
   // BUILT step for an AIR reference.
   resourcePolicy: { kind: 'none' },
+  // Message text is words to the model, not an input the orchestrator fetches:
+  // a chat that pastes a link (a model page, an external image) is not an image
+  // input, so the generation input gate does not refuse it as one. Keys and links
+  // naming one of our images in that text are still ownership-checked.
+  //
+  // 🔴 SOUND BECAUSE OF THIS FILE'S SCHEMA, NOT THE ORCHESTRATOR'S CODE. Every
+  // member's `content` is `z.string()`, so neither a content-part array (whose
+  // `image_url` the orchestrator fetches) nor a `{ $ref }` object can sit there;
+  // "free-text param paths" in `__tests__/chat-completion.step.test.ts` pins that
+  // (it goes red if `content` widens). The orchestrator side, read for this
+  // (not enforced here): a string content becomes a text part only, only
+  // structured image parts are fetched, and its server-side page fetch tool runs
+  // only with a web-search tool this schema's `z.literal('function')` forbids.
+  // The AIR scan above is a separate check and is NOT narrowed by this.
+  //
+  // `tools[].function.**`: a tool's name, description and JSON Schema `parameters` are text
+  // sent to the model, a schema's `$schema`/`$id` url included. A `{ $ref }`-shaped object in
+  // `parameters` only writes into the schema the model is shown (this arm's body has no
+  // `arguments` and no other step). Keys and links naming one of our images there are still
+  // checked. Sound because `chatToolSchema` is `.strict()` with `type` the literal 'function'
+  // (no server-side tool type, such as a web fetch, can be declared); pinned by "free-text
+  // param paths".
+  freeTextParamPaths: ['messages[].content', 'tools[].function.**'],
   paramSchema: chatCompletionParamsSchema,
   // Models AS variants: the allowlist, the price key and the audit row's
   // `detail.variant` in one declaration.

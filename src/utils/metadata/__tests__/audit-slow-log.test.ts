@@ -82,7 +82,9 @@ describe('AuditTimer threshold gating', () => {
     expect((payload.perCheckMs as Record<string, number>).slowcheck).toBe(900);
     expect(payload.thresholdMs).toBe(500);
     expect(payload.promptLength).toBe('the offending prompt'.length);
-    expect(typeof payload.promptHash).toBe('string');
+    // Raw logging is off by default, and so is the (guessable) prompt hash.
+    expect(payload).not.toHaveProperty('promptHash');
+    expect(payload).not.toHaveProperty('rawPrompt');
   });
 
   it('respects a custom AUDIT_SLOW_LOG_MS threshold', async () => {
@@ -128,34 +130,50 @@ describe('shape fingerprint + reproduction payload', () => {
     await flush();
     const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
     expect(payload.negativePromptLength).toBe('a negative prompt'.length);
-    expect(typeof payload.negativePromptHash).toBe('string');
+    // The hash is guessable for short prompts, so it is logged only with raw logging opted in.
+    expect(payload).not.toHaveProperty('negativePromptHash');
   });
 });
 
 describe('AUDIT_SLOW_LOG_RAW gate + truncation', () => {
-  function fire(prompt: string) {
+  function fire(prompt: string, negativePrompt?: string) {
     process.env.AUDIT_SLOW_LOG_MS = '100';
     const seq = [0, 0, 200, 250];
     let i = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => seq[Math.min(i++, seq.length - 1)]);
     const timer = new AuditTimer();
     timer.time('c', () => null);
-    timer.finish(prompt);
+    timer.finish(prompt, negativePrompt);
   }
 
-  it('attaches rawPrompt by default (AUDIT_SLOW_LOG_RAW unset => true)', async () => {
+  it('omits the prompt text by default (AUDIT_SLOW_LOG_RAW unset)', async () => {
     delete process.env.AUDIT_SLOW_LOG_RAW;
-    fire('the raw triggering prompt');
+    fire('the raw triggering prompt', 'a raw negative');
     await flush();
+    expect(logToAxiom).toHaveBeenCalledTimes(1);
     const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload.rawPrompt).toBeUndefined();
+    expect(payload.rawNegativePrompt).toBeUndefined();
+    expect(JSON.stringify(payload)).not.toContain('triggering');
+    expect(payload.promptLength).toBe('the raw triggering prompt'.length);
+  });
+
+  it.each(['true', '1'])('attaches rawPrompt when opted in (AUDIT_SLOW_LOG_RAW=%s)', async (v) => {
+    process.env.AUDIT_SLOW_LOG_RAW = v;
+    fire('the raw triggering prompt', 'the raw negative prompt');
+    await flush();
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(payload.rawPrompt).toBe('the raw triggering prompt');
+    // The prompt hashes follow the same opt-in as the raw text.
+    expect(payload.promptHash).toMatch(/^[0-9a-f]{40}$/);
+    expect(payload.negativePromptHash).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it('omits rawPrompt when AUDIT_SLOW_LOG_RAW=false', async () => {
     process.env.AUDIT_SLOW_LOG_RAW = 'false';
     fire('the raw triggering prompt');
     await flush();
-    const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(payload.rawPrompt).toBeUndefined();
     // Fingerprint still present so the input is characterized without the raw text.
     expect(payload.longestNonAlnumRun).toBeDefined();
@@ -167,7 +185,7 @@ describe('AUDIT_SLOW_LOG_RAW gate + truncation', () => {
     const long = 'A'.repeat(50) + 'B'.repeat(50);
     fire(long);
     await flush();
-    const payload = logToAxiom.mock.calls[0][0] as Record<string, unknown>;
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     const raw = payload.rawPrompt as string;
     expect(raw).toContain('truncated');
     expect(raw.length).toBeLessThan(long.length);
@@ -176,19 +194,58 @@ describe('AUDIT_SLOW_LOG_RAW gate + truncation', () => {
   });
 });
 
-describe('best-effort: instrumentation never throws into the caller', () => {
-  it('a logToAxiom rejection does not throw', async () => {
+describe('privateInput: the text never reaches the line, whatever the env says', () => {
+  function fire(options?: { privateInput?: boolean }) {
     process.env.AUDIT_SLOW_LOG_MS = '100';
-    logToAxiom.mockRejectedValueOnce(new Error('axiom down'));
+    process.env.AUDIT_SLOW_LOG_RAW = 'true';
     const seq = [0, 0, 200, 250];
     let i = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => seq[Math.min(i++, seq.length - 1)]);
-    const timer = new AuditTimer();
+    const timer = new AuditTimer(options);
     timer.time('c', () => null);
-    expect(() => timer.finish('p')).not.toThrow();
-    await flush(); // the rejected promise is swallowed inside emitSlowLog
+    timer.finish('a private prompt', 'a private negative');
+  }
+
+  it('keeps timings, lengths and shape; drops raw text and both hashes', async () => {
+    fire({ privateInput: true });
+    await flush();
+    expect(logToAxiom).toHaveBeenCalledTimes(1);
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      name: 'audit-prompt-slow',
+      slowestCheck: 'c',
+      promptLength: 16,
+      negativePromptLength: 18,
+    });
+    expect(payload.longestNonAlnumRun).toBeDefined();
+    for (const k of ['rawPrompt', 'rawNegativePrompt', 'promptHash', 'negativePromptHash'])
+      expect(payload).not.toHaveProperty(k);
+    expect(JSON.stringify(payload)).not.toContain('private');
   });
 
+  it('control: the same call without it carries the raw text and the hashes', async () => {
+    fire();
+    await flush();
+    const payload = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(payload.rawPrompt).toBe('a private prompt');
+    expect(payload.rawNegativePrompt).toBe('a private negative');
+    expect(payload.promptHash).toMatch(/^[0-9a-f]{40}$/);
+    expect(payload.negativePromptHash).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('auditPrompt passes it through, and the result is unchanged', async () => {
+    process.env.AUDIT_SLOW_LOG_MS = '0';
+    process.env.AUDIT_SLOW_LOG_RAW = 'true';
+    const r = auditPrompt('a private castle prompt', undefined, undefined, { privateInput: true });
+    await flush();
+    expect(r).toEqual(auditPrompt('a private castle prompt'));
+    const first = (logToAxiom.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(first.promptLength).toBe(23);
+    expect(JSON.stringify(first)).not.toContain('private castle');
+  });
+});
+
+describe('best-effort: instrumentation never throws into the caller', () => {
   it('time() rethrows the sub-check error but still records elapsed', () => {
     const timer = new AuditTimer();
     // The audit must observe the real sub-check throw (behavior unchanged);

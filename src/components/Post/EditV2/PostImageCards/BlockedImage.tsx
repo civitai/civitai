@@ -2,6 +2,7 @@ import { Alert, Button, Text } from '@mantine/core';
 import type { PostEditMediaDetail } from '~/components/Post/EditV2/PostEditProvider';
 import { usePostEditStore, usePostPreviewContext } from '~/components/Post/EditV2/PostEditProvider';
 import { CustomCard } from '~/components/Post/EditV2/PostImageCards/CustomCard';
+import { SongGlyphTile } from '~/components/Post/EditV2/PostImageCards/SongCover';
 
 export function BlockedImage({ image }: { image: PostEditMediaDetail }) {
   const { showPreview } = usePostPreviewContext();
@@ -9,13 +10,15 @@ export function BlockedImage({ image }: { image: PostEditMediaDetail }) {
 }
 
 function Preview({ image }: { image: PostEditMediaDetail }) {
-  const setImages = usePostEditStore((state) => state.setImages);
-  const handleRemoveClick = () =>
-    setImages((images) => images.filter((x) => x.data.url !== image.url));
+  const handleRemoveClick = useRemoveImage(image.url);
   return (
     <div className="relative overflow-hidden rounded-lg">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={image.url} alt={image.name} />
+      {image.type === 'audio' ? (
+        <SongGlyphTile className="mx-auto my-3 size-[168px]" />
+      ) : (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={image.url} alt={image.name} />
+      )}
       <Alert
         color="red"
         className="rounded-none"
@@ -39,10 +42,8 @@ function Preview({ image }: { image: PostEditMediaDetail }) {
 }
 
 function EditDetail({ image }: { image: PostEditMediaDetail }) {
-  const setImages = usePostEditStore((state) => state.setImages);
   const meta = image.type === 'image' ? image.meta : undefined;
-  const handleRemoveClick = () =>
-    setImages((images) => images.filter((x) => x.data.url !== image.url));
+  const handleRemoveClick = useRemoveImage(image.url);
   return (
     <Alert
       color="red"
@@ -50,8 +51,12 @@ function EditDetail({ image }: { image: PostEditMediaDetail }) {
       classNames={{ message: 'flex flex-row-reverse flex-wrap @sm:flex-nowrap gap-3' }}
     >
       <div className="w-full @sm:w-4/12">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={image.url} alt={image.name} className="rounded-lg" />
+        {image.type === 'audio' ? (
+          <SongGlyphTile className="aspect-square w-full max-w-[168px]" />
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={image.url} alt={image.name} className="rounded-lg" />
+        )}
       </div>
       <CustomCard className="flex flex-1 flex-col gap-3 overflow-hidden">
         <Alert color="red" className="-mx-3 -mt-3 rounded-none">
@@ -73,4 +78,13 @@ function EditDetail({ image }: { image: PostEditMediaDetail }) {
       </CustomCard>
     </Alert>
   );
+}
+
+/** Removes the card, and releases its local preview (an in-memory copy of the pick, say) with it. */
+function useRemoveImage(url: string) {
+  const setImages = usePostEditStore((state) => state.setImages);
+  return () => {
+    setImages((images) => images.filter((x) => x.data.url !== url));
+    if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+  };
 }

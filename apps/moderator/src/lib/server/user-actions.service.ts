@@ -1,16 +1,58 @@
+import {
+  FEEDBACK_CAPTURE_OWNER_REFUSAL,
+  isFeedbackCaptureOwner,
+} from '@civitai/shared/feedback-capture';
+import { z } from 'zod';
+import { PURGE_ARCHIVE_REFUSAL } from '@civitai/shared/account-action-texts';
+import { PURGE_UNCONFIRMED_ACTIVITY } from '$lib/mod-activity';
+import { purgeWarning } from '$lib/purge-result';
 import { env } from '$env/dynamic/private';
-import { civitaiAppUrl } from './civitai-url';
+import type { MembershipCodeTier } from '$lib/membership-code';
+import type { PayoutReviewAction } from '$lib/payout-review';
+import type {
+  MembershipCancelPreview,
+  MembershipCancelResult,
+  MembershipExtensionPreview,
+  MembershipExtensionResult,
+  MembershipResyncPreview,
+  MembershipResyncResult,
+} from '$lib/membership-extend';
+import type { CompGiftPreview, CompGiftResult, CompGiftTier } from '$lib/membership-gift-comp';
+import { tryCivitaiInternalUrl } from './civitai-url';
+import { mainAppHostFetch } from './main-app-fetch';
 import { getRequestEvent } from '$app/server';
+import type { Transaction } from 'kysely';
 import { sql } from '@civitai/db/kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import {
+  BOX_OPENING_REWARD_STATUS,
+  boxOpenClaimKey,
+  boxPackTermsOf,
+  MOD_GRANT_SOURCE_PREFIX,
+  packBoxSourcePrefix,
+} from '@civitai/shared/mystery-box';
 import { dbRead, dbWrite } from './db';
+import { ACCOUNT_STANDING_REBUST_MS, REDIS_KEYS, type RedisKeyTemplateCache } from '@civitai/redis';
+import { writeMayHaveLanded } from '@civitai/buzz';
 import { getBuzz } from './buzz';
-import { bustUserCosmeticCaches } from './cache';
+import { bustKeyBestEffort, bustUserCosmeticCaches } from './cache';
+import { logAxiomError } from './axiom';
+import { ITEM_HOLDER_BUSY_MESSAGE, isItemHolderBusy, lockItemHolder } from './item-holder-lock';
 import { getModeratorDb } from './moderator-db';
+import { usersByIds } from './users.service';
+import {
+  memorialOf,
+  type MemorialBasis,
+  type MemorialState,
+  type MemorialTribute,
+} from '@civitai/shared/memorial';
 import { recordModActivity } from './mod-activity';
 import { recordUserActivity } from './user-activity';
-import { restErrorReason } from './rest-error-reason';
+import { responseMayHaveLanded, restErrorReason } from './rest-error-reason';
 import { invalidateUserSessions } from './sessions';
-import { PROFILE_FIELD_KEYS, type ProfileField } from '$lib/enforcement';
+import { songIds } from './songs';
+import { PROFILE_FIELD_KEYS, alwaysRemovesMedia, type ProfileField } from '$lib/enforcement';
+import type { HeldSummary } from './removal-hold';
 
 // Enforcement actions from User Lookup (Retool's BANAPI / UNBANAPI / ToggleMute / forceLogout, ticket
 // 868kkxqpn §1.2).
@@ -21,12 +63,21 @@ import { PROFILE_FIELD_KEYS, type ProfileField } from '$lib/enforcement';
 //   - ban / unban delegates to the main app's /api/mod/ban-user, which also purges media and models,
 //     sends notifications and busts caches. Reimplementing that here would be a second source of truth.
 //
-// Actions log to ModActivity with the REAL moderator id, except `deleteAccount` and
-// `removePlacement`, whose endpoints write their own row, and `voteOnImageTags`, which only the
+// Actions log to ModActivity with the REAL moderator id, except `deleteAccount`,
+// `removePlacement` and `compGift`, whose endpoints write their own row, and `voteOnImageTags`, which only the
 // endpoint's ClickHouse audit records. The ban endpoint records itself as
 // `userId: -1` internally, so without this log a ban would have no attribution at all.
 
-export type ActionResult = { ok: true } | { ok: false; error: string };
+export type ActionResult =
+  | {
+      ok: true;
+      warning?: string;
+      /** A minor revert undid the automation; the model stays minor. */ keptMinor?: true;
+    }
+  | { ok: false; error: string; retryAfterSeconds?: number };
+
+const INTERNAL_URL_UNSET =
+  'The main app is unreachable from here: CIVITAI_INTERNAL_URL is not set.';
 
 /** Main-app endpoints authenticated by `WEBHOOK_TOKEN` in the query string. The token must never reach
  *  the client, so every one of these is called from a form action, never proxied. */
@@ -38,10 +89,11 @@ async function callMainApp(
   const token = env.WEBHOOK_TOKEN;
   if (!token) return { ok: false, error: 'WEBHOOK_TOKEN is not configured.' };
 
-  const base = civitaiAppUrl();
+  const base = tryCivitaiInternalUrl();
+  if (base === null) return { ok: false, error: INTERNAL_URL_UNSET };
   const query = new URLSearchParams({ ...params, token });
   try {
-    const res = await fetch(`${base}${path}?${query}`, {
+    const res = await mainAppHostFetch(`${base}${path}?${query}`, {
       method: 'POST',
       signal: AbortSignal.timeout(15_000),
     });
@@ -73,10 +125,15 @@ export type JsonResult =
       ok: false;
       error: string;
       requestNeverSent?: boolean;
+      /** No session to forward — no cookie, or no request in scope; the request was never sent. */
+      noSession?: true;
       status?: number;
       /** The recovered text alone, without the action label, so a caller that overrides the message
        *  can still carry what the far side said. */
       reason?: string;
+      /** A rate-limit refusal's `Retry-After`: the request was refused before the endpoint acted, so
+       *  it is safe to send again once this has passed. */
+      retryAfterSeconds?: number;
     };
 
 /** The refusal an endpoint wrote for the operator. A rate limit also carries how long is left, which
@@ -93,12 +150,19 @@ async function readError(res: Response): Promise<string | null> {
  *  callers do — everything else about them was identical and drifted independently. */
 async function postJson(opts: {
   path: string;
+  /** Sent as the JSON body, or as the query string when `method` is `GET`. */
   body: Record<string, unknown>;
+  /** Always sent in the query string, for endpoints that read their input from it. */
+  query?: Record<string, string>;
+  method?: 'GET' | 'POST';
   label: string;
   auth: 'webhook' | 'session';
   timeoutMs: number;
+  /** `'session'` only: forward this cookie instead of the current request's. */
+  cookie?: string;
 }): Promise<JsonResult> {
-  const base = civitaiAppUrl();
+  const base = tryCivitaiInternalUrl();
+  if (base === null) return { ok: false, error: INTERNAL_URL_UNSET, requestNeverSent: true };
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   let url = `${base}${opts.path}`;
 
@@ -106,20 +170,24 @@ async function postJson(opts: {
     // Throws when there is no request in scope (a job, a script). That is a programming error rather
     // than a runtime condition, but it must not surface to the operator as a bare 500.
     let cookie: string | null;
-    try {
-      cookie = getRequestEvent().request.headers.get('cookie');
-    } catch {
-      return {
-        ok: false,
-        error: `${opts.label} must be called while handling a request.`,
-        requestNeverSent: true,
-      };
-    }
+    if (opts.cookie !== undefined) cookie = opts.cookie;
+    else
+      try {
+        cookie = getRequestEvent().request.headers.get('cookie');
+      } catch {
+        return {
+          ok: false,
+          error: `${opts.label} must be called while handling a request.`,
+          requestNeverSent: true,
+          noSession: true,
+        };
+      }
     if (!cookie)
       return {
         ok: false,
         error: `${opts.label} failed: no session to forward.`,
         requestNeverSent: true,
+        noSession: true,
       };
     headers.cookie = cookie;
   } else {
@@ -129,11 +197,24 @@ async function postJson(opts: {
     url += `?token=${encodeURIComponent(token)}`;
   }
 
+  if (opts.query)
+    url += `${url.includes('?') ? '&' : '?'}${new URLSearchParams(opts.query).toString()}`;
+
+  const isGet = opts.method === 'GET';
+  if (isGet) {
+    const query = new URLSearchParams(
+      Object.entries(opts.body)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [k, String(v)])
+    ).toString();
+    if (query) url += `${url.includes('?') ? '&' : '?'}${query}`;
+  }
+
   try {
-    const res = await fetch(url, {
-      method: 'POST',
+    const res = await mainAppHostFetch(url, {
+      method: isGet ? 'GET' : 'POST',
       headers,
-      body: JSON.stringify(opts.body),
+      ...(isGet ? {} : { body: JSON.stringify(opts.body) }),
       signal: AbortSignal.timeout(opts.timeoutMs),
     });
     if (!res.ok) {
@@ -141,6 +222,8 @@ async function postJson(opts: {
       // limit has left. Reducing that to a status code is what makes a moderator retry the same
       // forbidden action, or re-login against a 403 that re-logging in cannot fix.
       const reason = await readError(res);
+      const retryAfter = res.status === 429 ? Number(res.headers.get('retry-after')) : NaN;
+      const retryAfterSeconds = retryAfter > 0 ? retryAfter : undefined;
       // Recovered = the body parsed as the envelope this app reads. It is NOT proof the app wrote it.
       if (reason)
         return {
@@ -148,8 +231,14 @@ async function postJson(opts: {
           error: `${opts.label}: ${reason}`,
           status: res.status,
           reason,
+          retryAfterSeconds,
         };
-      return { ok: false, error: `${opts.label} returned ${res.status}.`, status: res.status };
+      return {
+        ok: false,
+        error: `${opts.label} returned ${res.status}.`,
+        status: res.status,
+        retryAfterSeconds,
+      };
     }
     return {
       ok: true,
@@ -173,31 +262,90 @@ async function postJson(opts: {
  * generated client when that lands.
  */
 export type ModEndpoint =
+  | 'bounty-entry-file/clear-check'
+  | 'bounty-entry-file/reblock-check'
+  | 'bounty-poi/resolve-appeal'
+  | 'bounty-unpaid-award/resolve'
+  | 'version-showcase/remove'
   | 'comment/bulk-delete'
   | 'comment/remove-as-tos'
+  | 'comment/fp-visibility'
   | 'comment/restore-from-tos'
+  | 'cosmetic/holdings-removed'
+  | 'feedback/ticket-bug'
+  | 'cosmetic/refund-box-purchase'
+  | 'messages/claim'
+  | 'messages/release'
+  | 'creator-services/resolve-dispute'
+  | 'creator-services/review-report'
   | 'csam/training-data-report'
+  | 'image/report-csam'
   | 'image/tag-vote'
+  | 'membership-gift/comp'
+  | 'model/resolve-restricted-nsfw-verdict'
   | 'minor-flag/confirm'
   | 'minor-flag/dismiss'
   | 'minor-flag/resolve-appeal'
+  | 'minor-flag/resolve-redetection'
   | 'minor-flag/revert'
+  | 'minor-flag/rule'
   | 'minor-flag/set-minor'
+  | 'model/bring-back'
+  | 'model/republish'
+  | 'model/resolve-lock-review'
+  | 'model/set-sfw-only'
+  | 'model/set-poi'
+  | 'model/take-down'
+  | 'model/unpublish'
+  | 'poi-flag/confirm'
+  | 'poi-flag/dismiss'
+  | 'poi-flag/flag-match'
+  | 'poi-flag/revert'
+  | 'post-text/moderate'
   | 'restriction/resolve'
   | 'review/delete'
   | 'review/set-exclude'
+  | 'profanity-dry-run'
+  | 'search-query-rule-dry-run'
+  | 'storyline/lift-title-takedown'
+  | 'storyline/resolve-title-appeal'
   | 'strike/create'
+  | 'strike/void'
+  | 'text-scan'
+  | 'text-scan/csam-hold/refer'
+  | 'text-scan/csam-hold/mark-reported'
+  | 'text-scan/csam-hold/set-report-choice'
+  | 'text-scan/csam-hold/resolve'
+  | 'text-scan/model-rules-hold/resolve'
   | 'training-data/resolve'
+  | 'user/clear-profile'
+  | 'user/creator-score-grant'
+  | 'user/creator-score-grant-revoke'
   | 'user/delete'
+  | 'user/membership-code'
+  | 'user/membership-code-revoke'
+  | 'user/membership-cancel'
+  | 'user/membership-extend'
+  | 'user/membership-resync'
+  | 'user/memorial-confirm'
+  | 'user/memorial-propose'
+  | 'user/memorial-reverse'
+  | 'user/message-as-civitai'
+  | 'user/participation-ban'
+  | 'user/personal-data-export-release'
+  | 'user/remove-link'
+  | 'user/remove-reactions'
   | 'user/toggle-moderator'
+  | 'user/unmute'
   | 'user/update-identity';
 
 // `/api/mod/*` (defineModeratorEndpoint) authenticates as the MODERATOR who is acting: the spoke is on
 // the same registrable domain as the hub, so the session cookie the browser sent here is one the hub
 // already accepts, and relaying it server-side attributes the audit row to a person rather than to a
 // shared key. This app therefore needs no moderator API key at all.
-/** One `/api/mod/*` endpoint per action, called as the acting moderator. The ONLY place `auth`
- *  becomes `'session'` — a call site that picks its own scheme is how one gets the wrong one. */
+/** One `/api/mod/*` endpoint per action, called as the acting moderator. With `bustModelVersionCache`,
+ *  the only places `auth` becomes `'session'` — a call site that picks its own scheme is how one gets
+ *  the wrong one. */
 export const callModEndpoint = (
   path: ModEndpoint,
   body: Record<string, unknown>,
@@ -205,6 +353,86 @@ export const callModEndpoint = (
   timeoutMs = 30_000
 ): Promise<JsonResult> =>
   postJson({ path: `/api/mod/${path}`, body, label, auth: 'session', timeoutMs });
+
+/** The read-only `/api/mod/*` routes; kept apart from `ModEndpoint` so a read cannot be sent as a write. */
+export type ModReadEndpoint =
+  | 'creator-services/deal-file-url'
+  | 'creator-services/deal-files'
+  | 'creator-services/disputes'
+  | 'messages/inbox'
+  | 'messages/thread'
+  | 'user/membership-cancel-preview'
+  | 'user/membership-extend-preview'
+  | 'user/membership-resync-preview'
+  | 'user/reactions'
+  | 'whoami';
+
+/** `callModEndpoint`'s GET twin: `params` ride in the query string, undefined ones are dropped. */
+export const readModEndpoint = (
+  path: ModReadEndpoint,
+  params: Record<string, string | number | undefined>,
+  label: string,
+  timeoutMs = 15_000
+): Promise<JsonResult> =>
+  postJson({
+    path: `/api/mod/${path}`,
+    body: params,
+    method: 'GET',
+    label,
+    auth: 'session',
+    timeoutMs,
+  });
+
+/** The pre-payout review's decision route. It is a session `ModEndpoint` under `/api/admin/`, which
+ *  `callModEndpoint` cannot reach; it checks the row's `version` and records the session user. */
+export const decidePayoutReview = (body: {
+  id: number;
+  userId: number;
+  period: string;
+  action: PayoutReviewAction;
+  version: number;
+  note: string;
+  askRef?: string;
+}): Promise<JsonResult> =>
+  postJson({
+    path: '/api/admin/creator-program-payout-review',
+    body,
+    label: 'Payout review decision',
+    auth: 'session',
+    timeoutMs: 30_000,
+  });
+
+/** `callModEndpoint` for work that outlives its request, with a cookie read earlier by `requestCookie`. */
+export const callModEndpointAs = (
+  cookie: string,
+  path: ModEndpoint,
+  body: Record<string, unknown>,
+  label: string,
+  timeoutMs = 30_000
+): Promise<JsonResult> =>
+  postJson({ path: `/api/mod/${path}`, body, label, auth: 'session', timeoutMs, cookie });
+
+/**
+ * The session cookie of the request being handled; null outside a request or without one.
+ * It is the moderator's session: keep it in memory only, never log or store it.
+ */
+export function requestCookie(): string | null {
+  try {
+    return getRequestEvent().request.headers.get('cookie') || null;
+  } catch {
+    return null;
+  }
+}
+
+// Best-effort: the resolve already committed, and a missed bust is a stale read that expires with the cache.
+export const bustModelVersionCache = (versionIds: number[]): Promise<JsonResult> =>
+  postJson({
+    path: '/api/v1/model-versions/bust-cache',
+    body: { versionIds },
+    label: 'Refresh model caches',
+    auth: 'session',
+    timeoutMs: 3000,
+  });
 
 /**
  * Retool's `UpdateUserDeets`, behind the Enable Edits toggle. The endpoint already carries this and
@@ -272,17 +500,17 @@ export async function voteOnImageTags(
 const countOf = (body: Record<string, unknown>, keys: string[]) =>
   keys.reduce((sum, k) => sum + (typeof body[k] === 'number' ? (body[k] as number) : 0), 0);
 
-// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments). Both tables in one call, matching the
-// endpoint's contract and Retool's Model Comments / Other Comments split.
+// The main app's bulk comment and review endpoints reject more than 500 ids in one call.
+const MOD_ENDPOINT_ID_BATCH = 500;
+
+// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments), by CommentV3 id.
 export async function bulkCommentAction(input: {
   action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos';
   commentIds: number[];
-  commentV2Ids: number[];
   userId: number;
   moderatorId: number;
-}): Promise<ActionResult & { affected?: number }> {
-  if (!input.commentIds.length && !input.commentV2Ids.length)
-    return { ok: false, error: 'Select at least one comment.' };
+}): Promise<ActionResult & { affected?: number; heldIds?: number[] }> {
+  if (!input.commentIds.length) return { ok: false, error: 'Select at least one comment.' };
 
   const ENDPOINTS = {
     bulkDelete: ['comment/bulk-delete', 'Comment delete'],
@@ -291,28 +519,59 @@ export async function bulkCommentAction(input: {
   } as const;
   const [path, label] = ENDPOINTS[input.action];
 
-  const result = await callModEndpoint(
-    path,
-    { commentIds: input.commentIds, commentV2Ids: input.commentV2Ids },
-    label
-  );
-  if (!result.ok) return result;
+  // The panel posts ticks from pages no longer on screen, and the ModActivity row below names `userId`
+  // as their author, so another author's comment refuses. A missing id is a comment deleted since; the
+  // endpoint's short count reports it.
+  const foreign = await dbRead
+    .selectFrom('CommentV3')
+    .select('id')
+    .where('id', 'in', input.commentIds)
+    .where('userId', '!=', input.userId)
+    .limit(1)
+    .execute();
+  if (foreign.length)
+    return { ok: false, error: 'The selection includes another account’s comment. Reload.' };
 
-  // `removeAsTos` nests its counts per table; `bulkDelete` returns them flat.
-  const nested = (key: string) => {
-    const section = result.body[key];
-    return section && typeof section === 'object'
-      ? countOf(section as Record<string, unknown>, ['count'])
-      : 0;
-  };
-  // `restoreFromTos` nests per table exactly like `removeAsTos`; only `bulkDelete` is flat.
-  const affected =
-    input.action === 'bulkDelete'
-      ? countOf(result.body, ['commentDeleted', 'commentV2Deleted'])
-      : nested('comment') + nested('commentV2');
+  let affected = 0;
+  let failed = 0;
+  const heldIds: number[] = [];
+  for (let i = 0; i < input.commentIds.length; i += MOD_ENDPOINT_ID_BATCH) {
+    const commentIds = input.commentIds.slice(i, i + MOD_ENDPOINT_ID_BATCH);
+    const result = await callModEndpoint(path, { commentIds }, label);
+    if (!result.ok) {
+      if (!affected) return result;
+      await logAction(`comments:${input.action}:${affected}`, input.userId, input.moderatorId);
+      const hidden = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
+      return {
+        ok: false,
+        error: `${affected} of ${input.commentIds.length} went through,${hidden} then: ${result.error} Reload.`,
+      };
+    }
+    // `bulkDelete` answers `{ deleted }`; the ToS pair answer `{ comments: { count, failed? } }`.
+    const section = result.body.comments;
+    const tos = section && typeof section === 'object' ? (section as Record<string, unknown>) : {};
+    affected +=
+      input.action === 'bulkDelete' ? countOf(result.body, ['deleted']) : countOf(tos, ['count']);
+    failed += input.action === 'restoreFromTos' ? countOf(tos, ['failed']) : 0;
+    // Feature Pages comments the restore never shows again: they stay removed. The endpoint counts
+    // them only, so their ids are read back.
+    if (input.action === 'restoreFromTos' && countOf(tos, ['held']))
+      heldIds.push(
+        ...(
+          await dbWrite
+            .selectFrom('CommentV3')
+            .select('id')
+            .where('id', 'in', commentIds)
+            .where(sql<boolean>`"entityType"::text = 'featurePage'`)
+            .where('tosViolation', '=', true)
+            .where('deletedAt', 'is', null)
+            .execute()
+        ).map((r) => r.id)
+      );
+  }
 
   // Reporting success on zero would write a ModActivity row attributing a deletion that did not happen.
-  if (affected === 0)
+  if (affected === 0 && failed === 0 && !heldIds.length)
     return {
       ok: false,
       error:
@@ -321,12 +580,19 @@ export async function bulkCommentAction(input: {
           : 'Nothing changed — those comments may already be gone. Reload.',
     };
 
-  await logAction(`comments:${input.action}:${affected}`, input.userId, input.moderatorId);
+  if (affected)
+    await logAction(`comments:${input.action}:${affected}`, input.userId, input.moderatorId);
+  if (failed)
+    return {
+      ok: false,
+      error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
+    };
   // Both endpoints count rows they actually wrote, so a short count is real.
-  return { ok: true, affected };
+  return heldIds.length ? { ok: true, affected, heldIds } : { ok: true, affected };
 }
 
 // BULK REVIEW ACTIONS (Retool's DeleteReview / ExcludeOrIncludeReview).
+
 export async function bulkReviewAction(input: {
   action: 'delete' | 'setExclude';
   reviewIds: number[];
@@ -336,17 +602,29 @@ export async function bulkReviewAction(input: {
 }): Promise<ActionResult> {
   if (!input.reviewIds.length) return { ok: false, error: 'Select at least one review.' };
 
-  const body: Record<string, unknown> = { reviewIds: input.reviewIds };
-  if (input.action === 'setExclude') body.exclude = input.exclude ?? true;
+  let affected = 0;
+  for (let i = 0; i < input.reviewIds.length; i += MOD_ENDPOINT_ID_BATCH) {
+    const body: Record<string, unknown> = {
+      reviewIds: input.reviewIds.slice(i, i + MOD_ENDPOINT_ID_BATCH),
+    };
+    if (input.action === 'setExclude') body.exclude = input.exclude ?? true;
 
-  const result = await callModEndpoint(
-    input.action === 'delete' ? 'review/delete' : 'review/set-exclude',
-    body,
-    input.action === 'delete' ? 'Review delete' : 'Review exclude'
-  );
-  if (!result.ok) return result;
+    const result = await callModEndpoint(
+      input.action === 'delete' ? 'review/delete' : 'review/set-exclude',
+      body,
+      input.action === 'delete' ? 'Review delete' : 'Review exclude'
+    );
+    if (!result.ok) {
+      if (!affected) return result;
+      await logAction(`reviews:${input.action}:${affected}`, input.userId, input.moderatorId);
+      return {
+        ok: false,
+        error: `${affected} of ${input.reviewIds.length} went through, then: ${result.error} Reload.`,
+      };
+    }
+    affected += countOf(result.body, ['count']);
+  }
 
-  const affected = countOf(result.body, ['count']);
   if (affected === 0)
     return { ok: false, error: 'Nothing changed — those reviews may already be gone. Reload.' };
 
@@ -413,20 +691,26 @@ export async function setMuted(input: {
    *  sentences to find an account. */
   reason?: string | null;
 }): Promise<ActionResult> {
+  if (!input.muted)
+    return releaseMute({
+      userId: input.userId,
+      moderatorId: input.moderatorId,
+      activity: 'unmute',
+    });
+  if (isFeedbackCaptureOwner(input.userId))
+    return { ok: false, error: FEEDBACK_CAPTURE_OWNER_REFUSAL };
+
   const now = new Date();
   // `mutedAt` is what marks this as a moderator's decision rather than an automatic one, and strike
   // escalation will neither lift nor shorten a mute carrying it. Nothing extra is needed on `meta` for
   // that — a `manualMute` flag lived here and was read by nobody.
-  const metaPatch = {
-    muteReason: input.muted ? input.reason ?? null : null,
-    mutedBy: input.muted ? input.moderatorId : null,
-  };
+  const metaPatch = { muteReason: input.reason ?? null, mutedBy: input.moderatorId };
   const result = await dbWrite
     .updateTable('User')
     .set({
-      muted: input.muted,
-      mutedAt: input.muted ? now : null,
-      muteExpiresAt: input.muted ? input.until ?? null : null,
+      muted: true,
+      mutedAt: now,
+      muteExpiresAt: input.until ?? null,
       meta: sql`COALESCE("meta", '{}'::jsonb) || ${JSON.stringify(metaPatch)}::jsonb`,
     })
     .where('id', '=', input.userId)
@@ -434,14 +718,97 @@ export async function setMuted(input: {
 
   if (Number(result.numUpdatedRows ?? 0) === 0) return { ok: false, error: 'User not found.' };
 
-  // Without this the mute does not take effect until the user's session refreshes.
-  await invalidateUserSessions(input.userId);
-  await logAction(
-    input.activity ?? (input.muted ? 'mute' : 'unmute'),
-    input.userId,
-    input.moderatorId
+  // The main app's `afterAccountStandingChanged`, which this write cannot reach. The revoke comes
+  // last because the orchestrator re-validates against the session's standing.
+  // The cookie is read now because the repeat below runs after this request has ended.
+  let cookie: string | undefined;
+  try {
+    cookie = getRequestEvent().request.headers.get('cookie') ?? undefined;
+  } catch {
+    cookie = undefined;
+  }
+  const bustStanding = () =>
+    bustKeyBestEffort(
+      `${REDIS_KEYS.CACHES.ACCOUNT_STANDING}:${input.userId}` as RedisKeyTemplateCache,
+      {
+        logName: 'account-standing.cache-bust-failed',
+        message: 'Could not drop the cached account standing after a mute',
+        details: { userId: input.userId },
+      }
+    );
+  await bustStanding();
+  // After the bust, from which the main app refuses new submits. Best-effort and bounded just past
+  // the endpoint's own 5 s wait: the mute stands whatever this returns.
+  const cancelPending = async () => {
+    const cancelled = await postJson({
+      path: '/api/mod/user/cancel-pending-workflows',
+      body: { userId: input.userId },
+      label: 'Cancel pending generations',
+      auth: 'session',
+      timeoutMs: 6_000,
+      cookie,
+    });
+    if (!cancelled.ok)
+      void logAxiomError(new Error(cancelled.error), {
+        name: 'mute.cancel-pending-workflows-failed',
+        userId: input.userId,
+      });
+  };
+  await cancelPending();
+  try {
+    await invalidateUserSessions(input.userId);
+  } finally {
+    // Imported here: the orchestrator client does not load under the unit suites that import this
+    // file for its other actions.
+    const { revokeOrchestratorUserTokens } = await import('./orchestrator');
+    // Best-effort, like the revoke: the main app also refuses a muted account new generation tokens.
+    const expireGenerationCredentials = async () => {
+      const result = await postJson({
+        path: '/api/mod/user/expire-generation-credentials',
+        body: { userId: input.userId },
+        label: 'Expire generation credentials',
+        auth: 'session',
+        timeoutMs: 5_000,
+        cookie,
+      });
+      if (!result.ok)
+        void logAxiomError(new Error(result.error), {
+          name: 'mute.expire-generation-credentials-failed',
+          userId: input.userId,
+        });
+    };
+    await expireGenerationCredentials();
+    await revokeOrchestratorUserTokens(input.userId);
+    setTimeout(() => {
+      void bustStanding()
+        .then(expireGenerationCredentials)
+        .finally(() => revokeOrchestratorUserTokens(input.userId))
+        .finally(cancelPending)
+        .catch(() => undefined);
+    }, ACCOUNT_STANDING_REBUST_MS).unref?.();
+  }
+  await logAction(input.activity ?? 'mute', input.userId, input.moderatorId);
+  await recordUserActivity('Muted', input.userId, input.moderatorId);
+  return { ok: true };
+}
+
+/**
+ * Every unmute is the main app's: it dates the unmute for the scam auto-mute, closes the scam cases
+ * the unmute lifts and restores what they hid, all under the account row lock. That endpoint also
+ * writes the ModActivity row against the acting moderator, so none is written here.
+ */
+async function releaseMute(input: {
+  userId: number;
+  moderatorId: number;
+  activity: 'unmute' | 'revokeTimedMute';
+}): Promise<ActionResult> {
+  const result = await callModEndpoint(
+    'user/unmute',
+    { userId: input.userId, activity: input.activity },
+    input.activity === 'revokeTimedMute' ? 'Revoke timed mute' : 'Unmute'
   );
-  await recordUserActivity(input.muted ? 'Muted' : 'Unmuted', input.userId, input.moderatorId);
+  if (!result.ok) return result;
+  await recordUserActivity('Unmuted', input.userId, input.moderatorId);
   return { ok: true };
 }
 
@@ -529,6 +896,23 @@ export async function banConfirmed(userId: number, attempts = 20): Promise<boole
   return false;
 }
 
+/**
+ * Has the unban landed? Same 200-before-work endpoint as `banConfirmed`. The unban branch writes no
+ * completion stamp, and `bannedAt` cleared is what lets the account sign in again, so that is the signal.
+ */
+export async function unbanConfirmed(userId: number, attempts = 10): Promise<boolean> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const row = await dbWrite
+      .selectFrom('User')
+      .select('bannedAt')
+      .where('id', '=', userId)
+      .executeTakeFirst();
+    if (row && row.bannedAt === null) return true;
+  }
+  return false;
+}
+
 export async function setBanned(input: {
   userId: number;
   ban: boolean;
@@ -536,8 +920,8 @@ export async function setBanned(input: {
   detailsInternal?: string;
   /** Read back by the appeal flow. Never emailed, so it is safe to collect here. */
   detailsExternal?: string;
-  /** The endpoint blocks media only for `SexualMinor` unless this is set — a Nudify or Harassment ban
-   *  otherwise leaves every image up and needs a second, separate purge. */
+  /** The endpoint blocks media only for minor-safety reasons unless this is set — a Nudify or
+   *  Harassment ban otherwise leaves every image up and needs a second, separate purge. */
   removeMedia?: boolean;
   /** Unpublishes their models. The endpoint DEFAULTS THIS ON when the param is absent, so a caller that
    *  never sends it cannot offer the operator a choice. Send it explicitly either way. */
@@ -546,6 +930,9 @@ export async function setBanned(input: {
   removeComments?: boolean;
   moderatorId: number;
 }): Promise<ActionResult> {
+  // The ban endpoint answers before it bans, so its own refusal would not reach the moderator.
+  if (input.ban && isFeedbackCaptureOwner(input.userId))
+    return { ok: false, error: FEEDBACK_CAPTURE_OWNER_REFUSAL };
   const current = await dbWrite
     .selectFrom('User')
     .select('bannedAt')
@@ -560,7 +947,8 @@ export async function setBanned(input: {
   if (input.ban && input.reasonCode) params.reasonCode = input.reasonCode;
   if (input.ban && input.detailsInternal) params.detailsInternal = input.detailsInternal;
   if (input.ban && input.detailsExternal) params.detailsExternal = input.detailsExternal;
-  if (input.ban && input.removeMedia) params.removeMedia = 'true';
+  if (input.ban && (input.removeMedia || alwaysRemovesMedia(input.reasonCode)))
+    params.removeMedia = 'true';
   if (input.ban && input.removeModels !== undefined)
     params.removeModels = String(input.removeModels);
   if (input.ban && input.removeComments) params.removeComments = 'true';
@@ -614,6 +1002,7 @@ export const BUZZ_TRANSACTION_TYPES = {
   Bid: 26,
   LicenseFee: 27,
   AppAuthorFee: 28,
+  ServiceEscrow: 29,
 } as const;
 
 export type BuzzTransactionType = keyof typeof BUZZ_TRANSACTION_TYPES;
@@ -624,6 +1013,12 @@ export type BuzzColor = (typeof BUZZ_TYPES)[number];
 
 /** Account 0 is Civitai's own — the counterparty for every moderator grant or deduction. */
 const CIVITAI_ACCOUNT_ID = 0;
+
+/** The shape `newBuzzSubmissionId` mints: hex only, so the ledger key needs no URL encoding. */
+const BUZZ_SUBMISSION_ID = /^[0-9a-f]{16,64}$/;
+export const moderatorBuzzExternalId = (submissionId: string) => `moderator-buzz-${submissionId}`;
+/** Bounded and retried once: a moderator is waiting on this, and it decides whether to write. */
+const BUZZ_LOOKUP_OPTIONS = { timeoutMs: 3_000, retries: 1 };
 
 export async function sendBuzz(input: {
   userId: number;
@@ -636,13 +1031,42 @@ export async function sendBuzz(input: {
   entityType?: string;
   entityId?: number;
   moderatorId: number;
+  /** One per form, minted by the panel (`newBuzzSubmissionId`); a resubmit of the form reuses it. */
+  submissionId: string;
 }): Promise<ActionResult> {
   if (!Number.isInteger(input.amount) || input.amount <= 0)
     return { ok: false, error: 'Amount must be a positive whole number.' };
+  if (!BUZZ_SUBMISSION_ID.test(input.submissionId))
+    return { ok: false, error: 'This form is stale. Reload the page and try again.' };
+
+  // The ledger key for THIS form submission, so the transaction can be found again after a lost
+  // response, and a resubmit of the same form is recognised instead of filed a second time. Whether
+  // the buzz service itself rejects a repeated id is not something this code relies on: the lookup
+  // below is what stops the second write.
+  const externalTransactionId = moderatorBuzzExternalId(input.submissionId);
+  const buzz = getBuzz();
+
+  let existing: Awaited<ReturnType<typeof buzz.getTransactionByExternalId>>;
+  try {
+    existing = await buzz.getTransactionByExternalId(externalTransactionId, BUZZ_LOOKUP_OPTIONS);
+  } catch (e) {
+    console.error('[user-actions] buzz lookup failed', e);
+    // Fail closed: without the lookup there is no telling a fresh form from a resubmitted one.
+    return {
+      ok: false,
+      error: 'The Buzz service is not answering, so nothing was filed. Try again in a minute.',
+    };
+  }
+  if (existing)
+    return {
+      ok: false,
+      error: `This form was already filed (${existing.amount.toLocaleString()} Buzz). Reload the panel to file another.`,
+    };
 
   const toUser = input.action === 'send';
   try {
-    await getBuzz().createTransaction({
+    await buzz.createTransaction({
+      externalTransactionId,
       fromAccountId: toUser ? CIVITAI_ACCOUNT_ID : input.userId,
       toAccountId: toUser ? input.userId : CIVITAI_ACCOUNT_ID,
       fromAccountType: toUser ? 'yellow' : input.buzzType,
@@ -663,7 +1087,30 @@ export async function sendBuzz(input: {
     });
   } catch (e) {
     console.error('[user-actions] buzz transaction failed', e);
-    return { ok: false, error: 'Buzz transaction failed.' };
+    // A write that may have reached the service may still commit after we look: a lookup that
+    // finds nothing then means "not yet", not "never". That is every failure but a connection
+    // that never opened and a refusal the service answered, including the runtime's own transport
+    // timeout (a TypeError), which is how a hung write ends when the client sets no deadline.
+    const mayHaveLanded = writeMayHaveLanded(e);
+    // A timeout or a 5xx does not say the write did not happen, so ask the ledger before telling a
+    // moderator it failed: "failed" invites a resubmit, and a resubmit of a write that landed is a
+    // second grant (or deduction).
+    let landed: boolean | undefined;
+    try {
+      landed = !!(await buzz.getTransactionByExternalId(
+        externalTransactionId,
+        BUZZ_LOOKUP_OPTIONS
+      ));
+    } catch (lookupError) {
+      console.error('[user-actions] buzz lookup after a failed write failed', lookupError);
+    }
+    if (landed === undefined || (!landed && mayHaveLanded))
+      return {
+        ok: false,
+        error:
+          "Buzz did not confirm the transaction, and it may still have gone through. Check the user's transaction history before submitting again; this form will not file it twice.",
+      };
+    if (!landed) return { ok: false, error: 'Buzz transaction failed. Nothing was filed.' };
   }
 
   await logAction(
@@ -713,6 +1160,26 @@ export async function issueStrike(input: {
   return { ok: true };
 }
 
+/** Voids one strike through the main app, which re-evaluates the account's escalation from the new
+ *  point total. `voidedBy` is the acting moderator, from the relayed session. */
+export async function voidStrike(input: {
+  strikeId: number;
+  voidReason: string;
+  userId: number;
+  moderatorId: number;
+}): Promise<ActionResult> {
+  const result = await callModEndpoint(
+    'strike/void',
+    { strikeId: input.strikeId, voidReason: input.voidReason },
+    'Void strike',
+    15_000
+  );
+  if (!result.ok) return result;
+
+  await logAction('voidStrike', input.userId, input.moderatorId);
+  return { ok: true };
+}
+
 // GENERATION RESTRICTIONS. A system restriction leaves the account muted with a Pending
 // `UserRestriction` row, and the mute toggle beside it resolves NOTHING: the row stays Pending, the
 // cancelled subscription stays cancelled, the prohibited-request count stays where it was, and the
@@ -722,6 +1189,8 @@ export async function resolveRestriction(input: {
   userRestrictionId: number;
   status: 'Overturned' | 'Upheld';
   resolvedMessage?: string;
+  resolvedReason: string;
+  internalNotes?: string;
   userId: number;
   moderatorId: number;
 }): Promise<ActionResult> {
@@ -730,7 +1199,9 @@ export async function resolveRestriction(input: {
     {
       userRestrictionId: input.userRestrictionId,
       status: input.status,
+      resolvedReason: input.resolvedReason,
       ...(input.resolvedMessage ? { resolvedMessage: input.resolvedMessage } : {}),
+      ...(input.internalNotes ? { internalNotes: input.internalNotes } : {}),
     },
     'Restriction ruling'
   );
@@ -767,9 +1238,9 @@ export async function setRewardsEligibility(input: {
 
 // SHOP REFUND (Retool's DeleteUserCosmetic + UpdateShopTransaction + LogShopRefund).
 //
-// Two writes that must not half-apply: flagging the purchase refunded while the cosmetic stays
-// equipped leaves the user holding something they were paid back for, and deleting the cosmetic
-// without the flag makes the purchase eligible to be refunded twice. Hence one transaction.
+// Flagging the purchase refunded and taking back what it granted must not half-apply: one without the
+// other either leaves the user holding something they were paid back for, or makes the purchase
+// refundable twice. Hence one transaction.
 //
 // Retool deleted by `claimKey` ALONE. `UserCosmetic.claimKey` defaults to the literal 'claimed' for
 // anything not bought from the shop, so that statement was one mistyped key away from deleting every
@@ -783,40 +1254,288 @@ export async function refundShopPurchase(input: {
   moderatorId: number;
 }): Promise<ActionResult> {
   const purchase = await dbWrite
-    .selectFrom('UserCosmeticShopPurchases')
-    .select(['cosmeticId', 'refunded'])
-    .where('buzzTransactionId', '=', input.buzzTransactionId)
-    .where('userId', '=', input.userId)
+    .selectFrom('UserCosmeticShopPurchases as p')
+    .innerJoin('CosmeticShopItem as csi', 'csi.id', 'p.shopItemId')
+    .leftJoin('ItemDefinition as d', 'd.id', 'csi.itemDefinitionId')
+    .select(['p.refunded', 'p.meta', 'csi.itemDefinitionId', 'd.sellerId'])
+    .where('p.buzzTransactionId', '=', input.buzzTransactionId)
+    .where('p.userId', '=', input.userId)
     .executeTakeFirst();
 
   if (!purchase) return { ok: false, error: 'That purchase does not belong to this user.' };
   if (purchase.refunded) return { ok: false, error: 'That purchase is already refunded.' };
+  // A creator's box paid its creator, so its refund returns the Buzz and reverses that payout, which
+  // only the main app can do.
+  if (purchase.sellerId != null) {
+    const result = await callModEndpoint(
+      'cosmetic/refund-box-purchase',
+      { userId: input.userId, buzzTransactionId: input.buzzTransactionId },
+      'Mystery box refund'
+    );
+    if (!result.ok) return result;
+    await logAction('shopRefund', input.userId, input.moderatorId);
+    return result.body.payoutFailures
+      ? {
+          ok: true,
+          warning:
+            "The buyer's Buzz is back, but the creator's payout was not reversed. Reverse it in the Buzz panel.",
+        }
+      : { ok: true };
+  }
+  const pack = purchase.itemDefinitionId != null ? boxPackTermsOf(purchase.meta) : undefined;
 
-  await dbWrite.transaction().execute(async (trx) => {
-    await trx
-      .updateTable('UserCosmeticShopPurchases')
-      .set({ refunded: true })
-      .where('buzzTransactionId', '=', input.buzzTransactionId)
-      .where('userId', '=', input.userId)
-      .execute();
+  let removed: RemovedHolding[];
+  let takedownWarning: string | undefined;
+  try {
+    removed = await dbWrite.transaction().execute(async (trx) => {
+      // A box open reads the held box and writes its opening under this lock; without it the refund
+      // could find neither while the open commits.
+      await lockItemHolder(trx, input.userId);
 
-    // The purchase id is the claimKey on the granted row — that is how a shop grant is distinguished
-    // from every other way of holding the same cosmetic.
-    await trx
-      .deleteFrom('UserCosmetic')
-      .where('userId', '=', input.userId)
-      .where('cosmeticId', '=', purchase.cosmeticId)
-      .where('claimKey', '=', input.buzzTransactionId)
-      .execute();
-  });
+      // The purchase's meta is read under the lock a takedown's claim also takes, or a box claimed
+      // in between is missed.
+      const flagged = await trx
+        .updateTable('UserCosmeticShopPurchases')
+        .set({ refunded: true })
+        .where('buzzTransactionId', '=', input.buzzTransactionId)
+        .where('userId', '=', input.userId)
+        .where('refunded', '=', false)
+        .returning(['meta', 'unitAmount'])
+        .executeTakeFirst();
+      if (!flagged) throw new RefundRefused('That purchase is already refunded.');
+      if (pack) takedownWarning = packTakedownWarning(flagged.meta, flagged.unitAmount, pack.size);
+
+      // Routed by the listing, not by a NULL `cosmeticId`: a box purchase has none either.
+      const boxDefinitionId = purchase.itemDefinitionId;
+      if (boxDefinitionId == null) return takeBackCosmetics(trx, input);
+      const target = { userId: input.userId, boxDefinitionId };
+      return pack
+        ? takeBackPack(trx, { ...target, buzzTransactionId: input.buzzTransactionId })
+        : takeBackBox(trx, { ...target, sourceKey: input.buzzTransactionId });
+    });
+  } catch (error) {
+    if (error instanceof RefundRefused) return { ok: false, error: error.message };
+    if (isItemHolderBusy(error)) return { ok: false, error: ITEM_HOLDER_BUSY_MESSAGE };
+    throw error;
+  }
 
   // The main app serves equipped cosmetics from a day-TTL cache with no stale-while-revalidate, so
   // without this the refunded badge or frame keeps rendering on their profile, comments and images for
   // up to 24 hours after the panel says it is gone.
   await bustUserCosmeticCaches(input.userId);
+  const refreshWarning = await refreshRemovedHoldings(removed, 'Refunded');
+  const warning = [takedownWarning, refreshWarning].filter(Boolean).join(' ') || undefined;
 
   await logAction('shopRefund', input.userId, input.moderatorId);
-  return { ok: true };
+  return { ok: true, warning };
+}
+
+/**
+ * A takedown pays a pack box its share as it pulls the box's hat, and leaves the purchase unrefunded
+ * for the rest of the pack. It pays every box it claimed, paid yet or not, even after this refund;
+ * the moderator returns the Buzz by hand, so they are told what is the takedown's to pay.
+ */
+function packTakedownWarning(meta: unknown, unitAmount: number, size: number) {
+  // A takedown's and the unopenable-box refund's, each keyed by box: a box is paid back by one of them.
+  const byBox = meta as {
+    packTakedownRefunds?: Record<string, unknown>;
+    packOverPoolRefunds?: Record<string, unknown>;
+  } | null;
+  const claimed = Object.keys({
+    ...byBox?.packTakedownRefunds,
+    ...byBox?.packOverPoolRefunds,
+  }).length;
+  if (!claimed) return undefined;
+  const share = Math.floor(unitAmount / size);
+  return `${claimed} of this pack's boxes (${
+    claimed * share
+  } Buzz) are paid back on their own; return only the rest.`;
+}
+
+/**
+ * Every box of a pack, held or opened, by its purchase's key prefix: one charge paid for all of them,
+ * so they come back together. A box whose opening a takedown already refunded is passed over.
+ */
+async function takeBackPack(
+  trx: Transaction<DB>,
+  {
+    userId,
+    buzzTransactionId,
+    boxDefinitionId,
+  }: { userId: number; buzzTransactionId: string; boxDefinitionId: number }
+) {
+  const prefix = packBoxSourcePrefix(buzzTransactionId);
+  const held = await trx
+    .deleteFrom('Item')
+    .where(sql<boolean>`starts_with("sourceKey", ${prefix})`)
+    .where('itemDefinitionId', '=', boxDefinitionId)
+    .where('holderType', '=', 'user')
+    .where('holderId', '=', userId)
+    .executeTakeFirst();
+  const openings = await trx
+    .updateTable('BoxOpening')
+    .set({ rewardStatus: BOX_OPENING_REWARD_STATUS.refunded })
+    .where('userId', '=', userId)
+    .where('boxDefinitionId', '=', boxDefinitionId)
+    .where(sql<boolean>`starts_with("boxSourceKey", ${prefix})`)
+    .where('rewardStatus', '=', BOX_OPENING_REWARD_STATUS.granted)
+    .returning('boxItemId')
+    .execute();
+  if (Number(held.numDeletedRows) === 0 && openings.length === 0)
+    throw new RefundRefused('Neither the boxes nor what they gave are on this account.');
+  if (!openings.length) return [];
+  return trx
+    .deleteFrom('UserCosmetic')
+    .where('userId', '=', userId)
+    .where(
+      'claimKey',
+      'in',
+      openings.map((opening) => boxOpenClaimKey(opening.boxItemId))
+    )
+    .returning(REMOVED_HOLDING)
+    .execute();
+}
+
+/** A refusal found inside the refund transaction; thrown to roll it back. */
+class RefundRefused extends Error {}
+
+type RefundTarget = { userId: number; buzzTransactionId: string };
+
+const REMOVED_HOLDING = ['userId', 'cosmeticId', 'equippedToId', 'equippedToType'] as const;
+type RemovedHolding = {
+  userId: number;
+  cosmeticId: number;
+  equippedToId: number | null;
+  equippedToType: string | null;
+};
+
+/**
+ * Never a failure: the take-back has already committed and a retry would be refused. Returns a warning
+ * for the moderator and logs to Axiom instead.
+ */
+async function refreshRemovedHoldings(removed: RemovedHolding[], done: string) {
+  const equipped = removed.flatMap(({ equippedToId, equippedToType, ...row }) =>
+    equippedToId != null && equippedToType != null ? [{ ...row, equippedToId, equippedToType }] : []
+  );
+  if (!equipped.length) return undefined;
+
+  const result = await callModEndpoint(
+    'cosmetic/holdings-removed',
+    { removed: equipped },
+    'Cosmetic refresh'
+  );
+  if (result.ok) return undefined;
+  void logAxiomError(new Error(result.error), {
+    event: 'moderator-holdings-refresh',
+    userIds: [...new Set(equipped.map((r) => r.userId))],
+    cosmeticIds: [...new Set(equipped.map((r) => r.cosmeticId))],
+  });
+  return `${done}. The site's caches didn't refresh, so it may keep showing on their profile and content until those expire.`;
+}
+
+/**
+ * The cosmetics a shelf purchase granted, all under its transaction id as `claimKey`: its one cosmetic,
+ * or a pack's components. A pack member the buyer already owned was never granted, so has no such row.
+ * Correct only while nothing else grants under a purchase's id.
+ */
+function takeBackCosmetics(trx: Transaction<DB>, { userId, buzzTransactionId }: RefundTarget) {
+  return trx
+    .deleteFrom('UserCosmetic')
+    .where('userId', '=', userId)
+    .where('claimKey', '=', buzzTransactionId)
+    .returning(REMOVED_HOLDING)
+    .execute();
+}
+
+/**
+ * The held box, or once opened, its reward. The opening stays as the record of the draw, marked
+ * refunded; it still counts as drawn, so the box cannot hand that reward to this user again.
+ * `sourceKey` is what granted the box: a purchase's transaction id, or a moderator grant's key.
+ */
+async function takeBackBox(
+  trx: Transaction<DB>,
+  {
+    userId,
+    sourceKey,
+    boxDefinitionId,
+  }: { userId: number; sourceKey: string; boxDefinitionId: number }
+) {
+  const held = await trx
+    .deleteFrom('Item')
+    .where('sourceKey', '=', sourceKey)
+    .where('itemDefinitionId', '=', boxDefinitionId)
+    .where('holderType', '=', 'user')
+    .where('holderId', '=', userId)
+    .executeTakeFirst();
+  if (Number(held.numDeletedRows) > 0) return [];
+
+  const opening = await trx
+    .updateTable('BoxOpening')
+    .set({ rewardStatus: BOX_OPENING_REWARD_STATUS.refunded })
+    .where('userId', '=', userId)
+    .where('boxDefinitionId', '=', boxDefinitionId)
+    .where('boxSourceKey', '=', sourceKey)
+    .where('rewardStatus', '=', BOX_OPENING_REWARD_STATUS.granted)
+    .returning('boxItemId')
+    .executeTakeFirst();
+  if (!opening) throw new RefundRefused('Neither the box nor what it gave is on this account.');
+
+  return trx
+    .deleteFrom('UserCosmetic')
+    .where('userId', '=', userId)
+    .where('claimKey', '=', boxOpenClaimKey(opening.boxItemId))
+    .returning(REMOVED_HOLDING)
+    .execute();
+}
+
+// TAKE BACK A GRANTED BOX: no purchase to refund, so it is found by sourceKey. No Buzz is returned.
+export async function takeBackGrantedBox(input: {
+  userId: number;
+  sourceKey: string;
+  moderatorId: number;
+}): Promise<ActionResult> {
+  if (!input.sourceKey.startsWith(MOD_GRANT_SOURCE_PREFIX))
+    return { ok: false, error: 'That box was not granted by a moderator.' };
+
+  let removed: RemovedHolding[];
+  try {
+    removed = await dbWrite.transaction().execute(async (trx) => {
+      await lockItemHolder(trx, input.userId);
+      const held = await trx
+        .selectFrom('Item')
+        .select('itemDefinitionId')
+        .where('sourceKey', '=', input.sourceKey)
+        .where('holderType', '=', 'user')
+        .where('holderId', '=', input.userId)
+        .executeTakeFirst();
+      const opened = held
+        ? undefined
+        : await trx
+            .selectFrom('BoxOpening')
+            .select('boxDefinitionId')
+            .where('boxSourceKey', '=', input.sourceKey)
+            .where('userId', '=', input.userId)
+            .executeTakeFirst();
+      const boxDefinitionId = held?.itemDefinitionId ?? opened?.boxDefinitionId;
+      if (boxDefinitionId === undefined)
+        throw new RefundRefused('Neither the box nor what it gave is on this account.');
+      return takeBackBox(trx, {
+        userId: input.userId,
+        sourceKey: input.sourceKey,
+        boxDefinitionId,
+      });
+    });
+  } catch (error) {
+    if (error instanceof RefundRefused) return { ok: false, error: error.message };
+    if (isItemHolderBusy(error)) return { ok: false, error: ITEM_HOLDER_BUSY_MESSAGE };
+    throw error;
+  }
+
+  await bustUserCosmeticCaches(input.userId);
+  const warning = await refreshRemovedHoldings(removed, 'Taken back');
+
+  await logAction(`takeBackBox:${input.sourceKey}`, input.userId, input.moderatorId);
+  return { ok: true, warning };
 }
 
 // GRANT A COSMETIC (Retool's UnlockCosmetics).
@@ -832,12 +1551,21 @@ export async function grantCosmetic(input: {
     .executeTakeFirst();
   if (!exists) return { ok: false, error: 'No such cosmetic.' };
 
-  // (userId, cosmeticId, claimKey) is the PK and Retool's plain INSERT threw on a repeat grant.
-  const result = await dbWrite
-    .insertInto('UserCosmetic')
-    .values({ userId: input.userId, cosmeticId: input.cosmeticId, obtainedAt: new Date() })
-    .onConflict((oc) => oc.columns(['userId', 'cosmeticId', 'claimKey']).doNothing())
-    .executeTakeFirst();
+  let result;
+  try {
+    result = await dbWrite.transaction().execute(async (trx) => {
+      await lockItemHolder(trx, input.userId);
+      // (userId, cosmeticId, claimKey) is the PK and Retool's plain INSERT threw on a repeat grant.
+      return trx
+        .insertInto('UserCosmetic')
+        .values({ userId: input.userId, cosmeticId: input.cosmeticId, obtainedAt: new Date() })
+        .onConflict((oc) => oc.columns(['userId', 'cosmeticId', 'claimKey']).doNothing())
+        .executeTakeFirst();
+    });
+  } catch (error) {
+    if (isItemHolderBusy(error)) return { ok: false, error: ITEM_HOLDER_BUSY_MESSAGE };
+    throw error;
+  }
 
   if (Number(result.numInsertedOrUpdatedRows ?? 0) === 0)
     return { ok: false, error: 'This account already holds that cosmetic.' };
@@ -861,20 +1589,21 @@ export async function removeCosmetic(input: {
   claimKey: string;
   moderatorId: number;
 }): Promise<ActionResult> {
-  const result = await dbWrite
+  const removed = await dbWrite
     .deleteFrom('UserCosmetic')
     .where('userId', '=', input.userId)
     .where('cosmeticId', '=', input.cosmeticId)
     .where('claimKey', '=', input.claimKey)
-    .executeTakeFirst();
+    .returning(REMOVED_HOLDING)
+    .execute();
 
-  if (Number(result.numDeletedRows ?? 0) === 0)
-    return { ok: false, error: 'This account does not hold that cosmetic.' };
+  if (!removed.length) return { ok: false, error: 'This account does not hold that cosmetic.' };
 
   await bustUserCosmeticCaches(input.userId);
+  const warning = await refreshRemovedHoldings(removed, 'Removed');
 
   await logAction(`removeCosmetic:${input.cosmeticId}`, input.userId, input.moderatorId);
-  return { ok: true };
+  return { ok: true, warning };
 }
 
 // BULK IMAGE ACTIONS (Retool's RemoveImages / RemoveImages2 / RemoveArrayOfImages / RestoreImages /
@@ -913,7 +1642,7 @@ async function inChunks(
   /** Attribution for the chunk that just landed. Runs INSIDE the loop on purpose: written after it,
    *  a later chunk's timeout returns early and the images already actioned end up with no record of
    *  who actioned them — the exact thing the per-image rows exist to prevent. */
-  onSent?: (chunk: number[]) => Promise<void>
+  onSent?: (chunk: number[], body: Record<string, unknown>) => Promise<void>
 ): Promise<CountResult> {
   let affected = 0;
   for (let i = 0; i < imageIds.length; i += CHUNK) {
@@ -926,10 +1655,23 @@ async function inChunks(
     const count = countOf(result.body, ['images']);
     affected += count;
     // A chunk that matched nothing gets no attribution: those ids do not exist.
-    if (count > 0) await onSent?.(chunk);
+    if (count > 0) await onSent?.(chunk, result.body);
   }
   return { ok: true, count: affected };
 }
+
+export type RemoveImagesResult =
+  | { ok: true; count: number; held: HeldSummary[] }
+  | { ok: false; error: string };
+
+const heldSummarySchema = z.array(
+  z.object({
+    imageId: z.number(),
+    created: z.boolean(),
+    approvedAt: z.string(),
+    approvedByUsername: z.string().nullable(),
+  })
+);
 
 export async function removeImages(input: {
   imageIds: number[];
@@ -938,13 +1680,17 @@ export async function removeImages(input: {
    *  it files the removal with no classification at all — silent and unrecoverable after the fact. */
   violationType?: string;
   moderatorId: number;
-}): Promise<CountResult> {
+  /** The moderator holds `image.removal.confirm`, so the endpoint holds none of these removals. */
+  canConfirmReRemoval?: boolean;
+}): Promise<RemoveImagesResult> {
   if (!input.imageIds.length) return { ok: false, error: 'Select at least one image.' };
 
+  // Removals the endpoint held for a second moderator instead of applying (`removal-hold`).
+  const held: HeldSummary[] = [];
   const result = await inChunks(
     input.imageIds,
-    (chunk) =>
-      postMainAppJson(
+    async (chunk) => {
+      const sent = await postMainAppJson(
         '/api/mod/remove-images',
         {
           imageIds: chunk,
@@ -952,28 +1698,36 @@ export async function removeImages(input: {
           reason: input.reason,
           ...(input.violationType ? { violationType: input.violationType } : {}),
           ...(input.reason ? { violationDetails: input.reason } : {}),
+          ...(input.canConfirmReRemoval ? { canConfirmReRemoval: true } : {}),
         },
         'Image removal'
-      ),
+      );
+      if (sent.ok) held.push(...(heldSummarySchema.safeParse(sent.body.held).data ?? []));
+      return sent;
+    },
     // One row per image: ModActivity keys on content id, so a single "removed 300" row would leave
-    // 299 images with no record of who removed them.
-    (chunk) =>
-      Promise.all(
-        chunk.map((id) =>
-          recordModActivity({
-            userId: input.moderatorId,
-            entityType: 'image',
-            entityId: id,
-            activity: 'bulkRemove',
-          })
-        )
-      ).then(() => undefined)
+    // 299 images with no record of who removed them. A held image was not removed.
+    (chunk) => {
+      const heldIds = new Set(held.map((h) => h.imageId));
+      return Promise.all(
+        chunk
+          .filter((id) => !heldIds.has(id))
+          .map((id) =>
+            recordModActivity({
+              userId: input.moderatorId,
+              entityType: 'image',
+              entityId: id,
+              activity: 'bulkRemove',
+            })
+          )
+      ).then(() => undefined);
+    }
   );
   if (!result.ok) return result;
 
-  if (result.count === 0)
+  if (result.count === 0 && !held.length)
     return { ok: false, error: 'Nothing changed — those images may already be gone. Reload.' };
-  return result;
+  return { ...result, held };
 }
 
 /**
@@ -1007,9 +1761,28 @@ export async function removeAllImagesForUser(input: {
   return { ok: true, count: countOf(result.body, ['images']) };
 }
 
+/** The ids of `chunk` that `/api/mod/restore-images` restored. It skips one only the CSAM review may
+ *  restore and keeps one blocked while its owner is deleted; neither is a restore to log. A response
+ *  from before `restored` existed falls back to its `skipped` list. */
+export const restoredIdsOf = (chunk: number[], body: Record<string, unknown>) =>
+  writtenIdsOf(chunk, body, 'restored');
+
+/** The ids of `chunk` a main-app route wrote: its `key` list, else all but its `skipped`. */
+function writtenIdsOf(chunk: number[], body: Record<string, unknown>, key: string) {
+  const listed = body[key];
+  if (Array.isArray(listed)) {
+    const written = new Set(listed);
+    return chunk.filter((id) => written.has(id));
+  }
+  const skipped = new Set(Array.isArray(body.skipped) ? body.skipped : []);
+  return chunk.filter((id) => !skipped.has(id));
+}
+
 export async function restoreImages(input: {
   imageIds: number[];
   moderatorId: number;
+  /** The moderator's CSAM grant: the main app skips an image withheld from them without it. */
+  csamReview: boolean;
 }): Promise<CountResult> {
   if (!input.imageIds.length) return { ok: false, error: 'Select at least one image.' };
 
@@ -1020,12 +1793,12 @@ export async function restoreImages(input: {
         '/api/mod/restore-images',
         // `userId` is the ClickHouse actor on the Restore event; without it the restore is
         // unattributable on that side even though ModActivity records it locally.
-        { imageIds: chunk, userId: input.moderatorId },
+        { imageIds: chunk, userId: input.moderatorId, csamReview: input.csamReview },
         'Image restore'
       ),
-    (chunk) =>
+    (chunk, body) =>
       Promise.all(
-        chunk.map((id) =>
+        restoredIdsOf(chunk, body).map((id) =>
           recordModActivity({
             userId: input.moderatorId,
             entityType: 'image',
@@ -1045,42 +1818,75 @@ export async function restoreImages(input: {
 // IMAGE FLAGS (Retool's TogglePoIMakeSureToEdit — its name is a warning that it was edited in place
 // and easy to get wrong). The endpoint takes `flag=poi|minor`; Retool hardcoded poi and value=true, so
 // there was no way to UNSET one from the app. Both are parameters here.
+export const SONG_FLAG_REFUSED = 'Minor and POI do not apply to songs.';
+
 export async function setImageFlag(input: {
   imageIds: number[];
   flag: 'poi' | 'minor';
   value: boolean;
   moderatorId: number;
-}): Promise<ActionResult> {
+  /** The moderator's CSAM grant: the main app refuses clearing a flag on an image withheld from them. */
+  csamReview: boolean;
+}): Promise<CountResult> {
   if (!input.imageIds.length) return { ok: false, error: 'Select at least one image.' };
+  // A song shows no person, so neither flag may be set on one; clearing one stays possible.
+  if (input.value) {
+    const songs = await songIds(input.imageIds);
+    if (songs.length)
+      return {
+        ok: false,
+        error: `${SONG_FLAG_REFUSED} Nothing was changed: ${songs.join(', ')}.`,
+      };
+  }
 
   // Chunked like remove/restore, and for a harder reason: this endpoint reads `req.query`, so the ids
   // ride in the URL. 5,000 of them is a ~40 KB request line, which the server rejects outright — the
   // Select-all path was the one most likely to fail and the least likely to say so.
+  let applied = 0;
   for (let i = 0; i < input.imageIds.length; i += CHUNK) {
-    const result = await callMainApp(
-      '/api/mod/update-image-flag',
-      {
+    const chunk = input.imageIds.slice(i, i + CHUNK);
+    const result = await postJson({
+      path: '/api/mod/update-image-flag',
+      body: {},
+      query: {
         flag: input.flag,
         value: String(input.value),
-        ids: input.imageIds.slice(i, i + CHUNK).join(','),
+        csamReview: String(input.csamReview),
+        ids: chunk.join(','),
       },
-      'Image flag update'
+      label: 'Image flag update',
+      auth: 'webhook',
+      timeoutMs: 15_000,
+    });
+    if (!result.ok)
+      return applied > 0
+        ? {
+            ok: false,
+            error: `${result.error} ${applied} images were already updated — reload.`,
+          }
+        : { ok: false, error: result.error };
+    // Per chunk, so a later chunk's refusal leaves no unrecorded updates.
+    const written = writtenIdsOf(chunk, result.body, 'updated');
+    await Promise.all(
+      written.map((id) =>
+        recordModActivity({
+          userId: input.moderatorId,
+          entityType: 'image',
+          entityId: id,
+          activity: `${input.flag}:${input.value}`,
+        })
+      )
     );
-    if (!result.ok) return result;
+    applied += written.length;
   }
-
-  await Promise.all(
-    input.imageIds.map((id) =>
-      recordModActivity({
-        userId: input.moderatorId,
-        entityType: 'image',
-        entityId: id,
-        activity: `${input.flag}:${input.value}`,
-      })
-    )
-  );
-  return { ok: true };
+  if (applied === 0)
+    return { ok: false, error: 'Nothing changed — those images may already be gone. Reload.' };
+  return { ok: true, count: applied };
 }
+
+/** A purge whose answer was lost, most often to the timeout below while it keeps running. */
+export const PURGE_MAY_BE_RUNNING =
+  'Purge started but not confirmed; it may still be running. Check the account in a few minutes before purging again.';
 
 // PURGE ALL CONTENT (Retool's PURGEAPI). Irreversible from here: the endpoint deletes models, images,
 // posts, articles and comments for the account. The confirmation lives in the UI; this only refuses to
@@ -1096,15 +1902,27 @@ export async function purgeAllContent(input: {
     .executeTakeFirst();
   if (!exists) return { ok: false, error: 'User not found.' };
 
-  const result = await callMainApp(
-    '/api/mod/remove-all-content',
-    { userId: String(input.userId) },
-    'Purge'
-  );
-  if (!result.ok) return result;
+  const result = await postJson({
+    path: '/api/mod/remove-all-content',
+    body: {},
+    query: { userId: String(input.userId), moderatorId: String(input.moderatorId) },
+    label: 'Purge',
+    auth: 'webhook',
+    timeoutMs: 15_000,
+  });
+  if (!result.ok) {
+    if (result.status === 503 && result.reason === PURGE_ARCHIVE_REFUSAL)
+      return { ok: false, error: PURGE_ARCHIVE_REFUSAL };
+    // The wipe runs to completion on the main app whether or not this side is still waiting, so a
+    // lost answer is reported as started, never as failed: a failure invites a second purge.
+    if (!responseMayHaveLanded(result)) return { ok: false, error: result.error };
+    await logAction(PURGE_UNCONFIRMED_ACTIVITY, input.userId, input.moderatorId);
+    return { ok: false, error: PURGE_MAY_BE_RUNNING };
+  }
 
   await logAction('purgeAllContent', input.userId, input.moderatorId);
-  return { ok: true };
+  const warning = purgeWarning(result.body);
+  return warning ? { ok: true, warning } : { ok: true };
 }
 
 /** One sentence for every way this call can fail without proving the deletion did not happen. The
@@ -1128,6 +1946,256 @@ const MAY_HAVE_COMPLETED =
  * app at all. `ModActivity` is append-only in production, so a second call here is a second row in
  * the account history for one deletion, not a deduped one.
  */
+const MINT_MAY_HAVE_COMPLETED =
+  'Could not confirm the code was minted. Wait a minute, then check this account’s code list before minting again.';
+
+/**
+ * Operator-facing error for a failed non-idempotent write. A lost response (5xx, 408, or no answer after
+ * the request left) may have written, and a blind retry writes twice, so it gets `mayHaveCompleted`.
+ */
+function writeFailureError(
+  result: Extract<JsonResult, { ok: false }>,
+  mayHaveCompleted: string
+): string {
+  if (result.status !== undefined && (result.status >= 500 || result.status === 408))
+    return mayHaveCompleted;
+  if (result.status !== undefined || result.requestNeverSent) return result.error;
+  return mayHaveCompleted;
+}
+
+// COMP GIFT (a membership gift nobody pays for). The endpoint writes the ModActivity row in the same
+// transaction as the gift, and its daily cap counts those rows, so no `logAction` here.
+export const COMP_GIFT_OUTCOME_UNKNOWN =
+  "Outcome unknown: the gift may have been created. Check the user's gifts before trying again.";
+
+type CompGiftForm = {
+  userId: number;
+  tier: CompGiftTier;
+  months: number;
+  reason: string;
+  message?: string;
+  anonymous: boolean;
+};
+
+export async function previewCompGift(
+  input: CompGiftForm
+): Promise<{ ok: true; preview: CompGiftPreview } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'membership-gift/comp',
+    { ...input, execute: false },
+    'Preview comp gift'
+  );
+  if (!result.ok) return { ok: false, error: result.error };
+  const body = result.body as unknown as CompGiftPreview;
+  if (body.outcome !== 'would-comp') return { ok: false, error: 'Unexpected preview answer.' };
+  return { ok: true, preview: body };
+}
+
+export async function compGift(
+  input: CompGiftForm
+): Promise<{ ok: true; result: CompGiftResult } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'membership-gift/comp',
+    { ...input, execute: true },
+    'Comp gift'
+  );
+  if (!result.ok) return { ok: false, error: writeFailureError(result, COMP_GIFT_OUTCOME_UNKNOWN) };
+  const body = result.body as unknown as CompGiftResult;
+  if (body.outcome !== 'comped' || typeof body.giftId !== 'string')
+    return { ok: false, error: COMP_GIFT_OUTCOME_UNKNOWN };
+  return { ok: true, result: body };
+}
+
+// MEMBERSHIP CODE (support make-good). The endpoint records the ModActivity row inside the same
+// transaction as the code, and its daily cap counts those rows — so no `logAction` here.
+export async function mintMembershipCode(input: {
+  userId: number;
+  tier: MembershipCodeTier;
+  months: number;
+  reason: string;
+}): Promise<{ ok: true; code: string; expiresAt: string } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'user/membership-code',
+    { userId: input.userId, tier: input.tier, months: input.months, reason: input.reason },
+    'Mint membership code'
+  );
+  if (!result.ok) return { ok: false, error: writeFailureError(result, MINT_MAY_HAVE_COMPLETED) };
+  const { code, expiresAt } = result.body;
+  if (typeof code !== 'string' || !code || typeof expiresAt !== 'string')
+    return { ok: false, error: MINT_MAY_HAVE_COMPLETED };
+  return { ok: true, code, expiresAt };
+}
+
+const REVOKE_MAY_HAVE_COMPLETED =
+  'Could not confirm the revoke. Refresh the code list before trying again.';
+
+export async function revokeMembershipCode(input: {
+  userId: number;
+  code: string;
+}): Promise<ActionResult> {
+  const result = await callModEndpoint(
+    'user/membership-code-revoke',
+    { userId: input.userId, code: input.code },
+    'Revoke membership code'
+  );
+  if (result.ok) return { ok: true };
+  return { ok: false, error: writeFailureError(result, REVOKE_MAY_HAVE_COMPLETED) };
+}
+
+// MEMBERSHIP EXTENSION (free days on a Stripe membership). The endpoint writes its own ModActivity
+// row and Axiom record, and its cooldown counts those rows, so no `logAction` here.
+
+// The endpoint makes several Stripe calls; a short client timeout reports a failure while the
+// extension lands. Past this, or past the proxy's own limit, the answer is EXTEND_OUTCOME_UNKNOWN.
+const EXTEND_TIMEOUT_MS = 120_000;
+
+export const EXTEND_OUTCOME_UNKNOWN =
+  'Outcome unknown: the extension may have gone through. Re-open this account and preview again before retrying; a repeat is refused if it did.';
+
+export async function previewMembershipExtension(input: {
+  userId: number;
+  days: number;
+}): Promise<{ ok: true; preview: MembershipExtensionPreview } | { ok: false; error: string }> {
+  const result = await readModEndpoint(
+    'user/membership-extend-preview',
+    { userId: input.userId, days: input.days },
+    'Preview extension',
+    60_000
+  );
+  if (!result.ok) return { ok: false, error: result.error };
+  return { ok: true, preview: result.body as unknown as MembershipExtensionPreview };
+}
+
+export async function extendMembership(input: {
+  userId: number;
+  days: number;
+  reason: string;
+  expectedCurrentPeriodEnd: number;
+}): Promise<{ ok: true; result: MembershipExtensionResult } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'user/membership-extend',
+    input,
+    'Extend membership',
+    EXTEND_TIMEOUT_MS
+  );
+  if (!result.ok) return { ok: false, error: writeFailureError(result, EXTEND_OUTCOME_UNKNOWN) };
+  const body = result.body as unknown as MembershipExtensionResult;
+  if (typeof body.ok !== 'boolean' || !Array.isArray(body.problems))
+    return { ok: false, error: EXTEND_OUTCOME_UNKNOWN };
+  return { ok: true, result: body };
+}
+
+// The cancel and re-sync endpoints write their own ModActivity row; do not add one here.
+
+export const CANCEL_OUTCOME_UNKNOWN =
+  'Outcome unknown: the cancel setting may have changed. Preview again before retrying; a repeat to the same setting writes nothing.';
+export const RESYNC_OUTCOME_UNKNOWN =
+  'Outcome unknown: the row may have been re-synced. Preview again; a repeat is harmless.';
+
+export async function previewMembershipCancel(input: {
+  userId: number;
+  cancelAtPeriodEnd: boolean;
+}): Promise<{ ok: true; preview: MembershipCancelPreview } | { ok: false; error: string }> {
+  const result = await readModEndpoint(
+    'user/membership-cancel-preview',
+    { userId: input.userId, cancelAtPeriodEnd: String(input.cancelAtPeriodEnd) },
+    'Preview cancel change',
+    60_000
+  );
+  if (!result.ok) return { ok: false, error: result.error };
+  return { ok: true, preview: result.body as unknown as MembershipCancelPreview };
+}
+
+export async function setMembershipCancel(input: {
+  userId: number;
+  cancelAtPeriodEnd: boolean;
+  reason: string;
+}): Promise<{ ok: true; result: MembershipCancelResult } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'user/membership-cancel',
+    input,
+    'Change membership cancel',
+    EXTEND_TIMEOUT_MS
+  );
+  if (!result.ok) return { ok: false, error: writeFailureError(result, CANCEL_OUTCOME_UNKNOWN) };
+  const body = result.body as unknown as MembershipCancelResult;
+  if (typeof body.ok !== 'boolean' || !Array.isArray(body.problems))
+    return { ok: false, error: CANCEL_OUTCOME_UNKNOWN };
+  return { ok: true, result: body };
+}
+
+export async function previewMembershipResync(input: {
+  userId: number;
+}): Promise<{ ok: true; preview: MembershipResyncPreview } | { ok: false; error: string }> {
+  const result = await readModEndpoint(
+    'user/membership-resync-preview',
+    { userId: input.userId },
+    'Preview re-sync',
+    60_000
+  );
+  if (!result.ok) return { ok: false, error: result.error };
+  return { ok: true, preview: result.body as unknown as MembershipResyncPreview };
+}
+
+export async function resyncMembership(input: {
+  userId: number;
+  reason: string;
+  confirmEndBuzzMembership?: string;
+}): Promise<{ ok: true; result: MembershipResyncResult } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'user/membership-resync',
+    input,
+    'Re-sync membership',
+    EXTEND_TIMEOUT_MS
+  );
+  if (!result.ok) return { ok: false, error: writeFailureError(result, RESYNC_OUTCOME_UNKNOWN) };
+  const body = result.body as unknown as MembershipResyncResult;
+  if (body.ok !== true || !Array.isArray(body.changes))
+    return { ok: false, error: RESYNC_OUTCOME_UNKNOWN };
+  return { ok: true, result: body };
+}
+
+const GRANT_MAY_HAVE_COMPLETED =
+  'Could not confirm the grant. Wait a minute, then check this account’s grant list before granting again.';
+
+// The endpoint records the ModActivity row in the grant's transaction, so no `logAction` here.
+export async function grantCreatorScore(input: {
+  userId: number;
+  amount: number;
+  reason: string;
+}): Promise<{ ok: true; total: number } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'user/creator-score-grant',
+    { userId: input.userId, amount: input.amount, reason: input.reason },
+    'Grant Creator Score'
+  );
+  if (!result.ok) return { ok: false, error: writeFailureError(result, GRANT_MAY_HAVE_COMPLETED) };
+  const { total } = result.body;
+  if (typeof total !== 'number') return { ok: false, error: GRANT_MAY_HAVE_COMPLETED };
+  return { ok: true, total };
+}
+
+const GRANT_REVOKE_MAY_HAVE_COMPLETED =
+  'Could not confirm the revoke. Refresh the grant list before trying again.';
+
+export async function revokeCreatorScoreGrant(input: {
+  userId: number;
+  grantId: number;
+  reason: string;
+}): Promise<{ ok: true; total: number } | { ok: false; error: string }> {
+  const result = await callModEndpoint(
+    'user/creator-score-grant-revoke',
+    { userId: input.userId, grantId: input.grantId, reason: input.reason },
+    'Revoke Creator Score grant'
+  );
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, GRANT_REVOKE_MAY_HAVE_COMPLETED) };
+  // The endpoint's total, not a re-read: the page reloads its scores from a replica that can lag.
+  const { total } = result.body;
+  if (typeof total !== 'number') return { ok: false, error: GRANT_REVOKE_MAY_HAVE_COMPLETED };
+  return { ok: true, total };
+}
+
 export async function deleteAccount(input: {
   userId: number;
   /** The account's current username. **REQUIRED by the endpoint for any account that has one** —
@@ -1219,12 +2287,68 @@ export async function deleteAccount(input: {
   return { ok: true };
 }
 
+/** Rows per reaction table, keyed by table name, as the main app reports them. */
+export type ReactionCounts = Record<string, number>;
+
+const isCounts = (v: unknown): v is ReactionCounts =>
+  !!v &&
+  typeof v === 'object' &&
+  !Array.isArray(v) &&
+  Object.values(v).every((n) => typeof n === 'number');
+
+export async function countReactions(
+  userId: number
+): Promise<{ ok: true; counts: ReactionCounts } | { ok: false; error: string }> {
+  const result = await readModEndpoint('user/reactions', { userId }, 'Count reactions');
+  if (!result.ok) return { ok: false, error: result.error };
+  const { counts } = result.body;
+  if (!isCounts(counts))
+    return { ok: false, error: 'Count reactions returned an unexpected answer.' };
+  return { ok: true, counts };
+}
+
+// Re-running the removal is safe (it deletes whatever is left), so a lost response sends the operator
+// to count again rather than warning them off a retry.
+const REMOVE_REACTIONS_MAY_HAVE_COMPLETED =
+  'Could not confirm the removal. Count the reactions again to see what is left.';
+
+/** The endpoint writes its own ModActivity row, as `user/delete` does, so no `logAction` here. */
+export async function removeReactions(input: {
+  userId: number;
+  /** REQUIRED by the endpoint for any account that has one, as on `deleteAccount`. */
+  username?: string;
+}): Promise<
+  { ok: true; removed: ReactionCounts; remaining: number } | { ok: false; error: string }
+> {
+  const body: Record<string, unknown> = { userId: input.userId };
+  if (input.username) body.username = input.username;
+
+  const result = await callModEndpoint('user/remove-reactions', body, 'Remove reactions', 60_000);
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, REMOVE_REACTIONS_MAY_HAVE_COMPLETED) };
+
+  const { removed, remaining, auditRecorded } = result.body;
+  if (!isCounts(removed) || typeof remaining !== 'number')
+    return { ok: false, error: REMOVE_REACTIONS_MAY_HAVE_COMPLETED };
+  if (auditRecorded === false)
+    console.error('[user-actions] reactions removed but the ModActivity row failed', {
+      userId: input.userId,
+    });
+  return { ok: true, removed, remaining };
+}
+
 // PROFILE TEXT (Retool's UpdateUserDeets / UpdateUserProfile). The moderation case is a bio, profile
 // message or location used as an advertising or abuse surface: the text has to come off the site
 // without banning the account over it.
 //
 // Only the three free-text fields are writable. Retool's GUI write pointed at the whole `User` row,
 // which put username and email one mis-click from being overwritten.
+
+// The archive the endpoints take first can be slow, so a lost response may follow a change that landed.
+const CLEAR_PROFILE_MAY_HAVE_COMPLETED =
+  'Could not confirm the clear. Reload the profile to see whether it went through.';
+const REMOVE_LINK_MAY_HAVE_COMPLETED =
+  'Could not confirm the removal. Reload the links to see whether it went through.';
 
 export async function clearProfileText(input: {
   userId: number;
@@ -1234,16 +2358,18 @@ export async function clearProfileText(input: {
   const fields = input.fields.filter((f) => PROFILE_FIELD_KEYS.includes(f));
   if (!fields.length) return { ok: false, error: 'Nothing selected to clear.' };
 
-  const result = await dbWrite
-    .updateTable('UserProfile')
-    .set(Object.fromEntries(fields.map((f) => [f, null])))
-    .where('userId', '=', input.userId)
-    .executeTakeFirst();
-
-  if (Number(result.numUpdatedRows ?? 0) === 0)
+  // Through the main app, which archives the profile first where a CSAM report names the
+  // user, and records the clear itself: a `logAction` here would be a second ModActivity row.
+  const result = await callModEndpoint(
+    'user/clear-profile',
+    { userId: input.userId, fields },
+    'Profile clear',
+    60_000
+  );
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, CLEAR_PROFILE_MAY_HAVE_COMPLETED) };
+  if (result.body.updated === false)
     return { ok: false, error: 'This account has no profile row to edit.' };
-
-  await logAction(`clearProfile:${fields.join('+')}`, input.userId, input.moderatorId);
   return { ok: true };
 }
 
@@ -1257,18 +2383,18 @@ export async function removeSocial(input: {
   userId: number;
   moderatorId: number;
 }): Promise<ActionResult> {
-  // Scoped by userId as well as id: filtering on id alone would let a stale or forged value delete
-  // another account's link and log it against this one.
-  const result = await dbWrite
-    .deleteFrom('UserLink')
-    .where('id', '=', input.id)
-    .where('userId', '=', input.userId)
-    .executeTakeFirst();
-
-  if (Number(result.numDeletedRows ?? 0) === 0)
+  // Through the main app, as `clearProfileText` is: it archives first, deletes only a link of this
+  // user, and records the removal.
+  const result = await callModEndpoint(
+    'user/remove-link',
+    { userId: input.userId, linkId: input.id },
+    'Link removal',
+    60_000
+  );
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, REMOVE_LINK_MAY_HAVE_COMPLETED) };
+  if (result.body.removed === false)
     return { ok: false, error: 'That link does not belong to this user.' };
-
-  await logAction('removeSocial', input.userId, input.moderatorId);
   return { ok: true };
 }
 
@@ -1398,7 +2524,7 @@ export async function addTimedMute(input: {
  * once and not revalidated, so its row can be stale: if the mute expired and the strike engine has since
  * escalated to an indefinite, flagged-for-review mute, a plain `setMuted(false)` would lift THAT and
  * report success — the operator believes they cancelled a 24-hour mute and has actually released a
- * review hold. The old side-table version got this for free from its 0-rows check.
+ * review hold. The main app re-checks this under its row lock; the read here only words the refusal.
  */
 export async function revokeTimedMute(input: {
   userId: number;
@@ -1408,9 +2534,8 @@ export async function revokeTimedMute(input: {
   if (!current)
     return { ok: false, error: 'No timed mute is in force on this account — reload the page.' };
 
-  return setMuted({
+  return releaseMute({
     userId: input.userId,
-    muted: false,
     moderatorId: input.moderatorId,
     activity: 'revokeTimedMute',
   });
@@ -1445,5 +2570,106 @@ export async function removePlacement(input: {
     return { ok: false, error: 'That placement was already settled — reload.' };
 
   // The endpoint writes its own ModActivity row against the real moderator id, so none here.
+  return { ok: true };
+}
+
+const MEMORIAL_CONFIRM_TIMEOUT_MS = 60_000;
+const MEMORIAL_MAY_HAVE_COMPLETED =
+  'Outcome unknown: the change may have gone through. Reload the page before trying again.';
+const memorialFailure = (result: Extract<JsonResult, { ok: false }>): ActionResult => ({
+  ok: false,
+  error: writeFailureError(result, MEMORIAL_MAY_HAVE_COMPLETED),
+});
+export type MemorialPanelState = {
+  memorial: MemorialState | null;
+  proposedBy: string | null;
+  confirmedBy: string | null;
+};
+
+export async function getMemorialPanelState(userId: number): Promise<MemorialPanelState> {
+  const row = await dbWrite
+    .selectFrom('User')
+    .select('meta')
+    .where('id', '=', userId)
+    .executeTakeFirst();
+  const memorial = memorialOf(row?.meta);
+  const ids = [memorial?.proposedBy, memorial?.confirmedBy].filter(
+    (id): id is number => typeof id === 'number'
+  );
+  const users = await usersByIds(ids);
+  const name = (id?: number) => (id ? users.get(id)?.username ?? `#${id}` : null);
+  return {
+    memorial,
+    proposedBy: name(memorial?.proposedBy),
+    confirmedBy: name(memorial?.confirmedBy),
+  };
+}
+
+export async function proposeMemorial(input: {
+  userId: number;
+  basis: MemorialBasis;
+  tributes: MemorialTribute[];
+}): Promise<ActionResult> {
+  const result = await callModEndpoint(
+    'user/memorial-propose',
+    { userId: input.userId, basis: input.basis, tributes: input.tributes },
+    'Memorialization proposal'
+  );
+  if (!result.ok) return memorialFailure(result);
+  if (result.body.status !== 'pending') return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
+  return { ok: true };
+}
+
+export async function confirmMemorial(userId: number, proposedAt: string): Promise<ActionResult> {
+  const result = await callModEndpoint(
+    'user/memorial-confirm',
+    { userId, proposedAt },
+    'Memorialization',
+    MEMORIAL_CONFIRM_TIMEOUT_MS
+  );
+  if (!result.ok) return memorialFailure(result);
+  const {
+    status,
+    sessionsRevoked,
+    keysRevoked,
+    runnerAuthorizationsRevoked,
+    orchestratorConfirmed,
+  } = result.body;
+  if (status !== 'active') return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
+  const gaps = [
+    sessionsRevoked === false && 'its sessions were not signed out (use Force logout)',
+    keysRevoked === false && 'its API keys were not expired',
+    runnerAuthorizationsRevoked === false && 'its recipe runner authorizations were not revoked',
+    keysRevoked !== false &&
+      orchestratorConfirmed === false &&
+      'the generation service did not confirm revoking its tokens',
+  ].filter(Boolean);
+  if (gaps.length) return { ok: true, warning: `Memorialized, but ${gaps.join('; ')}.` };
+  return { ok: true };
+}
+
+export async function reverseMemorial(userId: number): Promise<ActionResult> {
+  const result = await callModEndpoint(
+    'user/memorial-reverse',
+    { userId },
+    'Reverse memorialization'
+  );
+  if (!result.ok) return memorialFailure(result);
+  if (result.body.memorialized !== false) return { ok: false, error: MEMORIAL_MAY_HAVE_COMPLETED };
+  return { ok: true };
+}
+
+const PARTICIPATION_BAN_MAY_HAVE_COMPLETED =
+  'Could not confirm the change. Reload the account to see whether it applied.';
+
+/** The endpoint writes its own ModActivity row with the reason, so no `logAction` here. */
+export async function setParticipationBan(input: {
+  userId: number;
+  action: 'set' | 'clear';
+  reason: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const result = await callModEndpoint('user/participation-ban', input, 'Participation ban');
+  if (!result.ok)
+    return { ok: false, error: writeFailureError(result, PARTICIPATION_BAN_MAY_HAVE_COMPLETED) };
   return { ok: true };
 }

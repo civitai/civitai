@@ -71,11 +71,19 @@
  * `origin/main` for exactly that reason. Two guards, one for the mechanism and one for its
  * adoption; neither is a substitute for the other.
  */
-import { describe, expect, test, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { cascadeEvidence, nextLayout, renderAtViewport } from '../../../test/geometry-setup';
+import {
+  LOADABLE_IMAGE_DATA_URI,
+  cascadeEvidence,
+  nextLayout,
+  renderAtViewport,
+} from '../../../test/geometry-setup';
+import { USERNAME_MAX_LENGTH } from '~/shared/zod/username.schema';
 import type * as TrpcMod from '~/utils/trpc';
+import type * as BrowserSettingsMod from '~/providers/BrowserSettingsProvider';
+import type * as BrowsingLevelMod from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type { GroupedApp } from '~/components/Apps/groupSubscriptionsByApp';
 import type { SubscriptionRecord } from '~/server/schema/blocks/subscription.schema';
 import type { MyAppRow } from '~/components/Apps/myAppsView';
@@ -88,7 +96,7 @@ import { capabilitiesForKind } from '~/shared/constants/app-capabilities.constan
  * Every fixture below is named as a CONTENT WIDTH (736 / 1168 / 1408 / 2528) and every
  * number in the file is a function of that input: how a proportional `<colgroup>` spends
  * it, where a card grid steps, how tall a row gets when a column is squeezed. The rail
- * changes the INPUT (it takes 276px off the body on every `/apps/*` route); it does not
+ * changes the INPUT (it takes 292px off the body on every `/apps/*` route); it does not
  * change any of those mechanisms. Re-baselining ~40 measured literals to rail-reduced
  * widths would mean re-deriving each of them from the implementation that just changed —
  * and would delete this file's coverage at exactly the 1408 / 2528 content widths the
@@ -97,18 +105,18 @@ import { capabilitiesForKind } from '~/shared/constants/app-capabilities.constan
  * So `useAppsNavSections` returns an EMPTY list, which is a real production state (the
  * `< 2 sections` collapse) and makes `AppsPageLayout` render no rail and give the body the
  * full container. The rail's own cost is pinned exactly once, where it belongs:
- * `AppsPageLayout.chromeAlignment.browser.test.tsx` measures `bodyLeft − navLeft === 276`
+ * `AppsPageLayout.chromeAlignment.browser.test.tsx` measures `bodyLeft − navLeft === appsRailChromeWidth(false)`
  * on all 12 routes in both rail states, and `__tests__/appsRailGeometry.test.ts` pins the
  * constant it comes from.
  *
  * ⚠️ WHAT THAT LEAVES UNMEASURED, STATED RATHER THAN LEFT TO BE DISCOVERED: no test in
  * this file reads these TABLES at the content width a 1440 viewer with an OPEN rail
- * actually gets (1132). The `RAIL-OPEN` describe at the end of this file is a deliberate
- * PARTIAL answer and nothing more: it pins a PRECONDITION (the body really is 276px
+ * actually gets (1116). The `RAIL-OPEN` describe at the end of this file is a deliberate
+ * PARTIAL answer and nothing more: it pins a PRECONDITION (the body really is the rail's chrome
  * narrower) and one NON-degradation (the card list still steps to two columns at the new
  * `APPS_CARD_LIST_MIN_COLUMN`). ⚠️ AN EARLIER DRAFT OF THIS SENTENCE CLAIMED IT "records
  * the two degradations that width causes". It records none — there is no degradation
- * asserted anywhere in this file at 1132, and saying otherwise turned an admitted gap
+ * asserted anywhere in this file at 1116, and saying otherwise turned an admitted gap
  * into a false claim of coverage, which is worse than the gap. The one degradation this
  * change does cause at a narrowed width is the `/apps/build` table scrolling a viewport
  * step earlier, and it is recorded at `SUBMISSIONS_TABLE_MIN_WIDTH`, not here.
@@ -120,6 +128,45 @@ import { capabilitiesForKind } from '~/shared/constants/app-capabilities.constan
  * clearer mechanism: one place decides whether the chrome is in the tree.
  */
 const navState = vi.hoisted(() => ({ sections: [] as unknown[] }));
+
+/**
+ * Fixture values the `vi.mock` factory below AND the assertions both read, so the two
+ * cannot drift. A scope id retyped on each side is the shape that keeps passing after the
+ * fixture changes — the same consolidation pin `AppPermissionsActivityDrawer.browser.test.tsx`
+ * makes for its empty-label sentence.
+ */
+const fixture = vi.hoisted(() => ({
+  /**
+   * An over-long UNKNOWN scope: not in the registry, so the drawer shows its humanised fallback
+   * title, the longest row the drawer can be handed.
+   */
+  longScope: 'apps:diagnostics:telemetry:aggregate:write:self:secondary:partition',
+  /** A real, consent-exempt scope, so its row carries the fixed-scope note. */
+  describedScope: 'apps:storage:shared:write',
+  /**
+   * The one row in the drawer fixture that carries a real phase-3 REVOKE BUTTON.
+   *
+   * `ai:write:budgeted` because it is consent-GATED (so the server would really list it in
+   * `revokableScopes`), KNOWN to the scope registry (so `isKnownBlockScope` keeps it), and
+   * SENSITIVE — which means its row also renders `SensitiveScopeBadge`, making it the widest
+   * row in the fixture and therefore the right one to hang a control off at 408px.
+   */
+  revokableScope: 'ai:write:budgeted',
+  /**
+   * The drawer fixture's `revoked_scopes`, as a MUTABLE array the one strike-through arm fills and
+   * empties again.
+   *
+   * 🔴 IT IS EMPTY BY DEFAULT ON PURPOSE — every other drawer arm measures the ORDINARY case, and a
+   * globally-revoked fixture would strike the badge in the arms that read its geometry.
+   *
+   * 🔴 AND IT IS MUTATED IN PLACE, NEVER REASSIGNED. `DATA` is built once inside the `vi.mock`
+   * factory and captures this array by REFERENCE, so `push`/`length = 0` are visible to the next
+   * render while `fixture.drawerRevoked = [...]` would swap the holder and leave the factory
+   * pointing at the old array — a mutation that silently does nothing. Same reason `navState` above
+   * is a mutable holder: vitest browser mode cannot `vi.spyOn` an ESM export.
+   */
+  drawerRevoked: [] as string[],
+}));
 vi.mock('~/components/Apps/useAppsNavSections', () => ({
   useAppsNavSections: () => navState.sections,
 }));
@@ -133,8 +180,32 @@ vi.mock('~/providers/FeatureFlagsProvider', () => ({
   FeatureFlagsProvider: ({ children }: { children: unknown }) => children,
 }));
 vi.mock('~/providers/IsClientProvider', () => ({ useIsClient: () => true }));
+/*
+  🔴 THE REAL `UserAvatar` RENDERS IN THIS TIER, AND THE STUB IT REPLACED WAS A MEASUREMENT
+  DEFECT. This file's whole purpose is painted width, and the Submitter column's share is
+  what the declared-share arm below reads — so stubbing the component
+  whose width is the quantity under assertion measured the stub. (The behaviour suites
+  elsewhere DO stub it; there the width is not what they assert.) What the real component
+  needs is two viewer-state hooks no geometry fixture can supply: `useBrowsingSettings`
+  (via `useGetEdgeUrl`) and `useViewerBrowsingLevelDebounced` (called directly) — both
+  stubbed at the SOURCE rather than the component.
+*/
+vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof BrowserSettingsMod>()),
+  // The avatar reads one slice (`autoplayGifs`) through this selector; a geometry fixture
+  // has no settings store, and the value cannot change a rendered width.
+  useBrowsingSettings: () => undefined,
+}));
+vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof BrowsingLevelMod>()),
+  useViewerBrowsingLevelDebounced: () => 1,
+}));
+// `isModerator` is per-describe: the /apps/review reports queue renders only for moderators, and
+// its rows' "History" entry point is drawn only for one, so measuring it as a non-moderator
+// measures a table no real viewer sees. Every other route keeps the non-moderator author.
+const viewer = vi.hoisted(() => ({ isModerator: false }));
 vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 1, username: 'author', isModerator: false }),
+  useCurrentUser: () => ({ id: 1, username: 'author', isModerator: viewer.isModerator }),
 }));
 // Spread the REAL module and override only `trpc` — the sub-nav's summary query is the
 // only network this file's tree reaches.
@@ -226,12 +297,52 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       ],
     },
     'blocks.listMyAppActivity': { pages: [{ items: [], nextCursor: null }] },
+    // `AppPermissionsActivityDrawer`'s scope section: one over-long unknown scope, one
+    // consent-exempt scope and one revokable scope.
+    'blocks.listMyScopeGrants': [
+      {
+        appBlockId: 'ab_9',
+        slug: 'lighthouse',
+        name: 'Lighthouse',
+        origin: 'install',
+        scopes: [fixture.describedScope, fixture.longScope, fixture.revokableScope],
+        // 🔴 THE PHASE-3 CONSENT LAYER, WITHOUT WHICH THE DRAWER ARMS MEASURE THE WRONG TREE.
+        // `ScopeConsentList` renders a per-scope affordance for every row — a control for a
+        // revokable scope, an honest note for the rest — so a fixture carrying none of these
+        // fields would lay the drawer out with no consent row at all and the arms would be
+        // reading a box no viewer gets. Exactly what the server sends:
+        //   - `describedScope` (`apps:storage:shared:write`) is CONSENT-EXEMPT, so the server
+        //     omits it from `revokableScopes` and it renders its `fixedScopeNote`.
+        //   - `longScope` is not in the scope registry at all, so `isKnownBlockScope` excludes it
+        //     too and it takes the GENERIC note — the longest note in the vocabulary, i.e. the
+        //     most demanding case for the drawer's height.
+        //   - `revokableScope` (`ai:write:budgeted`) is consent-gated and known, so it is the one
+        //     row carrying a real "Remove" button at this width.
+        revokableScopes: [fixture.revokableScope],
+        // 🔴 AND THE VIEWER-SIDE SET, WHICH THE CONTROL ALSO DEPENDS ON. A row needs to be in the
+        // app's consent-gated set AND in the viewer's granted set to get a "Remove" button —
+        // `blocks.revokeScopes` refuses a scope the viewer never granted, so a control offered
+        // without this would be one the server rejects. Omitting the field is NOT neutral: it means
+        // "the server did not say", which renders every row in the `unknown` state with NO
+        // affordance at all — measured, that is exactly what took the consent child out of the two
+        // drawer arms below and made them measure a box no viewer gets. Same reason
+        // `revokableScopes` is here.
+        grantedScopes: [fixture.revokableScope],
+        // BY REFERENCE — see `fixture.drawerRevoked`. Empty for every arm but the strike-through
+        // one, which fills it in place and empties it again in a `finally`.
+        revokedScopes: fixture.drawerRevoked,
+        scopesRevokedAt: null,
+      },
+    ],
     // `OffsiteReportsQueue`: a LONG app name AND a LONG `details`, so the two candidate
     // primary columns can be told apart by what each cell does with the room.
     'appListings.listListingReports': {
       items: [
         {
           id: 'rep_1',
+          // The server's report select always carries it (`reportQueueSelect`); the row's
+          // "History" entry point is drawn only for a row that names its listing.
+          appListingId: 'apl_1',
           status: 'pending',
           reason: 'TOSViolation',
           details:
@@ -280,13 +391,19 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 }));
 
 const { AppsPageLayout } = await import('~/components/Apps/AppsPageLayout');
-const { AppsCardGrid } = await import('~/components/Apps/appsWideLayout');
+const { appsRailChromeWidth } = await import('~/components/Apps/appsRailGeometry');
+const { AppsCardGrid, APPS_REVIEW_QUEUE_COLUMNS } = await import(
+  '~/components/Apps/appsWideLayout'
+);
 const { UnifiedReviewList } = await import('~/components/Apps/UnifiedReviewList');
 const { MyAppsBodyView } = await import('~/components/Apps/MyAppsBody');
 const { InstalledAppCard } = await import('~/pages/apps/activity');
 const { ActivePreviewsPanel } = await import('~/components/Apps/ActivePreviewsPanel');
 const { OffsiteReportsQueue } = await import('~/components/Apps/OffsiteReviewQueue');
 const { AppActivityPanel } = await import('~/components/Apps/AppActivityPanel');
+const { AppPermissionsActivityDrawer } = await import(
+  '~/components/AppBlocks/AppPermissionsActivityDrawer'
+);
 
 /** The container's own content width at each fixture viewport, as literals. */
 const NARROW = { width: 1440, height: 900, content: 1408 } as const;
@@ -320,6 +437,27 @@ const px = (n: number) => Math.round(n * 100) / 100;
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
 
+/** The shared loadable 1×1 data: URI — an http(s) src is never served to a test browser,
+ *  so the `<img>` would fire a real `error` event mid-test (`no-unloadable-image-fixture`). */
+const PIXEL = LOADABLE_IMAGE_DATA_URI;
+
+/** The dedup key the adapter builds for `ONSITE` — the suffix of every row-scoped testid. */
+const ONSITE_KEY = 'onsite:or1';
+
+/**
+ * 🔴 THE LONGEST USERNAME THE SCHEMA ALLOWS, DERIVED FROM THE BOUND ITSELF. The Submitter
+ * cell's MIN-CONTENT is what the declared-share arm reads, and a long name is what sets it
+ * — so a fixture shorter than the bound measures a cell narrower than production can
+ * render, which is how that share shipped two sizes too small, twice.
+ *
+ * Derived rather than pinned: an earlier revision hardcoded 25 and a sibling unit test
+ * regex-grepped THIS FILE AS A STRING to check the number. That mechanism was itself the
+ * defect — the loose regex was walkable by a `//`-commented decoy — and importing the
+ * constant makes the whole class unreachable. The chip is `wrap="nowrap"`, so this moves
+ * min-content, not row height.
+ */
+const SUBMITTER_USERNAME = 'w'.repeat(USERNAME_MAX_LENGTH);
+
 const ONSITE: OnsiteReviewRequest = {
   id: 'or1',
   appBlockId: null,
@@ -330,9 +468,17 @@ const ONSITE: OnsiteReviewRequest = {
   bundleSha256: 'sha',
   manifest: { name: 'Lighthouse' },
   fileSummary: {},
-  manifestDiffSummary: {},
+  // 🔴 THE WIDEST REALISTIC VERSION CELL, DELIBERATELY. The first-version badge sits beside
+  // the `<Code>` semver on a nowrap row, so this is the shape whose max-content the Version
+  // share has to clear — a fixture without it would measure a cell narrower than production
+  // ever renders and the share could sit below its content unnoticed.
+  manifestDiffSummary: { kind: 'first-version', fields: ['name', 'version'] },
+  // The widest realistic Plays label (`abbreviateNumber` → "12.4k plays").
+  playCount: 12_400,
+  iconUrl: PIXEL,
+  coverUrl: PIXEL,
   reviewRepoUrl: 'https://forgejo.example/repo',
-  submittedBy: { id: 7, username: 'onsite-dev', image: null },
+  submittedBy: { id: 7, username: SUBMITTER_USERNAME, deletedAt: null, image: null },
 } as OnsiteReviewRequest;
 
 const OFFSITE: OffsiteReviewRequest = {
@@ -348,7 +494,10 @@ const OFFSITE: OffsiteReviewRequest = {
     category: 'utility',
     contentRating: 'g',
   },
-  submittedBy: { id: 9, username: 'offsite-dev', image: null },
+  submittedBy: { id: 9, username: 'offsite-dev', deletedAt: null, image: null },
+  playCount: 7,
+  iconUrl: PIXEL,
+  coverUrl: null,
 };
 
 const MINE_ROW: MyAppRow = {
@@ -523,32 +672,61 @@ describe('the harness is measuring the real cascade', () => {
 
 // ── table route 1: /apps/review ──────────────────────────────────────────────
 
+/** The Pending/Rejected shape — seven columns, no Deploy. */
+const reviewList = () => (
+  <UnifiedReviewList
+    onsiteItems={[ONSITE]}
+    offsiteItems={[OFFSITE]}
+    direction="asc"
+    openOnsiteReview={vi.fn()}
+    openOffsiteReview={vi.fn()}
+    openVersionHistory={vi.fn()}
+    isLoading={false}
+    emptyLabel="empty"
+    dateLabel="Submitted"
+    actionLabel="Review"
+    hasMore={false}
+    onLoadMore={vi.fn()}
+  />
+);
+
+/** The Approved shape — the SAME component with the retrigger handler that adds Deploy. */
+const reviewListWithDeploy = () => (
+  <UnifiedReviewList
+    onsiteItems={[
+      { ...ONSITE, deployState: 'live', reviewedAt: '2026-01-02T00:00:00Z' } as OnsiteReviewRequest,
+    ]}
+    offsiteItems={[OFFSITE]}
+    direction="desc"
+    openOnsiteReview={vi.fn()}
+    openOffsiteReview={vi.fn()}
+    openVersionHistory={vi.fn()}
+    isLoading={false}
+    emptyLabel="empty"
+    dateLabel="Reviewed"
+    actionLabel="View"
+    hasMore={false}
+    onLoadMore={vi.fn()}
+    onRetriggerBuild={vi.fn()}
+  />
+);
+
 describe('/apps/review — the queue table spends the width on its App column', () => {
-  const list = () => (
-    <UnifiedReviewList
-      onsiteItems={[ONSITE]}
-      offsiteItems={[OFFSITE]}
-      direction="asc"
-      openOnsiteReview={vi.fn()}
-      openOffsiteReview={vi.fn()}
-      isLoading={false}
-      emptyLabel="empty"
-      dateLabel="Submitted"
-      actionLabel="Review"
-      hasMore={false}
-      onLoadMore={vi.fn()}
-    />
-  );
+  const list = reviewList;
+  const listWithDeploy = reviewListWithDeploy;
 
   test('the App column grows with the container, and takes MOST of the surplus', async () => {
     // 🔴 THE CLAIM IS A SHARE, NOT MERELY "IT GREW". Without a `<colgroup>` every column
     // grows — automatic table layout distributes surplus across all of them in proportion
     // to their content — so "the App column got wider" is satisfied by the DEFECT. What
-    // separates the two is HOW MUCH of the 1120px it took: the ledger gives it 54% of the
-    // table, i.e. more than the other four columns put together.
+    // separates the two is HOW MUCH of the 1120px it took: the ledger leaves it more than
+    // every fixed share put together.
     const { narrow, wide } = await atBothWidths(list, headerWidths);
-    expect(narrow, 'the queue renders five columns on the Pending tab').toHaveLength(5);
-    expect(wide).toHaveLength(5);
+    const expected = APPS_REVIEW_QUEUE_COLUMNS.withoutDeploy.length;
+    expect(narrow, `the queue renders ${expected} columns on the Pending tab`).toHaveLength(
+      expected
+    );
+    expect(wide).toHaveLength(expected);
 
     const appDelta = wide[1] - narrow[1];
     const otherDelta = wide.reduce((s, w, i) => (i === 1 ? s : s + (w - narrow[i])), 0);
@@ -557,8 +735,8 @@ describe('/apps/review — the queue table spends the width on its App column', 
     expect(
       appDelta,
       `the App column took ${px(appDelta)} of the container's ${CONTAINER_DELTA}px, and the ` +
-        `other four columns took ${px(otherDelta)} between them — the primary column is ` +
-        'supposed to absorb the slack'
+        `other ${expected - 1} columns took ${px(otherDelta)} between them — the primary ` +
+        'column is supposed to absorb the slack'
     ).toBeGreaterThan(otherDelta);
     // …and the two together account for the whole container delta, so nothing has been
     // silently spent as table margin.
@@ -569,20 +747,171 @@ describe('/apps/review — the queue table spends the width on its App column', 
     // The other half of "proportional": the fixed columns are a PERCENTAGE of the table,
     // not a content width that happens to have grown. Asserted at the wide fixture only,
     // because at 1408 a column can legitimately exceed its share (min-content wins).
+    // Derived from the ledger rather than a hand-copied pair list, so adding a column
+    // cannot drop a later one out of the check.
     await renderRoute(list(), WIDE);
     const widths = headerWidths();
     const table = document.querySelector('table')!.getBoundingClientRect().width;
-    for (const [index, share] of [
-      [0, 6],
-      [2, 6],
-      [3, 9],
-      [4, 6],
-    ] as const) {
+    let checked = 0;
+    for (const [index, share] of APPS_REVIEW_QUEUE_COLUMNS.withoutDeploy.entries()) {
+      if (share === null) continue;
+      checked += 1;
       expect(px(widths[index]), `column ${index} should be ${share}% of ${px(table)}`).toBeCloseTo(
         (share / 100) * table,
         0
       );
     }
+    expect(checked, 'no fixed column was checked').toBe(
+      APPS_REVIEW_QUEUE_COLUMNS.withoutDeploy.length - 1
+    );
+    await cleanup();
+  });
+
+  test('🔴 the APPROVED shape (with Deploy) holds its shares too, and does not overflow', async () => {
+    // The Deploy column exists on one tab only, so the eight-column shape is a SECOND
+    // table that no arm measured — and a share below its cell content is invisible to the
+    // seven-column one. Both shapes are rendered from the same component, so the only
+    // thing that separates them is the prop that adds the column.
+    await renderRoute(listWithDeploy(), WIDE);
+    const widths = headerWidths();
+    const table = document.querySelector('table')!.getBoundingClientRect().width;
+    expect(widths).toHaveLength(APPS_REVIEW_QUEUE_COLUMNS.withDeploy.length);
+    let checked = 0;
+    for (const [index, share] of APPS_REVIEW_QUEUE_COLUMNS.withDeploy.entries()) {
+      if (share === null) continue;
+      checked += 1;
+      expect(
+        px(widths[index]),
+        `approved-shape column ${index} should be ${share}% of ${px(table)}`
+      ).toBeCloseTo((share / 100) * table, 0);
+    }
+    // Same counter as the seven-column arm: a second `null` in the ledger would otherwise
+    // drop a column from the check while `toHaveLength` still passed.
+    expect(checked, 'no fixed column was checked').toBe(
+      APPS_REVIEW_QUEUE_COLUMNS.withDeploy.length - 1
+    );
+    // Nothing paints outside the table at any of the four widths.
+    await cleanup();
+    for (const vp of ALL_WIDTHS) {
+      await renderRoute(listWithDeploy(), vp);
+      const el = document.querySelector('table') as HTMLElement;
+      expect(
+        el.scrollWidth,
+        `the approved-shape table overflows its own box at ${vp.width}`
+      ).toBeLessThanOrEqual(Math.ceil(el.clientWidth) + 1);
+      await cleanup();
+    }
+  });
+
+  test('🔴 the Version cell is no worse CONTAINED than the browser contains it unaided', async () => {
+    /**
+     * 🔴 THE FAILURE THIS CATCHES IS INVISIBLE TO EVERY WIDTH AND HEIGHT ASSERTION ABOVE.
+     * The cell is a `wrap="nowrap"` Group holding a `<Code>` and a Badge, which is the
+     * exact shape `/apps/mine`'s Status row had: its min-content is far below what it
+     * PAINTS, so a share sized under the painted width leaves the content overhanging into
+     * the next column or clipped inside its own — the row does not get taller and no
+     * column gets narrower, so the row-height invariant and the declared-share arm both
+     * stay green.
+     *
+     * TWO AXES, MEASURED DIFFERENTLY ON PURPOSE. Overhang is absolute — nothing may paint
+     * outside the cell at any width. CLIPPING is measured against the same tree with its
+     * `<colgroup>` REMOVED, for the reason the row-height invariant below gives at length:
+     * at 768 this table's columns want more than the container's 736px between them
+     * whatever the split, so a literal "never clipped" is a claim no correct ledger could
+     * satisfy. What a ledger must never do is clip the cell WORSE than the browser does
+     * unaided at that width — which is a comparison this arm takes rather than a number
+     * either file asserts.
+     */
+    const offenders: string[] = [];
+    for (const vp of ALL_WIDTHS) {
+      await renderRoute(list(), vp);
+      const measure = () => {
+        const td = document.querySelector(
+          `[data-testid="apps-unified-review-row-${ONSITE_KEY}"] td:nth-child(3)`
+        ) as HTMLElement;
+        const inner = document.querySelector(
+          `[data-testid="apps-unified-review-version-trigger-${ONSITE_KEY}"]`
+        ) as HTMLElement;
+        const pad = parseFloat(getComputedStyle(td).paddingRight) || 0;
+        const overhang =
+          inner.getBoundingClientRect().right - (td.getBoundingClientRect().right - pad);
+        // `scrollWidth > clientWidth` is the second half: content clipped INSIDE the
+        // trigger is content a moderator cannot read, even with nothing painting outside.
+        const clipped = inner.scrollWidth - Math.round(inner.getBoundingClientRect().width);
+        return { overhang, clipped };
+      };
+      const withLedger = measure();
+      const colgroup = document.querySelector('table > colgroup');
+      expect(colgroup, 'this arm is supposed to measure a LEDGERED table').not.toBeNull();
+      colgroup!.remove();
+      await nextLayout();
+      const natural = measure();
+      // OVERHANG is absolute: nothing may paint outside the cell's content box at any
+      // width. It is NOT compared to natural layout, because natural gives every
+      // non-primary column more room than a ledger deliberately does — "no worse than
+      // natural" on this axis is a claim no correct ledger could satisfy.
+      if (withLedger.overhang > 1) {
+        offenders.push(`@${vp.width}: overhangs its column by ${px(withLedger.overhang)}`);
+      }
+      if (withLedger.clipped > natural.clipped + 1) {
+        offenders.push(
+          `@${vp.width}: clips ${withLedger.clipped}px with the ledger vs ${natural.clipped}px without it`
+        );
+      }
+      await cleanup();
+    }
+    expect(
+      offenders,
+      'the Version share is below what the cell paints — a nowrap row overhangs or clips ' +
+        'rather than wrapping, which no width or height assertion can see'
+    ).toEqual([]);
+  });
+
+  test('the new cells really render (guards a vacuous measurement)', async () => {
+    // Every assertion above is a width comparison, and a cell that rendered nothing
+    // produces two internally-consistent numbers just as happily. One entry per cell this
+    // change added — Plays was missing from this list while the comment claimed it was
+    // covered.
+    await renderRoute(list(), NARROW);
+
+    const text = (testId: string) => {
+      const el = document.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+      expect(
+        el,
+        `${testId} did not render — the measurement above covered an empty cell`
+      ).not.toBeNull();
+      return (el!.textContent ?? '').trim();
+    };
+
+    /**
+     * 🔴 THE VALUE, NOT MERELY A NON-EMPTY ELEMENT. THREE of these five cells — Version,
+     * Submitter, Plays — render `'—'` on their OWN testid when the datum is missing, so
+     * "present" and even "non-empty" pass over a placeholder, which is the shape this arm
+     * exists to catch. Asserting the fixture's own values is what makes those three
+     * load-bearing, and it covers the submitter span's empty-child case (a `UserAvatar`
+     * returning null for `id === -1` leaves the span in the DOM). The other two carry no
+     * placeholder branch: `first-version` renders no testid at all when absent, and the age
+     * cell has no `'—'` arm — which is why that one is a SHAPE matcher, the only form there
+     * that also excludes an empty render.
+     */
+    expect(text(`apps-unified-review-version-${ONSITE_KEY}`)).toContain('1.0.0');
+    expect(text(`apps-unified-review-first-version-${ONSITE_KEY}`)).toBe('first version');
+    expect(text(`apps-unified-review-submitter-${ONSITE_KEY}`)).toContain(SUBMITTER_USERNAME);
+    expect(text(`apps-unified-review-plays-${ONSITE_KEY}`)).toContain('plays');
+    // 🔴 A SHAPE, NOT `not.toBe('—')`. That form is dead on this arm: `compactRelativeTime`
+    // returns either the dash or a label, so it discriminates the production placeholder but
+    // NOT the emptiness this arm is named for — rendering `{''}` passed it. The value itself
+    // is pinned in `UnifiedReviewList.browser.test.tsx`; `now` here is the real clock, so a
+    // shape is what this tier can assert.
+    expect(text(`apps-unified-review-age-${ONSITE_KEY}`)).toMatch(/^(now|\d+(m|h|d|w|mo|y))$/);
+
+    // The icon is a LEAF `<img>` — no text, no children — so presence plus a `src` is what
+    // "it rendered" means there.
+    const icon = document.querySelector(
+      `[data-testid="apps-unified-review-icon-${ONSITE_KEY}"]`
+    ) as HTMLImageElement | null;
+    expect(icon, 'the row icon did not render').not.toBeNull();
+    expect(icon!.getAttribute('src'), 'the row icon rendered with no src').toBeTruthy();
     await cleanup();
   });
 });
@@ -947,6 +1276,12 @@ describe('/apps/review reports — the other table a ledger cannot help', () => 
    * taller than natural at 1200 or clipped the `lineClamp={2}` details harder.
    */
   const queue = () => <OffsiteReportsQueue />;
+  beforeAll(() => {
+    viewer.isModerator = true;
+  });
+  afterAll(() => {
+    viewer.isModerator = false;
+  });
 
   test('the queue renders its row (guards a vacuous measurement)', async () => {
     await renderRoute(queue(), WIDE);
@@ -1076,6 +1411,458 @@ describe('/apps/activity activity — the table that a ledger cannot help', () =
   });
 });
 
+// ── the SIXTH width: the permissions drawer's ~408px container ──────────────
+
+/**
+ * 🔴 THE MOUNT EVERY WIDTH ABOVE IS BLIND TO.
+ *
+ * `AppActivityPanel` and the permission list have a second home: the run-frame
+ * "Permissions & activity" drawer, a Mantine `size="md"` `Drawer` — 27.5rem of content box
+ * minus its body padding, i.e. ~408px — which can sit inside a 2560 viewport. The four
+ * widths this file was written against are 768 / 1200 / 1440 / 2560, so the panel's
+ * `no-surplus` exemption (≈735px of max-content against 736px of container at 768) is a
+ * measurement that PINS viewport ≥768 and cannot describe this box at all: 735 in 408 is
+ * ~80% over.
+ *
+ * 🔴 EVERY ARM HERE IS READ AT A 2560 VIEWPORT, WHICH IS THE POINT. A viewport media query is
+ * the wrong instrument by construction — the container is 408 while the window is 2560 — so a
+ * fix driven by `@media` would pass a narrow-viewport test and leave the real drawer broken.
+ * Reading these at the widest fixture is what makes them a claim about the CONTAINER.
+ *
+ * Arms pinning pre-change behaviour lead with a locator present at base (Mantine static classes,
+ * plain table/tbody), not a testid this change introduced, so the base-red failure is a geometry
+ * read.
+ *
+ * ⚠️ TWO THINGS THIS DOES NOT CLAIM. (a) `data-activity-cell` and the status pill's `sr-only`
+ * span are introduced by this change, so an arm that LEADS with `stackedCell()` or with that span
+ * is red at base on a missing hook — put a base-stable read first, as the phone arm does. (b) The
+ * sr-only arm is not in the base-red set, and does not need to be: it pins a property of the NEW
+ * rendering, not of the old one. Read the base-red count off a fresh run, not from a number here.
+ */
+describe('🔴 THE PERMISSIONS DRAWER — a 408px container inside a 2560 viewport', () => {
+  const drawer = () => (
+    <AppPermissionsActivityDrawer appBlockId="ab_9" appName="Lighthouse" opened onClose={vi.fn()} />
+  );
+
+  /** The drawer renders through a Portal, so it is NOT wrapped in the apps page layout. */
+  async function renderDrawer(viewport: { width: number; height: number }) {
+    const { observed } = await renderAtViewport(drawer(), viewport);
+    expect(observed).toEqual({ width: viewport.width, height: viewport.height });
+  }
+
+  function need<T extends Element>(selector: string): T {
+    const el = document.querySelector<T>(selector);
+    if (!el) throw new Error(`nothing rendered for ${selector}`);
+    return el;
+  }
+
+  /** Mantine's own drawer body — the box the viewer actually has, fixed by `size="md"`. */
+  const drawerBody = () => need<HTMLElement>('.mantine-Drawer-body');
+  const activityTable = () => need<HTMLElement>('.mantine-Drawer-body table');
+  const stackedRow = () => need<HTMLElement>('.mantine-Drawer-body tbody tr');
+  const stackedCell = (name: string) =>
+    need<HTMLElement>(`.mantine-Drawer-body tbody td[data-activity-cell="${name}"]`);
+
+  /** `--drawer-size-md` = 27.5rem, and the body's 16px inline padding either side. */
+  const DRAWER_BORDER_BOX = 440;
+  const DRAWER_CONTENT_BOX = 408;
+
+  /** The drawer body's CONTENT box — `getBoundingClientRect()` gives the border box. */
+  function drawerContent(): { width: number; right: number } {
+    const body = drawerBody();
+    const style = getComputedStyle(body);
+    const box = body.getBoundingClientRect();
+    const padLeft = parseFloat(style.paddingLeft);
+    const padRight = parseFloat(style.paddingRight);
+    const borderRight = parseFloat(style.borderRightWidth);
+    const borderLeft = parseFloat(style.borderLeftWidth);
+    return {
+      width: box.width - padLeft - padRight - borderLeft - borderRight,
+      right: box.right - padRight - borderRight,
+    };
+  }
+
+  /**
+   * 🔴 THE PRECONDITION THE TWO DRAWER LITERALS SILENTLY REST ON. Mantine's drawer content is
+   * `overflow-y: auto`, so a fixture tall enough to scroll takes ~15px of classic scrollbar off
+   * the body's inner width and turns three arms red with a message about the drawer's SIZE. This
+   * makes the scrollbar name itself instead.
+   */
+  function assertDrawerDoesNotScroll() {
+    const content = need<HTMLElement>('.mantine-Drawer-content');
+    expect(
+      content.scrollHeight,
+      `the drawer content scrolls (${content.scrollHeight} into ${content.clientHeight}) — a ` +
+        'scrollbar narrows the body and every width below is measured against the wrong box'
+    ).toBeLessThanOrEqual(content.clientHeight);
+  }
+
+  test('🔴 the drawer really is ~408px of container inside a 2560 window', async () => {
+    // The PRECONDITION for reading anything below as a container claim. Without it, "the panel
+    // is stacked at 2560" would also be satisfied by a drawer that rendered full-bleed. An
+    // INVARIANT guard, not a regression pin: nothing in this change can move Mantine's drawer
+    // size, and it is here so the other arms' container is a measured number rather than a
+    // remembered one.
+    await renderDrawer(WIDE);
+    assertDrawerDoesNotScroll();
+    expect(px(drawerBody().getBoundingClientRect().width)).toBe(DRAWER_BORDER_BOX);
+    // The border box is the drawer's declared size; the 32px difference is the body's own
+    // padding, which is why the container query sees 408 and not 440.
+    const content = drawerContent();
+    expect(px(content.width)).toBe(DRAWER_CONTENT_BOX);
+    // The two reads above are the whole container claim: 408 of container inside a window this
+    // arm has already asserted is 2560. ⚠️ A third assertion on their DIFFERENCE was written and
+    // deleted — both operands are pinned two lines up, so `2560 - 408 > 2000` cannot fail unless
+    // one of them already has. Moving a tautology's operands does not stop it being one.
+    await cleanup();
+  });
+
+  test("🔴 the drawer's activity feed renders the STACKED variant, and the wide page does not", async () => {
+    // 🔴 ONE DOM, TWO LAYOUTS — so the contrast is read off `display`, not off two different
+    // element trees. A second JSX branch is how the two renderings come to disagree, which is
+    // the hazard `AppPermissionsActivityDrawer`'s own docblock names about its `App` column.
+    await renderDrawer(WIDE);
+    expect(getComputedStyle(activityTable()).display, 'the drawer table is still a table').toBe(
+      'block'
+    );
+    expect(getComputedStyle(need<HTMLElement>('.mantine-Drawer-body thead')).display).toBe('none');
+    expect(getComputedStyle(stackedRow()).display).toBe('grid');
+
+    // 🔴 THE CARD'S READING ORDER, which is the user-visible product of the change and which no
+    // `display` read can see. The DOM order is the table's (When · App · Action · Detail ·
+    // Status); `grid-template-areas` re-lays it as time+status, then the action sentence, then
+    // the app, then the technical ref. Deleting the areas block auto-places the cells in DOM
+    // order into two tracks, which satisfies every other assertion in this file.
+    const rect = (name: string) => stackedCell(name).getBoundingClientRect();
+    const [when, status, action, app, detail] = ['when', 'status', 'action', 'app', 'detail'].map(
+      rect
+    );
+    expect(px(Math.abs(when.top - status.top)), 'time and status are not on one line').toBeLessThan(
+      2
+    );
+    expect(status.left, 'status is not to the RIGHT of the time').toBeGreaterThan(when.right);
+    // …at the card's trailing edge, which comes from the TRACK rather than from a
+    // `justify-self` (that declaration was written, measured inert and deleted — see the CSS).
+    expect(
+      px(drawerContent().right - status.right),
+      "the status pill is not at the card's trailing edge"
+    ).toBeLessThan(2);
+    expect(action.top, 'the action sentence is not below the header line').toBeGreaterThanOrEqual(
+      when.bottom - 0.5
+    );
+    expect(app.top, 'the app name is not below the action').toBeGreaterThanOrEqual(
+      action.bottom - 0.5
+    );
+    expect(detail.top, 'the technical ref is not the footer').toBeGreaterThanOrEqual(
+      app.bottom - 0.5
+    );
+    await cleanup();
+
+    // The SAME panel, the SAME viewport, no drawer: unchanged.
+    const { observed } = await renderAtViewport(
+      <AppsPageLayout title="Fixture">
+        <AppActivityPanel />
+      </AppsPageLayout>,
+      WIDE
+    );
+    expect(observed).toEqual({ width: WIDE.width, height: WIDE.height });
+    expect(getComputedStyle(need<HTMLElement>('table')).display).toBe('table');
+    expect(getComputedStyle(need<HTMLElement>('table thead')).display).toBe('table-header-group');
+    await cleanup();
+  });
+
+  test('🔴 …and nothing in the stacked feed paints outside the 408px container', async () => {
+    // The defect itself, stated as a relationship rather than as a pixel count: ~735px of
+    // max-content in 408px of box. `<td>` is `overflow: visible`, so an over-wide cell is
+    // DRAWN over its neighbour rather than clipped — there is no scrollbar to notice it by.
+    await renderDrawer(WIDE);
+    assertDrawerDoesNotScroll();
+    const content = drawerContent();
+    // Re-read the container here rather than trusting the arm above: an overflow claim measured
+    // against a box that itself shrank would be satisfied by the wrong thing.
+    expect(px(content.width)).toBe(DRAWER_CONTENT_BOX);
+    const offenders: string[] = [];
+    const boxes = Array.from(drawerBody().querySelectorAll<HTMLElement>('tbody tr, tbody td'));
+    // Exactly one row of five cells plus the row itself; a lost column trips this rather than
+    // quietly shrinking what is measured.
+    expect(boxes.length, 'the stacked feed did not render one row of five cells').toBe(6);
+    for (const el of boxes) {
+      const box = el.getBoundingClientRect();
+      if (px(box.right - content.right) > 0.5) {
+        offenders.push(`${el.tagName}[${el.dataset.activityCell ?? '-'}] right=${px(box.right)}`);
+      }
+      // A second reading of the same property, kept because it is two lines — but NOT a second
+      // independent detector: the killing mutants all fire the right-edge branch above, and
+      // Chromium does not report overflow through `scrollWidth` on an `overflow: visible` box.
+      if (el.scrollWidth > el.clientWidth + 0.5) {
+        offenders.push(
+          `${el.tagName}[${el.dataset.activityCell ?? '-'}] paints ${el.scrollWidth}px into ` +
+            `${el.clientWidth}px`
+        );
+      }
+    }
+    // ⚠️ AND WHAT THIS LOOP CANNOT SEE, so its name is not read wider than it is: the `app`
+    // cell's name carries Tailwind `truncate`, so a long app name ELLIPSISES inside the cell
+    // rather than painting past it. That is a truncation of a self-describing string in a column
+    // that is a label in this mount (every row is the same app), not an overflow — and a glyph
+    // read cannot tell the two apart on a `nowrap` + `overflow: hidden` box.
+    expect(offenders, `container content right edge ${px(content.right)}`).toEqual([]);
+    const table = activityTable();
+    expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 0.5);
+
+    // 🔴 THE UNBROKEN-TOKEN CELLS, POKED IN DIRECTLY — and the direct poke is the point rather
+    // than a shortcut. They render an app-chosen storage key (`z.string().max(200)`, no
+    // whitespace requirement) or a workflow id, i.e. an unbounded string with no break
+    // opportunity, and `overflow-wrap: anywhere` is the only thing keeping it inside the card.
+    // The shared trpc fixture at the top of this file cannot carry such a token: it would widen a
+    // column at 768 and move the ≥768 single-line baseline the `no-surplus` exemption rests on,
+    // which four other arms measure. Writing the string into the rendered cell measures the
+    // shipped rule on the shipped element without touching that baseline.
+    //
+    // 🔴 READ ON THE GLYPHS, NOT ON THE CELL. The `<td>` is a grid item in a `minmax(0, 1fr)`
+    // track, so its own box is inside the container whether or not its text is — measured, a
+    // cell-box read passed with `overflow-wrap` deleted. A `Range` over the text contents is the
+    // ink, which is what a reader sees painted over the drawer's edge.
+    //
+    // BOTH cells that can carry one: `detail` renders the key or a workflow id, and `action`'s
+    // sentence INTERPOLATES the same key for the three `storage.*` cases (`describeBlockAction`),
+    // which is why the CSS hardens the pair rather than `detail` alone.
+    for (const name of ['detail', 'action'] as const) {
+      const cell = stackedCell(name);
+      // 🔴 THE POKE REPLACES THE CELL'S SUBTREE, SO PIN WHAT IT IS REPLACING. If either cell ever
+      // wraps its text in a `<Code>` or a `lineClamp` element — the likeliest way clipping returns
+      // — writing `textContent` would DELETE that element and the arm would still pass.
+      expect(cell.childElementCount, `the ${name} cell is no longer a single text element`).toBe(1);
+      const text = cell.firstElementChild;
+      if (!(text instanceof HTMLElement)) throw new Error(`the ${name} cell rendered no element`);
+      // 🔴 THE LEAF CHECK IS THE ONE THAT MATCHES THE HAZARD, and the count above does not: every
+      // spelling of "the token gained a wrapper" keeps the CELL at one element child
+      // (`<Text><Code>{key}</Code></Text>`, or a straight `Text` -> `Code` swap), so only reading
+      // the POKED element's own children can see the element this write would delete. Both are
+      // kept — the count catches a SECOND element, which this does not.
+      expect(
+        text.children.length,
+        `the ${name} cell's text element now has children, which the poke would delete`
+      ).toBe(0);
+      text.textContent = `key-${'w'.repeat(70)}`;
+      await nextLayout();
+      // 🔴 THE EDGE IS RE-DERIVED AFTER THE POKE. It roughly doubles the row's height, and if that
+      // ever makes the drawer scroll, the real content edge moves ~15px LEFT while a cached one
+      // stays further right — the read would get quietly MORE permissive in exactly the case
+      // `assertDrawerDoesNotScroll` exists to rule out.
+      assertDrawerDoesNotScroll();
+      const edge = px(drawerContent().right);
+      const inkRange = document.createRange();
+      inkRange.selectNodeContents(text);
+      expect(
+        px(inkRange.getBoundingClientRect().right),
+        `a 74-character unbroken key in the ${name} cell paints to ` +
+          `${px(inkRange.getBoundingClientRect().right)} past a ${edge} container edge — it must ` +
+          'break mid-token'
+      ).toBeLessThanOrEqual(edge + 0.5);
+    }
+    await cleanup();
+  });
+
+  /** The drawer's plain-language row for one scope, and that row's title. */
+  function permissionRow(scope: string): HTMLElement {
+    return need<HTMLElement>(`.mantine-Drawer-body [data-permission-row="${scope}"]`);
+  }
+  function rowTitle(scope: string): HTMLElement {
+    const title = permissionRow(scope).querySelector<HTMLElement>(
+      '[data-testid="permission-title"]'
+    );
+    if (!title) throw new Error(`the row for ${scope} has no title`);
+    return title;
+  }
+
+  test('🔴 the drawer names permissions in plain language, inside the 408px container', async () => {
+    await renderDrawer(WIDE);
+    // A scrollbar would narrow the body and fail the edge read below for the wrong reason.
+    assertDrawerDoesNotScroll();
+    // No scope id reaches the viewer, including the over-long unknown one.
+    const text = drawerBody().textContent ?? '';
+    for (const scope of [fixture.describedScope, fixture.longScope, fixture.revokableScope]) {
+      expect(text, `the raw id ${scope} is in the drawer`).not.toContain(scope);
+    }
+    // The over-long unknown scope's fallback title is its longest row; it wraps rather than
+    // painting past the drawer.
+    const title = rowTitle(fixture.longScope);
+    expect(title.textContent).toBe(
+      'Apps diagnostics telemetry aggregate write self secondary partition'
+    );
+    expect(
+      px(title.getBoundingClientRect().right),
+      `the fallback title paints past the drawer's ${px(drawerContent().right)} content edge`
+    ).toBeLessThanOrEqual(px(drawerContent().right) + 0.5);
+    // The edge read alone passes a clipped or ellipsised title, so also: nothing is cut off...
+    expect(
+      title.scrollWidth,
+      `the fallback title is clipped: ${title.scrollWidth}px of content in ${title.clientWidth}px`
+    ).toBeLessThanOrEqual(title.clientWidth + 0.5);
+    // ...and it really wraps: taller than a one-line title in the same drawer, so this fixture
+    // exercises the wrap rather than happening to fit.
+    const oneLine = rowTitle(fixture.describedScope);
+    const oneLineHeight = oneLine.getBoundingClientRect().height;
+    expect(oneLineHeight, `"${oneLine.textContent}" has no height`).toBeGreaterThan(0);
+    expect(
+      title.getBoundingClientRect().height,
+      `the fallback title is ${px(title.getBoundingClientRect().height)} tall, against ` +
+        `${px(oneLineHeight)} for the one-line "${oneLine.textContent}" — it did not wrap`
+    ).toBeGreaterThan(oneLineHeight * 1.5);
+    await cleanup();
+  });
+
+  test("🔴 the status pill's screen-reader prefix is HIDDEN, not painted", async () => {
+    // 🔴 THE ONLY TIER THAT CAN SEE THIS. `ScopeStatusBadge` names its bare integer with a
+    // `<span className="sr-only">HTTP status </span>`, and both DOM-level assertions on it (the
+    // cross-mount cell ledger and the span's own text) are satisfied by a span that PAINTS — the
+    // `component` tier loads no Tailwind, so `sr-only` is inert there by construction. If the
+    // utility ever stops being emitted (a dynamically-composed class, a content-glob change, a
+    // move to an unscanned file) every activity row would read "HTTP status 200" in both mounts.
+    // ⚠️ NOT "and nothing else would go red" — an earlier revision said that and it is false. A
+    // visible prefix widens the Status column at ≥768 and takes the row 36.19 -> 48.09, so four of
+    // the `no-surplus` arms die too. What THIS arm buys is the only failure that NAMES the cause:
+    // those four read as a ledger regression, and none of them reads the 408px drawer at all.
+    await renderDrawer(WIDE);
+    const sr = need<HTMLElement>('.mantine-Drawer-body [data-activity-cell="status"] .sr-only');
+    expect(sr.textContent).toBe('HTTP status ');
+    const srStyle = getComputedStyle(sr);
+    expect(srStyle.position, 'the sr-only prefix is in flow').toBe('absolute');
+    // `overflow` as well as the box: an `sr-only` that kept `position`/`width` but lost its clip
+    // would paint the prefix over the integer while every box read below still passed. That needs
+    // a hand-written override rather than a purge, so it is defence rather than the named hazard.
+    expect(srStyle.overflow, 'the sr-only prefix is not clipped').toBe('hidden');
+    expect(
+      px(sr.getBoundingClientRect().width),
+      `the screen-reader prefix paints ${px(sr.getBoundingClientRect().width)}px wide`
+    ).toBeLessThan(2);
+    await cleanup();
+  });
+
+  /**
+   * 🔴 THE PAGE MOUNT ALSO STACKS, AND EVERY ARM ABOVE READS THE DRAWER. The query container is
+   * the panel, so the card variant fires at any container under 560px — and `/apps/activity` is
+   * phone-reachable, where the apps container leaves ~358px. That rendering was unmeasured while
+   * this block's own arm name ("…and the wide page does not") read as though stacked were
+   * drawer-only. Same `PHONE` fixture the card-grid arm at the foot of this file uses.
+   */
+  test('🔴 …and the WHOLE-ACCOUNT feed stacks on a phone, inside its container', async () => {
+    const PHONE = { width: 390, height: 844 } as const;
+    const { observed } = await renderAtViewport(
+      <AppsPageLayout title="Fixture">
+        <AppActivityPanel />
+      </AppsPageLayout>,
+      PHONE
+    );
+    expect(observed).toEqual({ width: PHONE.width, height: PHONE.height });
+    // 🔴 THE DISPLAY READS COME FIRST, AND THAT ORDER IS THE POINT — see this block's docblock.
+    // `table` / `tbody tr` resolve on the pre-change component, so at base this arm fails on
+    // `expected 'table' to be 'block'`. The panel's testid does NOT exist at base, so leading with
+    // it would make the arm red on a missing hook — the exact failure the docblock forbids, on the
+    // arm it warns the next author about.
+    expect(getComputedStyle(need<HTMLElement>('table')).display).toBe('block');
+    expect(getComputedStyle(need<HTMLElement>('tbody tr')).display).toBe('grid');
+    const panelEl = need<HTMLElement>('[data-testid="app-activity-panel"]');
+    const width = px(panelEl.getBoundingClientRect().width);
+    // The positive control: this container really is under the 560px threshold, so the arm can
+    // see the variant rather than asserting it at a width where it would apply anyway.
+    expect(width, 'the phone container is not below the stacking threshold').toBeLessThan(560);
+    const right = panelEl.getBoundingClientRect().right;
+    const offenders = Array.from(panelEl.querySelectorAll<HTMLElement>('tbody tr, tbody td'))
+      .filter((el) => px(el.getBoundingClientRect().right - right) > 0.5)
+      .map((el) => `${el.tagName}[${el.dataset.activityCell ?? '-'}]`);
+    expect(offenders, `phone container ${width}px, right edge ${px(right)}`).toEqual([]);
+    await cleanup();
+  });
+
+  /** The revoke control and every consent note fit the 408px drawer, on every row. */
+  test('🔴 the revoke control and consent notes stay inside the 408px drawer', async () => {
+    await renderDrawer(WIDE);
+    assertDrawerDoesNotScroll();
+
+    // (a) THE CONTROL IS ACTUALLY THERE, on the one scope the fixture makes revokable, and in
+    // that scope's own row — otherwise the edge read below is vacuous.
+    const control = need<HTMLElement>('.mantine-Drawer-body [data-testid="scope-revoke-button"]');
+    expect(control.dataset.scope, 'the control is on the wrong scope').toBe(fixture.revokableScope);
+    expect(
+      drawerBody().querySelectorAll('[data-testid="scope-revoke-button"]'),
+      'more controls than the fixture makes revokable'
+    ).toHaveLength(1);
+    expect(control.closest('[data-permission-row]')).toBe(permissionRow(fixture.revokableScope));
+
+    // (b) NOTHING IN THE CONSENT LAYER PAINTS OUTSIDE THE 408px CONTAINER — the generic note is
+    // the longest sentence the vocabulary can put on a row.
+    const edge = px(drawerContent().right);
+    const offenders = Array.from(
+      drawerBody().querySelectorAll<HTMLElement>(
+        '[data-testid="scope-revoke-button"], [data-testid="scope-fixed-note"], ' +
+          '[data-testid="scope-revoked-row"], [data-testid="scope-revoked-at"]'
+      )
+    )
+      .filter((el) => px(el.getBoundingClientRect().right) > edge + 0.5)
+      .map((el) => `${el.dataset.testid ?? el.tagName}@${px(el.getBoundingClientRect().right)}`);
+    expect(offenders, `drawer content edge ${edge}`).toEqual([]);
+
+    // (c) EVERY ROW HAS AN AFFORDANCE OR AN EXPLANATION — no silent row.
+    const rows = Array.from(drawerBody().querySelectorAll<HTMLElement>('[data-permission-row]'));
+    expect(rows, 'the fixture rendered no scope rows').toHaveLength(3);
+    const silent = rows.filter(
+      (row) =>
+        !row.querySelector(
+          '[data-testid="scope-revoke-button"], [data-testid="scope-fixed-note"], ' +
+            '[data-testid="scope-revoked-row"]'
+        )
+    );
+    expect(
+      silent.map((r) => r.textContent?.slice(0, 40)),
+      'rows with no consent affordance'
+    ).toEqual([]);
+    await cleanup();
+  });
+
+  /**
+   * The strike-through as a COMPUTED style in the real cascade. The title's `td` prop is an inline
+   * `text-decoration`, which the component tier also reads; this arm adds that nothing in the app
+   * stylesheets overrides it, and that a live row next to it stays unstruck.
+   */
+  test('🔴 a REVOKED permission is really struck through, not merely flagged', async () => {
+    // A LOCAL fixture override — the shared `DATA` row deliberately has an empty `revokedScopes`
+    // so every arm above measures the ordinary case. Mutated IN PLACE (see `fixture.drawerRevoked`),
+    // because `DATA` captured this array by reference, and restored in a `finally` so a failure
+    // here cannot leave every later arm measuring a struck badge.
+    fixture.drawerRevoked.push(fixture.revokableScope);
+    try {
+      await renderDrawer(WIDE);
+      expect(
+        getComputedStyle(rowTitle(fixture.revokableScope)).textDecorationLine,
+        'the withdrawn permission is not struck through — a revoked permission looks live'
+      ).toContain('line-through');
+      // The POSITIVE CONTROL on that read: a row that is NOT revoked must come back clean, or the
+      // assertion above is satisfied by a stylesheet striking every badge in the list.
+      expect(
+        getComputedStyle(rowTitle(fixture.longScope)).textDecorationLine,
+        'a live permission is struck through too — the strike is not keyed on the revoked row'
+      ).not.toContain('line-through');
+      // …and the withdrawn row keeps its marker rather than only its styling.
+      expect(
+        drawerBody().querySelector('[data-testid="scope-revoked-mark"]'),
+        'the withdrawn row has no "Removed" marker'
+      ).not.toBeNull();
+      // …and offers no control, since there is nothing left to withdraw.
+      expect(
+        drawerBody().querySelector(
+          `[data-testid="scope-revoke-button"][data-scope="${fixture.revokableScope}"]`
+        ),
+        'a withdrawn permission still offers a Remove button'
+      ).toBeNull();
+      await cleanup();
+    } finally {
+      fixture.drawerRevoked.length = 0;
+    }
+  });
+});
+
 describe('🔴 NO LEDGER MAKES ITS ROWS TALLER AT A NARROWER WIDTH', () => {
   /**
    * THE TIER-WIDE INVARIANT, and the one that would have caught both bad ledgers.
@@ -1093,24 +1880,11 @@ describe('🔴 NO LEDGER MAKES ITS ROWS TALLER AT A NARROWER WIDTH', () => {
    * render a component with its own colgroup removed.
    */
   const CASES = [
-    {
-      name: '/apps/review queue',
-      ui: () => (
-        <UnifiedReviewList
-          onsiteItems={[ONSITE]}
-          offsiteItems={[OFFSITE]}
-          direction="asc"
-          openOnsiteReview={vi.fn()}
-          openOffsiteReview={vi.fn()}
-          isLoading={false}
-          emptyLabel="empty"
-          dateLabel="Submitted"
-          actionLabel="Review"
-          hasMore={false}
-          onLoadMore={vi.fn()}
-        />
-      ),
-    },
+    { name: '/apps/review queue', ui: reviewList },
+    // 🔴 BOTH SHAPES, because they are two different ledgers over two different column
+    // sets. The eight-column one is only reachable on the Approved tab, so an arm that
+    // mounts the seven-column shape alone leaves the other's shares unmeasured.
+    { name: '/apps/review queue (approved shape, with Deploy)', ui: reviewListWithDeploy },
     { name: '/apps/review previews', ui: () => <ActivePreviewsPanel /> },
     { name: '/apps/mine', ui: () => <MyAppsBodyView rows={[MINE_ROW]} /> },
   ] as const;
@@ -1119,6 +1893,7 @@ describe('🔴 NO LEDGER MAKES ITS ROWS TALLER AT A NARROWER WIDTH', () => {
     // A loop over a list nobody pinned passes vacuously when the list shrinks.
     expect(CASES.map((c) => c.name)).toEqual([
       '/apps/review queue',
+      '/apps/review queue (approved shape, with Deploy)',
       '/apps/review previews',
       '/apps/mine',
     ]);
@@ -1273,9 +2048,9 @@ describe('/apps/activity — the space-between row keeps its control near its co
  * Everything above measures a wide-layout mechanism against a CONTENT WIDTH, with the rail
  * removed via the `< 2 sections` collapse so the four fixture widths keep meaning what
  * they say. That is the right scoping for those claims and the wrong scoping for one
- * question: what does a real viewer with an OPEN rail actually get? The rail takes 276px
- * off the body on every `/apps/*` route, so a 1440 monitor hands these components 1132 of
- * content and a 2560 one hands them 2252.
+ * question: what does a real viewer with an OPEN rail actually get? The rail takes 292px
+ * off the body on every `/apps/*` route, so a 1440 monitor hands these components 1116 of
+ * content and a 2560 one hands them 2236.
  *
  * This block measures that directly, at the one place it changes a PRODUCT outcome rather
  * than a pixel: the `/apps/activity` card list's column count, which is what
@@ -1284,7 +2059,7 @@ describe('/apps/activity — the space-between row keeps its control near its co
  * rail was open — the 640px content-to-control gap the constant exists to close reopened
  * on exactly the monitors it was written for.
  *
- * ⚠️ TWO ARMS, NOT A BATTERY. This does not re-measure the tables above at 1132; that
+ * ⚠️ TWO ARMS, NOT A BATTERY. This does not re-measure the tables above at 1116; that
  * remains genuinely uncovered, and the accepted consequence is recorded on
  * `SUBMISSIONS_TABLE_MIN_WIDTH` (the `/apps/build` table scrolls one viewport step
  * earlier).
@@ -1323,17 +2098,17 @@ describe('🔴 RAIL-OPEN — the content width a real /apps viewer gets', () => 
     }
   }
 
-  test('the rail really is open, and the body really is 276px narrower', async () => {
+  test('the rail really is open, and the body really is narrower by the rail chrome', async () => {
     // The precondition for the column assertions below. Without it, "one column at 1440"
     // would also be satisfied by a render in which the rail never appeared.
     const narrow = await renderWithRail(NARROW);
     expect(narrow.railShown, 'the rail did not render — the section stub did not take').toBe(true);
-    expect(narrow.bodyWidth).toBe(NARROW.content - 276);
+    expect(narrow.bodyWidth).toBe(NARROW.content - appsRailChromeWidth(false));
     await cleanup();
 
     const wide = await renderWithRail(WIDE);
     expect(wide.railShown).toBe(true);
-    expect(wide.bodyWidth).toBe(WIDE.content - 276);
+    expect(wide.bodyWidth).toBe(WIDE.content - appsRailChromeWidth(false));
     await cleanup();
   });
 

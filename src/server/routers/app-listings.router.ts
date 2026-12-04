@@ -1,4 +1,6 @@
 import { TRPCError } from '@trpc/server';
+import * as z from 'zod';
+import { APP_DEVELOPER_TERMS_VERSION } from '~/shared/constants/app-developer-terms.constants';
 
 import {
   addListingScreenshotSchema,
@@ -6,17 +8,31 @@ import {
   assetScanStatusesSchema,
   backfillListingAssetsSchema,
   listingAssetsQuerySchema,
+  getPublishedSourceSchema,
+  setAppSourcePublicSchema,
   removeListingScreenshotSchema,
   reorderListingScreenshotsSchema,
   setListingCoverSchema,
   setListingIconSchema,
+  setListingRedMediaSchema,
   updateListingScreenshotCaptionSchema,
 } from '~/server/schema/blocks/app-listing.schema';
 import {
   getAppListingDetailSchema,
+  getForkSessionSchema,
+  getWorkTargetSchema,
+  toWorkListingRef,
+  workListingRefSchema,
   listAllListingsForModerationSchema,
   listAppListingsSchema,
+  listListingForksSchema,
+  getDeveloperTrackRecordSchema,
+  myAppsHideInputSchema,
+  startForkSchema,
+  type ListingForksPage,
+  type DeveloperTrackRecord,
 } from '~/server/schema/blocks/app-listing-read.schema';
+import { FORK_SETTING_DISABLED_MESSAGE } from '~/shared/constants/app-fork.constants';
 import {
   getMyAppListingReviewSchema,
   listAppListingReviewsSchema,
@@ -32,6 +48,7 @@ import {
   listOffsiteRequestsSchema,
   persistListingAssetImageSchema,
   rejectExternalRequestSchema,
+  setListingVisibilitySchema,
   submitExternalListingSchema,
   submitListingRevisionSchema,
   updateListingSchema,
@@ -56,9 +73,21 @@ import {
   republishOwnListingSchema,
   resetListingToPendingSchema,
   resolveReportSchema,
+  retryConnectOfflineCutSchema,
+  setListingOfficialSchema,
+  setListingVisibilityAsModeratorSchema,
   unpublishOwnListingSchema,
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { messageAppOwnerSchema } from '~/server/schema/blocks/app-moderator-message.schema';
+import {
+  postReviewMessageSchema,
+  reviewThreadSubjectSchema,
+} from '~/server/schema/blocks/app-review-thread.schema';
+import {
+  listSubListingQueueSchema,
+  moderateSubListingSchema,
+  withdrawMyCatalogSubListingSchema,
+} from '~/server/schema/blocks/app-sub-listing.schema';
 import { rateLimit } from '~/server/middleware.trpc';
 import {
   recordStoreScopeApplied,
@@ -66,14 +95,23 @@ import {
 } from '~/server/prom/store-scope.metrics';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { narrowStoreScope } from '~/shared/utils/store-visibility-scope';
+// TYPE-only: the service itself stays a lazy `await import()` in every proc below.
+import type { ListingViewer } from '~/server/services/blocks/app-listing.service';
 import {
-  isAppBlocksAuthorEnabled,
+  isListingAudienceFloor,
+  type ListingAudienceFloor,
+} from '~/shared/utils/app-listing-visibility';
+import { enforceAppBlocksAuthorFlag } from '~/server/trpc/app-blocks-author.middleware';
+import {
   isAppBlocksEnabled,
   resolveStoreVisibilityScope,
+  resolveViewerAudienceFloor,
   type StoreVisibilityScope,
 } from '~/server/services/app-blocks-flag';
 import {
   appDeveloperProcedure,
+  guardedProcedure,
+  isFlagProtected,
   middleware,
   moderatorProcedure,
   protectedProcedure,
@@ -81,7 +119,19 @@ import {
   router,
 } from '~/server/trpc';
 import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
-import { isHostForColor } from '~/server/utils/server-domain';
+import type { Context } from '~/server/createContext';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+
+/** Moderator authority on the listing editor needs a session or full-access key, never an app-scoped token. */
+const listingEditorUser = (ctx: Context) => ({ ...ctx.user!, isModerator: actsAsModerator(ctx) });
+import { isRedCapableHost } from '~/server/utils/server-domain';
+import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
+import {
+  appRateLimitMeta,
+  rateLimitedTrpcError,
+  rateLimitMetaOfServiceError,
+} from '~/server/utils/app-rate-limit';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
  * App Store Listings (W13) — asset pipeline + off-site submission router (NEW
@@ -108,31 +158,6 @@ const enforceAppBlocksFlag = middleware(async ({ ctx, next }) => {
 });
 
 /**
- * AUTHOR flag gate (P3a) — the WIDENED gate for the creator asset-CRUD procs +
- * the off-site submit/withdraw/my-submissions procs. Evaluated WITH the caller's
- * context against `app-blocks-author` (`isAppBlocksAuthorEnabled`: mod floor +
- * the `app-dev-testers` cohort segment), so an app-dev-tester may manage their
- * OWN listing's assets + submit off-site apps — while the SERVICE-layer owner
- * check still bounds every mutation to the caller's own listings. This REPLACES
- * the mod-only `enforceAppBlocksFlag` (`isAppBlocksEnabled`) on those procs;
- * mods still pass via the author floor. Fail-CLOSED: absent flag / Flipt-down →
- * mods only. (The mod-only `backfillAssets` proc keeps `enforceAppBlocksFlag`.)
- */
-const enforceAppBlocksAuthorFlag = middleware(async ({ ctx, next }) => {
-  // Every attachment below is `protectedProcedure.use(...)`, so `isAuthed` has already
-  // run and `ctx.user` is non-null at runtime — but this is a bare `middleware`, whose
-  // ctx type does not carry that narrowing. `isAppBlocksAuthorEnabled` REQUIRES a
-  // subject (a capability has nothing to authorize without one), so the compiler makes
-  // this refusal mandatory rather than optional. Keep it: it is also what makes the
-  // middleware safe if it is ever attached to a `publicProcedure`.
-  if (!ctx.user) {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Apps authoring is not enabled' });
-  }
-  if (await isAppBlocksAuthorEnabled({ user: ctx.user })) return next();
-  throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Apps authoring is not enabled' });
-});
-
-/**
  * Token-scope gate for the OWNER-SCOPED listing procs the civitai CLI drives
  * (`civitai app listing set-icon/set-cover/add-screenshot/rm-screenshot/reorder/status`,
  * civitai/cli#186; and `civitai app doctor` — the listing-problems read + its fixes).
@@ -154,12 +179,11 @@ const enforceAppBlocksAuthorFlag = middleware(async ({ ctx, next }) => {
  * trap `startDevTunnel` faced). Annotating with `AppBlocksSubmit` (bit 25 — a bit the
  * CLI token already carries) makes them reachable by that token.
  *
- * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` EARLY-RETURNS the
- * scope check for `ctx.tokenScope === TokenScope.Full`, so a Full personal API key (and
- * cookie session) STILL passes regardless of this meta — `Flags.hasFlag(Full,
- * AppBlocksSubmit)` (which is false, since `Full` deliberately excludes bit 25) is never
- * evaluated for a Full credential. So this meta only ADMITS the scoped CLI token; it
- * never gates a credential that works today.
+ * 🔴 No regression to the Full-personal-key path: `enforceTokenScope` skips the scope
+ * check for a cookie session or a Full personal API key (`isSessionOrFullUserKey`), so
+ * both STILL pass regardless of this meta — `hasScope(Full, AppBlocksSubmit)` (false,
+ * since `Full` deliberately excludes bit 25) is never evaluated for them. A Full OAuth
+ * token is not exempt: it needs bit 25 here, as the author gate requires anyway.
  *
  * ADDITIVE, never loosening: each proc keeps its `appDeveloperProcedure` /
  * `protectedProcedure + enforceAppBlocksAuthorFlag` author-cohort gate and the
@@ -176,28 +200,23 @@ const enforceAppBlocksAuthorFlag = middleware(async ({ ctx, next }) => {
  *   1. MOD-BYPASSING, via `app-listing-assets::loadOwnedListing`, which short-circuits
  *      the ownership check for `user.isModerator` — disagreement D1 in
  *      `app-access.call-site-ledger.test.ts`, where sibling gates deliberately disagree
- *      about the bypass. Reached by `setIcon`, `setCover`, `addScreenshot`,
- *      `reorderScreenshots` (directly / via `resolveOwnerAssetEditTarget`) and by
- *      `updateScreenshotCaption`, `removeScreenshot` (via `resolveOwnerScreenshotTarget`).
+ *      about the bypass. Reached by `setIcon`, `setCover`, `setRedMedia`,
+ *      `addScreenshot`, `reorderScreenshots` (directly / via `resolveOwnerAssetEditTarget`) and
+ *      by `updateScreenshotCaption`, `removeScreenshot` (via `resolveOwnerScreenshotTarget`).
  *      `getAssetScanStatuses` carries its OWN equivalent (`user.isModerator ? {} :
- *      { userId: user.id }`). Seven members.
+ *      { userId: user.id }`). Eight members.
  *   2. NO LISTING GATE AT ALL, caller-bound: `persistAssetImage`,
  *      `ingestAssetFromDataUri` create an `Image` owned by the caller and take no
  *      listing id. No bypass to have.
- *   3. NO MOD OVERRIDE, via `offsite-listing::loadOwnedEditableListing`:
+ *   3. NO MOD OVERRIDE, via `listing-revision::loadOwnedEditableListing`:
  *      `getMyListingForEdit`, `getMyListingForApp`, `beginListingRevision`,
  *      `submitListingRevision`, `updateListing`, `updateRevisionDraft`.
  *
- * For a caller who IS a moderator, the shape-1 members are cross-listing, so this meta
- * lets a THIRD-PARTY APP the moderator authorised with `AppBlocksSubmit` inherit that
- * reach — where an un-annotated proc would have 403'd it. That is delegated moderator
- * authority rather than widened authority, and it is the accepted cost of admitting the
- * CLI on the media procs; it is written down rather than left to be discovered.
+ * Moderator authority on the shape-1 members needs a session or a full-access personal key
+ * (`listingEditorUser`, the same rule as the details procs); any other token acts as its user.
  *
- * 🔴 IT IS ALSO WHY `getAssets` IS **NOT** IN THIS SET. It was annotated during the
- * `civitai app doctor` work and the annotation was withdrawn as a product decision: it is
- * shape 1, and it is a pure READ whose whole payload was already reachable from procs
- * already in this set, so it carried the bypass and bought nothing. New annotations are
+ * `getAssets` is NOT in this set: it is a pure READ whose whole payload is already reachable
+ * from procs in this set, so annotating it buys nothing. New annotations are
  * decided on that basis — what the proc ADDS, weighed against which gate it sits behind —
  * never by copying a sibling's `.meta(...)`.
  */
@@ -235,8 +254,16 @@ const listingMediaCliScope = { requiredScope: TokenScope.AppBlocksSubmit } as co
  * same kind rule — see that gate's own header.
  */
 const enforceAppListingsReadFlag = middleware(async ({ ctx, next }) => {
-  const _storeScope = await resolveStoreVisibilityScope({ user: ctx.user });
-  return next({ ctx: { _storeScope } });
+  // 🔴 TWO INDEPENDENT AXES, RESOLVED TOGETHER AND ANDed BY THE DATA LAYER. The scope is
+  // the SURFACE question (may this viewer see the store, and which kinds); the floor is the
+  // per-listing COHORT question (which visibility levels admit them). Resolving them in one
+  // middleware is what stops a proc from applying one and forgetting the other — the
+  // "sees the affordance, 403s on submit" class this file's write gate records.
+  const [_storeScope, _audienceFloor] = await Promise.all([
+    resolveStoreVisibilityScope({ user: ctx.user }),
+    resolveViewerAudienceFloor({ user: ctx.user }),
+  ]);
+  return next({ ctx: { _storeScope, _audienceFloor } });
 });
 
 /**
@@ -301,8 +328,7 @@ const enforceAppListingsWriteFlag = middleware(async ({ ctx, next }) => {
  * Mirrors `blocks.router`'s `isRedCapableRequest`.
  */
 function isRedCapableRequest(ctx: { req?: { headers?: { host?: string } } }): boolean {
-  const host = ctx.req?.headers?.host ?? '';
-  return host !== '' && isHostForColor(host, 'red');
+  return isRedCapableHost(ctx.req?.headers?.host);
 }
 
 /**
@@ -328,6 +354,113 @@ function applyStoreScope(ctx: unknown, entrypoint: StoreScopeEntrypoint): StoreV
 }
 
 /**
+ * Read the audience floor `enforceAppListingsReadFlag` put on ctx, FAILING CLOSED.
+ *
+ * 🔴 THE FAIL-CLOSED VALUE IS `public`, WHICH READS BACKWARDS. The floor is the NARROWEST
+ * level that admits the viewer, so the WIDEST level is the weakest grant: a floor of
+ * `public` admits only listings whose owner marked them public, which is the least a cohort
+ * can see. An absent or uninterpretable value therefore narrows to `public`, exactly as an
+ * absent scope narrows to `none` — a default is an authorization decision, and this is the
+ * only safe one.
+ */
+function applyAudienceFloor(ctx: unknown): ListingAudienceFloor {
+  const raw = (ctx as { _audienceFloor?: unknown })._audienceFloor;
+  return isListingAudienceFloor(raw) ? raw : 'public';
+}
+
+/**
+ * Read BOTH store gates for one entry point, and record what it actually branched on.
+ *
+ * 🔴 ONE READER FOR TWO GATES, AND THE CONSOLIDATION IS THE GUARD. A proc that applies the
+ * surface scope and forgets the audience floor is the "sees the affordance, 403s on submit"
+ * class this file's write gate already records — and it would be invisible, because an
+ * omitted floor defaults to `public` and simply returns a shorter grid. Returning them
+ * together means a caller cannot take one without the other.
+ *
+ * 🔴 AND THE FLOOR IS INSTRUMENTED, not just defaulted. `store-scope.metrics` exists
+ * because this gate class is SILENT: for the whole of civitai#3983, "resolved `none`" and
+ * "no scope ever arrived" produced byte-identical responses. The floor reproduces that
+ * ambiguity exactly — `public` is both the fail-closed default and a legitimate answer — so
+ * it rides the SAME `applied` counter as a third label rather than a parallel pair, and is
+ * recorded BEFORE the `?? 'public'` narrowing that would erase the distinction.
+ */
+function applyStoreGates(
+  ctx: unknown,
+  entrypoint: StoreScopeEntrypoint
+): { scope: StoreVisibilityScope; floor: ListingAudienceFloor } {
+  const rawScope = (ctx as { _storeScope?: unknown })._storeScope;
+  const rawFloor = (ctx as { _audienceFloor?: unknown })._audienceFloor;
+  recordStoreScopeApplied(
+    rawScope as string | undefined,
+    entrypoint,
+    rawFloor as string | undefined
+  );
+  return { scope: narrowStoreScope(rawScope), floor: applyAudienceFloor(ctx) };
+}
+
+/**
+ * The viewer the store reads use for the viewer-scoped `restrictedAudience` field. Read
+ * from the server-stamped session only — `isModerator` is the same flag
+ * `resolveViewerAudienceFloor` trusts.
+ */
+function listingViewerFromCtx(ctx: {
+  user?: { id: number; isModerator?: boolean | null };
+}): ListingViewer {
+  return { userId: ctx.user?.id ?? null, isModerator: ctx.user?.isModerator === true };
+}
+
+/**
+ * The listing `slug` names, when this request may see its store detail (the detail's own gates);
+ * `null` otherwise, as for a missing app.
+ */
+async function storeVisibleListingRef(
+  ctx: Context,
+  slug: string
+): Promise<{ id: string; slug: string } | null> {
+  const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
+  if (scope === 'none') return null;
+  const { resolveStoreVisibleListingRef } = await import(
+    '~/server/services/blocks/app-listing.service'
+  );
+  return resolveStoreVisibleListingRef(
+    { slug },
+    {
+      redCapable: isRedCapableRequest(ctx),
+      scope,
+      floor,
+      browsingLevel: getRequestBrowsingLevel(ctx),
+    }
+  );
+}
+
+/** Map a `SubListingError` (duck-typed, so the service stays a lazy import) to TRPC. */
+function mapSubListingError(err: unknown): TRPCError {
+  if (err instanceof TRPCError) return err;
+  if (err instanceof Error && err.name === 'SubListingError') {
+    const status = (err as { status?: unknown }).status;
+    // Every 429 the service raises carries its meta (`subListingRateLimited`).
+    if (status === 429) {
+      return rateLimitedTrpcError(
+        rateLimitMetaOfServiceError(err) ?? appRateLimitMeta('apps.store-item-writes', 60),
+        err.message
+      );
+    }
+    const code =
+      status === 403
+        ? 'FORBIDDEN'
+        : status === 404
+        ? 'NOT_FOUND'
+        : status === 409
+        ? 'CONFLICT'
+        : status === 503
+        ? 'SERVICE_UNAVAILABLE'
+        : 'BAD_REQUEST';
+    return new TRPCError({ code, message: err.message, cause: err });
+  }
+  return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Unexpected error', cause: err });
+}
+
+/**
  * Map a thrown off-site SERVICE error to the correct TRPC error for the mod client.
  *
  *   - A `TRPCError` the service already shaped (BAD_REQUEST: assets-incomplete /
@@ -346,8 +479,20 @@ function applyStoreScope(ctx: unknown, entrypoint: StoreScopeEntrypoint): StoreV
  * Replaces the previous blanket `BAD_REQUEST + (err as Error).message`, which both
  * mis-coded typed failures and leaked raw infra messages to moderators.
  */
+/**
+ * After an off-site decision lands, tear down any agent review of that request (connect lane).
+ * Fire-and-forget and never rejects: the decision is the response, the teardown is hygiene.
+ */
+function teardownConnectAgentReviewAfterDecision(publishRequestId: string): Promise<void> {
+  return import('~/server/services/blocks/connect-agent-review.service')
+    .then((m) => m.teardownConnectAgentReview(publishRequestId))
+    .catch(() => undefined);
+}
+
 function mapOffsiteError(err: unknown): TRPCError {
   if (err instanceof TRPCError) return err;
+  if (err instanceof Error && err.name === 'PublishRequestHeldError')
+    return new TRPCError({ code: 'PRECONDITION_FAILED', message: err.message, cause: err });
   if (
     err instanceof Error &&
     (err.name === 'OffsiteRequestError' ||
@@ -358,10 +503,24 @@ function mapOffsiteError(err: unknown): TRPCError {
       // fourth spelling of the same code→TRPCError table, and the shapes that drift
       // between such copies are exactly the ones nobody re-reads (an unmapped code
       // silently becomes BAD_REQUEST).
-      err.name === 'AppModeratorMessageError') &&
+      err.name === 'AppModeratorMessageError' ||
+      // The review reply thread (NOT_FOUND, INVALID_TEXT, BLOCKED_LINK, BLOCKED_CONTENT).
+      err.name === 'AppReviewThreadError') &&
     typeof (err as { code?: unknown }).code === 'string'
   ) {
     const code = (err as { code?: unknown }).code as string;
+    // 🔴 An exhausted quota must NOT fall through to the BAD_REQUEST default.
+    // BAD_REQUEST reads to a caller as "your input was wrong" and carries no
+    // retry semantics, so a mod who hit the hourly ceiling would be told to fix
+    // a message that is fine. TOO_MANY_REQUESTS (with the refusal's meta) is the
+    // honest answer and is what the sibling mod-only limiter
+    // (`blocks.retriggerBuild`) already returns.
+    if (code === 'RATE_LIMITED') {
+      return rateLimitedTrpcError(
+        rateLimitMetaOfServiceError(err) ?? appRateLimitMeta('apps.moderator-messages', 60),
+        err.message
+      );
+    }
     const trpcCode =
       code === 'NOT_FOUND'
         ? 'NOT_FOUND'
@@ -369,13 +528,6 @@ function mapOffsiteError(err: unknown): TRPCError {
         ? 'FORBIDDEN'
         : code === 'ALREADY_REPORTED'
         ? 'CONFLICT'
-        : // 🔴 An exhausted quota must NOT fall through to the BAD_REQUEST default.
-        // BAD_REQUEST reads to a caller as "your input was wrong" and carries no
-        // retry semantics, so a mod who hit the hourly ceiling would be told to fix
-        // a message that is fine. TOO_MANY_REQUESTS is the honest code and is what
-        // the sibling mod-only limiter (`blocks.retriggerBuild`) already returns.
-        code === 'RATE_LIMITED'
-        ? 'TOO_MANY_REQUESTS'
         : // 🔴 MAPPED EXPLICITLY even though it lands on the same TRPC code as the
         // default. The default is a FALLTHROUGH, and this table's own note above warns
         // that an unmapped code silently becomes BAD_REQUEST — so an entry here is the
@@ -397,21 +549,24 @@ function mapOffsiteError(err: unknown): TRPCError {
   });
 }
 
+/**
+ * The reply thread on an app review decision. Every read and write of `app_review_messages` is
+ * behind the `appReviewReplies` flag (the table is applied by hand), checked here before the
+ * service is loaded. Who may read or post is the service's participant check: the request's
+ * developer side, or a moderator; anyone else gets NOT_FOUND.
+ */
+const reviewThreadProcedure = protectedProcedure.use(isFlagProtected('appReviewReplies'));
+const reviewThreadModeratorProcedure = moderatorProcedure.use(isFlagProtected('appReviewReplies'));
+
 export const appListingsRouter = router({
   /**
    * Owner/mod read of a listing's current assets (creator dashboard).
    *
-   * 🔴 DELIBERATELY **NOT** `listingMediaCliScope`, and this is the note that keeps it
-   * that way. It was annotated during the `civitai app doctor` work and the annotation
-   * was then withdrawn as a product decision: its service gate
-   * ({@link loadOwnedListing}) SHORT-CIRCUITS for moderators, so admitting a scoped OAuth
-   * token here would let a third-party app a moderator authorised inherit that
-   * cross-listing reach. `app doctor` does not need it — every datum it wanted is already
-   * on annotated procs (`listMine.problems[]` for the advisory + `hasBlockedAsset` /
-   * `hasPendingScan` / completeness equivalents; `getMyListingForEdit` /
+   * Deliberately NOT `listingMediaCliScope`: `app doctor` does not need it — every datum it
+   * wanted is already on annotated procs (`listMine.problems[]` for the advisory +
+   * `hasBlockedAsset` / `hasPendingScan` / completeness equivalents; `getMyListingForEdit` /
    * `getMyListingForApp` for per-screenshot `{id, imageId, order, caption}`;
-   * `getAssetScanStatuses` for per-image scan state). Re-annotating this proc needs the
-   * mod-bypass question answered first, not a copy of a sibling's `.meta(...)`.
+   * `getAssetScanStatuses` for per-image scan state).
    *
    * `app-listings.router.cli-scope.test.ts` asserts a scoped OAuth token is REFUSED here,
    * so the exclusion is behaviourally pinned rather than left to this comment.
@@ -423,7 +578,7 @@ export const appListingsRouter = router({
       const { getListingAssets } = await import(
         '~/server/services/blocks/app-listing-assets.service'
       );
-      return getListingAssets({ listingId: input.listingId }, ctx.user);
+      return getListingAssets({ listingId: input.listingId }, listingEditorUser(ctx));
     }),
 
   /**
@@ -451,7 +606,8 @@ export const appListingsRouter = router({
    * Poll the scan status of freshly-attached asset images. The listing-media step
    * attaches an in-flight image IMMEDIATELY (the server stores the pending id), then
    * polls THIS to flip a per-asset "Scanning…" badge to "Scanned" / "Blocked". Owner-
-   * scoped in the service (mods read any; a not-owned id is silently omitted).
+   * scoped in the service (a moderator acting as one reads any; a not-owned id is silently
+   * omitted).
    */
   getAssetScanStatuses: protectedProcedure
     .meta(listingMediaCliScope)
@@ -461,13 +617,13 @@ export const appListingsRouter = router({
       const { getAssetScanStatuses } = await import(
         '~/server/services/blocks/app-listing-assets.service'
       );
-      return getAssetScanStatuses(input.imageIds, ctx.user);
+      return getAssetScanStatuses(input.imageIds, listingEditorUser(ctx));
     }),
 
   // -------------------------------------------------------------------------
   // OWNER ASSET MUTATIONS.
   //
-  // 🔴 ALL SIX MAP THROUGH `mapOffsiteError`. Under LAZY shadow-revision minting each
+  // 🔴 ALL SEVEN MAP THROUGH `mapOffsiteError`. Under LAZY shadow-revision minting each
   // of these calls `resolveOwnerAssetEditTarget` → `beginListingRevision`, which
   // throws a typed `OffsiteRequestError` (a plain `Error` subclass, NOT a
   // `TRPCError`) — e.g. `INVALID_REVISION` when a moderator delists the listing
@@ -487,7 +643,7 @@ export const appListingsRouter = router({
         '~/server/services/blocks/app-listing-assets.service'
       );
       try {
-        return await setListingIcon(input, ctx.user);
+        return await setListingIcon(input, listingEditorUser(ctx));
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -502,7 +658,35 @@ export const appListingsRouter = router({
         '~/server/services/blocks/app-listing-assets.service'
       );
       try {
-        return await setListingCover(input, ctx.user);
+        return await setListingCover(input, listingEditorUser(ctx));
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /**
+   * Set or clear the civitai.red-only icon / cover override (`setListingRedMedia`): the same
+   * owner / revision / moderator rules as `setIcon` / `setCover`.
+   *
+   * Called by the author's listing media editor (`ListingAssetStep`'s civitai.red section) and by
+   * the CLI (`civitai app listing set-icon|set-cover --red`, `clear-red`).
+   *
+   * Annotated with `listingMediaCliScope` on the basis that set's header states: it is shape 1
+   * (`loadOwnedListing`, moderator bypass), the same gate as `setIcon` / `setCover`, and unlike the
+   * withdrawn `getAssets` it ADDS something no annotated proc carries — the only write to these
+   * two slots. It returns only the slot, the image id the caller sent and a scan flag; it reads
+   * no override back, so admitting the token discloses no civitai.red media.
+   */
+  setRedMedia: protectedProcedure
+    .meta(listingMediaCliScope)
+    .use(enforceAppBlocksAuthorFlag)
+    .input(setListingRedMediaSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { setListingRedMedia } = await import(
+        '~/server/services/blocks/app-listing-assets.service'
+      );
+      try {
+        return await setListingRedMedia(input, listingEditorUser(ctx));
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -517,7 +701,7 @@ export const appListingsRouter = router({
         '~/server/services/blocks/app-listing-assets.service'
       );
       try {
-        return await addListingScreenshot(input, ctx.user);
+        return await addListingScreenshot(input, listingEditorUser(ctx));
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -532,7 +716,7 @@ export const appListingsRouter = router({
         '~/server/services/blocks/app-listing-assets.service'
       );
       try {
-        return await reorderListingScreenshots(input, ctx.user);
+        return await reorderListingScreenshots(input, listingEditorUser(ctx));
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -554,7 +738,7 @@ export const appListingsRouter = router({
         '~/server/services/blocks/app-listing-assets.service'
       );
       try {
-        return await updateListingScreenshotCaption(input, ctx.user);
+        return await updateListingScreenshotCaption(input, listingEditorUser(ctx));
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -574,7 +758,7 @@ export const appListingsRouter = router({
         '~/server/services/blocks/app-listing-assets.service'
       );
       try {
-        return await removeListingScreenshot(input, ctx.user);
+        return await removeListingScreenshot(input, listingEditorUser(ctx));
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -620,15 +804,13 @@ export const appListingsRouter = router({
    */
   submitExternalListing: appDeveloperProcedure
     .use(
-      rateLimit({
+      rateLimit(
         // A row-creating write reachable by non-mod dev-testers — heavier than
         // the store reads, so a conservative hourly cap throttles draft-spam /
         // slug-squat. The per-user PENDING cap in the service bounds the standing
         // orphan-draft count; this bounds the submit RATE.
-        limit: 10,
-        period: 3600,
-        errorMessage: 'Too many submissions — slow down.',
-      })
+        usageLimits('apps.listing-submits')
+      )
     )
     .input(submitExternalListingSchema)
     .mutation(async ({ ctx, input }) => {
@@ -642,7 +824,7 @@ export const appListingsRouter = router({
       return submitExternalListing({
         input,
         userId: ctx.user.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
       });
     }),
 
@@ -672,6 +854,7 @@ export const appListingsRouter = router({
           cause: err,
         });
       }
+      void teardownConnectAgentReviewAfterDecision(input.publishRequestId);
       // 🔴 `outcome` is NOT decoration. `'removed'` means this withdraw closed the review
       // of a formerly-LIVE listing, which leaves it delisted and only a moderator can put
       // it back; `'deleted'` merely discarded a draft. The UI must be able to say which,
@@ -735,16 +918,21 @@ export const appListingsRouter = router({
    */
   updateListing: appDeveloperProcedure
     .meta(listingMediaCliScope)
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many edits — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateListingSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      // FORK OPT-IN — turning it ON is behind the `app-blocks-fork` rollout flag (fail-closed),
+      // CLI token included. Turning it OFF never is: an author who opted in while the flag was on
+      // must still be able to withdraw consent after a rollback. Evaluated only when the patch
+      // turns it on, so no other edit pays for a flag eval. Ownership is still the service's gate
+      // (`loadOwnedEditableListing`: owner or accepted collaborator).
+      if (input.patch.forkable === true) {
+        const { isAppBlocksForkEnabled } = await import('~/server/services/app-blocks-flag');
+        if (!(await isAppBlocksForkEnabled({ user: ctx.user }))) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: FORK_SETTING_DISABLED_MESSAGE });
+        }
+      }
       const { updateListing } = await import('~/server/services/blocks/offsite-listing.service');
       try {
         return await updateListing({
@@ -753,7 +941,7 @@ export const appListingsRouter = router({
           userId: ctx.user.id,
           // Mirror the mod-only client search: a mod editing a listing that links a
           // foreign OAuth client isn't blocked by the owner re-assertion.
-          isModerator: ctx.user.isModerator,
+          isModerator: actsAsModerator(ctx),
         });
       } catch (err) {
         throw mapOffsiteError(err);
@@ -785,7 +973,12 @@ export const appListingsRouter = router({
         '~/server/services/blocks/offsite-listing.service'
       );
       try {
-        return await getMyListingForEdit({ listingId: input.listingId, userId: ctx.user.id });
+        return await getMyListingForEdit({
+          listingId: input.listingId,
+          userId: ctx.user.id,
+          isModerator: actsAsModerator(ctx),
+          readOnly: input.readOnly,
+        });
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -805,7 +998,7 @@ export const appListingsRouter = router({
    * 403 for the same token, so `civitai app doctor --fix` could repair an approved app's
    * media but not its tagline.
    *
-   *   (a) Same `loadOwnedEditableListing` owner/seat gate, no moderator override.
+   *   (a) Same `loadOwnedEditableListing` owner/seat gate (plus a session-backed moderator).
    *   (b) Same `buildListingPatchData` write surface — author-owned scalars only.
    *   (c) Strictly TIGHTER on the revision model than `updateListing`: it REFUSES a
    *       top-level listing (`revisionOfId == null` → INVALID_REVISION) and refuses a
@@ -814,13 +1007,7 @@ export const appListingsRouter = router({
    */
   updateRevisionDraft: appDeveloperProcedure
     .meta(listingMediaCliScope)
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many edits — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateRevisionDraftSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -833,7 +1020,7 @@ export const appListingsRouter = router({
           patch: input.patch,
           userId: ctx.user.id,
           // Mirror the mod-only client search (same rationale as `updateListing`).
-          isModerator: ctx.user.isModerator,
+          isModerator: actsAsModerator(ctx),
         });
       } catch (err) {
         throw mapOffsiteError(err);
@@ -866,7 +1053,7 @@ export const appListingsRouter = router({
   getMyListingForApp: appDeveloperProcedure
     .meta(listingMediaCliScope)
     .use(
-      rateLimit({
+      rateLimit(
         // A READ limit, shaped like this router's other reads (`getAppDetail`,
         // `listAvailable`, `listReviews` are all 60/60) rather than like the hourly
         // write caps — it must not interrupt authoring. The media editor invalidates
@@ -874,10 +1061,8 @@ export const appListingsRouter = router({
         // (a screenshot batch + icon + cover + reorders) is well under a refetch a
         // second; the CLI calls it once per `app listing`. 60/60 clears both with
         // room, while turning an unbounded enumeration into a metered one.
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many listing lookups — slow down.',
-      })
+        usageLimits('apps.listing-lookups')
+      )
     )
     .input(getMyListingForAppSchema)
     .query(async ({ ctx, input }) => {
@@ -890,6 +1075,7 @@ export const appListingsRouter = router({
           appBlockId: input.appBlockId,
           slug: input.slug,
           userId: ctx.user.id,
+          isModerator: actsAsModerator(ctx),
         });
       } catch (err) {
         throw mapOffsiteError(err);
@@ -912,7 +1098,11 @@ export const appListingsRouter = router({
         '~/server/services/blocks/offsite-listing.service'
       );
       try {
-        return await beginListingRevision({ listingId: input.listingId, userId: ctx.user.id });
+        return await beginListingRevision({
+          listingId: input.listingId,
+          userId: ctx.user.id,
+          isModerator: actsAsModerator(ctx),
+        });
       } catch (err) {
         throw mapOffsiteError(err);
       }
@@ -927,13 +1117,7 @@ export const appListingsRouter = router({
    */
   submitListingRevision: appDeveloperProcedure
     .meta(listingMediaCliScope)
-    .use(
-      rateLimit({
-        limit: 20,
-        period: 3600,
-        errorMessage: 'Too many revision submissions — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.listing-revision-submits')))
     .input(submitListingRevisionSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -944,6 +1128,7 @@ export const appListingsRouter = router({
         return await submitListingRevision({
           shadowId: input.shadowId,
           userId: ctx.user.id,
+          isModerator: actsAsModerator(ctx),
           changelog: input.changelog,
         });
       } catch (err) {
@@ -960,13 +1145,7 @@ export const appListingsRouter = router({
    */
   persistAssetImage: appDeveloperProcedure
     .meta(listingMediaCliScope)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 3600,
-        errorMessage: 'Too many image uploads — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.image-uploads')))
     .input(persistListingAssetImageSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -987,13 +1166,7 @@ export const appListingsRouter = router({
    * (~30/hr) — it triggers an outbound fetch per call.
    */
   fetchListingMetaFromUrl: appDeveloperProcedure
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many preview lookups — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.listing-previews')))
     .input(fetchListingMetaSchema)
     .query(async ({ input }) => {
       const { fetchListingMeta } = await import('~/server/services/blocks/listing-meta.service');
@@ -1011,13 +1184,7 @@ export const appListingsRouter = router({
    * CF upload per call). Ownership is bound to the caller.
    */
   ingestAssetFromUrl: appDeveloperProcedure
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many image imports — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.image-imports')))
     .input(ingestListingAssetFromUrlSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -1038,13 +1205,7 @@ export const appListingsRouter = router({
    */
   ingestAssetFromDataUri: appDeveloperProcedure
     .meta(listingMediaCliScope)
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many image imports — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.image-imports')))
     .input(ingestListingAssetFromDataUriSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -1052,6 +1213,36 @@ export const appListingsRouter = router({
         '~/server/services/blocks/listing-meta.service'
       );
       return ingestListingAssetFromDataUri({ input, userId: ctx.user.id });
+    }),
+
+  getDeveloperTermsStatus: appDeveloperProcedure.query(async ({ ctx }) => {
+    const { getAppDeveloperTermsStatus } = await import(
+      '~/server/services/blocks/app-developer-terms.service'
+    );
+    return getAppDeveloperTermsStatus(ctx.user.id);
+  }),
+
+  getDeveloperRateCard: appDeveloperProcedure.query(async ({ ctx }) => {
+    if (!ctx.features?.appDeveloperRateCard) throw new TRPCError({ code: 'NOT_FOUND' });
+    const { getDeveloperRateCard } = await import(
+      '~/server/services/blocks/app-developer-terms.service'
+    );
+    return getDeveloperRateCard();
+  }),
+
+  acceptDeveloperTerms: appDeveloperProcedure
+    .input(z.object({ version: z.string().min(1).max(32) }))
+    .mutation(async ({ ctx, input }) => {
+      if (input.version !== APP_DEVELOPER_TERMS_VERSION) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The App Developer Terms changed. Reload the page and accept the new version.',
+        });
+      }
+      const { acceptAppDeveloperTerms } = await import(
+        '~/server/services/blocks/app-developer-terms.service'
+      );
+      return acceptAppDeveloperTerms({ userId: ctx.user.id, version: input.version });
     }),
 
   /** AUTHOR: the caller's OWN off-site submissions (my-submissions page, PR-c). */
@@ -1082,7 +1273,7 @@ export const appListingsRouter = router({
    * seat-only caller who owns nothing. Same gate the collaborator router composes.
    *
    * CLI-reachable (`listingMediaCliScope`): THE read behind `civitai app doctor`. It is
-   * the only surface carrying `problems[]` (the 8-code completeness advisory) plus
+   * the only surface carrying `problems[]` (the listing-problems advisory) plus
    * `lastModerationAction`, so without the meta the CLI's OAuth token 403s on the one
    * proc that can tell an author what is wrong with their listing. The set it returns is
    * resolved from ownership ∪ accepted seats in the service; the meta admits a credential,
@@ -1092,6 +1283,20 @@ export const appListingsRouter = router({
     if (!ctx.user) return [];
     const { listMyAppListings } = await import('~/server/services/blocks/app-access.service');
     return listMyAppListings({ userId: ctx.user.id });
+  }),
+
+  /**
+   * OWNER: each of the caller's on-platform apps' document-store usage (production namespace)
+   * against the per-app limits — the card on the `/apps/build` workbench. Owned apps only;
+   * a collaborator seat does not reach it (see the service header). `{ status: 'disabled' }`
+   * when document storage is off, so the client never shows a zero it did not measure.
+   */
+  getMyDocStoreUsage: appDeveloperProcedure.query(async ({ ctx }) => {
+    if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+    const { getMyDocStoreUsage } = await import(
+      '~/server/services/apps/doc-store-owner-usage.service'
+    );
+    return getMyDocStoreUsage(ctx.user.id);
   }),
 
   /**
@@ -1112,6 +1317,98 @@ export const appListingsRouter = router({
       return getAppListingAuthoringContext({
         appListingId: input.appListingId,
         userId: ctx.user.id,
+        isModerator: actsAsModerator(ctx),
+      });
+    }),
+
+  /**
+   * OWNER (or moderator): whether the on-site app's source is published as its source view and
+   * linked as its Source, for the listing editor's Source panel (`app-source-publish.service`).
+   */
+  getSourcePublishState: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .query(async ({ ctx, input }) => {
+      const { getAppSourcePublishState } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return getAppSourcePublishState({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * Publish the on-site app's source as a read-only source view linked as the listing's Source
+   * (the OWNER only, after a secret scan of its files), or unpublish it (the owner or a
+   * moderator). Pressed by the user on the listing editor or on App Assistant's confirm card; never
+   * called by the assistant itself.
+   */
+  setSourcePublic: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    // Each refused publish reads every file from the git host again: the listing-change bucket
+    // (publishes and unpublishes per hour) bounds that per user.
+    .use(rateLimit(usageLimits('apps.listing-changes')))
+    .input(setAppSourcePublicSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { publishAppSource, unpublishAppSource } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      const args = {
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      };
+      return input.public
+        ? publishAppSource(args)
+        : unpublishAppSource({ ...args, reason: input.reason ?? null });
+    }),
+
+  /** MODERATOR: lift a source takedown, so the app's owner may publish its source again. */
+  liftSourceTakedown: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { liftSourceTakedown } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return liftSourceTakedown({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * PUBLIC: the published source view of an app (`/apps/source/<slug>`): its file tree and, with
+   * `path`, one file. Readable exactly where the app's store detail is (the same gates,
+   * `resolveStoreVisibleListingRef`); an app with no published source answers NOT_FOUND.
+   */
+  getPublishedSource: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getPublishedSourceSchema)
+    .query(async ({ ctx, input }) => {
+      const { getPublishedSourceView } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return getPublishedSourceView({
+        slug: input.slug,
+        path: input.path,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
+      });
+    }),
+
+  /** PUBLIC: a one-minute download link for the zip of an app's published source. */
+  getPublishedSourceDownload: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.source-downloads')))
+    .input(getPublishedSourceSchema.pick({ slug: true }))
+    .mutation(async ({ ctx, input }) => {
+      const { createSourceZipTicket } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return createSourceZipTicket({
+        slug: input.slug,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
       });
     }),
 
@@ -1143,7 +1440,11 @@ export const appListingsRouter = router({
       const { listListingHistory } = await import(
         '~/server/services/blocks/app-listing-history.service'
       );
-      return listListingHistory({ appListingId: input.appListingId, userId: ctx.user.id });
+      return listListingHistory({
+        appListingId: input.appListingId,
+        userId: ctx.user.id,
+        isModerator: actsAsModerator(ctx),
+      });
     }),
 
   /**
@@ -1239,16 +1540,22 @@ export const appListingsRouter = router({
       const { approveExternalRequest } = await import(
         '~/server/services/blocks/offsite-listing.service'
       );
+      let approved;
       try {
-        return await approveExternalRequest({
+        approved = await approveExternalRequest({
           publishRequestId: input.publishRequestId,
           reviewerUserId: ctx.user.id,
           approvalNotes: input.approvalNotes,
           contentRating: input.contentRating,
+          mediaSplit: input.mediaSplit,
+          holdOverrideReason: input.holdOverrideReason,
+          holdOverrideIds: input.holdOverrideIds,
         });
       } catch (err) {
         throw mapOffsiteError(err);
       }
+      void teardownConnectAgentReviewAfterDecision(input.publishRequestId);
+      return approved;
     }),
 
   /**
@@ -1280,6 +1587,7 @@ export const appListingsRouter = router({
       } catch (err) {
         throw mapOffsiteError(err);
       }
+      void teardownConnectAgentReviewAfterDecision(input.publishRequestId);
       return { ok: true };
     }),
 
@@ -1302,14 +1610,12 @@ export const appListingsRouter = router({
    */
   reportListing: protectedProcedure
     .use(
-      rateLimit({
+      rateLimit(
         // Report-spam guard (mirrors the submit rate-limit idiom). The DB
         // one-open-report-per-(listing,reporter) partial-unique bounds duplicate
         // reports; this bounds the report RATE across listings.
-        limit: 20,
-        period: 3600,
-        errorMessage: 'Too many reports — slow down.',
-      })
+        usageLimits('apps.listing-reports')
+      )
     )
     .input(reportListingSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1404,6 +1710,32 @@ export const appListingsRouter = router({
   }),
 
   /**
+   * MOD retry the offline-access cut of a taken-down connect listing ("Retry cut" on an
+   * `offline-cut-failed` history row). Same boundary as `delistListing`: `moderatorProcedure`
+   * plus the inner `isModerator` recheck, the actor bound to `ctx.user.id`. The service refuses
+   * unless the flag is on, the listing is still taken down, and no other approved listing on the
+   * client declares offline access (`retryConnectOfflineCut`).
+   */
+  retryConnectOfflineCut: moderatorProcedure
+    .input(retryConnectOfflineCutSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user?.isModerator) {
+        throw throwAuthorizationError('Retrying an offline access cut is restricted to moderators');
+      }
+      const { retryConnectOfflineCut } = await import(
+        '~/server/services/blocks/offsite-moderation.service'
+      );
+      try {
+        return await retryConnectOfflineCut({
+          appListingId: input.appListingId,
+          moderatorUserId: ctx.user.id,
+        });
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /**
    * MOD send the app's OWNER a free-text message, delivered as a notification.
    *
    * The only mod action here that changes no listing state — it exists because the
@@ -1441,6 +1773,80 @@ export const appListingsRouter = router({
         throw mapOffsiteError(err);
       }
     }),
+
+  /** REVIEW THREAD: the submission header its developer side sees (no user ids). */
+  getReviewThreadSubject: reviewThreadProcedure
+    .input(reviewThreadSubjectSchema)
+    .query(async ({ ctx, input }) => {
+      const { getReviewThreadSubject } = await import(
+        '~/server/services/blocks/app-review-thread.service'
+      );
+      try {
+        return await getReviewThreadSubject({
+          subjectId: input.subjectId,
+          viewer: { userId: ctx.user.id, isModerator: actsAsModerator(ctx) },
+        });
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /** REVIEW THREAD: the messages, oldest first, for the developer side or a moderator. */
+  listReviewMessages: reviewThreadProcedure
+    .input(reviewThreadSubjectSchema)
+    .query(async ({ ctx, input }) => {
+      const { listReviewMessages } = await import(
+        '~/server/services/blocks/app-review-thread.service'
+      );
+      try {
+        return await listReviewMessages({
+          subjectId: input.subjectId,
+          viewer: { userId: ctx.user.id, isModerator: actsAsModerator(ctx) },
+        });
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /**
+   * REVIEW THREAD: post a message; the other side is notified (`routeReply`). The flag is checked
+   * before the rate limit, so nothing is counted while the feature is off. `rateLimit()` skips
+   * moderators, so it caps developers only; a moderator's reply goes to the developer side of one
+   * request, which is the bound on a moderator.
+   */
+  postReviewMessage: guardedProcedure
+    .use(isFlagProtected('appReviewReplies'))
+    .use(rateLimit(usageLimits('apps.review-replies')))
+    .input(postReviewMessageSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { postReviewMessage } = await import(
+        '~/server/services/blocks/app-review-thread.service'
+      );
+      try {
+        return await postReviewMessage({
+          input,
+          viewer: { userId: ctx.user.id, isModerator: actsAsModerator(ctx) },
+        });
+      } catch (err) {
+        throw mapOffsiteError(err);
+      }
+    }),
+
+  /** MOD: threads whose latest message is a developer's that went to no one (the queue badge). */
+  countRepliesAwaitingQueue: reviewThreadModeratorProcedure.query(async () => {
+    const { countRepliesAwaitingQueue } = await import(
+      '~/server/services/blocks/app-review-thread.service'
+    );
+    return { count: await countRepliesAwaitingQueue() };
+  }),
+
+  /** MOD: threads whose latest message is a developer's, oldest first (the queue's Replies tab). */
+  listRepliesAwaitingModerator: reviewThreadModeratorProcedure.query(async () => {
+    const { listRepliesAwaitingModerator } = await import(
+      '~/server/services/blocks/app-review-thread.service'
+    );
+    return listRepliesAwaitingModerator();
+  }),
 
   /**
    * MOD relist a removed listing (removed → approved), DUAL-KIND — the inverse of
@@ -1647,13 +2053,7 @@ export const appListingsRouter = router({
    * via `mapOffsiteError`.
    */
   unpublishOwnListing: appDeveloperProcedure
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many listing changes — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.listing-changes')))
     .input(unpublishOwnListingSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -1676,13 +2076,7 @@ export const appListingsRouter = router({
    * NOT_TRANSITIONABLE→BAD_REQUEST).
    */
   republishOwnListing: appDeveloperProcedure
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many listing changes — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.listing-changes')))
     .input(republishOwnListingSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -1713,6 +2107,75 @@ export const appListingsRouter = router({
         return await listMyListingModerationEvents({ input, userId: ctx.user.id });
       } catch (err) {
         throw mapOffsiteError(err);
+      }
+    }),
+
+  /**
+   * MOD: store items awaiting review (new items plus staged edits), or the approved / hidden
+   * lists. `moderatorProcedure` is the server half of `isAppReviewer`, the `/apps/review` gate.
+   */
+  listSubListingQueue: moderatorProcedure
+    .input(listSubListingQueueSchema)
+    .query(async ({ input }) => {
+      const { listSubListingQueue } = await import(
+        '~/server/services/blocks/app-sub-listing.service'
+      );
+      try {
+        return await listSubListingQueue(input);
+      } catch (err) {
+        throw mapSubListingError(err);
+      }
+    }),
+
+  /** MOD: the tab-label count — new pending items plus staged edits. 0 while the tables are absent. */
+  countSubListingQueue: moderatorProcedure.query(async () => {
+    const { countSubListingQueue } = await import(
+      '~/server/services/blocks/app-sub-listing.service'
+    );
+    return { count: await countSubListingQueue() };
+  }),
+
+  /**
+   * The signed-in user's own catalog items: what off-site platforms listed under their name
+   * (account settings). Not behind the `app-store-sub-listings` flag, which gates only the store
+   * grid; the platforms sync and moderators review without it.
+   */
+  listMyCatalogSubListings: protectedProcedure.query(async ({ ctx }) => {
+    const { listMyCatalogSubListings } = await import(
+      '~/server/services/blocks/app-sub-listing.service'
+    );
+    try {
+      return await listMyCatalogSubListings(ctx.user.id);
+    } catch (err) {
+      throw mapSubListingError(err);
+    }
+  }),
+
+  /** Withdraw one of the caller's own catalog items. Someone else's item is NOT_FOUND. */
+  withdrawMyCatalogSubListing: protectedProcedure
+    .input(withdrawMyCatalogSubListingSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { withdrawMyCatalogSubListing } = await import(
+        '~/server/services/blocks/app-sub-listing.service'
+      );
+      try {
+        return await withdrawMyCatalogSubListing({ userId: ctx.user.id, id: input.id });
+      } catch (err) {
+        throw mapSubListingError(err);
+      }
+    }),
+
+  /** MOD: approve / hide / restore / approve-edit / reject-edit. Stamps `moderated_by_id`. */
+  moderateSubListing: moderatorProcedure
+    .input(moderateSubListingSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { moderateSubListing } = await import(
+        '~/server/services/blocks/app-sub-listing.service'
+      );
+      try {
+        return await moderateSubListing({ input, moderatorId: ctx.user.id });
+      } catch (err) {
+        throw mapSubListingError(err);
       }
     }),
 
@@ -1753,45 +2216,451 @@ export const appListingsRouter = router({
   /** Unified store listing over BOTH kinds — approved rows, keyset-paginated. */
   listAvailable: publicProcedure
     .use(enforceAppListingsReadFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(listAppListingsSchema)
     .query(async ({ ctx, input }) => {
-      const scope = applyStoreScope(ctx, 'trpc-list');
+      const { scope, floor } = applyStoreGates(ctx, 'trpc-list');
       if (scope === 'none') {
         return { items: [], nextCursor: undefined };
       }
-      const { listAvailableListings } = await import(
+      const { DB_READS, listStoreGrid, storeGridRequest } = await import(
+        '~/server/services/blocks/app-index-search.service'
+      );
+      // A failure to load the read-model module leaves the page on the database.
+      const readModel = await import(
+        '~/server/services/blocks/app-listings-read-model-shadow.service'
+      ).catch(() => null);
+      // The sub-listing opt-in and the index switch meet the viewer's flags there.
+      const [opts, routing] = storeGridRequest(input, {
+        features: ctx.features,
+        redCapable: isRedCapableRequest(ctx),
+        scope,
+        floor,
+        viewer: listingViewerFromCtx(ctx),
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+      });
+      // Behind `app-listings-read-model`. At `serve`, a page the index does not search is read from
+      // the listings read model when it can answer this viewer, else from the database. At
+      // `shadow`, the page the database served is asked of the read model, with the same options,
+      // off the response path (never awaited, never throws into the request).
+      // The mode is resolved once, so serving and shadowing cannot see two different answers.
+      const mode = readModel?.listingReadModelMode('grid');
+      const page = await listStoreGrid(
+        input,
+        opts,
+        routing,
+        readModel
+          ? {
+              ...DB_READS,
+              gridPage: (i, o) =>
+                readModel.serveListingPage(
+                  'grid',
+                  i,
+                  o,
+                  () => DB_READS.listAvailableListings(i, o),
+                  mode
+                ),
+            }
+          : DB_READS
+      );
+      readModel?.shadowListingPage('grid', input, opts, page, mode);
+      return page;
+    }),
+
+  /**
+   * The CALLER's apps for the `/apps` "My apps" home — full-page apps they have granted,
+   * bought into or recently used, and off-site apps they have consented to. Derived from
+   * existing rows only; see `my-apps.logic.ts` for the membership rules.
+   *
+   * 🔴 NO INPUT, ON PURPOSE: the user is `ctx.user.id` and nothing else. Same store gates as
+   * `listAvailable` (scope + audience floor, so a listing appears only if this viewer could
+   * open it in the store), but a dark scope REJECTS rather than returning an empty list: this
+   * is a signed-in surface behind the same flag as the page, not an anon-capable grid.
+   *
+   * Returns the derived `apps`, the viewer's "Remove from My apps" `hidden` map (slug → ISO
+   * time), `removedCount` and `removedSlugsByListingId` (listing id → slug of each row a hide
+   * dropped). Hidden apps are filtered out BEFORE the row cap, so they do not take slots. The
+   * rule and why the dropped-row map exists: `my-apps-hidden.ts`.
+   */
+  listMyApps: protectedProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .query(async ({ ctx }) => {
+      const { scope, floor } = applyStoreGates(ctx, 'trpc-my-apps');
+      if (scope === 'none') {
+        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Apps are not enabled' });
+      }
+      const { listMyApps } = await import('~/server/services/blocks/my-apps.service');
+      return listMyApps({
+        userId: ctx.user.id,
+        scope,
+        floor,
+        redCapable: isRedCapableRequest(ctx),
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+        canOpenPage: !!ctx.features?.appBlocksPages,
+      });
+    }),
+
+  /**
+   * "Remove from My apps": hide one app (by listing slug) from the CALLER's `/apps` home
+   * until they use it again. Writes only `User.settings.hiddenApps[slug]`, atomically (see
+   * `my-apps-hidden.service.ts`). Idempotent: repeating it leaves the app hidden, with the
+   * hide time moved to now. No input names a user — it is always `ctx.user.id`.
+   */
+  hideMyApp: protectedProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.hidden-apps')))
+    .input(myAppsHideInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      // The same dark-store refusal as `listMyApps`, read straight off the gate's ctx: not
+      // through `applyStoreGates`, whose scope metric counts store READS.
+      if (narrowStoreScope((ctx as { _storeScope?: unknown })._storeScope) === 'none') {
+        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Apps are not enabled' });
+      }
+      const { hideMyApp } = await import('~/server/services/blocks/my-apps-hidden.service');
+      return hideMyApp({ userId: ctx.user.id, slug: input.slug });
+    }),
+
+  /**
+   * The Undo of `hideMyApp`: drop the caller's hide for one slug. Idempotent — unhiding an
+   * app that is not hidden is a no-op success.
+   */
+  unhideMyApp: protectedProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.hidden-apps')))
+    .input(myAppsHideInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      // The same dark-store refusal as `listMyApps`, read straight off the gate's ctx: not
+      // through `applyStoreGates`, whose scope metric counts store READS.
+      if (narrowStoreScope((ctx as { _storeScope?: unknown })._storeScope) === 'none') {
+        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Apps are not enabled' });
+      }
+      const { unhideMyApp } = await import('~/server/services/blocks/my-apps-hidden.service');
+      return unhideMyApp({ userId: ctx.user.id, slug: input.slug });
+    }),
+
+  /**
+   * OWNER/EDITOR: set the per-listing VISIBILITY LEVEL on a listing they hold a role on.
+   *
+   * `appDeveloperProcedure` is the same gate `updateListing` uses, and like that proc the
+   * ROLE proof happens in the service (`resolveListingAccess`), not here — the router only
+   * establishes that the caller is an authenticated app developer. D1's status gate is in
+   * the service too, because the role resolver is deliberately not status-aware.
+   *
+   * Rate-limited on the same budget as `updateListing`: this is an authored edit, and a
+   * level change busts the store catalog cache, so it is not free to repeat.
+   *
+   * ✅ THE MODERATOR COUNTERPART HAS LANDED — `setListingVisibilityAsModerator`, 44 lines
+   * below. ⚠️ This paragraph said "DEFERRED, NOT DROPPED" and outlived the proc arriving; it
+   * is the kind of claim a maintainer asks ("can a moderator set a level?") and gets a
+   * confident wrong NO from. What still holds: it is a SEPARATE proc rather than a mod bypass
+   * here, with a required audited reason and its event in the same transaction as the write.
+   * It does oblige a human to hand-apply a DDL — the action-CHECK widen
+   * `20261004120000_app_listing_mod_action_set_visibility`.
+   *
+   * ⚠️ WHAT SHIPPING WITHOUT THAT DDL COSTS, CORRECTED: the mod proc REFUSES CLEANLY — it
+   * 500s and writes nothing. This sentence read "shipping without that is exactly how the
+   * first live use changed a level and then 23514'd with no audit row", which is a true
+   * account of the PRE-round-1 code (two separate round trips) and a wrong prediction about
+   * this one: the level write and its event now share one interactive transaction, so the
+   * 23514 rolls the level back with it. Left-as-history is not enough here, because the
+   * sentence was framed as a consequence of shipping — and the wrong version inverts the
+   * remediation, sending a maintainer to reconcile orphaned level changes that cannot exist.
+   */
+  setListingVisibility: appDeveloperProcedure
+    .use(rateLimit(usageLimits('apps.listing-visibility-changes')))
+    .input(setListingVisibilitySchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      const { setListingVisibilityAsOwner } = await import(
+        '~/server/services/blocks/app-listing-visibility-write.service'
+      );
+      return setListingVisibilityAsOwner({
+        appListingId: input.listingId,
+        visibility: input.visibility,
+        userId: ctx.user.id,
+      });
+    }),
+
+  /**
+   * MOD: set the per-listing VISIBILITY LEVEL on ANY listing — D2's moderator half, which
+   * the backend PR deferred to this one.
+   *
+   * 🔴 A SEPARATE PROC RATHER THAN A MOD BYPASS IN `setListingVisibility`, and the write
+   * service's header says why: admitting a moderator to the owner path would be an
+   * unaudited write on someone else's listing. This one takes a REQUIRED `reason` and
+   * lands a `set-visibility` moderation event in the SAME interactive transaction as the
+   * level write, so a moderator cannot change a stranger's discoverability without leaving
+   * a row the OWNER can read in their own listing history. 🔴 The ATOMICITY is what carries
+   * that, not the write order — the shipped two-round-trip version wrote the event second
+   * and a rejected insert left a committed level change with no audit row.
+   *
+   * 🔴 `moderatorProcedure` IS THE GATE, AND THE SERVICE DOES NOT RE-CHECK IT. That matches
+   * every other mod proc in this file (`delistListing`, `relistListing`, `claimListing`,
+   * `purgeListing`): the router owns the role test, the service owns the lifecycle rules.
+   * The acting moderator is bound to `ctx.user.id` and is never supplied by the client.
+   *
+   * 🔴 THE REVIEW CEILING AND D1 STILL BIND. `applyVisibility` enforces both for every
+   * caller, so a moderator cannot make a `draft` public (they approve it instead) and
+   * cannot set a level on a `removed`/`rejected` listing. Moderator-ness buys the right to
+   * act on someone else's listing, not the right to skip the lifecycle.
+   *
+   * NOT rate-limited, matching its mod siblings — a moderator acting through the queue is
+   * not the abuse shape the owner path's 30/hour budget exists for.
+   */
+  setListingVisibilityAsModerator: moderatorProcedure
+    .input(setListingVisibilityAsModeratorSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      const { setListingVisibilityAsModerator } = await import(
+        '~/server/services/blocks/app-listing-visibility-write.service'
+      );
+      return setListingVisibilityAsModerator({
+        appListingId: input.appListingId,
+        visibility: input.visibility,
+        reason: input.reason,
+        moderatorUserId: ctx.user.id,
+      });
+    }),
+
+  /** MOD mark / unmark a listing Official. A listing's owner has no path to this flag. */
+  setListingOfficial: moderatorProcedure
+    .input(setListingOfficialSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user?.isModerator) {
+        throw throwAuthorizationError('Marking apps as Official is restricted to civitai team');
+      }
+      const { setListingOfficialAsModerator } = await import(
+        '~/server/services/blocks/app-listing-official.service'
+      );
+      return setListingOfficialAsModerator({
+        appListingId: input.appListingId,
+        isOfficial: input.isOfficial,
+        moderatorUserId: ctx.user.id,
+      });
+    }),
+
+  /**
+   * A developer's store track record for the listing page ("4 apps · 12 reviews"): their
+   * listings this viewer could find in the store, and the counted reviews on those. Same
+   * store gates as `listAvailable` (scope + audience floor + host + browsing level); a dark
+   * scope answers `null` without reading. Public data only — a count over store-visible rows.
+   */
+  getDeveloperTrackRecord: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getDeveloperTrackRecordSchema)
+    .query(async ({ ctx, input }): Promise<DeveloperTrackRecord | null> => {
+      const { scope, floor } = applyStoreGates(ctx, 'trpc-track-record');
+      if (scope === 'none') return null;
+      const { getDeveloperTrackRecord } = await import(
+        '~/server/services/blocks/app-listing-track-record.service'
+      );
+      return getDeveloperTrackRecord({
+        userId: input.userId,
+        scope,
+        floor,
+        redCapable: isRedCapableRequest(ctx),
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+      });
+    }),
+
+  /**
+   * The PUBLISHED forks of one listing — "N forks" and a paged list on its store page.
+   *
+   * Behind the `app-blocks-fork` rollout flag: off (or absent, or Flipt down) → `null`, and the
+   * page renders no fork section. Same read gates as `getAppDetail`, applied twice: the PARENT
+   * must be a listing this viewer could open (`getStoreVisibleListingSummary` → else `null`, so
+   * this cannot probe a hidden listing), and each FORK is counted and listed only when this viewer
+   * could find it in the store (`listListingForks`). "Forked from …" attribution is NOT here — it
+   * rides `getAppDetail` and is not behind the flag.
+   */
+  listForks: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(listListingForksSchema)
+    .query(async ({ ctx, input }): Promise<ListingForksPage | null> => {
+      const { isAppBlocksForkEnabled } = await import('~/server/services/app-blocks-flag');
+      if (!(await isAppBlocksForkEnabled({ user: ctx.user }))) return null;
+      const { scope, floor } = applyStoreGates(ctx, 'trpc-forks');
+      if (scope === 'none') return null;
+      const redCapable = isRedCapableRequest(ctx);
+      // An R/X parent or fork is visible only to a viewer whose browsing level includes it.
+      const viewerBrowsingLevel = getRequestBrowsingLevel(ctx);
+      const { getStoreVisibleListingSummary } = await import(
         '~/server/services/blocks/app-listing.service'
       );
-      return listAvailableListings(input, { redCapable: isRedCapableRequest(ctx), scope });
+      const parent = await getStoreVisibleListingSummary(
+        { id: input.listingId },
+        { redCapable, scope, floor, viewerBrowsingLevel }
+      );
+      if (!parent) return null;
+      const [{ listListingForks }, { dbRead }] = await Promise.all([
+        import('~/server/services/blocks/app-listing-forks.service'),
+        import('~/server/db/client'),
+      ]);
+      return listListingForks(dbRead, {
+        parentListingId: parent.id,
+        cursor: input.cursor ?? null,
+        limit: input.limit,
+        scope,
+        floor,
+        redCapable,
+        viewerBrowsingLevel,
+      });
+    }),
+
+  /**
+   * FORK — start a fork of a listing for the caller: picks the fork's slug, records the server-side
+   * fork session (the ONLY source of the fork's provenance) and returns the seed the App Assistant
+   * page hands to the sandbox service. Every gate lives in `startAppFork` (App Assistant access,
+   * the `app-blocks-fork` flag, a publicly visible and forkable parent with an approved commit,
+   * the per-user rate limit); the store scope comes from the same middleware every store read uses.
+   */
+  startFork: protectedProcedure
+    .use(enforceAppListingsReadFlag)
+    .input(startForkSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { scope } = applyStoreGates(ctx, 'trpc-fork-start');
+      const { startAppFork } = await import('~/server/services/blocks/app-fork-start.service');
+      return startAppFork({
+        user: ctx.user,
+        listingId: input.listingId,
+        scope,
+        redCapable: isRedCapableRequest(ctx),
+        // Any signed-in viewer may fork a publicly visible listing, so "visible" includes their
+        // own browsing level for an R/X parent.
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+        req: ctx.req,
+      });
+    }),
+
+  /**
+   * FORK — the caller's own fork session by slug, for the App Assistant page (`?fork=<slug>`).
+   * `null` for a slug that is not the caller's, missing or expired; `seed: null` once the seed URL
+   * has expired. Behind the same rollout flag as `startFork`.
+   */
+  getForkSession: protectedProcedure.input(getForkSessionSchema).query(async ({ ctx, input }) => {
+    const { isAppBlocksForkEnabled } = await import('~/server/services/app-blocks-flag');
+    if (!(await isAppBlocksForkEnabled({ user: ctx.user }))) return null;
+    const { getForkSessionForUser } = await import(
+      '~/server/services/blocks/app-fork-start.service'
+    );
+    return getForkSessionForUser({ userId: ctx.user.id, forkSlug: input.forkSlug });
+  }),
+
+  /**
+   * WORK ON THIS APP — the version the caller would open in App Assistant with "Work on this app"
+   * (`resolveWorkTarget`): the team's newest submit, for the owner and accepted editors only.
+   * `null` for anyone else (identical to a missing listing), with the `app-blocks-work-on-app`
+   * flag off, or when App Assistant refuses the caller.
+   */
+  getWorkTarget: protectedProcedure.input(getWorkTargetSchema).query(async ({ ctx, input }) => {
+    const { isAppBlocksWorkEnabled } = await import('~/server/services/app-blocks-flag');
+    if (!(await isAppBlocksWorkEnabled({ user: ctx.user }))) return null;
+    const { getAppAssistantRefusal } = await import(
+      '~/server/services/app-assistant/app-assistant.service'
+    );
+    if (await getAppAssistantRefusal({ user: ctx.user, req: ctx.req })) return null;
+    const [{ resolveWorkTarget }, { dbRead }] = await Promise.all([
+      import('~/server/services/blocks/app-work-target.service'),
+      import('~/server/db/client'),
+    ]);
+    return resolveWorkTarget(dbRead, { ...toWorkListingRef(input), userId: ctx.user.id });
+  }),
+
+  /**
+   * WORK ON THIS APP — build and stage the seed App Assistant creates the caller's workspace copy
+   * of the app from (`startAppWork`). Every gate lives there: App Assistant access, the
+   * `app-blocks-work-on-app` flag, the team check (NOT_FOUND for anyone else), the per-user rate
+   * limit. Writes nothing.
+   */
+  startWork: protectedProcedure.input(workListingRefSchema).mutation(async ({ ctx, input }) => {
+    const { startAppWork } = await import('~/server/services/blocks/app-work-start.service');
+    return startAppWork({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
+  }),
+
+  /**
+   * WORK ON THIS APP — the source fingerprint of the version the caller would load, for the App
+   * Assistant page's drift check on a `?work=` arrival (`getWorkFingerprint`). `null` for anyone
+   * `getWorkTarget` answers `null`.
+   */
+  getWorkFingerprint: protectedProcedure
+    .use(rateLimit(usageLimits('apps.work-fingerprints')))
+    .input(workListingRefSchema)
+    .query(async ({ ctx, input }) => {
+      const { getWorkFingerprint } = await import(
+        '~/server/services/blocks/app-work-start.service'
+      );
+      return getWorkFingerprint({ user: ctx.user, listing: toWorkListingRef(input), req: ctx.req });
     }),
 
   /** Per-listing public detail, by EXACTLY ONE of slug or id (approved only). */
   getAppDetail: publicProcedure
     .use(enforceAppListingsReadFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many marketplace requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
     .input(getAppListingDetailSchema)
     .query(async ({ ctx, input }) => {
-      const scope = applyStoreScope(ctx, 'trpc-detail');
+      const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
       if (scope === 'none') {
         throw throwNotFoundError('Listing not found');
       }
       const { getListingDetail } = await import('~/server/services/blocks/app-listing.service');
-      const detail = await getListingDetail(input, { redCapable: isRedCapableRequest(ctx), scope });
+      const detail = await getListingDetail(input, {
+        redCapable: isRedCapableRequest(ctx),
+        scope,
+        floor,
+        viewer: listingViewerFromCtx(ctx),
+        // For the per-image media gate on a red-capable host (the list read passes the same).
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+      });
       if (!detail) throw throwNotFoundError('Listing not found');
       return detail;
+    }),
+
+  /**
+   * Why `getAppDetail` 404'd, when the ONLY reason is the viewer's browsing level: an R/X app
+   * whose rating their level leaves out. Returns `{ contentRating }` (nothing else of the app) so
+   * the detail page can show a hidden state that explains it; `null` otherwise, and the page
+   * shows its ordinary NotFound. Same gates and rate limit as `getAppDetail`.
+   */
+  getAppHiddenState: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getAppListingDetailSchema)
+    .query(async ({ ctx, input }) => {
+      const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
+      if (scope === 'none') return null;
+      const { getListingHiddenByBrowsingLevel } = await import(
+        '~/server/services/blocks/app-listing.service'
+      );
+      return getListingHiddenByBrowsingLevel(input, {
+        redCapable: isRedCapableRequest(ctx),
+        scope,
+        floor,
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+      });
+    }),
+
+  getAppCard: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getAppListingDetailSchema)
+    .query(async ({ ctx, input }) => {
+      const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
+      if (scope === 'none') {
+        throw throwNotFoundError('Listing not found');
+      }
+      const { getListingCard } = await import('~/server/services/blocks/app-listing.service');
+      const card = await getListingCard(input, {
+        redCapable: isRedCapableRequest(ctx),
+        scope,
+        floor,
+        viewer: listingViewerFromCtx(ctx),
+        viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+      });
+      if (!card) throw throwNotFoundError('Listing not found');
+      return card;
     }),
 
   // -------------------------------------------------------------------------
@@ -1834,13 +2703,7 @@ export const appListingsRouter = router({
    */
   upsertReview: protectedProcedure
     .use(enforceAppListingsWriteFlag)
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 60,
-        errorMessage: 'Too many review submissions — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.review-submits')))
     .input(upsertAppListingReviewSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
@@ -1873,13 +2736,7 @@ export const appListingsRouter = router({
   /** PUBLIC: keyset-paginated reviews for a listing (newest-first, mod-filtered). */
   listReviews: publicProcedure
     .use(enforceAppListingsReadFlag)
-    .use(
-      rateLimit({
-        limit: 60,
-        period: 60,
-        errorMessage: 'Too many review requests — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.review-reads')))
     .input(listAppListingReviewsSchema)
     .query(async ({ ctx, input }) => {
       const scope = applyStoreScope(ctx, 'trpc-reviews');

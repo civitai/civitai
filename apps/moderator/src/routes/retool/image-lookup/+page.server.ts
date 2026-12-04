@@ -1,7 +1,9 @@
 import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
-import { canAccess } from '$lib/server/access';
+import { denied } from '$lib/server/access';
+import { holdsCsamReview } from '$lib/server/held-media';
+import { withheldRefusal } from '$lib/server/retracted-media';
 import { setImageFlag } from '$lib/server/user-actions.service';
 import { lookupQuerySchema, parseForm, parseQuery } from '$lib/server/query';
 import {
@@ -25,9 +27,10 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   // `asId`, not `Number`: `Post.id` is a Postgres integer, so an over-long id ERRORS the comparison
   // rather than missing it, and an uncaught throw in `load` renders a 500 instead of "no post matches".
   const postId = /^\d+$/.test(postParam) ? asId(postParam) : resolvePostId(q);
+  const csamReview = holdsCsamReview(locals.user);
 
   if (postId) {
-    const post = await getPostLookup(postId);
+    const post = await getPostLookup(postId, { csamReview });
     return {
       // NOT the post id. `LookupSearch` replaces the whole query string on submit, so echoing it here
       // meant pressing Search turned `?post=123` into `?q=123` — which resolves as an IMAGE id and
@@ -38,7 +41,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
       postId,
       deletedImageId: null,
       notFound: false,
-      canAct: canAccess(locals.user, '/users'),
+      canAct: !!locals.grants['image.moderate'],
     };
   }
 
@@ -54,7 +57,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
     };
 
   const imageId = await resolveImageId(q);
-  const result = imageId ? await getImageLookup(imageId) : null;
+  const result = imageId ? await getImageLookup(imageId, { csamReview }) : null;
 
   // A ToS deletion removes the Image row but leaves the ClickHouse lifecycle log — which is the record of
   // WHY it was removed, and the thing a moderator is looking for when an id no longer resolves.
@@ -81,7 +84,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
     postId: null,
     deletedImageId,
     notFound: !result && !deletedImageId,
-    canAct: canAccess(locals.user, '/users'),
+    canAct: !!locals.grants['image.moderate'],
   };
 };
 
@@ -89,12 +92,12 @@ export const actions: Actions = {
   // Retool's Toggle Minor / Toggle Poi. Same endpoint Bulk Image Manager uses, so the flag write has
   // one implementation and one audit trail; Retool could only ever turn them ON.
   //
-  // Gated on `/users` to match Bulk Image Manager and User Reports, which make the same call: reaching a
-  // lookup page is an investigation permission, setting a flag is not. Gated on this page's own path it
+  // Gated on the `image.moderate` action grant, as Bulk Image Manager and the report queues are for the
+  // same call: reaching a lookup page is an investigation permission, setting a flag is not. Gated on this page's own path it
   // was no gate at all — `hooks.server.ts` has already checked that — so an Image Lookup grant alone
   // conferred a write the other two pages withhold.
   setFlag: async ({ request, locals }) => {
-    if (!canAccess(locals.user, '/users')) return fail(400, { error: 'Not permitted.' });
+    if (!locals.grants['image.moderate']) return fail(403, { error: denied('image.moderate') });
     const input = parseForm(
       z.object({
         imageId: z.coerce.number().int().positive(),
@@ -103,11 +106,14 @@ export const actions: Actions = {
       await request.formData()
     );
     if (typeof input === 'string') return fail(400, { error: input });
+    const withheld = await withheldRefusal(locals.user, [input.imageId]);
+    if (withheld) return fail(403, { error: withheld });
 
     const result = await setImageFlag({
       ...splitImageFlagValue(input.flagValue),
       imageIds: [input.imageId],
       moderatorId: locals.user.id,
+      csamReview: holdsCsamReview(locals.user),
     });
     if (!result.ok) return fail(400, { error: result.error });
     return { success: true };

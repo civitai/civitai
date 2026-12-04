@@ -6,8 +6,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  * `ListingDetail.connectScopes` — the PUBLIC disclosure of the OAuth permissions an
  * off-site connect listing will request (clawgate #555).
  *
- * NODE tier on purpose. The browser tier is report-only in CI and therefore cannot
- * gate a merge, and what is being pinned here is a PUBLIC DTO's contents — the one
+ * NODE tier on purpose: what is being pinned here is a PUBLIC DTO's contents — the one
  * thing that must not regress silently, since it crosses the unauthenticated
  * `GET /api/v1/apps/{slug}` boundary.
  *
@@ -59,7 +58,8 @@ const project = (overrides: Record<string, unknown> = {}) => {
     null,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     { isBeta: false, betaMessage: null } as any,
-    r.connectRequestedScopes as number | null
+    // The int4 column hands the mask back as a number; fixtures build it from the bigint enum.
+    r.connectRequestedScopes == null ? null : Number(r.connectRequestedScopes as number | bigint)
   );
 };
 

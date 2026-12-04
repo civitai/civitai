@@ -5,6 +5,7 @@ import type { BlockUploadedImageInfo } from '~/components/AppBlocks/BlockImageUp
 import type { BlockSourceImageInfo } from '~/components/AppBlocks/BlockGenerationSourceUploadModal';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { expectReplyKeys } from '../../../test/expectReplyKeys';
 import { onReadyAttributeWrite } from '../../../test/commitWindow';
 
 /**
@@ -29,13 +30,6 @@ import { onReadyAttributeWrite } from '../../../test/commitWindow';
  * covered directly in BlockGenerationSourceUploadModal.browser.test.tsx.
  */
 
-// Stub trpc so PageBlockHost mounts network-free (same shape as the resource-
-// picker test). The image-upload branch itself makes no tRPC call from the host —
-// the moderated path's persist/gate live INSIDE the (unrendered) modal.
-// AppBlockChrome (in the host frame) calls useCurrentUser() for the platform-nav
-// moderator gate; these suites render the real host without a CivitaiSessionProvider.
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-
 vi.mock('~/utils/trpc', () => ({
   setTrpcBatchingEnabled: vi.fn(),
   trpc: {
@@ -46,7 +40,10 @@ vi.mock('~/utils/trpc', () => ({
       follow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       unfollow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
-    generation: { resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
+    generation: {
+      resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      resolveResourceFile: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+    },
     blocks: {
       submitWorkflow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getMyBuzzBalance: { useMutation: () => ({ mutateAsync: vi.fn() }) },
@@ -67,6 +64,7 @@ vi.mock('~/utils/trpc', () => ({
       previewPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       createPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getImagesByIds: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      getWorkflowMedia: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     apps: {
       shared: {
@@ -304,6 +302,7 @@ describe('PageBlockHost OPEN_IMAGE_UPLOAD (purpose branch)', () => {
       if (!r) throw new Error('no reply yet');
       // EXACTLY the source projection — no imageId / nsfwLevel / contentRating.
       expect(r.payload).toEqual({ requestId, selected: source });
+      expectReplyKeys('OPEN_IMAGE_UPLOAD', 'success', ['selected'], r.payload);
     });
     const sel = (
       replies.last('IMAGE_UPLOAD_RESULT')!.payload as { selected: Record<string, unknown> }
@@ -366,6 +365,7 @@ describe('PageBlockHost OPEN_IMAGE_UPLOAD (purpose branch)', () => {
       const r = replies.last('IMAGE_UPLOAD_RESULT');
       if (!r) throw new Error('no reply yet');
       expect(r.payload).toEqual({ requestId });
+      expectReplyKeys('OPEN_IMAGE_UPLOAD', 'success', [], r.payload);
     });
     replies.stop();
   });

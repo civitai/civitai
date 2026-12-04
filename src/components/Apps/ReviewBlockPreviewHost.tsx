@@ -3,6 +3,7 @@ import { IconAlertTriangle, IconPlayerPlay, IconShieldLock } from '@tabler/icons
 import { useCallback, useEffect, useState } from 'react';
 import { PageBlockHost } from '~/components/AppBlocks/PageBlockHost';
 import { clampReviewSandbox } from '~/components/AppBlocks/sandbox';
+import { useReviewConsoleStore } from '~/components/Apps/ReviewConsole';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { REVIEW_RUN_FOR_REAL_BUZZ_CAP } from '~/shared/constants/block-scope.constants';
@@ -24,8 +25,11 @@ import { trpc } from '~/utils/trpc';
  *      self-bound to the mod, render-only scope-stripped, forced-SFW, synthetic
  *      non-resolving ids, short TTL). See the router + publish-request.service.
  *   2. SANDBOX — `trustTier` is FORCED to `'unverified'` regardless of the
- *      manifest's declared tier, so `intersectSandbox` drops `allow-same-origin`
- *      → the iframe runs at an OPAQUE origin (the C1 self-escalation defense).
+ *      manifest's declared tier, and the page host is mounted with `reviewMode`,
+ *      which `mayGrantSameOrigin` refuses even with `appBlocksSameOriginFrames` on;
+ *      a `review-<sha16>` host is refused by name too. So `intersectSandbox` drops
+ *      `allow-same-origin` → the iframe runs at an OPAQUE origin (the C1
+ *      self-escalation defense).
  *      PageBlockHost derives its opaque postMessage transport from that same
  *      sandbox string internally (usePostMessage), so BLOCK_INIT is posted with
  *      `targetOrigin:'*'` and inbound `origin:'null'` is accepted — the exact path
@@ -66,6 +70,11 @@ export function ReviewBlockPreviewHost({
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const colorScheme = useComputedColorScheme('dark');
+  // The review page's in-memory console (`ReviewConsole`); `null` in the queue modal, which has
+  // none, so the frame's reports there go nowhere, as before.
+  const reviewConsole = useReviewConsoleStore();
+  // This frame's own sink, so the console can tell two previews' reports apart.
+  const [consoleFrame] = useState(() => reviewConsole?.openFrame() ?? null);
   const theme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light';
 
   // Mint the SELF-BOUND, scope-stripped block token (mod-gated mutation). Minted
@@ -212,16 +221,24 @@ export function ReviewBlockPreviewHost({
               Read-only preview — side effects are disabled.
             </Text>
           </Group>
-          <Button
-            size="xs"
-            variant="light"
-            color="orange"
-            leftSection={<IconPlayerPlay size={14} />}
-            onClick={() => setConsentArmed(true)}
-            data-testid="review-run-for-real-arm"
-          >
-            Run for real…
-          </Button>
+          {/* De-emphasised on purpose: it spends the moderator's own Buzz and is rarely the
+              next step, so it is a quiet text button with its cost beside it — not an orange
+              call to action next to the app being judged. The consent gate is unchanged. */}
+          <Group gap={6} wrap="nowrap">
+            <Text size="xs" c="dimmed" visibleFrom="sm">
+              Spends your Buzz (cap {buzzCap})
+            </Text>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="gray"
+              leftSection={<IconPlayerPlay size={12} />}
+              onClick={() => setConsentArmed(true)}
+              data-testid="review-run-for-real-arm"
+            >
+              Run for real…
+            </Button>
+          </Group>
         </Group>
       )}
 
@@ -247,7 +264,8 @@ export function ReviewBlockPreviewHost({
         // review block can't open a popup or trigger a download aimed at the mod's
         // tab. Keeps allow-scripts (+ allow-forms if declared).
         sandbox={clampReviewSandbox(mintData.sandbox)}
-        // FORCED unverified → opaque origin (drops allow-same-origin). C1 defense.
+        // FORCED unverified, plus `reviewMode` below → opaque origin (no allow-same-origin,
+        // whatever the viewer's flags). C1 defense.
         trustTier="unverified"
         slug={slug}
         token={mintData.token}
@@ -265,6 +283,11 @@ export function ReviewBlockPreviewHost({
         // self-bound / money-in / own-Buzz / per-user-storage handlers run for real.
         reviewMode
         reviewRunForReal={runForRealActive}
+        // The app's errors, for the page's console only: kept in memory, never sent anywhere.
+        // `review-preview` lists `blockErrors:v1`, so an SDK new enough sends non-fatal ones too.
+        onBlockError={consoleFrame?.report}
+        // Which SDK sent BLOCK_READY: the console's "too old to report other errors" notice.
+        onBlockReady={consoleFrame?.ready}
         // Re-mint the block token on an auth-failure Retry, preserving the mode.
         onRetryToken={() => doMint(runForRealActive)}
         // The chrome's "Recently run" menu links to `/apps/run/<blockId>`, gated

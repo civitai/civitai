@@ -1,11 +1,9 @@
 import { useState } from 'react';
 import { constants } from '~/server/common/constants';
 import { MediaType } from '~/shared/utils/prisma/enums';
-import { calculateSizeInMegabytes } from '~/utils/json-helpers';
 import { auditImageMeta, preprocessFile } from '~/utils/media-preprocessors';
 import { showErrorNotification } from '~/utils/notifications';
 import { isDefined } from '~/utils/type-guards';
-import { v4 as uuidv4 } from 'uuid';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import {
   attachUploadSettlement,
@@ -31,6 +29,10 @@ type UploadResult = {
   id: string;
   objectUrl: string;
   type: MediaType;
+  width: number;
+  height: number;
+  hash?: string;
+  mimeType: string;
 };
 
 type UploadToCF = (
@@ -212,6 +214,10 @@ export const useCFImageUpload: UseCFImageUpload = () => {
       id: resolvedId,
       objectUrl: imageData.objectUrl,
       type: imageData.type,
+      width: imageData.width,
+      height: imageData.height,
+      hash: imageData.hash,
+      mimeType: imageData.mimeType,
     };
   };
 
@@ -230,6 +236,11 @@ export const useCFImageUpload: UseCFImageUpload = () => {
 export type DataFromFile = AsyncReturnType<typeof getDataFromFile>;
 export const getDataFromFile = async (file: File, options?: { allowAnimatedWebP?: boolean }) => {
   const preprocessed = await preprocessFile(file, options);
+  // preprocessFile refuses audio before probing it; this narrows the type for what follows.
+  if (preprocessed.type === 'audio') {
+    URL.revokeObjectURL(preprocessed.objectUrl);
+    throw new Error('Audio uploads are not supported yet.');
+  }
   // Video generation meta is only taken through useMediaUpload.
   const processed =
     preprocessed.type === 'video' ? { ...preprocessed, meta: undefined } : preprocessed;
@@ -257,25 +268,11 @@ export const getDataFromFile = async (file: File, options?: { allowAnimatedWebP?
     }
   }
 
-  if (processed.type === 'image' && processed.meta.comfy) {
-    const { comfy } = processed.meta;
-    // if comfy metadata is larger than 1MB, we don't want to store it
-    const tooLarge = calculateSizeInMegabytes(comfy) > 1;
-    try {
-      if (tooLarge)
-        throw new Error('Comfy metadata is too large. Please consider updating your workflow');
-    } catch (e) {
-      const error = e as Error;
-      showErrorNotification({ title: 'Unable to parse image metadata', error });
-      return null;
-    }
-  }
-
   const { height, width, hash } = processed.metadata;
 
   return {
     file,
-    uuid: uuidv4(),
+    uuid: crypto.randomUUID(),
     status: blockedFor ? ('blocked' as TrackedFileStatus) : ('uploading' as TrackedFileStatus),
     message: blockedFor?.filter(isDefined).join(', '),
     height,

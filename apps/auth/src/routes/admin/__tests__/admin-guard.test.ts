@@ -27,7 +27,13 @@ vi.mock('$lib/server/db/db', () => {
         get(_target, prop) {
           if (prop === 'then') return undefined;
           if (prop === 'execute') return async () => [];
-          if (prop === 'executeTakeFirst') return async () => ({ id: 1 });
+          if (prop === 'executeTakeFirst')
+            return async () => ({
+              id: 1,
+              redirectUris: [],
+              allowedOrigins: [],
+              skipConsent: false,
+            });
           return () => chain;
         },
       }
@@ -56,9 +62,19 @@ vi.mock('$lib/server/db/db', () => {
 vi.mock('$lib/server/oauth/first-party', () => ({ invalidateDomainCache: vi.fn() }));
 vi.mock('$lib/server/oauth/access', () => ({ invalidateRoleCache: vi.fn() }));
 
-vi.mock('$lib/server/auth/verifier', () => ({
-  verifier: { verifyToken: async (token: string) => ({ sub: token, jti: 'jti-test' }) },
-}));
+// A token ending `:unconfirmed` verifies as the hub verifier does when the revocation read failed.
+vi.mock('$lib/server/auth/verifier', async () => {
+  const { markUnconfirmedSession } = await import('$lib/server/auth/unconfirmed-session');
+  return {
+    verifier: {
+      verifyToken: async (token: string) => {
+        const claims = { sub: token.replace(/:unconfirmed$/, ''), jti: 'jti-test' };
+        if (token.endsWith(':unconfirmed')) markUnconfirmedSession(claims);
+        return claims;
+      },
+    },
+  };
+});
 
 vi.mock('$lib/server/auth/session-producer', () => ({
   getOrProduceSessionUser: async (id: number) => ({ id, username: `user${id}` }),
@@ -105,6 +121,7 @@ const ACTION_MODULES: Record<string, () => Promise<{ actions: Record<string, unk
   '/admin/spoke-domains': () => import('../spoke-domains/+page.server'),
   '/admin/membership': () => import('../membership/+page.server'),
   '/admin/access': () => import('../access/+page.server'),
+  '/admin/access/[id]': () => import('../access/[id]/+page.server'),
   '/admin/roles': () => import('../roles/+page.server'),
   '/admin/roles/[role]': () => import('../roles/[role]/+page.server'),
 };
@@ -174,6 +191,48 @@ const ADMIN_ACTIONS: Scenario[] = [
     write: 'updateTable:OauthClient',
   },
   {
+    name: 'access setSkipConsent',
+    routeId: '/admin/access',
+    path: '/admin/access',
+    action: 'setSkipConsent',
+    form: { id: 'some-client', skipConsent: 'true' },
+    write: 'updateTable:OauthClient',
+  },
+  {
+    name: 'access setTokenRateLimit',
+    routeId: '/admin/access',
+    path: '/admin/access',
+    action: 'setTokenRateLimit',
+    form: { id: 'some-client', tokenRateLimit: '1000' },
+    write: 'updateTable:OauthClient',
+  },
+  {
+    name: 'access moveToSystem',
+    routeId: '/admin/access',
+    path: '/admin/access',
+    action: 'moveToSystem',
+    form: { id: 'some-client' },
+    write: 'updateTable:OauthClient',
+  },
+  {
+    name: 'access createSystemApp',
+    routeId: '/admin/access',
+    path: '/admin/access',
+    action: 'createSystemApp',
+    // A public app: no secret to hash, so the write is the only side effect.
+    form: { name: 'Ads', redirectUris: 'https://ads.example.test/auth/callback' },
+    write: 'insertInto:OauthClient',
+  },
+  {
+    name: 'access/[id] edit',
+    routeId: '/admin/access/[id]',
+    path: '/admin/access/some-client',
+    action: 'default',
+    form: { name: 'Ads', redirectUris: 'https://ads.example.test/auth/callback' },
+    params: { id: 'some-client' },
+    write: 'updateTable:OauthClient',
+  },
+  {
     name: 'roles create',
     routeId: '/admin/roles',
     path: '/admin/roles',
@@ -222,6 +281,7 @@ async function post(
   scenario: Scenario,
   opts: {
     sessionUserId?: number;
+    unconfirmed?: boolean;
     origin?: string | null;
     rawPath?: string;
     routedId?: string | null;
@@ -236,7 +296,8 @@ async function post(
   if (origin !== null) headers.set('origin', origin);
 
   const cookies = new Map<string, string>();
-  if (opts.sessionUserId !== undefined) cookies.set(SESSION_COOKIE, String(opts.sessionUserId));
+  if (opts.sessionUserId !== undefined)
+    cookies.set(SESSION_COOKIE, `${opts.sessionUserId}${opts.unconfirmed ? ':unconfirmed' : ''}`);
 
   const request = new Request(url, {
     method: 'POST',
@@ -287,6 +348,17 @@ describe('hub /admin authorization', () => {
       expect(actionRan).toBe(true);
       expect(writes).toEqual([scenario.write]);
       expect(response.status).toBe(200);
+    });
+
+    it('answers 503 and performs no write for a hub admin whose session is unconfirmed', async () => {
+      const { response, actionRan } = await post(scenario, {
+        sessionUserId: ADMIN_USER_ID,
+        unconfirmed: true,
+      });
+
+      expect(writes).toEqual([]);
+      expect(actionRan).toBe(false);
+      expect(response.status).toBe(503);
     });
 
     it('is rejected with 403 and performs no write without a session', async () => {

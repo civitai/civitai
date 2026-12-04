@@ -1,5 +1,6 @@
-import { Kysely, PostgresDialect, type KyselyPlugin } from 'kysely';
+import { Kysely, PostgresDialect, sql, type KyselyPlugin } from 'kysely';
 import { Pool, types, type PoolConfig } from 'pg';
+import { guardPool } from './pool-guard';
 
 // Re-export `sql` so apps build raw fragments without a direct kysely dependency — the db layer owns it.
 export { sql } from 'kysely';
@@ -17,12 +18,19 @@ export type { Generated, RawBuilder } from 'kysely';
 //   createKyselyClients<DB>({ pool: getClient({ instance: 'primary' }),
 //                             readPool: getClient({ instance: 'primaryRead' }) })
 
+/** Binds a Date as a UTC `timestamp`; node-postgres would otherwise send it in the host's timezone. */
+export const utc = (date: Date) => sql<Date>`${date.toISOString()}::timestamp`;
+
+/** Reads a `timestamp without time zone` value as the UTC instant it was written as. */
+export const parseTimestampAsUtc = (val: string) => new Date(val.replace(' ', 'T') + 'Z');
+
 // pg returns NUMERIC/INT8 as strings by default (to preserve precision); for Kysely query results we
 // want JS numbers. setTypeParser mutates pg's PROCESS-GLOBAL parser registry, so we register lazily
 // from inside the factory (not at module load) — a Prisma-only consumer that merely imports
 // `@civitai/db` (which re-exports this module) must not have its global pg parsing flipped without
 // asking. Only callers that actually build a Kysely client opt in. Idempotent.
 let numericParsersRegistered = false;
+
 function registerNumericTypeParsers() {
   if (numericParsersRegistered) return;
   types.setTypeParser(types.builtins.NUMERIC, (val) => parseFloat(val));
@@ -34,7 +42,7 @@ function registerNumericTypeParsers() {
   // them that way everywhere.
   // Byte-identical to db-helpers.ts's parser on purpose: two near-copies of a date transform is how
   // the two apps disagreed in the first place.
-  types.setTypeParser(types.builtins.TIMESTAMP, (val) => new Date(val.replace(' ', 'T') + 'Z'));
+  types.setTypeParser(types.builtins.TIMESTAMP, parseTimestampAsUtc);
   numericParsersRegistered = true;
 }
 
@@ -135,9 +143,8 @@ export function createKyselyClients<DB>(
   //
   // These pools carry NO acquire-latency metric and NO retry: the error reaches the caller as-is,
   // and a caller that wants either has to add it (see the transient-error retry in
-  // apps/notifications). `max`/`idleTimeoutMillis` match the sibling `createPool` factory;
-  // `connectionTimeoutMillis` is deliberately STRICTER than createPool (which defaults it to 0) and
-  // matches the value the monolith already runs in production.
+  // apps/notifications). `max`/`idleTimeoutMillis`/`connectionTimeoutMillis` match the sibling
+  // `createPool` factory, and the timeout matches the value the monolith already runs in production.
   //
   // Caller-supplied values win — `poolConfig` is spread last.
   // ORDER-DEPENDENT: this snapshots `poolConfig.connectionString`, so the `sslNoVerify` rewrite
@@ -152,14 +159,8 @@ export function createKyselyClients<DB>(
 
   const make = (p: Pool) => new Kysely<DB>({ dialect: new PostgresDialect({ pool: p }), plugins });
 
-  // node-postgres emits 'error' on the POOL when an IDLE client dies — a managed database dropping idle
-  // connections, a network blip, a laptop sleeping. `error` is a special event in Node: with no listener
-  // it is rethrown, so an idle-connection drop takes down the process or fails the next request rather
-  // than being retired quietly. The pool already discards the bad client; this only stops the throw.
-  const guard = (p: Pool) => {
-    p.on('error', (err) => console.error('[db] idle client error (pool will recycle it)', err));
-    return p;
-  };
+  // Pre-built pools are the caller's to guard (createPool pools already are).
+  const guard = (p: Pool) => guardPool(p, 'kysely');
 
   const primaryPool = pool ?? guard(new Pool(config));
   const primary = make(primaryPool);

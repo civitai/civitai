@@ -1,126 +1,24 @@
-import { describe, expect, test, vi, beforeEach } from 'vitest';
+import { act, type ReactNode } from 'react';
+import { describe, expect, test, vi, beforeEach, onTestFinished } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
+import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
+import type * as TrpcModule from '~/utils/trpc';
+import type * as ResourceResidencyModule from '~/components/ResourceLoad/ResourceResidency';
 
-// =============================================================================
-// MULTI-QUERY tRPC MOCK + ZUSTAND-STORE MOCK PATTERN
-// =============================================================================
-//
-// MetadataExtractionPanel is the first generation input driven by a zustand
-// STORE + TWO tRPC queries (and NO props). It extends the single-query
-// VideoInput tRPC template two ways, both established here as reusable
-// deliverables for the next store-backed / multi-query test.
-//
-// SCOPE (be honest): these tests cover the component's STORE<->QUERY WIRING (the
-// `enabled` gates, the comfy-strip query arg, the resolved->store sync action)
-// and its RENDER BRANCHES (loaders, the Resources card, the JSON dump). They do
-// NOT cover the metadata-extraction-from-drop flow: `droppedMedia` is internal
-// state set only by a real drop event, so the EXIF-parse effect, the server
-// `getGenerationData` path, and the file->dataURL handling are unreachable in a
-// bare render and intentionally untested here (would need a simulated drag-drop
-// with custom dataTransfer — a separate rung).
-//
-// -----------------------------------------------------------------------------
-// (1) MULTI-QUERY tRPC MOCK
-// -----------------------------------------------------------------------------
-// Same shape as VideoInput's `vi.mock('~/utils/trpc', ...)`, but the factory
-// declares EVERY procedure the component touches, each with its own vi.fn()
-// useQuery so the two queries are driven INDEPENDENTLY per test:
-//
-//   vi.mock('~/utils/trpc', () => ({
-//     trpc: { generation: {
-//       getGenerationData: { useQuery: vi.fn() },   // server-side (on-site drop) path
-//       resolveImageMeta:  { useQuery: vi.fn() },    // client-side EXIF path
-//     } },
-//   }));
-//
-// Grep rule (from VideoInput): an uncovered `trpc.*` access is `undefined` here
-// but THROWS in the real app. The component accesses exactly these two
-// procedures (lines ~240 + ~272) — both covered.
-//
-// GATE CAVEAT: this stub returns the supplied `data`/`isFetching` REGARDLESS of
-// the `enabled` option — unlike production, where a disabled query yields
-// `data: undefined`. So a data/render/sync test would still "work" against a
-// wrongly-disabled query. The real `enabled` gate is therefore pinned ONLY by
-// the dedicated arg-level assertions (the `expect(opts.enabled).toBe(...)`
-// checks); when a behavior test relies on a query being enabled, also assert
-// `opts.enabled === true` so its positive path proves prod would run it.
-//
-// Each query's useQuery returns DIFFERENT fields, so they get different stubs:
-//   - getGenerationData -> { data: serverData, isFetching }
-//   - resolveImageMeta  -> { data: resolved,   isFetching }
-// `queryResult()` supplies the union so either can be driven without re-typing.
-//
-// GATING TEETH: both queries are conditional via `enabled`, asserted from the
-// last useQuery call's options arg (render-stable per test, same caveat as
-// VideoInput):
-//   - getGenerationData.enabled === !!droppedMedia
-//   - resolveImageMeta.enabled  === hasMetadata && !droppedMedia
-// droppedMedia is internal component state (set only by a drop event), so in a
-// bare render it is always undefined => getGenerationData is always disabled and
-// resolveImageMeta's gate reduces to `hasMetadata` (store.metadata non-empty).
-// That makes store.metadata the lever for resolveImageMeta's enabled flag — the
-// store and the query are coupled, which is exactly the data-driven contract
-// this rung pins.
-//
-// -----------------------------------------------------------------------------
-// (2) ZUSTAND-STORE MOCK  (the new reusable pattern)
-// -----------------------------------------------------------------------------
-// The component calls the hook BARE — `const store = useMetadataExtractionStore()`
-// (no selector) — and reads the WHOLE state object (store.metadata,
-// store.fileUrl, store.isExtracting, store.isResolving, store.resolvedResources)
-// plus actions (store.clear/setFileUrl/setMetadata/setResolved/setIsExtracting/
-// setIsResolving). It does NOT use `.getState()`/`.setState()` (only the
-// separate `metadataExtractionStore` helper does, and the component doesn't
-// import that). So the mock is the simplest bare form:
-//
-//   vi.mock('~/store/metadata-extraction.store', () => ({
-//     useMetadataExtractionStore: vi.fn(),
-//   }));
-//   // per test:
-//   vi.mocked(useMetadataExtractionStore).mockReturnValue(makeStore({ metadata: {...} }));
-//
-// makeStore() returns a FULL controlled state (every field + every action as a
-// vi.fn()) so the bare hook is consistent across the component's render. Because
-// the hook is called once per render and returns one frozen object, every
-// `store.x` in that render reads the same controlled value — no selector to
-// apply. (If a future component called it WITH a selector, the mock would
-// instead be `vi.fn((sel) => sel(STATE))`; if it used `.getState()`, attach it
-// to the fn: `useStore.getState = () => STATE`. Neither is needed here.)
-//
-// -----------------------------------------------------------------------------
-// (3) THIN MOCKS for heavy non-logic deps that block rendering (minimum set):
-//   - `~/components/EdgeMedia/EdgeVideo`: heavy edge-url/dialog/scroll-area tree;
-//     rendered only on the video-drop preview branch. Stub keeps the test about
-//     the panel's own data-driven render. (Same justification as VideoInput.)
-//   - `./ResourceItemContent`: pulls in AppProvider context + EdgeMedia2 +
-//     CurrencyBadge; rendered only inside the resolvedResources branch. We stub
-//     it thin so the "Resources (N)" header/count branch is testable without
-//     standing up the whole app-context provider stack. Stub shows the resource
-//     id so the per-resource mapping is still observable.
-// We do NOT mock Mantine (resolve.dedupe handles dual-React at the scaffold).
-
-// NOTE: vi.mock replaces the WHOLE module, so any OTHER importer of a
-// `~/utils/trpc` export in this component's import chain breaks unless mocked.
-// `generation-graph.store` (imported transitively for the "add to generation"
-// flow) uses `trpcVanilla.generation.getGenerationData.query`, so we stub
-// `trpcVanilla` too (and the other named exports for safety). VideoInput didn't
-// need this because its chain doesn't reach generation-graph.store.
-vi.mock('~/utils/trpc', () => ({
-  trpc: {
-    generation: {
-      getGenerationData: { useQuery: vi.fn() },
-      resolveImageMeta: { useQuery: vi.fn() },
-    },
-  },
-  trpcVanilla: {
-    generation: {
-      getGenerationData: { query: vi.fn() },
-    },
-  },
-  queryClient: {},
-  handleTRPCError: vi.fn(),
-}));
+// The panel uses a bare Zustand hook and two independently gated tRPC queries.
+// Keep those dependencies controlled while exercising both render and local-file paths.
+vi.mock('~/utils/trpc', async (importOriginal) => {
+  const actual = await importOriginal<typeof TrpcModule>();
+  const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
+  return {
+    ...actual,
+    trpc: makeTrpcProxy({
+      'generation.getGenerationData': { useQuery: vi.fn() },
+      'generation.resolveImageMeta': { useQuery: vi.fn() },
+    }),
+  };
+});
 
 vi.mock('~/store/metadata-extraction.store', () => ({
   useMetadataExtractionStore: vi.fn(),
@@ -128,6 +26,12 @@ vi.mock('~/store/metadata-extraction.store', () => ({
 
 vi.mock('~/components/EdgeMedia/EdgeVideo', () => ({
   EdgeVideo: ({ src }: { src: string }) => <div data-testid="edge-video" data-src={src} />,
+}));
+
+// The panel tests resource rendering; residency needs session and network context.
+vi.mock('~/components/ResourceLoad/ResourceResidency', async (importOriginal) => ({
+  ...(await importOriginal<typeof ResourceResidencyModule>()),
+  ResidencyBatchProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
 vi.mock('./ResourceItemContent', () => ({
@@ -157,16 +61,47 @@ const makeStore = (over: Partial<Record<string, unknown>> = {}) =>
     resolvedResources: [],
     params: undefined,
     fileUrl: undefined,
+    isVideo: false,
     isExtracting: false,
     isResolving: false,
     setMetadata: vi.fn(),
     setResolved: vi.fn(),
     setFileUrl: vi.fn(),
+    setIsVideo: vi.fn(),
     setIsExtracting: vi.fn(),
     setIsResolving: vi.fn(),
     clear: vi.fn(),
     ...over,
   } as any);
+
+function makePreviewStore() {
+  return makeStore({ fileUrl: 'blob:video-preview' });
+}
+
+async function videoFixture(name: string) {
+  const url = new URL(`../../../utils/metadata/__tests__/fixtures/video/${name}`, import.meta.url);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not load video fixture ${name}`);
+  return response.arrayBuffer();
+}
+
+async function selectFile(file: File) {
+  let input: HTMLInputElement | null = null;
+  await vi.waitFor(() => {
+    input = document.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(input).not.toBeNull();
+  });
+  Object.defineProperty(input!, 'files', { configurable: true, value: [file] });
+  input!.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+async function dropLink(dataTransfer: DataTransfer) {
+  await renderWithProviders(<MetadataExtractionPanel />);
+  page
+    .getByText('Drop an image or video here or click to select')
+    .element()
+    .dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+}
 
 describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
   beforeEach(() => {
@@ -176,6 +111,14 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
     getGenerationDataMock.mockReturnValue(queryResult());
     resolveImageMetaMock.mockReturnValue(queryResult());
     storeMock.mockReturnValue(makeStore());
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(() => 'blob:video-preview'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
   });
 
   test('empty store: renders the dropzone prompt; BOTH queries disabled', async () => {
@@ -183,8 +126,12 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
 
     // Empty state (no fileUrl) renders the idle dropzone copy.
     await expect
-      .element(page.getByText('Drop an image here or click to select'))
+      .element(page.getByText('Drop an image or video here or click to select'))
       .toBeInTheDocument();
+
+    const accept = document.querySelector<HTMLInputElement>('input[type="file"]')?.accept;
+    expect(accept).toContain('video/mp4');
+    expect(accept).toContain('video/webm');
 
     // Hooks always run, but both are gated off in a bare render:
     //  - getGenerationData: enabled = !!droppedMedia = false
@@ -194,6 +141,171 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
     expect((serverOpts as any).enabled).toBe(false);
     expect((resolveOpts as any).enabled).toBe(false);
   });
+
+  test.each([
+    ['MP4', 'video/mp4', 'core-faststart.mp4'],
+    ['WebM', 'video/webm', 'core.webm'],
+  ])(
+    'accepts a local %s, previews it with an object URL, and stores parsed metadata',
+    async (_label, type, name) => {
+      const store = makePreviewStore();
+      storeMock.mockReturnValue(store);
+
+      renderWithProviders(<MetadataExtractionPanel />);
+      const file = new File([await videoFixture(name)], name, { type });
+      await selectFile(file);
+
+      await vi.waitFor(() =>
+        expect(store.setMetadata).toHaveBeenCalledWith(
+          expect.objectContaining({
+            prompt: expect.stringContaining('a red fox running through snow'),
+            seed: 424242,
+          })
+        )
+      );
+      expect(store.setIsVideo).toHaveBeenCalledWith(true);
+      await vi.waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
+      await vi.waitFor(() =>
+        expect(document.querySelector('video')).toHaveAttribute('src', 'blob:video-preview')
+      );
+      const closeButton = document.querySelector<HTMLButtonElement>('button');
+      expect(closeButton).not.toBeNull();
+      closeButton!.click();
+      await vi.waitFor(() =>
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:video-preview')
+      );
+    }
+  );
+
+  test('missing local video metadata is nonfatal and writes an empty result', async () => {
+    const store = makePreviewStore();
+    storeMock.mockReturnValue(store);
+    renderWithProviders(<MetadataExtractionPanel />);
+
+    const file = new File([new Uint8Array([1])], 'empty.webm', { type: 'video/webm' });
+    await selectFile(file);
+
+    await vi.waitFor(() => expect(store.setMetadata).toHaveBeenCalledWith({}));
+    expect(store.setIsExtracting).toHaveBeenCalledWith(false);
+    await expect
+      .element(page.getByText('No generation metadata found in this image or video.'))
+      .toBeInTheDocument();
+  });
+
+  test('keeps the latest file when the first file finishes being identified last', async () => {
+    storeMock.mockReturnValue(makePreviewStore());
+    await renderWithProviders(<MetadataExtractionPanel />);
+    const first = new File(['12345678'], 'first.png', { type: 'image/png' });
+    const header = first.slice(0, 8);
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const readHeader = vi.spyOn(header, 'arrayBuffer').mockReturnValue(read.promise);
+    vi.spyOn(first, 'slice').mockReturnValue(header);
+    await selectFile(first);
+    await vi.waitFor(() => expect(readHeader).toHaveBeenCalled());
+
+    const latest = new File(['video'], 'latest.mp4', { type: 'video/mp4' });
+    await selectFile(latest);
+    await vi.waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(latest));
+    await act(async () => read.resolve(new ArrayBuffer(8)));
+    expect(document.querySelector('video')).toBeInTheDocument();
+  });
+
+  test('uses the stored metadata and preview URL when a site video is dropped', async () => {
+    const store = makeStore();
+    storeMock.mockReturnValue(store);
+    const url = 'https://example.test/site-video.mp4';
+    const transfer = new DataTransfer();
+    setMediaDragData(transfer, { url, mediaId: 42, type: 'video' });
+    await dropLink(transfer);
+
+    await vi.waitFor(() =>
+      expect(getGenerationDataMock).toHaveBeenCalledWith(
+        { id: 42, type: 'video', withPreview: true },
+        expect.objectContaining({ enabled: true })
+      )
+    );
+    expect(store.setIsVideo).toHaveBeenCalledWith(true);
+    expect(store.setFileUrl).toHaveBeenCalledWith(url);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    {
+      source: 'MIME type',
+      type: 'video/mp4; codecs=avc1',
+      fixture: 'core-faststart.mp4',
+      extension: 'mp4',
+    },
+    { source: 'MP4 header', type: '', fixture: 'core-faststart.mp4', extension: 'mp4' },
+    {
+      source: 'WebM header',
+      type: 'application/octet-stream',
+      fixture: 'core.webm',
+      extension: 'webm',
+    },
+  ])(
+    'parses and names a dropped external video using its $source',
+    async ({ type, fixture, extension }) => {
+      const url = 'https://example.test/media';
+      const store = makeStore();
+      storeMock.mockReturnValue(store);
+      const bytes = await videoFixture(fixture);
+      const fetchSpy = vi
+        .spyOn(window, 'fetch')
+        .mockResolvedValueOnce(
+          new Response(bytes, { headers: type ? { 'Content-Type': type } : {} })
+        );
+      onTestFinished(() => fetchSpy.mockRestore());
+      const transfer = new DataTransfer();
+      transfer.setData('text/uri-list', url);
+      await dropLink(transfer);
+
+      expect(fetchSpy.mock.calls[0]?.[0]).toBe(url);
+      await vi.waitFor(() =>
+        expect(URL.createObjectURL).toHaveBeenCalledWith(
+          expect.objectContaining({ name: `media.${extension}` })
+        )
+      );
+      await vi.waitFor(() =>
+        expect(store.setMetadata).toHaveBeenCalledWith(expect.objectContaining({ seed: 424242 }))
+      );
+    }
+  );
+
+  test.each(['declared', 'streamed'] as const)(
+    'rejects a URL over the 50 MB limit by its %s size',
+    async (size) => {
+      const chunk = new Uint8Array(1024 ** 2);
+      let chunksSent = 0;
+      const cancel = vi.fn();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (chunksSent === 52) return controller.close();
+            chunksSent++;
+            controller.enqueue(chunk);
+          },
+          cancel,
+        },
+        { highWaterMark: 0 }
+      );
+      const headers = new Headers({ 'Content-Type': 'video/mp4' });
+      if (size === 'declared') headers.set('Content-Length', String(50 * chunk.byteLength + 1));
+      const fetchSpy = vi
+        .spyOn(window, 'fetch')
+        .mockResolvedValueOnce(new Response(body, { headers }));
+      onTestFinished(() => fetchSpy.mockRestore());
+
+      const transfer = new DataTransfer();
+      transfer.setData('text/uri-list', 'https://example.test/large-video');
+      await dropLink(transfer);
+
+      await expect.element(page.getByRole('alert')).toHaveTextContent('50 MB');
+      expect(cancel).toHaveBeenCalled();
+      expect(chunksSent).toBe(size === 'declared' ? 0 : 51);
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    }
+  );
 
   test('store.metadata present ENABLES resolveImageMeta and passes the metadata as query arg', async () => {
     const metadata = { prompt: 'a cat', steps: 20 };
@@ -218,9 +330,7 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
 
   test('resolveImageMeta query arg strips the large `comfy` field', async () => {
     // The component drops `metadata.comfy` before sending (431 header-size guard).
-    storeMock.mockReturnValue(
-      makeStore({ metadata: { prompt: 'hi', comfy: { huge: 'graph' } } })
-    );
+    storeMock.mockReturnValue(makeStore({ metadata: { prompt: 'hi', comfy: { huge: 'graph' } } }));
 
     renderWithProviders(<MetadataExtractionPanel />);
     // Exact match: 'hi' also appears inside the raw-JSON <pre> dump.
@@ -236,7 +346,9 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
 
     renderWithProviders(<MetadataExtractionPanel />);
 
-    await expect.element(page.getByText('Extracting metadata...', { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByText('Extracting metadata...', { exact: true }))
+      .toBeInTheDocument();
   });
 
   test('store.resolvedResources render the Resources card', async () => {
@@ -275,7 +387,9 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
 
     renderWithProviders(<MetadataExtractionPanel />);
 
-    await expect.element(page.getByText('Resolving resources...', { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByText('Resolving resources...', { exact: true }))
+      .toBeInTheDocument();
   });
 
   test('resolveImageMeta data syncs into the store via setResolved', async () => {
@@ -291,9 +405,7 @@ describe('MetadataExtractionPanel (store + multi-query / tRPC-backed)', () => {
 
     renderWithProviders(<MetadataExtractionPanel />);
 
-    await vi.waitFor(() =>
-      expect(store.setResolved).toHaveBeenCalledWith(resources, params)
-    );
+    await vi.waitFor(() => expect(store.setResolved).toHaveBeenCalledWith(resources, params));
 
     // The useQuery mock returns `data` regardless of `enabled`, so the sync
     // above would also fire on a wrongly-disabled query. Pin that the query is

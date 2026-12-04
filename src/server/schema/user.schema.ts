@@ -1,4 +1,7 @@
 import * as z from 'zod';
+import { stillMediaTypeSchema } from '~/server/utils/image-columns';
+import { EVENT_POINT_POPS } from '~/shared/constants/event-point-pops.constants';
+import { banReasonDetails } from '~/server/common/constants';
 import { BanReasonCode, OnboardingSteps } from '~/server/common/enums';
 import { getAllQuerySchema, paginationSchema } from '~/server/schema/base.schema';
 import { userSettingsChat } from '~/server/schema/chat.schema';
@@ -8,20 +11,31 @@ import { featureFlagKeys, userTiers } from '~/server/services/feature-flags.serv
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { NAV_KEYS } from '~/shared/constants/nav.constants';
 import {
+  USER_MENU_BADGE_ITEM_IDS,
+  USER_MENU_ITEM_IDS,
+} from '~/shared/constants/user-menu.constants';
+import {
   ArticleEngagementType,
   BountyEngagementType,
-  MediaType,
   ModelEngagementType,
   TagEngagementType,
 } from '~/shared/utils/prisma/enums';
-import { usernameSchema } from '~/shared/zod/username.schema';
+import {
+  usernameSchema,
+  USERNAME_MAX_LENGTH,
+  USERNAME_MIN_LENGTH,
+} from '~/shared/zod/username.schema';
 import { removeEmpty } from '~/utils/object-helpers';
 import { postgresSlugify } from '~/utils/string-helpers';
+import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
+import { remixAppSlugSchema } from '~/shared/remix-apps/row.schema';
+import { REMIX_PINS_MAX } from '~/shared/remix-apps/menu';
 import {
   commaDelimitedEnumArray,
   commaDelimitedNumberArray,
   numericString,
 } from '~/utils/zod-helpers';
+import { HIDDEN_APP_SLUG_MAX, HIDDEN_APPS_MAX } from '~/shared/utils/my-apps-hidden';
 
 export const userTierSchema = z.enum(userTiers);
 export type UserTier = z.infer<typeof userTierSchema>;
@@ -55,8 +69,8 @@ export const userPageQuerySchema = z
   });
 
 export const usernameInputSchema = usernameSchema
-  .min(3, 'Your username must be at least 3 characters long')
-  .max(25, 'Your username must be at most 25 characters long')
+  .min(USERNAME_MIN_LENGTH, `Your username must be at least ${USERNAME_MIN_LENGTH} characters long`)
+  .max(USERNAME_MAX_LENGTH, `Your username must be at most ${USERNAME_MAX_LENGTH} characters long`)
   .transform((v) => v.trim());
 
 export const getUserByUsernameSchema = z.object({
@@ -89,8 +103,11 @@ export const profilePictureSchema = z.object({
   width: z.number().nullish(),
   sizeKB: z.number().optional(),
   mimeType: z.string().optional(),
-  metadata: z.looseObject({}).optional(),
-  type: z.enum(MediaType).default(MediaType.image),
+  metadata: z
+    .looseObject({})
+    .transform((metadata) => stripBlockProvenanceMetadata(metadata))
+    .optional(),
+  type: stillMediaTypeSchema,
 });
 
 export const creatorCardStatsPreferences = z.array(z.string()).max(3);
@@ -113,6 +130,8 @@ export const userUpdateSchema = z.object({
   nameplateId: z.number().nullish(),
   profileDecorationId: z.number().nullish(),
   profileBackgroundId: z.number().nullish(),
+  cardDecorationId: z.number().nullish(),
+  sidebarBackgroundId: z.number().nullish(),
   autoplayGifs: z.boolean().optional(),
   filePreferences: z
     .object({
@@ -183,6 +202,10 @@ export const batchBlockTagsSchema = z.object({ tagIds: z.array(z.number()) });
 export type BatchBlockTagsSchema = z.infer<typeof batchBlockTagsSchema>;
 
 export const getByUsernameSchema = z.object({ username: usernameSchema });
+
+export const getUsageLimitsSchema = z
+  .object({ ids: z.array(z.string().max(64)).max(20).optional() })
+  .optional();
 export type GetByUsernameSchema = z.infer<typeof getByUsernameSchema>;
 
 export const getUserListSchema = paginationSchema.extend({
@@ -197,6 +220,8 @@ export const deleteUserSchema = z.object({
   username: usernameSchema.optional(),
   removeModels: z.boolean().optional(),
   removeImages: z.boolean().optional(),
+  /** Also delete the account's App Blocks document-store data (`remove-deleted-account-app-data`). */
+  removeAppData: z.boolean().optional(),
 });
 
 export type RestoreUserInput = z.infer<typeof restoreUserSchema>;
@@ -295,6 +320,7 @@ export const navigationSettingsSchema = z
     more: navZone,
     hidden: navZone,
     showLabels: z.boolean().optional(),
+    keepProfileLabels: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
     // A key in both groups makes "the nearest placed sibling" ambiguous during resolution and
@@ -310,9 +336,52 @@ export const navigationSettingsSchema = z
       ctx.addIssue({ code: 'custom', message: 'A navigation item cannot be hidden twice' });
   });
 
+/**
+ * Bounded and allow-listed for the same reason as
+ * `navigationSettingsSchema`: settings ride every signed-in SSR render. An object, not a bare
+ * array: `splitSettingsPatch` drops a top-level empty array, which would turn "no pins" back into
+ * the defaults.
+ */
+export const userMenuSettingsSchema = z.object({
+  // Absent until the viewer edits their pins, so a viewer who only muted a count keeps following
+  // the default pins.
+  pinned: z
+    .array(z.enum(USER_MENU_ITEM_IDS))
+    .max(USER_MENU_ITEM_IDS.length)
+    .refine((ids) => new Set(ids).size === ids.length, 'An item cannot be pinned twice')
+    .optional(),
+  // Absent for everyone who never muted a count: every count counts.
+  mutedBadges: z
+    .array(z.enum(USER_MENU_BADGE_ITEM_IDS))
+    .max(USER_MENU_BADGE_ITEM_IDS.length)
+    .refine((ids) => new Set(ids).size === ids.length, 'A count cannot be muted twice')
+    .optional(),
+});
+
+/** An object for the same reason as `userMenuSettingsSchema`: an empty pin list must survive. */
+export const remixAppsSettingsSchema = z.object({
+  pinned: z
+    .array(remixAppSlugSchema)
+    .max(REMIX_PINS_MAX)
+    .refine((slugs) => new Set(slugs).size === slugs.length, 'An app cannot be pinned twice'),
+});
+
+/** `hiddenApps` — see the key in `userSettingsSchema`. */
+export const hiddenAppsSettingSchema = z
+  .record(z.string().min(1).max(HIDDEN_APP_SLUG_MAX), z.iso.datetime())
+  .refine((m) => Object.keys(m).length <= HIDDEN_APPS_MAX, {
+    message: `At most ${HIDDEN_APPS_MAX} hidden apps`,
+  });
+
 export const userSettingsSchema = z.object({
+  /** Off hides every event cosmetic (worn hats) and all of Hat Turf, for this viewer only. */
+  showEventCosmetics: z.boolean().optional(),
+  /** Which event-point pops this viewer sees: from their own actions only, or all their points. */
+  eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
   newsletterDialogLastSeenAt: z.coerce.date().nullish(),
   navigation: navigationSettingsSchema.optional(),
+  userMenu: userMenuSettingsSchema.optional(),
+  remixApps: remixAppsSettingsSchema.optional(),
   features: z.record(z.string(), z.boolean()).optional(),
   newsletterSubscriber: z.boolean().optional(),
   dismissedAlerts: z.array(z.string()).optional(),
@@ -320,6 +389,11 @@ export const userSettingsSchema = z.object({
   assistantPersonality: userAssistantPersonality.optional(),
   airEmail: z.email().optional(),
   creatorsProgramCodeOfConductAccepted: z.union([z.boolean(), z.date()]).optional(),
+  // Generation licences accepted, by terms key. Written only by `acceptGenerationLicense`, which
+  // stamps the server's time; see `generation-license.constants.ts`.
+  generationLicenseAcceptances: z
+    .record(z.string(), z.object({ version: z.number(), acceptedAt: z.coerce.date() }))
+    .optional(),
   cosmeticStoreLastViewed: z.coerce.date().nullish(),
   allowAds: z.boolean().optional(),
   disableHidden: z.boolean().optional(),
@@ -341,6 +415,35 @@ export const userSettingsSchema = z.object({
   // they hold is reading one of the two, not the sum. NOT a filter for earned buzz — yellow and
   // green are `purchasable`, so the remaining balance still mixes earned and bought.
   hideBlueBuzzInHeader: z.boolean().optional(),
+  fitPostImagesToScreen: z.boolean().optional(),
+  hideFromCreatorShowcase: z.boolean().optional(),
+  // Opt-out: creators can't feature my images in their model version showcases.
+  hideFromVersionShowcases: z.boolean().optional(),
+  // Opt-out: leave me out of every "who reacted" / "who collected" list shown to someone else (image and
+  // comment reactions, Creator Studio). Counts still include me. Filtered in SQL via HIDE_FROM_REACTION_LISTS_KEY.
+  hideFromReactionLists: z.boolean().optional(),
+  // Opt-in: list my image reactions from before "who reacted" lists launched. Read in SQL via
+  // SHOW_PRE_LAUNCH_REACTIONS_KEY; hideFromReactionLists still wins.
+  showPreLaunchReactions: z.boolean().optional(),
+  // Opt-in, per event name: list me on my team's roster (events/points/roster.ts). The durable record
+  // the Redis roster is rebuilt from; absent means hidden. Written only by event.setRosterOptIn.
+  eventRosterOptIn: z.record(z.string(), z.boolean()).optional(),
+  // Opt-in, per event name: take part in Hat Turf (events/turf). Placing needs it. Written only by
+  // hatTurf.setOptIn.
+  eventTurfOptIn: z.record(z.string(), z.boolean()).optional(),
+  // Per event name: keep Hat Turf off my images (events/turf): no new stickers, and those placed are
+  // neither drawn nor counted while it is true. Written only by hatTurf.setOwnerOff.
+  eventTurfOwnerOff: z.record(z.string(), z.boolean()).optional(),
+  // Per event name: the hat the user picked to show on their avatar (events/showcase-hat.ts); null
+  // or absent means the default, 'off' means none. Written only by event.setShowcaseHat.
+  eventShowcaseHat: z
+    .record(z.string(), z.union([z.number().int(), z.literal('off')]).nullable())
+    .optional(),
+  // "Remove from My apps" on the `/apps` home: listing slug -> ISO time of the removal. An app
+  // stays off the home until it is used after that time (`isHiddenFromHome`,
+  // shared/utils/my-apps-hidden.ts). Written only by appListings.hideMyApp / unhideMyApp, as an
+  // atomic per-slug merge/remove; capped at HIDDEN_APPS_MAX entries, oldest dropped.
+  hiddenApps: hiddenAppsSettingSchema.optional(),
   // Opt-out: the arrival pop and idle sway on placed stickers. Animation that
   // never ends is the kind a viewer wants a way out of, and `prefers-reduced-motion`
   // only covers people who set it at the OS level.
@@ -352,6 +455,9 @@ export const userSettingsSchema = z.object({
   // stickers the creator owns; the rules are in `shared/utils/sticker-book.ts`.
   hideStickerBook: z.boolean().optional(),
   hidePurchasedStickers: z.boolean().optional(),
+  // Opt-out: no mystery box listings and no box purchases for this user. Boxes already held still
+  // show and open. Read through `mysteryBoxesShownTo` (server) and `useMysteryBoxesShown` (client).
+  hideMysteryBoxes: z.boolean().optional(),
   // Creator Controls defaults: baseline metric-privacy for all of this user's
   // models. Effective only while the user holds a valid Creator Program
   // membership (see server/utils/model-metric-privacy.ts).
@@ -417,9 +523,15 @@ export const setUserSettingsInput = z.object({
   swipeGalleryCards: z.boolean().optional(),
   disableStickerMotion: z.boolean().optional(),
   hideBlueBuzzInHeader: z.boolean().optional(),
+  fitPostImagesToScreen: z.boolean().optional(),
+  hideFromCreatorShowcase: z.boolean().optional(),
+  hideFromVersionShowcases: z.boolean().optional(),
+  hideFromReactionLists: z.boolean().optional(),
+  showPreLaunchReactions: z.boolean().optional(),
   hideDonationGoals: z.boolean().optional(),
   hideStickerBook: z.boolean().optional(),
   hidePurchasedStickers: z.boolean().optional(),
+  hideMysteryBoxes: z.boolean().optional(),
   hideModelBuzz: z.boolean().optional(),
   hideModelDownloads: z.boolean().optional(),
   hideModelGenerations: z.boolean().optional(),
@@ -428,6 +540,10 @@ export const setUserSettingsInput = z.object({
   // Whole-object writes only: `splitSettingsPatch` routes this to `set`, which replaces the key
   // outright. The modal must send every zone, not a delta.
   navigation: navigationSettingsSchema.optional(),
+  // Whole-object writes, like `navigation`: the menu always sends the full pin order and muted counts.
+  userMenu: userMenuSettingsSchema.optional(),
+  // Whole-object writes: the Remix menu sends every pin.
+  remixApps: remixAppsSettingsSchema.optional(),
   creatorProgramToSAccepted: z.date().optional(),
   assistantPersonality: userAssistantPersonality.optional(),
   tosLastSeenDate: z.date().optional(),
@@ -454,7 +570,8 @@ export const userOnboardingSchema = z.discriminatedUnion('step', [
     username: usernameInputSchema,
     // `.email()`, not a bare string: this is the only writer of `User.email` that was unvalidated,
     // so a tRPC caller could post `x@!!!` and have it stored verbatim.
-    email: z.string().email(),
+    // Required only when the account has no address yet; the handler enforces that.
+    email: z.string().email().optional(),
   }),
   z.object({ step: z.literal(OnboardingSteps.BrowsingLevels) }),
   z.object({
@@ -489,6 +606,7 @@ export const userScoreMetaSchema = z.object({
   users: z.number().optional(),
   reportsActioned: z.number().optional(),
   reportsAgainst: z.number().optional(),
+  staffAwarded: z.number().optional(),
 });
 
 export const userMeta = z.object({
@@ -516,6 +634,8 @@ export const userMeta = z.object({
   muteReason: z.string().optional(),
   mutedBy: z.number().optional(),
   imageRemoval: z.enum(['grace', 'immediate']).optional(),
+  // Read by `remove-deleted-account-app-data`.
+  appDataRemoval: z.literal('requested').optional(),
   // Stamped at onboarding when the account ends up without a verified address. Read by
   // `requiresEmailVerification`; see the 🔴 there for why the gate is a stamp and not a date.
   emailVerificationRequired: z.boolean().optional(),
@@ -528,6 +648,10 @@ export const userMeta = z.object({
       lastError: z.string().optional(),
     })
     .optional(),
+  // Cleared whenever a ban or deletion is applied anew.
+  tokenRevocation: z
+    .object({ confirmedAt: z.string().optional(), alertedAt: z.string().optional() })
+    .optional(),
 });
 export type UserMeta = z.infer<typeof userMeta>;
 
@@ -535,22 +659,45 @@ export type UpdateContentSettingsInput = z.infer<typeof updateContentSettingsSch
 export const updateContentSettingsSchema = z.object({
   showNsfw: z.boolean().optional(),
   blurNsfw: z.boolean().optional(),
-  browsingLevel: z.number().optional(),
+  // Masked rather than capped: some saved levels carry bits outside the browsing levels, and the
+  // client toggles from the saved value, so rejecting them would refuse every toggle those users make.
+  browsingLevel: z
+    .number()
+    .int()
+    .min(0)
+    .transform((level) => level & allBrowsingLevelsFlag)
+    .optional(),
   disableHidden: z.boolean().optional(),
   allowAds: z.boolean().optional(),
   autoplayGifs: z.boolean().optional(),
+  showEventCosmetics: z.boolean().optional(),
+  eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
 });
+
+/** A reason a moderator can ban for. A system-only reason is set by its own flow, never by hand. */
+export const handBanReasonSchema = z
+  .enum(BanReasonCode)
+  .refine((code) => !banReasonDetails[code].systemOnly, 'This reason is set only by the system');
 
 export type ToggleBanUser = z.infer<typeof toggleBanUserSchema>;
 export const toggleBanUserSchema = z.object({
   id: z.number(),
-  reasonCode: z.enum(BanReasonCode).optional(),
+  reasonCode: handBanReasonSchema.optional(),
   detailsInternal: z.string().optional(),
   detailsExternal: z.string().optional(),
   type: z.enum(['universal', 'contest']).default('universal').optional(),
   removeMedia: z.boolean().optional(),
   removeModels: z.boolean().optional(),
   removeComments: z.boolean().optional(),
+  /** The state to end in. Absent flips; already in it, nothing is written. */
+  setTo: z.boolean().optional(),
+});
+
+export type ToggleMuteInput = z.infer<typeof toggleMuteSchema>;
+export const toggleMuteSchema = z.object({
+  id: z.number(),
+  /** The state to end in. Absent flips; already in it, nothing is written. */
+  setTo: z.boolean().optional(),
 });
 
 export type GetBanContentPreviewInput = z.infer<typeof getBanContentPreviewSchema>;
@@ -589,3 +736,9 @@ export const getUserSearchHydrationSchema = z.object({
   ids: z.array(z.number()).min(1).max(200),
 });
 export type GetUserSearchHydrationInput = z.infer<typeof getUserSearchHydrationSchema>;
+
+/** `setTo` sets the saved state rather than flipping it, so a heart showing stale state cannot undo a save. */
+export const toggleBookmarkedSongSchema = z.object({
+  id: z.number(),
+  setTo: z.boolean().optional(),
+});

@@ -3,31 +3,46 @@ import type {
   MediaHashStepTemplate,
   MediaHashType,
   Priority,
-  WorkflowStepTemplate,
-  WorkflowTemplate,
+  WorkflowStepTemplateWritable,
+  WorkflowTemplateWritable,
   XGuardModerationStepTemplate,
-} from '@civitai/client';
-import { submitWorkflow } from '@civitai/client';
+} from '@civitai/orchestration-client';
+import { submitWorkflow } from '@civitai/orchestration-client';
 import { randomUUID } from 'crypto';
+import { withoutCallbacks } from '~/server/services/orchestrator/workflow-redaction';
 import { Prisma } from '@prisma/client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
+import type { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
 import { isProd } from '~/env/other';
+import { constants } from '~/server/common/constants';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted-blob-url';
 import { submitWorkflowWithRetry } from '~/server/services/orchestrator/workflows';
+import { getRetryAfterSeconds } from '~/server/services/orchestrator/retry-after';
+import { submitSongScan, submitVideoAudioScan } from '~/server/services/video-audio-scan.service';
+import { submitRatingV2ShadowScan } from '~/server/services/rating-v2-shadow.service';
 import { hashContent } from '~/server/services/entity-moderation.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
+import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { EntityModerationStatus, ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
-import { stringifyAIR } from '~/shared/utils/air';
+import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
 import {
   DeliveryWorkerError,
   StorageResolverError,
   isDefiniteNotFound,
   resolveDownloadUrl,
 } from '~/utils/delivery-worker';
+import {
+  ImageIngestionUrlBlockedError,
+  isAllowedImageScanUrl,
+  normalizeImageScanUrl,
+} from '~/server/utils/image-scan-url';
 
 // Per-attempt backstop for the image-ingestion orchestrator SUBMIT (enqueue only —
 // this returns a workflow id immediately, it does NOT wait for the scan to finish).
@@ -38,10 +53,12 @@ import {
 // duration/errors when the run settles, the killed run records nothing and re-loads
 // the same stuck oldest-1000 rows every 5 min, so the backlog never drains. 15s sits
 // well above the ~4.7s submit P99, so it fires only on the genuine hang tail; a fired
-// AbortSignal.timeout throws a TimeoutError that submitWorkflowWithRetry treats as a
-// transient failure → backoff + retry (3 attempts) → surface. Mirrors the whatIf
-// per-attempt backstop. Only applied when NOT `wait`ing (a caller that passes `wait`
-// explicitly wants to block for the workflow, so we must not abort it early).
+// timeout ends that attempt, and submitWorkflowWithRetry does NOT retry a real submit
+// that timed out (it may have been accepted and still be in flight): the request
+// returns no data and the image is recorded as a transient send failure for the next
+// cron run. Mirrors the whatIf per-attempt backstop. Only applied when NOT `wait`ing
+// (a caller that passes `wait` explicitly wants to block for the workflow, so we must
+// not abort it early).
 const IMAGE_INGEST_SUBMIT_ATTEMPT_TIMEOUT_MS = 15_000;
 
 /**
@@ -65,6 +82,118 @@ export function imageIngestionLogName(useImageScanning: boolean) {
 }
 
 type MediaUrlRef = { $ref: string; path: string };
+
+const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
+const MAX_FRAMES_KEPT = 100;
+// Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
+// to a kept one, or past maxFrames.
+const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
+// A clip probed at or under this length keeps the 1fps extraction alone, unless its reported
+// length is longer.
+const SPREAD_MIN_DURATION_SECONDS = 100;
+// ffmpeg can emit one frame past the count its rate asks for, so the spread asks for one fewer.
+const SPREAD_FRAME_SAMPLES = MAX_FRAMES_KEPT - 1;
+// With no measured duration, the spread covers at least this long.
+const SCAN_FLOOR_SECONDS = 245;
+// A reported length must pass the probed one by more than this to add coverage.
+const REPORTED_LONGER_TOLERANCE_SECONDS = 1;
+// The probe sits on the scan submit; past this the spread runs at the fallback spacing.
+const SCAN_PROBE_DEADLINE_MS = 3_000;
+// Bounds the spread for an implausible duration.
+const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
+// A video with neither a probed nor a reported duration stops being resubmitted once its scan has
+// been retried this many times: each attempt scans it at full coverage, so this bounds the cost.
+// The ingest cron's own ceilings are getImageScanRetryLimit (image-scan-failure.ts).
+const UNMEASURED_SCAN_RETRY_LIMIT = 3;
+
+type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
+
+const spreadRateOver = (seconds: number) =>
+  SPREAD_FRAME_SAMPLES / Math.min(seconds, SPREAD_MAX_DURATION_SECONDS);
+
+/**
+ * Frame sampling for a video: the first extraction's input and the frameRates of the spreads it
+ * needs. The reported length only ever widens coverage, since the probe may under-measure a stream.
+ */
+export function videoFrameSampling(
+  durationSeconds: number | undefined,
+  reportedSeconds?: number
+): { first: FrameExtraction; spreadRates: number[] } {
+  // Coverage out to a reported length past what is already sampled, added beside that sampling so
+  // an inflated report cannot thin it.
+  const coverageBeyond = (sampledSeconds: number) =>
+    reportedSeconds !== undefined && reportedSeconds > sampledSeconds
+      ? [spreadRateOver(reportedSeconds)]
+      : [];
+  if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
+    return {
+      first: VIDEO_FRAME_EXTRACTION,
+      spreadRates: [
+        spreadRateOver(SCAN_FLOOR_SECONDS),
+        // Unmeasured, the report alone can't bound the length: cover out to the longest video an
+        // upload may be, or the report if it is longer.
+        spreadRateOver(
+          Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
+        ),
+      ],
+    };
+  const coverage = coverageBeyond(
+    Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
+  );
+  if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
+    return coverage.length
+      ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage }
+      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: [] };
+  return {
+    first: VIDEO_FRAME_EXTRACTION,
+    spreadRates: [spreadRateOver(durationSeconds), ...coverage],
+  };
+}
+
+/**
+ * The stored (uploader-reported) duration of a video, undefined when it can't be read, and how many
+ * times its scan has been retried (0 when unknown, so an unread row is still scanned).
+ */
+async function storedVideoScanState(imageId: number) {
+  try {
+    // primary: the scan is submitted right after upload, before the replica may have the row.
+    const image = await dbWrite.image.findUnique({
+      where: { id: imageId },
+      select: { metadata: true, scanJobs: true },
+    });
+    const retryCount = Number(
+      (image?.scanJobs as { retryCount?: unknown } | null)?.retryCount ?? 0
+    );
+    return {
+      reportedSeconds: videoDurationSeconds('video', image?.metadata),
+      retryCount: Number.isFinite(retryCount) ? retryCount : 0,
+    };
+  } catch {
+    return { reportedSeconds: undefined, retryCount: 0 };
+  }
+}
+
+/**
+ * The video's duration as the orchestrator's ffprobe measures it (undefined when the probe has no
+ * answer), and the uploader-reported duration.
+ */
+async function probedVideoDuration(imageId: number, url: string) {
+  const startedAt = Date.now();
+  const [probed, { reportedSeconds, retryCount }] = await Promise.all([
+    // A probe error leaves the spread at its fallback spacing; it never fails the scan submit.
+    probeVideoDimensions(url, { deadlineMs: SCAN_PROBE_DEADLINE_MS }).catch(() => null),
+    storedVideoScanState(imageId),
+  ]);
+  const probedSeconds = probed?.duration;
+  void logToAxiom({
+    type: 'info',
+    name: 'video-scan-probed-duration',
+    imageId,
+    durationMs: Date.now() - startedAt,
+    payload: { probedSeconds: probedSeconds ?? null, reportedSeconds: reportedSeconds ?? null },
+  });
+  return { probedSeconds, reportedSeconds, retryCount };
+}
 
 function imageScanSteps({
   mediaUrl,
@@ -107,6 +236,30 @@ function imageScanSteps({
   ];
 }
 
+/**
+ * Scans a consumer blob with the imageScanning step and nothing else: no Image row, no callback. The
+ * caller reads the result with getWorkflow. Returns the workflow id, or undefined when the submit failed.
+ */
+export async function submitSearchUploadScan({ blobUrl }: { blobUrl: string }) {
+  // Backstop: the caller has already checked it is an uploaded blob; nothing else is scanned here.
+  if (!isTrustedOrchestratorUrl(blobUrl))
+    throw new Error('search upload scan refused: not an orchestrator blob'); // never the URL
+  const body: WorkflowTemplateWritable = {
+    externalId: randomUUID(),
+    metadata: { searchUpload: true },
+    arguments: {},
+    currencies: [],
+    steps: [
+      { $type: 'imageScanning', name: 'scan', priority: 'normal', input: { image: blobUrl } },
+    ],
+  };
+  const result = await submitWorkflowWithRetry(
+    { client: internalOrchestratorClient, body },
+    { perAttemptTimeoutMs: IMAGE_INGEST_SUBMIT_ATTEMPT_TIMEOUT_MS, source: 'imageIngest' as const }
+  );
+  return result.data?.id ?? undefined;
+}
+
 export async function createImageIngestionRequest({
   imageId,
   url,
@@ -114,6 +267,7 @@ export async function createImageIngestionRequest({
   wait,
   priority = 'normal',
   type = 'image',
+  operatorInitiated = false,
 }: {
   imageId: number;
   url: string;
@@ -121,9 +275,55 @@ export async function createImageIngestionRequest({
   wait?: number;
   priority?: Priority;
   type?: MediaType;
+  /** Set by server code only: a moderator's rescan or manual ingest, never resubmission by the cron. */
+  operatorInitiated?: boolean;
 }) {
+  // 🔴 This is the funnel for the image-scan INGESTION path. `getEdgeUrl` forwards
+  // absolute http(s)/blob: URLs through unmodified, so without this guard every path that
+  // reaches `Image.url` from caller input (comics procs, article content media nodes, …)
+  // is an SSRF primitive. `ingestImage` pre-checks the same predicate so it can route the
+  // rejection through the submit-failure machinery; this throw is the backstop for direct
+  // callers.
+  //
+  // It is not the only place a caller-supplied URL reaches a fetcher, and the others are
+  // now on this same predicate rather than left ungated: `getPerceptualHash` below,
+  // `resizeBadgeImage` (product-badge.service.ts) and `validateArtwork`
+  // (creator-shop.service.ts — a fetch from the WEB pod, not the orchestrator). The full
+  // ledger is asserted by `media-fetch-funnel-ledger.test.ts`, which fails when a new
+  // funnel appears un-gated, so do not maintain that list by hand here.
+  if (!isAllowedImageScanUrl(url)) throw new ImageIngestionUrlBlockedError(url);
+  if (type === 'audio') {
+    // A song has no frames to extract or tags to read: its own workflow, with its own callback.
+    const result = await submitSongScan({
+      imageId,
+      mediaUrl: getEdgeUrl(normalizeImageScanUrl(url), { type }),
+      priority,
+    });
+    const response = 'response' in result ? result.response : undefined;
+    if (!result.data)
+      logToAxiom({
+        type: 'error',
+        name: imageIngestionLogName(false),
+        imageId,
+        url,
+        attempts: result.attempts,
+        responseStatus: response?.status,
+        error: safeError('error' in result ? result.error : undefined),
+      });
+    return {
+      data: result.data,
+      body: 'body' in result ? result.body : undefined,
+      error: 'error' in result ? result.error : undefined,
+      status: response?.status,
+      retryAfter: getRetryAfterSeconds(response),
+      useImageScanning: false,
+    };
+  }
+
   const metadata = { imageId };
-  const edgeUrl = getEdgeUrl(url, { type });
+  // Submit the NORMALIZED form: an absolute url goes out as its parsed `href`, so the host
+  // this guard validated is the host a downstream RFC-3986 client resolves.
+  const edgeUrl = getEdgeUrl(normalizeImageScanUrl(url), { type });
   // Idempotency key: if a submit returns 500 but actually created the workflow
   // server-side, re-submitting with the same `externalId` returns the existing
   // workflow instead of duplicating it (orchestrator dedupes on (userId, externalId)).
@@ -133,6 +333,42 @@ export async function createImageIngestionRequest({
     String(imageId)
   );
   const mediaUrl = { $ref: '$arguments', path: 'mediaUrl' };
+  const durations = type === 'video' ? await probedVideoDuration(imageId, url) : undefined;
+  if (
+    durations &&
+    !operatorInitiated &&
+    durations.probedSeconds === undefined &&
+    durations.reportedSeconds === undefined &&
+    durations.retryCount >= UNMEASURED_SCAN_RETRY_LIMIT
+  )
+    // The reason classifies permanent, so the ingest cron stops resubmitting.
+    return {
+      data: undefined,
+      body: undefined,
+      error: new Error(
+        `unscannable: no measurable duration after ${durations.retryCount} scan attempts`
+      ),
+      status: undefined,
+      retryAfter: undefined,
+      useImageScanning,
+    };
+  const sampling = durations
+    ? videoFrameSampling(durations.probedSeconds, durations.reportedSeconds)
+    : undefined;
+  const spreadSteps = (sampling?.spreadRates ?? []).map((frameRate, i) => ({
+    name: i === 0 ? 'videoFramesSpread' : 'videoFramesCoverage',
+    frameRate,
+  }));
+  const frameScanRepeats = (frameStep: string) =>
+    imageScanSteps({
+      mediaUrl: { $ref: 'frame', path: 'url' },
+      metadata,
+      priority,
+      useImageScanning,
+    }).map((template) => ({
+      $type: 'repeat',
+      input: { for: { $ref: frameStep, path: 'output.frames', as: 'frame' }, template },
+    }));
 
   const steps =
     type === 'image'
@@ -152,31 +388,36 @@ export async function createImageIngestionRequest({
             name: 'videoFrames',
             metadata,
             priority,
-            input: { videoUrl: mediaUrl, frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 },
+            input: { videoUrl: mediaUrl, ...(sampling?.first ?? VIDEO_FRAME_EXTRACTION) },
           },
-          ...imageScanSteps({
-            mediaUrl: { $ref: 'frame', path: 'url' },
-            metadata,
-            priority,
-            useImageScanning,
-          }).map((template) => ({
-            $type: 'repeat',
-            input: {
-              for: { $ref: 'videoFrames', path: 'output.frames', as: 'frame' },
-              template,
+          ...frameScanRepeats('videoFrames'),
+          ...spreadSteps.flatMap(({ name, frameRate }) => [
+            {
+              $type: 'videoFrameExtraction',
+              name,
+              metadata,
+              priority,
+              input: {
+                videoUrl: mediaUrl,
+                ...VIDEO_FRAME_EXTRACTION,
+                ...KEEP_EVERY_FRAME,
+                frameRate,
+              },
             },
-          })),
+            ...frameScanRepeats(name),
+          ]),
         ];
 
-  const body: WorkflowTemplate = {
+  const body: WorkflowTemplateWritable = {
     externalId,
     metadata,
     arguments: {
       mediaUrl: edgeUrl,
     },
     currencies: [],
-    // WorkflowTemplate is @civitai/client's, which predates the imageScanning step.
-    steps: steps as unknown as WorkflowStepTemplate[],
+    // mediaRating still sends its old input (`mediaUrl` and `engine`, without the newer required
+    // `include*` flags), which the typed input does not describe, so these steps are asserted.
+    steps: steps as unknown as WorkflowStepTemplateWritable[],
     callbacks: callbackUrl
       ? [
           {
@@ -224,6 +465,20 @@ export async function createImageIngestionRequest({
 
   const serverTiming = response?.headers.get('Server-Timing') ?? null;
 
+  // Not awaited: the shadow audio scan must not slow or fail the visual submit.
+  if (data && type === 'video' && callbackUrl)
+    void submitVideoAudioScan({ imageId, mediaUrl: edgeUrl, priority });
+  // Not awaited: the shadow scan must not slow or fail the main submit. Its URL is the main scan's.
+  if (data && type === 'image' && callbackUrl)
+    void submitRatingV2ShadowScan({ imageId, mediaUrl: edgeUrl }).catch((error) =>
+      logToAxiom({
+        type: 'error',
+        name: imageIngestionLogName(useImageScanning),
+        imageId,
+        error: safeError(new Error('rating-v2 shadow submit failed', { cause: error })),
+      })
+    );
+
   if (!data) {
     logToAxiom({
       type: 'error',
@@ -245,7 +500,15 @@ export async function createImageIngestionRequest({
     });
   }
 
-  return { data, body, error, status: response?.status, useImageScanning };
+  return {
+    data,
+    // The request as sent, callbacks included: it must never reach a client unredacted.
+    body,
+    error,
+    status: response?.status,
+    retryAfter: getRetryAfterSeconds(response),
+    useImageScanning,
+  };
 }
 
 const PERCEPTUAL_HASH_WAIT_SECONDS = 30;
@@ -284,7 +547,33 @@ export async function getPerceptualHash(
   url: string,
   hashType: MediaHashType = 'perceptual'
 ): Promise<string | undefined> {
-  const mediaUrl = url.startsWith('http') ? url : getEdgeUrl(url, { type: 'image' });
+  // 🔴 Same SSRF boundary as `createImageIngestionRequest` above, and it is reached from a
+  // LOWER rung than that one: `queueCosmeticPerceptualHash` is called from
+  // creator-shop's submit path (any signed-in user with the `creatorShop` flag), and the
+  // `cosmetic-phash-sweep` cron replays whatever was stored in `Cosmetic.data.url`, so an
+  // off-allowlist URL that got persisted once is re-submitted on a schedule.
+  //
+  // Unlike the ingestion funnel this returns `undefined` rather than throwing: every other
+  // failure here is already soft ("a hash is a signal, not a gate" — see the docblock), and
+  // the sweep counts a thrown error as a dead row it will retry forever. A refusal is
+  // logged so it is not a silent zero.
+  if (!isAllowedImageScanUrl(url)) {
+    logToAxiom({
+      type: 'error',
+      name: 'perceptual-hash',
+      message: 'Refusing to hash an off-allowlist media url',
+      reason: 'url-not-allowed',
+      url,
+    }).catch(() => null);
+    return undefined;
+  }
+
+  // The old `url.startsWith('http') ? url : getEdgeUrl(url, …)` ternary was a no-op —
+  // `getEdgeUrl` forwards a passthrough src unmodified on exactly that predicate — and it
+  // was a fourth open-coded spelling of it. Submit the NORMALIZED form for the same reason
+  // `createImageIngestionRequest` does: the host this guard validated is then the host a
+  // downstream RFC-3986 client resolves.
+  const mediaUrl = getEdgeUrl(normalizeImageScanUrl(url), { type: 'image' });
 
   // getEdgeUrl drops a missing NEXT_PUBLIC_IMAGE_LOCATION from the join instead
   // of failing, yielding a relative path the orchestrator can't fetch. Outside
@@ -370,6 +659,8 @@ type XGuardModerationArgs = {
    */
   entityType?: string;
   entityId?: number;
+  /** A shadow-evaluation marker carried on the workflow metadata; the webhook routes on it. */
+  shadow?: Record<string, unknown>;
   /** Optional. When present, the moderator-review UI can link the scanned
    * content to a user for follow-up investigation. Travels on workflow
    * metadata only — not stored in the ClickHouse audit table. */
@@ -403,8 +694,15 @@ type XGuardModerationArgs = {
    * Only meaningful when `entityType` + `entityId` are set.
    */
   forceRescan?: boolean;
+  /**
+   * A fresh submit, not a retry: reset the row's retry budget. Without it a row the retry cron
+   * parked at its cap stays excluded, so a lost callback for this workflow is never retried.
+   */
+  rearmRetries?: boolean;
 } & (
   | { mode: 'text'; content: string }
+  /** Rates `content`'s language 0-2 (`languageLevel`); never blocks, and asks no labels. */
+  | { mode: 'profanity'; content: string }
   | {
       mode: 'prompt';
       positivePrompt: string;
@@ -424,6 +722,7 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
     wait,
     priority = 'normal',
     recordForReview = false,
+    rearmRetries = false,
   } = args;
 
   // Default callback fires the standard text-moderation webhook, which is
@@ -436,6 +735,7 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
       : callbackUrl;
 
   const metadata: Record<string, unknown> = {
+    ...(args.shadow && { shadow: args.shadow }),
     mode: args.mode,
     recordForReview,
     version: '1',
@@ -461,6 +761,8 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
   const contentHash =
     args.mode === 'text'
       ? hashContent(args.content + labelOverrideHashSuffix(labelOverrides))
+      : args.mode === 'profanity'
+      ? hashContent(args.content)
       : undefined;
   if (!args.forceRescan && entityType && entityId !== undefined && contentHash) {
     const existing = await dbRead.entityModeration.findUnique({
@@ -484,7 +786,14 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
   // side; per-label policyHash comes back on each result and is what we record
   // as the per-label `version` column in the audit log.
   const input =
-    args.mode === 'text'
+    args.mode === 'profanity'
+      ? {
+          mode: 'profanity' as const,
+          text: args.content,
+          storeFullResponse: false,
+          includeReasoning: false,
+        }
+      : args.mode === 'text'
       ? {
           mode: 'text' as const,
           text: args.content,
@@ -525,7 +834,7 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
         steps: [
           {
             $type: 'xGuardModeration',
-            name: args.mode === 'text' ? 'textModeration' : 'promptModeration',
+            name: `${args.mode}Moderation`,
             metadata,
             priority,
             input,
@@ -603,8 +912,13 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
           contentHash,
           status,
           ...(submitSucceeded
-            ? { blocked: null, triggeredLabels: [], result: Prisma.JsonNull }
-            : { retryCount: { increment: 1 } }),
+            ? {
+                blocked: null,
+                triggeredLabels: [],
+                result: Prisma.JsonNull,
+                ...(rearmRetries ? { retryCount: 0 } : {}),
+              }
+            : { retryCount: rearmRetries ? 1 : { increment: 1 } }),
         },
       })
       .catch((e) =>
@@ -622,7 +936,7 @@ export async function createXGuardModerationRequest(args: XGuardModerationArgs) 
       );
   }
 
-  return data;
+  return withoutCallbacks(data);
 }
 
 /**
@@ -650,7 +964,9 @@ export class ModelFileScanSubmissionError extends Error {
     message: string,
     public readonly code: 'not-found' | 'transient',
     public readonly status?: number,
-    public readonly orchestratorMessages?: string[]
+    public readonly orchestratorMessages?: string[],
+    /** Seconds from a 429's Retry-After. */
+    public readonly retryAfter?: number
   ) {
     super(message);
     this.name = 'ModelFileScanSubmissionError';
@@ -666,6 +982,7 @@ export async function createModelFileScanRequest({
   url,
   preflight = true,
   priority = 'normal',
+  op,
 }: {
   fileId: number;
   modelVersionId: number;
@@ -681,13 +998,15 @@ export async function createModelFileScanRequest({
    * is missing the 5-min `scanFilesFallbackJob` will catch and tombstone it. */
   preflight?: boolean;
   priority?: Priority;
+  /** Read back from the workflow, never from the callback, so only a submitter can set it. */
+  op?: typeof SCAN_ONLY_RESCAN_OP;
 }) {
   // Dev skip: only when BOTH (a) we're in non-prod AND (b) no token is
   // configured. In prod a missing token MUST surface as a real submitWorkflow
   // failure — we never silently fake-success virus scans. In non-prod with a
   // configured token, we still want real submissions so the new flow can be
   // tested locally against a dev orchestrator.
-  if (!isProd && !env.ORCHESTRATOR_ACCESS_TOKEN) {
+  if (!isProd && !isSystemOrchestratorConfigured()) {
     console.log('skipping orchestrator scan in non-prod without access token');
     const now = new Date();
     await dbWrite.modelFile.update({
@@ -727,11 +1046,17 @@ export async function createModelFileScanRequest({
   // 52% of them) rather than spread out as independent file losses would be.
   if (preflight) {
     try {
-      await resolveDownloadUrl(fileId, url);
+      await resolveDownloadUrl(fileId, url, undefined, {
+        caller: 'orchestrator-preflight',
+        actor: 'internal',
+      });
     } catch (firstError) {
       await new Promise((r) => setTimeout(r, 60_000));
       try {
-        await resolveDownloadUrl(fileId, url);
+        await resolveDownloadUrl(fileId, url, undefined, {
+          caller: 'orchestrator-preflight',
+          actor: 'internal',
+        });
       } catch (retryError) {
         // Classify on the RETRY's failure: it is the most recent evidence, and
         // the first failure may have been the transient one that the retry
@@ -779,15 +1104,9 @@ export async function createModelFileScanRequest({
     }
   }
 
-  const air = stringifyAIR({
-    baseModel,
-    type: modelType,
-    modelId,
-    id: modelVersionId,
-    fileId,
-  });
+  const air = modelFileScanAir({ fileId, modelVersionId, modelId, modelType, baseModel });
 
-  const metadata = { fileId, modelVersionId };
+  const metadata = { fileId, modelVersionId, ...(op && { op }) };
   const callbackUrl = `${env.NEXTAUTH_URL}/api/webhooks/model-file-scan-result?token=${env.WEBHOOK_TOKEN}`;
 
   const { data, error, response } = await submitWorkflow({
@@ -804,28 +1123,28 @@ export async function createModelFileScanRequest({
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelPickleScan',
           name: 'pickleScan',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelHash',
           name: 'hash',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelParseMetadata',
           name: 'parseMetadata',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
       ],
       callbacks: [
         {
@@ -857,7 +1176,9 @@ export async function createModelFileScanRequest({
       `Failed to submit model file scan workflow for file ${fileId}` +
         (response?.status ? ` (status ${response.status})` : ''),
       'transient',
-      response?.status
+      response?.status,
+      undefined,
+      getRetryAfterSeconds(response)
     );
   }
 
@@ -869,5 +1190,5 @@ export async function createModelFileScanRequest({
     data: { scanRequestedAt: new Date() },
   });
 
-  return data;
+  return withoutCallbacks(data);
 }

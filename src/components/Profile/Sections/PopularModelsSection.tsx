@@ -10,7 +10,7 @@ import { ModelSort } from '~/server/common/enums';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { Button, Text } from '@mantine/core';
-import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
+import { ShowcaseGrid, useShowcaseViewAll } from '~/components/Profile/Sections/ShowcaseGrid';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 
 const POPULAR_MODELS_DISPLAY = 32;
@@ -27,8 +27,9 @@ export const PopularModelsSection = ({ user }: ProfileSectionProps) => {
   );
 
   const isNullState = !isLoading && !models.length;
+  const viewAll = useShowcaseViewAll({ rows: 2, itemCount: models.length });
 
-  if (isNullState) {
+  if (isNullState && inView) {
     return null;
   }
 
@@ -68,11 +69,12 @@ export const PopularModelsSection = ({ user }: ProfileSectionProps) => {
               </Link>
             }
           >
-            <ShowcaseGrid itemCount={models.length} rows={2}>
+            <ShowcaseGrid itemCount={models.length} {...viewAll.gridProps}>
               {models.map((model) => (
                 <ModelCard data={model} key={model.id} />
               ))}
             </ShowcaseGrid>
+            {viewAll.toggle}
           </ProfileSection>
         ))}
     </div>

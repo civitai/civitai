@@ -41,9 +41,14 @@ const {
   mockCollectionsQueueUpdate: vi.fn(),
   mockModelsQueueUpdate: vi.fn(),
   mockQueueImageSearchIndexUpdate: vi.fn(),
-  mockDeleteBidsForModel: vi.fn(),
+  mockDeleteBidsForModel: vi.fn(async () => ({ refundFailed: [] as string[] })),
 }));
 
+const { onStorySparkPostsHidden } = vi.hoisted(() => ({ onStorySparkPostsHidden: vi.fn() }));
+vi.mock('~/server/events/points/hooks', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  onStorySparkPostsHidden,
+}));
 vi.mock('~/server/db/db-lag-helpers', () => ({
   preventReplicationLag: vi.fn(),
   getDbWithoutLag: vi.fn(async () => mockDbRead),
@@ -65,7 +70,12 @@ vi.mock('~/server/search-index', () => ({
   articlesSearchIndex: { queueUpdate: vi.fn() },
   collectionsSearchIndex: { queueUpdate: mockCollectionsQueueUpdate },
   imagesMetricsSearchIndex: { queueUpdate: vi.fn() },
-  imagesSearchIndex: { queueUpdate: vi.fn() },
+  modelsSearchIndex: { queueUpdate: mockModelsQueueUpdate },
+}));
+vi.mock('~/server/search-index/collections.search-index', () => ({
+  collectionsSearchIndex: { queueUpdate: mockCollectionsQueueUpdate },
+}));
+vi.mock('~/server/search-index/models.search-index', () => ({
   modelsSearchIndex: { queueUpdate: mockModelsQueueUpdate },
 }));
 vi.mock('~/server/services/auction.service', () => ({
@@ -96,15 +106,24 @@ vi.mock('~/server/services/creator-program.service', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   getUnavailableResources: vi.fn(),
 }));
-vi.mock('~/server/services/image.service', () => ({
-  getImagesForModelVersion: vi.fn(),
-  getImagesForModelVersionCache: {},
-  queueImageSearchIndexUpdate: mockQueueImageSearchIndexUpdate,
-}));
+// The image service's whole import graph cannot load beside these mocks, so its delete runs the
+// shared DELETE on `dbWrite` and nothing more: what follows a delete has its own tests.
+vi.mock('~/server/services/image.service', async () => {
+  const { deleteImageRows } = await import('@civitai/db-queries/content-deletion');
+  const { kyselyOver } = await import('~/server/db/prisma-kysely');
+  const { dbWrite } = await import('~/server/db/client');
+  return {
+    getImagesForModelVersion: vi.fn(),
+    getImagesForModelVersionCache: {},
+    queueImageSearchIndexUpdate: mockQueueImageSearchIndexUpdate,
+    deleteImages: vi.fn(async (ids: number[], { actor }: { actor: never }) =>
+      deleteImageRows(kyselyOver(dbWrite), { ids, actor })
+    ),
+  };
+});
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
 }));
@@ -125,6 +144,7 @@ vi.mock('~/utils/storage-resolver', () => ({ deregisterFileLocationsBatch: vi.fn
 import { deleteModelById, permaDeleteModelById } from '~/server/services/model.service';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { userModelCountCache } from '~/server/redis/caches';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
@@ -144,9 +164,15 @@ function primeCollectionLookup(collectionIds: number[]) {
     const sql = Array.from(strings).join('?');
     if (sql.includes('"CollectionItem"'))
       return collectionIds.map((collectionId) => ({ collectionId }));
+    if (isModelDelete(sql)) return [DELETED_MODEL];
     return [];
   });
 }
+
+/** The permanent delete's own statement; it returns the row it deleted. */
+const isModelDelete = (sql: string) => sql.includes('DELETE FROM "Model"');
+const isImageOrPostDelete = (sql: string) => /DELETE FROM "(Image|Post)"/.test(sql);
+const DELETED_MODEL = { id: MODEL_ID, userId: OWNER_ID, nsfwLevel: 1 };
 
 const expectedUpdatePayload = (ids: number[]) =>
   ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }));
@@ -175,7 +201,7 @@ describe('deleteModelById — soft delete', () => {
   // `Model.deletedAt` — and a soft delete leaves the Model, Post and Image rows intact,
   // so the rebuild re-emits the same image. The cost was up to 10,000 Meilisearch
   // enqueues per soft delete for no change in output. When the image is genuinely
-  // removed, deleteImageById/deleteImages enqueue it themselves.
+  // removed, the image delete's post-commit finish enqueues it itself.
   //
   // If the product answer is "hide a soft-deleted model's images from collection
   // cards", the CTE predicate and this enqueue are needed TOGETHER — neither alone
@@ -185,6 +211,170 @@ describe('deleteModelById — soft delete', () => {
     await deleteModelById({ id: MODEL_ID, userId: OWNER_ID } as any);
 
     expect(mockCollectionsQueueUpdate).not.toHaveBeenCalled();
+  });
+
+  it("forfeits the story sparks of its versions' posts", async () => {
+    await deleteModelById({ id: MODEL_ID, userId: OWNER_ID } as any);
+    expect(onStorySparkPostsHidden).toHaveBeenCalledExactlyOnceWith({
+      modelVersionIds: [VERSION_ID],
+    });
+  });
+
+  /** Runs deleteModelById on a transaction of its own; `recorded` is what the status record reports. */
+  async function deleteInTx(
+    recorded: number,
+    by: { userId: number | null; isModerator?: boolean } = { userId: OWNER_ID }
+  ) {
+    const order: string[] = [];
+    const tx = {
+      $executeRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        if (strings.join('?').includes("'statusAtDelete'"))
+          order.push(`record:${values.join(',')}`);
+        return recorded;
+      }),
+      model: {
+        update: vi.fn(async () => {
+          order.push('delete');
+          return {
+            id: MODEL_ID,
+            userId: OWNER_ID,
+            nsfwLevel: 1,
+            modelVersions: [{ id: VERSION_ID }],
+          };
+        }),
+      },
+    };
+    mockDbWrite.$transaction.mockImplementationOnce((async (fn: (t: typeof tx) => unknown) =>
+      fn(tx)) as never);
+    await deleteModelById({ id: MODEL_ID, ...by } as any);
+    const [[{ data }]] = tx.model.update.mock.calls as unknown as [[{ data: object }]];
+    return { order, data };
+  }
+
+  // The creator score reads statusAtDelete; recorded after the update it would always read 'Deleted',
+  // and recorded outside the transaction it would survive a rolled-back delete.
+  it('records the status at delete for this model, in the transaction, before writing Deleted', async () => {
+    const { order, data } = await deleteInTx(1);
+
+    expect(order).toEqual([`record:${MODEL_ID}`, 'delete']);
+    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(data).toMatchObject({ status: 'Deleted', deletedBy: OWNER_ID });
+  });
+
+  // The score reads deletedBy, so a second delete by the owner must not replace a moderator's.
+  it('keeps the first actor and time when the model was already deleted', async () => {
+    const { data } = await deleteInTx(0);
+
+    expect(data).toMatchObject({ status: 'Deleted' });
+    expect(data).not.toHaveProperty('deletedBy');
+    expect(data).not.toHaveProperty('deletedAt');
+  });
+
+  // The account wipe soft-deletes another account's model this way, as a moderator.
+  it("soft-deletes another account's model for a moderator, recording the moderator", async () => {
+    const { data } = await deleteInTx(1, { userId: 77, isModerator: true });
+
+    expect(data).toMatchObject({ status: 'Deleted', deletedBy: 77 });
+  });
+
+  it('hands its caller the bid refunds that failed, with the versions they were on', async () => {
+    mockDeleteBidsForModel.mockResolvedValueOnce({ refundFailed: ['tx-1'] });
+    const onBidRefundFailed = vi.fn();
+    mockDbWrite.$transaction.mockImplementationOnce((async (fn: (t: unknown) => unknown) =>
+      fn({
+        $executeRaw: vi.fn(async () => 1),
+        model: {
+          update: vi.fn(async () => ({
+            id: MODEL_ID,
+            userId: OWNER_ID,
+            nsfwLevel: 1,
+            modelVersions: [{ id: VERSION_ID }],
+          })),
+        },
+      })) as never);
+
+    await deleteModelById({ id: MODEL_ID, userId: 77, isModerator: true, onBidRefundFailed });
+
+    expect(onBidRefundFailed).toHaveBeenCalledWith({
+      versionIds: [VERSION_ID],
+      transactionIds: ['tx-1'],
+    });
+  });
+
+  it('hands its caller a refund that threw, and still returns the deleted model', async () => {
+    mockDeleteBidsForModel.mockRejectedValueOnce(new Error('buzz down'));
+    const onBidRefundFailed = vi.fn();
+    mockDbWrite.$transaction.mockImplementationOnce((async (fn: (t: unknown) => unknown) =>
+      fn({
+        $executeRaw: vi.fn(async () => 1),
+        model: {
+          update: vi.fn(async () => ({
+            id: MODEL_ID,
+            userId: OWNER_ID,
+            nsfwLevel: 1,
+            modelVersions: [{ id: VERSION_ID }],
+          })),
+        },
+      })) as never);
+
+    await expect(
+      deleteModelById({ id: MODEL_ID, userId: 77, isModerator: true, onBidRefundFailed })
+    ).resolves.toMatchObject({ id: MODEL_ID });
+    expect(onBidRefundFailed).toHaveBeenCalledWith({
+      versionIds: [VERSION_ID],
+      error: 'buzz down',
+    });
+  });
+
+  // The delete has committed by then: a cache that is down must not leave the bids standing.
+  it('refunds the bids when a step after the delete fails', async () => {
+    vi.mocked(userModelCountCache.refresh).mockRejectedValueOnce(new Error('cache down'));
+    mockDbWrite.$transaction.mockImplementationOnce((async (fn: (t: unknown) => unknown) =>
+      fn({
+        $executeRaw: vi.fn(async () => 1),
+        model: {
+          update: vi.fn(async () => ({
+            id: MODEL_ID,
+            userId: OWNER_ID,
+            nsfwLevel: 1,
+            modelVersions: [{ id: VERSION_ID }],
+          })),
+        },
+      })) as never);
+
+    await expect(
+      deleteModelById({ id: MODEL_ID, userId: 77, isModerator: true, onBidRefundFailed: vi.fn() })
+    ).rejects.toThrow('cache down');
+    expect(mockDeleteBidsForModel).toHaveBeenCalledTimes(1);
+    expect(mockDeleteBidsForModel).toHaveBeenCalledWith({ modelId: MODEL_ID });
+  });
+
+  it('throws a refund that failed when its caller takes no refund failures', async () => {
+    mockDeleteBidsForModel.mockRejectedValueOnce(new Error('buzz down'));
+    mockDbWrite.$transaction.mockImplementationOnce((async (fn: (t: unknown) => unknown) =>
+      fn({
+        $executeRaw: vi.fn(async () => 1),
+        model: {
+          update: vi.fn(async () => ({
+            id: MODEL_ID,
+            userId: OWNER_ID,
+            nsfwLevel: 1,
+            modelVersions: [{ id: VERSION_ID }],
+          })),
+        },
+      })) as never);
+
+    await expect(deleteModelById({ id: MODEL_ID, userId: 77, isModerator: true })).rejects.toThrow(
+      'buzz down'
+    );
+    // The steps after the refund still ran.
+    expect(userModelCountCache.refresh).toHaveBeenCalledWith(OWNER_ID);
+  });
+
+  it('records no deleter when no person ordered the delete', async () => {
+    const { data } = await deleteInTx(1, { userId: null, isModerator: true });
+
+    expect(data).toMatchObject({ status: 'Deleted', deletedBy: null });
   });
 });
 
@@ -198,8 +388,6 @@ describe('permaDeleteModelById — permanent delete', () => {
       modelVersions: [{ id: VERSION_ID }],
     });
     mockDbWrite.post.findMany.mockResolvedValue([{ id: 7012 }]);
-    mockDbWrite.image.findMany.mockResolvedValue([{ id: 6631 }]);
-    mockDbWrite.model.delete.mockResolvedValue({ id: MODEL_ID, userId: OWNER_ID });
   });
 
   it('queues an Update for every collection that contained the model or its images', async () => {
@@ -218,11 +406,11 @@ describe('permaDeleteModelById — permanent delete', () => {
         order.push('resolve');
         return [{ collectionId: COLLECTION_A }];
       }
+      if (isModelDelete(sql)) {
+        order.push('delete');
+        return [DELETED_MODEL];
+      }
       return [];
-    });
-    mockDbWrite.model.delete.mockImplementation(async () => {
-      order.push('delete');
-      return { id: MODEL_ID, userId: OWNER_ID };
     });
 
     await permaDeleteModelById({ id: MODEL_ID, userId: OWNER_ID } as any);
@@ -244,11 +432,20 @@ describe('permaDeleteModelById — permanent delete', () => {
   });
 
   it('still deletes the model when the collections lookup fails', async () => {
-    mockDbWrite.$queryRaw.mockRejectedValue(new Error('connection reset'));
+    mockDbWrite.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      const text = Array.from(strings).join('?');
+      if (isModelDelete(text)) return [DELETED_MODEL];
+      if (isImageOrPostDelete(text) || text.includes('SELECT id FROM "Image"')) return [];
+      throw new Error('connection reset');
+    });
 
     await permaDeleteModelById({ id: MODEL_ID, userId: OWNER_ID } as any);
 
-    expect(mockDbWrite.model.delete).toHaveBeenCalled();
+    expect(
+      mockDbWrite.$queryRaw.mock.calls.some(([strings]: [string[]]) =>
+        isModelDelete(strings.join('?'))
+      )
+    ).toBe(true);
     expect(mockCollectionsQueueUpdate).not.toHaveBeenCalled();
   });
 });

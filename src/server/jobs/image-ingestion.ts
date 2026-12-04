@@ -1,25 +1,42 @@
+import { Prisma } from '@prisma/client';
+import { chunk } from 'lodash-es';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
+import { hasBlockMarkerSql, keepPermanentScanFailureSql } from '~/server/common/image-visibility';
+import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { createJob, type JobContext } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
 import type { IngestImageInput } from '~/server/schema/image.schema';
 import { deleteImages, ingestImage } from '~/server/services/image.service';
+import {
+  MAX_IN_FLIGHT_RETRACTIONS,
+  newRetractionGate,
+} from '~/server/services/image-cacher-retraction';
 import { imageIngestCronCounter, imageIngestCronQueueDepth } from '~/server/prom/client';
-import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
-import { getImageScanRetryLimit } from '~/server/services/image-scan-failure';
+import {
+  effectiveScanFailureClass,
+  getImageScanRetryDelayMinutes,
+  getImageScanRetryLimit,
+  IMAGE_RESCAN_RETRY_LIMIT as IMAGE_SCANNING_RETRY_LIMIT,
+} from '~/server/services/image-scan-failure';
 import { BLOCKED_IMAGE_RETENTION_DAYS } from '@civitai/shared/job-queue';
 import { decreaseDate } from '~/utils/date-helpers';
-
-const IMAGE_SCANNING_ERROR_DELAY = 60 * 1; // 1 hour
-const IMAGE_SCANNING_RETRY_LIMIT = 9;
+import {
+  appealTrainingHeld,
+  isAppealTrainingConfigured,
+} from '~/server/jobs/appeal-decision-records';
 
 // Minutes a just-created image counts as "submit in flight" (see the double-submit
 // note below). Must stay above the upload-path submit's own ceiling or the window it
 // closes reopens; overshooting costs one cron tick of delay for an image whose submit
 // died without writing the row at all.
 const SUBMIT_IN_FLIGHT_GRACE = 2;
+
+// Hours a Pending upload that keeps getting 429s is spared the age-out to Error.
+const RATE_LIMIT_AGE_OUT_GRACE_HOURS = 6;
 
 // Hard per-image backstop. The orchestrator submit is bounded per attempt (~15s), but the
 // Flipt flag read before it and the scanJobs UPDATE after it are not, so this keeps one hung
@@ -50,6 +67,29 @@ const INGEST_RUN_BUDGET_MS = 3.5 * 60 * 1000;
 // per-run pull is already capped by IMAGE_SCANNING_MAX_PER_RUN).
 const INGEST_SUBMIT_CONCURRENCY = 20;
 
+// The orchestrator's scan slot (a fixed number of concurrent scans, fleet-wide) refuses work when full instead of
+// queueing it, so a run that creates its workflows in one burst fills the slot and the refusals
+// come back as the next run's Error retries. Above INGEST_PACE_BURST submits, starts are spaced
+// evenly across INGEST_PACE_WINDOW_MS: in-flight scans ≈ start rate × scan time. The window ends
+// inside INGEST_RUN_BUDGET_MS, so the deadline still decides the last start.
+const INGEST_PACE_BURST = 16;
+const INGEST_PACE_WINDOW_MS = 3 * 60 * 1000;
+// Rows each lane is guaranteed per run (capped at cap / lane count) before the rest goes in lane
+// order.
+const INGEST_LANE_FLOOR = 25;
+
+// remove-blocked-images stops starting retracting deletes past this, so the run ends inside its
+// 30-minute lock: a second run taking the lock would double the retractions in flight. A chunk is
+// five rounds of `MAX_IN_FLIGHT_RETRACTIONS` rows, each a storage delete of up to
+// `RETRACTING_STORAGE_DELETE_TIMEOUT_MS` (30s), a slot wait of up to `RETRACTION_SLOT_WAIT_MS` (60s)
+// and a request of up to `IMAGE_CACHER_WAIT_MS` (70s): ~13.5 min. So the takedown phase ends within
+// this budget (5 min) + one chunk (~13.5 min) + the persist budget (1 min) = ~19.5 min, leaving
+// ~10.5 min of the lock for the reads before it and the non-retracting deletes after it.
+// Not bounded here: the chunk's DB DELETE and its cache and search-index updates, which run on the
+// database's and those clients' own timeouts.
+const TAKEDOWN_RETRACTION_BUDGET_MS = 5 * 60 * 1000;
+const TAKEDOWN_CHUNK_ROUNDS = 5;
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`ingestImage timed out after ${ms}ms`)), ms);
@@ -71,11 +111,21 @@ type IngestImageRow = IngestImageInput & {
   ingestion: string;
   retryCount: number | null;
   /**
-   * Reason-derived failure class stamped by the scan webhook
-   * (`scanJobs.error.failureClass`), used to pick the Error retry ceiling.
-   * Null for images that have never errored or errored before classification shipped.
+   * Reason-derived failure class stamped by the scan webhook, used to pick the Error retry
+   * ceiling: `COALESCE(scanJobs.error, scanJobs.lastFailure).failureClass`, so `error` wins and
+   * `lastFailure` (where a re-submit moves the error) is the fallback.
+   * Null for images with neither, or that errored before classification shipped.
    */
   failureClass: string | null;
+  /** `scanJobs.error.reason`, to reclassify a row stamped before a reason pattern was added. */
+  failureReason: string | null;
+  /**
+   * When its current run of 429 submits began; null unless the last submit was a 429.
+   * A successful submit clears `scanJobs.error`, and with it this.
+   */
+  rateLimitedSince: Date | null;
+  /** True once a successful re-submit has moved the error to `lastFailure`: a scan is in flight. */
+  resubmitted: boolean;
   /**
    * True when the image is connected to an already-Published Article (via
    * ImageConnection) and therefore represents backfill work from the article
@@ -133,12 +183,17 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // should scan via the low-priority orchestrator lane. EXISTS uses the
   // ImageConnection composite PK (imageId, entityType, entityId) for an
   // index-only seek per image.
-  const images =
+  const loadedImages =
     (await dbWrite.$queryRaw<IngestImageRow[]>`
     SELECT i.id, i.url, i.type, i.width, i.height, i.meta->>'prompt' as prompt,
            i."scanRequestedAt", i."createdAt", i.ingestion,
            (i."scanJobs"->>'retryCount')::int as "retryCount",
-           i."scanJobs"->'error'->>'failureClass' as "failureClass",
+           COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'failureClass' as "failureClass",
+           COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'reason' as "failureReason",
+           CASE WHEN i."scanJobs"->'error'->>'responseStatus' = '429'
+             THEN (i."scanJobs"->'error'->>'firstRateLimitedAt')::timestamptz
+           END as "rateLimitedSince",
+           (i."scanJobs" ? 'lastFailure' AND NOT i."scanJobs" ? 'error') as "resubmitted",
            EXISTS (
              SELECT 1 FROM "ImageConnection" ic
              JOIN "Article" a ON a.id = ic."entityId"
@@ -150,9 +205,31 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     WHERE i.id = ANY(${imageIds})
   `) ?? [];
 
+  const images = loadedImages;
+  // A row stamped Unknown before its reason was recognised retries as what it is now.
+  // A song's rating dispute reads the class the same way (`songNeverReviewable`).
+  for (const img of images)
+    img.failureClass = effectiveScanFailureClass(img.failureClass, img.failureReason);
+
+  // `id = ANY(...)` returns rows in no set order; queue order (oldest first) decides which rows
+  // the per-run send cap reaches, so the ones it defers lead the next run's pull.
+  const queuePosition = new Map(imageIds.map((id, i) => [id, i]));
+  images.sort((a, b) => (queuePosition.get(a.id) ?? 0) - (queuePosition.get(b.id) ?? 0));
+
   // Filter based on status and retry logic
   const rescanDate = decreaseDate(now, env.IMAGE_SCANNING_RETRY_DELAY, 'minutes');
-  const errorRetryDate = decreaseDate(now, IMAGE_SCANNING_ERROR_DELAY, 'minutes').getTime();
+  // Shared by the retry filter and the waiting-for-retry mirror below, which must agree or a
+  // cooling-down Error row is neither sent nor kept, and gets pruned.
+  const errorRetryDue = (img: IngestImageRow) =>
+    !!img.scanRequestedAt &&
+    new Date(img.scanRequestedAt).getTime() <=
+      decreaseDate(
+        now,
+        // An in-flight re-submit waits the full delay: the shorter transient one is a failure
+        // cooldown, and would duplicate the workflow of any scan slower than it.
+        getImageScanRetryDelayMinutes(img.resubmitted ? null : img.failureClass),
+        'minutes'
+      ).getTime();
 
   // A NULL `scanRequestedAt` does not yet mean "never submitted". The Image INSERT
   // trigger queues a new image immediately, but `ingestImage` stamps
@@ -198,10 +275,24 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // Pending image is flipped to Error (below, in the prod block), which routes it
   // into the EXISTING capped Error-retry machinery — it gets a bounded number of
   // real retries and then terminalizes, instead of being Pending forever.
+  //
+  // A rate-limited upload is exempt: it is old because the orchestrator told us to wait,
+  // not because a scan went missing, and it keeps being re-sent as Pending. Only for
+  // RATE_LIMIT_AGE_OUT_GRACE_HOURS, so a limit that never lifts still surfaces as Error and
+  // a long storm can't hold the oldest-first window forever.
   const pendingTimeoutDate = decreaseDate(now, env.IMAGE_SCANNING_PENDING_TIMEOUT, 'minutes');
+  const rateLimitGraceDate = decreaseDate(now, RATE_LIMIT_AGE_OUT_GRACE_HOURS, 'hours');
+  const isRateLimitExempt = (img: IngestImageRow) =>
+    !!img.rateLimitedSince && img.rateLimitedSince > rateLimitGraceDate;
   const agedOutPendingIds = images
     .filter(
-      (img) => img.ingestion === 'Pending' && !img.isBackfill && img.createdAt <= pendingTimeoutDate
+      (img) =>
+        img.ingestion === 'Pending' &&
+        !img.isBackfill &&
+        !isRateLimitExempt(img) &&
+        // A song never sent (no scan requested) has had no scan to lose: it is sent, not failed unsent.
+        !(img.type === 'audio' && !img.scanRequestedAt) &&
+        img.createdAt <= pendingTimeoutDate
     )
     .map((img) => img.id);
   const agedOutPendingSet = new Set(agedOutPendingIds);
@@ -233,13 +324,13 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // Error retries use a reason-aware ceiling: transient infra churn (Siglip
   // container instability, 5xx, timeouts, expiry) keeps retrying under a higher
   // bounded cap; permanent (unscannable media) gives up almost immediately;
-  // unknown keeps the historical 9-cap. retryCount always increments, so the cap
+  // unknown keeps the historical 9-cap. retryCount increments on every failed attempt (not on
+  // a 429), and on each re-send of an Error row whose last scan never called back, so the cap
   // is a hard backstop against re-flooding the scanner.
   const errorImages = images.filter(
     (img) =>
       img.ingestion === 'Error' &&
-      img.scanRequestedAt &&
-      new Date(img.scanRequestedAt).getTime() <= errorRetryDate &&
+      errorRetryDue(img) &&
       Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass)
   );
 
@@ -278,8 +369,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
         // Error but waiting for retry delay or under retry limit. Mirror the
         // reason-aware ceiling used by errorImages above.
         if (img.ingestion === 'Error') {
-          const waitingForDelay =
-            img.scanRequestedAt && new Date(img.scanRequestedAt).getTime() > errorRetryDate;
+          const waitingForDelay = !!img.scanRequestedAt && !errorRetryDue(img);
           const underRetryLimit =
             Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass);
           return waitingForDelay && underRetryLimit;
@@ -345,9 +435,13 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     .filter((img) => img.ingestion === 'Rescan' && staleIdSet.has(img.id))
     .map((img) => img.id);
   if (exhaustedRescanIds.length > 0) {
+    // The flip to Error re-queues the row (the Image scan-queue trigger). Dropping lastFailure
+    // keeps an earlier episode's class from re-opening its retries: the row takes its class
+    // from `error` if it has one, else the unknown cap.
     await dbWrite.$executeRaw`
       UPDATE "Image"
-      SET ingestion = 'Error'::"ImageIngestionStatus"
+      SET ingestion = 'Error'::"ImageIngestionStatus",
+        "scanJobs" = ("scanJobs" - 'lastFailure') || ${keepPermanentScanFailureSql()}
       WHERE id = ANY(${exhaustedRescanIds})
         AND ingestion = 'Rescan'::"ImageIngestionStatus"
     `;
@@ -366,27 +460,50 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   if (agedOutPendingIds.length > 0) {
     await dbWrite.$executeRaw`
       UPDATE "Image"
-      SET ingestion = 'Error'::"ImageIngestionStatus"
+      SET ingestion = 'Error'::"ImageIngestionStatus",
+        "scanJobs" = ("scanJobs" - 'lastFailure') || ${keepPermanentScanFailureSql()}
       WHERE id = ANY(${agedOutPendingIds})
         AND ingestion = 'Pending'::"ImageIngestionStatus"
     `;
   }
 
-  // Lanes are sent in priority order (user uploads first, error last). Each honors
-  // the shared run deadline + cancellation and stops starting new submits once the
-  // budget is spent, so the run always reaches the metric/return tail below.
-  const userLane = await sendImagesForScanBulk(pendingUserUploads, { deadline, ctx });
-  const backfillLane = await sendImagesForScanBulk(pendingBackfill, {
-    lowPriority: true,
+  // The cap is split in lane priority order (user uploads first, error last). The sends honor
+  // the run deadline + cancellation and stop starting new submits once the budget is spent, so
+  // the run always reaches the metric/return tail below.
+  // Rows past the per-run send cap are not attempted: they stay queued (they are in
+  // `processedIds`, so never pruned) with scanRequestedAt and retryCount untouched.
+  const [userPick, backfillPick, rescanPick, errorPick] = allocateSendCap(
+    [pendingUserUploads, pendingBackfill, rescanImages, errorImages],
+    env.IMAGE_SCANNING_RETRY_MAX_PER_RUN
+  );
+  const sendable =
+    pendingUserUploads.length + pendingBackfill.length + rescanImages.length + errorImages.length;
+  const deferred = {
+    userPending: pendingUserUploads.length - userPick.length,
+    backfill: pendingBackfill.length - backfillPick.length,
+    rescan: rescanImages.length - rescanPick.length,
+    error: errorImages.length - errorPick.length,
+  };
+  const deferredByCap = deferred.userPending + deferred.backfill + deferred.rescan + deferred.error;
+  // One task list, round-robin across lanes, under one pacer and one concurrency limit, so each
+  // lane's floor rows take early slots: against a slow orchestrator only the first slots of a
+  // run start before the deadline.
+  const picks = [userPick, backfillPick, rescanPick, errorPick];
+  const lowPriorityLane = [false, true, true, true];
+  const items = interleave(
+    picks.map((pick, lane) => pick.map((image) => ({ image, lowPriority: lowPriorityLane[lane] })))
+  );
+  const { sent, failed } = await sendScanItems(items, {
     deadline,
     ctx,
+    pacer: createSendPacer(items.length),
   });
-  const rescanLane = await sendImagesForScanBulk(rescanImages, {
-    lowPriority: true,
-    deadline,
-    ctx,
-  });
-  const errorLane = await sendImagesForScanBulk(errorImages, { lowPriority: true, deadline, ctx });
+  const sentSet = new Set(sent);
+  const failedSet = new Set(failed);
+  const [userLane, backfillLane, rescanLane, errorLane] = picks.map((pick) => ({
+    sent: pick.filter((img) => sentSet.has(img.id)).map((img) => img.id),
+    failed: pick.filter((img) => failedSet.has(img.id)).map((img) => img.id),
+  }));
 
   const sentUserPendingIds = userLane.sent;
   const sentBackfillIds = backfillLane.sent;
@@ -404,6 +521,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   imageIngestCronCounter.inc({ bucket: 'staleRemoved' }, staleIds.length);
   imageIngestCronCounter.inc({ bucket: 'agedOutPending' }, agedOutPendingIds.length);
   imageIngestCronCounter.inc({ bucket: 'submitInFlight' }, submitInFlightCount);
+  imageIngestCronCounter.inc({ bucket: 'deferredByCap' }, deferredByCap);
 
   // Failed sends = images whose submit was attempted and returned/threw failure,
   // across every lane. Images not reached this run (budget/cancel) are neither sent
@@ -413,6 +531,8 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     backfillLane.failed.length +
     rescanLane.failed.length +
     errorLane.failed.length;
+  // Under the cap but not started: the run deadline or a cancel came first. Stays queued.
+  const notReached = sendable - deferredByCap - totalSent - failedSends;
 
   logToAxiom(
     {
@@ -431,9 +551,16 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
       waitingForRetry: waitingForRetryIds.size,
       staleRemoved: staleIds.length,
       failedSends,
+      sendable,
+      deferredByCap,
+      notReached,
+      deferredUserPending: deferred.userPending,
+      deferredBackfill: deferred.backfill,
+      deferredRescan: deferred.rescan,
+      deferredError: deferred.error,
     },
     'webhooks'
-  ).catch(() => null);
+  );
 
   if (failedSends > 0) {
     logToAxiom(
@@ -445,7 +572,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
         failedSends,
       },
       'webhooks'
-    ).catch(() => null);
+    );
   }
 
   return {
@@ -459,15 +586,84 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     waitingForRetry: waitingForRetryIds.size,
     staleRemoved: staleIds.length,
     failedSends,
+    sendable,
+    deferredByCap,
+    notReached,
+    deferredUserPending: deferred.userPending,
+    deferredBackfill: deferred.backfill,
+    deferredRescan: deferred.rescan,
+    deferredError: deferred.error,
   };
 });
 
-export async function sendImagesForScanBulk(
+/**
+ * Splits the per-run send cap across lanes given in priority order. Each lane first gets a
+ * floor (so a large Pending or backfill backlog can't starve the Error lane every run), then
+ * the rest of the cap goes to lanes in order. Returns each lane's head: rows arrive oldest first.
+ */
+export function allocateSendCap<T>(lanes: T[][], cap: number): T[][] {
+  const floor = Math.min(INGEST_LANE_FLOOR, Math.floor(cap / lanes.length));
+  const take = lanes.map((lane) => Math.min(lane.length, floor));
+  let left = cap - take.reduce((sum, n) => sum + n, 0);
+  for (let i = 0; i < lanes.length && left > 0; i++) {
+    const extra = Math.min(lanes[i].length - take[i], left);
+    take[i] += extra;
+    left -= extra;
+  }
+  return lanes.map((lane, i) => lane.slice(0, take[i]));
+}
+
+export type SendPacer = { intervalMs: number; claimStart: () => number };
+
+/**
+ * Start times for `total` submits: all at once up to INGEST_PACE_BURST, else spaced evenly
+ * across INGEST_PACE_WINDOW_MS. Claimed in submit order, one per submit. A claim made after its
+ * slot has passed (slow submits held every concurrency slot) starts now and pushes the rest back, so a
+ * stall slips the schedule instead of firing the overdue starts together; whatever slips past
+ * the run deadline stays queued.
+ */
+export function createSendPacer(total: number, startAt = Date.now()): SendPacer {
+  const intervalMs = total > INGEST_PACE_BURST ? INGEST_PACE_WINDOW_MS / total : 0;
+  let next = startAt;
+  return {
+    intervalMs,
+    claimStart: () => {
+      const at = Math.max(next, Date.now());
+      next = at + intervalMs;
+      return at;
+    },
+  };
+}
+
+/** Round-robin merge: the first of each list, then the second of each, and so on. */
+function interleave<T>(lists: T[][]): T[] {
+  const out: T[] = [];
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  for (let i = 0; i < longest; i++)
+    for (const list of lists) if (i < list.length) out.push(list[i]);
+  return out;
+}
+
+type SendOptions = { deadline?: number; ctx?: JobContext; pacer?: SendPacer };
+type ScanItem = { image: IngestImageInput; lowPriority?: boolean };
+
+export function sendImagesForScanBulk(
   images: IngestImageInput[],
-  options?: { lowPriority?: boolean; deadline?: number; ctx?: JobContext }
+  options?: SendOptions & { lowPriority?: boolean }
 ): Promise<{ sent: number[]; failed: number[] }> {
-  if (!images.length) return { sent: [], failed: [] };
-  const { lowPriority, deadline, ctx } = options ?? {};
+  const lowPriority = options?.lowPriority;
+  return sendScanItems(
+    images.map((image) => ({ image, lowPriority })),
+    options
+  );
+}
+
+async function sendScanItems(
+  items: ScanItem[],
+  options?: SendOptions
+): Promise<{ sent: number[]; failed: number[] }> {
+  if (!items.length) return { sent: [], failed: [] };
+  const { deadline, ctx, pacer } = options ?? {};
 
   const sent: number[] = [];
   const failed: number[] = [];
@@ -476,11 +672,22 @@ export async function sendImagesForScanBulk(
   // in-batch retry). A single pass per run: a failed/timed-out submit leaves the
   // image Error/Pending, so it is retried on the NEXT cron run after the cooldown —
   // in-run resends just tripled the time under failure and burned the run budget.
-  const tasks = images.map((image) => async () => {
+  // A function, not an inline test: the status can change while a paced submit sleeps.
+  const canceled = () => ctx?.status === 'canceled';
+  const tasks = items.map(({ image, lowPriority }) => async () => {
     // Out of budget or canceled/superseded: don't start this submit. The image is
     // neither sent nor failed — it stays queued and is retried next run.
     if (deadline && Date.now() >= deadline) return;
-    if (ctx?.status === 'canceled') return;
+    if (canceled()) return;
+    if (pacer) {
+      const startAt = pacer.claimStart();
+      if (deadline && startAt >= deadline) return;
+      const wait = startAt - Date.now();
+      if (wait > 0) {
+        await sleep(wait);
+        if (canceled()) return;
+      }
+    }
 
     let imageSuccess = false;
     try {
@@ -501,116 +708,101 @@ export async function sendImagesForScanBulk(
   return { sent, failed };
 }
 
-// Ceiling on the CSAM hold below, measured from the REPORT, not from the block: the
-// send/archive pipeline has no retry limit and no dead-letter, so a report nobody finishes
-// would otherwise hold a user's blocked media forever. Clocking it from the block instead
-// would silently shrink each report's budget by however old the block already was.
-const CSAM_HOLD_MAX_DAYS = 30;
+export { MODERATOR_TAKEDOWN_ACTIVITIES };
+
+/** Images in the hold selection that a pending review or a CSAM block keeps out of the purge. Read on dbWrite. */
+export const reviewHeldBlockedImagesSql = Prisma.sql`
+  SELECT id, "needsReview", "blockedFor" FROM "Image"
+  WHERE ("needsReview" IN ('appeal', 'csam') OR "blockedFor" = 'CSAM')
+    AND ingestion = 'Blocked'::"ImageIngestionStatus"
+  UNION ALL
+  SELECT id, "needsReview", "blockedFor" FROM "Image"
+  WHERE ("needsReview" IN ('appeal', 'csam') OR "blockedFor" = 'CSAM')
+    AND ingestion = 'Error'::"ImageIngestionStatus" AND ${hasBlockMarkerSql('Image')}
+`;
 
 /**
- * 🔴 The POSITIVE signal that a human moderator took THIS ONE IMAGE down. It is the only thing
- * that unlocks blob retraction in `remove-blocked-images` — see the long note at the split for why
- * the discriminator has to be positive rather than an opt-out.
- *
- * Both values are `ModActivity.activity` rows written against `entityType = 'image'`. Enumerated
- * over every `trackModActivity`/`recordModActivity` call in `src` and `apps` that carries
- * `entityType: 'image'`, the complete vocabulary is:
- *   'review'        — `handleUnblockImages` and `handleBlockImages` (image.service),
- *                     `setTosViolationHandler` (image.controller), `acceptImage` and `blockImage`
- *                     (moderator app), `/api/mod/unblock-images`. Every one of them writes one row
- *                     per NAMED image id — several of them take a list, but none of them stands in
- *                     for a set it was never handed. Three of the six are the un-block direction,
- *                     which is why the timestamp comparison at the call site is load-bearing and
- *                     not decoration — and it is worth being exact about what that comparison
- *                     does, because the obvious reading of it is wrong. It compares the activity
- *                     against the QUEUE ROW's `createdAt`, not against the re-block, and
- *                     `create_job_queue_record` is `ON CONFLICT DO NOTHING`: a queue row that
- *                     survives an un-block keeps the FIRST block's timestamp, so an un-block dated
- *                     after it reads as a takedown. What actually closes that for most of the
- *                     un-block direction is the writers dropping the queue row —
- *                     `handleUnblockImages` and `/api/mod/unblock-images` both call
- *                     `dropBlockedImageDeleteQueue`, leaving nothing to compare against. The
- *                     moderator app's `acceptImage` does not — so an accept followed by an
- *                     automated re-block, BOTH landing between two consecutive runs of this
- *                     hourly job, is a real window in which an un-block licenses retraction. It
- *                     is bounded to that gap and no wider: any run in between evicts the queue
- *                     row as stale (`staleIds` takes everything no longer `ingestion = 'Blocked'`,
- *                     and the delete at the end of the job removes it), and the re-block then
- *                     writes a fresh row that post-dates the accept. Listed as accepted
- *                     imprecision in the ── WHERE THIS IS DELIBERATELY IMPRECISE ── note below.
- *   'bulkRemove'    — the moderator app's `removeImages`, one row per image from an explicit id
- *                     list. Its sibling `removeAllImagesForUser` (the whole-account nuke) writes
- *                     NO per-image row, by its own design; that is what keeps a library-wide block
- *                     out of this set.
- * DELIBERATELY EXCLUDED — the rest of that enumeration, every one of them moderator-written and
- * none of them a decision to destroy the bytes: 'bulkRestore', 'resolveAppeal', 'setNsfwLevel',
- * 'setNsfwLevelKono' and 'moderateTag', plus the flag activities the moderator app spells
- * dynamically as `poi:<bool>` / `minor:<bool>`.
- *
- * Adding a value here widens a cross-account destructive capability. Say why, in the same commit.
+ * The job's holds, re-checked by the DELETE itself. They are read once at the start of a run that
+ * can take its full lock to finish, so a hold placed mid-run would otherwise not stop it. Only valid
+ * on a statement over an unaliased "Image".
  */
-export const MODERATOR_TAKEDOWN_ACTIVITIES = ['review', 'bulkRemove'] as const;
+export function purgeHoldGuard({ holdForTrainingCopy }: { holdForTrainingCopy: boolean }) {
+  return Prisma.sql`
+    "Image".ingestion = 'Blocked'::"ImageIngestionStatus"
+    AND "Image"."needsReview" IS DISTINCT FROM 'appeal'
+    -- Read off the row itself, so a flag committed while this DELETE runs still holds the image.
+    AND "Image"."needsReview" IS DISTINCT FROM 'csam'
+    AND "Image"."blockedFor" IS DISTINCT FROM 'CSAM'
+    ${
+      holdForTrainingCopy
+        ? Prisma.sql`AND NOT ${appealTrainingHeld(Prisma.raw('"Image"'))}`
+        : Prisma.empty
+    }
+  `;
+}
+
+// The held sets below have no size bound, so each is bound as ONE array parameter: Prisma's `in`
+// binds a variable per id and fails past the driver's limit. Joined through unnest rather than
+// `= ANY`/`<> ALL`: under a generic plan those scan the array once per row, while the join hashes it.
+
+/** The oldest queued blocked-image deletes, leaving out `excluded`; an empty set leaves out none. */
+export function blockedQueueBatchSql(excluded: number[], take: number) {
+  return Prisma.sql`
+    SELECT j."entityId", j."createdAt" FROM "JobQueue" j
+    WHERE j.type = ${JobQueueType.BlockedImageDelete}::"JobQueueType"
+      AND j."entityType" = ${EntityType.Image}::"EntityType"
+      AND NOT EXISTS (SELECT 1 FROM unnest(${excluded}::int[]) h(id) WHERE h.id = j."entityId")
+    ORDER BY j."createdAt" ASC
+    LIMIT ${take}
+  `;
+}
 
 export const removeBlockedImages = createJob(
   'remove-blocked-images',
   '0 * * * *',
   async () => {
-    // dbWrite because a report created within replica lag would otherwise be invisible here
-    // and its evidence purged in this same run.
-    const heldUsers = await dbWrite.$queryRaw<{ userId: number; oldestReport: Date }[]>`
-      SELECT "userId", MIN("createdAt") AS "oldestReport"
-      FROM "CsamReport"
-      WHERE "userId" IS NOT NULL
-        AND ("reportSentAt" IS NULL OR "archivedAt" IS NULL)
-      GROUP BY "userId"
-    `;
-    const holdCutoff = decreaseDate(new Date(), CSAM_HOLD_MAX_DAYS, 'days');
-    const activeUserIds = heldUsers.filter((u) => u.oldestReport > holdCutoff).map((u) => u.userId);
-    const expiredUserIds = heldUsers
-      .filter((u) => u.oldestReport <= holdCutoff)
-      .map((u) => u.userId);
+    const startedAt = Date.now();
+    // The run's counts, in Axiom: the job runner logs only that a run succeeded.
+    const finished = <T extends Record<string, number>>(summary: T) => {
+      logToAxiom({
+        name: 'remove-blocked-images',
+        type: 'info',
+        message: 'finished',
+        ...summary,
+        durationMs: Date.now() - startedAt,
+      });
+      return summary;
+    };
+    const cutoff = decreaseDate(new Date(), BLOCKED_IMAGE_RETENTION_DAYS, 'days');
 
-    // Excluded from the batch rather than filtered out after: held rows stay queued forever, so
-    // in an oldest-first window they would occupy the whole batch every run, stalling deletion
-    // site-wide for every other user.
-    const heldActive = activeUserIds.length
-      ? (
-          await dbRead.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "Image"
-        WHERE "userId" = ANY(${activeUserIds})
-          AND ingestion = 'Blocked'::"ImageIngestionStatus"
-      `
-        ).map((x) => x.id)
-      : [];
-
-    // The appeal decides this image's fate: approval unblocks it, rejection clears needsReview
-    // and the next run deletes it. Purging it first strands the Appeal as Pending forever.
+    // A pending review decides this image's fate, so it is held until a moderator resolves it.
+    // For an appeal, rejection clears needsReview and the next run deletes it; purging it first
+    // strands the Appeal as Pending forever.
     // dbWrite for the same replica-lag reason as the CSAM lookup above.
-    const appealHeld = (
-      await dbWrite.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "Image"
-        WHERE "needsReview" = 'appeal'
-          AND ingestion = 'Blocked'::"ImageIngestionStatus"
-      `
-    ).map((x) => x.id);
+    const reviewHeldRows = await dbWrite.$queryRaw<
+      { id: number; needsReview: string | null; blockedFor: string | null }[]
+    >(reviewHeldBlockedImagesSql);
+    const appealHeld = reviewHeldRows.filter((x) => x.needsReview === 'appeal').map((x) => x.id);
+    const csamReviewHeld = reviewHeldRows.filter((x) => x.needsReview === 'csam').map((x) => x.id);
+    const csamBlockHeld = reviewHeldRows.filter((x) => x.blockedFor === 'CSAM').map((x) => x.id);
 
-    const held = [...heldActive, ...appealHeld];
-    const jobQueue = await dbRead.jobQueue.findMany({
-      where: {
-        type: JobQueueType.BlockedImageDelete,
-        entityType: EntityType.Image,
-        ...(held.length ? { entityId: { notIn: held } } : {}),
-      },
-      take: 15000,
-      orderBy: { createdAt: 'asc' },
-    });
+    const held = [...new Set([...appealHeld, ...csamReviewHeld, ...csamBlockHeld])];
+    const jobQueue = await dbRead.$queryRaw<{ entityId: number; createdAt: Date }[]>(
+      blockedQueueBatchSql(held, 15000)
+    );
 
     if (!jobQueue.length) {
       console.log('No blocked images in queue', {
-        csamHeld: heldActive.length,
         appealHeld: appealHeld.length,
+        csamReviewHeld: csamReviewHeld.length,
+        csamBlockHeld: csamBlockHeld.length,
       });
-      return { processed: 0, csamHeld: heldActive.length, appealHeld: appealHeld.length };
+      return finished({
+        processed: 0,
+        appealHeld: appealHeld.length,
+        csamReviewHeld: csamReviewHeld.length,
+        csamBlockHeld: csamBlockHeld.length,
+      });
     }
 
     const imageIds = jobQueue.map((j) => j.entityId);
@@ -620,11 +812,10 @@ export const removeBlockedImages = createJob(
     // Blocked, so its createdAt is the block time. Image.createdAt would start the clock at
     // upload, making anything blocked more than a week after upload deletable on the next run.
     const blockedAt = new Map(jobQueue.map((j) => [j.entityId, j.createdAt]));
-    const cutoff = decreaseDate(new Date(), BLOCKED_IMAGE_RETENTION_DAYS, 'days');
     const images = await dbRead.$queryRaw<
-      { id: number; userId: number; blockedFor: string | null }[]
+      { id: number; userId: number; blockedFor: string | null; url: string | null }[]
     >`
-    SELECT id, "userId", "blockedFor"
+    SELECT id, "userId", "blockedFor", url
     FROM "Image"
     WHERE id = ANY(${imageIds})
       AND ingestion = 'Blocked'::"ImageIngestionStatus"
@@ -655,17 +846,12 @@ export const removeBlockedImages = createJob(
       return true;
     });
 
-    // Only the images actually being destroyed this run, so the alert can't over-report an
-    // expired hold whose images fell outside the batch or turned out to be stale.
-    const expiredUserIdSet = new Set(expiredUserIds);
-    const holdExpiredDeletions = imagesToDelete.filter((img) => expiredUserIdSet.has(img.userId));
-
     console.log({
       imagesToDelete: imagesToDelete.length,
       waitingForRetention: waitingIds.length,
-      csamHeld: heldActive.length,
-      csamHoldExpired: holdExpiredDeletions.length,
       appealHeld: appealHeld.length,
+      csamReviewHeld: csamReviewHeld.length,
+      csamBlockHeld: csamBlockHeld.length,
       staleIds: staleIds.length,
     });
 
@@ -673,36 +859,13 @@ export const removeBlockedImages = createJob(
 
     if (!env.DATABASE_IS_PROD) return { imagesToDelete: 0 };
 
-    // Emitted immediately before the delete and never truncated: once these rows and their
-    // queue entries are gone this log is the only record that the evidence existed.
-    if (holdExpiredDeletions.length) {
-      logToAxiom({
-        name: 'remove-blocked-images',
-        type: 'error',
-        subType: 'csam-hold-expired',
-        message: `CSAM report older than ${CSAM_HOLD_MAX_DAYS} days; purging its evidence anyway`,
-        userIds: [...new Set(holdExpiredDeletions.map((x) => x.userId))],
-        imageIds: holdExpiredDeletions.map((x) => x.id),
-        count: holdExpiredDeletions.length,
-      });
-    }
-
     // Delete images that are past retention period.
     //
-    // 🔴 THE ONE FLOW THAT RETRACTS — but NOT every image it deletes. `retractPublicBlobs` asks
-    // the image-cache service to destroy the shared stored object, not just this image's derived
-    // variants: the full-resolution original stops existing.
-    //
-    // 🔴 KNOWN AND ACCEPTED COLLATERAL, documented here because it is not discoverable later.
-    // The stored object is content-addressed, so it is shared by every BYTE-IDENTICAL image of
-    // EVERY owner. Retracting it removes their original too, while their database rows survive
-    // and go on serving a broken image — the orphaned-row symptom, deliberately reintroduced.
-    // Accepted because a bit-identical copy of content that must not exist is the same content,
-    // and a takedown that leaves copies serving is not a takedown. It is NOT fixed here: the app
-    // stores no content-hash key per image, and `pHash` is a PERCEPTUAL hash — a similarity
-    // signal, not a byte-identity key — so those rows cannot be enumerated from this codebase at
-    // all. Building that fan-out is separate work; do not infer from this comment that it exists.
-    // The `image-blob-retraction-requested` log line in `deleteImageFromS3` is the only trail.
+    // 🔴 RETRACTS — but NOT every image it deletes. `retractPublicBlobs` asks the image-cache
+    // service to also delete the image's public copies and purge them from the CDN, so a redirect
+    // cached before the delete stops resolving. Those copies are named from the image's own
+    // storage key, so this reaches only this url (see `PurgeResizeCacheRetraction`). The
+    // `cdn-access-sync` job asks for the same thing at takedown time, under the same rule.
     //
     // ── WHY THE DISCRIMINATOR IS POSITIVE ────────────────────────────────────────────────────
     // This job reads a QUEUE, so what reaches this line is decided by that queue's WRITERS, not
@@ -715,15 +878,12 @@ export const removeBlockedImages = createJob(
     // writer in by default and silently. It is "retract only where a human takedown decision on
     // THIS SPECIFIC IMAGE is affirmatively on record", and the record is `ModActivity`.
     //
-    // `ModActivity` has three writers, all server-side and none reachable from a request body:
-    // `trackModActivity` here, `recordModActivity` in the moderator app, and the auth hub's own
-    // copy, which only ever writes `entityType: 'impersonate'`. Nothing a client submits reaches
-    // it — which is the second reason it is used here rather than an `Image.metadata` marker:
+    // Every `ModActivity` writer is server-side and sets its own activity and actor; none takes
+    // them from a client, so unlike an `Image.metadata` marker it cannot be forged:
     // `Image.metadata` is a `z.record(z.string(), z.any())` that `createImage` spreads verbatim
     // into the row, so a marker stored there is writable by the image's own uploader, in EITHER
     // polarity. Under a positive discriminator the forgeable direction would be worse than the
-    // one this replaces: it would let an uploader destroy the shared object behind any
-    // byte-identical image by getting their own copy blocked.
+    // one this replaces: it would let an uploader trigger a retraction by forging the marker.
     //
     // The activity kinds counted are `MODERATOR_TAKEDOWN_ACTIVITIES`, and the row must be dated
     // at or after the queue row (i.e. at or after the block). Both halves matter — see the
@@ -741,16 +901,12 @@ export const removeBlockedImages = createJob(
     //       takedown. Its `trackModActivity` call was added alongside this split; it is a
     //       moderator-gated per-image decision that previously left no row in the mod audit log
     //       at all.
-    // DOES NOT RETRACT — the row is still hard-deleted here, exactly as before; only the shared
-    //   object is left alone:
+    // DOES NOT RETRACT — the row is still hard-deleted here, exactly as before; only its public
+    //   copies are not deleted:
     //     • the scan pipeline's three block outcomes — the orchestrator content rating
     //       (`blockImageFromRating`), the prompt/text audit, and the moderation rule engine
     //       (`image-scan-result.service` / `image-scan-pipeline`). Automated, no moderator, no
     //       `ModActivity`.
-    //     • the CSAM branch of `report.service` — reached from `report.create`, which is a
-    //       `guardedProcedureAllowUnverifiedEmail`, so it is fired by ANY reporting user's report
-    //       and not by a moderator reviewing one. This is the writer that would be most dangerous
-    //       to opt in by default: it is the only queue writer a stranger can aim at your image.
     //     • the Knights of New Order game (`new-order.service`), which calls `handleBlockImages`
     //       with an id but NO `moderatorId`, so no activity row is written. A community rating
     //       consensus is not a staff takedown decision.
@@ -764,34 +920,11 @@ export const removeBlockedImages = createJob(
     //     • anything else that lands in the queue, now or later, including a writer added after
     //       this comment was written. That is the property being bought.
     //
-    // ── WHERE THIS IS DELIBERATELY IMPRECISE, BOTH DIRECTIONS ────────────────────────────────
-    // Toward KEEPING the bytes (a takedown that does not retract):
-    //   • `recordModActivity` in the moderator app is best-effort and swallows its own failures,
-    //     and `trackModActivity` is `ON CONFLICT DO NOTHING`. A block whose activity row failed
-    //     to land is deleted without retraction.
-    //     🔴 That second clause is a claim about a database that still carries ModActivity's
-    //     (activity, entityType, entityId) unique index, and PRODUCTION no longer does — the
-    //     `20260805120000_mod_activity_append_only` migration has been applied there, so the
-    //     targetless `ON CONFLICT DO NOTHING` suppresses nothing and a repeat takedown always
-    //     gets its own row. `containers/db/docker-init/02_all_dll.sql` still CREATES that index,
-    //     so a database built from the local dump diverges from production on exactly this
-    //     behaviour: reproducing a "the second takedown did not retract" report locally can show
-    //     a suppression that cannot happen in production. The comment on `trackModActivity` in
-    //     `src/server/services/moderator.service.ts` says the same thing about the clause itself.
-    //   • Rows queued before this shipped keep their old queue `createdAt`. For anything the
-    //     2026-08-06 completeness migration backfilled, that timestamp is the migration's own and
-    //     is therefore later than any moderator activity on those images, so none of them retract.
-    // Toward RETRACTING (a non-takedown that does): an image blocked by automation, unblocked by
-    //   a moderator (a `review` row), then re-blocked by automation — the surviving queue row
-    //   still carries the FIRST block's timestamp, so the moderator's unblock dates after it and
-    //   reads as a takedown. It needs a queue row to survive the un-block, which narrows it twice.
-    //   By WRITER: the moderator app's `acceptImage` is the only un-block path that does not call
-    //   `dropBlockedImageDeleteQueue` (`handleUnblockImages` and `/api/mod/unblock-images` both
-    //   do, and a dropped row cannot be compared against). And by TIME: both the accept and the
-    //   re-block have to land between two consecutive runs of this job, because any run in
-    //   between takes the un-blocked image into `staleIds` and deletes its queue row below.
-    //   Closing it properly needs `review` split into distinct block/unblock activities, which is
-    //   a change to the mod audit vocabulary the account-history panel buckets on; not done here.
+    // ── WHAT RETRACTION KEYS ON ──────────────────────────────────────────────────────────────
+    // A `MODERATOR_TAKEDOWN_ACTIVITIES` row on the image dated at or after its queue row's
+    // `createdAt`; without one the image is still deleted, but not retracted. Every un-block that
+    // writes a `review` row drops the image's queue row, so that row is never compared against a
+    // later block. A new one has to do the same.
     //
     // No other caller of `deleteImages` passes the option at all: an ordinary user deleting their
     // own picture, a replaced image being reaped, an account being drained in `immediate` mode and
@@ -821,15 +954,122 @@ export const removeBlockedImages = createJob(
     };
     const takedowns = takedownCandidateIds.filter(isTakedown);
     const deletedWithoutRetraction = takedownCandidateIds.filter((id) => !isTakedown(id));
-    if (takedowns.length > 0) {
-      await deleteImages(takedowns, true, { retractPublicBlobs: true });
+    const onlyWhere = purgeHoldGuard({ holdForTrainingCopy: isAppealTrainingConfigured() });
+    const deleted: number[] = [];
+    // Takedowns not started this run. Their queue rows stay, and being oldest they lead the next run.
+    const retractionDeferred: number[] = [];
+    let retractionStoppedBy: 'busy' | 'budget' | 'retry-queue-unavailable' | null = null;
+    // One gate for the run: a 429 or a timeout in any chunk stops the retractions after it.
+    const retractionGate = newRetractionGate();
+    const takedownChunkSize = MAX_IN_FLIGHT_RETRACTIONS * TAKEDOWN_CHUNK_ROUNDS;
+    const oldestFirst = [...takedowns].sort(
+      (a, b) => (blockedAt.get(a)?.getTime() ?? 0) - (blockedAt.get(b)?.getTime() ?? 0)
+    );
+    // Lazy: the takedown sync's graph (the CDN and edge-url clients) is needed only here.
+    const cdnAccess = takedowns.length
+      ? await import('~/server/services/cdn-access.service')
+      : null;
+    for (const ids of chunk(oldestFirst, takedownChunkSize)) {
+      if (retractionStoppedBy || !cdnAccess) {
+        retractionDeferred.push(...ids);
+        continue;
+      }
+      // 🔴 Before the rows are deleted: a run that dies after the DELETE and before the persist
+      // below would otherwise leave these images deleted with no record of their retraction (the
+      // next run files their queue rows as stale). Not written means not deleted.
+      let reservation: string | null;
+      try {
+        reservation = await cdnAccess.reserveTakedownRetractions(
+          ids.map((id) => ({ id, url: imageById.get(id)?.url }))
+        );
+      } catch (error) {
+        logToAxiom({
+          name: 'remove-blocked-images',
+          type: 'error',
+          message: 'could not queue takedown retractions; not deleting takedowns this run',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        retractionStoppedBy = 'retry-queue-unavailable';
+        retractionDeferred.push(...ids);
+        continue;
+      }
+      const rows = await deleteImages(ids, {
+        actor: { system: 'image-ingestion' },
+        retractPublicBlobs: true,
+        onlyWhere,
+        retractionGate,
+        moderatorDelete: true,
+        // A row its child-safety case keeps stays in the BlockedImageDelete queue: only this run sends
+        // its retraction.
+        queueKept: false,
+      });
+      deleted.push(...rows.map((x) => x.id));
+      // After the storage deletes. The CDN sync purged these urls' CDN entries at takedown time,
+      // and the retention window outlasts anything cached before the deny, so no CDN purge here.
+      // A retraction that did not land replaces its reservation with a retry that is due now (or,
+      // when another run has reserved the image since, joins that run's reservation).
+      const persisted = await cdnAccess.persistDeletedTakedowns(rows, {
+        reservation: reservation ?? undefined,
+      });
+      if (reservation) {
+        // Kept back from settling, so its reservation stays the retry:
+        // - a row whose retry could not be written;
+        // - an image gone without this delete returning it (its owner deleted it in between): it is
+        //   deleted, so its retraction is still owed, and the reservation sends it once due.
+        // Everything else settles: retracted, nothing to retract (another row still uses the url),
+        // queued (that write already released this reservation), or kept by a hold or its
+        // child-safety case (a held image must get no retraction; its BlockedImageDelete row stays for a
+        // later run).
+        const returned = new Set(rows.map((x) => x.id));
+        const notReturned = ids.filter((id) => !returned.has(id));
+        const stillThere = notReturned.length
+          ? new Set(
+              (
+                await dbWrite.$queryRaw<{ id: number }[]>`
+                  SELECT id FROM "Image" WHERE id = ANY(${notReturned}::int[])`
+              ).map((x) => x.id)
+            )
+          : new Set<number>();
+        const keep = new Set([
+          ...(persisted?.unqueued ?? []),
+          ...notReturned.filter((id) => !stillThere.has(id)),
+        ]);
+        await cdnAccess.settleTakedownReservations(
+          ids.filter((id) => !keep.has(id)),
+          reservation
+        );
+      }
+      // A 429 or a timeout means the image server is at its limit or slow: more now only add load.
+      if (retractionGate.busy || rows.some((x) => x.retraction === 'busy'))
+        retractionStoppedBy = 'busy';
+      else if (Date.now() - startedAt >= TAKEDOWN_RETRACTION_BUDGET_MS)
+        retractionStoppedBy = 'budget';
     }
+    if (retractionDeferred.length)
+      logToAxiom({
+        name: 'remove-blocked-images',
+        type: 'info',
+        message: 'retracting deletes stopped for this run; the rest stay queued',
+        reason: retractionStoppedBy,
+        count: retractionDeferred.length,
+      });
     if (deletedWithoutRetraction.length > 0) {
-      await deleteImages(deletedWithoutRetraction, true);
+      const rows = await deleteImages(deletedWithoutRetraction, {
+        actor: { system: 'image-ingestion' },
+        onlyWhere,
+        moderatorDelete: true,
+        queueKept: false,
+      });
+      deleted.push(...rows.map((x) => x.id));
     }
+    const deletedSet = new Set(deleted);
+    const deferredSet = new Set(retractionDeferred);
+    const heldAtDelete = takedownCandidateIds.filter(
+      (id) => !deletedSet.has(id) && !deferredSet.has(id)
+    );
 
-    // Remove processed and stale entries from queue
-    const idsToRemove = [...imagesToDelete.map((x) => x.id), ...staleIds];
+    // Remove processed and stale entries from queue. Anything the guard kept stays queued.
+    const idsToRemove = [...deleted, ...staleIds];
     if (idsToRemove.length > 0) {
       await dbWrite.$executeRaw`
       DELETE FROM "JobQueue"
@@ -839,22 +1079,41 @@ export const removeBlockedImages = createJob(
     `;
     }
 
-    return {
-      deleted: imagesToDelete.length,
+    // How far behind the job is, against what it got through this run.
+    const backlog = await dbWrite.$queryRaw<{ blockedQueue: number; retractionRetries: number }[]>`
+      SELECT
+        count(*) FILTER (WHERE type::text = ${JobQueueType.BlockedImageDelete})::int AS "blockedQueue",
+        count(*) FILTER (
+          WHERE type::text = ${JobQueueType.ImageCdnPersistRetry} AND data->>'retract' = 'true'
+        )::int AS "retractionRetries"
+      FROM "JobQueue"
+      WHERE type::text IN (${JobQueueType.BlockedImageDelete}, ${JobQueueType.ImageCdnPersistRetry})
+    `
+      .then((r) => (Array.isArray(r) ? r[0] : undefined))
+      .catch(() => undefined);
+
+    return finished({
+      deleted: deleted.length,
+      heldAtDelete: heldAtDelete.length,
       // Reported separately so the two populations are legible in the job's own output: the
-      // second number is deletions that deliberately left the shared stored object alone. It is
+      // second number is deletions that deliberately left the public copies to expire. It is
       // NOT "account deletions" — it is everything with no moderator takedown on record, which is
       // account deletions plus every automated block plus every whole-library block.
-      retracted: takedowns.length,
-      deletedWithoutRetraction: deletedWithoutRetraction.length,
+      retracted: takedowns.filter((id) => deletedSet.has(id)).length,
+      deletedWithoutRetraction: deletedWithoutRetraction.filter((id) => deletedSet.has(id)).length,
+      retractionDeferred: retractionDeferred.length,
+      // -1 when the count could not be read.
+      blockedQueueRemaining: backlog?.blockedQueue ?? -1,
+      retractionRetriesQueued: backlog?.retractionRetries ?? -1,
       staleRemoved: staleIds.length,
       waitingForRetention: waitingIds.length,
-      csamHeld: heldActive.length,
-      csamHoldExpired: holdExpiredDeletions.length,
       appealHeld: appealHeld.length,
-    };
+      csamReviewHeld: csamReviewHeld.length,
+      csamBlockHeld: csamBlockHeld.length,
+    });
   },
   // Deleting 15k images per run can exceed the 5-min default lock; a second pod
-  // grabbing the lock mid-run would double-delete and hit S3/DB twice.
-  { lockExpiration: 20 * 60 }
+  // grabbing the lock mid-run would double-delete and hit S3/DB twice. Sized by
+  // TAKEDOWN_RETRACTION_BUDGET_MS above, and under the hourly cadence.
+  { lockExpiration: 30 * 60 }
 );

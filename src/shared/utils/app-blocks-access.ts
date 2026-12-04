@@ -69,9 +69,11 @@ export type AppsBuildFeatureFlags =
 /**
  * App Blocks — the `/apps/build` (BUILD) surface gate.
  *
- * 🔒 THE SINGLE SOURCE OF TRUTH for "may this viewer reach the build surface", and it
- * is consumed by exactly TWO callers that MUST agree: the `Build` row in
- * `appsSections` (`~/components/Apps/apps-sections`) and the page's own SSR gate
+ * 🔒 THE SINGLE SOURCE OF TRUTH for "may this viewer reach the build surface". Since
+ * `/apps/build` also hosts the App Assistant, callers reach it through
+ * {@link resolveAppsBuildPageMode}, which composes it with {@link canAccessAppAssistant} —
+ * and that is consumed by exactly TWO callers that MUST agree: the `Build` row in
+ * `appsSections` (via `~/components/Apps/useAppsNavSections`) and the page's own SSR gate
  * (`~/components/Apps/resolveBuildPageAccess`, called from `pages/apps/build.tsx`).
  *
  * ## Why one predicate, in one place
@@ -160,7 +162,7 @@ export function canAccessAppsBuild(
  * `FeatureAccess` turns that silent degradation into a compile error here.
  *
  * The import is TYPE-ONLY, so nothing from the server module reaches a runtime
- * bundle (the established pattern — see `src/shared/data-graph/generation/context.ts`).
+ * bundle (the established pattern — see `src/shared/generation/context.ts`).
  */
 export type AppsStoreFeatureFlags =
   | Partial<Pick<FeatureAccess, 'appBlocks' | 'appListings' | 'appListingsPublicExternal'>>
@@ -171,22 +173,23 @@ export type AppsStoreFeatureFlags =
  * App Blocks — App STORE-VISIBILITY gate
  * (`appListings || appBlocks || appListingsPublicExternal`).
  *
- * 🔒 THE SINGLE SOURCE OF TRUTH for "may this viewer see the /apps store", for
- * eight surfaces: the `/apps` SSR resolver (`resolveAppsPageAccess`), the `/apps`
- * page body, the store-preview route, the marketplace grid query, the
- * related-listings rail, the `/apps/*` sub-nav — all six under `components/Apps`
- * / `pages/apps` — the user-menu "Apps" → `/apps` entry
- * (`components/AppLayout/AppHeader/appsNavVisibility.ts`, since #3907), and the
- * top-nav pill (`components/HomeContentToggle/nav-registry.ts`). All eight route
+ * 🔒 THE SINGLE SOURCE OF TRUTH for "may this viewer see the /apps store": the
+ * `/apps` SSR resolver (`resolveAppsPageAccess`), the `/apps` page body, the
+ * store-preview route, the marketplace grid query, the related-listings rail, the
+ * `/apps/*` sub-nav and the other sites listed in the call-site ledger route
  * through THIS predicate.
  *
+ * The header Apps links (user-menu entry and top-nav pill) use it too, but NOT
+ * alone: they go through `components/AppLayout/AppHeader/appsNavVisibility.ts`,
+ * which also requires the `appsNavLink` flag. Widening store access therefore does
+ * NOT widen the header links; they follow `appsNavLink`.
+ *
  * ⚠️ "Every store surface" would still be TOO STRONG, so it is not claimed —
- * only that these eight are pinned. The seventh was converted because it was, until the
- * top-nav pill shipped, the only in-product route to `/apps` — while it read
- * `appBlocks` alone a
- * `{appListings, NOT appBlocks}` or external-only cohort got a store that
- * rendered but could not be found. Converting it widens DISCOVERY only: the
- * block-runtime surfaces listed below keep their own gates.
+ * only that the ledger's sites are pinned. The user-menu entry was converted (#3907)
+ * because, while it read `appBlocks` alone, a `{appListings, NOT appBlocks}` or
+ * external-only cohort got a store that rendered but could not be found.
+ * Converting it widened DISCOVERY only: the block-runtime surfaces listed below
+ * keep their own gates.
  *
  * Do NOT re-inline `features.appListings || features.appBlocks`; the
  * gates drifting apart is exactly what this function exists to prevent, and it
@@ -197,7 +200,7 @@ export type AppsStoreFeatureFlags =
  * sub-navigation at all.
  *
  * ENFORCED, not merely requested: `components/Apps/__tests__/appsStoreAccessCallSites.test.ts`
- * pins the exact ledger of the eight sites and fails if one is added, reverted, or
+ * pins the exact ledger of sites and fails if one is added, reverted, or
  * re-inlines the boolean. Adding a store surface means adding it to that ledger.
  *
  * ## Why an OR, and which flag is which
@@ -280,8 +283,9 @@ export type AppsActivityFeatureFlags =
  * WILL drift (#3899, PR #4668).
  *
  * 🔴 THE SECOND DISJUNCT IS THE WHOLE POINT OF THE `/apps/installed` → `/apps/activity`
- * RENAME. The page used to gate on `appBlocks` alone, which is the SLOT flag — it
- * governs the `BlockSlot` mount on model pages. Someone who has only ever run a
+ * RENAME. The page used to gate on `appBlocks` alone, which was then the SLOT flag — it
+ * governed the `BlockSlot` mount on model pages (which now also needs
+ * `appBlocksModelSlots`, see {@link canMountModelSlot}). Someone who has only ever run a
  * FULL-PAGE app (`/apps/run/<slug>`, gated on `appBlocksPages`) has app activity —
  * generations, scope-gated API calls, Buzz spends — and no slot install at all.
  * Calling the page "Activity" while refusing them is the dishonest half of the rename.
@@ -306,6 +310,88 @@ export type AppsActivityFeatureFlags =
  */
 export function canAccessAppsActivity(features: AppsActivityFeatureFlags): boolean {
   return !!features?.appBlocks || !!features?.appBlocksPages;
+}
+
+/**
+ * Whether `/apps/run/<slug>` can open for this viewer: `appBlocks && appBlocksPages`. The run
+ * page's `getServerSideProps` 404s without both, and the approved-app notification asks the same
+ * question of the submitter at send time (`canUserOpenAppRunPages`) before it links there.
+ *
+ * Fails CLOSED: absent / null features, or an empty object, → `false`.
+ */
+export function canOpenAppRunPages(features: AppsActivityFeatureFlags): boolean {
+  return !!features?.appBlocks && !!features?.appBlocksPages;
+}
+
+export type ModelSlotFeatureFlags =
+  | Partial<Pick<FeatureAccess, 'appBlocks' | 'appBlocksModelSlots'>>
+  | null
+  | undefined;
+
+/**
+ * Whether the MODEL-PAGE app slot is on for this viewer: `appBlocks && appBlocksModelSlots`.
+ *
+ * 🔒 ONE RULE FOR EVERY MODEL-SLOT GATE: the `BlockSlot` mount (client), `blocks.listForModel`
+ * and `blocks.getEffectiveCheckpoint` (`ctx.features`), and the model-slot branch of the
+ * block-token mint (`getFeatureFlags(...)`). The client and the server evaluate the same two
+ * flags through this function, so the slot cannot render for a viewer whose installs the server
+ * refuses, and a direct call to the procedures or the mint cannot reach what the slot hides.
+ *
+ * `appBlocks` stays the kill switch; `appBlocksModelSlots` only narrows, so the block runtime
+ * (run pages, the store) can widen without putting a slot lookup on every model-page view.
+ *
+ * Fails CLOSED: absent / null features, or either flag missing, → `false`.
+ */
+export function canMountModelSlot(features: ModelSlotFeatureFlags): boolean {
+  return !!features?.appBlocks && !!features?.appBlocksModelSlots;
+}
+
+export type AppAssistantFeatureFlags =
+  | Partial<Pick<FeatureAccess, 'appBlocks' | 'appAssistant'>>
+  | null
+  | undefined;
+
+/**
+ * The App Assistant gate, shared by `/apps/build` (through {@link resolveAppsBuildPageMode}), the
+ * Fork action and the token routes so they cannot drift. Neither flag is `toggleable`, so the SSR
+ * and first-client values agree. Sign-in is the caller's.
+ */
+export function canAccessAppAssistant(features: AppAssistantFeatureFlags): boolean {
+  return !!features?.appBlocks && !!features?.appAssistant;
+}
+
+/**
+ * What `/apps/build` renders for a viewer — the ONE page that both gates above lead to.
+ *
+ * - `assistant` — {@link canAccessAppAssistant} admits them and they are signed in: the App
+ *   Assistant workspace. It used to live at `/apps/assistant`, which now 301s here.
+ * - `build` — {@link canAccessAppsBuild} admits them: pitch / first app / workbench.
+ * - `null` — neither: `notFound`.
+ *
+ * There is no signed-out assistant mode. `appAssistant` is `availability: []` with Flipt as its
+ * only on-switch, and every rollout on `app-assistant` is a segment matched on `isModerator` /
+ * `userId` / `appBuilderApproved` — properties an anonymous context does not carry — over
+ * `enabled: false` (which flipt-state's flag-shape gate enforces for segment-only flags). So the
+ * assistant gate cannot admit a signed-out viewer, and one falls through to the build gate.
+ *
+ * Composed from the two predicates, never restated: the page resolver and the rail's Build row
+ * both call THIS, so the tab and the page cannot disagree (#3899, PR #4668).
+ *
+ * Hydration-safe for the reasons both predicates give: every input is SSR-seeded and frozen.
+ */
+export type AppsBuildPageMode = 'assistant' | 'build' | null;
+
+export type AppsBuildPageFeatureFlags =
+  | (NonNullable<AppsBuildFeatureFlags> & NonNullable<AppAssistantFeatureFlags>)
+  | null
+  | undefined;
+
+export function resolveAppsBuildPageMode(
+  user: { isModerator?: boolean | null } | null | undefined,
+  features: AppsBuildPageFeatureFlags
+): AppsBuildPageMode {
+  if (user && canAccessAppAssistant(features)) return 'assistant';
+  return canAccessAppsBuild(user, features) ? 'build' : null;
 }
 
 /**

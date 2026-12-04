@@ -29,12 +29,19 @@ const mockChallengeFindFirst = dbMock.dbWrite.challenge.findFirst;
 // `~/server/redis/client` is covered by the canonical mock registered in src/__tests__/setup.ts,
 // which also supplies the REAL REDIS_*_KEYS tables in place of the placeholder proxy that used to
 // answer every key lookup here. Nothing in this file asserts a key.
+vi.mock('~/server/events/points/hooks', () => ({
+  onStorySparked: vi.fn(),
+  onStorySparkLost: vi.fn(),
+  onStorySparkPostsHidden: vi.fn(),
+  onStorySparkPostsRestored: vi.fn(),
+}));
 vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: vi.fn() }));
 vi.mock('@civitai/db', () => ({
   createLagTracker: vi.fn(() => ({})),
   loadDbEnv: vi.fn(() => ({})),
 }));
 vi.mock('~/server/db/pgDb', () => ({ pgDbReadLong: {}, pgDbRead: {}, pgDbWrite: {} }));
+vi.mock('~/server/db/datapacketDb', () => ({ datapacketDbRead: {} }));
 vi.mock('~/server/db/db-lag-helpers', () => ({
   getDbWithoutLag: vi.fn(),
   preventReplicationLag: vi.fn(),

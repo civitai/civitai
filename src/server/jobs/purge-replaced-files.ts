@@ -3,11 +3,12 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { deleteModelFileObject } from '~/utils/s3-utils';
 import { createJob } from '~/server/jobs/job';
+import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
 
 const GRACE_DAYS = 30;
 
 const logJob = (data: MixedObject) =>
-  logToAxiom({ name: 'purge-replaced-files', type: 'error', ...data }, 'webhooks').catch(() => {});
+  logToAxiom({ name: 'purge-replaced-files', type: 'error', ...data }, 'webhooks');
 
 type ReplacedRow = { id: number; url: string };
 
@@ -51,11 +52,15 @@ export async function processReplacedFiles(rows: ReplacedRow[]) {
 // `make_interval` only takes int4, so an interpolated parameter fails to resolve the
 // function (42883) at plan time — the statement throws before any row is examined.
 export function buildReplacedFilesQuery(): Prisma.Sql {
+  const onOpenReport = Prisma.sql`(mf."modelVersionId" IS NOT NULL AND ${trainingDataOnOpenReportSql(
+    Prisma.raw('mf."modelVersionId"')
+  )})`;
   return Prisma.sql`
-    SELECT id, url
-    FROM "ModelFile"
-    WHERE "replacedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
-      AND "dataPurged" IS NOT TRUE
+    SELECT mf.id, mf.url
+    FROM "ModelFile" mf
+    WHERE mf."replacedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
+      AND mf."dataPurged" IS NOT TRUE
+      AND NOT ${onOpenReport}
   `;
 }
 

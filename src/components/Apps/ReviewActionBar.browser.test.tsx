@@ -1,7 +1,11 @@
+import superjson from 'superjson';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type * as TrpcMod from '~/utils/trpc';
+import type * as NotificationsMod from '@mantine/notifications';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 
 /**
  * `ReviewActionBar` — the approve/reject control surface extracted from
@@ -28,7 +32,7 @@ const PENDING = {
   manifestDiffSummary: { kind: 'first-version', fields: ['name'] },
   reviewRepoUrl: 'https://forgejo.example/repo',
   pushCommitUrl: null as string | null,
-  submittedBy: { id: 7, username: 'dev-user', image: null },
+  submittedBy: { id: 7, username: 'dev-user', deletedAt: null, image: null },
 };
 
 const mocks = vi.hoisted(() => ({
@@ -36,7 +40,26 @@ const mocks = vi.hoisted(() => ({
   mutate: vi.fn(),
   errorMode: false,
   pending: false,
+  assets: { data: undefined as unknown, isError: false },
+  assetsQuery: vi.fn(),
+  holds: [] as unknown[],
+  approveResult: undefined as unknown,
+  versionPreview: undefined as unknown,
+  versionPreviewError: false,
+  versionPreviewQuery: vi.fn(),
 }));
+
+const notified = vi.hoisted(() => [] as Record<string, unknown>[]);
+vi.mock('@mantine/notifications', async (importOriginal) => {
+  const real = await importOriginal<typeof NotificationsMod>();
+  return {
+    ...real,
+    showNotification: (n: Parameters<typeof real.showNotification>[0]) => {
+      notified.push(n as unknown as Record<string, unknown>);
+      return real.showNotification(n);
+    },
+  };
+});
 
 const showError = vi.fn();
 vi.mock('~/utils/notifications', () => ({
@@ -44,14 +67,14 @@ vi.mock('~/utils/notifications', () => ({
   showErrorNotification: (...a: unknown[]) => showError(...a),
 }));
 
-vi.mock('~/utils/trpc', () => {
+vi.mock('~/utils/trpc', async (importOriginal) => {
   const mutation =
     (name: string) =>
-    (opts?: { onSuccess?: () => void; onError?: (e: { message: string }) => void }) => ({
+    (opts?: { onSuccess?: (r?: unknown) => void; onError?: (e: { message: string }) => void }) => ({
       mutate: (vars: unknown) => {
         mocks.mutate(name, vars);
         if (mocks.errorMode) opts?.onError?.({ message: 'boom' });
-        else void opts?.onSuccess?.();
+        else void opts?.onSuccess?.(name === 'approve' ? mocks.approveResult : undefined);
       },
       mutateAsync: vi.fn(),
       isPending: mocks.pending,
@@ -62,16 +85,34 @@ vi.mock('~/utils/trpc', () => {
       listPendingRequests: inert,
       listApprovedRequests: inert,
       listRejectedRequests: inert,
+      listPublishRequestHolds: inert,
     },
+    appListings: { listPendingRequests: inert },
   };
   return {
-    trpc: {
-      useUtils: () => utils,
-      blocks: {
-        approveRequest: { useMutation: mutation('approve') },
-        rejectRequest: { useMutation: mutation('reject') },
+    ...(await importOriginal<typeof TrpcMod>()),
+    trpc: makeTrpcProxy(
+      {
+        'blocks.approveRequest': { useMutation: mutation('approve') },
+        'blocks.rejectRequest': { useMutation: mutation('reject') },
+        'blocks.listPublishRequestHolds': { useQuery: () => ({ data: mocks.holds }) },
+        'blocks.clearPublishRequestHold': { useMutation: mutation('clearHold') },
+        'blocks.placePublishRequestHold': { useMutation: mutation('placeHold') },
+        'blocks.getVersionListingRatingPreview': {
+          useQuery: (input: unknown, opts: unknown) => {
+            mocks.versionPreviewQuery(input, opts);
+            return { data: mocks.versionPreview, isError: mocks.versionPreviewError };
+          },
+        },
+        'appListings.getAssets': {
+          useQuery: (input: unknown, opts: unknown) => {
+            mocks.assetsQuery(input, opts);
+            return { data: mocks.assets.data, isError: mocks.assets.isError };
+          },
+        },
       },
-    },
+      { useUtils: () => utils }
+    ),
   };
 });
 
@@ -82,7 +123,128 @@ beforeEach(() => {
   mocks.mutate.mockClear();
   mocks.errorMode = false;
   mocks.pending = false;
+  mocks.assets = { data: undefined, isError: false };
+  mocks.assetsQuery.mockClear();
+  mocks.holds = [];
+  mocks.versionPreview = undefined;
+  mocks.versionPreviewError = false;
+  mocks.versionPreviewQuery.mockClear();
   showError.mockClear();
+});
+
+describe('ReviewActionBar — a new version re-rates the live listing', () => {
+  const bar = (mode: 'pending' | 'approved' = 'pending') =>
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{ request: { ...PENDING, appBlockId: 'apb_1' }, mode }}
+        onClose={vi.fn()}
+      />
+    );
+
+  test('says the approve re-rates the listing from X to PG-13, and asks the server every open', async () => {
+    mocks.versionPreview = { listingId: 'apl_live', from: 'x', to: 'pg13' };
+    bar();
+    const notice = page.getByTestId('apps-version-listing-rerate');
+    await expect.element(notice).toBeInTheDocument();
+    expect(notice.element().textContent).toBe(
+      'Approving this version re-rates the live store listing from X to PG-13: the rating this version declares, raised to its store imagery when that is rated higher.'
+    );
+    expect(mocks.versionPreviewQuery).toHaveBeenCalledWith(
+      { publishRequestId: 'req-1' },
+      { staleTime: 0, refetchOnMount: 'always', retry: false }
+    );
+    // A notice, not a gate.
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+  });
+
+  test('a failed check says so instead of looking like no change', async () => {
+    mocks.versionPreviewError = true;
+    bar();
+    await expect
+      .element(page.getByTestId('apps-version-listing-rerate-unchecked'))
+      .toHaveTextContent(
+        'Could not check whether approving re-rates the live store listing. Close and reopen this request to retry.'
+      );
+    expect(page.getByTestId('apps-version-listing-rerate').elements()).toHaveLength(0);
+  });
+
+  test('an unchanged rating says nothing', async () => {
+    mocks.versionPreview = { listingId: 'apl_live', from: 'r', to: 'r' };
+    bar();
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeInTheDocument();
+    expect(page.getByTestId('apps-version-listing-rerate').elements()).toHaveLength(0);
+  });
+});
+
+describe('ReviewActionBar — review holds', () => {
+  const HOLD = {
+    id: 7,
+    slug: 'my-block',
+    publishRequestId: 'req-1',
+    requestKind: 'onsite',
+    placedByUserId: 3,
+    placedByUsername: 'mod-agent',
+    placedByLabel: 'code-check',
+    reason: 'security check still running',
+    createdAt: new Date(),
+    clearedAt: null,
+    clearedByUserId: null,
+    clearedKind: null,
+    clearedReason: null,
+  };
+
+  test('an open hold is shown, and Approve stays disabled until an override reason is typed, which it then sends', async () => {
+    mocks.holds = [HOLD];
+    renderWithProviders(
+      <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={vi.fn()} />
+    );
+    await expect.element(page.getByText('1 open review hold')).toBeInTheDocument();
+    await expect.element(page.getByText('code-check')).toBeInTheDocument();
+    await expect.element(page.getByText(/mod-agent/)).toBeInTheDocument();
+    await expect.element(page.getByText('security check still running')).toBeInTheDocument();
+
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeDisabled();
+    const reason = page.getByTestId('apps-review-hold-override-reason');
+    await reason.fill('too short');
+    await expect.element(approve).toBeDisabled();
+    await reason.fill('  checked by hand, a false alarm  ');
+    await expect.element(approve).toBeEnabled();
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      holdOverrideReason: 'checked by hand, a false alarm',
+      holdOverrideIds: [7],
+    });
+  });
+
+  test('with no open hold there is no override field and approve sends no override', async () => {
+    renderWithProviders(
+      <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={vi.fn()} />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    await expect
+      .element(page.getByTestId('apps-review-hold-override-reason'))
+      .not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Approve + build' }).click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', { publishRequestId: 'req-1' });
+  });
+
+  test('clearing a hold needs a reason', async () => {
+    mocks.holds = [HOLD];
+    renderWithProviders(
+      <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={vi.fn()} />
+    );
+    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    const confirm = page.getByTestId('apps-review-hold-clear-confirm-7');
+    await expect.element(confirm).toBeDisabled();
+    await page.getByTestId('apps-review-hold-clear-reason-7').fill('check finished, all clean');
+    await confirm.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('clearHold', {
+      holdId: 7,
+      reason: 'check finished, all clean',
+    });
+  });
 });
 
 describe('ReviewActionBar — approve', () => {
@@ -134,8 +296,255 @@ describe('ReviewActionBar — approve', () => {
       <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={onClose} />
     );
     await page.getByRole('button', { name: 'Approve + build' }).click();
-    expect(showError).toHaveBeenCalledWith(expect.objectContaining({ title: 'Approve failed' }));
+    // Persistent, at the top, like every other review failure.
+    expect(showError).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Approve failed', autoClose: false, position: 'top-center' })
+    );
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test('a reject error is persistent too, and does NOT close', async () => {
+    mocks.errorMode = true;
+    const onClose = vi.fn();
+    renderWithProviders(
+      <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={onClose} />
+    );
+    await page.getByRole('button', { name: 'Reject…' }).click();
+    await page.getByTestId('apps-review-reject-chip-duplicate').click();
+    await page.getByTestId('apps-review-reject-confirm').click();
+    expect(showError).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Reject failed', autoClose: false, position: 'top-center' })
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 🔴 PUBLISH FLOOR. The server refuses an approve whose store listing has no icon or no cover
+ * (`approveRequest`), and says which via `approveFloorMissing`. The bar must not offer an
+ * Approve the server will refuse: it is disabled and the reason shown. Reject stays usable.
+ */
+describe('ReviewActionBar — publish floor (icon + cover)', () => {
+  test('🔴 a listing missing its cover: Approve disabled, the reason shown, Reject still offered', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{ request: { ...PENDING, approveFloorMissing: ['cover'] }, mode: 'pending' }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+    await expect
+      .element(page.getByTestId('apps-review-approve-floor'))
+      .toHaveTextContent(
+        "Cannot approve yet: the store listing this approve publishes has no cover. Every listing needs an icon and a cover before it goes live — the developer adds them on the listing's Media tab, then you can approve."
+      );
+    await expect.element(page.getByRole('button', { name: 'Reject…' })).toBeEnabled();
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  test('🔴 both missing: the reason names both', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{
+          request: { ...PENDING, approveFloorMissing: ['icon', 'cover'] },
+          mode: 'pending',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+    await expect
+      .element(page.getByTestId('apps-review-approve-floor'))
+      .toHaveTextContent(/has no icon or cover\./);
+  });
+
+  test('nothing missing: Approve enabled, no floor notice', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{ request: { ...PENDING, approveFloorMissing: [] }, mode: 'pending' }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    expect(page.getByTestId('apps-review-approve-floor').elements()).toHaveLength(0);
+  });
+});
+
+/**
+ * 🔴 REVIEW BOOT CHECK. A failed ENFORCED check now goes to the build gate (`preview-build-failed`)
+ * and places no hold; these cases pin a failure recorded on a gate-passed build with the hold the
+ * code before that placed. The hold (not the recorded result) disables Approve until an override reason, exactly like any
+ * other hold, and the bar says why. A check that could not run, or none under a current enforce
+ * flag, leaves Approve enabled with a yellow notice; a SHADOW result changes nothing.
+ */
+describe('ReviewActionBar — review boot check', () => {
+  const FAILED_NOTICE =
+    'The boot check found that this build never finishes loading (no BLOCK_READY), and placed a boot-check hold on the app. The hold stays until a build of this app passes the boot check; rebuilding or tearing down the preview does not remove it. To approve before that, override the hold with a written reason.';
+  const UNAVAILABLE =
+    "Boot check couldn't run for this build, so nobody has confirmed the app finishes loading. Check that the preview starts before you approve.";
+  const NOT_RUN =
+    'Boot check not run: this build has not passed the boot check, so nobody has confirmed the app finishes loading. Check that the preview starts before you approve.';
+  const BOOT_HOLD = {
+    id: 11,
+    slug: 'my-block',
+    publishRequestId: 'req-1',
+    requestKind: 'onsite',
+    placedByUserId: -1,
+    placedByUsername: 'civitai',
+    placedByLabel: 'Boot check',
+    reason:
+      'The app loaded but never sent BLOCK_READY within 10s (first error: TypeError: boom). A build of this app that passes the boot check clears this hold',
+    createdAt: new Date(),
+    clearedAt: null,
+    clearedByUserId: null,
+    clearedKind: null,
+    clearedReason: null,
+  };
+
+  test('🔴 enforce + failed with its boot-check hold: Approve disabled until an override reason, the notice shown', async () => {
+    mocks.holds = [BOOT_HOLD];
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{
+          request: { ...PENDING, previewBootCheck: { result: 'failed', mode: 'enforce' } },
+          mode: 'pending',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect
+      .element(page.getByTestId('apps-review-approve-boot-check'))
+      .toHaveTextContent(FAILED_NOTICE);
+    await expect.element(page.getByText('1 open review hold')).toBeInTheDocument();
+    await expect.element(page.getByText(BOOT_HOLD.reason)).toBeInTheDocument();
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeDisabled();
+    await expect.element(page.getByRole('button', { name: 'Reject…' })).toBeEnabled();
+    // One override field: the holds panel's (no second, boot-check-only field beside it).
+    expect(page.getByTestId('apps-review-boot-check-override-reason').elements()).toHaveLength(0);
+    // The escape hatch: a written override reason.
+    await page
+      .getByTestId('apps-review-hold-override-reason')
+      .fill('checked by hand, the app loads fine');
+    await expect.element(approve).toBeEnabled();
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      holdOverrideReason: 'checked by hand, the app loads fine',
+      holdOverrideIds: [11],
+    });
+  });
+
+  test('🔴 enforce + failed with NO hold (its write failed): Approve needs the same override reason, then sends it', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{
+          request: { ...PENDING, previewBootCheck: { result: 'failed', mode: 'enforce' } },
+          mode: 'pending',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeDisabled();
+    const reason = page.getByTestId('apps-review-boot-check-override-reason');
+    await reason.fill('too short');
+    await expect.element(approve).toBeDisabled();
+    await reason.fill('checked by hand, the app loads fine');
+    await expect.element(approve).toBeEnabled();
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      holdOverrideReason: 'checked by hand, the app loads fine',
+      holdOverrideIds: [],
+    });
+  });
+
+  test('🔴 the hold blocks after a teardown too: no recorded result, the hold alone disables Approve', async () => {
+    mocks.holds = [BOOT_HOLD];
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{ request: { ...PENDING, previewBootCheck: null }, mode: 'pending' }}
+        onClose={vi.fn()}
+        approveAndNext
+      />
+    );
+    await expect.element(page.getByTestId('apps-review-approve-now-button')).toBeDisabled();
+    await expect.element(page.getByTestId('apps-review-approve-next')).toBeDisabled();
+  });
+
+  test('enforce + unavailable: Approve enabled, the yellow notice shown', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{
+          request: {
+            ...PENDING,
+            previewBootCheck: { result: 'unavailable', mode: 'enforce' },
+            previewBootCheckUnverified: true,
+          },
+          mode: 'pending',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    await expect
+      .element(page.getByTestId('apps-review-boot-check-unavailable'))
+      .toHaveTextContent(UNAVAILABLE);
+    expect(page.getByTestId('apps-review-approve-boot-check').elements()).toHaveLength(0);
+    expect(page.getByTestId('apps-review-boot-check-not-run').elements()).toHaveLength(0);
+  });
+
+  test('🔴 enforce current, no enforced pass: the yellow "Boot check not run" notice, Approve enabled', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{
+          request: { ...PENDING, previewBootCheck: null, previewBootCheckUnverified: true },
+          mode: 'pending',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    await expect
+      .element(page.getByTestId('apps-review-boot-check-not-run'))
+      .toHaveTextContent(NOT_RUN);
+  });
+
+  test('an enforced pass (not unverified): no boot-check notice at all', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{
+          request: {
+            ...PENDING,
+            previewBootCheck: { result: 'passed', mode: 'enforce' },
+            previewBootCheckUnverified: false,
+          },
+          mode: 'pending',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    expect(page.getByTestId('apps-review-boot-check-not-run').elements()).toHaveLength(0);
+    expect(page.getByTestId('apps-review-boot-check-unavailable').elements()).toHaveLength(0);
+    expect(page.getByTestId('apps-review-approve-boot-check').elements()).toHaveLength(0);
+  });
+
+  test('shadow + failed: Approve enabled, no boot-check notice of any kind', async () => {
+    renderWithProviders(
+      <ReviewActionBar
+        selection={{
+          request: { ...PENDING, previewBootCheck: { result: 'failed', mode: 'shadow' } },
+          mode: 'pending',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    expect(page.getByTestId('apps-review-approve-boot-check').elements()).toHaveLength(0);
+    expect(page.getByTestId('apps-review-boot-check-unavailable').elements()).toHaveLength(0);
+    expect(page.getByTestId('apps-review-boot-check-not-run').elements()).toHaveLength(0);
   });
 });
 
@@ -261,6 +670,30 @@ describe('ReviewActionBar — modal busyRef + page onStatusChange observers', ()
     expect(onStatusChange).toHaveBeenCalledWith('error');
   });
 
+  test('🔴 an approve a late hold re-suspended reports "error", not "approved", and says why', async () => {
+    const onStatusChange = vi.fn();
+    mocks.approveResult = { lateHoldIds: [5] };
+    try {
+      await renderWithProviders(
+        <ReviewActionBar
+          selection={{ request: PENDING, mode: 'pending' }}
+          onClose={vi.fn()}
+          onStatusChange={onStatusChange}
+        />
+      );
+      await page.getByRole('button', { name: 'Approve + build' }).click();
+      expect(onStatusChange).toHaveBeenCalledWith('error');
+      expect(onStatusChange).not.toHaveBeenCalledWith('approved');
+      expect(showError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'App suspended: a review hold was placed during the approve',
+        })
+      );
+    } finally {
+      mocks.approveResult = undefined;
+    }
+  });
+
   test('the sticky variant wraps the controls in a labelled action group', async () => {
     renderWithProviders(
       <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={vi.fn()} sticky />
@@ -268,5 +701,310 @@ describe('ReviewActionBar — modal busyRef + page onStatusChange observers', ()
     // The pinned bar is a labelled group so screen readers announce it.
     await expect.element(page.getByRole('group', { name: 'Review actions' })).toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeInTheDocument();
+  });
+});
+
+describe('ReviewActionBar — approving will raise the listing’s rating', () => {
+  // NsfwLevel bits: PG 1, PG-13 2, R 4.
+  const assetsWithShot2At = (level: number | null, over: Record<string, unknown> = {}) => ({
+    iconId: 41,
+    coverId: 53,
+    iconNsfwLevel: 1,
+    coverNsfwLevel: 2,
+    screenshots: [
+      { imageId: 61, nsfwLevel: 1 },
+      { imageId: 67, nsfwLevel: level },
+    ],
+    hasPendingScan: false,
+    hasBlockedAsset: false,
+    ...over,
+  });
+  const reRated = (over: Record<string, unknown> = {}) => ({
+    ...PENDING,
+    appListingId: 'apl_joined',
+    approveRating: { listingId: 'apl_draft', declared: 'g' as string | null },
+    ...over,
+  });
+  const bar = (request: ReturnType<typeof reRated>) =>
+    renderWithProviders(
+      <ReviewActionBar selection={{ request, mode: 'pending' }} onClose={vi.fn()} />
+    );
+  const alertText = async () => {
+    const alert = page.getByTestId('apps-onsite-rating-mismatch');
+    await expect.element(alert).toBeInTheDocument();
+    return alert.element().textContent;
+  };
+  const approveVisibleWithoutAlert = async () => {
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeInTheDocument();
+    expect(page.getByTestId('apps-onsite-rating-mismatch').elements()).toHaveLength(0);
+  };
+
+  test('declared G + an R screenshot: says approving raises the listing to R, hides it, and names the screenshot', async () => {
+    mocks.assets.data = assetsWithShot2At(4);
+    bar(reRated());
+    expect(await alertText()).toBe(
+      'Store imagery is rated higher (R) than the app’s declared rating (G). Approving raises the store listing to R, which hides it from the civitai.com marketplace (it stays visible on civitai.red). If the app itself is not that mature, reject and ask the author to replace the image.Rated highest: Screenshot 2 (R).'
+    );
+    // Re-read on every open: the author can swap an image between two opens.
+    expect(mocks.assetsQuery).toHaveBeenCalledWith(
+      { listingId: 'apl_draft' },
+      { staleTime: 0, refetchOnMount: 'always', retry: false }
+    );
+    // Still approvable — it is a warning, not a gate.
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+  });
+
+  test('a raise to PG-13 is warned about without the hidden-from-the-marketplace clause', async () => {
+    mocks.assets.data = assetsWithShot2At(1);
+    bar(reRated());
+    expect(await alertText()).toBe(
+      'Store imagery is rated higher (PG-13) than the app’s declared rating (G). Approving raises the store listing to PG-13. If the app itself is not that mature, reject and ask the author to replace the image.Rated highest: Cover (PG-13).'
+    );
+  });
+
+  test.each([{ hasPendingScan: true }, { hasBlockedAsset: true }])(
+    'media not scanned clean (%o): the warning adds that this approve does not publish the listing yet',
+    async (scan) => {
+      mocks.assets.data = assetsWithShot2At(4, scan);
+      bar(reRated());
+      expect(await alertText()).toBe(
+        'Store imagery is rated higher (R) than the app’s declared rating (G). Approving raises the store listing to R, which hides it from the civitai.com marketplace (it stays visible on civitai.red). If the app itself is not that mature, reject and ask the author to replace the image. The listing only goes live once all of its media has scanned clean.Rated highest: Screenshot 2 (R).'
+      );
+    }
+  );
+
+  test('the comparison uses the rating the SERVER says the approve starts from', async () => {
+    mocks.assets.data = assetsWithShot2At(4);
+    bar(reRated({ approveRating: { listingId: 'apl_draft', declared: 'r' } }));
+    await approveVisibleWithoutAlert();
+    expect(mocks.assetsQuery).toHaveBeenCalled();
+  });
+
+  test('a null starting rating is treated as SFW and shown as a dash', async () => {
+    mocks.assets.data = assetsWithShot2At(4);
+    bar(reRated({ approveRating: { listingId: 'apl_draft', declared: null } }));
+    await expect
+      .element(page.getByTestId('apps-onsite-rating-mismatch'))
+      .toHaveTextContent(
+        'than the app’s declared rating (—). Approving raises the store listing to R'
+      );
+  });
+
+  test('an approve that does not re-rate the listing asks for nothing and warns of nothing', async () => {
+    mocks.assets.data = assetsWithShot2At(4);
+    bar(reRated({ approveRating: null }));
+    await approveVisibleWithoutAlert();
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    expect(mocks.assetsQuery).not.toHaveBeenCalled();
+  });
+
+  test('the levels are read for the listing the SERVER says is re-rated, joined or not', async () => {
+    mocks.assets.data = assetsWithShot2At(4);
+    bar(reRated({ appListingId: null }));
+    await expect.element(page.getByTestId('apps-onsite-rating-mismatch')).toBeInTheDocument();
+    expect(mocks.assetsQuery).toHaveBeenCalledWith(
+      { listingId: 'apl_draft' },
+      { staleTime: 0, refetchOnMount: 'always', retry: false }
+    );
+  });
+
+  test('🔴 while the levels are loading it says it is checking, and approve waits for them', async () => {
+    bar(reRated());
+    await expect.element(page.getByTestId('apps-onsite-rating-checking')).toBeInTheDocument();
+    await approveVisibleWithoutAlert();
+    // Approving now would send a split decision nobody has seen.
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+  });
+
+  test('a failed asset read is said out loud rather than read as "nothing to warn about"', async () => {
+    mocks.assets = { data: undefined, isError: true };
+    bar(reRated());
+    await expect.element(page.getByTestId('apps-onsite-rating-unchecked')).toBeInTheDocument();
+    expect(page.getByTestId('apps-onsite-rating-mismatch').elements()).toHaveLength(0);
+    expect(page.getByTestId('apps-onsite-rating-checking').elements()).toHaveLength(0);
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+  });
+
+  test('🔴 a split the app cannot read: no choice, a note, and the on-site approve sends no decision', async () => {
+    // `null` = the write role cannot read the record. The operator's rule (2026-10-18): approve
+    // proceeds with NO split decision, exactly as before the split existed.
+    mocks.assets.data = { ...assetsWithShot2At(4), mediaSplitApproved: null };
+    bar(reRated());
+    // The WHOLE note, pinned literally: it states what this approve does, so a reword is a claim
+    // change (the on-site approve floors the rating by all media; an earlier split is not applied).
+    const note = page.getByTestId('apps-media-split-unreadable');
+    await expect.element(note).toBeInTheDocument();
+    expect((note.element().textContent ?? '').replace(/\s+/g, ' ').trim()).toBe(
+      'This environment cannot read whether this listing’s media is split between civitai.com and civitai.red. Approving approves the listing with its rating covering all of its media, as before media splits existed. Any split recorded earlier is kept on file but not applied while this environment cannot read it. Split choices are unavailable until the database grant for the media-split record is fixed.'
+    );
+    expect(page.getByTestId('apps-media-split').elements()).toHaveLength(0);
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeEnabled();
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledTimes(1);
+    const [name, vars] = mocks.mutate.mock.calls[0];
+    expect(name).toBe('approve');
+    expect(vars).toEqual({ publishRequestId: 'req-1', approvalNotes: undefined });
+    expect(vars).not.toHaveProperty('mediaSplit');
+  });
+
+  test('🔴 an already-split listing keeps its split by default on the on-site approve', async () => {
+    mocks.assets.data = { ...assetsWithShot2At(4), mediaSplitApproved: true };
+    bar(reRated());
+    await expect.element(page.getByTestId('apps-media-split-current')).toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeEnabled();
+    await page.getByRole('button', { name: 'Approve + build' }).click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      approvalNotes: undefined,
+      mediaSplit: 'split',
+    });
+  });
+
+  test('🔴 the media split: the warning follows the choice and approve sends it', async () => {
+    mocks.assets.data = assetsWithShot2At(4);
+    bar(reRated());
+    await expect.element(page.getByTestId('apps-onsite-rating-mismatch')).toBeInTheDocument();
+    await page.getByTestId('apps-media-split-split').click();
+    // Split: only the civitai.com-eligible images floor the rating — the PG-13 cover now leads.
+    await expect
+      .element(page.getByTestId('apps-onsite-rating-mismatch'))
+      .toHaveTextContent('Approving raises the store listing to PG-13.');
+    await page.getByRole('button', { name: 'Approve + build' }).click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      approvalNotes: undefined,
+      mediaSplit: 'split',
+    });
+  });
+
+  test('without a choice approve sends rate-mature', async () => {
+    mocks.assets.data = assetsWithShot2At(4);
+    bar(reRated());
+    await expect.element(page.getByTestId('apps-media-split')).toBeInTheDocument();
+    await page.getByRole('button', { name: 'Approve + build' }).click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      approvalNotes: undefined,
+      mediaSplit: 'rate-mature',
+    });
+  });
+});
+
+describe('🔴 "Approve & next" survives the tab closing (keepalive)', () => {
+  /**
+   * Closing the tab inside the undo window commits the pending approval from `pagehide`
+   * (`bindPendingApprovalLifecycle`). A plain fetch started there is cancelled with the page, so
+   * the send must be a `keepalive` request — to the same procedure, carrying the same input.
+   * This drives the REAL path: the bar's commit closure, the real queue + lifecycle binding,
+   * and the real tRPC link down to `fetch`. Only `fetch` itself is stubbed.
+   */
+  test('pagehide sends the pending approval as a keepalive POST to blocks.approveRequest', async () => {
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const sent: { url: string; init: RequestInit | undefined }[] = [];
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (!url.includes('/api/trpc/')) return realFetch(input, init);
+      sent.push({ url, init });
+      return new Response(JSON.stringify({ result: { data: { json: { ok: true } } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      const request = { ...PENDING, id: 'req-keepalive' };
+      const onClose = vi.fn();
+      renderWithProviders(
+        <ReviewActionBar
+          selection={{ request, mode: 'pending' }}
+          onClose={onClose}
+          approveAndNext
+        />
+      );
+      await page.getByTestId('apps-review-approve-next').click();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      // Nothing is sent inside the undo window…
+      expect(sent).toHaveLength(0);
+
+      // …until the tab goes away.
+      window.dispatchEvent(new PageTransitionEvent('pagehide'));
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      const [{ url, init }] = sent;
+      expect(new URL(url, window.location.href).pathname).toBe('/api/trpc/blocks.approveRequest');
+      expect(init?.method).toBe('POST');
+      expect(init?.keepalive).toBe(true);
+      // The client's superjson wire format (`{ json, meta? }`), carrying the approval's input.
+      expect(superjson.deserialize(JSON.parse(String(init?.body)))).toEqual({
+        publishRequestId: 'req-keepalive',
+        approvalNotes: undefined,
+      });
+      const { reviewApprovalQueue } = await import('./pendingApprovalQueue');
+      await vi.waitFor(() =>
+        expect(reviewApprovalQueue.get('req-keepalive')?.status).toBe('committed')
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('🔴 a late hold found on commit shows "App suspended", never "Build started"', async () => {
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (!url.includes('/api/trpc/')) return realFetch(input, init);
+      return new Response(
+        JSON.stringify({
+          result: { data: { json: { publishRequestId: 'req-late', lateHoldIds: [5] } } },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    try {
+      notified.length = 0;
+      const request = { ...PENDING, id: 'req-late' };
+      renderWithProviders(
+        <ReviewActionBar
+          selection={{ request, mode: 'pending' }}
+          onClose={vi.fn()}
+          approveAndNext
+        />
+      );
+      await page.getByTestId('apps-review-approve-next').click();
+      const { reviewApprovalQueue } = await import('./pendingApprovalQueue');
+      await reviewApprovalQueue.commitNow('req-late');
+      await vi.waitFor(() =>
+        expect(notified.map((n) => n.title)).toContain(
+          'App suspended: a review hold was placed during the approve'
+        )
+      );
+      expect(notified.map((n) => String(n.message))).not.toContain(
+        `Approved ${request.slug} v${request.version}. Build started.`
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('ReviewActionBar — the sticky bar reserves the viewport bottom', () => {
+  const reserve = () =>
+    document.documentElement.style.getPropertyValue('--review-action-bar-reserve');
+
+  test('set while a sticky bar shows a pending request, removed when it unmounts', async () => {
+    const view = await renderWithProviders(
+      <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={vi.fn()} sticky />
+    );
+    await expect.element(page.getByTestId('apps-review-action-bar')).toBeInTheDocument();
+    await vi.waitFor(() => expect(reserve()).toMatch(/^[1-9]\d*px$/));
+    await view.unmount();
+    expect(reserve()).toBe('');
+  });
+
+  test('not set by the inline (modal) bar', async () => {
+    renderWithProviders(
+      <ReviewActionBar selection={{ request: PENDING, mode: 'pending' }} onClose={vi.fn()} />
+    );
+    await expect.element(page.getByRole('button', { name: 'Reject…' })).toBeInTheDocument();
+    expect(reserve()).toBe('');
   });
 });

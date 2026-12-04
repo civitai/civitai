@@ -11,8 +11,8 @@ import {
  *
  * 🔴 WHY THIS SUITE EXISTS IN THE NODE-ENV `unit` PROJECT. Both strings were previously
  * produced inside `src/pages/apps/activity.tsx`, whose only coverage tier is
- * `*.browser.test.tsx` — report-only, and unrunnable without a Playwright binary. That file's own
- * comment recorded the consequence: the provenance line is "the one copy site a literal sweep
+ * `*.browser.test.tsx` — report-only then, and unrunnable without a Playwright binary. That file's
+ * own comment recorded the consequence: the provenance line is "the one copy site a literal sweep
  * cannot find — it is computed". A computed copy site needs a BEHAVIOURAL test, so the rule moved
  * to a React-free leaf and the behaviour is pinned here.
  */
@@ -223,7 +223,12 @@ describe('scopeGrantEmptyScopeLabel', () => {
    * accounting for 64 of the 111 calls, and EVERY scope involved is in `CONSENT_EXEMPT_SCOPES` —
    * which `scope-grant.service.ts` documents as needing no prompt because read:self covers public
    * data. So the sentence alleged a failure that had not occurred for 100% of real viewers, and
-   * offered no remedy (nothing writes a non-null `revoked_at`).
+   * offered no remedy. ⚠️ THE PARENTHETICAL USED TO READ *"(nothing writes a non-null
+   * `revoked_at`)"* and that is RETRACTED — `revokeScopes` (`scope-grant.service.ts`) writes
+   * one. The "no remedy" half stands on the other, load-bearing reason: every scope in this
+   * population is CONSENT-EXEMPT, and `blocks.revokeScopes` refuses those by design because a
+   * suppression entry for an exempt scope enforces nothing. An activity-only row still has no
+   * remedy to offer; the reason is exemption, not the absence of a writer.
    *
    * Claim 2 it must not make: "it read ONLY data that needs no separate permission". That is the
    * operator's stated direction and it is TRUE of today's whole population, but this function is

@@ -7,6 +7,7 @@ import type { Session } from '~/types/session';
 import { resolveClientIp } from '~/server/utils/client-ip';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
+import { outwardTrafficAllowed } from '~/env/local-origin';
 import type { NewOrderImageRatingStatus, NsfwLevel } from '~/server/common/enums';
 import type { AllModKeys } from '~/server/jobs/entity-moderation';
 import { logToAxiom } from '~/server/logging/client';
@@ -19,6 +20,7 @@ import type {
   VIEW_TYPES,
 } from '~/server/schema/track.schema';
 import type { ProhibitedSources } from '~/server/schema/user.schema';
+import type { CommentEntityType } from '~/shared/utils/prisma/enums';
 import type { NsfwLevelDeprecated } from '~/shared/constants/browsingLevel.constants';
 import type { ReportEntity } from '~/shared/utils/report-helpers';
 import dayjs from '~/shared/utils/dayjs';
@@ -34,12 +36,13 @@ import type {
 } from '~/shared/utils/prisma/enums';
 import { createLogger } from '~/utils/logging';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import type { SessionScope } from '~/server/auth/session-scope';
 import type { ChatAuditRow } from '~/server/common/chat-audit.constants';
-import { FEED_SHADOW_TABLE, type FeedShadowRow } from '~/server/common/feed-shadow.constants';
 import { CHAT_AUDIT_FLAG } from '~/server/common/chat-audit.constants';
 import type { EntityChangeRow } from '~/server/common/entity-change.constants';
 import { ENTITY_CHANGE_TRACKING_FLAG } from '~/server/common/entity-change.constants';
 import { isFlipt } from '~/server/flipt/client';
+import { backoffDelay } from '~/utils/backoff';
 
 /**
  * Whether the caller waits for the tracker to accept the row.
@@ -170,7 +173,13 @@ export type UserActivityType =
   | 'RemoveContent'
   | 'ExcludedFromLeaderboard'
   | 'UnexcludedFromLeaderboard';
-export type ModelVersionActivty = 'Create' | 'Publish' | 'Download' | 'Unpublish' | 'HideDownload';
+export type ModelVersionActivty =
+  | 'Create'
+  | 'Publish'
+  | 'Download'
+  | 'Unpublish'
+  | 'HideDownload'
+  | 'GenerationFetch';
 export type ModelActivty =
   | 'Create'
   | 'Publish'
@@ -204,10 +213,6 @@ export const ReactionType = [
   'CommentV2_Delete',
   'Review_Create',
   'Review_Delete',
-  'Question_Create',
-  'Question_Delete',
-  'Answer_Create',
-  'Answer_Delete',
   'BountyEntry_Create',
   'BountyEntry_Delete',
   'Article_Create',
@@ -231,6 +236,17 @@ export type CommentType =
   | 'Review'
   | 'Bounty'
   | 'BountyEntry';
+/**
+ * The `comments.type` a new top-level comment on each CommentV3 entity type is tracked as; a reply is
+ * `Comment`, and an entity type without an entry is not tracked.
+ */
+export const commentTrackTypes: Partial<Record<CommentEntityType, CommentType>> = {
+  post: 'Post',
+  image: 'Image',
+  review: 'Review',
+  bounty: 'Bounty',
+  bountyEntry: 'BountyEntry',
+};
 export type CommentActivity = 'Create' | 'Delete' | 'Update' | 'Hide' | 'Unhide';
 export type PostActivityType = 'Create' | 'Publish' | 'Tags' | 'Delete';
 export type ImageActivityType =
@@ -240,14 +256,15 @@ export type ImageActivityType =
   | 'Tags'
   | 'Resources'
   | 'Restore';
-export type QuestionType = 'Create' | 'Delete';
-export type AnswerType = 'Create' | 'Delete';
 export type PartnerActivity = 'Run' | 'Update';
 export type BountyActivity = 'Create' | 'Update' | 'Delete' | 'Expire' | 'Refund';
 export type BountyEntryActivity = 'Create' | 'Update' | 'Delete' | 'Award';
 export type BountyBenefactorActivity = 'Create';
 
 export type FileActivity = 'Download';
+export type ServiceDealAccessRole = 'Buyer' | 'Seller' | 'Moderator';
+/** `ModeratorFetch` is the moderator dispute tool: it never counts as a party's `Download`. */
+export type ServiceDealAccessKind = 'Download' | 'ModeratorFetch';
 export type ModelFileActivity = 'Create' | 'Delete' | 'Update';
 
 export const ActionType = [
@@ -310,7 +327,44 @@ export const ActionType = [
   // `Feed_TagBar_Click` is the existing precedent for a type whose `details` carries the
   // discriminator (`action: 'select' | 'clear'`).
   'AppsBuild_Action',
+  // User menu v2: one row per item opened from the menu, so default pins can be chosen from use.
+  // Same Enum16 hazard as above (migrations/2026-10-21-user-menu-click-action.sql, plus the
+  // tracker restart in migrations/README.md); the item, group and section ride in `details`.
+  'UserMenu_Click',
+  // Push opt-in funnel, one type with the step in `details.action`. Same Enum16 hazard as above
+  // (migrations/2026-11-03-push-prompt-action.sql, plus the tracker restart in migrations/README.md).
+  'Push_Prompt',
+  // Fields ride in `details` (migrations/2026-11-04-experiment-exposure-hat-turf-actions.sql).
+  'Experiment_Exposure',
+  'HatTurf_Action',
+  // App store acquisition funnel (migrations/2026-11-07-app-store-funnel-actions.sql, plus the
+  // tracker restart in migrations/README.md). `AppStore_Action` is client-postable (impression /
+  // card_click / detail_view / cta_click in `details.action`). `App_Visit` is SERVER-ONLY, like
+  // `App_Open`: one row per followed off-site "Visit", written by the `/apps/go/<listingId>`
+  // redirect, so it has no `trackActionSchema` arm.
+  'AppStore_Action',
+  'App_Visit',
+  // App Blocks in-app telemetry, emitted by the two block hosts: an error the viewer saw after the
+  // app loaded, and one row per host session on unmount/pagehide. Same Enum16 hazard as above
+  // (migrations/2026-11-07-app-telemetry-error-session-actions.sql, plus the tracker restart):
+  // until both are applied the tracker drops these rows silently and nothing else changes.
+  'App_Error',
+  'App_Session',
 ] as const;
+
+// Written without ip and userAgent, whoever calls: `actions` has no TTL, and these feed per-user
+// experiment readouts that need only the user id. Exported for the beacon-go copy's pin
+// (src/server/beacon/__tests__/beacon-go-track-batch-vectors.test.ts).
+export const ACTOR_META_FREE_ACTION_TYPES: ReadonlySet<ActionType> = new Set([
+  'Experiment_Exposure',
+  'HatTurf_Action',
+  // Store funnel rows (impressions are high-volume) need only the user id. NOT `App_Open` /
+  // `App_Visit`: their counts de-dupe per actor at read time and need the ip fallback.
+  'AppStore_Action',
+  // Operational app telemetry: per-app error and engagement rates need the user id at most.
+  'App_Error',
+  'App_Session',
+]);
 export type ActionType = (typeof ActionType)[number];
 
 // No deviceId here. The browser fingerprint that populated the ClickHouse `deviceId`
@@ -336,6 +390,16 @@ export async function trackWebhookEvent(type: string, payload: string) {
   } catch (error: any) {
     console.error(`Failed to track ${type} webhook to ClickHouse:`, error.message);
   }
+}
+
+/**
+ * Whether `Tracker.send` dispatches at all: a tracker is configured, and a local origin has opted in
+ * (a tunnel on loopback can hide a real one). The one statement of that precondition — the beacon-go
+ * shadow sampler reads it too, since a request whose rows are never sent has nothing to compare.
+ */
+export function trackerSends(): boolean {
+  if (!env.CLICKHOUSE_TRACKER_URL) return false;
+  return outwardTrafficAllowed(env.NEXT_PUBLIC_CIVITAI_LINK, env.NEXT_PUBLIC_LOCAL_TRACKER_ENABLED);
 }
 
 export class Tracker {
@@ -375,15 +439,28 @@ export class Tracker {
     }
   }
 
-  private async resolveSession() {
-    if (!this.sessionResolved && this.req && this.res) {
+  private sessionPending: Promise<void> | undefined;
+
+  // One session lookup per request however many track() calls, and getSession(), start before it
+  // lands: they share the pending lookup. A failed lookup clears it, so the next call retries.
+  private resolveSession() {
+    if (this.sessionResolved || !this.req || !this.res) return Promise.resolve();
+    return (this.sessionPending ??= this.fetchSession().finally(() => {
+      this.sessionPending = undefined;
+    }));
+  }
+
+  private async fetchSession() {
+    if (this.req && this.res) {
       try {
-        await getServerAuthSession({ req: this.req, res: this.res }).then((session) => {
-          this.session = session;
-          this.sessionResolved = true;
-          this.actor.userId = session?.user?.id ?? this.actor.userId;
-          return session;
-        });
+        await getServerAuthSession({ req: this.req, res: this.res, scope: 'defer' }).then(
+          (session) => {
+            this.session = session;
+            this.sessionResolved = true;
+            this.actor.userId = session?.user?.id ?? this.actor.userId;
+            return session;
+          }
+        );
       } catch (e) {
         const error = e as Error;
         logToAxiom(
@@ -398,6 +475,18 @@ export class Tracker {
         );
       }
     }
+  }
+
+  /** True once the session is known (looked up or passed in), signed out included; false after a failed lookup. */
+  public get isSessionResolved() {
+    return this.sessionResolved;
+  }
+
+  // The request's session, resolved once and shared with every track() call on this Tracker.
+  public async getSession(scope?: SessionScope) {
+    await this.resolveSession();
+    if (scope === undefined || !this.session || !this.req || !this.res) return this.session;
+    return getServerAuthSession({ req: this.req, res: this.res, scope });
   }
 
   constructor(
@@ -442,6 +531,14 @@ export class Tracker {
     }
   }
 
+  /**
+   * Called with every row `send` dispatches, as it is about to be POSTed, and every row `sendMany`
+   * inserts, as it is about to be inserted. Set only by the beacon-go
+   * shadow sampler on a sampled beacon request (`~/server/beacon/beacon-go-shadow`), so the rows Node
+   * wrote can be compared with beacon-go's. Must not throw; the sampler's capture never does.
+   */
+  public onSend?: (table: string, row: object) => void;
+
   private async send(
     table: string,
     data: object | ((args: { session: Session | null; actor: TrackRequest }) => object),
@@ -452,11 +549,12 @@ export class Tracker {
     // same channel rather than raised. `awaitDelivery` callers must still not
     // read it as delivered: `send` returns false, `updateEntityMetric` passes
     // that on, and the row stays queued instead of being stamped counted.
-    if (!env.CLICKHOUSE_TRACKER_URL) return false;
+    if (!trackerSends()) return false;
     await this.resolveSession();
 
     const body =
       typeof data === 'function' ? data({ session: this.session, actor: this.actor }) : data;
+    this.onSend?.(table, body);
     const url = `${env.CLICKHOUSE_TRACKER_URL}/track/${table}`;
 
     // Fire-and-forget at the call site, but the inner attempt loop checks
@@ -496,7 +594,8 @@ export class Tracker {
     let failure: Error | null = null;
 
     for (; attempt <= MAX_ATTEMPTS; attempt++) {
-      if (attempt > 1) await sleep(baseDelayMs * 2 ** (attempt - 2) + Math.random() * baseDelayMs);
+      if (attempt > 1)
+        await sleep(backoffDelay(attempt - 2, { baseMs: baseDelayMs, jitterMs: baseDelayMs }));
 
       try {
         const res = await fetch(url, {
@@ -526,7 +625,7 @@ export class Tracker {
               message: `Tracker returned ${res.status}`,
             },
             'clickhouse'
-          ).catch(() => {});
+          );
           failure = new Error(`tracker: ${table} rejected with ${res.status}`);
           break;
         }
@@ -549,7 +648,7 @@ export class Tracker {
             message: `Tracker returned ${res.status} after ${attempt} attempts`,
           },
           'clickhouse'
-        ).catch(() => {});
+        );
       } catch (e) {
         const error = e as Error;
         failure = error;
@@ -566,7 +665,7 @@ export class Tracker {
             cause: error.cause,
           },
           'clickhouse'
-        ).catch(() => {});
+        );
       }
     }
 
@@ -581,6 +680,8 @@ export class Tracker {
     await this.resolveSession();
     const values =
       typeof data === 'function' ? data({ session: this.session, actor: this.actor }) : data;
+    // The beacon-go shadow sampler compares these rows too (Tracker.impressions), one by one.
+    if (this.onSend) for (const row of values) this.onSend(table, row);
 
     try {
       await clickhouse.insert({
@@ -600,7 +701,7 @@ export class Tracker {
           cause: error.cause,
         },
         'clickhouse'
-      ).catch();
+      );
     }
   }
 
@@ -748,6 +849,7 @@ export class Tracker {
   // not what a reversible, private product control should leave behind.
   public action(values: { type: ActionType; details?: any }, options?: { skipActorMeta: boolean }) {
     const { details, ...rest } = values;
+    if (ACTOR_META_FREE_ACTION_TYPES.has(values.type)) options = { skipActorMeta: true };
     return this.track(
       'actions',
       {
@@ -767,8 +869,19 @@ export class Tracker {
     return this.track('bugReports', values);
   }
 
-  public modelEvent(values: { type: ModelActivty; modelId: number; nsfw: boolean }) {
-    return this.track('modelEvents', { ...values, ...this.provenance });
+  /** `userId` names the actor when the request has none, as a moderator's transfer. */
+  public modelEvent(values: {
+    type: ModelActivty;
+    modelId: number;
+    nsfw: boolean;
+    userId?: number;
+    time?: Date;
+  }) {
+    return this.track('modelEvents', {
+      ...values,
+      ...this.provenance,
+      time: values.time ?? new Date(),
+    });
   }
 
   public redeemableCode(activity: string, details: { quantity?: number; code?: string }) {
@@ -783,6 +896,8 @@ export class Tracker {
     earlyAccess?: boolean;
     time?: Date;
     fileId?: number;
+    /** A per-provider download: the provider whose token fetched the file. */
+    provider?: string;
   }) {
     return this.track('modelVersionEvents', { ...values, ...this.provenance });
   }
@@ -802,8 +917,11 @@ export class Tracker {
     targetUserId: number;
     source?: string;
     landingPage?: string;
+    time?: Date;
   }) {
-    return this.track('userActivities', values);
+    // Replicated inserts dedupe identical blocks: with a server-filled time, the same action on
+    // the same target by the same actor (ban, unban, ban) repeats an earlier row and is dropped.
+    return this.track('userActivities', { ...values, time: values.time ?? new Date() });
   }
 
   public resourceReview(values: {
@@ -824,14 +942,6 @@ export class Tracker {
     nsfw: NsfwLevelDeprecated;
   }) {
     return this.track('reactions', values);
-  }
-
-  public question(values: { type: QuestionType; questionId: number }) {
-    return this.track('questions', values);
-  }
-
-  public answer(values: { type: AnswerType; questionId: number; answerId: number }) {
-    return this.track('answers', values);
   }
 
   public comment(values: { type: CommentType; entityId: number; nsfw: boolean }) {
@@ -972,6 +1082,37 @@ export class Tracker {
     return this.track('files', values);
   }
 
+  // `userId` is the caller's: a moderator-app request carries no site session to stamp it from.
+  // `time` is stamped here: a row buffered in the tracker must not land after the dispute it predates.
+  public serviceDealFileAccess(
+    values: {
+      dealId: number;
+      fileId: number;
+      userId: number;
+      role: ServiceDealAccessRole;
+      kind: ServiceDealAccessKind;
+    },
+    options?: TrackDelivery
+  ) {
+    return this.track(
+      'serviceDealFileAccess',
+      { ...values, time: new Date() },
+      { skipActorMeta: true, ...options }
+    );
+  }
+
+  // Exactly these four columns, in their own table with a 12-month TTL (not `actions`, which has
+  // none): migrations/2026-10-28-image-upload-requests.sql.
+  /** `userId` names who the key was issued to when the request has no session, as in a job. */
+  public imageUploadRequest(key: string, userId?: number) {
+    return this.send('imageUploadRequests', ({ actor }) => ({
+      userId: userId ?? actor.userId,
+      ip: actor.ip,
+      key,
+      time: new Date(),
+    }));
+  }
+
   public search(values: { query: string; index: string; filters?: any }) {
     const { filters, ...rest } = values;
     return this.track('search', {
@@ -1048,16 +1189,6 @@ export class Tracker {
     return this.trackMany('chatAuditEvents', [row], { skipActorMeta: true });
   }
 
-  // One row per sampled image-feed search compared against the feed service.
-  // trackMany, like entityChanges and chatAudit: a direct insert needs only the
-  // table, where track would need a tracker-service route registered too. The row
-  // carries its own userId, so actor meta would only add ip/userAgent the table
-  // has no column for.
-  public async feedShadow(rows: FeedShadowRow[]) {
-    if (!rows.length) return;
-    return this.trackMany(FEED_SHADOW_TABLE, rows, { skipActorMeta: true });
-  }
-
   // One row per sticker PLACEMENT, matching the consumption rule — a comment
   // with the same sticker three times emits three rows. Append-only history;
   // the authoritative balance is UserCosmetic.remaining in Postgres.
@@ -1084,6 +1215,12 @@ export class Tracker {
     applied: boolean;
     promptTokens: number;
     completionTokens: number;
+    nsfwLevel: number;
+    minorUncertain: -1 | 0 | 1;
+    depictsMinor: -1 | 0 | 1;
+    isPhotorealistic: -1 | 0 | 1;
+    suggestiveStyling: -1 | 0 | 1;
+    sexualContent: -1 | 0 | 1;
   }) {
     return this.track(
       'collectionAiReviewEvents',
@@ -1092,10 +1229,19 @@ export class Tracker {
     );
   }
 
+  public collectionAiReviewMany(rows: Parameters<Tracker['collectionAiReview']>[0][]) {
+    const createdAt = new Date();
+    return this.trackMany(
+      'collectionAiReviewEvents',
+      rows.map((values) => ({ ...values, applied: values.applied ? 1 : 0, createdAt })),
+      { skipActorMeta: true }
+    );
+  }
+
   public retoolAudit(values: {
     action: string;
     privileged: boolean;
-    outcome: 'ok' | 'error';
+    outcome: 'ok' | 'error' | 'warning';
     errorMsg?: string;
     payload: Record<string, unknown>;
     affected?: Record<string, unknown>;
@@ -1107,6 +1253,22 @@ export class Tracker {
       errorMsg: values.errorMsg ?? '',
       payload: JSON.stringify(values.payload),
       affected: values.affected ? JSON.stringify(values.affected) : '',
+      // Replicated inserts dedupe identical blocks; a repeated call with a server-filled
+      // createdAt is byte-identical and silently dropped.
+      createdAt: new Date(),
     });
+  }
+
+  public crucibleVote(values: {
+    userId: number;
+    crucibleId: number;
+    winnerEntryId: number;
+    loserEntryId: number;
+  }) {
+    return this.track(
+      'crucible_votes',
+      { ...values, createdAt: new Date() },
+      { skipActorMeta: true }
+    );
   }
 }

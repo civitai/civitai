@@ -4,14 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * The orchestrator's workflow shape is `$type`-dependent and it adds step types without asking us, so
  * everything this module does is defensive reading. These cases pin the readings against fixtures
  * taken from real `/v1/manager/workflows` responses (2026-08-21) — a `$type` the parser has never seen
- * must cost nothing, and an output the orchestrator will not serve must be COUNTED rather than
- * rendered as a broken tile.
+ * must cost nothing, and an output the orchestrator will not serve must be KEPT, with its reason and
+ * without its url, rather than rendered as a broken tile.
  */
 
 process.env.ORCHESTRATOR_ENDPOINT = 'https://orchestrator.example';
 process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
 
-const { getUserGeneratedWorkflows } = await import('../user-workflows.service');
+const logToAxiom = vi.fn(async (_data: Record<string, unknown>) => undefined);
+vi.mock('../axiom', () => ({ logToAxiom }));
+
+const { getUserGeneratedWorkflows, MAX_RESOURCES_PER_WORKFLOW } = await import(
+  '../user-workflows.service'
+);
 
 const fetchMock = vi.fn();
 
@@ -24,6 +29,7 @@ const respond = (body: unknown, ok = true, status = 200) =>
 
 beforeEach(() => {
   fetchMock.mockReset();
+  logToAxiom.mockClear();
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -84,7 +90,7 @@ const videoWorkflow = {
  * `customComfy` response (2026-09-01).
  */
 const comfyWorkflow = {
-  id: '1637892-20260901071941000',
+  id: '990200015-20260901071941000',
   createdAt: '2026-09-01T07:19:41.782Z',
   status: 'Succeeded',
   metadata: {},
@@ -118,7 +124,7 @@ const comfyWorkflow = {
 };
 
 describe('getUserGeneratedWorkflows', () => {
-  it('reads prompts, params and media, and counts what cannot be served', async () => {
+  it('reads prompts, params and media, and keeps what cannot be served', async () => {
     respond({ items: [imageWorkflow, videoWorkflow], next: 'cursor-2' });
 
     const page = await getUserGeneratedWorkflows(7);
@@ -131,18 +137,167 @@ describe('getUserGeneratedWorkflows', () => {
     expect(image.negativePrompt).toBe('blurry');
     expect(image.workflow).toBe('txt2img');
     expect(image.ecosystem).toBe('Flux1');
-    // The unavailable one is counted, NOT returned as media — rendering it gives a broken tile and
-    // reads as "the panel is failing" rather than "that output is gone".
     expect(image.media.map((m) => m.id)).toEqual(['a.png']);
     expect(image.media[0]).toMatchObject({ type: 'image', width: 1024, height: 768 });
-    expect(image.unavailable).toBe(1);
+    expect(image.withheld).toStrictEqual([{ id: 'b.png', reason: null }]);
 
     expect(video.media).toEqual([expect.objectContaining({ id: 'c.mp4', type: 'video' })]);
-    // The unknown step type contributed neither media nor an `unavailable` count.
-    expect(video.unavailable).toBe(0);
+    // The unknown step type contributed neither media nor a withheld output.
+    expect(video.withheld).toEqual([]);
   });
 
-  it('asks the manager endpoint for that user, generations only, excluding failures', async () => {
+  it("keeps a withheld output's blockedReason, and never its url", async () => {
+    respond({
+      items: [
+        {
+          id: '5-20260818171734276',
+          metadata: { params: { workflow: 'txt2img' } },
+          steps: [
+            {
+              $type: 'imageGen',
+              output: {
+                images: [
+                  {
+                    id: 'x.png',
+                    url: 'https://blobs/x.png',
+                    available: false,
+                    blockedReason: 'tos',
+                  },
+                  // The orchestrator's own "not blocked" is no reason.
+                  {
+                    id: 'y.png',
+                    url: 'https://blobs/y.png',
+                    available: false,
+                    blockedReason: 'none',
+                  },
+                  { id: 'z.png', blockedReason: 'siteRestricted' },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      next: null,
+    });
+
+    const page = await getUserGeneratedWorkflows(7);
+
+    expect(page.items[0].withheld).toStrictEqual([
+      { id: 'x.png', reason: 'tos' },
+      { id: 'y.png', reason: null },
+      { id: 'z.png', reason: 'siteRestricted' },
+    ]);
+    expect(JSON.stringify(page)).not.toContain('https://blobs/');
+  });
+
+  it('carries no url or signed field on a withheld output', async () => {
+    respond({
+      items: [
+        {
+          id: '5-20260818171734278',
+          steps: [
+            {
+              $type: 'imageGen',
+              output: {
+                images: [
+                  {
+                    id: 'w.png',
+                    url: 'https://blobs/w.png?sig=1',
+                    urlExpiresAt: '2026-11-30T00:00:00Z',
+                    previewUrl: 'https://blobs/w-preview.png?sig=2',
+                    previewUrlExpiresAt: '2026-11-30T00:00:00Z',
+                    available: false,
+                    blockedReason: 'tos',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      next: null,
+    });
+
+    const [w] = (await getUserGeneratedWorkflows(7)).items;
+
+    expect(Object.keys(w.withheld[0]).sort()).toEqual(['id', 'reason']);
+  });
+
+  it('links each workflow to the orchestrator dashboard only where one is configured', async () => {
+    const body = { items: [{ id: '5-20260818171734279', steps: [] }], next: null };
+    respond(body);
+    process.env.ORCHESTRATOR_DASHBOARD_URL = 'https://dashboard.example/';
+    try {
+      expect((await getUserGeneratedWorkflows(7)).items[0].dashboardUrl).toBe(
+        'https://dashboard.example/job-search?workflow=5-20260818171734279'
+      );
+    } finally {
+      delete process.env.ORCHESTRATOR_DASHBOARD_URL;
+    }
+    respond(body);
+    expect((await getUserGeneratedWorkflows(7)).items[0].dashboardUrl).toBeNull();
+  });
+
+  it('keeps at most MAX_RESOURCES_PER_WORKFLOW resources per workflow', async () => {
+    const resources = Array.from({ length: MAX_RESOURCES_PER_WORKFLOW + 10 }, (_, i) => ({
+      id: i + 1,
+    }));
+    respond({
+      items: [{ id: '5-20260818171734280', metadata: { resources }, steps: [] }],
+      next: null,
+    });
+
+    const [w] = (await getUserGeneratedWorkflows(7)).items;
+
+    expect(w.resources).toHaveLength(MAX_RESOURCES_PER_WORKFLOW);
+  });
+
+  it('lists the resources from workflow, params and step metadata, once each', async () => {
+    respond({
+      items: [
+        {
+          id: '5-20260818171734277',
+          metadata: {
+            params: {
+              workflow: 'img2vid',
+              resources: [{ air: 'urn:air:wan:lora:civitai:300@202', strength: 1 }],
+            },
+            resources: [
+              { id: 101, strength: 0.8, model: { type: 'Checkpoint' } },
+              // A training epoch: no ModelVersion row, only an AIR and the name it was given.
+              { id: -3, air: 'urn:air:wan:lora:orchestrator:wf-1@epoch-5', name: 'my lora e5' },
+            ],
+          },
+          steps: [{ $type: 'imageGen', metadata: { resources: [{ modelVersionId: 101 }] } }],
+        },
+      ],
+      next: null,
+    });
+
+    const [w] = (await getUserGeneratedWorkflows(7)).items;
+
+    expect(w.resources).toEqual([
+      { versionId: 101, air: null, name: null, strength: 0.8, model: null },
+      {
+        versionId: null,
+        air: 'urn:air:wan:lora:orchestrator:wf-1@epoch-5',
+        name: 'my lora e5',
+        strength: null,
+        model: null,
+      },
+      {
+        versionId: 202,
+        air: 'urn:air:wan:lora:civitai:300@202',
+        name: null,
+        strength: 1,
+        model: null,
+      },
+    ]);
+  });
+
+  // Changed deliberately: the default used to be the `gen` tag, which hid an account's untagged work
+  // entirely (two rows shown of ~10k a day). The default now sends no tag; each row carries its origin.
+  it('asks the manager endpoint for that user with no tag by default, excluding failures', async () => {
     respond({ items: [], next: null });
 
     await getUserGeneratedWorkflows(42, { cursor: 'abc' });
@@ -150,11 +305,76 @@ describe('getUserGeneratedWorkflows', () => {
     const url = new URL(fetchMock.mock.calls[0][0] as string);
     expect(url.pathname).toBe('/v1/manager/workflows');
     expect(url.searchParams.get('UserId')).toBe('42');
-    // Without the tag the list fills with prompt-enhancement and scan workflows, which answer nothing
-    // about what the account made.
-    expect(url.searchParams.get('Tags')).toBe('gen');
+    expect(url.searchParams.has('Tags')).toBe(false);
     expect(url.searchParams.get('ExcludeFailed')).toBe('true');
     expect(url.searchParams.get('Cursor')).toBe('abc');
+  });
+
+  it('asks for on-site generations under the `gen` tag', async () => {
+    respond({ items: [], next: null });
+    await getUserGeneratedWorkflows(42, { source: 'onsite' });
+    expect(new URL(fetchMock.mock.calls[0][0] as string).searchParams.get('Tags')).toBe('gen');
+  });
+
+  it("names each row's origin from its own tags", async () => {
+    respond({
+      items: [
+        { id: 'a', tags: ['civitai', 'gen', 'img'] },
+        { id: 'b', tags: ['civitai-comfy-nodes'] },
+        { id: 'c', tags: [] },
+        { id: 'd' },
+        { id: 'e', tags: ['civitai', 'modelVersion:1', 'training'] },
+        { id: 'f', tags: ['gen', 'civitai-comfy-nodes'] },
+        { id: 'g', tags: ['civitai', 'gen', 'training', 'app-block'] },
+        { id: 'h', tags: ['civitai', 'modelVersion:1'] },
+      ],
+      next: null,
+    });
+    const page = await getUserGeneratedWorkflows(42);
+    expect(page.items.map((w) => [w.id, w.origin, w.sourceTag])).toEqual([
+      ['a', 'onsite', null],
+      ['b', 'comfy', null],
+      ['c', 'untagged', null],
+      ['d', 'untagged', null],
+      // A non-generation row names what it was rather than a bare "other source".
+      ['e', 'other', 'training'],
+      // The site generator's own tag wins over Comfy Cloud's when a row carries both.
+      ['f', 'onsite', null],
+      // App blocks also tag `gen`; their trainings must not read as site generations.
+      ['g', 'appblock', null],
+      ['h', 'other', null],
+    ]);
+  });
+
+  it('says params are missing only for a generation that recorded none of them', async () => {
+    respond({
+      items: [
+        { id: 'blank', tags: [] },
+        { id: 'site-blank', tags: ['gen'] },
+        { id: 'block-step', tags: ['gen', 'app-block'] },
+        {
+          id: 'block-txt2img',
+          tags: ['gen', 'app-block'],
+          metadata: { params: { prompt: 'x', workflow: 'txt2img' } },
+        },
+        { id: 'upscale', tags: ['gen'], metadata: { params: { workflow: 'img-upscale' } } },
+        { id: 'comfy', tags: ['civitai-comfy-nodes'] },
+        { id: 'enhance', tags: ['prompt-enhancement'] },
+      ],
+      next: null,
+    });
+    const page = await getUserGeneratedWorkflows(42);
+    // An app block's own prompt is still shown; only the "no params" claim depends on origin.
+    expect(page.items.find((w) => w.id === 'block-txt2img')?.prompt).toBe('x');
+    expect(page.items.map((w) => [w.id, w.paramsMissing])).toEqual([
+      ['blank', true],
+      ['site-blank', true],
+      ['block-step', false],
+      ['block-txt2img', false],
+      ['upscale', false],
+      ['comfy', false],
+      ['enhance', false],
+    ]);
   });
 
   it('asks for Comfy Cloud under its own tag, not the on-site one', async () => {
@@ -178,7 +398,7 @@ describe('getUserGeneratedWorkflows', () => {
     expect(comfy.media[0]).toMatchObject({ nsfwLevel: 'pg13', width: null, height: null });
     // `tempBlobs` are the graph's intermediates; counting them would overstate what the account made.
     expect(comfy.media.map((m) => m.url)).not.toContain('https://blobs/temp.png');
-    expect(comfy.unavailable).toBe(1);
+    expect(comfy.withheld).toEqual([{ id: 'customcomfy-XYZ-asset-gone.png', reason: null }]);
     // `metadata: {}` — asserted so a future parser that invents a prompt for these is caught here.
     expect(comfy.prompt).toBeNull();
     expect(comfy.ecosystem).toBeNull();
@@ -206,5 +426,52 @@ describe('getUserGeneratedWorkflows', () => {
     const page = await getUserGeneratedWorkflows(1);
 
     expect(page.items.map((w) => w.id)).toEqual([imageWorkflow.id]);
+  });
+});
+
+describe('a slow orchestrator', () => {
+  /** Makes the call appear to take `ms`: Date.now jumps once the fetch is under way. */
+  const takes = (ms: number, result: () => Promise<unknown>) => {
+    let t = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => t);
+    fetchMock.mockImplementation(async () => {
+      t += ms;
+      return result();
+    });
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  // One heavy account measured 63-70 s for this call; a 30 s cap made its history unreadable. Cloudflare
+  // cuts the whole request at 100 s, and the auth hooks and proxy hop need some of that, so above ~95 s
+  // its error page would arrive before our timeout message.
+  it('allows a call long enough for the measured account, inside the edge limit', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    respond({ items: [] });
+    await getUserGeneratedWorkflows(7);
+    const ms = timeout.mock.calls[0][0];
+    expect(ms).toBeGreaterThan(70_000);
+    expect(ms).toBeLessThanOrEqual(95_000);
+  });
+
+  it('logs a call over 30 s with how long it took', async () => {
+    takes(45_000, async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) }));
+    await getUserGeneratedWorkflows(7);
+    expect(logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'user-workflows-slow', userId: 7, ms: 45_000, outcome: 'ok' })
+    );
+  });
+
+  it('does not log a call that came back quickly', async () => {
+    takes(2_000, async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) }));
+    await getUserGeneratedWorkflows(7);
+    expect(logToAxiom).not.toHaveBeenCalled();
+  });
+
+  it('logs a call that ran out the clock as a timeout, and still throws', async () => {
+    takes(90_000, async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    });
+    await expect(getUserGeneratedWorkflows(7)).rejects.toThrow(/timeout/);
+    expect(logToAxiom).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'timeout' }));
   });
 });

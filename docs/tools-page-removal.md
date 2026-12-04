@@ -65,7 +65,6 @@ These files are used by other features but contain tool-specific references to r
 ### Navigation / Layout
 | File | What to remove |
 |------|----------------|
-| `src/components/AppLayout/SubNav.tsx` | `/tools` and `/tools/[slug]` entries in `filterSections` |
 | `src/components/HomeContentToggle/HomeContentToggle.tsx` | Tools option + `features.toolSearch` conditional |
 
 ### Filters / Sorting

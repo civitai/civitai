@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { recordBlockClaimsRateLimitRefusal } from '~/server/services/blocks/rate-limit-refusal.service';
 import { withAxiom } from '@civitai/next-axiom';
 import * as z from 'zod';
 
@@ -7,14 +8,17 @@ import {
   type BlockScopedNextApiRequest,
 } from '~/server/middleware/block-scope.middleware';
 import { resolveGatedImagesForBlockClaims } from '~/server/services/blocks/block-gated-images-read.service';
+import { reactTicketForImage } from '~/server/services/blocks/react-ticket.service';
 import { checkBlockCatalogRateLimit } from '~/server/utils/block-catalog-rate-limit';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { IMAGE_IDS_BATCH_MAX } from '~/server/common/constants';
 import { commaDelimitedNumberArray } from '~/utils/zod-helpers';
+import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
 
 /**
  * GET /api/v1/blocks/gated-images?ids=1,2,3 → `{ images: BlockGatedImage[] }`
- * Any valid block token; no required scope.
+ * Any valid block token; no required scope. A `visible` entry also carries a `reactTicket`
+ * (`react-ticket.service.ts`), which `blocks.setReactionFromApp` requires.
  *
  * The per-viewer GATED image read — the REST twin of the `GET_IMAGES_BY_IDS` →
  * `IMAGES_RESULT` bridge message, for apps porting off the postMessage bridge
@@ -36,12 +40,11 @@ import { commaDelimitedNumberArray } from '~/utils/zod-helpers';
  *
  * 🔴 THE DECISIVE FACT IS THAT THE TWO CORPORA ARE DISJOINT — not that the two
  * routes DISCLOSE differently. `blocks/images` serves `runImageSearch`
- * (`src/pages/api/v1/blocks/images.ts:218`) over the Meilisearch images index,
- * whose source query hard-filters `i."postId" IS NOT NULL`
- * (`src/server/search-index/images.search-index.ts:134`, and again at `:282` for
- * the incremental update pass). THIS route's corpus is exactly the complement —
+ * (`src/pages/api/v1/blocks/images.ts:256`), which answers an `ids` lookup from
+ * `getAllImages`, whose query inner-joins `"Post"` on `i."postId"`: only images with a
+ * post. THIS route's corpus is exactly the complement —
  * `AND i."postId" IS NULL` (`block-gated-images.service.ts:184`), further scoped
- * to `blockPublishedAppId = claims.appId`. Complementary predicates: an image
+ * to `blockPublishedAppId` or `blockSharedUploadAppId` = `claims.appId`. Complementary predicates: an image
  * cannot satisfy both. So `blocks/images?ids=` returns an EMPTY ARRAY for every
  * id in this route's corpus — at any ceiling, for any viewer, forever. "Use
  * `blocks/images` and accept losing the hidden tile" is therefore not a trade:
@@ -63,10 +66,13 @@ import { commaDelimitedNumberArray } from '~/utils/zod-helpers';
  *     catalog without ever receiving a pixel. Collapsing "above your ceiling"
  *     into "not in your results" is what stops that, and nothing here changes it.
  *
- *   • THIS route reads only rows carrying `metadata.blockPublishedAppId =` THIS
- *     TOKEN'S OWN `appId`, with `postId IS NULL` — images the CALLING APP ITSELF
- *     published, through its own workflow, on behalf of its own users. The app
- *     already holds those ids; it is the party that stored them. "This id exists"
+ *   • THIS route reads only rows carrying `metadata.blockPublishedAppId` or
+ *     `metadata.blockSharedUploadAppId` = THIS TOKEN'S OWN `appId`, with
+ *     `postId IS NULL` — images the CALLING APP ITSELF published through its own
+ *     workflow, or viewer uploads it opted in to share (the viewer was told, and
+ *     only once scanned and SFW; see `block-gated-images.service.ts`), on behalf of
+ *     its own users. Never its bytes uploads (`blockUploadedAppId`).
+ *     The app already holds those ids; it is the party that stored them. "This id exists"
  *     is the caller's own record being read back, not a fact about the catalog,
  *     so there is no id space to enumerate and no oracle to build.
  *
@@ -195,8 +201,18 @@ export const baseHandler = withAxiom(async function handler(
   // `block-gated-images-read.service.ts`.
   const rate = await checkBlockCatalogRateLimit(claims.blockInstanceId);
   if (!rate.allowed) {
-    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
-    res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
+    recordBlockClaimsRateLimitRefusal({
+      claims,
+      surface: 'rest',
+      bucket: 'catalog',
+      endpoint: 'gated_images',
+      retryAfterSeconds: rate.retryAfterSeconds,
+    });
+    sendAppRateLimited(
+      res,
+      appRateLimitMeta('apps.catalog', rate.retryAfterSeconds),
+      'Rate limit exceeded, please retry shortly.'
+    );
     return;
   }
 
@@ -205,7 +221,16 @@ export const baseHandler = withAxiom(async function handler(
       claims,
       imageIds: parsed.data.ids,
     });
-    res.status(200).json(result);
+    // Tickets on VISIBLE entries only: a hidden entry carries no pixels the viewer could have
+    // reacted to. The read itself already refuses an anonymous viewer.
+    res.status(200).json({
+      ...result,
+      images: result.images.map((image) => {
+        if (image.status !== 'visible') return image;
+        const reactTicket = reactTicketForImage(claims, image.imageId);
+        return reactTicket ? { ...image, reactTicket } : image;
+      }),
+    });
     return;
   } catch (error) {
     // `handleEndpointError`, so failures answer `{ message }` and this route

@@ -9,7 +9,7 @@ import { useQueryModels } from '~/components/Model/model.utils';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import { ProfileSection, ProfileSectionPreview } from '~/components/Profile/ProfileSection';
 import classes from '~/components/Profile/ProfileSection.module.css';
-import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
+import { ShowcaseGrid, useShowcaseViewAll } from '~/components/Profile/Sections/ShowcaseGrid';
 import { ModelSort } from '~/server/common/enums';
 
 const ON_SALE_DISPLAY = 32;
@@ -36,8 +36,9 @@ export const OnSaleSection = ({ user }: ProfileSectionProps) => {
   const salesByModelId = useModelSaleBadges(models.map((m) => m.id));
 
   const isNullState = !isLoading && !models.length;
+  const viewAll = useShowcaseViewAll({ rows: 2, itemCount: models.length });
 
-  if (isNullState) return null;
+  if (isNullState && inView) return null;
 
   return (
     <div
@@ -72,11 +73,12 @@ export const OnSaleSection = ({ user }: ProfileSectionProps) => {
             }
           >
             <ModelCardContextProvider hasSaleProvider salesByModelId={salesByModelId}>
-              <ShowcaseGrid itemCount={models.length} rows={2}>
+              <ShowcaseGrid itemCount={models.length} {...viewAll.gridProps}>
                 {models.map((model) => (
                   <ModelCard data={model} key={model.id} />
                 ))}
               </ShowcaseGrid>
+              {viewAll.toggle}
             </ModelCardContextProvider>
           </ProfileSection>
         ))}

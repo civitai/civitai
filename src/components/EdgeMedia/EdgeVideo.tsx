@@ -1,4 +1,5 @@
-import { HoverCard, ThemeIcon } from '@mantine/core';
+import { ThemeIcon } from '@mantine/core';
+import { HoverCard } from '~/components/MantineOverlays';
 import {
   IconMaximize,
   IconMinimize,
@@ -27,6 +28,7 @@ import clsx from 'clsx';
 import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import styles from './EdgeVideo.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { useDialogId } from '~/components/Dialog/dialogId';
 import { useDialogStore } from '~/components/Dialog/dialogStore';
 import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.store';
 
@@ -49,7 +51,17 @@ type VideoProps = Omit<
   disablePoster?: boolean;
   /** Database image ID — included in drag data so drop targets can look up metadata server-side */
   imageId?: number;
+  /** Play after a second of hover when not autoplaying. */
+  hoverPlay?: boolean;
+  /** A video the viewer started keeps playing when the pointer leaves; it pauses when scrolled out of view. */
+  keepPlaying?: boolean;
+  /** Never autoplays, whatever the viewport says: mounted for preloading, or another control owns playback. */
+  standby?: boolean;
+  /** A click on the video plays it with sound, or pauses it. A silent preview counts as not started. */
+  tapToPlay?: boolean;
 };
+
+type WebkitVideoElement = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
 
 export type EdgeVideoRef = {
   stop: () => void;
@@ -67,6 +79,11 @@ const getFullscreenServerSnapshot = () => false;
 // Safari needs special handling (forced width, eager preload). userAgent is stable, so compute once.
 const IN_SAFARI =
   typeof navigator !== 'undefined' && /Version\/[\d.]+.*Safari/.test(navigator.userAgent);
+
+export const GLOBAL_VOLUME_KEY = 'global-volume';
+
+/** How long a silent preview has to stay in view before it starts. */
+export const PREVIEW_PLAY_DWELL_MS = 300;
 
 export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
   (
@@ -88,6 +105,11 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       disableWebm,
       disablePoster,
       imageId,
+      hoverPlay = true,
+      keepPlaying = false,
+      standby = false,
+      tapToPlay = false,
+      autoPlay,
       onLoad,
       onError,
       onLoadedData,
@@ -102,6 +124,9 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     const [showPlayIndicator, setShowPlayIndicator] = useState(false);
     const [isPlaying, setIsPlaying] = useState(false);
     const [autoplayFailed, setAutoplayFailed] = useState(false);
+    // The overlay marks a video that came up paused; once the viewer has toggled playback
+    // themselves, the control bar is the indicator.
+    const [userToggled, setUserToggled] = useState(false);
     // hide the audio control for videos with no audio track. Detected reactively from
     // the video's load/play events (hasAudio populates as metadata/decoded bytes become available).
     const [hasAudioState, setHasAudioState] = useState(false);
@@ -115,7 +140,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     const isSelfFullscreen =
       isFullscreen && !!containerRef.current && document.fullscreenElement === containerRef.current;
     const [volume, setVolume] = useLocalStorage({
-      key: 'global-volume',
+      key: GLOBAL_VOLUME_KEY,
       defaultValue: muted ? 0 : 0.5,
     });
 
@@ -129,13 +154,6 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       setLastForceMute(shouldForceMute);
       setMuted(shouldForceMute);
     }
-
-    // React only controls the muted *attribute* (the initial default), not the live `.muted`
-    // *property* — so a persisted unmute won't reach the element on its own, and autoplay/refresh
-    // can leave the video stuck muted. Sync the property imperatively whenever muted changes.
-    useEffect(() => {
-      if (ref.current) ref.current.muted = muted;
-    }, [muted]);
 
     useImperativeHandle(forwardedRef, () => ({
       stop: () => {
@@ -161,6 +179,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           ref.current.pause();
         }
 
+        setUserToggled(true);
         setShowPlayIndicator(true);
         // clear() then start() restarts the hide timer on rapid re-toggles.
         clearHideIndicator();
@@ -172,12 +191,15 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       const container = containerRef.current;
       if (!container) return;
 
-      if (!document.fullscreenElement) {
+      if (document.fullscreenElement) {
+        document.exitFullscreen();
+      } else if (typeof container.requestFullscreen === 'function') {
         container.requestFullscreen().catch((err: Error) => {
           console.error(`Error attempting to enable fullscreen mode: ${err.message}`);
         });
       } else {
-        document.exitFullscreen();
+        // iPhone Safari has no element fullscreen; only the video itself can go fullscreen.
+        (ref.current as WebkitVideoElement | null)?.webkitEnterFullscreen?.();
       }
     }, []);
 
@@ -189,16 +211,11 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       setHasAudioState(hasAudio(video));
     }, []);
 
-    // Runs from the video's own load events (onLoadedMetadata/onLoadedData/onCanPlay/onPlaying).
-    // No effect needed: this component renders the <video>, so React hands us the events as props.
     const markVideoReady = useCallback(() => {
-      const video = ref.current;
-      if (!video) return;
+      if (!ref.current) return;
       setLoaded(true);
       detectAudio();
-      // Apply persisted volume on load for non-muted videos (replaces the old render-body write).
-      if (!initialMuted) video.volume = volume;
-    }, [detectAudio, initialMuted, volume]);
+    }, [detectAudio]);
 
     const handleLoadedData = useCallback(
       (e: React.SyntheticEvent<HTMLVideoElement>) => {
@@ -225,6 +242,23 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       setMuted(nextMuted);
       onMutedChange?.(nextMuted);
     }, [onMutedChange, setVolume, volume]);
+
+    // Set by the first tap: from then on the viewport never starts it; only the viewer does.
+    const [tapped, setTapped] = useState(false);
+    const handleTapToPlay = useCallback(() => {
+      const video = ref.current;
+      if (!video) return;
+      setTapped(true);
+      if (!video.paused && !video.muted) {
+        video.pause();
+        return;
+      }
+      // Taken over from a hover preview too, so the pointer leaving no longer stops it.
+      viewerStartedRef.current = true;
+      if (video.muted) handleToggleMuted();
+      // Some iOS Safari versions return undefined from play() instead of a promise.
+      if (video.paused) video.play()?.catch(() => setAutoplayFailed(true));
+    }, [handleToggleMuted]);
 
     const handleVolumeChange = useCallback(
       (value: number) => {
@@ -263,65 +297,142 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       original: thumbnailUrl ? undefined : false,
     });
 
+    // The <video> is server-rendered and starts loading before hydration; a cached file can fire
+    // every load event (and `playing`) before React attaches its listeners — Firefox does this
+    // routinely on reload. Those events are never replayed, so read the element's state on attach.
+    // `key={videoUrl}` attaches a fresh element for a new source, so per-element state starts over.
+    const setVideoRef = useCallback(
+      (video: HTMLVideoElement | null) => {
+        ref.current = video;
+        if (!video) return;
+        setLoaded(false);
+        setHasAudioState(false);
+        setAutoplayFailed(false);
+        setUserToggled(false);
+        if (video.readyState >= HTMLMediaElement.HAVE_METADATA) markVideoReady();
+        setIsPlaying(!video.paused);
+      },
+      [markVideoReady]
+    );
+
+    // Releases a removed <video>'s media resources now rather than at GC. Passive cleanup runs
+    // after React detaches the element, so isConnected skips StrictMode's simulated unmount.
+    useEffect(() => {
+      const video = ref.current;
+      if (!video) return;
+      return () => {
+        if (video.isConnected) return;
+        video.pause();
+        video.querySelectorAll('source').forEach((source) => source.remove());
+        video.load();
+      };
+    }, [videoUrl]);
+
+    // `.volume` has no attribute, and React only sets the muted *attribute* (the initial default),
+    // not the live `.muted` property, so both are pushed imperatively. The element mirroring state
+    // is also what lets onVolumeChange tell a native-controls change apart from these writes.
+    // A 0 level is stored as muted instead.
+    useEffect(() => {
+      const video = ref.current;
+      if (!video) return;
+      video.muted = muted;
+      if (volume > 0) video.volume = volume;
+    }, [muted, volume, videoUrl]);
+
     const node = useScrollAreaRef();
 
     // ensure that video only plays when it is in the current view/dialog
-    const dialogCount = useDialogStore((state) => state.dialogs.length);
-    const stackRef = useRef<number | null>(null);
-    if (stackRef.current === null) stackRef.current = dialogCount;
-    const isCurrentStack = stackRef.current === dialogCount;
+    // Not a depth captured at mount: a player that mounts under an already-open dialog (the page
+    // behind the image detail remounts on a remix click) would take that depth as its own.
+    const dialogId = useDialogId();
+    const isCurrentStack = useDialogStore((state) => {
+      const top = state.dialogs[state.dialogs.length - 1];
+      return dialogId === undefined ? !top : top?.id === dialogId;
+    });
 
     const [canPlay, setCanPlay] = useState(false);
+    const isPreview = !controls && !html5Controls;
     useEffect(() => {
       const videoElem = ref.current;
-      if (!videoElem || !options?.anim || props.autoPlay) return;
+      if (!videoElem || !options?.anim || autoPlay) return;
+      let dwell: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver(
         ([{ intersectionRatio }]) => {
-          setCanPlay(intersectionRatio >= threshold);
+          clearTimeout(dwell);
+          const inView = intersectionRatio >= threshold;
+          if (!inView || !isPreview) return setCanPlay(inView);
+          // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
+          // video covers would start each one it passes, so only one the viewer stops on plays.
+          dwell = setTimeout(() => setCanPlay(true), PREVIEW_PLAY_DWELL_MS);
         },
         { root: node?.current, threshold: [threshold, 1 - threshold] }
       );
       observer.observe(videoElem);
       return () => {
+        clearTimeout(dwell);
         observer.unobserve(videoElem);
         observer.disconnect();
       };
-    }, [threshold, options?.anim, loaded, props.autoPlay]);
+    }, [threshold, options?.anim, loaded, autoPlay, isPreview]);
 
     useEffect(() => {
       const videoElem = ref.current;
       if (!videoElem) return;
-      if (isCurrentStack && (canPlay || props.autoPlay)) {
+      // Coming back into view must not restart a tapped video: it would start with sound.
+      // Leaving view pauses it through keepPlaying.
+      if (tapped) {
+        if (standby || !isCurrentStack) videoElem.pause();
+        return;
+      }
+      if (!standby && isCurrentStack && (canPlay || autoPlay)) {
         // Coming back from the detail dialog, this element is still paused where it was left;
         // the other player kept the position moving.
         const resumeAt = resumeId ? getVideoPosition(resumeId) : undefined;
         if (resumeAt !== undefined && Math.abs(resumeAt - videoElem.currentTime) > 0.5) {
           videoElem.currentTime = resumeAt;
         }
-        videoElem.play().catch(() => {
+        // Some iOS Safari versions return undefined from play() instead of a promise.
+        videoElem.play()?.catch(() => {
           // Autoplay failed, user interaction required
           setAutoplayFailed(true);
         });
-      } else if (!isSelfFullscreen) {
+      } else if (standby || !isCurrentStack || !isSelfFullscreen) {
         // Fullscreen moves the element to the top layer, so it stops intersecting the
         // observer's scroll-area root and canPlay goes false. Pausing on that would stop
         // the video the moment it is maximized.
         videoElem.pause();
       }
-    }, [canPlay, isCurrentStack, props.autoPlay, isSelfFullscreen, resumeId]);
+    }, [canPlay, isCurrentStack, standby, autoPlay, isSelfFullscreen, resumeId, videoUrl, tapped]);
 
+    // A play the hover timer started is a preview; any other play is the viewer's.
+    const hoverStartedRef = useRef(false);
+    const viewerStartedRef = useRef(false);
     const { start: handleMouseEnter, clear } = useTimeout(
       (e: [React.MouseEvent<HTMLVideoElement>]) => {
-        const [event] = e;
-        (event.target as HTMLVideoElement).play();
+        hoverStartedRef.current = true;
+        (e[0].target as HTMLVideoElement).play();
       },
       1000
     );
 
     const handleMouseLeave: MouseEventHandler<HTMLVideoElement> = (e) => {
-      e.currentTarget.pause();
       clear();
+      hoverStartedRef.current = false;
+      if (keepPlaying && viewerStartedRef.current) return;
+      e.currentTarget.pause();
     };
+
+    // The in-view observer above only runs for anim videos; a kept-playing video still has to
+    // stop when it leaves the screen.
+    useEffect(() => {
+      const videoElem = ref.current;
+      if (!keepPlaying || !videoElem) return;
+      const observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting && !videoElem.paused) videoElem.pause();
+      });
+      observer.observe(videoElem);
+      return () => observer.disconnect();
+    }, [keepPlaying, loaded]);
 
     // Dark translucent buttons + white icons so the controls stay legible over bright media.
     const controlButtonClass = 'z-10 border-0 !bg-black/50 !text-white hover:!bg-black/70';
@@ -350,7 +461,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       >
         <video
           key={videoUrl}
-          ref={ref}
+          ref={setVideoRef}
           // Drag is only enabled when no controls are shown (see draggableEnabled), so scrubbing/
           // volume on custom or native controls can never get hijacked into a video drag.
           draggable={draggableEnabled}
@@ -390,29 +501,44 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           onCanPlay={markVideoReady}
           onLoad={onLoad}
           controls={html5Controls}
-          onClick={handleTogglePlayPause}
+          onClick={tapToPlay ? handleTapToPlay : handleTogglePlayPause}
           onPlaying={() => {
             setIsPlaying(true);
             setAutoplayFailed(false);
             detectAudio();
           }}
-          onPause={() => setIsPlaying(false)}
+          onPlay={() => {
+            setIsPlaying(true);
+            viewerStartedRef.current = !hoverStartedRef.current;
+          }}
+          onPause={() => {
+            setIsPlaying(false);
+            viewerStartedRef.current = false;
+            hoverStartedRef.current = false;
+          }}
           onVolumeChange={(e) => {
             // Native controls own the element's volume/mute here (custom slider/toggle update state
             // directly, so forwarding them would double-fire). Mirror BOTH volume and muted from the
             // element — deriving muted from volume alone fights the native mute button, which mutes
             // while keeping volume > 0.
-            if (!html5Controls || initialMuted) return;
+            if (!html5Controls) return;
             const video = e.currentTarget;
             const nextMuted = video.muted || video.volume === 0;
-            if (video.volume > 0) setVolume(video.volume); // remember level across mute
+            const volumeMoved = volume > 0 && Math.abs(video.volume - volume) > 0.001;
+            // Our own muted/volume syncs also fire this event; only a user change leaves the element
+            // out of step with state.
+            if (nextMuted === muted && !volumeMoved) return;
+            if (video.volume > 0) setVolume(video.volume);
             setMuted(nextMuted);
             onMutedChange?.(nextMuted);
           }}
           playsInline
-          onMouseOver={!options?.anim ? handleMouseEnter : undefined}
-          onMouseLeave={!options?.anim ? handleMouseLeave : undefined}
-          autoPlay={!!(options?.anim && disablePoster)}
+          onMouseOver={!options?.anim && hoverPlay ? handleMouseEnter : undefined}
+          onMouseLeave={!options?.anim && hoverPlay ? handleMouseLeave : undefined}
+          // Not the caller's `autoPlay`: React creates this element during render, and the browser
+          // autoplays the element of a discarded render, detached and audible. Only the play effect
+          // (committed players) may start it.
+          autoPlay={autoPlay === undefined && !!(options?.anim && disablePoster)}
           loop
           poster={!disablePoster ? coverUrl : undefined}
           disablePictureInPicture
@@ -423,8 +549,10 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           {!disableWebm && <source src={videoUrl?.replace('.mp4', '.webm')} type="video/webm" />}
           <source src={videoUrl} type="video/mp4" />
         </video>
-        {((!options?.anim && !showCustomControls && !html5Controls && !isPlaying) ||
-          autoplayFailed) && (
+        {(autoplayFailed ||
+          (!html5Controls &&
+            !isPlaying &&
+            (showCustomControls ? !userToggled : !options?.anim))) && (
           <IconPlayerPlayFilled
             className={clsx(styles.playButton, 'pointer-events-none z-10 absolute-center')}
           />

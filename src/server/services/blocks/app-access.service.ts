@@ -1,23 +1,28 @@
 import { TRPCError } from '@trpc/server';
+import { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 
 import { dbRead } from '~/server/db/client';
-// Static, not a lazy `import()`: `listing-problems` (imported below) already pulls this
-// module into the graph, so naming it here adds no weight — and the batched scan read is
-// on the hot path of every `/apps/mine` render, where a dynamic import would cost a
-// microtask hop per call for nothing.
-import { loadListingAssetScansBatch } from '~/server/services/blocks/app-listing-assets.service';
+import { loadListingAssetScansBatch } from '~/server/services/blocks/listing-asset-scans';
 import {
   isOwnerUnpublishAction,
   LISTING_STATUS_CHANGING_MODERATION_ACTIONS,
   OWNER_UNPUBLISH_EVENT,
   readLastModerationAction,
 } from '~/server/services/blocks/app-listing-owner-unpublish';
+import { readListingVisibility } from '~/server/services/blocks/app-listing-visibility.service';
+import { readListingForkable } from '~/server/services/blocks/app-fork.service';
 import { listingCoverUrl, listingIconUrl } from '~/server/services/blocks/listing-media-url';
 import type { ListingProblem } from '~/server/services/blocks/listing-problems';
-import { computeListingProblems } from '~/server/services/blocks/listing-problems';
+import {
+  computeListingProblems,
+  listingProblemInput,
+  listingProblemLinksFrom,
+} from '~/server/services/blocks/listing-problems';
+import { readListingProblemLinkMaps } from '~/server/services/blocks/app-listing-issue-tracker.service';
 import type {
   AppRole,
   ListingCapability,
+  ListingEditorRole,
   ListingKind,
 } from '~/shared/constants/app-capabilities.constants';
 import {
@@ -28,9 +33,11 @@ import {
   isAuthorableListingStatus,
   isPublishableListingStatus,
   LISTING_AUTHORING_ROUTE_STATUSES,
+  listingEditorRole,
   listingKindSupports,
   PUBLISHABLE_LISTING_STATUSES,
 } from '~/shared/constants/app-capabilities.constants';
+import type { AppListingVisibility } from '~/shared/utils/app-listing-visibility';
 
 /**
  * App Listing COLLABORATORS — THE consolidated app-access predicate.
@@ -125,7 +132,8 @@ import {
  * bundle. There is still exactly one definition — see that file's header for why the
  * move was structural rather than cosmetic.
  */
-export type { AppRole, ListingKind, ListingCapability };
+export type { AppRole, ListingEditorRole, ListingKind, ListingCapability };
+export { listingEditorRole };
 export { CAPABILITIES_BY_KIND, capabilitiesForKind, listingKindSupports };
 export { AUTHORABLE_LISTING_STATUSES, isAuthorableListingStatus };
 export {
@@ -336,34 +344,9 @@ export function canonicalOwnerWhereBranches(userId: number): Array<Record<string
 // wrong on every invite, and would drift from what the kind can physically do.
 // ---------------------------------------------------------------------------
 
-/**
- * Postgres/Prisma "the table isn't there yet" signals.
- *
- * P2021 is Prisma's typed code; 42P01 is the raw PG SQLSTATE that surfaces through
- * `$queryRaw` and through some driver paths where Prisma has not classified the error.
- * Matching BOTH matters: a check on P2021 alone let a raw-path failure through in
- * local testing.
- *
- * 🔴 THE MESSAGE BRANCH IS DELIBERATELY NARROWER THAN "does not exist". That substring
- * also appears in `column "displayed" does not exist` and in
- * `column "x" of relation "y" does not exist` (SQLSTATE 42703) — which is EXACTLY what a
- * HALF-APPLIED manual migration produces, and this repo applies migrations by hand
- * (datapacket-talos DB rule #8). Swallowing a column error would degrade a genuinely
- * broken schema to a permanent silent "no collaborators" instead of surfacing it. So the
- * message branch requires the missing object to be named as a RELATION or TABLE, and
- * refuses anything that mentions a column at all. `app-access.service.test.ts` pins both
- * directions, including the "broadened back to `does not exist` / `not found`" mutants.
- */
-function isMissingTableError(err: unknown): boolean {
-  const code = (err as { code?: unknown })?.code;
-  if (code === 'P2021' || code === '42P01') return true;
-  // Prisma wraps the driver error; the SQLSTATE is only in the message on some paths.
-  const message = (err as { message?: unknown })?.message;
-  if (typeof message !== 'string') return false;
-  // A column/attribute error is a HALF-APPLIED migration, not an absent table.
-  if (/\bcolumns?\b/i.test(message)) return false;
-  return /\b42P01\b/.test(message) || /\b(?:relation|table)\s+\S+\s+does not exist/i.test(message);
-}
+// Moved to a leaf module (no imports) so a light module can use it without joining this one's
+// import graph; re-exported here, where every existing caller imports it.
+export { isMissingTableError } from '~/server/services/blocks/missing-table-error';
 
 /**
  * Run a collaborator-table READ, degrading to `fallback` when the manual-apply
@@ -430,12 +413,38 @@ async function hasAcceptedSeat(
  * `appListingId: null` and therefore only ever `owner`/`null` — correct, because there
  * is nothing to seat anyone on. The hop costs one query and is paid ONLY on the
  * non-owner path.
+ *
+ * 🔴 `db` IS LOAD-BEARING FOR THE SAME REASON IT IS ON `resolveListingAccess`, AND
+ * FOR ONE MORE. Read that function's note first: an EDITOR never takes the owner
+ * short-circuit, so the seat lookup is the one path that always reaches the
+ * database, and resolving it off a lagging replica turns replication lag into a
+ * spurious "you are not a collaborator". The additional reason here is that this
+ * resolver is BLOCK-keyed, so its FIRST read is the `AppBlock` row itself: a caller
+ * that must not miss a recently-written block or listing needs that read on the
+ * primary too, not only the seat lookup. The token mint reads `dbWrite` throughout
+ * for the same reason ("so a freshly-suspended block can't be installed through a
+ * replication-lag window").
+ *
+ * ⚠️ TO BE PRECISE ABOUT WHAT THIS BUYS — an earlier draft of this paragraph said
+ * "freshness of STATUS", and that overstated it. The override affects only whether
+ * these two rows are found and how fresh they are. It does NOT make this function
+ * status-aware: the select below reads `id`, `app.userId` and `appListing.id`, and
+ * the role returned is `owner` / `editor` / `null`. A caller that needs a block's
+ * status must read it itself.
+ *
+ * Threaded all the way down to the seat lookup, not just to the block lookup —
+ * `hasAcceptedSeat` already accepts the override, and passing it to only one of the
+ * two queries would leave the editor path reading the replica while the block path
+ * read the primary, which is the worst of both.
+ *
+ * DEFAULTS TO `dbRead`, so every existing caller is byte-identical. Additive only.
  */
 export async function resolveAppAccess(
   appBlockId: string,
-  userId: number | null | undefined
+  userId: number | null | undefined,
+  db: AccessDb = dbRead
 ): Promise<AppAccess | null> {
-  const block = await dbRead.appBlock.findUnique({
+  const block = await db.appBlock.findUnique({
     where: { id: appBlockId },
     select: { id: true, app: { select: { userId: true } }, appListing: { select: { id: true } } },
   });
@@ -446,8 +455,17 @@ export async function resolveAppAccess(
   if (typeof userId !== 'number') return { ...base, role: null };
   if (ownerUserId === userId) return { ...base, role: 'owner' };
   if (!appListingId) return { ...base, role: null };
-  const editor = await hasAcceptedSeat(appListingId, userId);
+  const editor = await hasAcceptedSeat(appListingId, userId, db);
   return { ...base, role: editor ? 'editor' : null };
+}
+
+/**
+ * Whether `userId` may queue a new version of the existing app `appBlockId` (`submitVersion`):
+ * its owner (`AppBlock.app.userId`) or an ACCEPTED editor, as the version-commit path allows.
+ * Moderators are decided by the caller.
+ */
+export async function mayShipAppVersion(appBlockId: string, userId: number): Promise<boolean> {
+  return !!(await resolveAppAccess(appBlockId, userId))?.role;
 }
 
 /**
@@ -611,6 +629,49 @@ export async function assertAppEditAccess(args: {
   if (!seated) deny();
 }
 
+/**
+ * The listing half of "this seat reaches an AppBlock" (why both conditions:
+ * {@link resolveAccessibleAppBlockIds}). Shared with {@link listApprovedAppBlockSeatHolders} so
+ * panel access and the ingest's team stay one set; `app-block-team.seam.test.ts` pins that.
+ */
+export const APP_BLOCK_SEAT_LISTING_WHERE = {
+  kind: 'onsite',
+  appBlockId: { not: null },
+} as const;
+
+/**
+ * Every ACCEPTED collaborator of every APPROVED AppBlock, as `(appBlockId, userId)` pairs, under
+ * the same seat conditions as {@link resolveAccessibleAppBlockIds}. The owner is not included.
+ * Degrades to empty only when the table is missing; any other failure propagates.
+ */
+export async function listApprovedAppBlockSeatHolders(): Promise<
+  Array<{ appBlockId: string; userId: number }>
+> {
+  const listings = (await dbRead.appListing.findMany({
+    where: { ...APP_BLOCK_SEAT_LISTING_WHERE, appBlock: { status: 'approved' } },
+    select: { id: true, appBlockId: true },
+  })) as Array<{ id: string; appBlockId: string | null }>;
+  const blockByListing = new Map<string, string>();
+  for (const listing of listings) {
+    if (listing.appBlockId) blockByListing.set(listing.id, listing.appBlockId);
+  }
+  if (blockByListing.size === 0) return [];
+  const seats = await safeCollaboratorQuery(
+    () =>
+      dbRead.appCollaborator.findMany({
+        where: { appListingId: { in: [...blockByListing.keys()] }, status: ACCEPTED },
+        select: { appListingId: true, userId: true },
+      }),
+    [] as Array<{ appListingId: string; userId: number }>
+  );
+  const pairs: Array<{ appBlockId: string; userId: number }> = [];
+  for (const seat of seats) {
+    const appBlockId = blockByListing.get(seat.appListingId);
+    if (appBlockId) pairs.push({ appBlockId, userId: seat.userId });
+  }
+  return pairs;
+}
+
 export type AccessibleAppBlocks = {
   /** AppBlock ids the caller OWNS (via `OauthClient.userId`). */
   ownedIds: string[];
@@ -624,9 +685,8 @@ export type AccessibleAppBlocks = {
  * Enumerate every AppBlock the caller may act on, split by how.
  *
  * 🔴 THIS IS THE ONLY SAFE INPUT TO AN EARNINGS OR ANALYTICS QUERY FOR A NON-OWNER.
- * The pre-existing earnings reads (`getRevenueForOwner`,
- * `getRecentAttributionsForOwner`, `getMyApps`' lifetime groupBy) key on
- * `BlockBuzzAttribution.appOwnerUserId` — a USER-WIDE filter. "Widening" one of those
+ * The owner earnings reads (`getAuthorFeeEarningsForOwner`, `getGoodsSalesForOwner`) key on
+ * the snapshotted `appOwnerUserId` — a USER-WIDE filter. "Widening" one of those
  * for an editor by passing the OWNER's id would hand the editor the owner's ENTIRE
  * PORTFOLIO, including apps they were never invited to. Every collaborator-reachable
  * money/analytics read must instead filter `appBlockId IN allIds`. See
@@ -641,11 +701,11 @@ export type AccessibleAppBlocks = {
  * `backfillAppListings`), and `schema.full.prisma` says in as many words to discriminate
  * on `kind` and never on `appBlockId` nullness. Filtering on nullness alone would let
  * such a row's seat contribute a REAL block id to this set — and this set is the input to
- * `getMyAppsEarnings`, which has no kind gate of its own, so a seat-only holder would be
- * handed real `lifetimeShareCents` on a listing whose kind declares `earnings: false`.
+ * `getMyAppRoles` (the `getMyApps` list), which has no kind gate of its own, so a seat-only
+ * holder would be shown a block on a listing whose kind declares `earnings: false`.
  * The count of such rows is 0 in production today (measured 2026-08-11: offsite 5 rows,
- * 0 with a block), so this gate is PREVENTION — but it guards a money read, which is not
- * where a latent hazard is worth leaving open.
+ * 0 with a block), so this gate is PREVENTION, inherited by any block-scoped read built on
+ * this set.
  *
  * The `earnings: false` cell of {@link CAPABILITIES_BY_KIND} is the declared form of the
  * same rule; this is it expressed as a query predicate.
@@ -672,6 +732,8 @@ export type AccessibleAppBlocks = {
  * no rows, no user-visible difference (see 1), and no capability actually withheld.
  */
 export async function resolveAccessibleAppBlockIds(userId: number): Promise<AccessibleAppBlocks> {
+  // `status: ACCEPTED` is repeated in `listApprovedAppBlockSeatHolders`: change both
+  // (`app-block-team.seam.test.ts`).
   const [owned, seats] = await Promise.all([
     dbRead.appBlock.findMany({ where: { app: { userId } }, select: { id: true } }),
     safeCollaboratorQuery(
@@ -693,7 +755,7 @@ export async function resolveAccessibleAppBlockIds(userId: number): Promise<Acce
   const seatListingIds = seats.map((s: { appListingId: string }) => s.appListingId);
   const seatBlocks = seatListingIds.length
     ? await dbRead.appListing.findMany({
-        where: { id: { in: seatListingIds }, kind: 'onsite', appBlockId: { not: null } },
+        where: { id: { in: seatListingIds }, ...APP_BLOCK_SEAT_LISTING_WHERE },
         select: { appBlockId: true },
       })
     : [];
@@ -774,9 +836,9 @@ export type AccessibleListings = {
  * (`INVALID_REVISION`).
  *
  * 🔴 NO KIND FILTER, and the asymmetry with `resolveAccessibleAppBlockIds` is deliberate.
- * That function filters `kind: 'onsite'` because its result feeds a BLOCK-scoped MONEY
- * read (`getMyAppsEarnings`) where an offsite row's block id would be attributed real
- * cents. This set feeds authoring/navigation surfaces whose capabilities are derived
+ * That function filters `kind: 'onsite'` because its result feeds BLOCK-scoped reads
+ * (`getMyAppRoles`) where an offsite row's block id would surface a block the listing's kind
+ * says it does not have. This set feeds authoring/navigation surfaces whose capabilities are derived
  * per-listing from {@link capabilitiesForKind} at the point of use, so narrowing here
  * would drop exactly the off-site listings the re-key exists to serve.
  */
@@ -929,8 +991,9 @@ export type MyAppListing = {
  */
 export type AppListingAuthoringContext = Omit<
   MyAppListing,
-  'iconUrl' | 'coverUrl' | 'updatedAt' | 'problems'
+  'iconUrl' | 'coverUrl' | 'updatedAt' | 'problems' | 'role'
 > & {
+  role: ListingEditorRole;
   /**
    * The listing's linked OAuth `client_id`, or `null`. PUBLIC, not a secret — the same
    * column the public listing-detail read already exposes (`ListingDetailKindData`).
@@ -944,6 +1007,51 @@ export type AppListingAuthoringContext = Omit<
    * `AppCollaboratorsPanelView`, and the server gate is unchanged and still authoritative.
    */
   connectClientId: string | null;
+  /**
+   * The listing's per-listing VISIBILITY LEVEL, or `null` for "the owner has expressed no
+   * choice". Read through the guarded raw-SQL reader, never a Prisma `select` — the column
+   * is `// @no-type` and does not exist on the generated delegate.
+   *
+   * 🔴 `null` IS NOT THE `private` LEVEL, and collapsing the pair is the documented way
+   * this goes wrong (see `app-listing-visibility.service.ts`'s "THREE STATES, NOT TWO").
+   * An unset level resolves to the pre-feature rule for the row's status; `private` is a
+   * deliberate choice that hides an approved listing. A client rendering a selector must
+   * show "no choice" as its own state, not preselect `private`.
+   */
+  visibility: AppListingVisibility | null;
+  /**
+   * False ⇒ the manual-apply migration is not applied in THIS environment, `visibility`
+   * above is a placeholder, and no write may name the column.
+   *
+   * 🔴 CARRIED SO THE CONTROL CAN DISABLE ITSELF INSTEAD OF OFFERING A WRITE THAT 500s.
+   * The owner write path (`setListingVisibilityAsOwner`) is raw SQL with NO missing-column
+   * degradation — by design, because a silently-swallowed write is worse than an error —
+   * so on an un-migrated environment the only correct UI is a disabled control saying so.
+   * A field is not a guard: the server still refuses via `assertVisibilityWritable`, and
+   * that refusal remains authoritative.
+   */
+  visibilityAvailable: boolean;
+  /** The author's fork opt-in ("Let others fork this app's source"), off the PARENT listing. */
+  forkable: boolean;
+  /** `false` ⇒ the fork migration is not applied here; the setting must not be offered. */
+  forkableAvailable: boolean;
+  /**
+   * ⚠️ THERE IS DELIBERATELY NO `maxVisibility` FIELD, AND ONE WAS SHIPPED AND REMOVED.
+   *
+   * It carried `maxVisibilityForStatus(row.status)` and was read by NOTHING but a test
+   * assertion: the client computes the ceiling by importing that same shared function. Its
+   * own docblock argued the opposite — *"the client must NOT re-derive the ceiling"* — while
+   * the client in the same change re-derived it, so the field shipped as a second spelling
+   * of a value nobody consumed. A field that exists in a DTO is not a guard; only a branch
+   * on it is, and there was no branch.
+   *
+   * 🔴 THE D6 REQUIREMENT IS ALREADY MET WITHOUT IT, which is the part to understand before
+   * re-adding it: `maxVisibilityForStatus` lives in `~/shared/utils` and BOTH sides import
+   * the SAME function, so there is one implementation of the ceiling, not two. D6 forbids a
+   * second DERIVATION, not a client-side CALL of the shared one. If a future surface needs
+   * the ceiling without the status — a paged list, say — add it then AND make a branch read
+   * it; do not re-add it as documentation.
+   */
 };
 
 /**
@@ -1012,12 +1120,14 @@ async function hydrateMyAppListings(
       appBlockId: true,
       updatedAt: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
       iconId: true,
       coverId: true,
       description: true,
       tagline: true,
       category: true,
+      contentRating: true,
+      appBlock: { select: { contentRating: true } },
       _count: { select: { screenshots: { where: { imageId: { not: null } } } } },
     },
     orderBy: { serialId: 'desc' },
@@ -1089,6 +1199,12 @@ async function hydrateMyAppListings(
       }))
     ),
   ]);
+  // The trust-link nudge's inputs (source repo + issue tracker), AFTER the reads above and
+  // degrading to "unknown" on any error, so it can only ever add an advisory, never fail the page.
+  const linkMaps = await readListingProblemLinkMaps(
+    rows.map((r: { id: string }) => r.id),
+    dbRead
+  );
   const lastActionByListingId = new Map<string, string>(
     (lastEvents as Array<{ appListingId: string | null; action: string }>)
       .filter((e): e is { appListingId: string; action: string } => e.appListingId != null)
@@ -1105,12 +1221,14 @@ async function hydrateMyAppListings(
       appBlockId: string | null;
       updatedAt?: Date | null;
       icon?: { url: string | null } | null;
-      cover?: { url: string | null } | null;
+      cover?: { url: string | null; type: string } | null;
       iconId?: number | null;
       coverId?: number | null;
       description?: string | null;
       tagline?: string | null;
       category?: string | null;
+      contentRating?: string | null;
+      appBlock?: { contentRating: string | null } | null;
       _count?: { screenshots: number } | null;
     }) => {
       const kind = r.kind as ListingKind;
@@ -1135,20 +1253,21 @@ async function hydrateMyAppListings(
         // `assetScans` comes from the ONE batched read above — see its note. Absent from
         // the map (which cannot happen for a row that was in `subjects`) degrades to `[]`,
         // i.e. the pre-scan-dimension behaviour, never to an invented problem.
-        problems: computeListingProblems({
-          // 🔴 The row's OWN kind, not a constant: `listMine` returns BOTH kinds, and the
-          // three empty-text problems give different (opposite) advice per kind. This is
-          // the same `kind` the row already reports, so the advisory and the capabilities
-          // can never disagree about what sort of listing this is.
-          kind,
-          iconId: r.iconId ?? null,
-          coverId: r.coverId ?? null,
-          screenshotCount: r._count?.screenshots ?? 0,
-          description: r.description ?? null,
-          tagline: r.tagline ?? null,
-          category: r.category ?? null,
-          assetScans: scansByListingId.get(r.id) ?? [],
-        }).problems,
+        problems: computeListingProblems(
+          listingProblemInput(r, {
+            // The row's own kind: listMine returns both kinds and the empty-text advice differs per kind.
+            kind,
+            appRating: r.appBlock?.contentRating,
+            assetScans: scansByListingId.get(r.id) ?? [],
+            // 🔴 A PRE-APPROVAL ON-SITE DRAFT (no backing block yet) reports NO link nudge: its
+            // links are manifest-governed: a newly minted draft carries the first submit's, but a
+            // reused draft keeps an earlier submit's until approve, so its columns do not reliably
+            // describe the submitted manifest — and this surface has no manifest
+            // for it. The submit's own readiness reads the submitted manifest instead.
+            links:
+              kind === 'onsite' && !r.appBlockId ? {} : listingProblemLinksFrom(r.id, linkMaps),
+          })
+        ).problems,
         // 🔴 Only a `removed` row can carry one — see the field's doc. A non-removed row
         // returning an action would let a stale event re-open Republish on a live listing.
         //
@@ -1173,11 +1292,11 @@ async function hydrateMyAppListings(
 /** The two booleans the `/apps/*` sub-nav needs in order to offer a route at all. */
 export type AppsNavAccess = {
   /**
-   * ≥1 listing OWNED or held via an ACCEPTED seat → the "My apps" route is non-empty.
+   * ≥1 listing OWNED or held via an ACCEPTED seat → the "My builds" route is non-empty.
    *
    * 🔴 A PENDING OWNERSHIP TRANSFER DELIBERATELY DOES **NOT** COUNT HERE. It confers ZERO
    * capability until accepted — the same consent principle as a pending seat invite, and
-   * `app-ownership-transfer.service` states it in as many words. Lighting "My apps" for an
+   * `app-ownership-transfer.service` states it in as many words. Lighting "My builds" for an
    * offer would advertise a page the recipient's every child query refuses.
    */
   hasEditableApps: boolean;
@@ -1319,12 +1438,14 @@ export async function listMyAppListings(opts: {
 export async function getAppListingAuthoringContext(opts: {
   appListingId: string;
   userId: number;
+  isModerator?: boolean;
 }): Promise<AppListingAuthoringContext> {
   const access = await resolveListingAccess(opts.appListingId, opts.userId);
   if (!access) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'App listing not found' });
   }
-  if (!access.role) {
+  const role = listingEditorRole(access.role, opts.isModerator);
+  if (!role) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You do not have access to this app' });
   }
   const row = await dbRead.appListing.findUnique({
@@ -1407,6 +1528,37 @@ export async function getAppListingAuthoringContext(opts: {
    */
   const lastAction =
     row.status === 'removed' ? await readLastModerationAction(dbRead, access.seatListingId) : null;
+  /**
+   * The per-listing visibility level, for the Publishing tab's level control.
+   *
+   * 🔴 KEYED ON `access.seatListingId` — THE PARENT — NEVER ON `opts.appListingId`. The
+   * caller may have arrived with a SHADOW revision id, and a shadow is a draft copy: the
+   * level governs the LIVE listing's discoverability, so reading it off a shadow would
+   * report the wrong row's level (in practice `null`, since nothing writes a shadow's) and
+   * an owner editing an approved app would see their deliberate `private` as "no choice".
+   * This is the same parent-not-shadow rule the `kind`/`appBlockId` comment below gives,
+   * in the column that decides who can see the app.
+   *
+   * 🔴 `dbRead` IS CORRECT HERE AND THE DIRECTION IS WHY. This value does not GRANT
+   * anything — it only decides which option a selector shows preselected; the write
+   * re-reads on the primary inside `setListingVisibilityAsOwner`'s own gate and CAS. A
+   * lagging replica can therefore only render a stale SELECTION, which costs a refresh,
+   * never a wrong audience. (Same offer-here/grant-there asymmetry as `lastAction` above.)
+   *
+   * 🔴 IT DEGRADES RATHER THAN THROWING, so an un-migrated environment still renders the
+   * whole authoring page. `readListingVisibility` returns `available: false` on 42703/P2022
+   * ONLY; a connection failure or a missing table still propagates, because degrading on
+   * those would turn an outage into a silently wrong audience.
+   */
+  const visibilityRead = await readListingVisibility(access.seatListingId, dbRead);
+  /**
+   * The fork opt-in, for the Details tab's "Let others fork this app's source" setting. Keyed on
+   * the PARENT for the same reason the level is: the opt-in lives on the live listing only. Same
+   * offer-here/grant-there split — this only decides whether the box shows ticked, and whether it
+   * shows at all (`forkableAvailable: false` ⇒ the migration is not applied here, and the panel
+   * says so instead of offering a write the server would refuse). The write re-checks everything.
+   */
+  const forkRead = await readListingForkable(access.seatListingId, dbRead);
   return {
     appListingId: access.seatListingId,
     slug: row.slug,
@@ -1419,8 +1571,12 @@ export async function getAppListingAuthoringContext(opts: {
     kind: access.kind,
     appBlockId: access.appBlockId,
     connectClientId: row.connectClientId,
-    role: access.role,
+    role,
     capabilities: capabilitiesForKind(access.kind),
+    visibility: visibilityRead.visibility,
+    visibilityAvailable: visibilityRead.available,
+    forkable: forkRead.forkable,
+    forkableAvailable: forkRead.available,
   };
 }
 
@@ -1442,16 +1598,35 @@ export async function getAppListingAuthoringContext(opts: {
  * pinned separately in `app-collaborator.public-projection.test.ts`.
  */
 export async function listDisplayedCollaboratorUserIds(appListingId: string): Promise<number[]> {
+  // The batched read for one listing: the store page and the listing stream share its predicate.
+  return (await listDisplayedCollaboratorUserIdsMany([appListingId])).get(appListingId) ?? [];
+}
+
+/**
+ * {@link listDisplayedCollaboratorUserIds} for many listings in one query, by the same two
+ * predicates: listing id → its displayed collaborators' user ids, in seat order (`createdAt asc`). A
+ * listing with none is absent.
+ */
+export async function listDisplayedCollaboratorUserIdsMany(
+  appListingIds: readonly string[]
+): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
+  if (appListingIds.length === 0) return out;
   const rows = await safeCollaboratorQuery(
     () =>
       dbRead.appCollaborator.findMany({
-        where: { appListingId, status: ACCEPTED, displayed: true },
-        select: { userId: true },
+        where: { appListingId: { in: [...appListingIds] }, status: ACCEPTED, displayed: true },
+        select: { appListingId: true, userId: true },
         orderBy: { createdAt: 'asc' },
       }),
-    [] as { userId: number }[]
+    [] as { appListingId: string; userId: number }[]
   );
-  return rows.map((r: { userId: number }) => r.userId);
+  for (const r of rows as { appListingId: string; userId: number }[]) {
+    const ids = out.get(r.appListingId) ?? [];
+    ids.push(r.userId);
+    out.set(r.appListingId, ids);
+  }
+  return out;
 }
 
 /**

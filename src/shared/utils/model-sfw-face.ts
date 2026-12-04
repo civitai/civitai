@@ -1,0 +1,362 @@
+import {
+  nsfwBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
+import { MODEL_NAME_MAX_LENGTH } from '~/shared/constants/model-name.constants';
+import { Flags } from '~/shared/utils/flags';
+
+export const SFW_NAME_TOO_LONG_MESSAGE = `Title must be ${MODEL_NAME_MAX_LENGTH} characters or fewer.`;
+export const SFW_DESCRIPTION_MAX_LENGTH = 50_000;
+export const SFW_DESCRIPTION_TOO_LONG_MESSAGE = 'Description is too long.';
+/** The refusal when there is no lock to dispute: a model not marked mature, or a moderator's ruling. */
+export const COM_FACE_REFUSED_EDIT_MESSAGE =
+  "Your civitai.red listing can't be shown on civitai.com. We check its title, description and trigger words, not the civitai.com fields. Edit those on the civitai.red tab and save again.";
+/** The refusal while the listing check's lock is on, which the owner can dispute. */
+export const COM_FACE_REFUSED_MESSAGE =
+  "Your civitai.red listing can't be shown on civitai.com. We check its title, description and trigger words, not the civitai.com fields. Edit those on the civitai.red tab and save again, or dispute this on the civitai.com tab if you think it's wrong.";
+/** Shown on the civitai.com tab while the listing intent check's lock is on. */
+export const COM_FACE_INTENT_LOCK_MESSAGE =
+  "We read this model's civitai.red title, description and trigger words as made for sexual content, so it can't have a civitai.com version and its mature rating is locked. If that's wrong, dispute it and we'll take another look.";
+export const COM_FACE_INTENT_DISPUTE_PENDING_MESSAGE =
+  "Your dispute is being reviewed. We'll let you know when it's done.";
+export const COM_FACE_CHECK_UNAVAILABLE_MESSAGE =
+  "We couldn't check your civitai.red listing just now, so nothing was saved. Try again in a few minutes.";
+
+/**
+ * The owner's notice after the listing re-check removed a face, by why it was removed. A non-mature
+ * model stays on .com through its images, so it only loses its .com cover; when that removal had no
+ * verdict, there is nothing true to tell it.
+ */
+export function comFaceRemovedMessage(reason: 'detected' | 'recheck-unverified', mature: boolean) {
+  if (reason === 'detected')
+    return mature
+      ? 'This model was taken off civitai.com because of its civitai.red title, description or trigger words. Edit them on the civitai.red tab. Once they pass our check, this notice clears and you can pick a civitai.com cover again.'
+      : "We removed this model's civitai.com cover because of its civitai.red title, description or trigger words. The model is still on civitai.com. Edit them on the civitai.red tab, then you can pick a civitai.com cover again.";
+  return mature
+    ? "This model was taken off civitai.com because we couldn't check its civitai.red listing after your last edit. This was not a decision about your content. Pick your civitai.com cover again and save to retry the check."
+    : null;
+}
+
+/** Why a saved .com cover does not list a mature model on .com. */
+export type ComCoverState = 'version' | 'scanning' | 'unusable';
+export const COM_COVER_NOT_LISTED_LABEL = 'Not listed on civitai.com';
+export const comCoverStateMessages: Record<ComCoverState, string> = {
+  version:
+    'Your civitai.com cover must come from a published post on a published version of this model. Pick another cover.',
+  scanning:
+    'Your civitai.com cover is still being reviewed. The model is listed once review finishes.',
+  unusable: "This image can't be used as a civitai.com cover. Pick another one.",
+};
+
+/**
+ * Maps the conditions `updateModelNsfwLevels` puts on a .com cover to what the owner is told; null
+ * when the cover counts. Any review or moderation state reads as `unusable`, the same as a flag, so
+ * the owner cannot tell waiting on a moderator from being flagged. `scanning` is only the scanner
+ * not having finished.
+ */
+export function comCoverState(
+  image: {
+    nsfwLevel: number;
+    needsReview: string | null;
+    tosViolation: boolean;
+    acceptableMinor: boolean;
+    blockedFor: string | null;
+    ingestion: string;
+    ownPost: boolean;
+    postPublished: boolean;
+    sameModel: boolean;
+    versionPublished: boolean;
+  } | null
+): ComCoverState | null {
+  if (!image) return 'unusable';
+  const pending = image.ingestion === 'Pending';
+  if (
+    image.needsReview != null ||
+    image.tosViolation ||
+    image.acceptableMinor ||
+    image.blockedFor != null ||
+    (!pending && image.ingestion !== 'Scanned') ||
+    (!pending && !isComSafeLevel(image.nsfwLevel))
+  )
+    return 'unusable';
+  if (!image.ownPost || !image.postPublished || !image.sameModel || !image.versionPublished)
+    return 'version';
+  return pending ? 'scanning' : null;
+}
+
+/**
+ * A model's .com face: `Model.sfwName` / `sfwDescription`, shown in place of the name and
+ * description to viewers who see no mature content. Not `sfwOnly`, which restricts what the
+ * resource may generate.
+ */
+export type ModelSfwFaceSource = {
+  name: string;
+  description?: string | null;
+  sfwName?: string | null;
+  sfwDescription?: string | null;
+};
+
+/** A rating .com shows as is: rated, with only PG/PG-13 bits. What a .com cover must be. */
+export function isComSafeLevel(nsfwLevel: number) {
+  return nsfwLevel !== 0 && (nsfwLevel & sfwBrowsingLevelsFlag) === nsfwLevel;
+}
+
+/** An empty input or an empty RTE document is stored as NULL, never as a blank face. */
+export function normalizeSfwFaceText(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed === '<p></p>') return null;
+  return value ?? null;
+}
+
+/**
+ * True when the viewer's browsing level holds no mature bits: everyone on .com, and anyone signed
+ * out. An unknown level means a server-side caller with no viewer, which keeps the .red face.
+ */
+export function showsSfwFace(browsingLevel: number | null | undefined) {
+  return !!browsingLevel && !Flags.intersects(browsingLevel, nsfwBrowsingLevelsFlag);
+}
+
+/**
+ * The name and description this viewer should see, without the stored .com pair. A face is on
+ * when `sfwName` is set; its description is not filled from the .red one when left blank.
+ * Returns a new object, as callers pass rows from shared caches.
+ */
+export function resolveModelFace<T extends ModelSfwFaceSource>(
+  model: T,
+  showSfwFace: boolean
+): Omit<T, 'sfwName' | 'sfwDescription'> {
+  const { sfwName, sfwDescription, ...rest } = model;
+  if (!showSfwFace || sfwName == null) return rest;
+  return {
+    ...rest,
+    name: sfwName,
+    ...('description' in model ? { description: sfwDescription ?? null } : {}),
+  };
+}
+
+/**
+ * Swaps the model name on rows that name a model by id (image resources, version lists,
+ * notification details) for its .com title. `sfwNames` holds only models with a face on, and is
+ * empty for a viewer who gets the .red face.
+ */
+export function withSfwModelNames<T extends { modelId: number; modelName: string }>(
+  rows: T[],
+  sfwNames: ReadonlyMap<number, string>
+): T[] {
+  if (!sfwNames.size) return rows;
+  return rows.map((row) => {
+    const sfwName = sfwNames.get(row.modelId);
+    return sfwName ? { ...row, modelName: sfwName } : row;
+  });
+}
+
+/** Normalises a write that carries the face. Clearing the title turns the face off, description included. */
+export function normalizeSfwFaceInput(data: {
+  sfwName?: string | null;
+  sfwDescription?: string | null;
+}) {
+  if (data.sfwName !== undefined) data.sfwName = normalizeSfwFaceText(data.sfwName);
+  if (data.sfwDescription !== undefined)
+    data.sfwDescription = normalizeSfwFaceText(data.sfwDescription);
+  if (data.sfwName === null) data.sfwDescription = null;
+}
+
+/** The name a search hit renders with; only model hits carry a face. */
+export function searchHitName(
+  hit: { name: string; sfwName?: string | null },
+  showSfwFace: boolean
+) {
+  return (showSfwFace && hit.sfwName) || hit.name;
+}
+
+/**
+ * Whether a model's .com face is complete: a .com title and a .com cover the level computation
+ * accepted, which is what puts safe bits in a mature model's `nsfwLevel`.
+ */
+export function hasCompleteSfwFace(model: {
+  sfwName?: string | null;
+  sfwCoverImageId?: number | null;
+  nsfwLevel: number;
+}) {
+  return (
+    model.sfwName != null &&
+    model.sfwCoverImageId != null &&
+    Flags.intersects(model.nsfwLevel, sfwBrowsingLevelsFlag)
+  );
+}
+
+export type ModelFaceSite = 'com' | 'red';
+/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`neutralModelName`). */
+export type ServedModelFace = 'face' | 'own' | 'neutral';
+
+/** Only a host resolved as red-capable is .red; an unknown host gets .com's answer. */
+export function modelFaceSite(color: string | undefined): ModelFaceSite {
+  return color === 'red' ? 'red' : 'com';
+}
+
+/**
+ * Who a model's text is for: a person (by their browsing level; `editorRead` is the owner's or a
+ * moderator's editor read, which keeps the stored .red pair), or a link preview, which has no viewer.
+ */
+export type ModelFaceAudience =
+  | { kind: 'viewer'; showSfwFace: boolean; editorRead?: boolean }
+  | { kind: 'linkPreview' };
+
+/**
+ * Which title and description a host serves a model with. On .com a mature model never shows its
+ * .red text: it shows its .com pair only while that pair lists it there, else a neutral name. On
+ * .red a viewer with no mature levels (anyone signed out included) gets a mature model's .com pair,
+ * or the neutral name when it has none or the re-check took it off .com. A link preview of a
+ * mature model shows its .red pair; otherwise a link preview is drawn as for a signed-out viewer.
+ * The owner's or a moderator's editor
+ * read keeps the stored .red pair on either host.
+ */
+export function servedModelFace(
+  model: {
+    nsfw: boolean;
+    nsfwLevel: number;
+    sfwName?: string | null;
+    sfwCoverImageId?: number | null;
+    meta?: unknown;
+  },
+  site: ModelFaceSite,
+  audience: ModelFaceAudience
+): ServedModelFace {
+  if (audience.kind === 'viewer' && audience.editorRead) return 'own';
+  const showSfwFace = audience.kind === 'linkPreview' || audience.showSfwFace;
+  const viewer = audience.kind === 'viewer';
+  if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
+  const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
+  if (site === 'red') {
+    if (!viewer || !showSfwFace) return 'own';
+    return model.sfwName != null && !removed ? 'face' : 'neutral';
+  }
+  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'neutral';
+}
+
+/** The title and description a served face shows, for a model read with its stored pairs. */
+export function servedModelText(
+  model: {
+    name: string;
+    description?: string | null;
+    sfwName?: string | null;
+    sfwDescription?: string | null;
+  },
+  face: ServedModelFace,
+  typeName: string
+) {
+  if (face === 'neutral') return { name: neutralModelName(typeName), description: null };
+  if (face === 'face' && model.sfwName != null)
+    return { name: model.sfwName, description: model.sfwDescription ?? null };
+  return { name: model.name, description: model.description ?? null };
+}
+
+/** e.g. `LoRA.safetensors`, or `LoRA VAE.safetensors` for a non-Model file type. */
+export function neutralFileName(
+  fileName: string,
+  fileType: string | null | undefined,
+  typeName: string
+) {
+  const dot = fileName.lastIndexOf('.');
+  const ext = dot > 0 ? fileName.slice(dot) : '';
+  return `${!fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`}${ext}`;
+}
+
+/**
+ * Numbers versions in display order (the last shown is `V1`), drops trigger words and training
+ * prompt text, and names files and linked components by type. The version description is
+ * cleared by the caller. Linked components point at other models whose face is unknown here, so
+ * every one is renamed.
+ */
+export function neutralVersionText<
+  V extends {
+    name: string;
+    trainedWords?: string[] | null;
+    trainingDetails?: {
+      samplePrompts?: string[];
+      samplesOverrides?: unknown[];
+      negativePrompt?: string;
+      continueFromEpoch?: { sourceVersionName?: string };
+    } | null;
+    files: { name: string; type?: string | null; overrideName?: string | null }[];
+    linkedComponents?: {
+      modelName?: string | null;
+      versionName?: string | null;
+      fileName?: string | null;
+      componentType?: string | null;
+    }[];
+  }
+>(versions: V[], typeName: string): V[] {
+  return versions.map(
+    (version, i): V => ({
+      ...version,
+      name: `V${versions.length - i}`,
+      trainedWords: [],
+      trainingDetails: version.trainingDetails
+        ? {
+            ...version.trainingDetails,
+            samplePrompts: [],
+            samplesOverrides: [],
+            negativePrompt: undefined,
+            continueFromEpoch: version.trainingDetails.continueFromEpoch && {
+              ...version.trainingDetails.continueFromEpoch,
+              sourceVersionName: undefined,
+            },
+          }
+        : version.trainingDetails,
+      files: version.files.map((file) => ({
+        ...file,
+        name: neutralFileName(file.name, file.type, typeName),
+        overrideName: null,
+      })),
+      linkedComponents: version.linkedComponents?.map((component) => ({
+        ...component,
+        modelName: component.componentType ?? 'Component',
+        versionName: component.componentType ?? 'Component',
+        fileName: component.fileName
+          ? neutralFileName(component.fileName, null, component.componentType ?? 'Component')
+          : component.fileName,
+      })),
+    })
+  );
+}
+
+/** The title a mature model gets on .com when it has no .com pair to show there. */
+export function neutralModelName(typeName: string) {
+  return `${typeName} on Civitai`;
+}
+
+/**
+ * The cover a viewer gets: the .com one for a .com viewer when the model has a complete face, or
+ * when the model isn't mature (its .com showcase sets that cover, with no face needed), otherwise
+ * the creator's .red pick.
+ */
+export function pickCoverImageId(
+  model: {
+    hasSfwFace?: boolean;
+    nsfw?: boolean;
+    coverImageId?: number | null;
+    sfwCoverImageId?: number | null;
+  },
+  showSfwFace: boolean
+) {
+  const comCover =
+    showSfwFace && (model.hasSfwFace || model.nsfw === false) ? model.sfwCoverImageId : null;
+  return comCover ?? model.coverImageId ?? null;
+}
+
+/** Puts the chosen cover first. Returns the list unchanged when there is no cover. */
+export function hoistCoverImage<T extends { id: number }>(images: T[], cover: T | undefined): T[] {
+  if (!cover) return images;
+  return [cover, ...images.filter((image) => image.id !== cover.id)];
+}
+
+/** A mature model listed on .com through its face sends that viewer only its PG/PG-13 images. */
+export function imagesForFace<T extends { nsfwLevel: number }>(
+  images: T[],
+  model: { nsfw?: boolean; hasSfwFace?: boolean },
+  showSfwFace: boolean
+) {
+  if (!showSfwFace || !model.nsfw || !model.hasSfwFace) return images;
+  return images.filter((image) => isComSafeLevel(image.nsfwLevel));
+}

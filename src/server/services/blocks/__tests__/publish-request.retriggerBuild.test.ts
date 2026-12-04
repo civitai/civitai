@@ -35,6 +35,7 @@ const {
   mockSetCommitStatus,
   mockRedis,
   limiter,
+  mockAttemptCreateMany,
 } = vi.hoisted(() => {
   const mockRedis = { nxResult: true, nxThrows: false, quotaAllowed: true };
   return {
@@ -51,6 +52,8 @@ const {
       name: 'pipelinerun-1',
     })),
     mockSetCommitStatus: vi.fn(async () => undefined),
+    // The build-attempts table: the trigger-time row the stale-run guard keys on.
+    mockAttemptCreateMany: vi.fn(async () => ({ id: 1 })),
     limiter: {
       acquire: vi.fn(async () => mockRedis.nxResult),
       release: vi.fn(async () => undefined),
@@ -67,6 +70,7 @@ vi.mock('~/server/db/client', () => ({
   dbRead: mockDbRead,
   dbWrite: {
     appBlockPublishRequest: { findUnique: mockDbWriteFindUnique, updateMany: mockUpdateMany },
+    appBlockBuildAttempt: { create: mockAttemptCreateMany },
   },
 }));
 vi.mock('~/server/logging/client', () => ({ logToAxiom: vi.fn(async () => undefined) }));
@@ -86,10 +90,17 @@ vi.mock('~/server/services/blocks/forgejo.service', () => ({
   createRepoFromTemplate: vi.fn(),
   ensurePushWebhook: vi.fn(),
 }));
+const { mockOpenHolds } = vi.hoisted(() => ({
+  mockOpenHolds: vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []),
+}));
+vi.mock('~/server/services/blocks/publish-request-holds.service', () => ({
+  getOpenHoldsBySlug: mockOpenHolds,
+}));
 vi.mock('~/server/utils/blocks-retrigger-rate-limit', () => ({
   acquireRetriggerLock: limiter.acquire,
   releaseRetriggerLock: limiter.release,
   checkRetriggerModeratorQuota: limiter.quota,
+  RETRIGGER_LOCK_TTL_SECONDS: 60,
 }));
 
 const SHA = 'a'.repeat(40);
@@ -156,6 +167,7 @@ beforeEach(() => {
   mockRedis.nxResult = true;
   mockRedis.quotaAllowed = true;
   mockTriggerBuild.mockResolvedValue({ name: 'pipelinerun-1' });
+  mockOpenHolds.mockImplementation(async () => []);
 });
 
 describe('retriggerBuild — happy path', () => {
@@ -309,6 +321,33 @@ describe('retriggerBuild — guard 5: superseded by a newer approved version', (
     await expect(
       callRetrigger({ appBlock: { id: APB, currentVersionSha: null } })
     ).resolves.toBeTruthy();
+  });
+});
+
+describe('retriggerBuild — an open review hold refuses the rebuild', () => {
+  // A version approved over a late hold is never built; a first version has no current sha to
+  // supersede it, so only the hold check keeps its build from running.
+  it('🔴 refuses while the app has an open hold, with no build', async () => {
+    mockOpenHolds.mockImplementation(async () => [{ id: 12 }]);
+    await expectRejectCode(
+      callRetrigger({ appBlock: { id: APB, currentVersionSha: null } }),
+      'NOT_RETRIGGERABLE'
+    );
+    expect(mockOpenHolds).toHaveBeenCalledWith(expect.anything(), ['my-app']);
+    expect(mockTriggerBuild).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the holds cannot be read', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockOpenHolds.mockImplementation(async () => {
+      throw new Error('relation "app_publish_request_holds" does not exist');
+    });
+    try {
+      await expectRejectCode(callRetrigger(), 'NOT_RETRIGGERABLE');
+      expect(mockTriggerBuild).not.toHaveBeenCalled();
+    } finally {
+      quiet.mockRestore();
+    }
   });
 });
 
@@ -479,7 +518,15 @@ describe('retriggerBuild — guard 6: deploy-state gate', () => {
 describe('retriggerBuild — guard 7: rate limit + double-click idempotency', () => {
   it('refuses when the per-moderator quota is exhausted', async () => {
     mockRedis.quotaAllowed = false;
-    await expectRejectCode(callRetrigger(), 'RATE_LIMITED');
+    const refused = await callRetrigger().catch((e: unknown) => e);
+    await expectRejectCode(Promise.reject(refused), 'RATE_LIMITED');
+    // The refusal carries its meta: the quota window's wait and the abuse id, no counts.
+    expect((refused as { rateLimit?: unknown }).rateLimit).toEqual({
+      retryAfterSeconds: 1800,
+      retryAt: expect.any(String),
+      id: 'apps.build-retrigger',
+      kind: 'abuse',
+    });
     expect(mockTriggerBuild).not.toHaveBeenCalled();
   });
 
@@ -494,7 +541,13 @@ describe('retriggerBuild — guard 7: rate limit + double-click idempotency', ()
     expect(mockTriggerBuild).toHaveBeenCalledTimes(1);
     // Second call: the NX lock is already held.
     mockRedis.nxResult = false;
-    await expectRejectCode(callRetrigger(), 'RATE_LIMITED');
+    const refused = await callRetrigger().catch((e: unknown) => e);
+    await expectRejectCode(Promise.reject(refused), 'RATE_LIMITED');
+    // The lock lapses by its TTL at the latest: that is the wait the refusal names.
+    expect((refused as { rateLimit?: { retryAfterSeconds?: number } }).rateLimit).toMatchObject({
+      retryAfterSeconds: 60,
+      id: 'apps.build-retrigger',
+    });
     expect(mockTriggerBuild).toHaveBeenCalledTimes(1); // still ONE
   });
 
@@ -603,7 +656,9 @@ describe('retriggerBuild — the trigger failure must not leak internals to the 
   });
 
   it('stores the FIXED author-facing message — identical whatever was thrown', async () => {
-    const { RETRIGGER_FAILED_AUTHOR_DETAIL } = await import('../publish-request.service');
+    const { RETRIGGER_FAILED_AUTHOR_DETAIL } = await import(
+      '~/shared/constants/app-block-deploy.constants'
+    );
 
     mockTriggerBuild.mockRejectedValue(new Error(`trigger 502 Bad Gateway: ${RECEIVER_BODY}`));
     await expectRejectCode(callRetrigger(), 'TRIGGER_FAILED');
@@ -619,7 +674,9 @@ describe('retriggerBuild — the trigger failure must not leak internals to the 
   });
 
   it('the stored detail survives sanitizeBuildFailureReason unchanged (the invariant)', async () => {
-    const { RETRIGGER_FAILED_AUTHOR_DETAIL } = await import('../publish-request.service');
+    const { RETRIGGER_FAILED_AUTHOR_DETAIL } = await import(
+      '~/shared/constants/app-block-deploy.constants'
+    );
     const { sanitizeBuildFailureReason } = await import('../build-failure-reason');
     // The value is written THROUGH the sanitizer, so the stored bytes are
     // guaranteed printable + bounded like every other deploy_detail write.
@@ -639,24 +696,47 @@ describe('retriggerBuild — the trigger failure must not leak internals to the 
     expect(failure?.description ?? '').not.toContain('SENTINEL-TRACE-A1');
     expect(failure?.description ?? '').not.toContain('SENTINEL-INTERNAL-B2');
   });
+});
 
-  it('logs the INTERNAL detail server-side so the failure is still diagnosable', async () => {
-    const { logToAxiom } = await import('~/server/logging/client');
-    mockTriggerBuild.mockRejectedValue(
-      new Error(`trigger 500 Internal Server Error: ${RECEIVER_BODY}`)
-    );
-    await expectRejectCode(callRetrigger(), 'TRIGGER_FAILED');
-    // The dynamic import + `.then` chain resolves on a later microtask tick.
-    await new Promise((r) => setTimeout(r, 0));
-    expect(vi.mocked(logToAxiom)).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'app-block-retrigger-failed',
-        details: expect.objectContaining({
+describe('retriggerBuild — records the run it started, for the stale-run guard', () => {
+  it('writes a triggered row with the returned run name BEFORE the building write', async () => {
+    mockTriggerBuild.mockResolvedValue({ name: 'app-blocks-my-app-aaaaaaaa-222222' });
+    await callRetrigger({ deployState: 'failed', deployUpdatedAt: new Date() });
+    expect(mockAttemptCreateMany).toHaveBeenCalledTimes(1);
+    expect(mockAttemptCreateMany.mock.calls[0]).toEqual([
+      {
+        data: {
           publishRequestId: REQ_ID,
-          error: expect.stringContaining(RECEIVER_BODY),
-        }),
-      }),
-      'app-blocks'
+          slug: 'my-app',
+          sha: SHA,
+          runId: 'app-blocks-my-app-aaaaaaaa-222222',
+          mode: 'build',
+          status: 'triggered',
+          failedStep: null,
+          failedReason: null,
+          failureClass: null,
+        },
+        select: { id: true },
+      },
+    ]);
+    // Ordering: once the row reads 'building', the new run must already be the latest.
+    const buildingCall = mockUpdateMany.mock.calls.findIndex(
+      (c) => (c[0] as { data: { deployState: string } }).data.deployState === 'building'
     );
+    expect(mockAttemptCreateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      mockUpdateMany.mock.invocationCallOrder[buildingCall]
+    );
+  });
+
+  it('a missing attempts table does not fail the retrigger', async () => {
+    mockAttemptCreateMany.mockRejectedValueOnce(new Error('relation does not exist'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(
+      callRetrigger({ deployState: 'failed', deployUpdatedAt: new Date() })
+    ).resolves.toMatchObject({
+      publishRequestId: REQ_ID,
+    });
+    expect(deployWrites().map((w) => w.state)).toEqual(['building']);
+    warn.mockRestore();
   });
 });

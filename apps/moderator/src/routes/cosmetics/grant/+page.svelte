@@ -55,26 +55,46 @@
   }
 
   let userQuery = $state('');
-  let userResults = $state<{ id: number; username: string | null; image: string | null }[]>([]);
+  let userResults = $state<{ id: number; username: string | null }[]>([]);
+  let searchedFor = $state('');
+  let searchFailed = $state(false);
   let timer: ReturnType<typeof setTimeout>;
+  let searchSeq = 0;
+  function clearSearch() {
+    clearTimeout(timer);
+    searchSeq++;
+    userResults = [];
+    searchedFor = '';
+    searchFailed = false;
+  }
   function onUserInput(e: Event) {
     userQuery = (e.currentTarget as HTMLInputElement).value;
     clearTimeout(timer);
+    const seq = ++searchSeq;
     const q = userQuery.trim();
-    if (!q) {
-      userResults = [];
-      return;
-    }
+    if (!q) return clearSearch();
     timer = setTimeout(async () => {
-      const res = await fetch(`/cosmetics/grant/users?q=${encodeURIComponent(q)}`);
-      userResults = res.ok ? await res.json() : [];
+      let results: typeof userResults | null = null;
+      try {
+        const res = await fetch(`/cosmetics/grant/users?q=${encodeURIComponent(q)}`);
+        if (res.ok) results = await res.json();
+      } catch {
+        // offline: `results` stays null
+      }
+      // A slower earlier search must not replace the answer to the latest one.
+      if (seq !== searchSeq) return;
+      // A failed search empties the list as well, so an older term's matches never outlive the error.
+      userResults = results ?? [];
+      searchFailed = !results;
+      searchedFor = results ? q : '';
     }, 300);
   }
   function addUser(u: { id: number; username: string | null }) {
     if (u.username) selectedUsers.set(u.id, u.username);
     userQuery = '';
-    userResults = [];
+    clearSearch();
   }
+  $effect(() => () => clearTimeout(timer));
 
   function urlWith(params: Record<string, string | number | null>) {
     const url = new URL(page.url);
@@ -98,11 +118,23 @@
   }
 
   const grantCount = $derived(selectedCosmetics.size * selectedUsers.size);
+  const grantSummary = $derived(
+    form?.success
+      ? `${form.newlyGranted} of ${form.totalPairs} grants applied${
+          form.alreadyOwned > 0 ? `, ${form.alreadyOwned} already owned` : ''
+        }.`
+      : ''
+  );
+  const skippedUsers = $derived(
+    form?.success
+      ? form.busyUserIds.map((id) => selectedUsers.get(id) ?? String(id)).join(', ')
+      : ''
+  );
 
   const grantEnhance: SubmitFunction = ({ cancel }) => {
     if (
       !confirm(
-        `Grant ${selectedCosmetics.size} cosmetic(s) × ${selectedUsers.size} user(s) = ${grantCount} grants? Already-owned pairs are skipped.`
+        `Grant ${selectedCosmetics.size} cosmetic(s) × ${selectedUsers.size} user(s) = ${grantCount} grants? Already-owned pairs are skipped, and so is a user with a purchase, box opening or moderator change in progress (you will be told who).`
       )
     ) {
       cancel();
@@ -110,8 +142,10 @@
     }
     return async ({ result, update }) => {
       if (result.type === 'success') {
-        selectedCosmetics.clear();
-        selectedUsers.clear();
+        // Busy users were skipped: keep only them selected, so granting again finishes the job.
+        const busy = new Set<number>(result.data?.busyUserIds ?? []);
+        for (const id of [...selectedUsers.keys()]) if (!busy.has(id)) selectedUsers.delete(id);
+        if (!busy.size) selectedCosmetics.clear();
       }
       await update({ invalidateAll: false });
     };
@@ -129,11 +163,19 @@
 {#if form?.error}
   <ErrorAlert class="mb-4" message={form.error} />
 {:else if form?.success}
-  <div class="mb-4 rounded-md border border-teal-500/30 bg-teal-500/10 p-2 text-sm text-teal-300">
-    {form.newlyGranted} of {form.totalPairs} grants applied{form.alreadyOwned > 0
-      ? `, ${form.alreadyOwned} already owned`
-      : ''}.
-  </div>
+  {#if form.busyUserIds.length}
+    <div
+      class="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-sm text-amber-300"
+      role="status"
+    >
+      {grantSummary} Skipped {skippedUsers}: a purchase, box opening or moderator change was in
+      progress. Grant again in a moment to finish.
+    </div>
+  {:else}
+    <div class="mb-4 rounded-md border border-teal-500/30 bg-teal-500/10 p-2 text-sm text-teal-300">
+      {grantSummary}
+    </div>
+  {/if}
 {/if}
 
 <div class="mb-6 grid gap-4 rounded-xl border p-4 md:grid-cols-2">
@@ -161,10 +203,14 @@
       <Input
         value={userQuery}
         oninput={onUserInput}
-        placeholder="Search users by username…"
+        placeholder="Search users by username or id…"
         class="h-8"
       />
-      {#if userResults.length > 0}
+      {#if searchFailed}
+        <p class="mt-1 text-xs text-red-300">The user search failed. Try again.</p>
+      {:else if searchedFor && searchedFor === userQuery.trim() && userResults.length === 0}
+        <p class="mt-1 text-xs text-dark-2">No user matches “{searchedFor}”.</p>
+      {:else if userResults.length > 0}
         <div class="absolute z-10 mt-1 w-full overflow-hidden rounded-md border bg-popover shadow">
           {#each userResults as u (u.id)}
             <button

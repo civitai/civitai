@@ -9,15 +9,22 @@ export function GeneratedOutput({
   image,
   isLightbox,
   isActiveSlide,
+  onOpen,
 }: {
   image: ImageBlob | VideoBlob | AudioBlob;
   isLightbox?: boolean;
   isActiveSlide?: boolean;
+  onOpen?: () => void;
 }) {
   const step = image.step;
 
   return (
-    <GeneratedOutputWrapper image={image} isLightbox={isLightbox} isActiveSlide={isActiveSlide}>
+    <GeneratedOutputWrapper
+      image={image}
+      isLightbox={isLightbox}
+      isActiveSlide={isActiveSlide}
+      onOpen={onOpen}
+    >
       {({ onClick, onLoaded, loaded }) => {
         // Discriminate on `image.type` (the blob container class), which maps 1:1 to the
         // child component's accepted prop type. The only divergence is video-typed audio

@@ -1,5 +1,44 @@
+import { appDisplayName } from '~/shared/utils/app-display-name';
+import {
+  NO_LONGER_PENDING_REFUSAL,
+  type ReplacedBy,
+} from '~/shared/utils/publish-request-replaced';
+import { REMIX_STATUSES } from '~/shared/remix-apps/row.schema';
+import {
+  agentReviewSummaryFromQueueRow,
+  isImpersonationCheckStale,
+  type AgentReviewQueueRow,
+  type AgentReviewSummary,
+} from '~/shared/utils/agent-review-findings';
+import {
+  BUILDING_REVIEW_PREVIEW_STATES,
+  REVIEW_PREVIEW_MAX_AGE_MS,
+  STARTED_REVIEW_BUILD_DETAIL_MARK,
+  type ReviewPreviewState,
+  type StoredReviewPreviewState,
+} from '~/shared/constants/app-review-preview.constants';
+import {
+  isReviewBuildVerified,
+  MODERATOR_HIDDEN_PENDING_WHERE,
+  MODERATOR_VISIBLE_PENDING_WHERE,
+  REVIEW_BUILD_VERIFIED_DETAIL_MARK,
+  reviewBuildApproveRefusal,
+  reviewBuildGateOfRow,
+  type ReviewBuildGate,
+} from '~/shared/constants/app-review-build-gate';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
+import type {
+  NewPendingSubmission,
+  ReviewPreviewActor,
+} from '~/server/services/blocks/review-autodeploy.service';
+import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
+import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.selector';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { Prisma } from '@prisma/client';
+import type {
+  PriorListing,
+  PriorRuntime,
+} from '~/server/services/blocks/publish-request-finalise.service';
 import { createHash } from 'crypto';
 import { structuredPatch } from 'diff';
 import JSZip from 'jszip';
@@ -19,16 +58,41 @@ import {
 // Pure shared module (only depends on token-scope.constants) — safe to import
 // statically without coupling to env/Prisma, so the pure-helper tests still run.
 import {
+  appBlockOauthCeiling,
   assertSensitiveScopesJustified,
-  deriveOauthBitmaskFromBlockScopes,
 } from '~/shared/constants/block-scope.constants';
-// Pure (no env/Prisma) — stamps the platform-owned iframe.src onto a manifest.
-import { stampCanonicalIframeSrc } from '~/server/services/blocks/manifest-normalize';
+// Pure (no env/Prisma) — stamps the platform-owned iframe.src onto a manifest and trims the
+// string fields the validator measures trimmed.
+import {
+  stampCanonicalIframeSrc,
+  trimManifestStringFields,
+} from '~/server/services/blocks/manifest-normalize';
+import { manifestValidationContext } from '~/server/services/blocks/manifest-submit-validation';
+import type {
+  RegistryExportDiff,
+  StorageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
+import {
+  registryExportDiff,
+  storageExtensionsDiff,
+} from '~/shared/constants/block-storage.constants';
 // Zero-runtime-graph helper (its ONLY static import is a type; it DYNAMICALLY imports
 // the notifications client in its body). approve/reject call it POST-COMMIT to notify
 // the submitting developer of the moderator decision — best-effort, wrapped in a
 // try/catch at each call site so a notification failure can never fail the decision.
 import { notifyAppBlockSubmitter } from '~/server/services/blocks/app-block-notify';
+import type { AppBlockModerationNotificationDetails } from '~/server/notifications/app-block.notifications';
+import type { AppReviewAttribution } from '~/server/notifications/app-review-attribution';
+import { readOnBehalf } from '~/shared/utils/publish-request-on-behalf';
+// The platform-update RECORD module, not app-platform-update.service: that service imports the
+// source-repo and access services, which reach back here (an import cycle).
+import { supersedePlatformUpdate } from '~/server/services/blocks/app-platform-update.record';
+import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
+import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
+import { isPlatformOwnedPath } from '~/shared/utils/app-bundle-paths';
+import type { dbRead as DbReadClient } from '~/server/db/client';
+import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
+import { isMatureContentRating } from '~/server/utils/server-domain';
 // Pure const (no env/Prisma) — the marketplace category taxonomy + type guard.
 // approveRequest copies a validated manifest `category` onto AppBlock.category.
 import { isMarketplaceCategory } from '~/server/services/blocks/marketplace-categories.constants';
@@ -36,23 +100,62 @@ import { isMarketplaceCategory } from '~/server/services/blocks/marketplace-cate
 // AppBlock→AppListing mapper consumes (see the (3b) auto-create block in
 // approveRequest). The mapper VALUE itself is dynamically imported at use.
 import type { SourceAppBlock } from '~/server/services/blocks/app-listing-mapper';
+import type { SourceRepoReadClient } from '~/server/services/blocks/app-listing-source-repo.service';
+import type { SinkCheckSource } from '~/server/services/blocks/shared-html-sink-check.service';
+import type { IssueTrackerReadClient } from '~/server/services/blocks/app-listing-issue-tracker.service';
+import type {
+  ActionsRunSource,
+  ReviewSourceProvenance,
+} from '~/server/schema/blocks/actions-run-source.schema';
+import { recordListingRatingChangeAfterCommit } from '~/server/services/blocks/app-listing-rating';
+import type { ListingMediaSplitDecision } from '~/shared/utils/listing-media-split';
+import {
+  checkListingMeetsFloor,
+  FLOOR_ASSETS,
+  listingFloorApproveRefusal,
+  listingFloorNextStep,
+  listingFloorNoListingNextStep,
+  type FloorAsset,
+} from '~/shared/utils/listing-publish-floor';
+import {
+  bootCheckNotVerified,
+  reviewBootCheckSummary,
+  type ReviewBootCheckMode,
+  type ReviewBootCheckRecord,
+} from '~/shared/utils/review-boot-check';
+import type { ListingProblem } from '~/server/services/blocks/listing-problems';
+import type { Advisory } from '~/server/services/blocks/submit-advisories';
+import type {
+  MissingPlatformUpdate,
+  PlatformUpdatesMissingRecord,
+} from '~/server/services/blocks/platform-update-bundle-check';
 // Pure util (no env/Prisma) — folds a blockId to the appsDb schema slug. Used by
 // the (3c) storage-provision-on-approve block; matches the admin backfill's
 // derivation exactly. The provisioner VALUE is dynamically imported at use so
 // appsDb/pg stay out of this module's static graph (mirrors the (3b) mapper).
-import { sanitizeAppSlug } from '~/server/utils/apps-slug';
+import { newBlockIdError, sanitizeAppSlug } from '~/server/utils/apps-slug';
 // Pure const (no env/Prisma). THE SAME threshold the owner-facing UI uses to call
 // a deploy "stalled" — shared so the mod retrigger gate and the badge can never
 // disagree about whether a build is stuck.
 import {
   DEPLOY_PENDING_GRACE_MS,
   DEPLOY_STALE_AFTER_MS,
+  RETRIGGER_FAILED_AUTHOR_DETAIL,
 } from '~/shared/constants/app-block-deploy.constants';
 // Pure, dependency-free sanitizer. Applied to EVERY value written to the
 // owner-visible `deploy_detail`, so the "guaranteed printable, bounded text"
 // invariant that module documents holds on all write paths — not just the
 // build-callback's.
 import { sanitizeBuildFailureReason } from './build-failure-reason';
+import {
+  appOwnerTermsRefusalMessage,
+  AppDeveloperTermsNotAcceptedError,
+} from '~/shared/constants/app-developer-terms.constants';
+import { FORGEJO_REVIEW_ORG } from '~/server/services/blocks/forgejo-orgs';
+import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
+import type { ReviewStorageCleanupOutcome } from '~/server/metrics/app-block-runtime.metrics';
+import type { ApproveClaim } from '~/server/services/blocks/publish-request-holds.service';
+import { APP_PLATFORM_UPDATE_SENDER } from '~/shared/constants/app-assistant.constants';
 
 // dbRead/dbWrite/newUlid/bundle-s3 are dynamically imported inside the
 // functions that need them so the pure helpers (extract/diff) can be
@@ -79,9 +182,29 @@ import { sanitizeBuildFailureReason } from './build-failure-reason';
  * Deferred to Phase 3+:
  *   - Cross-bundle dedup (the bundleSha256 index already supports this
  *     read-side; deferring the dedup write-path until we see the volume).
- *   - Discord notification on new pending request (Phase 6).
- *   - Rate limit per submitter (Phase 6).
+ *
+ * The moderator alert, the automatic review preview and the submit/push rate limits that Phase 6
+ * named live in review-autodeploy.service and submit-rate-limit.
  */
+
+/**
+ * Whose terms acceptance an app's publish needs: the listing's canonical owner, resolved as the
+ * listing gates resolve it.
+ */
+async function resolveAppTermsOwner(appBlockId: string, blockOwnerUserId: number | undefined) {
+  const { dbRead } = await import('~/server/db/client');
+  const listing = await dbRead.appListing.findUnique({
+    where: { appBlockId },
+    select: { kind: true, userId: true },
+  });
+  if (!listing) return blockOwnerUserId;
+  const { resolveCanonicalListingOwner } = await import('./app-access.service');
+  return resolveCanonicalListingOwner({
+    kind: listing.kind,
+    blockOwnerUserId,
+    listingUserId: listing.userId,
+  });
+}
 
 export type FileMeta = {
   path: string;
@@ -96,18 +219,41 @@ export type FileSummary = {
   changed: string[];
 };
 
-export type ManifestDiffSummary =
+export type ManifestDiffSummary = (
   | { kind: 'first-version'; fields: string[] }
   | {
       kind: 'update';
       added: string[];
       removed: string[];
       changed: Array<{ field: string; from: unknown; to: unknown }>;
-    };
+    }
+) & {
+  /**
+   * Collections published to registries (`storage.collections.<c>.registry`), for the reviewer.
+   * Present only when this version or the previous one publishes any; absent on rows written
+   * before it existed.
+   */
+  registryExports?: RegistryExportDiff;
+  /**
+   * Collections that extend another app's collection (`storage.collections.<c>.extends`), with the
+   * import that covers each, for the reviewer. Present only when this version or the previous one
+   * declares any; absent on rows written before it existed.
+   */
+  storageExtensions?: StorageExtensionsDiff;
+};
+
+/** `submitVersion`'s refusal of a version of an existing app the submitter may not ship. */
+export const appOwnedByAnotherUser = (slug: string) =>
+  `app ${slug} is owned by another user; choose a different blockId`;
 
 export type SubmitVersionParams = {
   bundleBuffer: Buffer;
   submittedByUserId: number;
+  /**
+   * The submitter is a moderator: may queue a version of any existing app. Everyone else may
+   * only queue one of an app they own or are an accepted editor of (`resolveAppAccess`).
+   */
+  submitterIsModerator: boolean;
   /**
    * #4059 build provenance — an UNTRUSTED CLIENT CLAIM about the tree the bundle
    * was built from. Shape-validated by `submitVersionSchema` (lowercase 40-hex)
@@ -125,6 +271,68 @@ export type SubmitVersionParams = {
    * asserted DIRTY. `false` and unknown are different answers — never `?? false`.
    */
   sourceDirty?: boolean;
+  /**
+   * A GitHub Actions OIDC token for the submitting run, ALREADY FILTERED BY THE FLAG: the routes
+   * pass it through `actionsOidcTokenForSubmit`, which drops it when
+   * `app-blocks-oidc-verified-submit` is off. Present ⇒ verified before any side effect, and a
+   * token that fails refuses the submit (`GithubActionsOidcRefusal`). Absent ⇒ today's behaviour.
+   * 🔴 A credential: never logged or echoed.
+   */
+  githubOidcToken?: string;
+  /**
+   * The packages the client reported submitting below the platform minimum with
+   * `--allow-outdated-sdk` (`sdk-floor.ts`). A claim, recorded beside the server's own lockfile
+   * reading under `fileSummary.sdkFloor`; it changes nothing else.
+   */
+  sdkFloorOverride?: { package: string; installed: string; minimum: string }[];
+  /**
+   * `civitai app submit --allow-unmerged-platform-update`: queue the bundle even when it lacks a
+   * staff platform update no approved version has shipped (`platform-update-bundle-check.ts`).
+   * What it left out is recorded for the moderator under `fileSummary.platformUpdatesMissing`.
+   * Absent or false: such a bundle is refused (`PlatformUpdateMissingRefusal`).
+   */
+  allowUnmergedPlatformUpdate?: boolean;
+  /**
+   * A staff submit on the owner's behalf: its bundle is the approved version plus one update, so
+   * it is never refused for the app's other unshipped updates (recorded as
+   * platformUpdatesMissing with via 'on-behalf'). Its approve ships no update. Moderator only;
+   * passed with onBehalf.
+   */
+  submittedOnBehalf?: boolean;
+  /**
+   * A STAFF SUBMIT ON THE OWNER'S BEHALF of a recorded platform update
+   * (`app-platform-update-submit.service.ts`), the only caller that passes it. The submitter
+   * (`submittedByUserId`) is the moderator; this names the update and the owner it was submitted
+   * for. Stored under `fileSummary.onBehalf` for the review UI ("submitted by <staff> for
+   * <owner>"). Refused unless the submitter is a moderator.
+   */
+  onBehalf?: OnBehalfSubmission;
+};
+
+/**
+ * The refusal of a submit while a STAFF SUBMISSION of a platform update (`fileSummary.onBehalf`)
+ * is pending for the app: the owner cannot withdraw it, so it says what it is and when their own
+ * submit can go through.
+ */
+export function staffPendingSubmitRefusal(slug: string): string {
+  // The owner reads it as from the official sender, never the staff member (operator decision).
+  return (
+    `slug ${slug} has a pending Civitai staff submission of a platform update by ` +
+    `${APP_PLATFORM_UPDATE_SENDER}, under review; your submit can go through once it is ` +
+    `reviewed`
+  );
+}
+
+/** An on-behalf submit whose recorded owner is not the app's owner (or whose app is gone). */
+export const ON_BEHALF_OWNER_MISMATCH =
+  "the app's owner is not the owner this update was submitted for; reload and retry";
+
+/** What `fileSummary.onBehalf` records for a staff submit on the owner's behalf. */
+export type OnBehalfSubmission = {
+  platformUpdateId: string;
+  staffUsername: string | null;
+  ownerUserId: number;
+  ownerUsername: string | null;
 };
 
 export type SubmitVersionResult = {
@@ -134,14 +342,67 @@ export type SubmitVersionResult = {
   bundleSha256: string;
   fileSummary: FileSummary;
   manifestDiffSummary: ManifestDiffSummary;
+  /**
+   * The store listing's readiness for THIS submission, so the submitter is told at submit
+   * time what a moderator will refuse on. `null` when it could not be read (best-effort: the
+   * submit never fails over it) or for an update to an app with no on-site listing.
+   */
+  listing: SubmitListingReadiness | null;
+  /**
+   * App Storage schema-migration notes for this submission: declared migration ops that cover
+   * no breaking change since the previous approved version (they will not run), collections no
+   * longer declared (their documents are kept), and optional properties newly declared on an open
+   * schema (stored documents may hold them with another type). Empty when there is nothing to
+   * say. A breaking change that
+   * nothing covers is not a warning: the submit is refused (`StorageMigrationRefusal`).
+   */
+  storageMigrationWarnings?: string[];
+  /**
+   * Set only when the submit carried a GitHub Actions OIDC token that verified: `true` when the
+   * run's repository, tag and commit were stored on the request, `false` when they could not be
+   * (the manual-apply columns are not there yet). Absent when no token was verified.
+   */
+  actionsRunSourceRecorded?: boolean;
+  /**
+   * Notes that never refuse or delay the submit: `default-theme` (`submitAdvisories`), when the
+   * bundle reads as Civitai's stock look, and `sdk-below-floor` (`sdk-floor.ts`), one per package
+   * the bundle's lockfile installs below the platform minimum. Empty when there is nothing to
+   * say, or when they could not be worked out in time. Part of the submit API's response (both routes).
+   */
+  advisories: Advisory[];
+  /**
+   * The submitter's own version that was waiting for review and this submission replaced (it is
+   * now `withdrawn`, marked replaced). Absent when nothing was replaced. Part of the submit API's
+   * response (both routes).
+   */
+  replaced?: { publishRequestId: string; version: string };
 };
 
-const MANIFEST_PATH = 'block.manifest.json';
-
-/** Org holding the per-slug in-review snapshot repos a review preview builds
- *  from. Deliberately separate from the canonical build org so commits here
- *  never fire the production build webhook. */
-const REVIEW_REPO_ORG = 'civitai-apps-review';
+/**
+ * What a submit reports about the app's store listing. Part of the submit API's response
+ * (both routes), which the App Assistant card and the CLI show.
+ */
+export type SubmitListingReadiness = {
+  /**
+   * True when a moderator CANNOT approve this submission until the listing has an icon and a
+   * cover — the same predicate {@link approveRequest} refuses on, which gates only a first
+   * version's draft. False for every path that floor does not gate (see
+   * `listing-publish-floor.ts`) and when there is no listing row yet.
+   */
+  approvalBlocked: boolean;
+  /**
+   * The floor assets the listing lacks (icon before cover); empty when it meets the floor.
+   * Both when there is no listing row yet.
+   */
+  missing: FloorAsset[];
+  /**
+   * Plain-words next step when `approvalBlocked`, or when there is no listing row yet (what to
+   * do once it exists); else `null`.
+   */
+  nextStep: string | null;
+  /** Every listing problem, `blocking` and `advisory` (`computeListingProblems`). */
+  problems: ListingProblem[];
+};
 
 // Diff threshold: fields that exceed N bytes when serialized are summarised
 // rather than embedded verbatim in the diff so manifestDiffSummary stays
@@ -388,21 +649,17 @@ export function detectImageType(
   buf: Buffer,
   claimedExt: ScreenshotExtension
 ): ScreenshotExtension | null {
-  const isPng =
-    buf.length >= 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a;
-  const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  const isWebp =
-    buf.length >= 12 &&
-    buf.toString('ascii', 0, 4) === 'RIFF' &&
-    buf.toString('ascii', 8, 12) === 'WEBP';
+  // Shared sniffer ({@link sniffImageFormat}) under this caller's rules: full 8-byte PNG
+  // signature, no GIF, no minimum length beyond each signature's own. The WebP markers ignore the
+  // high bit only because this function's original `toString('ascii')` comparison did.
+  const format = sniffImageFormat(buf, {
+    formats: ['png', 'jpeg', 'webp'],
+    pngSignature: 'full',
+    webpFourCcIgnoresHighBit: true,
+  });
+  const isPng = format === 'png';
+  const isJpeg = format === 'jpeg';
+  const isWebp = format === 'webp';
 
   // The bytes must match the claimed extension's family. `.jpg`/`.jpeg` are the
   // same format → both require the JPEG signature and normalise to `jpg`.
@@ -880,10 +1137,19 @@ export function computeManifestDiff(
   currentManifest: Record<string, unknown>,
   previousManifest: Record<string, unknown> | null
 ): ManifestDiffSummary {
+  const exports = registryExportDiff(currentManifest, previousManifest);
+  const extensions = storageExtensionsDiff(currentManifest, previousManifest);
+  const storageNotices = {
+    ...(exports.exported.length > 0 || exports.removed.length > 0
+      ? { registryExports: exports }
+      : {}),
+    ...(extensions ? { storageExtensions: extensions } : {}),
+  };
   if (previousManifest === null) {
     return {
       kind: 'first-version',
       fields: Object.keys(currentManifest).sort(),
+      ...storageNotices,
     };
   }
   const allKeys = new Set([...Object.keys(currentManifest), ...Object.keys(previousManifest)]);
@@ -912,7 +1178,7 @@ export function computeManifestDiff(
   added.sort();
   removed.sort();
   changed.sort((a, b) => a.field.localeCompare(b.field));
-  return { kind: 'update', added, removed, changed };
+  return { kind: 'update', added, removed, changed, ...storageNotices };
 }
 
 /**
@@ -958,9 +1224,9 @@ async function getPreviousApprovedState(
     select: { manifest: true, fileSummary: true },
   });
   if (!prior) return null;
-  const fileSummary = prior.fileSummary as unknown as FileSummary;
+  const fileSummary = prior.fileSummary as unknown as FileSummary | null;
   return {
-    files: fileSummary.files ?? [],
+    files: fileSummary?.files ?? [],
     manifest: prior.manifest as Record<string, unknown>,
   };
 }
@@ -977,7 +1243,27 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       import('~/server/utils/app-block-ids'),
       import('~/server/schema/blocks/publish-request.schema'),
     ]);
-  const { bundleBuffer, submittedByUserId, sourceCommit, sourceDirty } = params;
+  const {
+    bundleBuffer,
+    submittedByUserId,
+    submitterIsModerator,
+    sourceCommit,
+    sourceDirty,
+    githubOidcToken,
+    sdkFloorOverride,
+    onBehalf,
+    allowUnmergedPlatformUpdate,
+    submittedOnBehalf,
+  } = params;
+  if ((onBehalf || submittedOnBehalf) && !submitterIsModerator)
+    throw new Error('only a moderator can submit on behalf of an app owner');
+
+  // A staff submit on the owner's behalf ships the OWNER's app in the owner's name: their
+  // acceptance is required below (with the editor case), and the moderator's own is not.
+  if (!onBehalf) {
+    const { assertAcceptedAppDeveloperTerms } = await import('./app-developer-terms.service');
+    await assertAcceptedAppDeveloperTerms(submittedByUserId);
+  }
 
   if (bundleBuffer.length > MAX_BUNDLE_SIZE_BYTES) {
     throw new Error(`bundle is ${bundleBuffer.length} bytes (max ${MAX_BUNDLE_SIZE_BYTES})`);
@@ -1033,7 +1319,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // the targeted rule here via the SAME single-sourced helper the validator
   // uses (DRY; identical message). `assertSensitiveScopesJustified` throws a
   // plain Error, which the CLI route surfaces as a 400 and the web session
-  // route surfaces likewise. Deep validation stays deferred to approve.
+  // route surfaces likewise. The deep validation further down runs this rule too; this call
+  // keeps its message first.
   assertSensitiveScopesJustified(manifest);
 
   // F-E E5 — validate publisher screenshots NOW (fail-fast) so a bundle with a
@@ -1042,6 +1329,16 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // bytes themselves are re-extracted + uploaded at APPROVE (when appBlockId is
   // known); here we only assert they pass every cap/magic-byte/name gate.
   await extractScreenshots(bundleBuffer);
+
+  // MODULE-GRAPH LINT — REFUSED HERE, before any upload, build or review: a no-build bundle whose
+  // page imports a module the app server would not send as JavaScript (`./main.ts`, `./App.jsx`),
+  // or one it never shipped, loads and never starts. The refusal names the importing file and the
+  // specifier (`ModuleGraphRefusal`, returned as `moduleGraphErrors`). A bundle the platform
+  // builds (a root package.json) ships source and is not linted. See `bundle-module-graph.ts`.
+  {
+    const { assertBundleModuleGraphLoads } = await import('./bundle-module-graph');
+    await assertBundleModuleGraphLoads(bundleBuffer);
+  }
 
   // iframe.src is PLATFORM-OWNED, not developer-authored. The only valid value
   // is the canonical per-app subdomain root (`https://<slug>.<APPS_DOMAIN>/`),
@@ -1055,28 +1352,63 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // OauthClient.allowedOrigins. Mirrors how trustTier is server-owned.
   const { env } = await import('~/env/server');
   stampCanonicalIframeSrc(manifest, slug, env.APPS_DOMAIN);
+  trimManifestStringFields(manifest);
 
-  // Block double-submit on the same slug — only one pending request per
-  // slug at a time. The /apps/submit UI calls getMyPendingForSlug on
-  // preview to surface a "withdraw and resubmit" affordance before the
-  // user gets here; this server-side check is the fallback for races and
-  // direct-API callers. The partial unique index on (slug) WHERE
+  // 🔴 Before the pending-conflict check, so a non-owner learns nothing about pending state. One
+  // read: the row gated here is the row the request links to below (`appBlockId`).
+  const existingApp = await dbRead.appBlock.findFirst({
+    where: { blockId: slug },
+    select: {
+      id: true,
+      appId: true,
+      trustTier: true,
+      app: { select: { userId: true, allowedOrigins: true } },
+    },
+  });
+  if (existingApp && !submitterIsModerator) {
+    const { mayShipAppVersion } = await import('./app-access.service');
+    if (!(await mayShipAppVersion(existingApp.id, submittedByUserId)))
+      throw new Error(appOwnedByAnotherUser(slug));
+  }
+  // An editor ships in the owner's name, so the owner must have accepted too.
+  const ownerUserId = existingApp
+    ? await resolveAppTermsOwner(existingApp.id, existingApp.app?.userId)
+    : undefined;
+  // On-behalf: the owner the request names must BE the app's owner, whose acceptance is then the
+  // one checked (even when that owner is the submitting moderator, whose own check was skipped).
+  if (onBehalf && ownerUserId !== onBehalf.ownerUserId) throw new Error(ON_BEHALF_OWNER_MISMATCH);
+  if (typeof ownerUserId === 'number' && (ownerUserId !== submittedByUserId || onBehalf)) {
+    const { hasAcceptedAppDeveloperTerms } = await import('./app-developer-terms.service');
+    if (!(await hasAcceptedAppDeveloperTerms(ownerUserId)))
+      throw new AppDeveloperTermsNotAcceptedError(
+        appOwnerTermsRefusalMessage((await import('~/server/utils/url-helpers')).getBaseUrl())
+      );
+  }
+
+  // Only one pending request per slug at a time. The submitter's own pending version is replaced
+  // (below); anyone else's refuses the submit. The partial unique index on (slug) WHERE
   // status='pending' (audit C-4) catches the same-instant race.
   //
-  // Same-user collision wording assumes the caller can self-withdraw;
-  // other-user collision wording avoids leaking the request id (which is
-  // useless to a non-owner — only the original submitter or a mod can
-  // act on it).
+  // Other-user collision wording avoids leaking the request id (which is useless to a non-owner —
+  // only the original submitter or a mod can act on it).
   const conflicting = await dbRead.appBlockPublishRequest.findFirst({
     where: { slug, status: 'pending' },
-    select: { id: true, submittedByUserId: true },
+    // fileSummary: a staff submit on the owner's behalf is named as one in the refusal.
+    // version: what the submit's answer says it replaced.
+    select: { id: true, submittedByUserId: true, fileSummary: true, version: true },
   });
-  if (conflicting) {
-    if (conflicting.submittedByUserId === submittedByUserId) {
-      throw new Error(
-        `you already have a pending submission for slug ${slug} (${conflicting.id}); withdraw it first with \`civitai app withdraw ${conflicting.id}\` before resubmitting`
-      );
-    }
+  // RESUBMIT REPLACES: the submitter's OWN pending version (whatever its build state) is replaced
+  // by the new one rather than asking them to withdraw first, which would also delete a first
+  // version's draft listing. Only once every check below has passed (see the replace before the
+  // review-repo push): a refused resubmit leaves the pending version, its review and its draft
+  // listing exactly as they were. Another user's pending version, a staff submit on the owner's
+  // behalf included, is never replaced.
+  const replacesOwnPendingId =
+    conflicting && conflicting.submittedByUserId === submittedByUserId ? conflicting.id : null;
+  if (conflicting && !replacesOwnPendingId) {
+    // The owner cannot withdraw a staff submission, so say what it is and when theirs can go in.
+    const staffPending = readOnBehalf(conflicting.fileSummary);
+    if (staffPending) throw new Error(staffPendingSubmitRefusal(slug));
     throw new Error(
       `slug ${slug} already has a pending submission from another user; wait for it to be reviewed before submitting a different bundle`
     );
@@ -1122,11 +1454,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     );
   }
 
-  // For subsequent versions, link to the existing app row.
-  const existingApp = await dbRead.appBlock.findFirst({
-    where: { blockId: slug },
-    select: { id: true, appId: true },
-  });
+  // For subsequent versions, the request links to the existing app row read (and gated) above.
 
   // (submit-draft pre-check) W13 draft-at-submit — a FIRST-version submit now also
   // mints the on-site store `AppListing` as a pre-approval DRAFT (kind='onsite',
@@ -1160,6 +1488,9 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // treated as TAKEN, exactly like any other foreign listing on the slug.
   let createDraftListing = false;
   if (existingApp == null) {
+    const blockIdError = newBlockIdError(slug);
+    if (blockIdError) throw new Error(blockIdError);
+
     const existingSlugListing = await dbRead.appListing.findFirst({
       where: { slug },
       select: { id: true, kind: true, status: true, appBlockId: true, userId: true },
@@ -1182,20 +1513,187 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     // for this slug → reuse it (idempotent re-submit), so createDraftListing stays false.
   }
 
-  // Deep manifest validation (contentRating / scopes / iframe.sandbox /
-  // targets / scope subset / iframe.src origin) happens at the
-  // BlockManifestValidator step in the approve flow, when the
-  // OauthClient with allowedOrigins is known. The basic blockId /
-  // version / name shape checks above are the only submit-time gate.
+  // Deep manifest validation (contentRating / scopes / iframe.sandbox / targets / scope subset /
+  // iframe.src origin) — the same check, against the same context, that approve runs, so a
+  // manifest a moderator could never approve is refused to its author now instead of after review.
+  // Approve still runs it again.
+  {
+    const { assertManifestValidAtSubmit } = await import('./manifest-submit-validation');
+    await assertManifestValidAtSubmit({
+      slug,
+      manifest,
+      trustTier: existingApp?.trustTier ?? null,
+      existingAllowedOrigins: existingApp ? existingApp.app?.allowedOrigins ?? [] : null,
+      appsDomain: env.APPS_DOMAIN,
+    });
+  }
 
   // Diff against the previous approved version (if any).
   const previous = await getPreviousApprovedState(slug);
   const fileSummary = computeFileDiff(files, previous?.files ?? null);
   const manifestDiffSummary = computeManifestDiff(manifest, previous?.manifest ?? null);
 
+  // 🔴 APP STORAGE SCHEMA MIGRATIONS — refused HERE, before the upload and the review-repo push:
+  // a collection schema this version narrows (against what the store enforces today) can leave
+  // documents already stored unwritable, for this app and every fork writing its collections,
+  // unless a declared migration op covers each breaking change. Static diff of the manifests; no
+  // document is read. Approve runs the same check again (a push-originated request never passes
+  // here). See `storage-schema-migrations.ts`.
+  const [
+    { assertStorageMigrationsCover, checkStorageMigrations },
+    { loadStorageMigrationBaseline },
+  ] = await Promise.all([
+    import('~/server/services/apps/storage-schema-migrations'),
+    import('~/server/services/apps/storage-migration-run.service'),
+  ]);
+  const baseline = existingApp
+    ? await loadStorageMigrationBaseline({ slug })
+    : { prev: null, history: [], approved: [] };
+  const storageMigrations = checkStorageMigrations(
+    baseline.prev,
+    manifest,
+    baseline.history,
+    baseline.approved
+  );
+  assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — a manifest declaring any erase op, covering or not, needs erase on for the
+  // app (Flipt `app-blocks-storage-erase`). Approve checks it again. See
+  // `storage-erase-run.service.ts`.
+  {
+    const { assertStorageEraseAllowed } = await import(
+      '~/server/services/apps/storage-erase-run.service'
+    );
+    await assertStorageEraseAllowed({ appBlockId: existingApp?.id, manifest });
+  }
+
+  // APP STORAGE EXTENSIONS — refused HERE too, before the upload and the review-repo push: an
+  // `extends` added, removed or changed against any approved version; one new or changed from a
+  // submitter outside the extensions cohort; and one whose source app's CURRENT approved manifest
+  // does not declare the collection, declares it unexportable, makes it an extension itself, or
+  // declares a property its schema also declares. A no-op for a manifest with no `extends` that
+  // no approved version declared either. Approve runs the same check again. See
+  // `storage-extends.ts`.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
+
+  // 🔴 APP STORAGE PERMISSION HOOKS — refused HERE too, before the upload and the review-repo push:
+  // a declared hook needs the hooks feature on, a hook new or changed against the approved manifest
+  // (the baseline above) needs the SUBMITTER in the hooks cohort, and every hook file's bytes in
+  // THIS bundle must hash to the sha256 the manifest pins (the source is then recorded by that
+  // sha). A no-op for a manifest with no hook. Approve and the git-push path run the same pin. See
+  // `storage-hooks.ts`.
+  {
+    const { pinStorageHooks } = await import('~/server/services/apps/storage-hooks');
+    await pinStorageHooks({
+      manifest,
+      actorUserId: submittedByUserId,
+      readApprovedManifest: async () => baseline.prev,
+      readFiles: (paths) => readBundleFiles(bundleBuffer, paths),
+    });
+  }
+
+  // STAFF PLATFORM UPDATES — refused HERE too, before the upload and the review-repo push: a bundle
+  // of an existing app that lacks a staff update no approved version has shipped, unless the
+  // client sent `allowUnmergedPlatformUpdate` (then what it left out is recorded below for the
+  // moderator). Reads only the paths the updates touch. Off with the flag, or while the manual
+  // migrations are missing. See `platform-update-bundle-check.ts`.
+  const {
+    assertBundleHasPlatformUpdates,
+    platformUpdatesMissingRecord,
+    platformUpdateMissingAdvisories,
+  } = await import('./platform-update-bundle-check');
+  const platformUpdatesVia = submittedOnBehalf === true ? 'on-behalf' : 'override';
+  const platformUpdatesMissing = await assertBundleHasPlatformUpdates({
+    appBlockId: existingApp?.id ?? null,
+    readFiles: (paths) => readBundleFiles(bundleBuffer, paths),
+    allow: allowUnmergedPlatformUpdate === true || submittedOnBehalf === true,
+  });
+  const platformUpdatesRecorded = platformUpdatesMissingRecord(
+    platformUpdatesMissing.missing,
+    platformUpdatesVia,
+    platformUpdatesMissing
+  );
+
+  // GITHUB ACTIONS OIDC — verified HERE: after the validation gates above and before the first
+  // side effect (the upload), so a refused token leaves nothing behind. The token is present only
+  // when the flag is on (the routes filter it). A token that fails refuses the submit: a bad token
+  // means a broken pipeline, not something to skip silently.
+  //
+  // ⚠ THE ONE-USE `jti` IS SPENT HERE, NOT AT THE END. Verification records it, and the steps
+  // below can still fail after that: the bundle upload, the review-repo push, the request insert
+  // (including the one-pending-per-slug P2002 race) and the repository pin. Each of those leaves
+  // the token spent, so retrying needs a fresh token, i.e. a re-run of the workflow, which is
+  // what requests one. No failure here can leave a token accepted twice.
+  let actionsRunSource: ActionsRunSource | null = null;
+  if (githubOidcToken) {
+    const [{ verifyGithubActionsOidcToken }, { assertActionsRunRepositoryPinned }] =
+      await Promise.all([
+        import('./github-actions-oidc.service'),
+        import('./actions-run-source.service'),
+      ]);
+    actionsRunSource = await verifyGithubActionsOidcToken(githubOidcToken, {
+      manifestVersion: version,
+      sourceCommit,
+    });
+    // The repository this app's verified submits are pinned to (the first one's); a token from
+    // another repository is refused 409. No pin is possible while the columns are missing.
+    await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
+  }
+
+  // 🔴 THE STORAGE SDK FLOOR: an app that declares storage on `@civitai/sdk` older than 0.33 cannot
+  // parse a document reply, so it is refused here, before anything is stored, whatever
+  // `sdkFloorOverride` says (that override covers only the advisory below). See
+  // `storage-sdk-floor.ts`; approve runs it again.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(manifest, async () => bundleBuffer);
+
   // Upload bundle to MinIO. PutObject is idempotent on the SHA, so a
   // retry after an upstream error reuses the same key safely.
   const key = await storeBundle(bundleBuffer, bundleSha256);
+
+  // OUTDATED SDK: the server's own lockfile reading (never throws, time-bounded) and the client's
+  // `--allow-outdated-sdk` claim, stored for the moderator under `fileSummary.sdkFloor` (absent
+  // when there is nothing to say). Never refuses. The lockfile read is the one the manifest's
+  // `buildCommand` installs from, chosen as the CLI chooses it. See `sdk-floor.ts`.
+  const { judgeBundleSdkFloor, sdkFloorRecord, sdkFloorAdvisories } = await import('./sdk-floor');
+  const sdkFloor = await judgeBundleSdkFloor(bundleBuffer, manifest.buildCommand);
+  const sdkFloorRecorded = sdkFloorRecord(sdkFloor, sdkFloorOverride);
+
+  const publishRequestId = `pubreq_${newUlid()}`;
+
+  // RESUBMIT REPLACES: the submitter's own pending version goes now — after every refusal above,
+  // and before the review-repo push below, which overwrites the slug's review source (the old
+  // version's review builds read it, so it must not change under a version that stays pending).
+  // The bundle upload above is content-addressed and changes nothing. Ordered against a moderator's
+  // approve of it (`replaceOwnPendingRequest`). Its review preview, agent and data go with it, as on
+  // a withdraw; its draft listing stays (this submit reused it above). A failure from here on (the
+  // push, the create) leaves the author with no version in review: the error says so, and a
+  // resubmit goes straight in. It is not put back, because the push may already have moved the
+  // review source to the new code.
+  const replaced = replacesOwnPendingId
+    ? await replaceOwnPendingVersion({
+        slug,
+        publishRequestId: replacesOwnPendingId,
+        submittedByUserId,
+      })
+    : false;
+  const replacedVersion =
+    replaced && conflicting
+      ? { publishRequestId: conflicting.id, version: conflicting.version }
+      : null;
+  if (replacedVersion) retireReplacedReview(replacedVersion.publishRequestId);
+  // What a failure after the replace adds to its error.
+  const replacedNote = replacedVersion
+    ? ` (your version ${replacedVersion.version} in review was already replaced; submit again)`
+    : '';
 
   // Push the bundle's files into the per-slug review repo on Forgejo so
   // mods can see the actual code (not just the manifest diff) at
@@ -1229,17 +1727,18 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     }
     await ensureReviewRepo(slug);
     await commitFiles({
-      org: REVIEW_REPO_ORG,
+      org: FORGEJO_REVIEW_ORG,
       slug,
       files: reviewFiles,
       message: `Publish request ${version} bundle (sha ${bundleSha256.slice(0, 12)})`,
       replaceAllFiles: true,
     });
   } catch (err) {
-    throw new Error(`could not push bundle to review repo: ${(err as Error).message}`);
+    throw new Error(
+      `could not push bundle to review repo: ${(err as Error).message}${replacedNote}`
+    );
   }
 
-  const publishRequestId = `pubreq_${newUlid()}`;
   try {
     await dbWrite.appBlockPublishRequest.create({
       data: {
@@ -1252,7 +1751,12 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
         bundleKey: key,
         bundleSha256,
         bundleSizeBytes: BigInt(bundleBuffer.length),
-        fileSummary: fileSummary as object,
+        fileSummary: {
+          ...fileSummary,
+          ...(sdkFloorRecorded ? { sdkFloor: sdkFloorRecorded } : {}),
+          ...(onBehalf ? { onBehalf: { ...onBehalf, staffUserId: submittedByUserId } } : {}),
+          ...(platformUpdatesRecorded ? { platformUpdatesMissing: platformUpdatesRecorded } : {}),
+        } as object,
         manifestDiffSummary: manifestDiffSummary as object,
         status: 'pending',
         // #4059 — the client's UNVERIFIED provenance claim, stored as a claim.
@@ -1278,11 +1782,58 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     const code = (err as { code?: unknown })?.code;
     if (code === 'P2002') {
       throw new Error(
-        `slug ${slug} already has a pending publish request (race window); withdraw the other or retry`
+        `slug ${slug} already has a pending publish request (race window); withdraw the other or retry${replacedNote}`
       );
     }
     throw err;
   }
+  // The replaced version names this one, now that it exists (history shows it as replaced).
+  if (replacedVersion)
+    await markReplacedVersion(replacedVersion.publishRequestId, { publishRequestId, version });
+
+  // The verified GitHub Actions run, stored on the request it submitted. No-type columns, so a
+  // raw UPDATE after the create rather than a field on it; best-effort (never throws), because the
+  // request row already exists. `false` = not recorded (the manual-apply columns are missing).
+  let actionsRunSourceRecorded: boolean | undefined;
+  if (actionsRunSource) {
+    const { writeActionsRunSource } = await import('./actions-run-source.service');
+    actionsRunSourceRecorded = await writeActionsRunSource(
+      dbWrite,
+      publishRequestId,
+      actionsRunSource
+    );
+  }
+
+  // FORK PROVENANCE — copy the app's own server-written fork pair (if any) from its block row
+  // onto this request, so the approve can link the store listing. Never from `manifest`. A first
+  // version has no block yet and carries nothing here; the fork flow records it on the request
+  // itself (`setPublishRequestForkProvenance`). Best-effort and never throws — see the helper.
+  {
+    const { carryForkProvenanceToPublishRequest } = await import('./app-fork.service');
+    await carryForkProvenanceToPublishRequest(dbWrite, { publishRequestId, slug });
+  }
+  // A FIRST version of a fork: its provenance comes from the server-side fork session the Fork
+  // action recorded for this slug, and only when that session is the SUBMITTER's. Never from
+  // `manifest` or anything else the client sent. Best-effort and never throws.
+  if (existingApp == null) {
+    const { applyForkSessionToFirstPublishRequest } = await import('./app-fork-start.service');
+    await applyForkSessionToFirstPublishRequest({ publishRequestId, slug, submittedByUserId });
+  }
+
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, once the request exists (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest,
+    readBundle: async () => bundleBuffer,
+  });
+
+  // App Assistant session trace: fired, never awaited, never throws, so a trace that fails or
+  // hangs can neither fail nor slow a submit.
+  void import('~/server/services/app-assistant/submission-trace.service')
+    .then(({ recordSubmissionTrace }) =>
+      recordSubmissionTrace({ publishRequestId, slug, submittedByUserId, bundleBuffer })
+    )
+    .catch(() => undefined);
 
   // (submit-draft) W13 draft-at-submit — mint the pre-approval on-site draft
   // `AppListing` now that the pending request exists. Ordered AFTER the request create
@@ -1298,15 +1849,28 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // submit that didn't reuse an existing orphan draft.
   if (createDraftListing) {
     try {
-      const { buildListingScalarSync } = await import('./app-listing-mapper');
+      const { buildListingScalarSync, buildListingIssueTrackerSync } = await import(
+        './app-listing-mapper'
+      );
+      // The manifest's `repository` / `bugs` links are manifest-governed like name/tagline/
+      // description, so the draft carries them from the start instead of showing both links
+      // empty until approve. Both columns are manual-apply, so each is probed first; a probe
+      // that cannot answer reads as "absent" and the link is simply left for approve's re-sync
+      // to write, rather than failing the draft create.
+      const { sourceRepoAvailable, issueTrackerAvailable } = await probeDraftLinkColumns(
+        dbWrite,
+        slug
+      );
       const scalars = buildListingScalarSync({
         manifest,
         blockId: slug,
         category: typeof manifest.category === 'string' ? manifest.category : null,
+        sourceRepoAvailable,
       });
+      const draftListingId = newAppListingId();
       await dbWrite.appListing.create({
         data: {
-          id: newAppListingId(),
+          id: draftListingId,
           kind: 'onsite',
           status: 'draft',
           slug,
@@ -1314,6 +1878,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
           tagline: scalars.tagline,
           description: scalars.description,
           category: scalars.category,
+          // Absent (not null) when the column is unavailable — see `buildListingScalarSync`.
+          ...(scalars.sourceRepoUrl !== undefined ? { sourceRepoUrl: scalars.sourceRepoUrl } : {}),
           // Seed the maturity rating from the submitted manifest (approve re-syncs it
           // authoritatively from the AppBlock); default SFW so an omitted rating is never
           // mature. Drives the asset NSFW-scan threshold while pending.
@@ -1324,6 +1890,18 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
           userId: submittedByUserId,
         },
       });
+      // `issue_tracker_url` is a no-type column, so it is written by raw SQL after the create,
+      // best-effort (a failed write leaves the link for approve's re-sync).
+      const tracker = buildListingIssueTrackerSync({ manifest, issueTrackerAvailable });
+      if (tracker.write && tracker.value !== null) {
+        const { writeIssueTrackerBestEffort, writeListingIssueTrackerUrl } = await import(
+          './app-listing-issue-tracker.service'
+        );
+        const value = tracker.value;
+        await writeIssueTrackerBestEffort(`submit draft ${slug}`, () =>
+          writeListingIssueTrackerUrl(dbWrite, draftListingId, value)
+        );
+      }
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(
@@ -1336,6 +1914,28 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     }
   }
 
+  // WARN, NEVER BLOCK: never throws; its bundle read is time-bounded (not its scan: `submitAdvisories`).
+  const [listing, advisories] = await Promise.all([
+    submitListingReadiness({
+      slug,
+      submittedByUserId,
+      existingAppBlockId: existingApp?.id ?? null,
+      manifest,
+    }),
+    import('./submit-advisories')
+      .then(({ submitAdvisories }) => submitAdvisories(bundleBuffer))
+      .catch(() => []),
+  ]);
+
+  announceNewPendingRequest({
+    publishRequestId,
+    slug,
+    version,
+    appName: appDisplayName(manifest, slug),
+    submittedByUserId,
+    origin: 'upload',
+  });
+
   return {
     publishRequestId,
     slug,
@@ -1343,14 +1943,214 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     bundleSha256,
     fileSummary,
     manifestDiffSummary,
+    listing,
+    storageMigrationWarnings: storageMigrations.warnings,
+    ...(actionsRunSourceRecorded === undefined ? {} : { actionsRunSourceRecorded }),
+    ...(replacedVersion ? { replaced: replacedVersion } : {}),
+    advisories: [
+      ...advisories,
+      ...sdkFloorAdvisories(sdkFloor.lockfile, sdkFloor.below),
+      ...platformUpdateMissingAdvisories(
+        platformUpdatesMissing.missing,
+        platformUpdatesVia,
+        platformUpdatesMissing
+      ),
+    ],
   };
 }
 
 /**
- * Returns the current user's pending publish_request for `slug`, or null.
- * Powers the /apps/submit pre-flight check that surfaces a "withdraw and
- * resubmit" affordance when the dev is about to re-upload a bundle for a
- * slug they already have in the queue. Scoped to the caller's own rows
+ * The approve's publish-floor refusal (icon + cover). A distinct class only so the
+ * log-and-continue listing block in {@link approveRequest} can let it escape.
+ */
+class ListingFloorRefusal extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ListingFloorRefusal';
+  }
+}
+
+/**
+ * Which manual-apply link columns the submit-time draft may name. Each probe that THROWS (a
+ * transient fault, not a missing column) reads as `false`: at draft mint an omitted link is
+ * harmless — approve re-syncs both from the manifest — whereas a throw here would cost the
+ * author the whole draft.
+ */
+async function probeDraftLinkColumns(
+  db: SourceRepoReadClient & IssueTrackerReadClient,
+  slug: string
+): Promise<{ sourceRepoAvailable: boolean; issueTrackerAvailable: boolean }> {
+  const [{ isSourceRepoColumnAvailable }, { isIssueTrackerColumnAvailable }] = await Promise.all([
+    import('./app-listing-source-repo.service'),
+    import('./app-listing-issue-tracker.service'),
+  ]);
+  const probe = async (name: string, run: () => Promise<boolean>) => {
+    try {
+      return await run();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[submitVersion] ${name} column probe failed (slug=${slug}); the draft is minted without ` +
+          `that link and approve writes it: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return false;
+    }
+  };
+  const [sourceRepoAvailable, issueTrackerAvailable] = await Promise.all([
+    probe('source_repo_url', () => isSourceRepoColumnAvailable(db)),
+    probe('issue_tracker_url', () => isIssueTrackerColumnAvailable(db)),
+  ]);
+  return { sourceRepoAvailable, issueTrackerAvailable };
+}
+
+/**
+ * WARN AT SUBMIT: the store listing's readiness for the submission just queued, so the
+ * developer learns NOW, not from a refused approve, that a moderator cannot approve it
+ * without an icon and a cover.
+ *
+ * The listing read is the one `approveRequest` will publish ({@link resolvePublishTarget}),
+ * falling back to the app's live listing for an update. `approvalBlocked` is set only for a
+ * first go-live, the exact case `approveRequest` refuses. A first version with no listing row
+ * reports icon and cover missing with what to do once the listing exists; an update with no
+ * on-site listing reports nothing (`null`), as listMyPublishRequests does.
+ *
+ * BEST-EFFORT: the submit has already been queued, so a failed read yields `null` rather than
+ * failing a submission that succeeded.
+ */
+async function submitListingReadiness(args: {
+  slug: string;
+  submittedByUserId: number;
+  existingAppBlockId: string | null;
+  manifest: Record<string, unknown>;
+}): Promise<SubmitListingReadiness | null> {
+  try {
+    const [
+      { dbWrite },
+      { computeListingProblems, floorProblems, listingProblemInput, listingProblemLinksFrom },
+      { loadListingAssetScansBatch },
+    ] = await Promise.all([
+      import('~/server/db/client'),
+      import('./listing-problems'),
+      import('./listing-asset-scans'),
+    ]);
+    const select = {
+      id: true,
+      kind: true,
+      status: true,
+      iconId: true,
+      coverId: true,
+      description: true,
+      tagline: true,
+      category: true,
+      contentRating: true,
+      // Only screenshots whose Image is still live, as every other problems read counts them.
+      _count: { select: { screenshots: { where: { imageId: { not: null } } } } },
+    } as const;
+    type Row = {
+      id: string;
+      kind: string | null;
+      status: string;
+      iconId: number | null;
+      coverId: number | null;
+      description: string | null;
+      tagline: string | null;
+      category: string | null;
+      contentRating: string | null;
+      _count?: { screenshots?: number };
+    };
+    // Read on the PRIMARY: the draft may have been created a moment ago.
+    const target = await resolvePublishTarget<Row>({
+      slug: args.slug,
+      submittedByUserId: args.submittedByUserId,
+      appBlockId: args.existingAppBlockId,
+      select,
+    });
+    const row =
+      target?.listing ??
+      ((args.existingAppBlockId
+        ? await dbWrite.appListing.findFirst({
+            where: { appBlockId: args.existingAppBlockId, kind: 'onsite' },
+            select,
+          })
+        : null) as Row | null);
+    if (!row) {
+      // An update to an app with no on-site listing: the first-version step below would say
+      // "once it is approved" about an app that already is.
+      if (args.existingAppBlockId) return null;
+      const missing = [...FLOOR_ASSETS];
+      return {
+        approvalBlocked: false,
+        missing,
+        nextStep: listingFloorNoListingNextStep(),
+        problems: floorProblems(missing),
+      };
+    }
+
+    const floor = checkListingMeetsFloor(row);
+    const missing = floor.ok ? [] : floor.missing;
+    const approvalBlocked = !!target?.firstGoLive && missing.length > 0;
+    const scans = await loadListingAssetScansBatch(
+      [{ id: row.id, iconId: row.iconId, coverId: row.coverId }],
+      dbWrite
+    );
+    // The trust-link nudge. On-site links are manifest-governed: a NEW draft is minted with them,
+    // but an existing listing (a reused draft, an update) only takes them at approve, so the
+    // SUBMITTED manifest is what this submit is about: its `repository` / `bugs`
+    // decide the nudge. The columns are still read, for one thing only — whether each exists
+    // here: a link whose column is absent is reported as unknown (no nudge), never as missing.
+    const kind = row.kind === 'offsite' ? 'offsite' : 'onsite';
+    const [
+      { readListingProblemLinkMaps },
+      { resolveListingIssueTracker, resolveListingSourceRepo },
+      { platformSourceRepoFor },
+    ] = await Promise.all([
+      import('./app-listing-issue-tracker.service'),
+      import('./app-listing-mapper'),
+      import('./platform-source-link'),
+    ]);
+    const linkMaps = await readListingProblemLinkMaps([row.id], dbWrite);
+    const links =
+      kind === 'onsite'
+        ? {
+            sourceRepoUrl: linkMaps.sourceRepoUrls.has(row.id)
+              ? resolveListingSourceRepo(args.manifest, {
+                  current: linkMaps.sourceRepoUrls.get(row.id) ?? null,
+                  repo: platformSourceRepoFor(args.slug),
+                })
+              : undefined,
+            issueTrackerUrl: linkMaps.issueTrackerUrls.has(row.id)
+              ? resolveListingIssueTracker(args.manifest)
+              : undefined,
+          }
+        : listingProblemLinksFrom(row.id, linkMaps);
+    const { problems } = computeListingProblems(
+      listingProblemInput(row, {
+        kind,
+        appRating:
+          typeof args.manifest.contentRating === 'string' ? args.manifest.contentRating : null,
+        assetScans: scans.get(row.id) ?? [],
+        links,
+      })
+    );
+    return {
+      approvalBlocked,
+      missing,
+      nextStep: approvalBlocked ? listingFloorNextStep(missing) : null,
+      problems,
+    };
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[submitVersion] listing readiness read failed (slug=${args.slug}); submit STANDS, the ` +
+        `response carries no listing readiness: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return null;
+  }
+}
+
+/**
+ * Returns the current user's pending publish_request for `slug`, or null: the version a new
+ * submit of `slug` by them would replace (`submitVersion`). Scoped to the caller's own rows
  * so other-user collisions don't leak request ids.
  */
 export async function getMyPendingForSlug(opts: {
@@ -1364,6 +2164,52 @@ export async function getMyPendingForSlug(opts: {
     select: { id: true, version: true, submittedAt: true },
   });
   return row ?? null;
+}
+
+/**
+ * Replace the submitter's own pending version with the submission being made (see
+ * `replaceOwnPendingRequest`, which orders it against a moderator's approve). Returns whether it was
+ * replaced; `false` when it left `pending` meanwhile (withdrawn or decided), and the submit goes in.
+ */
+async function replaceOwnPendingVersion(input: {
+  slug: string;
+  publishRequestId: string;
+  submittedByUserId: number;
+}): Promise<boolean> {
+  const [{ dbWrite }, { replaceOwnPendingRequest }] = await Promise.all([
+    import('~/server/db/client'),
+    import('./publish-request-holds.service'),
+  ]);
+  return dbWrite.$transaction((tx) => replaceOwnPendingRequest(tx, input));
+}
+
+/**
+ * Name the submission that replaced `publishRequestId` on it (`markReplacedBy`). Best-effort (never
+ * throws): the submit has gone in, and an unmarked replaced version reads as plain `withdrawn`.
+ */
+async function markReplacedVersion(publishRequestId: string, replacedBy: ReplacedBy) {
+  try {
+    const [{ dbWrite }, { markReplacedBy }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./publish-request-holds.service'),
+    ]);
+    await markReplacedBy(dbWrite, { publishRequestId, replacedBy });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[submitVersion] replaced version ${publishRequestId} not marked replaced: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+/** A replaced version's review preview, agent review and review data go, as on a withdraw. */
+function retireReplacedReview(publishRequestId: string) {
+  void teardownReviewForRequest(publishRequestId);
+  void teardownAgentReviewForRequest(publishRequestId);
+  void teardownReviewStorageForRequest(publishRequestId);
+  closeStorageMigrationRunsOf(publishRequestId);
 }
 
 /**
@@ -1527,6 +2373,24 @@ async function deleteOnsiteDraftListingForSlug(opts: { slug: string }): Promise<
 }
 
 /**
+ * Close a decided-against request's App Storage migration runs (reserved at a refused or failed
+ * approve) at once, so they stop gating the app's next approve. Fire-and-forget and never rejects,
+ * like the review teardowns beside its calls; the resume job closes them anyway.
+ */
+function closeStorageMigrationRunsOf(publishRequestId: string): void {
+  void (async () => {
+    try {
+      const { closeStorageMigrationRunsForRequest } = await import(
+        '~/server/services/apps/storage-migration-run.service'
+      );
+      await closeStorageMigrationRunsForRequest(publishRequestId);
+    } catch {
+      // The job's `loadTarget` closes a run whose request is no longer pending or approved.
+    }
+  })();
+}
+
+/**
  * Dev-facing withdrawal of their own pending request. Idempotent
  * (re-withdrawing is a no-op if already withdrawn). Throws a typed
  * {@link WithdrawRequestError} on a missing row, another user's row, or a
@@ -1585,10 +2449,21 @@ export async function withdrawRequest(opts: {
     typeof row.deployState === 'string' && row.deployState.startsWith('preview-');
 
   // Status-guarded write: only flip a STILL-`pending` row. This is the atomic
-  // step that closes the TOCTOU window against a concurrent approve.
-  const { count } = await dbWrite.appBlockPublishRequest.updateMany({
-    where: { id: publishRequestId, status: 'pending' },
-    data: { status: 'withdrawn' },
+  // step that closes the TOCTOU window against a concurrent approve. Under the app lock an
+  // approve's claim takes, and refused while one runs: the approve has already written outside
+  // its transaction (the listing, the block, the commit), and its final compare-and-set on
+  // `pending` would then leave the app half-approved.
+  const { lockAppAndReadApproveRunning } = await import('./publish-request-holds.service');
+  const { count } = await dbWrite.$transaction(async (tx) => {
+    if (await lockAppAndReadApproveRunning(tx, row.slug))
+      throw new WithdrawRequestError(
+        'NOT_PENDING',
+        'a moderator is approving this version right now, so it cannot be withdrawn; check it again once that finishes'
+      );
+    return tx.appBlockPublishRequest.updateMany({
+      where: { id: publishRequestId, status: 'pending' },
+      data: { status: 'withdrawn' },
+    });
   });
   if (count > 0) {
     // 🔴 Fix #1 (ONSITE coverage): if this withdrawn request was a MOD-MANDATED reset
@@ -1625,6 +2500,9 @@ export async function withdrawRequest(opts: {
     // an agent can run without a sandbox preview, so this must not be gated on
     // hadReviewPreview. Idempotent no-op when no agent was dispatched.
     void teardownAgentReviewForRequest(publishRequestId);
+    // Review document-store data — unconditional for the same reason (no preview needed).
+    void teardownReviewStorageForRequest(publishRequestId);
+    closeStorageMigrationRunsOf(publishRequestId);
     return;
   }
   if (count === 0) {
@@ -1643,6 +2521,8 @@ export async function withdrawRequest(opts: {
       if (hadReviewPreview) void teardownReviewForRequest(publishRequestId);
       // AGENTIC REVIEW (P1, audit #1) — unconditional agent teardown (idempotent).
       void teardownAgentReviewForRequest(publishRequestId);
+      void teardownReviewStorageForRequest(publishRequestId);
+      closeStorageMigrationRunsOf(publishRequestId);
       return;
     }
     // Raced into approved/rejected → the not-pending guarantee, now true under
@@ -1652,19 +2532,6 @@ export async function withdrawRequest(opts: {
       `cannot withdraw a request in status ${after.status}`
     );
   }
-}
-
-/**
- * Files the build pipeline OWNS + injects at build time (audit A8/BUILD-1
- * Phase 2). The pipeline ignores any tenant-supplied Dockerfile/nginx.conf and
- * builds with its own platform-owned recipe, so we don't commit tenant copies
- * to the canonical build-source repo (civitai-apps/<slug>) — they'd be inert +
- * misleading. Matched case-insensitively at the repo root only. (The in-review
- * snapshot + the diff summary keep the full upload so mods see what was sent.)
- */
-function isPlatformOwnedPath(path: string): boolean {
-  const lower = path.toLowerCase();
-  return lower === 'dockerfile' || lower === 'nginx.conf';
 }
 
 /**
@@ -1705,6 +2572,107 @@ async function extractBundleFilesFromBuffer(
     });
     totalBytes += content.length;
     out.push({ path, content });
+  }
+  return out;
+}
+
+/**
+ * The bytes of the named files of an in-memory bundle ZIP (a path the bundle lacks is absent from
+ * the map), under the same per-file + aggregate caps. For the permission-hook pin
+ * (`storage-hooks.ts`), which reads a handful of files and not the whole bundle.
+ */
+async function readBundleFiles(
+  bundleBuffer: Buffer,
+  paths: readonly string[]
+): Promise<Map<string, Buffer>> {
+  const zip = await JSZip.loadAsync(bundleBuffer);
+  const out = new Map<string, Buffer>();
+  let totalBytes = 0;
+  for (const path of paths) {
+    const entry = Object.hasOwn(zip.files, path) ? zip.files[path] : undefined;
+    if (!entry || entry.dir) continue;
+    const content = await readZipEntryCapped(entry, {
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      remainingTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES - totalBytes,
+      maxTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES,
+      path,
+    });
+    totalBytes += content.length;
+    out.set(path, content);
+  }
+  return out;
+}
+
+/**
+ * The files of an in-memory bundle ZIP the shared-content HTML sink check reads, and whether the
+ * platform builds the bundle (`sinkCheckSourcePaths`, decided from EVERY file path: a built bundle
+ * skips dependencies, build output and tests; an as-shipped one reads every served script and
+ * markup file), under the same per-file + aggregate caps. A cap breach throws.
+ */
+async function readBundleSourceFiles(bundleBuffer: Buffer): Promise<SinkCheckSource> {
+  const { sinkCheckSourcePaths } = await import('./shared-html-sink-check');
+  const zip = await JSZip.loadAsync(bundleBuffer);
+  const entries = new Map(Object.entries(zip.files).filter(([, entry]) => !entry.dir));
+  const { built, paths } = sinkCheckSourcePaths(entries.keys());
+  const files: Array<{ path: string; content: Buffer }> = [];
+  let totalBytes = 0;
+  for (const path of paths) {
+    const entry = entries.get(path);
+    if (!entry) continue;
+    const content = await readZipEntryCapped(entry, {
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      remainingTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES - totalBytes,
+      maxTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES,
+      path,
+    });
+    totalBytes += content.length;
+    files.push({ path, content });
+  }
+  return { built, files };
+}
+
+/**
+ * The shared-content HTML sink check's hold for a request just recorded: fired, never awaited,
+ * never throws (`syncSharedHtmlSinkHold`), so it can neither fail nor slow a submission. The
+ * approve runs the check again and places a hold this missed. See `shared-html-sink-check.service.ts`.
+ */
+function scheduleSharedHtmlSinkHold(input: {
+  publishRequestId: string;
+  manifest: unknown;
+  readBundle: () => Promise<Buffer>;
+}): void {
+  void (async () => {
+    // The pure applicability test first: an app that declares no shared storage loads nothing else.
+    const { appRendersSharedContent } = await import('./shared-html-sink-check');
+    if (!appRendersSharedContent(input.manifest)) return;
+    const [{ dbWrite }, { syncSharedHtmlSinkHold }] = await Promise.all([
+      import('~/server/db/client'),
+      import('./shared-html-sink-check.service'),
+    ]);
+    await syncSharedHtmlSinkHold(dbWrite, {
+      publishRequestId: input.publishRequestId,
+      manifest: input.manifest,
+      readSourceFiles: async () => readBundleSourceFiles(await input.readBundle()),
+    });
+  })().catch(() => undefined);
+}
+
+/**
+ * The bytes of the named files of the pushed commit `ref` in civitai-apps/<slug> (a path the tree
+ * lacks is absent from the map). For the permission-hook pin on the git-push path, which has no
+ * bundle: only the hook files are fetched, not the whole tree.
+ */
+async function readForgejoFilesAtRef(
+  slug: string,
+  ref: string,
+  paths: readonly string[]
+): Promise<Map<string, Buffer>> {
+  const { listRepoTreeAtRef, getBlobContent } = await import('./forgejo.service');
+  const tree = await listRepoTreeAtRef(slug, ref);
+  const out = new Map<string, Buffer>();
+  for (const path of paths) {
+    const blobSha = tree.get(path);
+    if (blobSha) out.set(path, await getBlobContent(slug, blobSha));
   }
   return out;
 }
@@ -1759,11 +2727,31 @@ export async function reconstructBundleFromForgejo(slug: string, ref: string): P
   }
 
   // Build an in-memory ZIP — same shape a developer would have uploaded.
-  // `date: new Date(0)` zeroes per-entry timestamps so re-runs with identical
-  // repo state produce an identical bundleSha256 (mirrors backfill).
-  const zip = new JSZip();
-  for (const f of files) zip.file(f.path, f.content, { date: new Date(0) });
-  return Buffer.from(await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+  return deterministicBundleZip(files);
+}
+
+/** The publish-request columns that say where a version's bytes live. */
+export type RequestBundlePointers = {
+  id: string;
+  slug: string;
+  bundleKey: string | null;
+  forgejoCommitSha: string | null;
+};
+
+/**
+ * A publish request's bundle ZIP, read from whichever of its two origins it has: a ZIP submit
+ * (`submitVersion`) stored the upload under `bundleKey`, so that object is the artifact; a
+ * git-push or web-editor submit (`recordPendingFromPush`) parked an empty `bundleKey` and the
+ * pushed `forgejoCommitSha`, so the repo at that exact sha is the artifact. A ZIP submit wins
+ * when a row has both. Never the review repo's HEAD, which a later push can move. Throws for a
+ * row with neither pointer; callers that treat that as "nothing to read" check first.
+ */
+export async function readRequestBundle(request: RequestBundlePointers): Promise<Buffer> {
+  if (request.bundleKey) return fetchBundleBuffer(request.bundleKey);
+  if (request.forgejoCommitSha) {
+    return reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
+  }
+  throw new Error(`publish request ${request.id} has neither a bundle nor a forgejo commit`);
 }
 
 export type ListPendingRequestsOptions = {
@@ -1819,7 +2807,9 @@ export async function computePushDiffSummaries(
 export async function enrichPushRequestRow(
   publishRequestId: string,
   slug: string,
-  ref: string
+  ref: string,
+  /** Recorded at park time (`recordPendingFromPush`) and kept: the diff replaces the summary. */
+  carry: { platformUpdatesMissing?: PlatformUpdatesMissingRecord | null } = {}
 ): Promise<void> {
   try {
     const { fileSummary, manifestDiffSummary, bundleSizeBytes } = await computePushDiffSummaries(
@@ -1830,7 +2820,12 @@ export async function enrichPushRequestRow(
     await dbWrite.appBlockPublishRequest.updateMany({
       where: { id: publishRequestId, status: 'pending' },
       data: {
-        fileSummary: fileSummary as object,
+        fileSummary: {
+          ...fileSummary,
+          ...(carry.platformUpdatesMissing
+            ? { platformUpdatesMissing: carry.platformUpdatesMissing }
+            : {}),
+        } as object,
         manifestDiffSummary: manifestDiffSummary as object,
         bundleSizeBytes: BigInt(bundleSizeBytes),
       },
@@ -1877,32 +2872,15 @@ export async function recordPendingFromPush(args: {
   appBlockId: string;
   manifest: object;
   version: string;
-}): Promise<{ publishRequestId: string }> {
+  /** The civitai user who pushed, when the pushing Forgejo account maps to one. */
+  pusherUserId?: number | null;
+}): Promise<{ publishRequestId: string; advisories: Advisory[] }> {
+  // Single sink for every push-recorded manifest.
+  trimManifestStringFields(args.manifest as Record<string, unknown>);
   const [{ dbWrite, dbRead }, { newUlid }] = await Promise.all([
     import('~/server/db/client'),
     import('~/server/utils/app-block-ids'),
   ]);
-
-  // Already captured this exact (slug, sha) as pending? Refresh + done.
-  const existingForSha = await dbWrite.appBlockPublishRequest.findFirst({
-    where: { slug: args.slug, status: 'pending', forgejoCommitSha: args.sha },
-    select: { id: true },
-  });
-  if (existingForSha) {
-    await dbWrite.appBlockPublishRequest.update({
-      where: { id: existingForSha.id },
-      data: { manifest: args.manifest, version: args.version, appBlockId: args.appBlockId },
-    });
-    return { publishRequestId: existingForSha.id };
-  }
-
-  // Supersede any OTHER still-pending request for this slug (older sha or a
-  // dev submitVersion) so the partial unique index (one pending per slug)
-  // doesn't reject the insert and the queue shows the newest unreviewed sha.
-  await dbWrite.appBlockPublishRequest.updateMany({
-    where: { slug: args.slug, status: 'pending' },
-    data: { status: 'withdrawn' },
-  });
 
   // Attribute the row to the app owner (OauthClient.userId). submittedByUserId
   // is required + FK-constrained, and the owner is the most meaningful actor for
@@ -1915,6 +2893,134 @@ export async function recordPendingFromPush(args: {
   if (typeof ownerUserId !== 'number') {
     throw new Error(`could not resolve owner userId for appBlock ${args.appBlockId}`);
   }
+  // A push has no checkbox, so the app owner, in whose name the request is filed, must have accepted.
+  // Before the refresh and supersede below, so a refused push leaves pending requests untouched.
+  const { assertAcceptedAppDeveloperTerms, hasAcceptedAppDeveloperTerms } = await import(
+    './app-developer-terms.service'
+  );
+  if (args.pusherUserId != null && args.pusherUserId !== ownerUserId) {
+    // The pusher sees this message, so it names the owner when the owner is the blocker.
+    if (!(await hasAcceptedAppDeveloperTerms(ownerUserId)))
+      throw new AppDeveloperTermsNotAcceptedError(
+        appOwnerTermsRefusalMessage((await import('~/server/utils/url-helpers')).getBaseUrl())
+      );
+    await assertAcceptedAppDeveloperTerms(args.pusherUserId);
+  } else {
+    await assertAcceptedAppDeveloperTerms(ownerUserId);
+  }
+  // A refused push leaves its commit on main, inside this sha's tree: everyone who pushed since the
+  // approved commit must have accepted too.
+  const { assertPushersSinceApprovalAccepted } = await import('./app-block-push-ledger.service');
+  await assertPushersSinceApprovalAccepted({
+    slug: args.slug,
+    sha: args.sha,
+    appBlockId: args.appBlockId,
+    readParents: async (sha) => {
+      const { getCommitParents, FORGEJO_ORG } = await import('./forgejo.service');
+      return getCommitParents(FORGEJO_ORG, args.slug, sha);
+    },
+  });
+
+  // APP STORAGE PERMISSION HOOKS — a pushed commit never passes `submitVersion`, so the submit pin
+  // runs here, against the files of the pushed sha. A hook new or changed against the approved
+  // manifest is cohort-gated on the PUSHER, the actor who introduced it (not the owner the row is
+  // attributed to); a pusher that maps to no user fails it closed. Refused before anything is
+  // recorded or superseded; approve pins again. A no-op for a manifest with no hook. See
+  // `storage-hooks.ts`.
+  {
+    const [{ pinStorageHooks }, { loadStorageMigrationBaseline }] = await Promise.all([
+      import('~/server/services/apps/storage-hooks'),
+      import('~/server/services/apps/storage-migration-run.service'),
+    ]);
+    await pinStorageHooks({
+      manifest: args.manifest,
+      actorUserId: args.pusherUserId ?? null,
+      readApprovedManifest: () =>
+        loadStorageMigrationBaseline({ slug: args.slug }).then((baseline) => baseline.prev),
+      readFiles: (paths) => readForgejoFilesAtRef(args.slug, args.sha, paths),
+    });
+  }
+
+  // APP STORAGE EXTENSIONS: gate on the PUSHER (who introduced the `extends`), not the row owner;
+  // a pusher that maps to no user fails closed. Refused before anything is recorded. A manifest
+  // declaring none is left to approve, which runs the full check. See `storage-extends.ts`.
+  {
+    const { assertStorageExtends, declaredStorageExtendsCollections } = await import(
+      '~/server/services/apps/storage-extends'
+    );
+    if (declaredStorageExtendsCollections(args.manifest).length > 0) {
+      const { loadStorageMigrationBaseline } = await import(
+        '~/server/services/apps/storage-migration-run.service'
+      );
+      const baseline = await loadStorageMigrationBaseline({ slug: args.slug });
+      await assertStorageExtends({
+        manifest: args.manifest,
+        actorUserId: args.pusherUserId ?? null,
+        prev: baseline.prev,
+        approved: baseline.approved,
+      });
+    }
+  }
+
+  // Already captured this exact (slug, sha) as pending? Refresh + done.
+  const existingForSha = await dbWrite.appBlockPublishRequest.findFirst({
+    where: { slug: args.slug, status: 'pending', forgejoCommitSha: args.sha },
+    select: { id: true },
+  });
+  if (existingForSha) {
+    await dbWrite.appBlockPublishRequest.update({
+      where: { id: existingForSha.id },
+      data: { manifest: args.manifest, version: args.version, appBlockId: args.appBlockId },
+    });
+    return { publishRequestId: existingForSha.id, advisories: [] };
+  }
+
+  // STAFF PLATFORM UPDATES — the commit is checked like a bundle (only the paths the updates
+  // touch are read, at the pushed sha) but NEVER refused: it is already in the repo, and a push
+  // has no client to send the override, so refusing would only drop the review request. What it
+  // left out is recorded for the moderator (`via: 'push'`) and returned as an advisory. A check
+  // that fails is logged and records nothing. See `platform-update-bundle-check.ts`.
+  const { checkPlatformUpdates, platformUpdatesMissingRecord, platformUpdateMissingAdvisories } =
+    await import('./platform-update-bundle-check');
+  let pushMissing: MissingPlatformUpdate[] = [];
+  let pushTruncated = false;
+  try {
+    const pushCheck = await checkPlatformUpdates({
+      appBlockId: args.appBlockId,
+      readFiles: (paths) => readForgejoFilesAtRef(args.slug, args.sha, paths),
+    });
+    pushMissing = pushCheck?.missing ?? [];
+    pushTruncated = pushCheck?.truncated === true;
+  } catch (err) {
+    console.warn(
+      `[recordPendingFromPush] platform-update check failed for ${args.slug}@${
+        args.sha
+      }; recorded without it: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  const pushPlatformUpdates = platformUpdatesMissingRecord(pushMissing, 'push', {
+    truncated: pushTruncated,
+  });
+
+  // Supersede any OTHER still-pending request for this slug (older sha or a
+  // dev submitVersion) so the partial unique index (one pending per slug)
+  // doesn't reject the insert and the queue shows the newest unreviewed sha.
+  // The superseded request's review preview and agent go with it, as on a withdraw.
+  const superseded = await dbWrite.appBlockPublishRequest.findMany({
+    where: { slug: args.slug, status: 'pending' },
+    select: { id: true, deployState: true },
+  });
+  await dbWrite.appBlockPublishRequest.updateMany({
+    where: { slug: args.slug, status: 'pending' },
+    data: { status: 'withdrawn' },
+  });
+  for (const old of superseded) {
+    if (typeof old.deployState === 'string' && old.deployState.startsWith('preview-')) {
+      void teardownReviewForRequest(old.id);
+    }
+    void teardownAgentReviewForRequest(old.id);
+  }
+
   const publishRequestId = `pubreq_${newUlid()}`;
 
   // Park the review IMMEDIATELY with an empty summary, then enrich the real
@@ -1947,7 +3053,13 @@ export async function recordPendingFromPush(args: {
         bundleKey: '',
         bundleSha256: '',
         bundleSizeBytes: BigInt(0),
-        fileSummary: { files: [], added: [], removed: [], changed: [] },
+        fileSummary: {
+          files: [],
+          added: [],
+          removed: [],
+          changed: [],
+          ...(pushPlatformUpdates ? { platformUpdatesMissing: pushPlatformUpdates } : {}),
+        },
         manifestDiffSummary: {
           kind: 'first-version' as const,
           fields: Object.keys(args.manifest as Record<string, unknown>).sort(),
@@ -1979,15 +3091,688 @@ export async function recordPendingFromPush(args: {
         select: { id: true },
       }));
     if (!winner) throw err; // index fired but no pending row visible — re-throw
-    return { publishRequestId: winner.id };
+    return { publishRequestId: winner.id, advisories: [] };
   }
+
+  // FORK PROVENANCE — same carry as `submitVersion`: the block's own server-written pair onto the
+  // new request. Best-effort, never throws, never reads the manifest.
+  {
+    const { carryForkProvenanceToPublishRequest } = await import('./app-fork.service');
+    await carryForkProvenanceToPublishRequest(dbWrite, {
+      publishRequestId,
+      slug: args.slug,
+    });
+  }
+
+  // SHARED-CONTENT HTML SINK CHECK: the review hold, from the pushed sha (fire-and-forget).
+  scheduleSharedHtmlSinkHold({
+    publishRequestId,
+    manifest: args.manifest,
+    readBundle: () => reconstructBundleFromForgejo(args.slug, args.sha),
+  });
 
   // Fire-and-forget: fill in the real diff + bundle size. enrichPushRequestRow
   // has its own try/catch + is scoped to status='pending', so it never gates the
   // park and can't clobber a row that was approved/rejected/superseded.
-  void enrichPushRequestRow(publishRequestId, args.slug, args.sha).catch(() => undefined);
+  void enrichPushRequestRow(publishRequestId, args.slug, args.sha, {
+    platformUpdatesMissing: pushPlatformUpdates,
+  }).catch(() => undefined);
 
-  return { publishRequestId };
+  announceNewPendingRequest({
+    publishRequestId,
+    slug: args.slug,
+    version: args.version,
+    appName: appDisplayName(args.manifest, args.slug),
+    submittedByUserId: ownerUserId,
+    origin: 'push',
+  });
+
+  return {
+    publishRequestId,
+    advisories: platformUpdateMissingAdvisories(pushMissing, 'push', { truncated: pushTruncated }),
+  };
+}
+
+// Type-only, so the big store service stays out of this module's runtime graph (the
+// projection itself is reached by dynamic import, like every other cross-service call here).
+import type { ListingQueueFacts } from './app-listing.service';
+
+/** The request columns the listing join needs to decide whether a listing is THIS app's. */
+type ListingJoinSubject = {
+  id: string;
+  slug: string;
+  appBlockId: string | null;
+  submittedBy: { id: number } | null;
+  manifest?: unknown;
+};
+
+/**
+ * {@link ListingQueueFacts} plus the joined listing's id and, when approving the request
+ * re-rates a listing from its imagery, which listing and from what declared rating.
+ */
+type RequestListingFacts = ListingQueueFacts & {
+  appListingId: string | null;
+  approveRating: { listingId: string; declared: string | null } | null;
+  /**
+   * The publish-floor assets (icon / cover) the first version's draft this approve publishes
+   * lacks — the exact set `approveRequest` refuses on, so the review UI disables Approve and
+   * says why. Empty when the approve publishes no draft (an update, or a moderator reset's
+   * restore, which is exempt) or the draft meets the floor.
+   */
+  approveFloorMissing: FloorAsset[];
+};
+
+/** A slug-resolved listing, reduced to what {@link listingFactsForRequests} reads. */
+type JoinedListing = {
+  id: string;
+  status: string;
+  contentRating: string | null;
+  slug: string;
+  kind: string;
+  appBlockId: string | null;
+  userId: number;
+  icon: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
+  cover: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
+  metric: { openCount: number } | null;
+};
+
+/**
+ * Does this slug-matched listing belong to the app this request is for?
+ *
+ * 🔴 SLUG EQUALITY ALONE IS NOT OWNERSHIP, AND THE RELEASE IS AUTHOR-REACHABLE. A rejected
+ * first-version row survives in the Rejected tab forever (that queue filters
+ * `status: 'rejected'`, so a later withdrawn row hides while the earlier rejected one
+ * stays). The slug is released either by the author withdrawing a LATER submission —
+ * `withdrawRequest` → `deleteOnsiteDraftListingForSlug`, which carries no owner predicate —
+ * or by a mod `purgeListing` of the orphan draft. A second developer can then claim it, and a slug-only join prints THEIR
+ * icon, cover and play count on the first developer's row, under the first developer's
+ * name.
+ *
+ * The off-site queue has no equivalent hole: its rows carry their own `appListingId`, so it
+ * reads the relation rather than re-resolving a name.
+ */
+function listingBelongsToRequest(listing: JoinedListing, req: ListingJoinSubject): boolean {
+  // An on-site code request's listing is always `kind: 'onsite'`, and the positive test
+  // fails CLOSED for a kind added later.
+  if (listing.kind !== 'onsite') return false;
+  // 🔴 ONLY WHEN **BOTH** SIDES CARRY A BLOCK ID, and an earlier revision keyed on the
+  // REQUEST's alone — which silently blanked the app's own listing in two ordinary
+  // sequences, because the two columns are stamped by different writes at different times:
+  //   · reject → re-submit → approve. `rejectRequest` deliberately keeps the draft listing,
+  //     and the approve stamps `appBlockId` onto the APPROVED request row and the listing —
+  //     never the earlier rejected one. So the rejected row has none while the listing has
+  //     one, and the Rejected tab lost the app's media under its own developer's name.
+  //   · an approve whose draft→approved listing transition did not run (a still-scanning
+  //     asset is the designed case, left `draft` for re-review). Request has the id,
+  //     listing does not — and that is the moment the moderator most needs to see the media.
+  // Disagreeing ids lose outright, so a keyed listing is never adopted by a keyed request
+  // for another app.
+  //
+  // ⚠️ THAT IS NOT THE SAME AS "a listing keyed to a different app is never adopted". In
+  // the ASYMMETRIC case — request unkeyed, listing keyed — this falls through to the owner
+  // test and WILL adopt a listing whose `appBlockId` is another app's, if the owner matches.
+  // What makes that unreachable is UPSTREAM, not here: `submitVersion` stamps
+  // `appBlockId: existingApp?.id ?? null` from `appBlock.findFirst({ blockId: slug })`, so a
+  // request is unkeyed only while NO `AppBlock` holds its slug — and a keyed on-site listing
+  // implies one does (`app-listing-mapper` sets `slug: ab.blockId`). 🔴 If a request can ever
+  // be minted unkeyed on a slug an `AppBlock` already holds, this fallback becomes the hole
+  // the function was written to close, and nothing in the predicate would notice.
+  if (listing.appBlockId != null && req.appBlockId != null) {
+    return listing.appBlockId === req.appBlockId;
+  }
+  // Otherwise the owner decides. A second developer's claimed listing carries THEIR userId,
+  // so it fails here; the app's own pre-approval draft carries the submitter's — the
+  // `appListing.create` in `submitVersion` sets `userId: submittedByUserId`.
+  //
+  // ⚠️ IT IS A FALLBACK, NOT THE PRIMARY TEST, because `AppListing.userId` is the APP OWNER
+  // (`app-listing-mapper` sets `ab.app.userId`) and a seated collaborator's
+  // `submittedByUserId` legitimately is not. Where BOTH sides carry an id that population is
+  // served by the comparison above; where neither does, an earlier UNKEYED request (rejected
+  // or withdrawn) whose listing has since been transferred to a new owner blanks the media.
+  // It fails CLOSED on a mod-only surface, and for an unkeyed request "my app, transferred"
+  // and "someone else's app on my released slug" are indistinguishable from the columns this
+  // join has.
+  return listing.userId === req.submittedBy?.id;
+}
+
+/**
+ * What approving this pending version does to the rating of its app's existing on-site listing
+ * ((3b-sync)), for the approve bar: the listing's rating now (`from`) and after the approve
+ * (`to`), from the same `resolveVersionListingRating` the approve writes with. `null` when the
+ * approve re-rates no listing this way (no app yet, no on-site listing keyed to it, or a request
+ * that is not pending). The app's rating is read as it is now, which is the previous version's
+ * declaration until the approve runs.
+ *
+ * Asked once per opened request, not in `listingFactsForRequests`: the floor reads the
+ * listing's media, which is a query per listing, and the queue pages must stay a fixed count.
+ */
+export async function previewVersionListingRating(
+  publishRequestId: string
+): Promise<{ listingId: string; from: string | null; to: string | null } | null> {
+  const { dbRead } = await import('~/server/db/client');
+  const request = await dbRead.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: { status: true, appBlockId: true, manifest: true },
+  });
+  if (!request || request.status !== 'pending' || !request.appBlockId) return null;
+  const listing = await dbRead.appListing.findFirst({
+    where: { appBlockId: request.appBlockId, kind: 'onsite' },
+    select: { id: true, contentRating: true },
+  });
+  const block = await dbRead.appBlock.findUnique({
+    where: { id: request.appBlockId },
+    select: { contentRating: true },
+  });
+  if (!listing || !block) return null;
+  const { resolveVersionListingRating } = await import(
+    '~/server/services/blocks/app-listing-assets.service'
+  );
+  const to = await resolveVersionListingRating(dbRead, {
+    appListingId: listing.id,
+    current: listing.contentRating,
+    earlierDeclared: [
+      block.contentRating,
+      ...(await approvedVersionRatings(dbRead, request.appBlockId)),
+    ],
+    nextDeclared: manifestRatingOrDefault(request.manifest),
+  });
+  return { listingId: listing.id, from: listing.contentRating, to };
+}
+
+/**
+ * The ratings an app's APPROVED versions declared, newest first — the "earlier" declarations
+ * `resolveVersionListingRating` tells an approve's rating from a moderator's raise by. Bounded:
+ * the newest 200 versions.
+ */
+async function approvedVersionRatings(
+  db: Prisma.TransactionClient,
+  appBlockId: string
+): Promise<string[]> {
+  const rows = await db.appBlockPublishRequest.findMany({
+    where: { appBlockId, status: 'approved' },
+    orderBy: [{ reviewedAt: 'desc' }, { id: 'desc' }],
+    take: 200,
+    select: { manifest: true },
+  });
+  return rows.map((r) => manifestRatingOrDefault(r.manifest));
+}
+
+export type ListingRatingResync = { listingId: string; from: string | null; to: string | null };
+
+/** Typed failure from {@link resyncListingRating}; `code` drives the tRPC mapping. */
+export class ListingRatingResyncError extends Error {
+  constructor(public code: 'NOT_FOUND' | 'CONFLICT', message: string) {
+    super(message);
+    this.name = 'ListingRatingResyncError';
+  }
+}
+
+/**
+ * The (3b-sync) rating an APPROVED app's approved on-site listing would get if its current
+ * version were approved now: `resolveVersionListingRating` with the current version's declared
+ * rating as the new one and every approved version's as the earlier ones. `null` when the app is
+ * not approved or has no approved on-site listing.
+ */
+async function resolveListingRatingResync(
+  db: Prisma.TransactionClient,
+  appBlockId: string
+): Promise<(ListingRatingResync & { slug: string }) | null> {
+  const block = await db.appBlock.findUnique({
+    where: { id: appBlockId },
+    select: { status: true, contentRating: true },
+  });
+  if (!block || block.status !== 'approved') return null;
+  const listing = await db.appListing.findFirst({
+    where: { appBlockId, kind: 'onsite', status: 'approved' },
+    select: { id: true, slug: true, contentRating: true },
+  });
+  if (!listing) return null;
+  const { resolveVersionListingRating } = await import(
+    '~/server/services/blocks/app-listing-assets.service'
+  );
+  const to = await resolveVersionListingRating(db, {
+    appListingId: listing.id,
+    current: listing.contentRating,
+    earlierDeclared: [block.contentRating, ...(await approvedVersionRatings(db, appBlockId))],
+    nextDeclared: block.contentRating,
+  });
+  return { listingId: listing.id, slug: listing.slug, from: listing.contentRating, to };
+}
+
+/** MOD: what {@link resyncListingRating} would do to this app's listing (read on the replica). */
+export async function previewListingRatingResync(
+  appBlockId: string
+): Promise<ListingRatingResync | null> {
+  const { dbRead } = await import('~/server/db/client');
+  const target = await resolveListingRatingResync(dbRead, appBlockId);
+  return target ? { listingId: target.listingId, from: target.from, to: target.to } : null;
+}
+
+/**
+ * MOD: re-run the subsequent-version rating sync for one approved app's on-site listing, without
+ * approving anything — for a listing approved before the sync existed. Same rule and helper as
+ * the approve ({@link resolveListingRatingResync}). The write is guarded on the rating it was
+ * computed from, so a rating that moved in between refuses (CONFLICT) instead of being
+ * overwritten. A change is recorded as a `rating-change` event by the acting moderator, and
+ * the catalog cache is busted.
+ */
+export async function resyncListingRating(args: {
+  appBlockId: string;
+  actorUserId: number;
+}): Promise<ListingRatingResync & { changed: boolean }> {
+  const { dbWrite } = await import('~/server/db/client');
+  const target = await resolveListingRatingResync(dbWrite, args.appBlockId);
+  if (!target)
+    throw new ListingRatingResyncError(
+      'NOT_FOUND',
+      'No approved app with an approved on-site listing for that id.'
+    );
+  const result = { listingId: target.listingId, from: target.from, to: target.to };
+  if (target.to === target.from) return { ...result, changed: false };
+  const written = await dbWrite.appListing.updateMany({
+    where: {
+      id: target.listingId,
+      appBlockId: args.appBlockId,
+      kind: 'onsite',
+      status: 'approved',
+      contentRating: target.from,
+    },
+    data: { contentRating: target.to },
+  });
+  if (written.count === 0)
+    throw new ListingRatingResyncError(
+      'CONFLICT',
+      'The listing changed while it was being re-rated. Check the preview again.'
+    );
+  await recordListingRatingChangeAfterCommit({
+    appListingId: target.listingId,
+    slug: target.slug,
+    before: target.from,
+    after: target.to,
+    actorUserId: args.actorUserId,
+  });
+  try {
+    const { bustAppListingCatalogCache } = await import(
+      '~/server/services/blocks/app-listing.service'
+    );
+    await bustAppListingCatalogCache();
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[resyncListingRating] catalog cache bust failed (listing=${target.listingId}); ` +
+        `the store grid self-corrects within CacheTTL.sm: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+    );
+  }
+  return { ...result, changed: true };
+}
+
+/** The rating a manifest declares; an app that declares none is approved as `g`. */
+function manifestRatingOrDefault(manifest: unknown): string {
+  const rating = (manifest as { contentRating?: unknown } | null)?.contentRating;
+  return typeof rating === 'string' ? rating : 'g';
+}
+
+/**
+ * The pre-approval draft listing a FIRST approve of `slug` transitions in place and rates
+ * from the request's manifest (`approveRequest`, 3b-transition). Owner-scoped: a draft
+ * another user holds on the same slug is never adopted.
+ */
+export function draftTransitionWhere(args: { slug: string; submittedByUserId: number }) {
+  return {
+    slug: args.slug,
+    kind: 'onsite',
+    appBlockId: null,
+    status: 'draft',
+    userId: args.submittedByUserId,
+  } satisfies Prisma.AppListingWhereInput;
+}
+
+/**
+ * The reset-to-pending listing an approve of `appBlockId` restores to `approved` and rates
+ * from the rating it already carries (`approveRequest`, 3b-reset) — only while no listing
+ * request of its own is pending, since that queue then owns the listing's review.
+ */
+export function resetRestoreWhere(appBlockId: string) {
+  return {
+    appBlockId,
+    kind: 'onsite',
+    status: 'pending',
+    publishRequests: { none: { status: 'pending' } },
+  } satisfies Prisma.AppListingWhereInput;
+}
+
+/**
+ * The listing an approve publishes, from the two candidates {@link draftTransitionWhere} and
+ * {@link resetRestoreWhere} find: the draft (its first go-live), else the mod-reset listing.
+ * `null` when the approve publishes no listing row. The one precedence rule every reader of
+ * "which listing goes live" uses, single or batched.
+ */
+export function pickPublishTarget<T>(
+  draft: T | null | undefined,
+  reset: T | null | undefined
+): { listing: T; firstGoLive: boolean } | null {
+  if (draft) return { listing: draft, firstGoLive: true };
+  if (reset) return { listing: reset, firstGoLive: false };
+  return null;
+}
+
+/**
+ * {@link pickPublishTarget} for one request, read on the PRIMARY with the caller's `select`.
+ * The reset listing is read only when there is no draft and the app already exists.
+ */
+async function resolvePublishTarget<T>(args: {
+  slug: string;
+  submittedByUserId: number;
+  appBlockId: string | null;
+  select: Prisma.AppListingSelect;
+}): Promise<{ listing: T; firstGoLive: boolean } | null> {
+  const { dbWrite } = await import('~/server/db/client');
+  const draft = (await dbWrite.appListing.findFirst({
+    where: draftTransitionWhere({ slug: args.slug, submittedByUserId: args.submittedByUserId }),
+    select: args.select,
+  })) as unknown as T | null;
+  const reset =
+    !draft && args.appBlockId
+      ? ((await dbWrite.appListing.findFirst({
+          where: resetRestoreWhere(args.appBlockId),
+          select: args.select,
+        })) as unknown as T | null)
+      : null;
+  return pickPublishTarget(draft, reset);
+}
+
+/**
+ * The store-listing facts a moderator queue shows beside a CODE request — lifetime plays,
+ * the listing's media, its id and whether approving re-rates it — for a whole page of
+ * requests.
+ *
+ * 🔴 RESOLVED BY `AppListing.slug`, NOT `appBlockId`, because that FK is NULL while an
+ * app's first request is pending and an id-keyed join would blank exactly the rows a
+ * moderator reviews most carefully. Slug resolution is then NARROWED by
+ * {@link listingBelongsToRequest} — read its note before loosening either.
+ *
+ * A revision SHADOW needs no guard of its own: `beginListingRevision` gives it a synthetic
+ * `rev-<ulid>` slug, so it can never match an app slug. The `revisionOfId: null` term is
+ * belt only.
+ *
+ * 🔴 A FIXED NUMBER OF QUERIES FOR THE WHOLE PAGE, never one per row: the slug join (one
+ * parent plus one per relation, since Prisma loads each separately) and one query each
+ * for the draft-transition and reset-restore lookups. Keyed on the REQUEST id rather than the
+ * slug: two decided requests can share a slug while disagreeing about which listing is
+ * theirs, so a slug-keyed result cannot hold both verdicts.
+ */
+async function listingFactsForRequests(
+  requests: ListingJoinSubject[]
+): Promise<(requestId: string) => RequestListingFacts> {
+  const { NO_LISTING_QUEUE_FACTS, listingQueueFacts } = await import('./app-listing.service');
+  const noListing: RequestListingFacts = {
+    ...NO_LISTING_QUEUE_FACTS,
+    appListingId: null,
+    approveRating: null,
+    approveFloorMissing: [],
+  };
+  const slugs = [...new Set(requests.map((r) => r.slug))];
+  if (slugs.length === 0) return () => noListing;
+  const { dbRead } = await import('~/server/db/client');
+  const rows = (await dbRead.appListing.findMany({
+    where: { slug: { in: slugs }, kind: 'onsite', revisionOfId: null },
+    select: {
+      id: true,
+      status: true,
+      contentRating: true,
+      slug: true,
+      kind: true,
+      appBlockId: true,
+      userId: true,
+      // `id` + `nsfwLevel` beside the url: the review holds an above-SFW image behind a
+      // click-to-reveal on civitai.com (moderator-only).
+      icon: { select: { id: true, url: true, nsfwLevel: true, type: true } },
+      cover: { select: { id: true, url: true, nsfwLevel: true, type: true } },
+      metric: { select: { openCount: true } },
+    },
+  })) as JoinedListing[];
+  // The page's civitai.red overrides, in one batched read (never throws: none on failure).
+  const { readListingRedMediaManyForRender } = await import('./listing-media-split.service');
+  const redById = await readListingRedMediaManyForRender(
+    dbRead,
+    rows.map((r) => r.id)
+  );
+
+  // Whether an approve re-rates a listing is answered with approveRequest's OWN `where`
+  // builders, so this warning and that write cannot disagree about which listing it is.
+  const draftWheres = requests.flatMap((r) =>
+    r.submittedBy
+      ? [draftTransitionWhere({ slug: r.slug, submittedByUserId: r.submittedBy.id })]
+      : []
+  );
+  const resetWheres = requests.flatMap((r) =>
+    r.appBlockId ? [resetRestoreWhere(r.appBlockId)] : []
+  );
+  const [drafts, resets] = await Promise.all([
+    draftWheres.length
+      ? dbRead.appListing.findMany({
+          where: { OR: draftWheres },
+          select: { id: true, slug: true, userId: true, iconId: true, coverId: true },
+        })
+      : [],
+    resetWheres.length
+      ? dbRead.appListing.findMany({
+          where: { OR: resetWheres },
+          select: {
+            id: true,
+            appBlockId: true,
+            contentRating: true,
+            iconId: true,
+            coverId: true,
+          },
+        })
+      : [],
+  ]);
+  type FloorCols = { iconId?: number | null; coverId?: number | null };
+  type Candidate = { id: string; contentRating?: string | null } & FloorCols;
+  // The listing approving `req` publishes, by `approveRequest`'s own precedence.
+  const publishedBy = (req: ListingJoinSubject) => {
+    const draft = (drafts as ({ slug: string; userId: number } & Candidate)[]).find(
+      (d) => d.slug === req.slug && d.userId === req.submittedBy?.id
+    );
+    const reset = (resets as ({ appBlockId: string | null } & Candidate)[]).find(
+      (l) => req.appBlockId != null && l.appBlockId === req.appBlockId
+    );
+    const target = pickPublishTarget<Candidate>(draft, reset);
+    if (!target) return null;
+    // Both are rated from the request's manifest: a draft by (3b-transition), a reset
+    // listing by (3b-sync), which writes it before (3b-reset) floors it again at the media.
+    const declared = manifestRatingOrDefault(req.manifest);
+    return { ...target, declared };
+  };
+  const approveRatingFor = (req: ListingJoinSubject): RequestListingFacts['approveRating'] => {
+    const target = publishedBy(req);
+    return target ? { listingId: target.listing.id, declared: target.declared } : null;
+  };
+  const approveFloorMissingFor = (req: ListingJoinSubject): FloorAsset[] => {
+    const target = publishedBy(req);
+    // Only a draft's first go-live is gated (see `listing-publish-floor.ts`).
+    if (!target || !target.firstGoLive) return [];
+    const floor = checkListingMeetsFloor({
+      iconId: target.listing.iconId,
+      coverId: target.listing.coverId,
+    });
+    return floor.ok ? [] : floor.missing;
+  };
+
+  const bySlug = new Map(rows.map((r) => [r.slug, r]));
+  const out = new Map<string, RequestListingFacts>();
+  for (const req of requests) {
+    const listing = bySlug.get(req.slug);
+    const belongs = listing && listingBelongsToRequest(listing, req);
+    out.set(req.id, {
+      ...(belongs ? listingQueueFacts(listing, redById.get(listing.id)) : NO_LISTING_QUEUE_FACTS),
+      appListingId: belongs ? listing.id : null,
+      approveRating: approveRatingFor(req),
+      approveFloorMissing: approveFloorMissingFor(req),
+    });
+  }
+  return (requestId: string) => out.get(requestId) ?? noListing;
+}
+
+/**
+ * The compact agentic-review summary for a PAGE of requests, for the queue's AI chip — the
+ * latest report per request, reduced IN SQL to its finding severities and scope-trace counts.
+ *
+ * 🔴 ONE QUERY FOR THE WHOLE PAGE, AND NONE OF THE REPORT BODIES. The report's JSON columns
+ * hold the agent's full findings (tens of KB per row); the queue polls every 15 s, so selecting
+ * them for 50 rows to count severities would ship megabytes per tick. `jsonb` is reduced to the
+ * handful of fields `agentReviewDisplay` reads, and every path tolerates a malformed body (an
+ * `{ error }` section, a non-array `findings`), since these columns hold untrusted model output.
+ *
+ * FAIL-SOFT: a failed read returns an empty map, and the rows then carry no summary, which the
+ * queue renders as "AI: not run". A broken chip must never take the queue down with it.
+ */
+async function agentReviewSummariesForRequests(
+  ids: string[]
+): Promise<Map<string, AgentReviewSummary>> {
+  const out = new Map<string, AgentReviewSummary>();
+  if (ids.length === 0) return out;
+  try {
+    const { dbRead } = await import('~/server/db/client');
+    const rows = (await dbRead.$queryRaw`
+      SELECT DISTINCT ON (r.publish_request_id)
+        r.publish_request_id AS "publishRequestId",
+        r.status AS "status",
+        ARRAY(
+          SELECT lower(f->>'severity')
+          FROM jsonb_array_elements(
+            (CASE WHEN jsonb_typeof(r.code_review->'findings') = 'array'
+                  THEN r.code_review->'findings' ELSE '[]'::jsonb END)
+            || (CASE WHEN jsonb_typeof(r.security_audit->'findings') = 'array'
+                  THEN r.security_audit->'findings' ELSE '[]'::jsonb END)
+          ) AS f
+          WHERE jsonb_typeof(f) = 'object'
+        ) AS "severities",
+        (CASE WHEN jsonb_typeof(r.scope_verdicts->'overBroad') = 'array'
+              THEN jsonb_array_length(r.scope_verdicts->'overBroad') ELSE 0 END)::int AS "overBroad",
+        (CASE WHEN jsonb_typeof(r.scope_verdicts->'underDeclared') = 'array'
+              THEN jsonb_array_length(r.scope_verdicts->'underDeclared') ELSE 0 END)::int AS "underDeclared",
+        (SELECT count(*)::int
+           FROM jsonb_array_elements(
+             CASE WHEN jsonb_typeof(r.scope_verdicts->'scopes') = 'array'
+                  THEN r.scope_verdicts->'scopes' ELSE '[]'::jsonb END
+           ) AS sv
+          WHERE jsonb_typeof(sv) = 'object'
+            AND lower(sv->>'justificationAccurate') = 'no') AS "inaccurate",
+        -- Every analysis produced a result: an object slot with no non-null error key.
+        (jsonb_typeof(r.code_review) = 'object'
+          AND jsonb_typeof(r.security_audit) = 'object'
+          AND jsonb_typeof(r.scope_verdicts) = 'object'
+          AND coalesce(jsonb_typeof(r.code_review->'error'), 'null') = 'null'
+          AND coalesce(jsonb_typeof(r.security_audit->'error'), 'null') = 'null'
+          AND coalesce(jsonb_typeof(r.scope_verdicts->'error'), 'null') = 'null') AS "sectionsOk",
+        (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
+              THEN r.security_audit->'impersonationCheck'->>'status' END) AS "impersonationCheck",
+        (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
+              THEN r.security_audit->'impersonationCheck'->>'fingerprint' END) AS "impersonationFingerprint"
+      FROM app_review_agent_reports r
+      WHERE r.publish_request_id = ANY(${ids}::text[])
+      ORDER BY r.publish_request_id, r.started_at DESC
+    `) as Array<AgentReviewQueueRow & { publishRequestId: string }>;
+    // A finding with no severity becomes `unrated` here (not dropped), so it still flags.
+    for (const r of rows) out.set(r.publishRequestId, agentReviewSummaryFromQueueRow(r));
+  } catch (err) {
+    console.error(
+      `[agentReviewSummariesForRequests] summary read failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+  return out;
+}
+
+/**
+ * The impersonation fingerprint of each request's store listing AS IT IS NOW — the same listing,
+ * found the same way, as the check reads (`gatherImpersonationInputs`: the app's on-site listing
+ * by slug; one keyed to another app does not count). One query for the page. FAIL-SOFT to an
+ * empty map: every check then reads stale, which only keeps rows out of the fast lane.
+ */
+async function liveListingFingerprints(
+  db: { appListing: { findMany(args: unknown): Promise<unknown> } },
+  requests: Array<{ id: string; slug: string; appBlockId: string | null }>
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (requests.length === 0) return out;
+  try {
+    const { impersonationFingerprint } = await import('./app-impersonation.logic');
+    const listings = (await db.appListing.findMany({
+      where: {
+        slug: { in: [...new Set(requests.map((r) => r.slug))] },
+        kind: 'onsite',
+        revisionOfId: null,
+      },
+      select: {
+        slug: true,
+        name: true,
+        tagline: true,
+        description: true,
+        iconId: true,
+        coverId: true,
+        appBlockId: true,
+      },
+    })) as Array<{
+      slug: string;
+      name: string;
+      tagline: string | null;
+      description: string | null;
+      iconId: number | null;
+      coverId: number | null;
+      appBlockId: string | null;
+    }>;
+    const bySlug = new Map(listings.map((l) => [l.slug, l]));
+    for (const r of requests) {
+      const l = bySlug.get(r.slug);
+      if (!l || (l.appBlockId && r.appBlockId && l.appBlockId !== r.appBlockId)) continue;
+      out.set(r.id, impersonationFingerprint(l));
+    }
+  } catch (err) {
+    console.error(
+      `[liveListingFingerprints] read failed: ${
+        err instanceof Error ? err.message || err.name : String(err)
+      }`
+    );
+  }
+  return out;
+}
+
+/** The review boot check's CURRENT rollout mode (off on any read error). */
+async function currentBootCheckMode(): Promise<ReviewBootCheckMode> {
+  try {
+    const { readReviewBootCheckMode } = await import('./review-boot-check.service');
+    return await readReviewBootCheckMode();
+  } catch {
+    return 'off';
+  }
+}
+
+/**
+ * The `where` for the on-site PENDING queue — shared by the list and its count. 🔴 THE BUILD GATE:
+ * only requests a moderator can act on (`MODERATOR_VISIBLE_PENDING_WHERE`, the query spelling of
+ * `reviewBuildGateOf`): a request whose build is still being checked, or whose own build failed,
+ * is not in it and is never counted.
+ */
+const PENDING_REQUEST_WHERE = { status: 'pending', ...MODERATOR_VISIBLE_PENDING_WHERE };
+
+/** The rest of the pending requests: the queue's deliberate "still checking or failed" view. */
+const UNVERIFIED_PENDING_REQUEST_WHERE = { status: 'pending', ...MODERATOR_HIDDEN_PENDING_WHERE };
+
+/** Which part of the pending requests a queue read lists. */
+export type PendingQueueView = 'reviewable' | 'unverified';
+
+/** How many on-site publish requests are waiting for review (the Pending tab's badge). */
+export async function countPendingRequests(view: PendingQueueView = 'reviewable'): Promise<number> {
+  const { dbRead } = await import('~/server/db/client');
+  return dbRead.appBlockPublishRequest.count({
+    where: view === 'unverified' ? UNVERIFIED_PENDING_REQUEST_WHERE : PENDING_REQUEST_WHERE,
+  });
 }
 
 /**
@@ -1995,14 +3780,29 @@ export async function recordPendingFromPush(args: {
  * oldest first (FIFO). Includes the submitter's basic profile so the
  * review UI doesn't round-trip per row.
  */
-export async function listPendingRequests(opts: ListPendingRequestsOptions = {}) {
+export async function listPendingRequests(
+  opts: ListPendingRequestsOptions & {
+    /**
+     * Attach each row's agentic-review summary (`agentReview`). The router passes the
+     * viewer's `app-blocks-agentic-review` flag here, so a reviewer without the agentic
+     * surface never receives the field and the queue shows no AI chip for them.
+     */
+    includeAgentReview?: boolean;
+    /**
+     * `reviewable` (the default): what a moderator can act on. `unverified`: the requests the
+     * build gate keeps out of it (still being checked, or the app's own build failed), for a
+     * moderator who looks for one deliberately. Approve stays refused for those.
+     */
+    view?: PendingQueueView;
+  } = {}
+) {
   const [{ dbRead }, { reviewRepoUrl, repoCommitUrl }] = await Promise.all([
     import('~/server/db/client'),
     import('./forgejo.service'),
   ]);
   const limit = Math.min(opts.limit ?? 25, 100);
   const rows = await dbRead.appBlockPublishRequest.findMany({
-    where: { status: 'pending' },
+    where: opts.view === 'unverified' ? UNVERIFIED_PENDING_REQUEST_WHERE : PENDING_REQUEST_WHERE,
     orderBy: { submittedAt: 'asc' },
     take: limit + 1,
     ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
@@ -2018,30 +3818,109 @@ export async function listPendingRequests(opts: ListPendingRequestsOptions = {})
       fileSummary: true,
       manifestDiffSummary: true,
       forgejoCommitSha: true,
-      submittedBy: { select: { id: true, username: true, image: true } },
+      // The client's provenance CLAIM, shown beside the checked Actions run as "claimed".
+      sourceCommit: true,
+      sourceDirty: true,
+      // The review preview lifecycle (`preview-*`) — projected to `previewState` below and
+      // NOT spread as `deployState`, which the queue reads as the APPROVED-row deploy shape.
+      // `deployDetail` is read ONLY for the preview's build-start time (the expiry rule) and
+      // never returned: on a pending row it is the preview detail, which carries no log, but
+      // nothing here needs the rest of it.
+      deployState: true,
+      deployDetail: true,
+      deployUpdatedAt: true,
+      submittedBy: { select: reviewUserChipSelect },
     },
   });
   const hasNext = rows.length > limit;
   const items = hasNext ? rows.slice(0, limit) : rows;
+  const { getOpenHoldCountsBySlug } = await import('./publish-request-holds.service');
+  const { readActionsRunSourcesForRender } = await import('./actions-run-source.service');
+  const [listingFacts, agentSummaries, liveFingerprints, holdCounts, actionsRuns] =
+    await Promise.all([
+      listingFactsForRequests(items as ListingJoinSubject[]),
+      opts.includeAgentReview
+        ? agentReviewSummariesForRequests(items.map((r) => r.id))
+        : Promise.resolve(null),
+      opts.includeAgentReview ? liveListingFingerprints(dbRead, items) : Promise.resolve(null),
+      getOpenHoldCountsBySlug(
+        dbRead,
+        items.map((r) => r.slug)
+      ),
+      readActionsRunSourcesForRender(
+        dbRead,
+        items.map((r) => r.id)
+      ),
+    ]);
+  // The impersonation check is STALE when the listing changed after it ran (a new app's draft
+  // or pending listing is edited in place); a stale check never fast-lanes the row.
+  const withStaleness = (id: string) => {
+    const summary = agentSummaries?.get(id) ?? null;
+    if (!summary) return null;
+    return {
+      ...summary,
+      impersonationStale: isImpersonationCheckStale(
+        summary.impersonationFingerprint,
+        liveFingerprints?.get(id) ?? null
+      ),
+    };
+  };
+  const now = Date.now();
+  const bootCheckMode = await currentBootCheckMode();
   return {
-    items: items.map((r: (typeof rows)[number]) => ({
-      ...r,
-      // BigInt isn't JSON-serializable through tRPC's default transformer;
-      // surface as a string. UI can format with Intl.NumberFormat.
-      bundleSizeBytes: r.bundleSizeBytes.toString(),
-      // Deep-link into the per-slug Forgejo review repo so mods can
-      // browse the actual code from the review modal.
-      reviewRepoUrl: reviewRepoUrl(r.slug),
-      // PUSH-ORIGINATED requests have no review-org snapshot — link mods to the
-      // CANONICAL repo at the exact pushed sha instead, so they can review the
-      // real code rather than approve blind. Push rows are marked by empty
-      // bundle pointers (recordPendingFromPush writes bundleKey='' AND
-      // bundleSha256=''); bundleSha256 is already in this payload + NOT NULL, so
-      // it's the discriminator here (the fetch paths key off the equivalent
-      // bundleKey since they need the S3 path).
-      pushCommitUrl:
-        !r.bundleSha256 && r.forgejoCommitSha ? repoCommitUrl(r.slug, r.forgejoCommitSha) : null,
-    })),
+    items: items.map(
+      ({
+        deployState,
+        deployDetail,
+        deployUpdatedAt,
+        sourceCommit,
+        sourceDirty,
+        ...r
+      }: (typeof rows)[number]) => ({
+        ...r,
+        ...listingFacts(r.id),
+        sourceProvenance: reviewSourceProvenance(
+          { sourceCommit, sourceDirty },
+          actionsRuns.get(r.id)
+        ),
+        // null: the holds could not be read (shown as unknown, never as clean).
+        openHoldCount: holdCounts ? holdCounts.get(r.slug) ?? 0 : null,
+        // The SAME reported state `getReviewStatus` gives the review page (one rule, including
+        // #8240's expiry from the build's start), so the queue chip and the page agree.
+        previewState: reportedReviewPreviewState(deployState, deployDetail, deployUpdatedAt, now),
+        // THE BUILD GATE, from the one rule (`reviewBuildGateOf`): Approve is offered only when
+        // `verified`, and the server refuses it otherwise.
+        buildGate: reviewBuildGateOfRow({ deployState, deployDetail }),
+        // The review boot check's result + mode (never the rest of the detail), for the action
+        // bar's notices and the fast lane. Approve itself is refused by the build gate (an enforced
+        // failure is `preview-build-failed`), or by a boot-check hold or recorded failure left
+        // from before that (`checkReviewGatesBeforeApprove`).
+        previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
+        // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
+        previewBootCheckUnverified: bootCheckNotVerified(
+          bootCheckMode,
+          reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail))
+        ),
+        // Absent (not null) when the viewer has no agentic surface: the chip is hidden, not
+        // "not run". `null` = the surface is on and this request has no report.
+        ...(agentSummaries ? { agentReview: withStaleness(r.id) } : {}),
+        // BigInt isn't JSON-serializable through tRPC's default transformer;
+        // surface as a string. UI can format with Intl.NumberFormat.
+        bundleSizeBytes: r.bundleSizeBytes.toString(),
+        // Deep-link into the per-slug Forgejo review repo so mods can
+        // browse the actual code from the review modal.
+        reviewRepoUrl: reviewRepoUrl(r.slug),
+        // PUSH-ORIGINATED requests have no review-org snapshot — link mods to the
+        // CANONICAL repo at the exact pushed sha instead, so they can review the
+        // real code rather than approve blind. Push rows are marked by empty
+        // bundle pointers (recordPendingFromPush writes bundleKey='' AND
+        // bundleSha256=''); bundleSha256 is already in this payload + NOT NULL, so
+        // it's the discriminator here (the fetch paths key off the equivalent
+        // bundleKey since they need the S3 path).
+        pushCommitUrl:
+          !r.bundleSha256 && r.forgejoCommitSha ? repoCommitUrl(r.slug, r.forgejoCommitSha) : null,
+      })
+    ),
     nextCursor: hasNext ? items[items.length - 1].id : null,
   };
 }
@@ -2079,20 +3958,34 @@ export async function listApprovedRequests(opts: ListPendingRequestsOptions = {}
       forgejoCommitSha: true,
       // Build/deploy lifecycle — additive. The Approved tab is where a moderator
       // sees that an approved app never actually built (deployState null =
-      // STRANDED) and can re-trigger it; without these three the queue shows a
+      // STRANDED) and can re-trigger it; without these two the queue shows a
       // uniformly-healthy list of approvals regardless of what actually shipped.
+      //
+      // 🔴 `deployDetail` IS NOT SELECTED. It carries the tenant-influenced build-log
+      // excerpt, which only the app's own team may see (the listing's History tab).
+      // Moderators get the structured state above, never the excerpt, and leaving it
+      // out of the query keeps it out of the payload too.
       deployState: true,
-      deployDetail: true,
       deployUpdatedAt: true,
-      submittedBy: { select: { id: true, username: true, image: true } },
-      reviewedBy: { select: { id: true, username: true, image: true } },
+      submittedBy: { select: reviewUserChipSelect },
+      reviewedBy: { select: reviewUserChipSelect },
     },
   });
   const hasNext = rows.length > limit;
   const items = hasNext ? rows.slice(0, limit) : rows;
+  const listingFacts = await listingFactsForRequests(items as ListingJoinSubject[]);
+  const buildSignals = await failedBuildSignals(
+    items
+      .filter((r: (typeof rows)[number]) => r.deployState === 'failed')
+      .map((r: (typeof rows)[number]) => ({ id: r.id, deployUpdatedAt: r.deployUpdatedAt }))
+  );
   return {
     items: items.map((r: (typeof rows)[number]) => ({
       ...r,
+      ...listingFacts(r.id),
+      // The latest build attempt's failed step + class, on failed rows: structured values
+      // the server derived, the moderator-safe counterpart of the excerpt not selected above.
+      buildSignals: buildSignals.get(r.id) ?? null,
       bundleSizeBytes: r.bundleSizeBytes.toString(),
       reviewRepoUrl: reviewRepoUrl(r.slug),
       // Push rows have empty bundle pointers; bundleSha256 (selected, NOT NULL)
@@ -2135,15 +4028,17 @@ export async function listRejectedRequests(opts: ListPendingRequestsOptions = {}
       fileSummary: true,
       manifestDiffSummary: true,
       forgejoCommitSha: true,
-      submittedBy: { select: { id: true, username: true, image: true } },
-      reviewedBy: { select: { id: true, username: true, image: true } },
+      submittedBy: { select: reviewUserChipSelect },
+      reviewedBy: { select: reviewUserChipSelect },
     },
   });
   const hasNext = rows.length > limit;
   const items = hasNext ? rows.slice(0, limit) : rows;
+  const listingFacts = await listingFactsForRequests(items as ListingJoinSubject[]);
   return {
     items: items.map((r: (typeof rows)[number]) => ({
       ...r,
+      ...listingFacts(r.id),
       bundleSizeBytes: r.bundleSizeBytes.toString(),
       reviewRepoUrl: reviewRepoUrl(r.slug),
       // Push rows have empty bundle pointers; bundleSha256 (selected, NOT NULL)
@@ -2155,10 +4050,87 @@ export async function listRejectedRequests(opts: ListPendingRequestsOptions = {}
   };
 }
 
+/** How many history entries `listVersionHistory` returns. Bounded because an app that has
+ *  been iterated on for months has an unbounded request stream and this is a modal. */
+export const VERSION_HISTORY_LIMIT = 50;
+
+/**
+ * MOD-ONLY: every publish request for ONE app, newest-first.
+ *
+ * 🔴 `slug`-KEYED, AND THIS IS WHERE THAT RATIONALE LIVES. `appBlockId` is NULL while a
+ * first request is pending (`schema.prisma` says so at the field), so an id-keyed read
+ * returns nothing for exactly the app a moderator is reviewing for the first time. The
+ * slug carries identity across that lifecycle; `app_block_publish_requests_slug_idx` serves
+ * the equality, and the `submittedAt` sort is unindexed but bounded by submissions-per-app.
+ *
+ * The CURRENT request is included rather than excluded, so the modal reads as a full
+ * history rather than a gap; which entry is current is decided at render, because this read
+ * is not told which row the moderator opened.
+ *
+ * 🔴 `deployDetail` IS NOT PROJECTED — tenant-influenced build-log bytes no moderator
+ * surface renders (`ReviewRowDeploy` in `~/components/Apps/unifiedReviewRow`).
+ *
+ * 🔴 AND IT IS A SEPARATE PROC RATHER THAN A WIDENING OF `appListings.listingHistory`.
+ * That read authorizes through `resolveListingAccess` (owner ∪ accepted seat) and is keyed
+ * on an `appListingId` the publish-request row does not carry at all — so admitting
+ * moderators there would hand a mod audience to the author path to serve a surface that
+ * needs neither its scoping nor its key.
+ */
+export async function listVersionHistory(opts: { slug: string }) {
+  const { dbRead } = await import('~/server/db/client');
+  const rows = await dbRead.appBlockPublishRequest.findMany({
+    where: { slug: opts.slug },
+    orderBy: { submittedAt: 'desc' },
+    take: VERSION_HISTORY_LIMIT + 1,
+    select: {
+      id: true,
+      version: true,
+      status: true,
+      submittedAt: true,
+      reviewedAt: true,
+      rejectionReason: true,
+      deployState: true,
+      submittedBy: { select: reviewUserChipSelect },
+      reviewedBy: { select: reviewUserChipSelect },
+    },
+  });
+  const truncated = rows.length > VERSION_HISTORY_LIMIT;
+  return { items: truncated ? rows.slice(0, VERSION_HISTORY_LIMIT) : rows, truncated };
+}
+
+/** Approve refused: the version's review build has not passed (the build gate). */
+export class ReviewBuildNotVerifiedError extends Error {
+  readonly gate: ReviewBuildGate;
+  constructor(gate: ReviewBuildGate) {
+    super(reviewBuildApproveRefusal(gate));
+    this.name = 'ReviewBuildNotVerifiedError';
+    this.gate = gate;
+  }
+}
+
+/**
+ * Throw {@link ReviewBuildNotVerifiedError} unless the pending request's review build passed.
+ * The approve-side half of the build gate, exported so its refusal is tested on its own.
+ */
+export function assertReviewBuildVerified(request: {
+  deployState: string | null | undefined;
+  deployDetail: string | null | undefined;
+}): void {
+  if (!isReviewBuildVerified(request)) {
+    throw new ReviewBuildNotVerifiedError(reviewBuildGateOfRow(request));
+  }
+}
+
 export type ApproveRequestParams = {
   publishRequestId: string;
   reviewerUserId: number;
   approvalNotes?: string;
+  /** The moderator's media-split decision for the listing this approve publishes; omitted means `rate-mature`. */
+  mediaSplit?: ListingMediaSplitDecision | null;
+  /** Required to approve while the app has open review holds; recorded on each hold. */
+  holdOverrideReason?: string | null;
+  /** The open holds the moderator was shown; an open hold not in this list refuses. */
+  holdOverrideIds?: number[] | null;
 };
 
 export type ApproveRequestResult = {
@@ -2166,6 +4138,12 @@ export type ApproveRequestResult = {
   appBlockId: string;
   forgejoCommitSha: string;
   isFirstVersion: boolean;
+  /** Holds placed after the approve claim expired. When set, the block was re-suspended and
+   * nothing after the final writes ran: no build, no deploy, no approval notice. */
+  lateHoldIds?: number[];
+  /** Set when the live takedown for a late hold left the app serving: the shared static server's
+   * readiness-probe app is never taken down. */
+  liveNote?: string;
 };
 
 /**
@@ -2191,6 +4169,28 @@ export type ApproveRequestResult = {
  * adds a compensation transaction.
  */
 export async function approveRequest(params: ApproveRequestParams): Promise<ApproveRequestResult> {
+  const held: { claim?: ApproveClaim } = {};
+  try {
+    return await approveRequestUnderClaim(params, held);
+  } finally {
+    const { claim } = held;
+    if (claim) {
+      const [{ dbWrite }, { releaseApproveClaim }] = await Promise.all([
+        import('~/server/db/client'),
+        import('./publish-request-holds.service'),
+      ]);
+      await releaseApproveClaim(dbWrite, claim).catch((err) =>
+        // eslint-disable-next-line no-console
+        console.error('[approveRequest] approve claim release failed; it expires on its own', err)
+      );
+    }
+  }
+}
+
+async function approveRequestUnderClaim(
+  params: ApproveRequestParams,
+  held: { claim?: ApproveClaim }
+): Promise<ApproveRequestResult> {
   const [{ dbRead, dbWrite }, { newUlid }, { env }] = await Promise.all([
     import('~/server/db/client'),
     import('~/server/utils/app-block-ids'),
@@ -2216,19 +4216,84 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       // Push-originated requests (git-push webhook) carry an empty bundleKey
       // and this real sha — approve reconstructs the bundle from Forgejo at it.
       forgejoCommitSha: true,
+      // The submitting client's source claim, carried into the approve commit's trailers.
+      sourceCommit: true,
+      sourceDirty: true,
       submittedByUserId: true,
       appBlockId: true,
+      // The reviewed file list, which the permission-hook pin below cross-checks with the bytes.
+      fileSummary: true,
       // MOD REVIEW SANDBOX (#2831) — read the current deploy_state so we can tell
       // (synchronously, before this approve flips it to a production value) whether
       // a review preview was ever started for this request. Only then do we fire
       // the teardown at the end. (deploy_state is null for the common no-preview
       // case, so teardown — and its k8s calls — are skipped entirely.)
       deployState: true,
+      // The preview's detail (its sha and serving mode) for that teardown, read here because
+      // markRequestDeployState below clears it before the teardown runs.
+      deployDetail: true,
     },
   });
   if (!request) throw new Error(`publish request ${params.publishRequestId} not found`);
   if (request.status !== 'pending') {
     throw new Error(`cannot approve a request in status ${request.status}`);
+  }
+  // 🔴 THE BUILD GATE. A version is approvable only once a review build of it has PASSED
+  // (`~/shared/constants/app-review-build-gate`): every approve path (the review page, Approve &
+  // next, the queue, any API caller) comes through here, so this is the one place it is enforced.
+  // Before any other check or write, so a refused approve changes nothing.
+  assertReviewBuildVerified(request);
+  // 🔴 THE STORAGE SDK FLOOR, again on the bytes this approve ships: a request queued before the
+  // submit check existed, or through the git-push path (which never runs it), may still install an
+  // `@civitai/sdk` that cannot parse a document reply. Reads the bundle only for a storage app.
+  // See `storage-sdk-floor.ts`.
+  await (
+    await import('./storage-sdk-floor')
+  ).assertStorageSdkFloor(request.manifest, () => readRequestBundle(request));
+  // 🔴 SHARED-CONTENT HTML SINK CHECK (GATE-2 in `shared-content-safety.ts` rests on it): run
+  // again on the bytes this approve ships, BEFORE the hold check. A finding whose hold the submit
+  // did not place gets it now, and the hold check below refuses it as placed after the review
+  // loaded; a check that cannot run refuses here. A no-op, reading nothing, for an app that
+  // declares no shared storage. See `shared-html-sink-check.service.ts`.
+  if ((await import('./shared-html-sink-check')).appRendersSharedContent(request.manifest)) {
+    const { assertSharedHtmlSinksHeldAtApprove } = await import('./shared-html-sink-check.service');
+    await assertSharedHtmlSinksHeldAtApprove(dbWrite, {
+      publishRequestId: request.id,
+      manifest: request.manifest,
+      readSourceFiles: async () => readBundleSourceFiles(await readRequestBundle(request)),
+    });
+  }
+  // The app's review holds: read from the primary, and again under the app lock by claimApprove.
+  // An enforced review boot check that fails now is refused by the build gate above (it makes the
+  // request `preview-build-failed`); a boot-check hold (`BOOT_CHECK_HOLD_LABEL`) or a recorded
+  // failure left from before that is refused here.
+  const { checkReviewGatesBeforeApprove, claimApprove } = await import(
+    './publish-request-holds.service'
+  );
+  const holdDecision = {
+    slug: request.slug,
+    overrideReason: params.holdOverrideReason,
+    shownHoldIds: params.holdOverrideIds,
+  };
+  const { bootCheckOverridden } = await checkReviewGatesBeforeApprove(dbWrite, {
+    ...holdDecision,
+    publishRequestId: request.id,
+  });
+  if (bootCheckOverridden) {
+    // The audit record of approving past a recorded boot-check failure (a hold override is
+    // recorded on the hold itself; this one may have no hold to record it on).
+    // Called through the module (not destructured), so the Axiom-field scan reads it as a call.
+    (await import('~/server/logging/client')).logToAxiom(
+      {
+        name: 'app-blocks.review.boot-check-override',
+        type: 'info',
+        publishRequestId: request.id,
+        slug: request.slug,
+        reviewerUserId: params.reviewerUserId,
+        overrideReason: params.holdOverrideReason ?? null,
+      },
+      'webhooks'
+    );
   }
   // Captured BEFORE markRequestDeployState below flips deploy_state to a
   // production 'building' value — drives the end-of-flow review teardown.
@@ -2243,8 +4308,7 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // `approvedScopes = []` ⟹ its dev token is read-only + cannot spend. Writing
   // `approvedScopes` anywhere OUTSIDE this approval flow would break that safety.
   const manifestScopes = Array.isArray(manifest.scopes) ? (manifest.scopes as string[]) : [];
-  const manifestContentRating =
-    typeof manifest.contentRating === 'string' ? manifest.contentRating : 'g';
+  const manifestContentRating = manifestRatingOrDefault(manifest);
   const manifestRenderMode =
     typeof manifest.renderMode === 'string' ? manifest.renderMode : 'iframe';
   // W13 category-on-approve: the OPTIONAL marketplace `category` the manifest
@@ -2268,13 +4332,33 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
     where: { blockId: request.slug },
     select: {
       id: true,
+      currentVersionSha: true,
       appId: true,
       repoUrl: true,
       trustTier: true,
-      app: { select: { allowedScopes: true, allowedOrigins: true } },
+      status: true,
+      app: { select: { allowedScopes: true, allowedOrigins: true, userId: true } },
     },
   });
+  // A remix app is edited only at /moderator/remix-apps. The update below re-checks status, so no lock.
+  if (existingAppBlock && REMIX_STATUSES.includes(existingAppBlock.status))
+    throw new Error(`Cannot approve: ${request.slug} is a remix app.`);
   const isFirstVersion = !existingAppBlock;
+
+  // A request filed before the owner accepted must not go live.
+  // A first version has no app yet, so its submitter is the owner.
+  // The app's owner NOW, which an on-behalf request's owner notification also goes to.
+  const currentOwnerUserId = existingAppBlock
+    ? await resolveAppTermsOwner(existingAppBlock.id, existingAppBlock.app?.userId)
+    : undefined;
+  const termsOwnerUserId = currentOwnerUserId ?? request.submittedByUserId;
+  {
+    const { hasAcceptedAppDeveloperTerms } = await import('./app-developer-terms.service');
+    if (!(await hasAcceptedAppDeveloperTerms(termsOwnerUserId)))
+      throw new AppDeveloperTermsNotAcceptedError(
+        appOwnerTermsRefusalMessage((await import('~/server/utils/url-helpers')).getBaseUrl())
+      );
+  }
 
   // SECURITY: trust tier is moderator-controlled, NOT publisher-declared.
   // A manifest must never be able to self-escalate to `internal`/`verified`
@@ -2296,6 +4380,7 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // makes the value the validator (below), the app_blocks.manifest write, and
   // the committed block.manifest.json (step 5) all see consistent.
   stampCanonicalIframeSrc(manifest, request.slug, env.APPS_DOMAIN);
+  trimManifestStringFields(manifest);
 
   // H-4 fix — run the same BlockManifestValidator the git-push webhook
   // runs, BEFORE any DB writes or the Forgejo commit. Without this:
@@ -2318,32 +4403,15 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   const { BlockManifestValidator } = await import(
     '~/server/services/block-manifest-validator.service'
   );
-  // A1/A3/A4 fix: the OAuth ceiling for an app-block client is the bitmask
-  // DERIVED from the manifest's declared scopes (intersection with the
-  // OAuth-eligible bit set), NOT TokenScope.Full (33554431). Previously the
-  // auto-provisioned client defaulted to all 25 bits, which (a) made it a
-  // Full-scope authorization_code client → account-takeover primitive, and
-  // (b) rendered this very manifest scope gate inert (every manifest scope is
-  // trivially within an all-bits ceiling). Feeding the derived ceiling here
-  // means the validator below enforces a real subset check, and it matches
-  // exactly what we write to OauthClient.allowedScopes in the create.
-  const derivedOauthCeiling = deriveOauthBitmaskFromBlockScopes(manifestScopes);
-  const validationCtx = isFirstVersion
-    ? {
-        allowedScopes: derivedOauthCeiling,
-        allowedOrigins: [`https://${request.slug}.${env.APPS_DOMAIN}`],
-      }
-    : {
-        // On a subsequent version the live client still carries whatever
-        // ceiling the previous approve set. Re-derive from THIS manifest and
-        // union with the existing ceiling so the validator validates against
-        // the ceiling we'll actually persist below (we re-cap allowedScopes to
-        // the derived value on every approve — see the appBlock.update path).
-        allowedScopes: derivedOauthCeiling,
-        allowedOrigins: (existingAppBlock!.app.allowedOrigins ?? []).map((o: string) =>
-          o.toLowerCase()
-        ),
-      };
+  // The derived OAuth ceiling (see manifestValidationContext) is also what the create below writes
+  // to OauthClient.allowedScopes, so the validator enforces the ceiling that is persisted.
+  const validationCtx = manifestValidationContext({
+    slug: request.slug,
+    manifest,
+    existingAllowedOrigins: existingAppBlock ? existingAppBlock.app.allowedOrigins ?? [] : null,
+    appsDomain: env.APPS_DOMAIN,
+  });
+  const derivedOauthCeiling = validationCtx.allowedScopes;
   // APPROVE is a re-validation of the ALREADY-SUBMITTED manifest, not a new
   // submit — exempt ONLY the new sensitive-scope-justification enforcement so a
   // LEGACY pending request (submitted before that rule shipped, sensitive scope
@@ -2351,9 +4419,18 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // here (the H-4 invariant). A post-deploy submission already passed this gate
   // at submit time, and nothing reaches the approve queue without the submit
   // gate first, so skipping the re-check creates no bypass.
+  //
+  // `strictIssueTrackerLink: false` for the same reason: a manifest stored before `bugs` became a
+  // string-only rule must stay approvable. A non-conforming `bugs` is a warning, and the approve's
+  // listing sync publishes no link for it (`resolveListingIssueTracker`).
   const validation = await BlockManifestValidator.validateSubmission(manifest, validationCtx, {
     enforceSensitiveScopeJustification: false,
+    strictIssueTrackerLink: false,
   });
+  if (validation.warnings?.length) {
+    // eslint-disable-next-line no-console
+    console.warn(`[approveRequest] manifest warnings: ${validation.warnings.join('; ')}`);
+  }
   if (!validation.valid) {
     throw new Error(
       `Invalid manifest — cannot approve. The git-push webhook would reject this manifest with the same errors and the build chain would not run. ` +
@@ -2361,10 +4438,224 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
     );
   }
 
+  // APP STORAGE SCHEMA MIGRATIONS — the submit gate, again, against what the store enforces now
+  // (`app_blocks.manifest`; or, when an earlier failed attempt of THIS approve already wrote this
+  // request's storage there, the latest approved request; earlier approvals, this request
+  // excluded, for a re-declared collection): a push-originated request never passed
+  // `submitVersion`, and this is the comparison the plan below must be computed from. Refused
+  // before anything is written. The plan is reserved further down (after every other refusal).
+  const [
+    { assertStorageMigrationsCover, checkStorageMigrations },
+    {
+      reserveStorageMigrationRuns,
+      loadStorageMigrationBaseline,
+      isIndexBackfillOn,
+      planIndexRebuilds,
+      reindexHistory,
+      serveTimeRunPlan,
+    },
+  ] = await Promise.all([
+    import('~/server/services/apps/storage-schema-migrations'),
+    import('~/server/services/apps/storage-migration-run.service'),
+  ]);
+  const baseline = isFirstVersion
+    ? { prev: null, history: [], approved: [] }
+    : await loadStorageMigrationBaseline({
+        slug: request.slug,
+        excludePublishRequestId: request.id,
+        selfManifest: manifest,
+      });
+  const storageMigrations = checkStorageMigrations(
+    baseline.prev,
+    manifest,
+    baseline.history,
+    baseline.approved
+  );
+  assertStorageMigrationsCover(storageMigrations);
+  // APP STORAGE ERASE — the submit gate, again (the flag may have changed since submit; a
+  // push-originated request never passed `submitVersion`). Refused before anything is written.
+  const { assertStorageEraseAllowed, reserveStorageEraseRuns } = await import(
+    '~/server/services/apps/storage-erase-run.service'
+  );
+  await assertStorageEraseAllowed({ appBlockId: existingAppBlock?.id, manifest });
+  // APP STORAGE EXTENSIONS — the submit check, again, against the source apps' approved manifests
+  // as they are NOW (a source may have changed since submit) and the same approval history. A
+  // push-originated request never passed `submitVersion`. Refused before anything is written.
+  {
+    const { assertStorageExtends } = await import('~/server/services/apps/storage-extends');
+    await assertStorageExtends({
+      manifest,
+      actorUserId: request.submittedByUserId,
+      prev: baseline.prev,
+      approved: baseline.approved,
+    });
+  }
+  // APP STORAGE REINDEX RUNS (flag `app-blocks-storage-index-backfill`, per app): what to rebuild
+  // is `planIndexRebuilds`; reserved and started with the migration plan. Off: nothing planned.
+  const indexRebuilds =
+    existingAppBlock && (await isIndexBackfillOn(existingAppBlock.id))
+      ? planIndexRebuilds(
+          baseline.prev,
+          manifest,
+          baseline.approved,
+          await reindexHistory(existingAppBlock.id)
+        )
+      : new Map();
+  // APP STORAGE SERVE TIME: the flag is read fail-closed; unreadable refuses a version with a data plan.
+  const serveTime = existingAppBlock
+    ? await (
+        await import('~/server/services/apps/storage-serve-time')
+      ).readServeTime(existingAppBlock.id)
+    : false;
+  if (serveTime === null && storageMigrations.plans.size > 0) {
+    throw new Error(
+      'App Storage could not decide how to migrate the stored documents of this version (a platform setting could not be read). Nothing was changed; approve again in a minute.'
+    );
+  }
+  // Under serve time a migrating collection must hold no unstamped document (`assertServeTimeStamped`).
+  if (serveTime && existingAppBlock) {
+    const { assertServeTimeStamped } = await import(
+      '~/server/services/apps/storage-stamp-backfill.service'
+    );
+    await assertServeTimeStamped({
+      appBlockId: existingAppBlock.id,
+      collections: [...storageMigrations.plans.keys()],
+    });
+  }
+  const storageRuns = serveTime
+    ? serveTimeRunPlan({ plans: storageMigrations.plans, reindex: indexRebuilds, next: manifest })
+    : { plans: storageMigrations.plans, reindex: indexRebuilds };
+
+  // APP STORAGE PERMISSION HOOKS — the submit pin, again, against the bytes this approve will
+  // ship: the stored bundle, or for a push-originated request the repo at the reviewed sha (which
+  // never passed `submitVersion`). Also refuses a reviewed file list that disagrees with those
+  // bytes, and re-checks the submitter's cohort for a hook new or changed against the approved
+  // manifest (the baseline above), so a hook already approved identically is not re-gated.
+  // Refused before anything is written; a no-op for a manifest with no hook. See
+  // `storage-hooks.ts`.
+  {
+    const { pinStorageHooks } = await import('~/server/services/apps/storage-hooks');
+    const reviewed = request.fileSummary as unknown as FileSummary | null;
+    await pinStorageHooks({
+      manifest,
+      actorUserId: request.submittedByUserId,
+      readApprovedManifest: async () => baseline.prev,
+      readFiles: async (paths) => {
+        if (request.bundleKey) {
+          return readBundleFiles(await fetchBundleBuffer(request.bundleKey), paths);
+        }
+        if (request.forgejoCommitSha) {
+          return readForgejoFilesAtRef(request.slug, request.forgejoCommitSha, paths);
+        }
+        return new Map();
+      },
+      fileSummary: reviewed && Array.isArray(reviewed.files) ? reviewed.files : [],
+    });
+  }
+
+  // The listing writes below log and continue on failure, so a split decision they could not
+  // write is refused HERE, before anything is written or built — otherwise the app would deploy
+  // with its listing left `draft` (or, on a reset re-approve, `pending` with the block still
+  // `suspended`) and only a log line saying why. That covers every decision, not just `split`:
+  // `rate-mature` CLEARS any earlier split, which needs the table to be writable too, and so does
+  // no decision when the write role can read the table and the listing is split. With no
+  // decision and a table that role cannot read, nothing is refused and nothing is written to it:
+  // the approve goes ahead as it did before the split existed.
+  //
+  // The gate and the listing writes below must resolve the same row.
+  const goLive = await resolvePublishTarget<{
+    id: string;
+    iconId: number | null;
+    coverId: number | null;
+  }>({
+    slug: request.slug,
+    submittedByUserId: request.submittedByUserId,
+    appBlockId: existingAppBlock?.id ?? null,
+    select: { id: true, iconId: true, coverId: true },
+  });
+  const publishTarget = goLive?.listing ?? null;
+
+  // 🔴 PUBLISH FLOOR. Refuse before anything is written: the listing writes below are
+  // log-and-continue, so a refusal there would deploy the app and leave only a log line.
+  // Ungated paths: see listing-publish-floor.ts.
+  // A reset listing is exempt (it already went live), except a first version's left by a late
+  // hold: it never went live, and the hold doubted its content after the first check ran.
+  const lateHeldFirstVersion =
+    goLive != null &&
+    !goLive.firstGoLive &&
+    !existingAppBlock?.currentVersionSha &&
+    (await import('./publish-request-holds.service').then((m) =>
+      m.hadLateHold(dbWrite, request.slug)
+    ));
+  if (goLive && (goLive.firstGoLive || lateHeldFirstVersion)) {
+    const floor = checkListingMeetsFloor(goLive.listing);
+    if (!floor.ok) throw new Error(listingFloorApproveRefusal(floor.missing));
+  }
+
+  // With the table absent and no split asked for there is nothing to write.
+  {
+    const { assertListingMediaSplitDecisionApplicable, probeListingMediaSplitTable } = await import(
+      './listing-media-split.service'
+    );
+    const access = await probeListingMediaSplitTable(dbWrite);
+    if (params.mediaSplit === 'split' || access.present) {
+      const target = publishTarget;
+      if (!target && params.mediaSplit === 'split')
+        throw new Error(
+          'Cannot approve with a media split: this approve publishes no store listing.'
+        );
+      if (target)
+        await assertListingMediaSplitDecisionApplicable(
+          dbWrite,
+          { appListingId: target.id, face: target, decision: params.mediaSplit },
+          access
+        );
+    }
+  }
+
+  // From here on this approve writes and calls Forgejo, so a hold placed now could not stop it:
+  // the claim makes placing one refuse until the approve ends.
+  held.claim = await dbWrite.$transaction((tx) =>
+    claimApprove(tx, {
+      ...holdDecision,
+      publishRequestId: request.id,
+      actorUserId: params.reviewerUserId,
+    })
+  );
+
+  // APP STORAGE SCHEMA MIGRATIONS — the approve gate, LAST among the refusals and still before
+  // any schema-migration run is written (so a refused approve reserves no migration run):
+  // refused while an earlier run of the app is unfinished on a collection this version touches,
+  // or when a plan could not be recorded. The plan is reserved here, under a per-app lock, so it survives a later failure of
+  // this approve.
+  if (existingAppBlock) {
+    // APP STORAGE ERASE — reserved before the migration reservation, which stays the last refusal.
+    // A refusal after this leaves the erase rows behind; a retried approve re-reserves them, and the
+    // sweep waits while the request is pending. A missing erase-runs table refuses the approve.
+    await reserveStorageEraseRuns({
+      appBlockId: existingAppBlock.id,
+      publishRequestId: request.id,
+      plans: storageMigrations.plans,
+    });
+    await reserveStorageMigrationRuns({
+      appBlockId: existingAppBlock.id,
+      publishRequestId: request.id,
+      manifest,
+      plans: storageRuns.plans,
+      reindex: storageRuns.reindex,
+    });
+  }
+
   let appBlockId: string;
   let repoUrl: string;
+  let priorVersion: PriorRuntime | undefined;
+  // The on-site listing as it was before (3b) writes it, for a late hold to put back.
+  let priorListing: PriorListing | undefined;
 
   if (isFirstVersion) {
+    const blockIdError = newBlockIdError(request.slug);
+    if (blockIdError) throw new Error(`Cannot approve: ${blockIdError}`);
+
     // (1) Auto-create OauthClient — public client scoped to the per-app
     // subdomain so the existing git-push manifest validator passes the
     // H8 origin binding check.
@@ -2413,9 +4704,10 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       // matches the pattern used by buzz-attribution.service.ts.
       const code = (err as { code?: unknown })?.code;
       if (code !== 'P2002') throw err;
-      const existing = await dbRead.oauthClient.findUnique({
+      // primary: the ceiling re-derived below must keep a bit granted just before this approve.
+      const existing = await dbWrite.oauthClient.findUnique({
         where: { id: oauthClientId },
-        select: { id: true },
+        select: { id: true, allowedScopes: true },
       });
       if (!existing) {
         // P2002 without a hit on findUnique would indicate a foreign
@@ -2428,7 +4720,10 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       // the inherited interactive grants.
       await dbWrite.oauthClient.update({
         where: { id: oauthClientId },
-        data: { grants: [], allowedScopes: derivedOauthCeiling },
+        data: {
+          grants: [],
+          allowedScopes: appBlockOauthCeiling(derivedOauthCeiling, existing.allowedScopes),
+        },
       });
     }
 
@@ -2504,11 +4799,44 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   } else {
     appBlockId = existingAppBlock.id;
     repoUrl = existingAppBlock.repoUrl ?? '';
+    // What the app runs under now, put back if the final hold check finds a late hold.
+    // primary: the rollback snapshot must match the row this approve is about to overwrite.
+    const prior = await dbWrite.appBlock.findUnique({
+      where: { id: appBlockId },
+      select: {
+        manifest: true,
+        version: true,
+        approvedScopes: true,
+        contentRating: true,
+        renderMode: true,
+        trustTier: true,
+      },
+    });
+    // primary: the scope ceiling restored on a late hold must be the one this approve raises.
+    const client = await dbWrite.oauthClient.findUnique({
+      where: { id: existingAppBlock.appId },
+      select: { allowedScopes: true },
+    });
+    // A late hold must be able to put the ceiling back, so refuse before any write if it can't be
+    // read. (A missing block row fails the update below the same way.)
+    if (!client) {
+      throw new Error(
+        `approve refused: could not read the OAuth client of ${request.slug} to restore on a late hold`
+      );
+    }
+    if (prior) {
+      priorVersion = {
+        block: { ...prior, manifest: prior.manifest as Prisma.InputJsonValue },
+        oauthClientId: existingAppBlock.appId,
+        allowedScopes: client.allowedScopes,
+      };
+    }
     // Subsequent version: refresh manifest + version + approvedScopes
     // on the existing row. currentVersionSha is stamped in step (6) below,
     // right after the Forgejo commit returns the approved sha.
+    // Throws (P2025) for a row that became a remix app since the guard above.
     await dbWrite.appBlock.update({
-      where: { id: appBlockId },
+      where: { id: appBlockId, status: { notIn: REMIX_STATUSES } },
       data: {
         manifest: manifest as object,
         version: request.version,
@@ -2519,14 +4847,18 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       },
     });
     // A1 fix — keep the OauthClient ceiling in sync with the newly-approved
-    // manifest. Re-cap to the derived bitmask so the policy ceiling never
-    // exceeds what this version's manifest declares, and force grants:[] so an
+    // manifest. Re-cap to the derived bitmask (plus any operator-granted bit the
+    // client already holds, via appBlockOauthCeiling) so the ceiling does not
+    // exceed what this version's manifest declares, and force grants:[] so an
     // older row created before this fix (Full + interactive grants) is
     // self-healed on its next approve. This is byte-for-byte scoped to the
     // app-block client (existingAppBlock.appId is the `appblk-<slug>` id).
     await dbWrite.oauthClient.update({
       where: { id: existingAppBlock.appId },
-      data: { grants: [], allowedScopes: derivedOauthCeiling },
+      data: {
+        grants: [],
+        allowedScopes: appBlockOauthCeiling(derivedOauthCeiling, client.allowedScopes),
+      },
     });
   }
 
@@ -2608,7 +4940,9 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // OauthClient owner are mirrored faithfully — important for the transition case
   // where an app approved BEFORE this feature (possibly already curated) has its
   // first listing minted now on a subsequent-version approve.
-  const { mapAppBlockToListing, buildListingScalarSync } = await import('./app-listing-mapper');
+  const { mapAppBlockToListing, buildListingScalarSync, buildListingIssueTrackerSync } =
+    await import('./app-listing-mapper');
+  const { readPublishedSourceLink } = await import('./platform-source-link');
   // Is the manual-apply `app_listings.source_repo_url` column there yet? Probed ONCE
   // and threaded into all three write branches below. 🔴 It is deliberately probed
   // rather than assumed: naming a missing column in any of these payloads throws, and
@@ -2620,6 +4954,23 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
     // on it must land in this block's log-and-continue rather than abort the approve.
     const { isSourceRepoColumnAvailable } = await import('./app-listing-source-repo.service');
     const sourceRepoAvailable = await isSourceRepoColumnAvailable(dbWrite);
+    // The manual-apply `issue_tracker_url` column (manifest `bugs`), probed the same way. It is a
+    // no-type column, so it is never part of the Prisma payloads below: each branch writes it by
+    // raw SQL right after its own write, and only when this says the column exists.
+    const {
+      isIssueTrackerColumnAvailable,
+      writeIssueTrackerBestEffort,
+      writeListingIssueTrackerUrl,
+      writeOnsiteListingIssueTrackerUrlByAppBlock,
+    } = await import('./app-listing-issue-tracker.service');
+    const issueTrackerAvailable = await isIssueTrackerColumnAvailable(dbWrite);
+    // Before any listing write below. A throw is caught by this block's catch (the approve goes
+    // on) and leaves no snapshot, so a late hold drafts the listing rather than restoring it.
+    const { snapshotOnsiteListing } = await import('./publish-request-finalise.service');
+    priorListing = await snapshotOnsiteListing(dbWrite, request.slug, {
+      sourceRepoAvailable,
+      issueTrackerAvailable,
+    });
     // (3b-transition) W13 draft-at-submit — an app SUBMITTED after this feature
     // shipped has a pre-approval on-site DRAFT AppListing (kind='onsite',
     // appBlockId=NULL, status='draft', slug=request.slug) minted at submit, carrying
@@ -2639,15 +4990,13 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
     // `AppListing.userId`). A foreign same-slug draft does NOT match here and falls
     // through to the legacy create path below.
     let handledByDraftTransition = false;
+    // Shared with the moderator's pre-approve warning (`listingFactsForRequests`).
     const draftListing = await dbWrite.appListing.findFirst({
-      where: {
+      where: draftTransitionWhere({
         slug: request.slug,
-        kind: 'onsite',
-        appBlockId: null,
-        status: 'draft',
-        userId: request.submittedByUserId,
-      },
-      select: { id: true },
+        submittedByUserId: request.submittedByUserId,
+      }),
+      select: { id: true, iconId: true, coverId: true },
     });
     if (draftListing) {
       // A draft existed → this app's listing is handled here; NEVER fall through to
@@ -2681,15 +5030,31 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
         // deliberately higher declaration is never lowered). Same floor the off-site
         // approve applies via `resolveApprovalContentRating`; upholds the
         // "draft/pending listings are rated at approve" invariant.
+        const { applyListingMediaSplitDecision } = await import('./listing-media-split.service');
         const flooredRating = await resolveListingRatingFloorInTx(
           dbWrite,
           draftListing.id,
-          abForTransition.contentRating
+          abForTransition.contentRating,
+          await applyListingMediaSplitDecision(dbWrite, {
+            appListingId: draftListing.id,
+            face: draftListing,
+            decision: params.mediaSplit,
+            actorUserId: params.reviewerUserId,
+          })
         );
         const transitioned = await dbWrite.appListing.updateMany({
           // Status-guarded (draft): a re-approve after a mid-flight failure finds the
           // row already `approved` (0-count, benign) → converges without a duplicate.
-          where: { id: draftListing.id, status: 'draft' },
+          // 🔴 MEDIA-guarded too: the publish floor was checked up front (`publishTarget`),
+          // but the owner can still edit this draft until this write. Requiring both
+          // columns HERE makes the write itself refuse to publish an art-less listing;
+          // a 0-count is then told apart below.
+          where: {
+            id: draftListing.id,
+            status: 'draft',
+            iconId: { not: null },
+            coverId: { not: null },
+          },
           data: {
             // Link the now-existing AppBlock (was NULL) — first writer satisfies @unique.
             appBlockId,
@@ -2705,10 +5070,51 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
               blockId: abForTransition.blockId,
               category: abForTransition.category,
               sourceRepoAvailable,
+              ...(sourceRepoAvailable
+                ? {
+                    publishedSource: await readPublishedSourceLink(
+                      draftListing.id,
+                      abForTransition.blockId,
+                      dbWrite
+                    ),
+                  }
+                : {}),
             }),
           },
         });
-        if (transitioned.count === 0) {
+        if (transitioned.count > 0) {
+          const tracker = buildListingIssueTrackerSync({
+            manifest: abForTransition.manifest,
+            issueTrackerAvailable,
+          });
+          if (tracker.write) {
+            await writeIssueTrackerBestEffort(`approve draft ${request.slug}`, () =>
+              writeListingIssueTrackerUrl(dbWrite, draftListing.id, tracker.value)
+            );
+          }
+          await recordListingRatingChangeAfterCommit({
+            appListingId: draftListing.id,
+            slug: request.slug,
+            before: abForTransition.contentRating,
+            after: flooredRating,
+            actorUserId: params.reviewerUserId,
+          });
+        } else {
+          // Did the media guard refuse it (art removed after the up-front check), or was
+          // the row already approved / cleaned (the benign re-approve case)?
+          const after = await dbWrite.appListing.findFirst({
+            where: { id: draftListing.id, status: 'draft' },
+            select: { iconId: true, coverId: true },
+          });
+          const floorAfter = after ? checkListingMeetsFloor(after) : null;
+          if (floorAfter && !floorAfter.ok) {
+            // Same outcome as the up-front floor refusal: the approve fails with the same
+            // message, escaping this log-and-continue block (see the catch). Nothing has
+            // been committed or built yet and the request is still `pending`, so the
+            // moderator re-approves once the art is back; the block writes above are
+            // idempotent and converge, as for any mid-flight failure.
+            throw new ListingFloorRefusal(listingFloorApproveRefusal(floorAfter.missing));
+          }
           // eslint-disable-next-line no-console
           console.warn(
             `[approveRequest] draft→approved transition matched 0 rows (slug=${request.slug}, appBlockId=${appBlockId}); ` +
@@ -2754,10 +5160,19 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       // (don't throw into the already-side-effecting approve flow); the backfill
       // remains the recovery path for such an anomaly.
       if (ab && ab.app && typeof ab.app.userId === 'number') {
-        await dbWrite.appListing.create({
+        const created = await dbWrite.appListing.create({
           data: mapAppBlockToListing(ab as SourceAppBlock, { sourceRepoAvailable }),
           select: { id: true },
         });
+        const tracker = buildListingIssueTrackerSync({
+          manifest: ab.manifest,
+          issueTrackerAvailable,
+        });
+        if (tracker.write && tracker.value !== null && created?.id) {
+          await writeIssueTrackerBestEffort(`approve create ${request.slug}`, () =>
+            writeListingIssueTrackerUrl(dbWrite, created.id, tracker.value)
+          );
+        }
       }
     } else {
       // (3b-sync) MANIFEST-GOVERNED COPY RE-SYNC (subsequent-version approve).
@@ -2776,8 +5191,9 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       // changes without re-review.
       //
       // WHAT WE DO NOT TOUCH (curated / mod-owned): assets (icon / cover /
-      // screenshots), `featured` / `featuredOrder`, `contentRating` (mod override,
-      // floored at the derived rating), `status`, `slug`, `externalUrl`.
+      // screenshots), `featured` / `featuredOrder`, `status`, `slug`, `externalUrl`.
+      // `contentRating` IS written, by `resolveVersionListingRating` (see 🔴 RATING SYNC
+      // below).
       //
       // `category` comes from `AppBlock.category` — NOT the manifest — because
       // step (3a) writes the manifest category onto that column ONLY when it is
@@ -2805,18 +5221,79 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       } else {
         const ab = await dbWrite.appBlock.findUnique({
           where: { id: appBlockId },
-          select: { blockId: true, manifest: true, category: true },
+          select: { blockId: true, manifest: true, category: true, contentRating: true },
         });
         if (ab) {
+          // 🔴 RATING SYNC (`resolveVersionListingRating`): the approved manifest's declared
+          // rating (`AppBlock.contentRating`, written from it above), raised to the store
+          // media's rating when that is more mature, so it LOWERS as well as raises (an app
+          // that drops `x` → `pg13` is re-rated `pg13`). The approve bar shows the moderator
+          // the change first (`previewVersionListingRating`). A rating above what every
+          // earlier approved version's declaration gives is a moderator's raise and is kept;
+          // the last one is `priorVersion`, read before the update above.
+          //
+          // A missing row leaves the column out of the write.
+          // primary: the rating written below must be computed from the row as it is now.
+          const ratingListing = await dbWrite.appListing.findFirst({
+            where: { appBlockId, kind: 'onsite' },
+            select: { id: true, contentRating: true },
+          });
+          let syncedRating: string | null = null;
+          if (ratingListing) {
+            const { resolveVersionListingRating } = await import(
+              '~/server/services/blocks/app-listing-assets.service'
+            );
+            syncedRating = await resolveVersionListingRating(dbWrite, {
+              appListingId: ratingListing.id,
+              current: ratingListing.contentRating,
+              earlierDeclared: [
+                priorVersion?.block.contentRating ?? null,
+                ...(await approvedVersionRatings(dbWrite, appBlockId)),
+              ],
+              nextDeclared: ab.contentRating,
+            });
+          }
           const synced = await dbWrite.appListing.updateMany({
             where: { appBlockId, kind: 'onsite' },
-            data: buildListingScalarSync({
-              manifest: ab.manifest,
-              blockId: ab.blockId,
-              category: ab.category,
-              sourceRepoAvailable,
-            }),
+            data: {
+              ...buildListingScalarSync({
+                manifest: ab.manifest,
+                blockId: ab.blockId,
+                category: ab.category,
+                sourceRepoAvailable,
+                ...(sourceRepoAvailable
+                  ? {
+                      publishedSource: await readPublishedSourceLink(
+                        existingListing.id,
+                        ab.blockId,
+                        dbWrite
+                      ),
+                    }
+                  : {}),
+              }),
+              ...(ratingListing ? { contentRating: syncedRating } : {}),
+            },
           });
+          if (ratingListing && synced.count > 0 && syncedRating !== ratingListing.contentRating) {
+            await recordListingRatingChangeAfterCommit({
+              appListingId: ratingListing.id,
+              slug: request.slug,
+              before: ratingListing.contentRating,
+              after: syncedRating,
+              actorUserId: params.reviewerUserId,
+            });
+          }
+          // Re-synced from the manifest on every approved version, like `repository`: removing
+          // `bugs` clears the link.
+          const tracker = buildListingIssueTrackerSync({
+            manifest: ab.manifest,
+            issueTrackerAvailable,
+          });
+          if (tracker.write) {
+            await writeIssueTrackerBestEffort(`approve re-sync ${request.slug}`, () =>
+              writeOnsiteListingIssueTrackerUrlByAppBlock(dbWrite, appBlockId, tracker.value)
+            );
+          }
           if (synced.count === 0) {
             // The replica said a listing exists but the PRIMARY matched no row —
             // replica lag, or the row changed kind between the two reads. Benign
@@ -2833,6 +5310,9 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       }
     }
   } catch (err) {
+    // The one deliberate exception: the publish floor, re-checked by the transition's
+    // media guard. It refuses the approve exactly as the up-front check does.
+    if (err instanceof ListingFloorRefusal) throw err;
     // The store listing is a CONVENIENCE — it must NEVER gate the approve/deploy.
     //   - P2002 = unique violation on appBlockId: a concurrent approve/backfill
     //     created the listing first. The invariant (one listing per app) still
@@ -2879,8 +5359,10 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // count 0) does NOT touch the block, and a delisted-then-resubmitted app is never
   // auto-un-suspended here (its listing is `removed`, not `pending`, so count 0 too).
   // Both flips are status-guarded (never clobber a drifted/curated state) — the listing
-  // flip touches `status` and the go-live rating floor (see the 🔴 note at the flip; the
-  // floor is raise-only, so it can never lower a curated rating). Same log-and-continue
+  // flip touches `status` and the go-live rating floor (see the 🔴 note at the flip). The
+  // floor here is raise-only, but it starts from the rating (3b-sync) above has just
+  // written from the manifest, so the restored listing carries this version's declared
+  // rating, raised by its media. Same log-and-continue
   // posture: the store listing +
   // block restore are a convenience and must NEVER gate the approve/deploy.
   try {
@@ -2923,15 +5405,11 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
     // Scoped through the relation (= `appListingId`), NOT by slug: a pending SHADOW media
     // revision denormalizes the parent slug but targets a different row and is a
     // legitimate concurrent review that must not block a reset restore.
-    const resetListingWhere = {
-      appBlockId,
-      kind: 'onsite',
-      status: 'pending',
-      publishRequests: { none: { status: 'pending' } },
-    } satisfies Prisma.AppListingWhereInput;
+    // Shared with the moderator's pre-approve warning (`listingFactsForRequests`).
+    const resetListingWhere = resetRestoreWhere(appBlockId);
     const resetListing = await dbWrite.appListing.findFirst({
       where: resetListingWhere,
-      select: { id: true, contentRating: true },
+      select: { id: true, contentRating: true, iconId: true, coverId: true },
     });
     // 🔴 RATING FLOOR (go-live) — this restore is a PUBLISH, and it had no floor.
     //
@@ -2955,10 +5433,17 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
         '~/server/services/blocks/app-listing-assets.service'
       );
       await assertListingAssetsScanCleanInTx(dbWrite, resetListing.id);
+      const { applyListingMediaSplitDecision } = await import('./listing-media-split.service');
       flooredRating = await resolveListingRatingFloorInTx(
         dbWrite,
         resetListing.id,
-        resetListing.contentRating
+        resetListing.contentRating,
+        await applyListingMediaSplitDecision(dbWrite, {
+          appListingId: resetListing.id,
+          face: resetListing,
+          decision: params.mediaSplit,
+          actorUserId: params.reviewerUserId,
+        })
       );
     }
     const restored = await dbWrite.appListing.updateMany({
@@ -2982,6 +5467,15 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
         where: { id: appBlockId, status: 'suspended' },
         data: { status: 'approved' },
       });
+      if (resetListing) {
+        await recordListingRatingChangeAfterCommit({
+          appListingId: resetListing.id,
+          slug: request.slug,
+          before: resetListing.contentRating,
+          after: flooredRating,
+          actorUserId: params.reviewerUserId,
+        });
+      }
     }
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -3072,16 +5566,7 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // commit — the pipeline injects its own recipe + ignores tenant copies, so
   // committing them to the build-source repo is inert + misleading (audit
   // A8/BUILD-1 Phase 2).
-  let bundleBuffer: Buffer;
-  if (request.bundleKey) {
-    bundleBuffer = await fetchBundleBuffer(request.bundleKey);
-  } else if (request.forgejoCommitSha) {
-    bundleBuffer = await reconstructBundleFromForgejo(request.slug, request.forgejoCommitSha);
-  } else {
-    throw new Error(
-      `publish request ${request.id} has neither a bundle nor a forgejo commit to approve`
-    );
-  }
+  const bundleBuffer = await readRequestBundle(request);
   const files = (await extractBundleFilesFromBuffer(bundleBuffer)).filter(
     (f) => !isPlatformOwnedPath(f.path)
   );
@@ -3131,50 +5616,231 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
 
   // (5) Atomic single-commit replacement of the repo contents on
   // civitai-apps/<slug>. This commit fires the git-push webhook.
-  const commitMessage = `Approved publish request ${request.id} — ${request.slug} v${request.version}`;
+  // The subject is unchanged; trailers map the snapshot to the request and to the developer's
+  // source (approve-provenance.ts). A push-originated request's pushed sha is `Pushed-Commit`,
+  // never `Source-Commit`: the latter is only ever the client's own claim.
+  //
+  // An empty bundleKey is NOT enough to call `forgejoCommitSha` the developer's push: approve
+  // overwrites a request's `forgejoCommitSha` with its own snapshot, and reset-to-pending clones
+  // that approved row (bundleKey '' included) into a new pending request. A sha some approved
+  // request already holds is the platform's own commit, so it is not a `Pushed-Commit`.
+  let pushedCommit: string | null = null;
+  if (!request.bundleKey && request.forgejoCommitSha) {
+    const platformOwn = await dbRead.appBlockPublishRequest.findFirst({
+      where: {
+        slug: request.slug,
+        status: 'approved',
+        forgejoCommitSha: request.forgejoCommitSha,
+        NOT: { id: request.id },
+      },
+      select: { id: true },
+    });
+    if (!platformOwn) pushedCommit = request.forgejoCommitSha;
+  }
+  const { buildApproveCommitMessage } = await import('./approve-provenance');
+  const commitMessage = buildApproveCommitMessage({
+    publishRequestId: request.id,
+    slug: request.slug,
+    version: request.version,
+    sourceCommit: request.sourceCommit,
+    sourceDirty: request.sourceDirty,
+    sourceRepo: (manifest as { repository?: unknown }).repository,
+    pushedCommit,
+  });
   const { sha: forgejoCommitSha } = await commitFiles({
     slug: request.slug,
     files: filesForCommit,
     message: commitMessage,
     replaceAllFiles: true,
   });
+  // The window the next request's pusher check reads starts here. This commit's webhook records it
+  // too; this write keeps a lost delivery from reading as an unrecorded gap.
+  {
+    const { recordAppBlockPush } = await import('./app-block-push-ledger.service');
+    await recordAppBlockPush({
+      slug: request.slug,
+      beforeSha: null,
+      afterSha: forgejoCommitSha,
+      pusherUserId: null,
+    }).catch((err) =>
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[approveRequest] push ledger row for ${request.slug}@${forgejoCommitSha} not written: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      )
+    );
+  }
 
   // (6) Stamp the approved sha onto the app_blocks row and finalise the
   // publish request. These two writes are the durable proof that THIS sha
   // went through moderator review — the git-push webhook keys its
   // no-trust-on-push gate off `current_version_sha` (and, as a race backstop,
-  // an `approved` publish request with this `forgejoCommitSha`). Any push
+  // an `approved` publish request with this `forgejoCommitSha`). The webhook for
+  // THIS commit usually arrives before these writes; it recognises the commit
+  // from the `Publish-Request` trailer above and the pushing account. Any push
   // whose sha is NOT this approved one is treated as unreviewed and parked in
   // the review queue instead of deploying.
-  await dbWrite.appBlock.update({
-    where: { id: appBlockId },
-    data: {
-      currentVersionSha: forgejoCommitSha,
-      // F-E E5 — persist the validated, uploaded screenshot records. Replaces
-      // the prior set on a re-approve (the storeScreenshots keys are stable per
-      // appBlockId+index, so the objects are overwritten in place). An empty
-      // gallery is stored as [] so a re-submit that REMOVES all screenshots
-      // clears the old set rather than leaving stale entries.
-      screenshots: storedScreenshots as object,
-    },
-  });
-  await dbWrite.appBlockPublishRequest.update({
-    where: { id: request.id },
-    data: {
-      status: 'approved',
-      reviewedByUserId: params.reviewerUserId,
-      reviewedAt: new Date(),
+  const { finaliseOnsiteApprove } = await import('./publish-request-finalise.service');
+  const { lateHoldIds, revokedTokens } = await dbWrite.$transaction((tx) =>
+    finaliseOnsiteApprove(tx, {
+      holdDecision,
+      reviewerUserId: params.reviewerUserId,
       approvalNotes: params.approvalNotes,
-      forgejoCommitSha,
+      publishRequestId: request.id,
       appBlockId,
-    },
-  });
+      forgejoCommitSha,
+      screenshots: storedScreenshots as object,
+      priorVersion,
+      priorListing,
+    })
+  );
+  // A held version must not build, deploy or be announced; a moderator clears the hold first.
+  // The suspended block stops only the on-site runtime, so the live pointer comes down too.
+  if (lateHoldIds.length) {
+    // The store listing was put back in the same transaction; drop the cached catalog copy.
+    try {
+      const { bustAppListingCatalogCache } = await import(
+        '~/server/services/blocks/app-listing.service'
+      );
+      await bustAppListingCatalogCache();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[approveRequest] catalog cache bust failed after a late hold (id=${request.id}); ` +
+          `the store self-corrects within CacheTTL.sm: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+      );
+    }
+    // Before the takedown wait: the orchestrator must stop honouring the revoked tokens at once.
+    const { forgetRevokedAppTokens } = await import('./app-block-token-revoke.service');
+    await forgetRevokedAppTokens(revokedTokens);
+    // Awaited, not fire-and-forget: the moderator must hear if the previous version may still serve.
+    const { takeDownLiveApp, LATE_HOLD_TAKEDOWN_WAIT_MS, unconfirmedTakedownNote } = await import(
+      './live-unpublish.service'
+    );
+    const { liveNote } = await takeDownLiveApp(request.slug, {
+      awaitMs: LATE_HOLD_TAKEDOWN_WAIT_MS,
+    }).catch(() => ({
+      liveNote: unconfirmedTakedownNote(request.slug, 'its live takedown could not be started'),
+    }));
+    return {
+      publishRequestId: request.id,
+      appBlockId,
+      forgejoCommitSha,
+      isFirstVersion,
+      lateHoldIds,
+      liveNote,
+    };
+  }
 
-  // (6b) Supersede any OTHER request still 'pending' for this slug. If the
-  // git-push webhook raced ahead of (6) it may have parked a duplicate
-  // pending-review row for THIS approved sha; withdraw it (and any older
-  // pending submission) so the queue reflects that the slug is now approved.
-  // Scoped to NOT touch the row we just approved.
+  // STAFF PLATFORM UPDATES — this version is going live now (a late hold returned above, leaving
+  // it pending; the re-approve after the hold is cleared runs this): every unshipped update the
+  // approved bytes contain is marked shipped by it, so no later submit is checked for it.
+  // Re-checked here against these bytes; the submit-time answer is not reused. A staff on-behalf
+  // request ships nothing: only an owner's build does. Never throws (a failure leaves the updates
+  // unshipped). See `platform-update-bundle-check.ts`.
+  {
+    const { markShippedPlatformUpdates } = await import('./platform-update-bundle-check');
+    await markShippedPlatformUpdates({
+      appBlockId,
+      publishRequestId: request.id,
+      fileSummary: request.fileSummary,
+      readFiles: (paths) => readBundleFiles(bundleBuffer, paths),
+    });
+  }
+
+  // (6a) VERSION TAG — an annotated `v<version>` on the approved commit (or, when that tag
+  // already names another commit, `approved-<request id>`; see decideVersionTag). Runs after the
+  // approval markers are durable and before the build trigger. LOG-AND-CONTINUE: a tag is a
+  // pointer for developers, and a Forgejo error here must never fail an approve whose code is
+  // committed or keep its build from starting.
+  try {
+    const { ensureApprovalTag } = await import('./forgejo.service');
+    const tagged = await ensureApprovalTag({
+      slug: request.slug,
+      version: request.version,
+      publishRequestId: request.id,
+      sha: forgejoCommitSha,
+      message: commitMessage,
+    });
+    if (tagged.status === 'skipped' || tagged.fallbackFrom) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[approveRequest] version tag (slug=${request.slug}, id=${request.id}): ${JSON.stringify(
+          tagged
+        )}`
+      );
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[approveRequest] version tag not created (slug=${request.slug}, id=${request.id}); ` +
+        `approve/deploy CONTINUES: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  // (6b) FORK PROVENANCE — if this request carries a parent (server-written onto the REQUEST at
+  // creation; 🔴 never read from `manifest`), stamp it onto the block and link this app's store
+  // listing to the parent's (`AppListing.forkOfListingId`). Runs after the listing writes in (3b),
+  // so a first version's freshly minted listing is there to link.
+  //
+  // LOG-AND-CONTINUE, like (3b) and (3c): attribution must never fail an approve whose code is
+  // already committed. A missed link converges on the next approve (every write is guarded on
+  // "not yet set").
+  try {
+    const { applyForkProvenanceOnApprove } = await import('./app-fork.service');
+    await applyForkProvenanceOnApprove(dbWrite, { publishRequestId: request.id, appBlockId });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[approveRequest] fork provenance not applied (slug=${request.slug}, appBlockId=${appBlockId}); ` +
+        `approve/deploy CONTINUES — the listing shows no "Forked from" until the next approve: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+    );
+  }
+
+  // (6c) APP STORAGE SCHEMA MIGRATIONS — the new manifest (and so every collection's new schema)
+  // has been live on `app_blocks` since (3); run the plan computed above over the existing
+  // production documents. Recorded synchronously, run in the background, resumed by the
+  // `run-storage-migrations` job. LOG-AND-CONTINUE: never fails an approve whose code is
+  // committed (`startStorageMigrationsOnApprove` never rejects).
+  if (storageRuns.plans.size > 0 || storageRuns.reindex.size > 0) {
+    try {
+      const { startStorageMigrationsOnApprove } = await import(
+        '~/server/services/apps/storage-migration-run.service'
+      );
+      await startStorageMigrationsOnApprove({
+        publishRequestId: request.id,
+        appBlockId,
+        plans: storageRuns.plans,
+        reindex: storageRuns.reindex,
+      });
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[approveRequest] storage migrations not started (slug=${request.slug}, appBlockId=${appBlockId}); ` +
+          `approve/deploy CONTINUES — stored documents keep their old shape: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+      );
+    }
+  }
+
+  // Review document-store data of this request, started the moment the decision is durable:
+  // the supersede below and the build trigger after it can each throw past every later teardown
+  // (a build-trigger failure leaves the request approved). Never rejects. The requests this
+  // approve supersedes are left to the sweep (`jobs/sweep-review-storage.ts`).
+  void teardownReviewStorageForRequest(request.id);
+
+  // (6b) Supersede any OTHER request still 'pending' for this slug so the queue
+  // reflects that the slug is now approved. Scoped to NOT touch the row we just
+  // approved. This does not stop the webhook from parking this approve's own
+  // commit as a second request, because a row the webhook writes after this
+  // update survives it. The webhook recognises that commit by its
+  // `Publish-Request` trailer and pusher (git-push.ts ownApproveCommitRequest).
   await dbWrite.appBlockPublishRequest.updateMany({
     where: { slug: request.slug, status: 'pending', NOT: { id: request.id } },
     data: { status: 'withdrawn' },
@@ -3191,6 +5857,7 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
     /\/$/,
     ''
   )}/api/internal/blocks/build-callback`;
+  let buildRun: { name: string } | undefined;
   try {
     await setCommitStatus({
       slug: request.slug,
@@ -3199,7 +5866,7 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
       context: 'civitai/build',
       description: 'Build queued',
     }).catch(() => undefined);
-    await triggerBuild({
+    buildRun = await triggerBuild({
       slug: request.slug,
       sha: forgejoCommitSha,
       appBlockId,
@@ -3223,6 +5890,7 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // /apps/my-submissions. triggerBuild succeeded above (the catch re-throws),
   // so the build is now queued: mark the request 'building'. build-callback
   // advances it deploying → live, or flips it to failed.
+  await recordRunTriggered('build', request.id, request.slug, forgejoCommitSha, buildRun?.name);
   await markRequestDeployState(request.slug, forgejoCommitSha, 'building');
 
   // MOD REVIEW SANDBOX (#2831) — tear down any review env the mod spun up while
@@ -3231,7 +5899,9 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // never affect the approve outcome. Gated on `hadReviewPreview` (captured from
   // deploy_state BEFORE markRequestDeployState flipped it to production
   // 'building'), so the common no-preview approve does zero extra DB/k8s work.
-  if (hadReviewPreview) void teardownReviewForRequest(request.id);
+  if (hadReviewPreview) {
+    void teardownReviewForRequest(request.id, { reviewDetail: request.deployDetail });
+  }
   // AGENTIC REVIEW (P1, audit #1) — tear down any review AGENT UNCONDITIONALLY
   // (an agent can run without a sandbox preview). Idempotent no-op otherwise.
   void teardownAgentReviewForRequest(request.id);
@@ -3243,24 +5913,24 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   // whole call is wrapped so a notification failure can NEVER fail or roll back the
   // approve — the decision is already durable. Keyed by the request id for
   // idempotency (a re-approve of the same request notifies once).
-  try {
-    await notifyAppBlockSubmitter({
-      type: 'app-block-approved',
-      userId: request.submittedByUserId,
-      key: `app-block-approved:${params.publishRequestId}`,
-      details: {
-        slug: request.slug,
-        name: typeof manifest.name === 'string' ? manifest.name : null,
-        version: request.version,
-      },
-    });
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      `[approveRequest] submitter notification failed (id=${params.publishRequestId}); ` +
-        `approve stands: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
+  await notifyReviewOutcome({
+    outcome: 'approved',
+    publishRequestId: params.publishRequestId,
+    submittedByUserId: request.submittedByUserId,
+    fileSummary: request.fileSummary,
+    currentOwnerUserId,
+    attribution: { kind: 'moderator', requestId: params.publishRequestId },
+    details: {
+      slug: request.slug,
+      name: typeof manifest.name === 'string' ? manifest.name : null,
+      version: request.version,
+      approvalNote: params.approvalNotes?.trim() || null,
+      hasPage: manifestDeclaresPage(manifest),
+      mature: isMatureContentRating(
+        typeof manifest.contentRating === 'string' ? manifest.contentRating : null
+      ),
+    },
+  });
 
   // Catalog bust: an onsite approve mints/flips the AppListing to `approved`, i.e. it
   // puts the app INTO the store catalog.
@@ -3301,6 +5971,49 @@ export async function approveRequest(params: ApproveRequestParams): Promise<Appr
   };
 }
 
+/**
+ * The latest build attempt's signals for each of these request ids. Never throws: the
+ * import is inside the `try`, and the read itself already degrades to an empty map.
+ */
+async function failedBuildSignals(
+  requests: Array<{ id: string; deployUpdatedAt: Date | null }>
+): Promise<Map<string, BuildAttemptSignals>> {
+  try {
+    const { latestBuildAttemptSignals } = await import('./build-attempts.service');
+    return await latestBuildAttemptSignals(requests);
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Record the run a trigger just started, for the build callbacks' stale-run guard.
+ *
+ * Best-effort, like every write to the attempts table, AND the import is inside the `try`:
+ * by the time this runs the build is already triggered, so nothing here may throw out of
+ * the caller. A missing table or a failed import only leaves the
+ * guard inactive for this run.
+ */
+async function recordRunTriggered(
+  mode: 'build' | 'review',
+  publishRequestId: string,
+  slug: string,
+  sha: string,
+  runName: string | undefined
+): Promise<void> {
+  try {
+    const { recordBuildTriggered } = await import('./build-attempts.service');
+    await recordBuildTriggered({ mode, publishRequestId, slug, sha, runName });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[recordRunTriggered] skipped (id=${publishRequestId}): ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
 /** Build/deploy lifecycle states surfaced on /apps/my-submissions (Phase 2). */
 export type DeployState = 'building' | 'deploying' | 'live' | 'failed';
 
@@ -3309,10 +6022,10 @@ export type DeployState = 'building' | 'deploying' | 'live' | 'failed';
  * request for `(slug, sha)`. Keyed on `forgejo_commit_sha` (unique per approved
  * version; parked unreviewed requests carry an empty sha so they never match)
  * + `status='approved'`. Best-effort — a status-write failure must never break
- * the approve flow or the build-callback, so errors are swallowed. The build is
- * triggered only by approveRequest, so this is the single source of these
- * transitions: approveRequest sets 'building'; build-callback sets
- * 'deploying'/'live'/'failed'.
+ * the approve flow or the build-callback, so errors are swallowed. Writers:
+ * approveRequest and retriggerBuild set 'building'; build-callback sets
+ * 'deploying'/'live'/'failed' (but skips a failure from a superseded run);
+ * retriggerBuild also sets 'failed' when its trigger cannot be sent.
  */
 export async function markRequestDeployState(
   slug: string,
@@ -3353,31 +6066,16 @@ export async function markRequestDeployState(
 // MOD-ONLY BUILD RE-TRIGGER — recover an APPROVED request whose build never ran.
 // ---------------------------------------------------------------------------
 
-/**
- * The EXACT `deploy_detail` an app author sees when the moderator's re-trigger
- * could not be handed to the build service.
- *
- * 🔴 FIXED STRING, never derived from the thrown error. `deploy_detail` is
- * owner-visible on both `blocks.listMyPublishRequests` and
- * `GET /api/v1/blocks/submissions`, and the errors `triggerBuild` throws carry
- * infrastructure detail (the trigger receiver's raw response body, the names of
- * the trigger env vars). Those go to the server log instead.
- *
- * It says what the author actually needs: this is our failure, not their code, and
- * they should not resubmit.
- */
-export const RETRIGGER_FAILED_AUTHOR_DETAIL =
-  'Build re-trigger failed: Civitai could not reach the build service. ' +
-  'This is a problem on our side, not with your app — a moderator has to retry it. ' +
-  'No new version submission is needed.';
-
 /** Typed failure from {@link retriggerBuild}; `code` drives the tRPC mapping. */
 export class RetriggerBuildError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  /** On a `RATE_LIMITED` refusal: its meta, which `blocks.retriggerBuild` answers with. */
+  readonly rateLimit?: RateLimitMeta;
+  constructor(code: string, message: string, rateLimit?: RateLimitMeta) {
     super(message);
     this.name = 'RetriggerBuildError';
     this.code = code;
+    this.rateLimit = rateLimit;
   }
 }
 
@@ -3391,6 +6089,32 @@ export type RetriggerBuildResult = {
   appBlockId: string;
   forgejoCommitSha: string;
 };
+
+/**
+ * No rebuild while the app has an open review hold: after a late hold the app is suspended and
+ * taken down, and rebuilding its last approved version would put it back live.
+ */
+async function assertNoOpenHoldForRetrigger(slug: string): Promise<void> {
+  const { dbWrite } = await import('~/server/db/client');
+  const { getOpenHoldsBySlug } = await import('./publish-request-holds.service');
+  let open: number;
+  try {
+    open = (await getOpenHoldsBySlug(dbWrite, [slug])).length;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[retriggerBuild] hold read failed; refusing to rebuild', err);
+    throw new RetriggerBuildError(
+      'NOT_RETRIGGERABLE',
+      "Could not read this app's review holds, so its build cannot be re-triggered. Try again, or ask an engineer to check the review-holds tables."
+    );
+  }
+  if (open) {
+    throw new RetriggerBuildError(
+      'NOT_RETRIGGERABLE',
+      "This app has an open review hold, and a moderator must clear it before its build can run. Holds are listed on the app's pending review; if nothing is pending, ask an engineer."
+    );
+  }
+}
 
 /**
  * "APPROVED BUT NOT SUCCESSFULLY BUILT" — the precise, documented definition of a
@@ -3586,6 +6310,8 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
     );
   }
 
+  await assertNoOpenHoldForRetrigger(request.slug);
+
   // (6) Deploy-state gate (see assertRetriggerableDeployState for the definition).
   assertRetriggerableDeployState(
     request.deployState,
@@ -3600,21 +6326,28 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
 
   // (7) Abuse controls — redis-backed, because the tRPC `rateLimit` middleware
   //     short-circuits for moderators and would be a no-op here.
-  const { acquireRetriggerLock, releaseRetriggerLock, checkRetriggerModeratorQuota } = await import(
-    '~/server/utils/blocks-retrigger-rate-limit'
-  );
+  const {
+    acquireRetriggerLock,
+    releaseRetriggerLock,
+    checkRetriggerModeratorQuota,
+    RETRIGGER_LOCK_TTL_SECONDS,
+  } = await import('~/server/utils/blocks-retrigger-rate-limit');
+  const { appRateLimitMeta } = await import('~/server/utils/app-rate-limit');
   const quota = await checkRetriggerModeratorQuota(params.reviewerUserId);
   if (!quota.allowed) {
     throw new RetriggerBuildError(
       'RATE_LIMITED',
-      `Too many build re-triggers — try again in ${quota.retryAfterSeconds}s.`
+      `Too many build re-triggers — try again in ${quota.retryAfterSeconds}s.`,
+      appRateLimitMeta('apps.build-retrigger', quota.retryAfterSeconds)
     );
   }
   // Single-flight: a double-click must not create two PipelineRuns.
   if (!(await acquireRetriggerLock(request.id))) {
     throw new RetriggerBuildError(
       'RATE_LIMITED',
-      'A re-trigger for this request is already in flight.'
+      'A re-trigger for this request is already in flight.',
+      // The lock lapses by its TTL at the latest.
+      appRateLimitMeta('apps.build-retrigger', RETRIGGER_LOCK_TTL_SECONDS)
     );
   }
 
@@ -3634,8 +6367,9 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
     description: 'Build re-queued by a moderator',
   }).catch(() => undefined);
 
+  let buildRun: { name: string };
   try {
-    await triggerBuild({ slug: request.slug, sha, appBlockId, callbackUrl });
+    buildRun = await triggerBuild({ slug: request.slug, sha, appBlockId, callbackUrl });
   } catch (err) {
     // Free the single-flight slot so the moderator can retry immediately rather
     // than waiting out the TTL after a visible failure.
@@ -3699,6 +6433,12 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
     );
   }
 
+  // The run this retrigger started is now the version's CURRENT run, so a late failure
+  // callback from the run before it is recognised as stale by the build callback.
+  // Recorded BEFORE the 'building' write below, so there is no instant at which the row
+  // reads 'building' while the old run still looks current.
+  await recordRunTriggered('build', request.id, request.slug, sha, buildRun.name);
+
   // Build is queued — advance the lifecycle exactly as approveRequest does, with
   // an attributable detail so the mod queue shows who re-fired it and when.
   await markRequestDeployState(
@@ -3723,33 +6463,15 @@ export async function retriggerBuild(params: RetriggerBuildParams): Promise<Retr
 // nullable, and a pending request never uses them otherwise.
 // ---------------------------------------------------------------------------
 
-/** Preview lifecycle states (PENDING request's deploy_state). Distinct prefix
- *  from the production DeployState values so the two never collide. */
-export type ReviewPreviewState =
-  | 'preview-building'
-  | 'preview-deploying'
-  | 'preview-live'
-  | 'preview-failed';
-
-/**
- * Global cap on concurrently-active review previews across ALL moderators. Each
- * active preview holds a review Deployment + Service + IngressRoute in the apps
- * namespace, so this bounds the review sandbox's cluster footprint.
- */
-export const MAX_CONCURRENT_REVIEW_PREVIEWS = 5;
-
-/**
- * Active-preview TTL window (ms). Mirrors the `review-sandbox-janitor` CronJob's
- * 6h reap TTL: a preview the janitor has already deleted in k8s — but whose DB
- * row still reads `preview-live`, because the janitor can't write the civitai DB
- * — naturally ages OUT of the active count once its `deployUpdatedAt` is older
- * than this. No k8s call and no janitor coupling needed.
- */
-export const REVIEW_PREVIEW_TTL_MS = 6 * 60 * 60 * 1000;
+/** Preview lifecycle states (PENDING request's deploy_state). Single-sourced with the review UI
+ *  in `app-review-preview.constants`; the `preview-` prefix keeps them apart from the production
+ *  DeployState values. */
+export type { ReviewPreviewState, StoredReviewPreviewState };
 
 /** deploy_state values that count as an ACTIVE review preview. Excludes
  *  `preview-failed` (dead) and `null` (never started). */
-const ACTIVE_REVIEW_PREVIEW_STATES: ReviewPreviewState[] = [
+const ACTIVE_REVIEW_PREVIEW_STATES: StoredReviewPreviewState[] = [
+  'preview-queued',
   'preview-building',
   'preview-deploying',
   'preview-live',
@@ -3765,25 +6487,28 @@ type ActiveReviewPreviewRow = {
 };
 
 /**
- * Fetch the currently-active review-preview rows, oldest-first. The predicate —
- * `status='pending'` AND `deployState IN (building|deploying|live)` AND
- * `deployUpdatedAt > now() - REVIEW_PREVIEW_TTL_MS` — is the SINGLE source of
- * truth shared by the concurrency-cap count and the listActivePreviews query.
+ * Fetch the currently-active review-preview rows, oldest-first: `status='pending'` AND
+ * `deployState IN (queued|building|deploying|live)` AND `deployUpdatedAt` within the preview max
+ * age (`REVIEW_PREVIEW_MAX_AGE_MS`; the exact expiry is {@link isReviewPreviewExpired}). (The
+ * BUILD cap counts a narrower set: `buildSlotHolderWhere` in review-autodeploy.service.)
  * The `status='pending'` + `preview-` prefix filter is load-bearing: deploy_state
  * is SHARED with the production build lifecycle, so an approved row's `building`/
  * `live` value must never be counted here.
  */
-async function findActiveReviewPreviewRows(opts?: {
-  excludePublishRequestId?: string;
-}): Promise<ActiveReviewPreviewRow[]> {
+async function findActiveReviewPreviewRows(): Promise<ActiveReviewPreviewRow[]> {
   const { dbRead } = await import('~/server/db/client');
-  const cutoff = new Date(Date.now() - REVIEW_PREVIEW_TTL_MS);
-  return dbRead.appBlockPublishRequest.findMany({
+  const now = Date.now();
+  const rows = await dbRead.appBlockPublishRequest.findMany({
     where: {
       status: 'pending',
-      deployState: { in: ACTIVE_REVIEW_PREVIEW_STATES },
-      deployUpdatedAt: { gt: cutoff },
-      ...(opts?.excludePublishRequestId ? { id: { not: opts.excludePublishRequestId } } : {}),
+      OR: [
+        // A queued preview holds no resources and never expires (isReviewPreviewExpired).
+        { deployState: 'preview-queued' },
+        {
+          deployState: { in: ACTIVE_REVIEW_PREVIEW_STATES.filter((st) => st !== 'preview-queued') },
+          deployUpdatedAt: { gt: new Date(now - REVIEW_PREVIEW_MAX_AGE_MS) },
+        },
+      ],
     },
     orderBy: { deployUpdatedAt: 'asc' }, // oldest first — the natural teardown-candidate order
     select: {
@@ -3795,19 +6520,16 @@ async function findActiveReviewPreviewRows(opts?: {
       deployUpdatedAt: true,
     },
   });
-}
-
-/**
- * Count active review previews (see {@link findActiveReviewPreviewRows} for the
- * predicate). Global across all mods; drives the concurrency cap. Pass
- * `excludePublishRequestId` to omit a specific request (so a REBUILD of an
- * already-active preview never counts itself against the cap).
- */
-export async function countActiveReviewPreviews(opts?: {
-  excludePublishRequestId?: string;
-}): Promise<number> {
-  const rows = await findActiveReviewPreviewRows(opts);
-  return rows.length;
+  // The DB cutoff is the coarse filter; a preview whose BUILD started past the max age is gone too.
+  return rows.filter(
+    (r) =>
+      !isReviewPreviewExpired(
+        r.deployState as StoredReviewPreviewState,
+        parseReviewDetail(r.deployDetail),
+        r.deployUpdatedAt,
+        now
+      )
+  );
 }
 
 export type ActiveReviewPreview = {
@@ -3820,18 +6542,29 @@ export type ActiveReviewPreview = {
 };
 
 /**
- * List the currently-active review previews (same predicate as the cap count),
- * oldest-first, for the global "Active previews (N / cap)" mod panel. Does NOT
- * mint mr access tokens — per-row token minting on a list poll is wasteful;
+ * List the currently-active review previews, oldest-first, for the global "Active
+ * previews" mod panel, with the platform BUILD cap and how many slots are held now.
+ * Does NOT mint mr access tokens — per-row token minting on a list poll is wasteful;
  * opening a live preview stays in the per-request panel via getReviewStatus.
  */
 export async function listActiveReviewPreviews(): Promise<{
+  /** Concurrent review builds allowed (automatic starts queue past it). */
   cap: number;
+  /** Build slots held right now. */
+  building: number;
   active: ActiveReviewPreview[];
 }> {
-  const rows = await findActiveReviewPreviewRows();
+  const [{ dbRead }, { buildSlotHolderWhere, MAX_CONCURRENT_REVIEW_BUILDS }] = await Promise.all([
+    import('~/server/db/client'),
+    import('./review-autodeploy.service'),
+  ]);
+  const [rows, building] = await Promise.all([
+    findActiveReviewPreviewRows(),
+    dbRead.appBlockPublishRequest.count({ where: buildSlotHolderWhere(new Date()) }),
+  ]);
   return {
-    cap: MAX_CONCURRENT_REVIEW_PREVIEWS,
+    cap: MAX_CONCURRENT_REVIEW_BUILDS,
+    building,
     active: rows.map((r) => ({
       publishRequestId: r.id,
       slug: r.slug,
@@ -3852,9 +6585,95 @@ export type ReviewPreviewDetail = {
   url?: string;
   /** Human-readable failure detail when state is preview-failed. */
   error?: string;
-  /** Mod who started the preview (audit). */
+  /** Who started the preview (audit): `system` for an automatic start at submit. */
+  actor?: 'moderator' | 'system';
+  /** Mod who started the preview (audit), when `actor` is `moderator`. */
   modUserId?: number;
+  /** When an automatic start was queued for a build slot (ISO). */
+  queuedAt?: string;
+  /**
+   * When this build started (ISO), stamped by startClaimedReviewBuild and carried through the
+   * callback's later writes. The preview's resources are created after it (a re-apply recreates
+   * them), so a 14-day expiry counted from here is never later than the janitor's reap.
+   */
+  buildStartedAt?: string;
+  /**
+   * Whether this build's preview was published to the shared static server, recorded by the
+   * build callback when it starts the apply step. The teardown follows it, not the flag's current
+   * value.
+   */
+  sharedServer?: boolean;
+  /**
+   * Set (with state `preview-failed`) when the review build PASSED in a build-only environment
+   * (APPS_REVIEW_BUILD_ONLY, PR previews): the build is recorded and no preview is served.
+   */
+  buildOnly?: boolean;
+  /**
+   * The review boot check's result (`~/shared/utils/review-boot-check`), written by the build
+   * watcher when the `app-blocks-review-boot-check` flag is not off. A new build's
+   * `preview-building` write replaces the detail, so a rebuild never inherits an old result.
+   */
+  bootCheck?: ReviewBootCheckRecord;
+  /**
+   * THE BUILD GATE (`~/shared/constants/app-review-build-gate`): the commit a build of this
+   * request's exact bytes passed at, and when. Written by the review build callback on the first
+   * pass (or, for a reset-to-pending clone, from the approved version's live production build) and
+   * carried by the writers a verified request meets (see {@link carriedVerification}), so a
+   * rebuild, a teardown or a failed deploy never takes it away.
+   */
+  verifiedSha?: string;
+  verifiedAt?: string;
+  /** Which build of this request this is (1 = the first; automatic retries count up). */
+  attempt?: number;
+  /** `preview-retrying`: when the automatic retry is due (ISO). */
+  retryAt?: string;
+  /**
+   * No preview yet (`deploy_state` null): the automatic build waits for the author's daily
+   * automatic-build allowance (`daily-limit`) or a readable counter (`counter-unreadable`) until
+   * this time (ISO). See `review-autodeploy.service`.
+   */
+  deferredUntil?: string;
+  deferReason?: 'daily-limit' | 'counter-unreadable';
+  /** The classified failure of the latest failed review build (`review-build-failure`). */
+  buildFailure?: ReviewBuildFailureRecord;
 };
+
+/** The failure of a review build, as stored on the preview detail. */
+export type ReviewBuildFailureRecord = {
+  cause: 'app' | 'platform' | 'unknown';
+  /** The classifier row that decided it. */
+  rule: string;
+  /** The pipeline step that failed, when the build reported one. */
+  failedStep?: string;
+  /**
+   * The redacted build-log excerpt (`redactBuildFailureExcerpt`): the failing step's last lines.
+   * App-produced text: shown as text, never as markup.
+   */
+  excerpt?: string;
+  /** Which build of the request failed. */
+  attempt: number;
+  at: string;
+};
+
+/**
+ * The parts of a preview detail that outlive the build they came from: a passed build
+ * (`verifiedSha` / `verifiedAt`). Every writer that REPLACES a pending request's detail spreads
+ * this from the detail it replaces.
+ */
+export function carriedVerification(
+  previous: ReviewPreviewDetail | string | null | undefined
+): Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt'> {
+  const prev =
+    typeof previous === 'string' || previous == null ? parseReviewDetail(previous) : previous;
+  if (typeof prev.verifiedSha !== 'string' || !/^[0-9a-f]{40}$/.test(prev.verifiedSha)) return {};
+  return {
+    verifiedSha: prev.verifiedSha,
+    ...(typeof prev.verifiedAt === 'string' ? { verifiedAt: prev.verifiedAt } : {}),
+  };
+}
+
+/** What a build-slot claim carries into the new build's detail. */
+export type ReviewBuildCarry = Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt' | 'attempt'>;
 
 /** Pack a ReviewPreviewDetail into the deploy_detail string column. */
 function packReviewDetail(detail: ReviewPreviewDetail): string {
@@ -3906,10 +6725,15 @@ export function parseReviewDetail(raw: string | null | undefined): ReviewPreview
  */
 export async function markReviewPreviewState(
   publishRequestId: string,
-  state: ReviewPreviewState,
+  state: StoredReviewPreviewState,
   detail: ReviewPreviewDetail,
-  opts?: { requireActivePreview?: boolean; expectedSha?: string }
-): Promise<void> {
+  opts?: {
+    requireActivePreview?: boolean;
+    expectedSha?: string;
+    /** Only write a row still in exactly this state (the stalled-build sweep's guard). */
+    expectedState?: StoredReviewPreviewState;
+  }
+): Promise<number> {
   try {
     const { dbWrite } = await import('~/server/db/client');
     const res = await dbWrite.appBlockPublishRequest.updateMany({
@@ -3919,6 +6743,8 @@ export async function markReviewPreviewState(
         // Only advance a row that is STILL an active preview (torn-down rows have
         // deployState=null → excluded → no resurrection).
         ...(opts?.requireActivePreview ? { deployState: { startsWith: 'preview-' } } : {}),
+        // Narrower than requireActivePreview, so it wins when both are given.
+        ...(opts?.expectedState ? { deployState: opts.expectedState } : {}),
         // Stale-watcher guard: only advance if the row's current detail still
         // belongs to this build's sha (the serialized `"sha":"<sha>"` fragment).
         ...(opts?.expectedSha ? { deployDetail: { contains: `"sha":"${opts.expectedSha}"` } } : {}),
@@ -3935,6 +6761,7 @@ export async function markReviewPreviewState(
         `[markReviewPreviewState] no pending request matched (id=${publishRequestId}, state=${state})`
       );
     }
+    return res.count;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn(
@@ -3942,12 +6769,16 @@ export async function markReviewPreviewState(
         err instanceof Error ? err.message : String(err)
       }`
     );
+    // -1, not 0: the write failed, so whether the row is still this preview is UNKNOWN. A caller
+    // that acts on "matched no row" (the watcher unpublishes an orphaned preview) must not act.
+    return -1;
   }
 }
 
 export type PreviewRequestParams = {
   publishRequestId: string;
-  modUserId: number;
+  /** Who is starting it, recorded on the preview detail: a moderator, or `system` (automatic). */
+  actor: ReviewPreviewActor;
 };
 
 export type PreviewRequestResult = {
@@ -3996,7 +6827,7 @@ async function reviewRepoAlreadyHoldsTree(
 ): Promise<boolean> {
   try {
     const { listRepoTree } = await import('./forgejo.service');
-    const tree = await listRepoTree(slug, 'main', REVIEW_REPO_ORG);
+    const tree = await listRepoTree(slug, 'main', FORGEJO_REVIEW_ORG);
     if (tree.size !== files.length) return false;
     const seen = new Set<string>();
     for (const file of files) {
@@ -4077,7 +6908,7 @@ async function resolveReviewSourceSha(request: {
   }
 
   const { sha } = await commitFiles({
-    org: REVIEW_REPO_ORG,
+    org: FORGEJO_REVIEW_ORG,
     slug: request.slug,
     files,
     message: `Review source for pushed commit ${request.forgejoCommitSha.slice(0, 12)}`,
@@ -4087,65 +6918,150 @@ async function resolveReviewSourceSha(request: {
 }
 
 /**
- * Start a review preview for a PENDING publish request. Resolves the pending
- * version's source tree (see {@link resolveReviewSourceSha} — the in-review repo
- * HEAD for a ZIP submission, the mirrored push commit for a git-push one),
- * triggers a REVIEW build (separate image + host from production), stamps state
- * `preview-building`, and returns the review URL the UI polls toward. The
- * build-callback (review-build-callback) advances deploying → live, or flips to
- * failed.
+ * A MODERATOR's start of a review preview for a PENDING publish request (the "Start preview" /
+ * "Rebuild preview" button). Claims a build slot — a moderator's start is admitted even when every
+ * slot is held, so it jumps any automatic queue — then starts the build
+ * ({@link startClaimedReviewBuild}). Automatic starts never come through here: they are queued at
+ * submit and claimed by the queue drain in review-autodeploy.service.
  *
- * Throws (BAD_REQUEST upstream) if the request isn't pending or the trigger
- * fails — the router maps it. The whole feature is dark behind the mod-only
- * review-sandbox flag (gated in the router), so this never runs in prod until
- * enabled.
+ * Throws (BAD_REQUEST upstream) if the request isn't pending or the trigger fails — the router
+ * maps it. Gated in the router behind the mod-only review-sandbox flag.
  */
 export async function previewRequest(params: PreviewRequestParams): Promise<PreviewRequestResult> {
-  const [{ dbRead }, { env }] = await Promise.all([
-    import('~/server/db/client'),
-    import('~/env/server'),
-  ]);
-  const { triggerReviewBuild, reviewHost } = await import('./apps-pipeline.service');
-
+  const { dbRead } = await import('~/server/db/client');
   const request = await dbRead.appBlockPublishRequest.findUnique({
     where: { id: params.publishRequestId },
-    // bundleKey + forgejoCommitSha are the ORIGIN discriminator (ZIP upload vs
-    // git push). Without them this cannot tell which repo holds the pending
-    // version's source — see resolveReviewSourceSha.
-    select: { id: true, status: true, slug: true, bundleKey: true, forgejoCommitSha: true },
+    select: { id: true, status: true },
   });
   if (!request) throw new Error(`publish request ${params.publishRequestId} not found`);
   if (request.status !== 'pending') {
     throw new Error(`can only preview a pending request (status is ${request.status})`);
   }
 
-  // Global concurrent-preview cap. Count OTHER active previews (exclude THIS
-  // request) so a REBUILD of an already-active preview is never blocked, and a
-  // fresh request is blocked only when MAX others are already active. SOFT cap:
-  // two simultaneous clicks can both pass the count and land at cap+1 — accepted
-  // (no DB lock), same fail-open posture as the block-catalog checkpoint cache
-  // rate limit (checkpoint.service). One extra review env is harmless.
-  const activeOthers = await findActiveReviewPreviewRows({
-    excludePublishRequestId: request.id,
+  const { claimReviewBuildSlot } = await import('./review-autodeploy.service');
+  const claim = await claimReviewBuildSlot({
+    kind: 'request',
+    publishRequestId: request.id,
+    actor: params.actor,
   });
-  if (activeOthers.length >= MAX_CONCURRENT_REVIEW_PREVIEWS) {
-    const slugs = activeOthers.slice(0, 8).map((r) => r.slug);
-    const more =
-      activeOthers.length > slugs.length ? `, +${activeOthers.length - slugs.length} more` : '';
-    throw new Error(
-      `Review preview cap reached (${
-        activeOthers.length
-      }/${MAX_CONCURRENT_REVIEW_PREVIEWS} active): ${slugs.join(
-        ', '
-      )}${more}. Tear down a preview to free a slot.`
+  if (!claim.claimed) {
+    throw new Error(`can only preview a pending request (${params.publishRequestId} changed)`);
+  }
+  return startClaimedReviewBuild(claim.claimed, params.actor, {
+    replacedDeployDetail: claim.replacedDeployDetail,
+  });
+}
+
+/**
+ * A rebuild REPLACES the row's deploy detail, the only record that the old build was published to
+ * the shared static server's review lane, so unpublish from the detail the claim replaced, in
+ * whatever state it was left (a `preview-failed` preview can be published too).
+ *
+ * Only for a detail that RECORDS `sharedServer: true` and a full sha: a per-preview preview, or
+ * one whose serving mode was never recorded (its build never reached the apply step, so nothing
+ * was published), has nothing on the shared server. Unpublishing deletes only
+ * `review/<sha16>/meta.json` in the bucket; a per-preview route for the same host (a same-sha
+ * rebuild with the flag off) is a different backend and outranks the shared review route, so it
+ * is unaffected. Best-effort: it never blocks the rebuild.
+ *
+ * 🔴 NOT FOR THE SAME SHA. Called once the new build's sha is resolved (`newSha`), and skipped when
+ * it equals the replaced one: with the flag on the new build republishes that same
+ * `review/<sha16>/meta.json`, and an unpublish Job landing after that publish would leave the
+ * preview marked live but 404ing, with the callback's replay guard stopping any republish. The
+ * cost, accepted: a same-sha rebuild with the flag OFF leaves the old shared meta in place
+ * (shadowed by the per-preview route, gated, and expired by the bucket lifecycle). `newSha`
+ * undefined (the source could not be resolved, so nothing new will be published) unpublishes.
+ */
+async function unpublishReplacedSharedPreview(
+  request: { id: string; slug: string },
+  replacedDeployDetail: string | null | undefined,
+  newSha: string | undefined
+): Promise<void> {
+  const replaced = parseReviewDetail(replacedDeployDetail);
+  if (replaced.sharedServer !== true || !/^[0-9a-f]{40}$/.test(replaced.sha ?? '')) return;
+  if (newSha !== undefined && replaced.sha === newSha) return;
+  try {
+    const { triggerReviewUnpublish } = await import('./apps-pipeline.service');
+    await triggerReviewUnpublish({
+      slug: request.slug,
+      sha: replaced.sha as string,
+      publishRequestId: request.id,
+    });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[previewRequest] unpublish of the replaced shared-server preview failed (id=${
+        request.id
+      }): ${err instanceof Error ? err.message : String(err)}`
     );
   }
+}
+
+/**
+ * Build a review preview for a request that already holds a build slot (its row reads
+ * `preview-building`). Resolves the pending version's source tree (see
+ * {@link resolveReviewSourceSha} — the in-review repo HEAD for a ZIP submission, the mirrored
+ * push commit for a git-push one), triggers a REVIEW build (separate image + host from
+ * production), stamps the sha/host/url onto the row, and returns the review URL the UI polls
+ * toward. The build-callback (review-build-callback) advances deploying → live, or flips to failed.
+ *
+ * Any failure flips the row to `preview-failed` (freeing the slot) and throws.
+ */
+export async function startClaimedReviewBuild(
+  request: {
+    id: string;
+    slug: string;
+    bundleKey: string;
+    forgejoCommitSha: string | null;
+    /** What the claim carried from the detail it replaced (a passed build, the attempt number). */
+    carry?: ReviewBuildCarry;
+  },
+  actor: ReviewPreviewActor,
+  /** A rebuild's claim: the deploy detail it replaced (see unpublishReplacedSharedPreview). */
+  opts: { replacedDeployDetail?: string | null } = {}
+): Promise<PreviewRequestResult> {
+  const { env } = await import('~/env/server');
+  const [{ triggerReviewBuild, reviewHost }, { reviewActorDetail }] = await Promise.all([
+    import('./apps-pipeline.service'),
+    import('./review-autodeploy.service'),
+  ]);
+  const actorDetail = {
+    ...reviewActorDetail(actor),
+    buildStartedAt: new Date().toISOString(),
+    // A passed build of this request stays passed; the attempt number drives the retry bound.
+    ...(request.carry ?? {}),
+  };
+  // Every write after the claim requires the row to still be an active preview, so a moderator's
+  // teardown mid-start is not resurrected.
+  const guard = { requireActivePreview: true };
+  // A build that could not even be started is a platform failure: retried when automatic, shown
+  // to moderators when not (review-autodeploy.service).
+  const startFailed = async (detail: ReviewPreviewDetail) => {
+    const { settleFailedReviewBuild } = await import('./review-autodeploy.service');
+    await settleFailedReviewBuild({
+      publishRequestId: request.id,
+      baseDetail: detail,
+      source: { kind: 'start' },
+      guard,
+    });
+  };
 
   // Resolve the pending version's source tree. ZIP submissions read the
   // in-review repo HEAD (submitVersion pushed it there; one pending per slug);
   // git-push submissions mirror the reviewed commit in first. Build clones +
   // tags at this sha.
-  const sha = await resolveReviewSourceSha(request);
+  let sha: string;
+  try {
+    sha = await resolveReviewSourceSha(request);
+  } catch (err) {
+    await unpublishReplacedSharedPreview(request, opts.replacedDeployDetail, undefined);
+    await startFailed({
+      ...actorDetail,
+      error: `could not resolve the review source: ${(err as Error).message}`.slice(0, 240),
+    });
+    throw err;
+  }
+  await unpublishReplacedSharedPreview(request, opts.replacedDeployDetail, sha);
   const host = reviewHost(sha, env.APPS_DOMAIN);
   const url = `https://${host}/${request.slug}`;
 
@@ -4154,14 +7070,14 @@ export async function previewRequest(params: PreviewRequestParams): Promise<Prev
     ''
   )}/api/internal/blocks/review-build-callback`;
 
-  // Mark building BEFORE the trigger so the UI sees state immediately even if the
-  // trigger response is slow; a trigger failure flips it back to failed below.
-  await markReviewPreviewState(request.id, 'preview-building', {
-    sha,
-    host,
-    url,
-    modUserId: params.modUserId,
-  });
+  // Stamp the sha/host/url BEFORE the trigger so the UI sees them immediately even if the
+  // trigger response is slow; a trigger failure flips it to failed below.
+  await markReviewPreviewState(
+    request.id,
+    'preview-building',
+    { sha, host, url, ...actorDetail },
+    guard
+  );
 
   let run: { name: string };
   try {
@@ -4169,19 +7085,20 @@ export async function previewRequest(params: PreviewRequestParams): Promise<Prev
       slug: request.slug,
       sha,
       publishRequestId: request.id,
-      modUserId: params.modUserId,
+      modUserId: actor.kind === 'moderator' ? actor.userId : 'system',
       callbackUrl,
     });
   } catch (err) {
-    await markReviewPreviewState(request.id, 'preview-failed', {
+    await startFailed({
       sha,
       host,
       url,
-      modUserId: params.modUserId,
+      ...actorDetail,
       error: `review build trigger failed: ${(err as Error).message}`.slice(0, 240),
     });
     throw new Error(`could not start review build: ${(err as Error).message}`);
   }
+  await recordRunTriggered('review', request.id, request.slug, sha, run.name);
 
   return {
     publishRequestId: request.id,
@@ -4193,11 +7110,58 @@ export async function previewRequest(params: PreviewRequestParams): Promise<Prev
   };
 }
 
+/**
+ * A review build failure as a MODERATOR may read it: the structured fields (cause, step, rule,
+ * attempt), never the build-log `excerpt`. Operator decision: the redacted excerpt is the
+ * AUTHOR's (their history, the CLI status, App Assistant); the app-caused failures it explains never
+ * reach moderators, and platform ones are diagnosed from the platform's own logs.
+ */
+export type ModeratorBuildFailure = Omit<ReviewBuildFailureRecord, 'excerpt'>;
+/**
+ * A boot check as a MODERATOR may read it: the result, mode and timing, never what the app's page
+ * printed (`firstError`, `messagesSeen`). An enforced failure's browser error is the author's, like
+ * a build log's excerpt; a moderator reads the result through `reviewBootCheckSummary`.
+ */
+export type ModeratorBootCheck = Omit<ReviewBootCheckRecord, 'firstError' | 'messagesSeen'>;
+export type ModeratorReviewPreviewDetail = Omit<
+  ReviewPreviewDetail,
+  'buildFailure' | 'bootCheck'
+> & {
+  buildFailure?: ModeratorBuildFailure;
+  bootCheck?: ModeratorBootCheck;
+};
+
+/**
+ * The moderator projection of a preview detail: drops the build-log excerpt and the boot check's
+ * page output (both author-only).
+ */
+export function reviewDetailForModerator(
+  detail: ReviewPreviewDetail
+): ModeratorReviewPreviewDetail {
+  const { buildFailure, bootCheck, ...rest } = detail;
+  const out: ModeratorReviewPreviewDetail = rest;
+  if (buildFailure) {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (author-only)
+    const { excerpt, ...structured } = buildFailure;
+    out.buildFailure = structured;
+  }
+  if (bootCheck && typeof bootCheck === 'object') {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (author-only)
+    const { firstError, messagesSeen, ...structured } = bootCheck;
+    out.bootCheck = structured;
+  }
+  return out;
+}
+
 export type ReviewStatusResult = {
   publishRequestId: string;
   status: string;
   state: ReviewPreviewState | null;
-  detail: ReviewPreviewDetail;
+  /**
+   * The MODERATOR's view of the detail: never the build-log excerpt or the boot check's page
+   * output (reviewDetailForModerator).
+   */
+  detail: ModeratorReviewPreviewDetail;
   updatedAt: Date | null;
   /**
    * A FRESH, mod-bound, short-TTL tokened URL to embed in the review iframe,
@@ -4209,6 +7173,45 @@ export type ReviewStatusResult = {
    */
   previewUrl?: string;
 };
+
+/**
+ * Past its maximum age the cluster janitor has reaped the preview's resources, so it is reported
+ * `preview-expired` (the UI offers a rebuild). Counted from the build's start
+ * (`detail.buildStartedAt`), which precedes the resources' creation, so it never reads live after
+ * the janitor's reap; a row written before that field existed falls back to its last state change.
+ * A queued preview holds no resources and never expires.
+ */
+export function isReviewPreviewExpired(
+  state: StoredReviewPreviewState,
+  detail: ReviewPreviewDetail,
+  updatedAt: Date | null,
+  now: number = Date.now()
+): boolean {
+  if (state === 'preview-queued') return false;
+  const started = detail.buildStartedAt ? Date.parse(detail.buildStartedAt) : NaN;
+  const from = Number.isFinite(started) ? started : updatedAt?.getTime();
+  if (from === undefined) return false;
+  return now - from > REVIEW_PREVIEW_MAX_AGE_MS;
+}
+
+/**
+ * The preview state a moderator is SHOWN for a pending request: its stored `preview-*` value, or
+ * `preview-expired` past {@link isReviewPreviewExpired}. `null` when it has no preview. Shared
+ * by `getReviewStatus` (the review page) and `listPendingRequests` (the queue chip), so the two
+ * surfaces cannot disagree about one request.
+ */
+export function reportedReviewPreviewState(
+  deployState: string | null | undefined,
+  deployDetail: string | null | undefined,
+  updatedAt: Date | null,
+  now: number = Date.now()
+): ReviewPreviewState | null {
+  if (typeof deployState !== 'string' || !deployState.startsWith('preview-')) return null;
+  const stored = deployState as StoredReviewPreviewState;
+  return isReviewPreviewExpired(stored, parseReviewDetail(deployDetail), updatedAt, now)
+    ? 'preview-expired'
+    : stored;
+}
 
 /**
  * Poll target for the mod-review UI: returns the current preview lifecycle state
@@ -4244,22 +7247,22 @@ export async function getReviewStatus(opts: {
   if (!row) throw new Error(`publish request ${opts.publishRequestId} not found`);
   const isPreviewState =
     typeof row.deployState === 'string' && row.deployState.startsWith('preview-');
-  const state = isPreviewState ? (row.deployState as ReviewPreviewState) : null;
   const detail = isPreviewState ? parseReviewDetail(row.deployDetail) : {};
+  const state = reportedReviewPreviewState(row.deployState, row.deployDetail, row.deployUpdatedAt);
 
   let previewUrl: string | undefined;
   if (state === 'preview-live' && opts.modUserId != null && detail.host && detail.url) {
-    const { signReviewAccessToken } = await import('./review-session');
+    const { signReviewAccessToken, withReviewEntryToken } = await import('./review-session');
     const token = signReviewAccessToken({ modUserId: opts.modUserId, host: detail.host });
-    const sep = detail.url.includes('?') ? '&' : '?';
-    previewUrl = `${detail.url}${sep}mr=${encodeURIComponent(token)}`;
+    previewUrl = withReviewEntryToken(detail.url, token);
   }
 
   return {
     publishRequestId: row.id,
     status: row.status,
     state,
-    detail,
+    // Never the build-log excerpt: that is the author's (operator decision).
+    detail: reviewDetailForModerator(detail),
     updatedAt: row.deployUpdatedAt ?? null,
     previewUrl,
   };
@@ -4343,6 +7346,22 @@ export async function resolveReviewRequestTarget(
 }
 
 /**
+ * The review's provenance block: the client's CLAIM (`source_commit` / `source_dirty`) and the
+ * checked GitHub Actions run, kept as two separate fields so the UI can label them "claimed" and
+ * "verified". Neither is derived from the other.
+ */
+function reviewSourceProvenance(
+  claim: { sourceCommit: string | null; sourceDirty: boolean | null },
+  actionsRun: ActionsRunSource | undefined
+): ReviewSourceProvenance {
+  return {
+    claimedCommit: claim.sourceCommit,
+    claimedDirty: claim.sourceDirty,
+    actionsRun: actionsRun ?? null,
+  };
+}
+
+/**
  * Single-request fetch for the review PAGE. Returns the SAME hydrated shape one
  * item of `listPending/Approved/RejectedRequests` returns (so the extracted
  * `OnsiteReviewModalBody` renders identically to the modal path), plus the
@@ -4379,8 +7398,14 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
       fileSummary: true,
       manifestDiffSummary: true,
       forgejoCommitSha: true,
-      submittedBy: { select: { id: true, username: true, image: true } },
-      reviewedBy: { select: { id: true, username: true, image: true } },
+      // The client's provenance CLAIM, shown beside the checked Actions run as "claimed".
+      sourceCommit: true,
+      sourceDirty: true,
+      submittedBy: { select: reviewUserChipSelect },
+      reviewedBy: { select: reviewUserChipSelect },
+      // Read only for the boot-check projection below; never returned.
+      deployState: true,
+      deployDetail: true,
     },
   });
   if (!r) return null;
@@ -4388,10 +7413,28 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
   if (!mode) return null;
 
   // Match the list builders' row mapping exactly (bundle bigint → string,
-  // Forgejo review-repo deep link, push-row canonical-commit link).
-  const { status, ...rest } = r;
+  // Forgejo review-repo deep link, push-row canonical-commit link, and the
+  // slug-joined store-listing facts the review surfaces render).
+  const { status, sourceCommit, sourceDirty, deployState, deployDetail, ...rest } = r;
+  const { readActionsRunSourcesForRender } = await import('./actions-run-source.service');
+  const [listingFacts, actionsRuns] = await Promise.all([
+    listingFactsForRequests([r as ListingJoinSubject]),
+    readActionsRunSourcesForRender(dbRead, [r.id]),
+  ]);
   const request = {
     ...rest,
+    ...listingFacts(r.id),
+    sourceProvenance: reviewSourceProvenance({ sourceCommit, sourceDirty }, actionsRuns.get(r.id)),
+    // Same projections as listPendingRequests.
+    previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
+    previewBootCheckUnverified:
+      mode === 'pending' &&
+      bootCheckNotVerified(
+        await currentBootCheckMode(),
+        reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail))
+      ),
+    // The build gate (same rule as the queue and approveRequest); only a pending row has one.
+    buildGate: mode === 'pending' ? reviewBuildGateOfRow({ deployState, deployDetail }) : null,
     bundleSizeBytes: r.bundleSizeBytes.toString(),
     reviewRepoUrl: reviewRepoUrl(r.slug),
     pushCommitUrl:
@@ -4516,7 +7559,7 @@ export async function mintReviewBlockToken(opts: {
   const manifestScopes: string[] = Array.isArray(manifest.scopes)
     ? manifest.scopes.filter((s): s is string => typeof s === 'string')
     : [];
-  const manifestName = typeof manifest.name === 'string' ? manifest.name : row.slug;
+  const manifestName = appDisplayName(manifest, row.slug);
   // 🔴 Carried so the MODERATOR reviews the presentation a user will get. The
   // review preview mounts the real PageBlockHost; without this it rendered the
   // host veil while the approved app will not, i.e. the one person deciding
@@ -4619,7 +7662,7 @@ export async function mintReviewBlockToken(opts: {
       buzzCap: runForReal ? REVIEW_RUN_FOR_REAL_BUZZ_CAP : null,
     },
     'webhooks'
-  ).catch(() => null);
+  );
 
   return {
     token: result.token,
@@ -4645,7 +7688,15 @@ export async function mintReviewBlockToken(opts: {
  * the decision path: it reads the stored review sha (if any) + deletes the
  * review k8s resources by label selector, swallowing every error.
  */
-export async function teardownReviewForRequest(publishRequestId: string): Promise<void> {
+export async function teardownReviewForRequest(
+  publishRequestId: string,
+  /**
+   * The preview's detail as read before the caller changed the row. approveRequest passes it:
+   * by the time it tears down, markRequestDeployState has cleared the row's detail, and without
+   * the sha the shared-server preview would never be unpublished.
+   */
+  opts: { reviewDetail?: string | null } = {}
+): Promise<void> {
   // MOD REVIEW SANDBOX "run for real" (#2831) — drop the DISPOSABLE preview
   // storage schema (`apprev_<pubreq>`) a mod may have created by running the app
   // for real. Runs FIRST, in its OWN try/catch, so a downstream failure (the
@@ -4683,12 +7734,15 @@ export async function teardownReviewForRequest(publishRequestId: string): Promis
     // has already flipped the (now approved) row's deploy_state to a production
     // 'building' value, so a deploy_state guard would skip the teardown and leak
     // the review env. The label selector is the real safety boundary.
-    const detail = parseReviewDetail(row.deployDetail);
+    const detail = parseReviewDetail(
+      opts.reviewDetail !== undefined ? opts.reviewDetail : row.deployDetail
+    );
     const { deleteReviewResources } = await import('./apps-pipeline.service');
     await deleteReviewResources({
       slug: row.slug,
       sha: detail.sha ?? '',
       publishRequestId,
+      sharedServer: detail.sharedServer,
     });
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -4756,6 +7810,132 @@ export async function teardownAgentReviewForRequest(publishRequestId: string): P
 }
 
 /**
+ * Delete the DOCUMENT-STORE data moderators wrote while running a request for real — every
+ * `rev:<publishRequestId>:<moderatorUid>` namespace (`DocStoreMaintenance.purgeReview`), called right after
+ * approve, reject and withdraw. Unconditional: an on-site run-for-real review needs no sandbox
+ * preview, so gating on `hadReviewPreview` would leak exactly the data this exists to delete.
+ * Requests superseded rather than decided, a purge that fails here, and a write that lands after
+ * it are all finished by the sweep (`jobs/sweep-review-storage.ts`).
+ *
+ * NEVER throws into the decision path. Every outcome is counted
+ * (`civitai_app_block_review_storage_cleanup_total`); a failure is also logged.
+ */
+export async function teardownReviewStorageForRequest(publishRequestId: string): Promise<void> {
+  const recordReviewStorageCleanup = (outcome: ReviewStorageCleanupOutcome) =>
+    import('~/server/metrics/app-block-runtime.metrics')
+      .then((m) => m.recordReviewStorageCleanup(outcome))
+      .catch(() => undefined);
+  try {
+    const { getDocStoreMaintenance } = await import(
+      '~/server/services/apps/doc-store-maintenance.instance'
+    );
+    const { rows } = await getDocStoreMaintenance().purgeReview(publishRequestId);
+    await recordReviewStorageCleanup(rows > 0 ? 'purged' : 'nothing');
+  } catch (err) {
+    const { isDocStoreError } = await import('~/server/services/apps/doc-store.types');
+    if (isDocStoreError(err, 'storage_disabled')) {
+      // No store connection (or one the store refuses): nothing can have been written
+      // through it, and nothing can be deleted through it either. Counted, not logged.
+      await recordReviewStorageCleanup('disabled');
+      return;
+    }
+    await recordReviewStorageCleanup('failed');
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[teardownReviewStorageForRequest] review storage cleanup failed (id=${publishRequestId}): ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+/**
+ * A review build finished for a row that is no longer an active preview: release the build slot
+ * it still holds, but only the slot of THAT build: the row's detail must still carry the build's
+ * sha (and, when the caller knows it, its `buildStartedAt`), so an old build's callback or watcher
+ * can never free the slot a newer build of the same request now holds. Two shapes hold one (see buildSlotHolderWhere): a superseded, withdrawn or
+ * decided row still in a building state, and a preview torn down mid-build (no preview, its
+ * started-build detail kept). An active pending preview is never touched. Never throws.
+ */
+export async function releaseSettledBuildSlot(
+  publishRequestId: string,
+  build: { sha: string; buildStartedAt?: string }
+): Promise<void> {
+  try {
+    if (!/^[0-9a-f]{40}$/.test(build.sha)) return;
+    const { dbWrite } = await import('~/server/db/client');
+    const where = {
+      id: publishRequestId,
+      OR: [
+        { deployState: { in: [...BUILDING_REVIEW_PREVIEW_STATES] }, status: { not: 'pending' } },
+        { deployState: null, deployDetail: { contains: STARTED_REVIEW_BUILD_DETAIL_MARK } },
+      ],
+      AND: [
+        { deployDetail: { contains: `"sha":"${build.sha}"` } },
+        ...(build.buildStartedAt
+          ? [{ deployDetail: { contains: `"buildStartedAt":"${build.buildStartedAt}"` } }]
+          : []),
+      ],
+    };
+    // The common case: nothing to keep. (Every matching detail carries this build's sha, so it
+    // is never NULL here and the NOT reads plainly.)
+    const { count } = await dbWrite.appBlockPublishRequest.updateMany({
+      where: {
+        ...where,
+        AND: [
+          ...where.AND,
+          { NOT: { deployDetail: { contains: REVIEW_BUILD_VERIFIED_DETAIL_MARK } } },
+        ],
+      },
+      data: { deployState: null, deployDetail: null, deployUpdatedAt: new Date() },
+    });
+    if (count > 0) return;
+    // A request torn down mid-REBUILD may already have a passed build (the build gate): release
+    // the slot and keep only that.
+    // primary: the detail read here is written straight back, guarded on its exact value.
+    const row = await dbWrite.appBlockPublishRequest.findFirst({
+      where,
+      select: { deployDetail: true },
+    });
+    if (!row) return;
+    const kept = carriedVerification(row.deployDetail);
+    await dbWrite.appBlockPublishRequest.updateMany({
+      where: { ...where, AND: [...where.AND, { deployDetail: row.deployDetail }] },
+      data: {
+        deployState: null,
+        deployDetail: kept.verifiedSha ? packReviewDetail(kept) : null,
+        deployUpdatedAt: new Date(),
+      },
+    });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[releaseSettledBuildSlot] failed (id=${publishRequestId}): ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+/** Fire-and-forget queue drain (review-autodeploy.service). Never rejects. */
+function drainReviewQueueSoon(): Promise<unknown> {
+  return import('./review-autodeploy.service')
+    .then((m) => m.drainReviewPreviewQueue())
+    .catch(() => undefined);
+}
+
+/**
+ * Everything that follows a NEW pending request — the moderator alert and the automatic review
+ * preview (review-autodeploy.service). Fire-and-forget: nothing it does can fail or delay the
+ * submit that created the row.
+ */
+function announceNewPendingRequest(sub: NewPendingSubmission): void {
+  void import('./review-autodeploy.service')
+    .then((m) => m.onNewPendingSubmission(sub))
+    .catch(() => undefined);
+}
+
+/**
  * MANUAL teardown of a single review preview (the mod-facing "Tear down"
  * action + the way to free a slot when the concurrency cap is hit). Distinct
  * from teardownReviewForRequest (fired from approve/reject) in that it ALSO
@@ -4795,6 +7975,7 @@ export async function teardownPreview(opts: {
       slug: row.slug,
       sha: detail.sha ?? '',
       publishRequestId: opts.publishRequestId,
+      sharedServer: detail.sharedServer,
     });
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -4808,10 +7989,33 @@ export async function teardownPreview(opts: {
   // Clear the DB regardless of the k8s outcome. Only ever runs when the row was
   // a preview-* state (guarded above), so it can't clobber a production
   // building/live deploy_state.
-  await dbWrite.appBlockPublishRequest.update({
-    where: { id: opts.publishRequestId },
-    data: { deployState: null, deployDetail: null, deployUpdatedAt: new Date() },
-  });
+  if (row.deployState === 'preview-building') {
+    // No preview any more (deploy_state null: the UI shows none, and the callback's
+    // requireActivePreview writes cannot publish or deploy it), but its build is still running.
+    // Only `preview-building`: in `preview-deploying` the build's callback has already run, so
+    // nothing would ever release a slot kept here before the stale window.
+    // The started-build detail is kept, so the row keeps holding its build slot until the build's
+    // callback clears it (releaseSettledBuildSlot) or the stale window passes. deployUpdatedAt is
+    // kept, so that window still counts from the build's last state change.
+    await dbWrite.appBlockPublishRequest.update({
+      where: { id: opts.publishRequestId },
+      data: { deployState: null },
+    });
+  } else {
+    // A passed build outlives its preview (the build gate): a torn-down verified request stays
+    // reviewable and approvable, so only the verification is kept.
+    const kept = carriedVerification(row.deployDetail);
+    await dbWrite.appBlockPublishRequest.update({
+      where: { id: opts.publishRequestId },
+      data: {
+        deployState: null,
+        deployDetail: kept.verifiedSha ? packReviewDetail(kept) : null,
+        deployUpdatedAt: new Date(),
+      },
+    });
+    // A torn-down queued or live preview held no running build; the queue may move on.
+    void drainReviewQueueSoon();
+  }
 
   return { publishRequestId: row.id, tornDown: true };
 }
@@ -4888,6 +8092,8 @@ export async function backfillPublishRequest(
   if (!manifest || typeof manifest !== 'object') {
     throw new Error(`backfilled bundle for ${params.slug} has no valid block.manifest.json`);
   }
+  // The repo's block.manifest.json keeps the author's padding; the stored row does not.
+  trimManifestStringFields(manifest as Record<string, unknown>);
 
   // Idempotency: if a publish_request for this exact (slug, sha) already
   // exists, return it instead of inserting a duplicate.
@@ -4999,7 +8205,7 @@ export async function getPublishRequestScreenshots(opts: {
   const { dbRead } = await import('~/server/db/client');
   const row = await dbRead.appBlockPublishRequest.findUnique({
     where: { id: opts.publishRequestId },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!row) throw new Error(`publish request ${opts.publishRequestId} not found`);
   // PUSH-ORIGINATED requests (git-push webhook) carry an empty bundleKey — the
@@ -5008,9 +8214,7 @@ export async function getPublishRequestScreenshots(opts: {
   // GetObject with an empty Key, which throws "Empty value provided for input
   // HTTP label: Key". A row with neither pointer is unexpected → no screenshots.
   if (!row.bundleKey && !row.forgejoCommitSha) return [];
-  const bundleBuffer = row.bundleKey
-    ? await fetchBundleBuffer(row.bundleKey)
-    : await reconstructBundleFromForgejo(row.slug, row.forgejoCommitSha as string);
+  const bundleBuffer = await readRequestBundle(row);
   const screenshots = await extractScreenshots(bundleBuffer);
   return screenshots.map((s) => ({
     index: s.index,
@@ -5031,26 +8235,29 @@ export async function getPublishRequestScreenshots(opts: {
  * fileSummary), the line diff needs the actual bytes, so this GETs the prior
  * bundle from MinIO (ZIP path) or reconstructs it from Forgejo (push path).
  */
-async function getPreviousApprovedFiles(
+export async function getPreviousApprovedFiles(
   slug: string,
-  excludePublishRequestId?: string
+  excludePublishRequestId?: string,
+  /**
+   * The client the approved row is read from: the replica unless given. A caller that builds on
+   * the approved version (the staff on-behalf submit) passes the primary, so a version approved a
+   * moment ago is not missed.
+   */
+  db?: Pick<typeof DbReadClient, 'appBlockPublishRequest'>
 ): Promise<Array<{ path: string; content: Buffer }> | null> {
-  const { dbRead } = await import('~/server/db/client');
-  const prior = await dbRead.appBlockPublishRequest.findFirst({
+  const client = db ?? (await import('~/server/db/client')).dbRead;
+  const prior = await client.appBlockPublishRequest.findFirst({
     where: {
       slug,
       status: 'approved',
       ...(excludePublishRequestId ? { NOT: { id: excludePublishRequestId } } : {}),
     },
     orderBy: { reviewedAt: 'desc' },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
   });
   if (!prior) return null;
   if (!prior.bundleKey && !prior.forgejoCommitSha) return null;
-  const bundleBuffer = prior.bundleKey
-    ? await fetchBundleBuffer(prior.bundleKey)
-    : await reconstructBundleFromForgejo(prior.slug, prior.forgejoCommitSha as string);
-  return extractBundleFilesFromBuffer(bundleBuffer);
+  return extractBundleFilesFromBuffer(await readRequestBundle(prior));
 }
 
 /**
@@ -5071,26 +8278,52 @@ async function getPreviousApprovedFiles(
 export async function getPublishRequestDiff(opts: {
   publishRequestId: string;
 }): Promise<BundleLineDiff> {
-  const { dbRead } = await import('~/server/db/client');
-  const row = await dbRead.appBlockPublishRequest.findUnique({
-    where: { id: opts.publishRequestId },
-    select: { bundleKey: true, slug: true, forgejoCommitSha: true },
-  });
-  if (!row) throw new Error(`publish request ${opts.publishRequestId} not found`);
-  // PUSH-ORIGINATED requests carry an empty bundleKey — reconstruct from Forgejo
-  // at the pushed sha (as approveRequest / getPublishRequestScreenshots do). A
-  // row with neither pointer is unexpected → no diffable artifact.
-  if (!row.bundleKey && !row.forgejoCommitSha) {
-    return { files: [], truncated: false };
-  }
-  const bundleBuffer = row.bundleKey
-    ? await fetchBundleBuffer(row.bundleKey)
-    : await reconstructBundleFromForgejo(row.slug, row.forgejoCommitSha as string);
-  const currentFiles = await extractBundleFilesFromBuffer(bundleBuffer);
+  return diffPendingBundle(opts.publishRequestId, await loadPendingBundle(opts.publishRequestId));
+}
+
+/**
+ * The line diff of a pending bundle already loaded with {@link loadPendingBundle}, so a caller
+ * that also reads the files (the review agent chat) extracts the bundle once.
+ */
+export async function diffPendingBundle(
+  publishRequestId: string,
+  pending: PendingBundle
+): Promise<BundleLineDiff> {
+  // A row with neither bundle pointer is unexpected → no diffable artifact.
+  if (!pending.files) return { files: [], truncated: false };
   // Diff against the version BEFORE this row (exclude self so re-reviewing an
   // approved row doesn't compare it to itself → an all-empty diff).
-  const previousFiles = await getPreviousApprovedFiles(row.slug, opts.publishRequestId);
-  return computeBundleLineDiff(currentFiles, previousFiles);
+  const previousFiles = await getPreviousApprovedFiles(pending.slug, publishRequestId);
+  return computeBundleLineDiff(pending.files, previousFiles);
+}
+
+/** Whether a bundle file is binary, by the same rule the line diff elides binaries with. */
+export function isBinaryBundleFile(path: string, content: Buffer): boolean {
+  return isBinaryExtension(path) || looksBinary(content);
+}
+
+export type PendingBundle = {
+  slug: string;
+  files: Array<{ path: string; content: Buffer }> | null;
+};
+
+/**
+ * A publish request's pending bundle, extracted (same caps as the diff, `readZipEntryCapped`).
+ * PUSH-ORIGINATED requests carry an empty bundleKey, so they are reconstructed from Forgejo at
+ * the pushed sha (as approveRequest does). `files` is null for a row with neither pointer.
+ */
+export async function loadPendingBundle(publishRequestId: string): Promise<PendingBundle> {
+  const { dbRead } = await import('~/server/db/client');
+  const row = await dbRead.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: { id: true, bundleKey: true, slug: true, forgejoCommitSha: true },
+  });
+  if (!row) throw new Error(`publish request ${publishRequestId} not found`);
+  if (!row.bundleKey && !row.forgejoCommitSha) return { slug: row.slug, files: null };
+  return {
+    slug: row.slug,
+    files: await extractBundleFilesFromBuffer(await readRequestBundle(row)),
+  };
 }
 
 export type RejectRequestParams = {
@@ -5126,17 +8359,32 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
       version: true,
       manifest: true,
       submittedByUserId: true,
+      // A staff on-behalf submit (`fileSummary.onBehalf`) also notifies the app's owner.
+      fileSummary: true,
     },
   });
   if (!row) throw new Error(`publish request ${params.publishRequestId} not found`);
   if (row.status !== 'pending') {
     throw new Error(`cannot reject a request in status ${row.status}`);
   }
+  // A staff on-behalf submit also notifies the app's owner: the owner NOW, read with the decision.
+  const currentOwnerUserId = readOnBehalf(row.fileSummary)
+    ? await currentAppOwner(row.slug).catch((err: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[rejectRequest] current owner not read (id=${params.publishRequestId}); the recorded ` +
+            `owner is notified: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return undefined;
+      })
+    : undefined;
   const hadReviewPreview =
     typeof row.deployState === 'string' && row.deployState.startsWith('preview-');
 
-  await dbWrite.appBlockPublishRequest.update({
-    where: { id: row.id },
+  // Compare-and-set on `pending`: a version its author replaced with a newer submission (or
+  // withdrew) after the read above is never rejected, and nothing below runs for it.
+  const { count: rejected } = await dbWrite.appBlockPublishRequest.updateMany({
+    where: { id: row.id, status: 'pending' },
     data: {
       status: 'rejected',
       reviewedByUserId: params.reviewerUserId,
@@ -5144,6 +8392,7 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
       rejectionReason: reason,
     },
   });
+  if (rejected !== 1) throw new Error(NO_LONGER_PENDING_REFUSAL);
 
   // 🔴 A REJECT DELIBERATELY DOES **NOT** DELETE THE PRE-APPROVAL DRAFT LISTING.
   //
@@ -5194,6 +8443,9 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
   // AGENTIC REVIEW (P1, audit #1) — tear down any review AGENT UNCONDITIONALLY
   // (an agent can run without a sandbox preview). Idempotent no-op otherwise.
   void teardownAgentReviewForRequest(row.id);
+  // Review document-store data — unconditional too (an on-site run needs no preview).
+  void teardownReviewStorageForRequest(row.id);
+  closeStorageMigrationRunsOf(row.id);
 
   // POST-COMMIT, best-effort — notify the submitting developer their block was NOT
   // approved, carrying the (already-trimmed) moderator reason so it shows inline on
@@ -5205,23 +8457,133 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
     row.manifest && typeof row.manifest === 'object'
       ? (row.manifest as Record<string, unknown>)
       : {};
+  // A rejected STAFF SUBMIT ON THE OWNER'S BEHALF withdraws the platform update it carried, so
+  // the owner's checkout is no longer offered it. Before the notifications, which say whether it
+  // was withdrawn.
+  const onBehalf = readOnBehalf(row.fileSummary);
+  const updateWithdrawn = onBehalf
+    ? await withdrawRejectedPlatformUpdate({
+        platformUpdateId: onBehalf.platformUpdateId,
+        reviewerUserId: params.reviewerUserId,
+        publishRequestId: params.publishRequestId,
+      })
+    : false;
+  await notifyReviewOutcome({
+    outcome: 'rejected',
+    publishRequestId: params.publishRequestId,
+    submittedByUserId: row.submittedByUserId,
+    fileSummary: row.fileSummary,
+    currentOwnerUserId,
+    updateWithdrawn,
+    attribution: { kind: 'moderator', requestId: params.publishRequestId },
+    details: {
+      slug: row.slug,
+      name: typeof rejectManifest.name === 'string' ? rejectManifest.name : null,
+      version: row.version,
+      reason,
+    },
+  });
+}
+
+/**
+ * Withdraws the platform update a rejected on-behalf request carried. `true` when it is withdrawn
+ * (now or already); `false` when it could not be (an approved version shipped it already, or the
+ * table is unavailable).
+ */
+async function withdrawRejectedPlatformUpdate(args: {
+  platformUpdateId: string;
+  reviewerUserId: number;
+  publishRequestId: string;
+}): Promise<boolean> {
   try {
-    await notifyAppBlockSubmitter({
-      type: 'app-block-rejected',
-      userId: row.submittedByUserId,
-      key: `app-block-rejected:${params.publishRequestId}`,
-      details: {
-        slug: row.slug,
-        name: typeof rejectManifest.name === 'string' ? rejectManifest.name : null,
-        version: row.version,
-        reason,
-      },
-    });
+    await supersedePlatformUpdate({ staffUserId: args.reviewerUserId, id: args.platformUpdateId });
+    return true;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn(
-      `[rejectRequest] submitter notification failed (id=${params.publishRequestId}); ` +
-        `reject stands: ${err instanceof Error ? err.message : String(err)}`
+      `[rejectRequest] platform update ${args.platformUpdateId} not withdrawn ` +
+        `(id=${args.publishRequestId}); reject stands: ` +
+        (err instanceof Error ? err.message : String(err))
     );
+    return false;
   }
+}
+
+/**
+ * The app's owner now, resolved as `submitVersion` and `approveRequest` resolve it
+ * (`AppBlock.app.userId`, through the listing's canonical owner); `undefined` when the app or its
+ * owner is not found.
+ */
+async function currentAppOwner(slug: string): Promise<number | undefined> {
+  const { dbRead } = await import('~/server/db/client');
+  const block = await dbRead.appBlock.findFirst({
+    where: { blockId: slug },
+    select: { id: true, app: { select: { userId: true } } },
+  });
+  if (!block) return undefined;
+  return resolveAppTermsOwner(block.id, block.app?.userId);
+}
+
+/**
+ * Notifies the submitter and, for an on-behalf request, the owner as of the decision, not the one
+ * recorded at submit (ownership may have transferred; the recorded one only when the current was
+ * not read). Best-effort.
+ */
+async function notifyReviewOutcome(args: {
+  outcome: 'approved' | 'rejected';
+  publishRequestId: string;
+  submittedByUserId: number;
+  fileSummary: unknown;
+  /** The app's owner at the decision; `undefined` when it was not read. */
+  currentOwnerUserId: number | undefined;
+  /** A reject only: the platform update the on-behalf request carried was withdrawn. */
+  updateWithdrawn?: boolean;
+  attribution: AppReviewAttribution;
+  details: AppBlockModerationNotificationDetails;
+}): Promise<void> {
+  const fn = args.outcome === 'approved' ? 'approveRequest' : 'rejectRequest';
+  const verb = args.outcome === 'approved' ? 'approve' : 'reject';
+  const send = async (
+    who: string,
+    opts: Parameters<typeof notifyAppBlockSubmitter>[0]
+  ): Promise<void> => {
+    try {
+      await notifyAppBlockSubmitter(opts);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[${fn}] ${who} notification failed (id=${args.publishRequestId}); ` +
+          `${verb} stands: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
+
+  const submitterType = args.outcome === 'approved' ? 'app-block-approved' : 'app-block-rejected';
+  await send('submitter', {
+    type: submitterType,
+    userId: args.submittedByUserId,
+    key: `${submitterType}:${args.publishRequestId}`,
+    attribution: args.attribution,
+    details: args.details,
+  });
+
+  const onBehalf = readOnBehalf(args.fileSummary);
+  if (!onBehalf) return;
+  // After an ownership transfer the recorded owner is the former one: only the current is told.
+  const ownerUserId = args.currentOwnerUserId ?? onBehalf.ownerUserId;
+  if (ownerUserId === args.submittedByUserId) return;
+  const ownerType =
+    args.outcome === 'approved' ? 'app-platform-update-approved' : 'app-platform-update-rejected';
+  await send('owner', {
+    type: ownerType,
+    userId: ownerUserId,
+    key: `${ownerType}:${args.publishRequestId}`,
+    attribution: args.attribution,
+    details: {
+      ...args.details,
+      updateId: onBehalf.platformUpdateId,
+      byUsername: onBehalf.staffUsername ?? 'Civitai staff',
+      ...(args.updateWithdrawn ? { updateWithdrawn: true } : {}),
+    },
+  });
 }

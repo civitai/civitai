@@ -1,17 +1,33 @@
+import {
+  getParticipationBannedUserIds,
+  participationBannedSql,
+} from '~/server/services/participation-ban';
 import { CollectionReadConfiguration, Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { NotificationCategory } from '~/server/common/enums';
+import {
+  CloseRefusedError,
+  closeRefusalCapped,
+  countCloseRefusal,
+  keepSendablePlacements,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
+import {
+  getImageIdsThatMayLeaveSite,
+  imageMayLeaveSiteSql,
+  imageNotRestrictedSql,
+} from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventEngine } from '~/server/events';
 import {
   challengeClaimStillHeld,
   claimChallengeForCompletion,
+  claimChallengeSettlement,
   completeChallengeIfClaimHeld,
   computeDynamicPool,
   distributePrizes,
   createChallengeRecord,
-  createChallengeWinner,
+  createChallengeWinners,
   getChallengeById,
   getChallengeEntryCount,
   getExistingWinnersForRetry,
@@ -22,12 +38,22 @@ import {
   type EventContext,
   type RecentEntry,
   type SelectedResource,
+  judgeReviewCommentSql,
+  saveReviewState,
 } from '~/server/games/daily-challenge/challenge-helpers';
 import {
   distributeParticipationPrizes,
+  challengeReviewRefundTxId,
   promoteChallengeEntries,
+  refundBannedEntrantReviews,
 } from '~/server/games/daily-challenge/challenge-rewards';
 import { filterRecentWinners } from '~/server/games/daily-challenge/winner-cooldown';
+import {
+  getDailyPlanFlags,
+  resolveDailyPlan,
+  type DailyPlanFlags,
+} from '~/server/games/daily-challenge/daily-plan';
+import { getIncompatibleEntryImageIds } from '~/server/games/daily-challenge/challenge-resource-compat';
 import {
   buildJudgingEngineContext,
   resolveJudgingEngine,
@@ -40,6 +66,7 @@ import {
 import {
   MAX_PLACEMENTS_PER_TICK,
   REVIEW_JOB_LOCK_SECONDS,
+  REVIEW_JOB_NAME,
   REVIEW_TICK_BUDGET_MS,
 } from '~/server/games/daily-challenge/challenge-ladder';
 import {
@@ -73,11 +100,11 @@ import {
   FIXED_JUDGING_CATEGORIES,
   normalizeJudgeScore,
 } from '~/server/games/daily-challenge/daily-challenge-scoring';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { usesNsfwRubrics } from '~/server/services/challenge-category.service';
 import {
-  getIsSafeBrowsingLevel,
-  sfwBrowsingLevelsFlag,
-} from '~/shared/constants/browsingLevel.constants';
-import {
+  DEFAULT_REVIEW_MODEL,
+  REVIEW_FALLBACK_MODEL,
   estimateBuzzCost,
   generateArticle,
   generateCollectionDetails,
@@ -85,6 +112,19 @@ import {
   generateReview,
   generateWinners,
 } from '~/server/games/daily-challenge/generative-content';
+import { writeFinalRecap } from '~/server/games/daily-challenge/challenge-final-recap';
+import { reviewWithFallback } from '~/server/games/daily-challenge/review-fallback';
+import {
+  reviewWithShadow,
+  shadowCreatorLabel,
+  shadowFor,
+} from '~/server/games/daily-challenge/review-shadow';
+import type { OpenRouterProvider } from '~/server/services/ai/openrouter';
+import {
+  getRecentWinnerIdeas,
+  hasFreshnessCategory,
+  SOLE_WINNER_REASON,
+} from '~/server/games/daily-challenge/recent-winners';
 import { logToAxiom } from '~/server/logging/client';
 import {
   recordChallengeCompleted,
@@ -102,13 +142,14 @@ import {
   createBuzzTransactionMany,
   getTransactionByExternalId,
 } from '~/server/services/buzz.service';
-import { upsertComment } from '~/server/services/commentsv2.service';
+import { createPrizes, getBannedUserIds } from '~/server/services/prize.service';
 import { sendChallengeResultsNotification } from '~/server/services/challenge-engagement.service';
 import { createNotification } from '~/server/services/notification.service';
-import { toggleReaction } from '~/server/services/reaction.service';
+import { cosmeticEntityCaches } from '~/server/redis/caches';
+import { writeJudgeReview } from '~/server/services/challenge-judge-review.service';
 import {
   refundUserChallengeFunds,
-  buildWinnerPayoutTransactions,
+  buildWinnerPrizes,
   getChallengeBuzzType,
   reportPoolFundingShortfall,
 } from '~/server/games/daily-challenge/challenge-funding';
@@ -149,6 +190,8 @@ async function getJudgingConfigForChallenge(
 // ----------------------------------------------
 type ChallengeCreationContext = {
   config: ChallengeConfig;
+  /** Read once per batch so one batch never mixes two flag states. */
+  planFlags: DailyPlanFlags;
   judgingConfig: JudgingConfig;
   sourceCollectionId: number;
   availableUsers: { userId: number }[];
@@ -225,6 +268,7 @@ async function preComputeContext(): Promise<ChallengeCreationContext> {
 
   return {
     config,
+    planFlags: await getDailyPlanFlags(),
     judgingConfig,
     sourceCollectionId,
     availableUsers,
@@ -235,6 +279,22 @@ async function preComputeContext(): Promise<ChallengeCreationContext> {
       entryPrizeRequirement: config.entryPrizeRequirement,
     },
   };
+}
+
+/** The featured model as the content steps describe it: name, creator, description. */
+export async function getChallengeResource(modelId: number): Promise<SelectedResource | undefined> {
+  const [resource] = await dbRead.$queryRaw<SelectedResource[]>`
+    SELECT
+      m.id as "modelId",
+      u."username" as creator,
+      m.name as title,
+      m.description
+    FROM "Model" m
+    JOIN "User" u ON u.id = m."userId"
+    WHERE m.id = ${modelId}
+    LIMIT 1
+  `;
+  return resource;
 }
 
 // Select a resource for a specific date, respecting cooldowns + batch exclusions
@@ -283,17 +343,7 @@ async function selectResourceForDate(
     if (!resourceIds.length) continue;
 
     const randomResourceId = getRandom(resourceIds);
-    [resource] = await dbRead.$queryRaw<SelectedResource[]>`
-      SELECT
-        m.id as "modelId",
-        u."username" as creator,
-        m.name as title,
-        m.description
-      FROM "Model" m
-      JOIN "User" u ON u.id = m."userId"
-      WHERE m.id = ${randomResourceId.id}
-      LIMIT 1
-    `;
+    resource = await getChallengeResource(randomResourceId.id);
   }
   if (!randomUser || !resource) throw new Error('Failed to pick resource');
 
@@ -331,8 +381,13 @@ async function createChallengeFromSelection(
 ): Promise<number> {
   const { resource, image, showcaseImages, challengeDate, modelVersionIds, resourceUserId } =
     selection;
-  const { judgingConfig, config, prizeConfig } = ctx;
+  const { config, prizeConfig } = ctx;
   const endsAt = dayjs(challengeDate).add(1, 'day').toDate();
+  const plan = await resolveDailyPlan(challengeDate, {
+    defaultJudge: ctx.judgingConfig,
+    flags: ctx.planFlags,
+  });
+  const { judgingConfig } = plan;
 
   // Sequenced before the article on purpose: the article's theme and themeElements ARE the judge's
   // scoring anchor, and this is the only step that knows what the resource depicts.
@@ -350,6 +405,7 @@ async function createChallengeFromSelection(
     generateArticle({
       resource,
       resourceConcept,
+      occasion: plan.occasion,
       image,
       challengeDate: endsAt,
       allowedNsfwLevel: sfwBrowsingLevelsFlag,
@@ -416,13 +472,15 @@ async function createChallengeFromSelection(
     createdById: judgingConfig.userId,
     source: ChallengeSource.System,
     status: ChallengeStatus.Scheduled,
-    judgeId: config.defaultJudgeId,
+    judgeId: plan.judgeId,
+    judgingCategories: plan.judgingCategories,
     metadata: {
       challengeType: config.challengeType,
       resourceUserId,
       resourceModelId: resource.modelId,
       themeElements: challengeContent.themeElements,
       resourceConcept,
+      ...(plan.record ? { dailyPlan: plan.record } : {}),
     },
   });
 
@@ -529,7 +587,7 @@ const dailyChallengeSetupJob = createJob('daily-challenge-setup', '0 22 * * *', 
 );
 
 const processDailyChallengeEntriesJob = createJob(
-  'daily-challenge-process-entries',
+  REVIEW_JOB_NAME,
   '*/10 * * * *',
   reviewEntries,
   // Overrides createJob's 300s default, which this job had only inherited. Arrival placement is
@@ -730,6 +788,15 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     challengeRecord?.judgingCategories
   );
   const userCategories = userJudgingCategories.success ? userJudgingCategories.data : undefined;
+  const recentWinnerIdeas =
+    challengeRecord?.source === ChallengeSource.System && hasFreshnessCategory(userCategories)
+      ? await getRecentWinnerIdeas(currentChallenge.challengeId, {
+          sfwOnly: !usesNsfwRubrics(allowedNsfwLevel),
+        }).catch((e) => {
+          log('Recent winner ideas unavailable:', (e as Error).message);
+          return undefined;
+        })
+      : undefined;
 
   const judgingEngine = await resolveJudgingEngine(challengeRecord?.judgingEngine);
   const engineContext = buildJudgingEngineContext({
@@ -836,7 +903,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
           type: TransactionType.Refund,
           amount: challenge.reviewCost,
           description: `Challenge review refund: entry ${e.imageId}`,
-          externalTransactionId: `challenge-review-refund-${currentChallenge.challengeId}-${e.imageId}`,
+          externalTransactionId: challengeReviewRefundTxId(currentChallenge.challengeId, e.imageId),
         }))
       );
     }
@@ -860,6 +927,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       WHERE ci."collectionId" = ${currentChallenge.collectionId}
         AND ci.status = 'ACCEPTED'
         AND (ci."tagId" IS NULL OR ci."tagId" NOT IN (${config.reviewMeTagId}, ${config.judgedTagId}))
+        AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
     `;
 
     if (untaggedUsers.length > 0) {
@@ -887,6 +955,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
             AND (ci."tagId" IS NULL OR ci."tagId" NOT IN (${config.reviewMeTagId}, ${
           config.judgedTagId
         }))
+            -- A review refunded at a completion attempt stays settled, purchase or not.
+            AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
             AND i."userId" = ANY(ARRAY[${Prisma.join(paidUserIds)}])
         `;
         log('Auto-tagged flat-rate entries:', { users: paidUserIds.length, entries: tagged });
@@ -935,48 +1005,61 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
   const scoredCountMap = new Map(userScoredCounts.map((r) => [r.userId, Number(r.count)]));
   log('Users with scored entries:', scoredCountMap.size);
 
-  // Durable "already reviewed" gate: the judged tag lives in the mutable
-  // CollectionItem.tagId, which resets when an entry is removed and re-added — letting
-  // users re-roll their score. The judge's comment survives that collection churn.
+  const judgeComment = judgeReviewCommentSql(judgingConfig.userId);
   const notYetReviewedByJudge = Prisma.sql`NOT EXISTS (
-    SELECT 1 FROM "Thread" th
-    JOIN "CommentV2" cm ON cm."threadId" = th.id
-    WHERE th."imageId" = ci."imageId" AND cm."userId" = ${judgingConfig.userId}
+    SELECT 1 FROM "CommentV3" cm WHERE cm."entityId" = ci."imageId" AND ${judgeComment}
   )`;
 
-  // Get entries approved since last reviewed
+  // Paid user challenges judge EVERY new entry: entrants paid for a score, so the random
+  // sampling and per-user cap (both sized for free dailies) must not leave one unjudged.
+  const judgeAllEntries =
+    challengeRecord?.source === ChallengeSource.User && (challengeRecord?.entryFee ?? 0) > 0;
+
+  // Paid challenges skip the since-last-review window so no entry ages out of it unjudged.
+  const reviewedSince = judgeAllEntries
+    ? Prisma.empty
+    : Prisma.sql`AND ci."reviewedAt" >= ${lastReviewedAt}`;
+
   const recentEntries = await dbWrite.$queryRaw<RecentEntry[]>`
     SELECT
       ci."imageId",
       i."userId",
       u."username",
       i."url",
-      i."nsfwLevel"
+      i."nsfwLevel",
+      i."ingestion",
+      i."blockedFor",
+      i."needsReview"
     FROM "CollectionItem" ci
     JOIN "Image" i ON i.id = ci."imageId"
     JOIN "User" u ON u.id = i."userId"
     WHERE ci."collectionId" = ${currentChallenge.collectionId}
     AND ci.status = 'ACCEPTED'
     AND ci."tagId" IS NULL
-    AND ci."reviewedAt" >= ${lastReviewedAt}
+    -- A refunded paid review has its tag cleared too; it is settled, not a fresh entry.
+    AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
+    AND u."bannedAt" IS NULL
+    AND NOT ${participationBannedSql()}
+    ${reviewedSince}
     AND ${notYetReviewedByJudge}
+    AND ${imageNotRestrictedSql()}
+    AND ${imageMayLeaveSiteSql()}
   `;
   log('Recent entries:', recentEntries.length);
 
-  // Paid user challenges judge EVERY new entry — participants paid a fee for a score, so the
-  // random sampling and per-user cap (both sized for free dailies) must not leave a paying
-  // entrant unjudged with no chance to win. Entry volume is bounded by maxEntriesPerUser and
-  // the participant cap. Free challenges keep the sampled selection below.
-  const judgeAllEntries =
-    challengeRecord?.source === ChallengeSource.User && (challengeRecord?.entryFee ?? 0) > 0;
+  // Owed entries are drawn below, under their own per-tick bound.
+  const pendingReview = challengeMetadata.pendingReview ?? {};
+  const pendingIds = Object.keys(pendingReview).map(Number);
+  const owedIds = new Set(pendingIds);
+  const unowedEntries = recentEntries.filter((entry) => !owedIds.has(entry.imageId));
 
   let toReview: typeof recentEntries;
   if (judgeAllEntries) {
-    toReview = [...recentEntries];
+    toReview = [...unowedEntries];
   } else {
     // Randomly select entries to review up to the limit
     let toReviewCount = getRandomInt(config.reviewAmount.min, config.reviewAmount.max);
-    const shuffledEntries = shuffle(recentEntries);
+    const shuffledEntries = shuffle(unowedEntries);
     toReview = [];
     const reviewingUsers = new Set<number>();
     for (const entry of shuffledEntries) {
@@ -999,20 +1082,81 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       i."userId",
       u."username",
       i."url",
-      i."nsfwLevel"
+      i."nsfwLevel",
+      i."ingestion",
+      i."blockedFor",
+      i."needsReview"
     FROM "CollectionItem" ci
     JOIN "Image" i ON i.id = ci."imageId"
     JOIN "User" u ON u.id = i."userId"
     WHERE ci."collectionId" = ${currentChallenge.collectionId}
     AND ci.status = 'ACCEPTED'
     AND ci."tagId" = ${config.reviewMeTagId}
+    AND u."bannedAt" IS NULL
+    AND NOT ${participationBannedSql()}
     AND ${notYetReviewedByJudge}
+    AND ${imageNotRestrictedSql()}
+    AND ${imageMayLeaveSiteSql()}
   `;
   log('Requested review:', requestReview.length);
-  // Paid review entries bypass per-user cap — users paid for guaranteed review
+  // Owed reviews: a review that failed on an earlier tick, or a moderator re-judge.
+  // Banned entrants are excluded: resolved, not retried; a paid review is refunded at completion.
+  const pendingRows = pendingIds.length
+    ? await dbWrite.$queryRaw<(RecentEntry & { mayLeaveSite: boolean })[]>`
+        SELECT
+          ci."imageId",
+          i."userId",
+          u."username",
+          i."url",
+          i."nsfwLevel",
+          i."ingestion",
+          i."blockedFor",
+          i."needsReview",
+          ${imageMayLeaveSiteSql()} AS "mayLeaveSite"
+        FROM "CollectionItem" ci
+        JOIN "Image" i ON i.id = ci."imageId"
+        JOIN "User" u ON u.id = i."userId"
+        WHERE ci."collectionId" = ${currentChallenge.collectionId}
+        AND ci.status = 'ACCEPTED'
+        AND ci."imageId" = ANY(${pendingIds}::int[])
+        -- A paid review refunded at a completion attempt (refundBannedEntrantReviews) is settled.
+        AND COALESCE(ci.note, '') NOT LIKE 'refunded-%'
+        AND u."bannedAt" IS NULL
+        AND NOT ${participationBannedSql()}
+        AND ${notYetReviewedByJudge}
+        AND ${imageNotRestrictedSql()}
+      `
+    : [];
+  // Not sent while the image may not leave Civitai; it stays owed, its attempts untouched.
+  const withheldReviews = new Set<number>();
+  const pendingEntries: RecentEntry[] = [];
+  for (const { mayLeaveSite, ...entry } of pendingRows) {
+    if (mayLeaveSite) pendingEntries.push(entry);
+    else withheldReviews.add(entry.imageId);
+  }
+  log('Pending review:', pendingEntries.length, 'withheld:', withheldReviews.size);
+  // Paid and owed entries bypass the per-user cap. A re-judge can owe the whole field, so owed
+  // entries are drawn at most MAX_OWED_REVIEWS_PER_TICK at a time; the rest wait for later ticks.
+  const queued = new Set(toReview.map((entry) => entry.imageId));
+  const deferredReviews = new Set<number>();
+  let owedTaken = 0;
   for (const entry of requestReview) {
+    if (queued.has(entry.imageId)) continue;
+    queued.add(entry.imageId);
     toReview.push(entry);
   }
+  for (const entry of pendingEntries) {
+    if (queued.has(entry.imageId)) continue;
+    if (owedTaken >= MAX_OWED_REVIEWS_PER_TICK) {
+      deferredReviews.add(entry.imageId);
+      continue;
+    }
+    owedTaken++;
+    queued.add(entry.imageId);
+    toReview.push(entry);
+  }
+  let reviewsSucceeded = 0;
+  const reviewsFailed = new Set<number>();
 
   // Entries that cleared the theme gate, waiting to be placed into the ladder. Collected during
   // the concurrent absolute pass and placed SERIALLY afterwards — see the note at the drain below.
@@ -1029,9 +1173,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       // double-comment.
       const [alreadyReviewed] = await dbWrite.$queryRaw<[{ exists: boolean }?]>`
         SELECT EXISTS (
-          SELECT 1 FROM "Thread" th
-          JOIN "CommentV2" cm ON cm."threadId" = th.id
-          WHERE th."imageId" = ${entry.imageId} AND cm."userId" = ${judgingConfig.userId}
+          SELECT 1 FROM "CommentV3" cm WHERE cm."entityId" = ${entry.imageId} AND ${judgeComment}
         ) AS "exists"
       `;
       if (alreadyReviewed?.exists) {
@@ -1039,19 +1181,58 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         return;
       }
 
-      const review = await generateReview({
-        theme: currentChallenge.theme,
-        themeElements,
-        resourceConcept,
-        creator: entry.username,
-        imageUrl: getEdgeUrl(entry.url, { width: 1200, name: 'image' }),
-        config: judgingConfig,
-        categories: userCategories?.map((c) => ({
-          key: c.key,
-          name: c.label,
-          criteria: c.criteria,
-        })),
-        nsfw: !getIsSafeBrowsingLevel(allowedNsfwLevel),
+      // The image may have been blocked since it was selected: check again before the first
+      // model call and before the review is posted. A failed check counts as no.
+      const mayLeaveSite = () =>
+        getImageIdsThatMayLeaveSite(dbWrite, [entry.imageId]).then(
+          (ids) => ids.has(entry.imageId),
+          () => false
+        );
+      if (!(await mayLeaveSite())) {
+        withheldReviews.add(entry.imageId);
+        log('Withholding entry', entry.imageId);
+        return;
+      }
+
+      const reviewContext = {
+        challengeId: currentChallenge.challengeId,
+        imageId: entry.imageId,
+        nsfwLevel: entry.nsfwLevel,
+      };
+      const runReview = (model?: string, provider?: OpenRouterProvider, forShadow = false) =>
+        generateReview({
+          theme: currentChallenge.theme,
+          themeElements,
+          resourceConcept,
+          creator: forShadow ? shadowCreatorLabel(entry.imageId) : entry.username,
+          imageUrl: getEdgeUrl(entry.url, { width: 1200, name: 'image' }),
+          config: judgingConfig,
+          categories: userCategories?.map((c) => ({
+            key: c.key,
+            name: c.label,
+            criteria: c.criteria,
+          })),
+          nsfw: usesNsfwRubrics(allowedNsfwLevel),
+          // Judge-written reasons can name other entrants; the shadow gets no usernames.
+          recentWinnerIdeas: forShadow ? undefined : recentWinnerIdeas,
+          model,
+          provider,
+        });
+      const review = await reviewWithShadow({
+        shadow: shadowFor(config.reviewShadow, {
+          source: challengeRecord?.source,
+          allowedNsfwLevel,
+          entry,
+        }),
+        context: reviewContext,
+        run: (model, provider) =>
+          model
+            ? runReview(model, provider, true)
+            : reviewWithFallback({
+                run: runReview,
+                fallbackModel: REVIEW_FALLBACK_MODEL,
+                context: reviewContext,
+              }),
       });
       log('Review prepared', entry.imageId, review);
 
@@ -1062,7 +1243,13 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
 
       const normalizedScore = normalizeJudgeScore(review.score);
 
-      // Add tag and score note to collection item (include judgeId for tracking)
+      if (!(await mayLeaveSite())) {
+        withheldReviews.add(entry.imageId);
+        log('Withholding entry', entry.imageId);
+        return;
+      }
+
+      // Include judgeId for tracking
       const note = JSON.stringify({
         // Never persist a non-object score. `review.score` is whatever the model returned (the
         // response is cast, not parsed), and a safety-rejected entry comes back as null; stored
@@ -1072,36 +1259,17 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         judgeId: judgingConfig.judgeId,
         ...(review.aestheticFlaws?.length && { aestheticFlaws: review.aestheticFlaws }),
       });
-      await dbWrite.$executeRaw`
-        UPDATE "CollectionItem"
-        SET "tagId" = ${config.judgedTagId}, note = ${note}
-        WHERE
-          "collectionId" = ${currentChallenge.collectionId}
-          AND "imageId" = ${entry.imageId};
-      `;
-      log('Tag and note added', entry.imageId);
-
-      // Send comment
-      await upsertComment({
-        userId: judgingConfig.userId,
-        entityType: 'image',
-        entityId: entry.imageId,
-        content: review.comment,
+      const reactionResult = await writeJudgeReview({
+        collectionId: currentChallenge.collectionId,
+        judgedTagId: config.judgedTagId,
+        judgeUserId: judgingConfig.userId,
+        imageId: entry.imageId,
+        note,
+        comment: review.comment,
+        reaction: review.reaction,
       });
-      log('Comment sent', entry.imageId);
-
-      // Send reaction
-      try {
-        await toggleReaction({
-          entityType: 'image',
-          entityId: entry.imageId,
-          reaction: review.reaction,
-          userId: judgingConfig.userId,
-        });
-        log('Reaction sent', entry.imageId);
-      } catch (error) {
-        log('Failed to send reaction', entry.imageId, review.reaction);
-      }
+      log('Review written', entry.imageId, reactionResult);
+      reviewsSucceeded++;
 
       // Hand the entry to the challenge's judging engine. Disqualified entries are never placed:
       // the theme gate is an absolute judgement about one image and a comparison cannot express
@@ -1125,8 +1293,15 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         });
       }
     } catch (error) {
+      reviewsFailed.add(entry.imageId);
       const err = error as Error;
-      logToAxiom({ type: 'daily-challenge-review-error', message: err.message });
+      logToAxiom({
+        type: 'daily-challenge-review-error',
+        message: err.message,
+        model: DEFAULT_REVIEW_MODEL,
+        challengeId: currentChallenge.challengeId,
+        imageId: entry.imageId,
+      });
       log('Failed to review entry', entry.imageId, error);
     }
   });
@@ -1210,7 +1385,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       bound: placed >= MAX_PLACEMENTS_PER_TICK ? 'count' : 'budget',
       budgetMs: REVIEW_TICK_BUDGET_MS,
       lockSeconds: REVIEW_JOB_LOCK_SECONDS,
-    }).catch(() => undefined);
+    });
     log('Deferred arrival placements', { placed, deferred });
   }
 
@@ -1243,6 +1418,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         ci."collectionId" = ${currentChallenge.collectionId}
         AND ci.status = 'ACCEPTED'
         AND i."userId" IN (${Prisma.join(userIds)})
+        AND ${imageNotRestrictedSql()}
       GROUP BY 1
       HAVING COUNT(*) >= ${currentChallenge.entryPrizeRequirement};
     `;
@@ -1387,16 +1563,67 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
     }
   }
 
-  // Update last review time in Challenge metadata
-  // ----------------------------------------------
+  const pending = settlePendingReview({
+    pending: pendingReview,
+    failed: reviewsFailed,
+    deferred: deferredReviews,
+    withheld: withheldReviews,
+    succeeded: reviewsSucceeded,
+  });
+  if (pending.dropped.length) {
+    logToAxiom({
+      type: 'error',
+      name: 'daily-challenge-review-dropped',
+      message: `Entry review failed ${MAX_PENDING_REVIEW_ATTEMPTS} times; no longer retried`,
+      challengeId: currentChallenge.challengeId,
+      imageIds: pending.dropped,
+    });
+  }
   if (currentChallenge.challengeId) {
-    await dbWrite.$executeRawUnsafe(`
-      UPDATE "Challenge"
-      SET metadata = COALESCE(metadata, '{}'::jsonb) || '{"reviewedAt": ${reviewing}}'
-      WHERE id = ${currentChallenge.challengeId};
-    `);
+    await saveReviewState({
+      challengeId: currentChallenge.challengeId,
+      reviewedAt: reviewing,
+      resolved: pending.resolved,
+      retry: pending.retry,
+    });
   }
   log('Last reviewed at updated');
+}
+
+export const MAX_PENDING_REVIEW_ATTEMPTS = 3;
+export const MAX_OWED_REVIEWS_PER_TICK = 50;
+
+/**
+ * A failed entry is retried, but its attempt counts only on a tick where some review succeeded, so
+ * a provider outage retries until it recovers instead of using up the attempts. A deferred entry
+ * keeps its place, and so does a withheld one (its image may not leave Civitai at the moment);
+ * every other owed entry is resolved: judged, or no longer eligible.
+ */
+export function settlePendingReview({
+  pending,
+  failed,
+  deferred,
+  withheld,
+  succeeded,
+}: {
+  pending: Record<string, number>;
+  failed: Set<number>;
+  deferred: Set<number>;
+  withheld: Set<number>;
+  succeeded: number;
+}) {
+  const counts = succeeded > 0;
+  const retry: Record<string, number> = {};
+  const dropped: number[] = [];
+  for (const imageId of deferred) retry[imageId] = pending[imageId] ?? 0;
+  for (const imageId of withheld) if (imageId in pending) retry[imageId] = pending[imageId];
+  for (const imageId of failed) {
+    const attempts = (pending[imageId] ?? 0) + (counts ? 1 : 0);
+    if (attempts >= MAX_PENDING_REVIEW_ATTEMPTS) dropped.push(imageId);
+    else retry[imageId] = attempts;
+  }
+  const resolved = Object.keys(pending).filter((imageId) => !(imageId in retry));
+  return { retry, resolved, dropped };
 }
 
 /**
@@ -1438,7 +1665,7 @@ function logClaimLost(challengeId: number | null, stage: string) {
     message: 'Completion claim was revoked and re-taken while this run was still executing',
     challengeId,
     stage,
-  }).catch(() => undefined);
+  });
 }
 
 /**
@@ -1476,6 +1703,14 @@ export async function pickWinnersForChallenge(
     // Check if winners already exist from a previous (failed) run.
     // If so, skip LLM generation entirely to avoid non-deterministic re-picks.
     const existingWinners = await getExistingWinnersForRetry(currentChallenge.challengeId);
+
+    // Before any early return: a challenge left with no judged entries still owes these.
+    const refundedReviews = await refundBannedEntrantReviews({
+      challengeId: currentChallenge.challengeId,
+      collectionId: currentChallenge.collectionId,
+      reviewMeTagId: config.reviewMeTagId,
+    });
+    log('Unjudgeable paid reviews refunded:', refundedReviews.length);
 
     let winningEntries: Array<{
       userId: number;
@@ -1527,6 +1762,19 @@ export async function pickWinnersForChallenge(
         challengeJudgeRow?.judgingPrompt
       );
 
+      const stillOwed = Object.keys(
+        parseChallengeMetadata(challengeJudgeRow?.metadata).pendingReview ?? {}
+      );
+      if (stillOwed.length) {
+        logToAxiom({
+          type: 'warning',
+          name: 'challenge-completion-owed-reviews',
+          message: 'Picking winners with entries still owed a review',
+          challengeId: currentChallenge.challengeId,
+          imageIds: stillOwed,
+        });
+      }
+
       const eventContext = await resolveEventContext(challengeJudgeRow?.eventId ?? null);
 
       // Rank by stored judgingCategories when present (any source); otherwise the fixed
@@ -1575,18 +1823,33 @@ export async function pickWinnersForChallenge(
 
       // 3. Get judged entries + LLM judgment
       const judgingEngine = await resolveJudgingEngine(challengeJudgeRow?.judgingEngine);
-      const judgedEntries = await getJudgedEntries(
+      // Every entry, even for legacy: it judges only the top cut below, but a place the sendable
+      // filter empties is refilled from further down, and from a user's next entry when their best
+      // is withheld.
+      const judgedField = await getJudgedEntries(
         currentChallenge.collectionId,
         config,
         eventContext,
         challengeJudgeRow?.source ?? ChallengeSource.System,
         userCategories,
-        judgingEngine.ranksFullField
-          ? { limit: Infinity, perUserBest: !judgingEngine.dedupesAfterRanking }
-          : undefined
+        { limit: Infinity, perUserBest: false }
       );
-      if (!judgedEntries.length) {
-        log('No judged entries for challenge:', currentChallenge.challengeId);
+      // Engines that do not dedupe after ranking take one entry per user, the best by score.
+      const judgedEntries =
+        judgingEngine.ranksFullField && judgingEngine.dedupesAfterRanking
+          ? judgedField
+          : bestPerUserInRankOrder(judgedField);
+      const completeWithNoWinners = async () => {
+        if (
+          !(await claimChallengeSettlement({
+            challengeId: currentChallenge.challengeId,
+            claimedAt,
+            kind: 'refund',
+          }))
+        ) {
+          logClaimLost(currentChallenge.challengeId, 'refund-settlement');
+          return;
+        }
         // Zero-winner completion of a paid user challenge strands its entry fees + initial prize in
         // account 0 (no payout runs below). Reverse the actual charges (mint-safe + idempotent —
         // keyed off real charges) BEFORE marking Completed. No-op for daily/mod/system.
@@ -1608,6 +1871,11 @@ export async function pickWinnersForChallenge(
         recordChallengeCompleted({ source: challengeJudgeRow?.source });
         const freshChallenge = await getChallengeById(currentChallenge.challengeId);
         if (freshChallenge) await logChallengeSpendMetric(freshChallenge);
+      };
+
+      if (!judgedEntries.length) {
+        log('No judged entries for challenge:', currentChallenge.challengeId);
+        await completeWithNoWinners();
         return;
       }
 
@@ -1636,7 +1904,60 @@ export async function pickWinnersForChallenge(
         resourceConcept: parseChallengeMetadata(challengeJudgeRow?.metadata).resourceConcept,
         categories: userCategories,
       });
-      const ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      // A close that hit the refusal cap, or a refund an earlier run recorded, stays refunded: it is
+      // never ranked or paid afterwards.
+      if (
+        closeRefusalCapped(challengeJudgeRow?.metadata) ||
+        parseChallengeMetadata(challengeJudgeRow?.metadata).settlement === 'refund'
+      ) {
+        await completeWithNoWinners();
+        return;
+      }
+      // Withheld entries would decide it. A partial field is never ranked or paid; once the
+      // refusals reach the cap, the challenge completes with no winners and is refunded. Anything
+      // but a refusal is rethrown, so a failed read pays nothing.
+      const settleRefusal = async (error: unknown) => {
+        if (!(error instanceof CloseRefusedError)) throw error;
+        const { refusals, capped } = await countCloseRefusal(currentChallenge.challengeId);
+        if (!capped) throw error;
+        logToAxiom({
+          type: 'warning',
+          name: 'challenge-close-refusal-cap',
+          challengeId: currentChallenge.challengeId,
+          payload: { refusals, withheld: error.withheld },
+        });
+        await completeWithNoWinners();
+      };
+      let ranked: typeof judgedEntries;
+      try {
+        ranked = await judgingEngine.rankField(engineContext, judgedEntries);
+      } catch (error) {
+        await settleRefusal(error);
+        return;
+      }
+      // Returns the placements without any entry withheld since ranking, or null when the close
+      // was refused and that refusal has been settled. A refusal here is counted like a refused
+      // ranking: legacy never drops a withheld entry from its field, so its refusals must reach
+      // the cap too.
+      type Placements = Parameters<typeof keepSendablePlacements>[0];
+      const placeSendable = async (
+        placements: Placements['placements'],
+        field: Placements['ranked'],
+        fillWhenEmpty = 0
+      ) => {
+        try {
+          return await keepSendablePlacements({
+            engine: 'placements',
+            challengeId: currentChallenge.challengeId,
+            placements,
+            ranked: field,
+            fillWhenEmpty,
+          });
+        } catch (error) {
+          await settleRefusal(error);
+          return null;
+        }
+      };
       // One entry per user, chosen by the RANKING rather than by the absolute score that the
       // ranking exists to replace. Applied after rankField so the engine's coverage assertion still
       // compares against the field it was given. A no-op for legacy, which was handed one entry per
@@ -1644,10 +1965,13 @@ export async function pickWinnersForChallenge(
       const rankedField = judgingEngine.dedupesAfterRanking
         ? bestPerUserInRankOrder(ranked)
         : ranked;
+      // What the sendable filter refills from, in rank order with every entry of each user, so a user
+      // whose best entry is withheld is tried with their next.
+      const refillField = judgingEngine.dedupesAfterRanking ? ranked : judgedField;
       // Cut to finalReviewAmount AFTER ranking, not before: the engine ranks the whole field, and
-      // only then is it meaningful to say which entries are the top N. Legacy was already handed
-      // the cut, so this slice is a no-op for it. The full ranking still goes to `selectWinners`,
-      // which draws its own shortlist and would otherwise be capped below its own podium size.
+      // only then is it meaningful to say which entries are the top N. The full ranking still goes
+      // to `selectWinners`, which draws its own shortlist and would otherwise be capped below its
+      // own podium size, and to the sendable filter's refill.
       const rankedEntries = rankedField.slice(0, config.finalReviewAmount);
 
       const distinctEntrantIds = new Set(rankedEntries.map((entry) => entry.userId));
@@ -1660,11 +1984,19 @@ export async function pickWinnersForChallenge(
         });
 
         const prize = currentChallenge.prizes[0]?.buzz ?? 0;
-        const soleWinnerReason = 'Sole eligible entrant';
+        const soleWinnerReason = SOLE_WINNER_REASON;
+        // A sole entry withheld since ranking is never placed or paid; the entrant's next sendable
+        // entry takes the place.
+        const [placed] =
+          (await placeSendable(
+            [{ ...soleEntry, position: 1, reason: soleWinnerReason }],
+            refillField
+          )) ?? [];
+        if (!placed) return;
         winningEntries = [
           {
-            userId: soleEntry.userId,
-            imageId: soleEntry.imageId,
+            userId: placed.userId,
+            imageId: placed.imageId,
             position: 1,
             prize,
             reason: soleWinnerReason,
@@ -1673,19 +2005,34 @@ export async function pickWinnersForChallenge(
         process = 'Deterministic award: fewer than 2 distinct entrants';
         outcome = 'Sole entrant awarded place 1 without LLM judging';
 
-        const solePersisted = await createChallengeWinner({
+        // Early exit only: createChallengeWinners, which locks the row on this claim, is the guard
+        // that keeps a revoked run (whose replacement may have refunded) from writing winner rows.
+        if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
+          logClaimLost(currentChallenge.challengeId, 'pre-winner-rows');
+          return;
+        }
+        const sole = await createChallengeWinners({
           challengeId: currentChallenge.challengeId,
-          userId: soleEntry.userId,
-          imageId: soleEntry.imageId,
-          place: 1,
-          buzzAwarded: prize,
-          pointsAwarded: currentChallenge.prizes[0]?.points ?? 0,
-          reason: soleWinnerReason,
+          claimedAt,
+          winners: [
+            {
+              userId: placed.userId,
+              imageId: placed.imageId,
+              place: 1,
+              buzzAwarded: prize,
+              pointsAwarded: currentChallenge.prizes[0]?.points ?? 0,
+              reason: soleWinnerReason,
+            },
+          ],
         });
+        if (!sole.written) {
+          logClaimLost(currentChallenge.challengeId, `sole-winner-${sole.reason}`);
+          return;
+        }
         // Pay the placement that is PERSISTED, not the one just picked — see the reconcile note on
         // the LLM path below.
-        winningEntries = winningEntries.map((entry) =>
-          reconcileWinnerToPersisted(entry, solePersisted)
+        winningEntries = winningEntries.map((entry, i) =>
+          reconcileWinnerToPersisted(entry, sole.persisted[i])
         );
         log('ChallengeWinner record created (deterministic sole-entrant award)');
       } else {
@@ -1697,48 +2044,40 @@ export async function pickWinnersForChallenge(
           currentChallenge.prizes.length
         );
 
-        log('Sending entries for final judgment');
         // The recap must cover the podium shortlist, not just the top N: an entry ranked
         // 11-15 winning the round-robin is the stated reason the podium exists, and a recap
         // that never saw it would describe a challenge somebody else won.
         const recapEntries = recapField(rankedField, config.finalReviewAmount, judgingEngine);
-        // The podium draws from that same shortlist, so this union is empty today. It is here so
-        // that an engine returning a winner from outside it produces a recap that still has that
-        // entry's summary to write from, instead of prose about a creator it knows nothing about.
-        const recapPool = [
-          ...recapEntries,
-          ...rankedField.filter(
-            (entry) =>
-              engineWinners?.some((winner) => winner.userId === entry.userId) &&
-              !recapEntries.includes(entry)
-          ),
-        ];
-        const generated = await generateWinners({
-          theme: currentChallenge.theme,
-          entries: recapPool.map((entry) => ({
-            creator: entry.username,
-            creatorId: entry.userId,
-            summary: entry.summary,
-            score: entry.score,
-          })),
-          // Hand the engine's places to the recap writer so the prose and the podium describe the
-          // same people. Without this the model picked its own three from the shortlist and the
-          // published recap congratulated entrants who had not placed.
-          decidedWinners: engineWinners?.map((winner, i) => ({
-            creatorId: winner.userId,
-            creator:
-              rankedField.find((entry) => entry.userId === winner.userId)?.username ?? 'unknown',
-            place: i + 1,
-            reason: winner.reason,
-          })),
-          config: judgingConfig,
-        });
-        process = generated.process;
-        outcome = generated.outcome;
 
-        const winnersBuzzCost = Math.ceil(estimateBuzzCost(generated.model, generated.usage));
-        if (winnersBuzzCost > 0) {
-          await incrementOperationSpent(currentChallenge.challengeId, winnersBuzzCost);
+        // The judge picks only when the engine did not. Its own prose is never published: the
+        // recap is written after the final sendable filter, below.
+        let picks: Awaited<ReturnType<typeof generateWinners>>['winners'] = [];
+        if (!engineWinners) {
+          // The judge never sees a withheld entry: its picks' reasons are stored and shown.
+          const sendable = await getImageIdsThatMayLeaveSite(
+            dbWrite,
+            recapEntries.map((entry) => entry.imageId)
+          );
+          const pickPool = recapEntries.filter((entry) => sendable.has(entry.imageId));
+          // Nothing to judge: the final filter below fills the places from the ranking, or refuses.
+          if (pickPool.length) {
+            log('Sending entries for final judgment');
+            const generated = await generateWinners({
+              theme: currentChallenge.theme,
+              entries: pickPool.map((entry) => ({
+                creator: entry.username,
+                creatorId: entry.userId,
+                summary: entry.summary,
+                score: entry.score,
+              })),
+              config: judgingConfig,
+            });
+            picks = generated.winners;
+            const winnersBuzzCost = Math.ceil(estimateBuzzCost(generated.model, generated.usage));
+            if (winnersBuzzCost > 0) {
+              await incrementOperationSpent(currentChallenge.challengeId, winnersBuzzCost);
+            }
+          }
         }
 
         if (engineWinners) {
@@ -1759,7 +2098,7 @@ export async function pickWinnersForChallenge(
           // `rankedEntries` is the set handed to the model on this path: the legacy engine's
           // shortlistSize is 0, so recapField collapses to exactly these entries.
           const { winners: resolvedWinners, unmatched: unmatchedPicks } = resolveWinnerPicks(
-            generated.winners,
+            picks,
             rankedEntries
           );
           winningEntries = resolvedWinners.map((winner) => ({
@@ -1768,7 +2107,7 @@ export async function pickWinnersForChallenge(
           }));
 
           if (unmatchedPicks.length) {
-            await logToAxiom({
+            logToAxiom({
               type: 'warning',
               name: 'challenge-winner-unmatched-pick',
               message: `Winner pick named a creatorId matching no judged entry; that placement was not awarded: challenge=${currentChallenge.challengeId}`,
@@ -1779,8 +2118,8 @@ export async function pickWinnersForChallenge(
               // these, so reading this as "placements paid" would overstate on a pick that both
               // named an unknown id and repeated a creator.
               resolvedPlaces: winningEntries.length,
-              pickedPlaces: generated.winners.length,
-            }).catch(() => undefined);
+              pickedPlaces: picks.length,
+            });
             recordChallengeWinnerUnmatchedPick({
               source: challengeJudgeRow?.source ?? ChallengeSource.System,
               count: unmatchedPicks.length,
@@ -1799,14 +2138,16 @@ export async function pickWinnersForChallenge(
           dedupeWinnersForPayout(winningEntries);
         if (droppedWinners.length) {
           winningEntries = dedupedWinners;
-          await logToAxiom({
+          logToAxiom({
             type: 'warning',
             name: 'challenge-winner-duplicate-pick',
             message: `Winner pick named the same creator in more than one place; the extra placements were dropped before payout: challenge=${currentChallenge.challengeId}`,
             challengeId: currentChallenge.challengeId,
-            droppedUserIds: droppedWinners.map((entry) => entry.userId),
-            droppedPlaces: droppedWinners.map((entry) => entry.position),
-          }).catch(() => undefined);
+            payload: {
+              droppedUserIds: droppedWinners.map((entry) => entry.userId),
+              droppedPlaces: droppedWinners.map((entry) => entry.position),
+            },
+          });
           recordChallengeWinnerDuplicatePick({
             // Defaulted the same way the judging call at ~:1365 defaults it: the judge row is typed
             // `| undefined`, and letting it fall through to `unknown` would put a caller-side emit
@@ -1817,6 +2158,42 @@ export async function pickWinnersForChallenge(
           });
         }
 
+        // Last, so the judge's picks pass the same fresh read as the engine's places: an entry
+        // withheld since ranking is dropped, and its place goes to the next sendable entrant.
+        const sendablePlacements = await placeSendable(
+          winningEntries,
+          refillField,
+          currentChallenge.prizes.length
+        );
+        if (!sendablePlacements) return;
+        winningEntries = sendablePlacements.map((entry) => ({
+          ...entry,
+          prize: currentChallenge.prizes[entry.position - 1]?.buzz ?? 0,
+        }));
+        // The published recap, about exactly these placements. The pool also holds any placed
+        // entrant from outside the shortlist (a backfill), so the writer has their summary.
+        ({ process, outcome } = await writeFinalRecap({
+          challengeId: currentChallenge.challengeId,
+          theme: currentChallenge.theme,
+          config: judgingConfig,
+          final: winningEntries,
+          entries: [
+            ...recapEntries,
+            ...refillField.filter(
+              (entry) =>
+                winningEntries.some((winner) => winner.imageId === entry.imageId) &&
+                !recapEntries.includes(entry)
+            ),
+          ],
+        }));
+
+        // Early exit only: createChallengeWinners, which locks the row on this claim, is the guard
+        // that keeps a revoked run (whose replacement may have refunded) from writing winner rows.
+        if (!(await challengeClaimStillHeld(currentChallenge.challengeId, claimedAt))) {
+          logClaimLost(currentChallenge.challengeId, 'pre-winner-rows');
+          return;
+        }
+
         // 4. Create ChallengeWinner records, then pay the placement that is PERSISTED rather than
         // the one just picked. A user already recorded as a winner of this challenge cannot get a
         // second row — (challengeId, userId) is unique, so the insert conflicts and the stored row
@@ -1825,20 +2202,27 @@ export async function pickWinnersForChallenge(
         // a second prize (this is the observed duplicate-payout mechanism, and re-picks tend to be
         // permutations of the same users because the winner cooldown only excludes Completed
         // challenges, leaving this challenge's own in-flight winners eligible).
-        const reconciledEntries: typeof winningEntries = [];
-        for (const entry of winningEntries) {
-          const persisted = await createChallengeWinner({
-            challengeId: currentChallenge.challengeId,
+        // All rows in one write: a run that dies part-way must not leave a partial podium that the
+        // retry's existing-winners branch would then pay as complete (#3842).
+        const created = await createChallengeWinners({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+          winners: winningEntries.map((entry) => ({
             userId: entry.userId,
             imageId: entry.imageId!, // always non-null on fresh winner path
             place: entry.position,
             buzzAwarded: entry.prize,
             pointsAwarded: currentChallenge.prizes[entry.position - 1]?.points ?? 0,
             reason: entry.reason ?? undefined,
-          });
-          reconciledEntries.push(reconcileWinnerToPersisted(entry, persisted));
+          })),
+        });
+        if (!created.written) {
+          logClaimLost(currentChallenge.challengeId, `winners-${created.reason}`);
+          return;
         }
-        winningEntries = reconciledEntries;
+        winningEntries = winningEntries.map((entry, i) =>
+          reconcileWinnerToPersisted(entry, created.persisted[i])
+        );
         log('ChallengeWinner records created');
       }
     }
@@ -1851,14 +2235,46 @@ export async function pickWinnersForChallenge(
     // money, but the builder increments the duplicate-pick counter on its drop branch, and
     // `withRetries` re-invokes up to 4 times — which would record 4x the placements actually
     // dropped on exactly the flaky-payout run where the number matters most.
-    const winnerPayoutTransactions = buildWinnerPayoutTransactions({
+    if (
+      !(await claimChallengeSettlement({
+        challengeId: currentChallenge.challengeId,
+        claimedAt,
+        kind: 'payout',
+      }))
+    ) {
+      // A refund already recorded is finished here rather than paid over; a lost claim settles
+      // nothing.
+      const refundRecorded = await claimChallengeSettlement({
+        challengeId: currentChallenge.challengeId,
+        claimedAt,
+        kind: 'refund',
+      });
+      if (!refundRecorded) {
+        logClaimLost(currentChallenge.challengeId, 'payout-settlement');
+        return;
+      }
+      await refundUserChallengeFunds(currentChallenge.challengeId);
+      if (
+        !(await completeChallengeIfClaimHeld({
+          challengeId: currentChallenge.challengeId,
+          claimedAt,
+        }))
+      ) {
+        logClaimLost(currentChallenge.challengeId, 'refund-settlement');
+        return;
+      }
+      const refunded = await getChallengeById(currentChallenge.challengeId);
+      recordChallengeCompleted({ source: refunded?.source });
+      if (refunded) await logChallengeSpendMetric(refunded);
+      return;
+    }
+    const winnerPrizes = buildWinnerPrizes({
       challengeId: currentChallenge.challengeId,
       title: currentChallenge.title,
-      buzzType: winnerBuzzType,
       winners: winningEntries,
     });
-    await withRetries(() => createBuzzTransactionMany(winnerPayoutTransactions));
-    log('Prizes sent');
+    const awardedPrizes = await withRetries(() => createPrizes(winnerPrizes));
+    log('Prizes awarded');
 
     // 6. Distribute entry participation prizes
     const participationKeyId = currentChallenge.challengeId ?? currentChallenge.collectionId;
@@ -1885,7 +2301,7 @@ export async function pickWinnersForChallenge(
       const distributedPrizeBuzz = winningEntries.reduce((sum, e) => sum + e.prize, 0);
       const residualBuzz = totalPrizeBuzz - distributedPrizeBuzz;
       if (residualBuzz > 0) {
-        await logToAxiom({
+        logToAxiom({
           type: 'info',
           name: 'challenge-partial-winner-residual',
           message: 'Challenge completed with fewer winners than prize places; buzz not paid out',
@@ -1904,6 +2320,7 @@ export async function pickWinnersForChallenge(
       claimedAt,
       metadata: {
         ...existingMetadata,
+        settlement: 'payout',
         completionSummary: {
           judgingProcess: process,
           outcome: outcome,
@@ -1934,11 +2351,9 @@ export async function pickWinnersForChallenge(
     //
     // Amount mirrors endChallengeAndPickWinners: the sum of the prizes SUBMITTED for the winners
     // paid on this completion (equal to each ChallengeWinner.buzzAwarded), not the configured prize
-    // table — a partial-winner completion pays less and must report less. Note this is prize Buzz
-    // ATTEMPTED, not confirmed-settled: `createBuzzTransactionMany` silently drops any non-success,
-    // non-conflict result (e.g. insufficientFunds) from both of its result arrays, so a leg that did
-    // not move money is invisible here and is still counted. `winnerBuzzType` is the currency
-    // buildWinnerPayoutTransactions actually paid in, and `challengeRecord` is already in scope —
+    // table — a partial-winner completion pays less and must report less. This is prize Buzz
+    // AWARDED, not paid: each winner claims theirs later. `winnerBuzzType` is the currency the
+    // pool was funded in, not the one a winner picks, and `challengeRecord` is already in scope —
     // neither needs a new query.
     recordChallengeCompleted({ source: challengeRecord?.source });
     recordChallengePrizePaidBuzz({
@@ -1962,6 +2377,7 @@ export async function pickWinnersForChallenge(
           challengeName: currentChallenge.title,
           position: entry.position,
           prize: entry.prize,
+          prizeId: awardedPrizes.find((prize) => prize.userId === entry.userId)?.id,
         },
       });
     }
@@ -2024,6 +2440,10 @@ export async function startScheduledChallenge(
       FROM "Model"
       WHERE id = ${challenge.modelId};
     `;
+    // The grant puts a frame on the model; refresh the frame cache, which may hold a "no frame" marker (FRAME_CACHE_NEGATIVE).
+    await cosmeticEntityCaches.Model.refresh(challenge.modelId).catch((e) =>
+      log('Frame cache refresh failed:', e instanceof Error ? e.message : e)
+    );
     log('Cosmetic given');
   }
 
@@ -2089,11 +2509,15 @@ const duplicateImageColumns = [
   // copying the source's sortAt would be inert. Do not re-add it.
   'pHash',
 ];
-async function duplicateImage(imageId: number, userId: number) {
+// A lock on no rating (level 0) is not a rating: the copy is left unlocked, so its scan rates it.
+const duplicateImageColumnSql = (col: string) =>
+  col === 'nsfwLevelLocked' ? `(i."nsfwLevelLocked" AND i."nsfwLevel" <> 0)` : `i."${col}"`;
+
+export async function duplicateImage(imageId: number, userId: number) {
   const newImage = await dbWrite.$queryRawUnsafe<{ id: number }[]>(`
     INSERT INTO "Image" (${duplicateImageColumns.map((col) => `"${col}"`).join(', ')}, "userId")
     SELECT
-      ${duplicateImageColumns.map((col) => `i."${col}"`).join(', ')},
+      ${duplicateImageColumns.map(duplicateImageColumnSql).join(', ')},
       ${userId}
     FROM "Image" i
     WHERE i.id = ${imageId}
@@ -2121,6 +2545,7 @@ export async function getShowcaseImagesOfModel(modelId: number, limit = 1) {
     WHERE m.id = ${modelId}
     AND p."userId" = m."userId"
     AND i."nsfwLevel" = 1
+    AND ${imageMayLeaveSiteSql()}
     ORDER BY mv.index, p.id, i.index
     LIMIT ${limit};
   `;
@@ -2157,12 +2582,16 @@ export async function getJudgedEntries(
 
   // Every judged entry — the per-user best is picked below, after the theme gate has had a chance
   // to drop disqualified entries, so a user whose top entry is gated falls through to their next.
-  const userBestEntries = await dbRead.$queryRaw<JudgedEntry[]>`
+  // A ban leaves the user's entries ACCEPTED in the collection, so banned entrants are dropped
+  // here. Read at query time: a ban lifted before completion makes them eligible again.
+  const judgedRows = await dbRead.$queryRaw<(JudgedEntry & { featuredVersionIds?: number[] })[]>`
     SELECT
       ci."imageId",
       i."userId",
       u."username",
-      ci.note
+      ci.note,
+      (SELECT c."modelVersionIds" FROM "Challenge" c WHERE c."collectionId" = ${collectionId} LIMIT 1)
+        AS "featuredVersionIds"
     FROM "CollectionItem" ci
     JOIN "Image" i ON i.id = ci."imageId"
     JOIN "User" u ON u.id = i."userId"
@@ -2170,8 +2599,33 @@ export async function getJudgedEntries(
     AND ci."tagId" = ${config.judgedTagId}
     AND ci.note IS NOT NULL
     AND ci.status = 'ACCEPTED'
+    AND u."bannedAt" IS NULL
+    AND NOT ${participationBannedSql()}
+    AND ${imageNotRestrictedSql()}
   `;
-  log('Users with judged entries:', userBestEntries?.length);
+  // Re-checked on the primary: the refund and participation payout read it there, so a ban the
+  // replica has not seen yet must not let the same user be refunded and still place.
+  const entrantIds = judgedRows.map((e) => e.userId);
+  const [bannedIds, participationBannedIds] = await Promise.all([
+    getBannedUserIds(entrantIds),
+    getParticipationBannedUserIds(entrantIds),
+  ]);
+  // An entry accepted before the compatible-base-model rule existed must not place. Primary, like
+  // the ban re-check: the replica can lack image resource rows, and a missing row passes.
+  const incompatible = await getIncompatibleEntryImageIds(
+    judgedRows.map((e) => e.imageId),
+    judgedRows[0]?.featuredVersionIds ?? [],
+    dbWrite
+  );
+  const userBestEntries = judgedRows
+    .filter(
+      (e) =>
+        !bannedIds.has(e.userId) &&
+        !participationBannedIds.has(e.userId) &&
+        !incompatible.has(e.imageId)
+    )
+    .map(({ featuredVersionIds: _, ...entry }) => entry);
+  log('Users with judged entries:', userBestEntries.length);
   if (!userBestEntries.length) {
     return [];
   }
@@ -2239,10 +2693,22 @@ export async function getJudgedEntries(
   });
 
   const ranked = eligibleEntries
-    .map(({ note, ...entry }) => {
-      const { score, summary } = JSON.parse(note);
-      const weightedRating = calculateWeightedCategoryScore(score, rubric);
-      return { ...entry, summary, score, weightedRating };
+    .flatMap(({ note, ...entry }) => {
+      // One entry whose note isn't a judge's verdict must not stop the whole challenge's ranking.
+      try {
+        const { score, summary } = JSON.parse(note);
+        const weightedRating = calculateWeightedCategoryScore(score, rubric);
+        return [{ ...entry, summary, score, weightedRating }];
+      } catch (error) {
+        logToAxiom({
+          type: 'error',
+          name: 'daily-challenge-judged-note-unreadable',
+          message: error instanceof Error ? error.message : String(error),
+          collectionId,
+          imageId: entry.imageId,
+        });
+        return [];
+      }
     })
     .filter((e): e is typeof e & { weightedRating: number } => e.weightedRating !== null);
 

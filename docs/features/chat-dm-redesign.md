@@ -45,15 +45,19 @@ still wanted a way back in for people they know.
 `userSettingsChat` (stored on `User.settings.chat`) gains:
 
 ```ts
-dmPolicy: 'everyone' | 'following' | 'mutuals' | 'nobody'   // default 'everyone'
-holdNewAccounts: boolean                                    // default true
+dmPolicy: 'everyone' | 'following' | 'mutuals' | 'nobody'   // default 'following' (see below)
+holdNewAccounts: boolean                                    // default false
 ```
 
-`holdNewAccounts` defaults **on**, which changes behaviour for every existing user: a sender
-whose account is under 7 days old lands in Requests rather than the inbox. That is the mockup's
-default state and the only part of Phase 1 that attacks the 7,566 reports/30d without the
-recipient opting in, but it is a product default worth a second look before release — flipping
-it to off costs one line in `DEFAULT_CHAT_SETTINGS`.
+A user who never saved a `dmPolicy` gets `following`: people they follow reach the inbox and
+everyone else lands in Requests. A saved value always wins, including a saved `everyone`. While
+the redesign is flag-gated, the `following` default applies only to recipients who have the
+`chatRedesign` flag; everyone else keeps `everyone`, because the old chat list has no Requests
+tab and has no way to change the policy.
+
+`holdNewAccounts` defaults **off** for the same reason: the toggle is only reachable behind
+`chatRedesign`. Turning it on would hold a sender whose account is under 7 days old in Requests
+for every user. Revisit it when the flag ramps.
 
 `features.chat` stays the master switch for the chat UI as a whole — it hides your own chat
 button, which is more than "who can DM me". `dmPolicy: 'nobody'` and `features.chat === false`
@@ -97,8 +101,9 @@ model ChatMember {
 The rail's segmented control becomes **Inbox / Requests / Archived**, replacing
 Active / Pending / Archived:
 
-- **Inbox** — `Joined`, plus `Invited` where `filteredAt IS NULL`
-- **Requests** — `Invited` where `filteredAt IS NOT NULL`
+- **Inbox** — `Joined` or `Invited` where `filteredAt IS NULL`
+- **Requests** — any membership where `filteredAt IS NOT NULL`: an `Invited` request, or a `Joined`
+  member who deleted the conversation and was written to again (see Delete outranks the policy)
 - **Archived** — `Ignored`, `Left`, `Kicked` (unchanged)
 
 `getUnreadMessagesForUserHandler` counts the Inbox bucket, so it selects on the same two things:
@@ -107,9 +112,9 @@ the filtering achieves nothing), and both inbox statuses are included (or an unf
 rings a badge no tab accounts for). It selects that list from `inboxStatuses` in
 `src/shared/utils/chat.ts` for that reason.
 
-Accepting a request needs no extra handling: the existing invite accept/reject moves the member
-to `Joined`, and the bucket rule only consults `filteredAt` for `Invited` members, so the thread
-moves to the inbox on its own.
+Accepting an `Invited` request moves the member to `Joined` and clears `filteredAt`. A member who
+deleted the conversation is still `Joined`, so accepting is a same-status Join in `modifyUser`: it
+clears `filteredAt` only, with no join notice and `joinedAt` untouched. Only the member can do it.
 
 The global settings live on their own screen inside the chat window, opened by the ⚙ in the rail
 header — the same place the mockup puts it. *Message sounds* and *hide offensive words* moved
@@ -280,9 +285,6 @@ app's own tokens.
 
 ## Open
 
-- **Sticker asset spec** — emoji are fixed at 128×128 (D6). Stickers render far larger and need
-  their own numbers before any creator uploads one. Belongs in `cosmeticImageRequirements`.
-  Tracked in `868kk3t0t`.
 - **Per-tier chat themes** — all three themes come with any membership. The mockup had Terminal
   as Gold-exclusive; splitting them by tier is a product call, and `resolveChatTheme` takes the
   entitlement as an argument, so it is a one-line change when someone decides. Granting themes as

@@ -12,6 +12,7 @@ export const VIOLATION_TYPES = [
   'realisticMinorNsfw',
   'animatedMinorNsfw',
   'schoolNsfw',
+  'minorViolence',
   'bestiality',
   'sexualViolence',
   'mindAlteredNsfw',
@@ -24,6 +25,7 @@ export const VIOLATION_TYPES = [
   'hate',
   'non-ai',
   'spam',
+  'likenessRequest',
   'other',
 ] as const;
 
@@ -36,6 +38,7 @@ export const VIOLATION_LABELS: Record<(typeof VIOLATION_TYPES)[number], string> 
   realisticMinorNsfw: 'Realistic Minor in Mature Context',
   animatedMinorNsfw: 'Illustrated Minor in Mature Context',
   schoolNsfw: 'NSFW Minor in School Environment',
+  minorViolence: 'Minor with Violence',
   bestiality: 'Bestiality',
   sexualViolence: 'Sex Violence',
   mindAlteredNsfw: 'Mind-Altered NSFW',
@@ -48,11 +51,29 @@ export const VIOLATION_LABELS: Record<(typeof VIOLATION_TYPES)[number], string> 
   hate: 'Hate Speech/Extreme Political',
   'non-ai': 'Non-AI Content',
   spam: 'Spam',
+  likenessRequest: 'Likeness/DMCA request',
   other: 'Other',
 };
 
+// Mirrors the main app's `tosReasonUserMessage`: labels that would misstate the removal if shown to its
+// owner. No trailing period — the notification template appends one.
+const USER_FACING_REASONS: Partial<Record<(typeof VIOLATION_TYPES)[number], string>> = {
+  schoolNsfw:
+    'School settings are moderated more strictly, and this was removed under that stricter standard',
+  minorViolence: 'Violence against, or implied harm to, characters who appear young is not allowed',
+  likenessRequest: 'Person depicted has requested to have images taken down',
+};
+
+export function violationUserMessage(violationType: string): string {
+  return (
+    USER_FACING_REASONS[violationType as keyof typeof USER_FACING_REASONS] ??
+    VIOLATION_LABELS[violationType as keyof typeof VIOLATION_LABELS] ??
+    violationType
+  );
+}
+
 /**
- * The pair every removal action posts. `violationType` is a ClickHouse enum on the other side, so an
+ * The pair every removal action posts. `violationType` is an enum at `/api/mod/remove-images`, so an
  * unrecognised value is refused rather than forwarded as free text — a removal filed under nothing is
  * indistinguishable from one nobody classified.
  */

@@ -157,24 +157,24 @@ export function appsMeasureCss(measure: AppsMeasure): number | string {
  * steps exactly where the surplus appears.
  *
  * 🔴 1100, LOWERED FROM 1200 BY THE LEFT-RAIL CHANGE, AND THE LOWERING IS A REPAIR OF
- * THIS CONSTANT'S OWN PURPOSE RATHER THAN A NEW DENSITY OPINION. The rail takes 276px
+ * THIS CONSTANT'S OWN PURPOSE RATHER THAN A NEW DENSITY OPINION. The rail takes 292px
  * off every `/apps/*` body, so at 1200 the second column stopped arriving AT ALL:
  *
- *   rail OPEN at a 2560 viewport → 2242 of grid: `floor((2242 + 16) / (1200 + 16))` = 1
+ *   rail OPEN at a 2560 viewport → 2226 of grid: `floor((2226 + 16) / (1200 + 16))` = 1
  *
  * — i.e. the 640px content-to-control gap this constant exists to close reopened on
  * exactly the monitors it was written for.
  *
- * ⚠️ THE TRUE UPPER BOUND IS **1113**, NOT 1100, AND THIS COMMENT SAID 1100 UNTIL AN AUDIT
- * SOLVED IT RATHER THAN SAMPLING IT. Two columns need `2n + 16 ≤ 2242`, so the largest
- * admissible `n` is 1113 — verified by scanning every integer: `floor((2242+16)/(1113+16))`
- * is 2 and 1114 is the first value that fails. The original claim ("1100 is the LOOSEST
+ * ⚠️ THE TRUE UPPER BOUND IS **1105**, NOT 1100, AND THIS COMMENT SAID 1100 UNTIL AN AUDIT
+ * SOLVED IT RATHER THAN SAMPLING IT. Two columns need `2n + 16 ≤ 2226`, so the largest
+ * admissible `n` is 1105 — verified by scanning every integer: `floor((2226+16)/(1105+16))`
+ * is 2 and 1106 is the first value that fails. The original claim ("1100 is the LOOSEST
  * value that restores it, and 1120 already fails") generalised a five-point sample
  * (1050/1100/1120/1150/1200) into a global property, and the sample simply had no point
  * between 1100 and 1120. That is the sentence someone would have quoted the next time they
  * needed this bound.
  *
- * 1100 IS STILL THE SHIPPED VALUE, deliberately: it sits 13px under the bound, so the
+ * 1100 IS STILL THE SHIPPED VALUE, deliberately: it sits 5px under the bound, so the
  * second column survives a small change in the rail width, the gutter or the scrollbar
  * allowance without the rung silently vanishing. A value AT the bound would be maximally
  * loose and maximally fragile.
@@ -189,8 +189,8 @@ export function appsMeasureCss(measure: AppsMeasure): number | string {
  * `n × 1100 + (n − 1) × 16` of grid, so two need **2216**):
  *
  *   content 1888 (the OLD 1920 container):      `floor((1888 + 16) / 1116)` = **1 column**
- *   content 1602 (1920 viewport, rail open):    `floor((1602 + 16) / 1116)` = **1 column**
- *   content 2242 (2560 viewport, rail open):    `floor((2242 + 16) / 1116)` = **2 columns**
+ *   content 1586 (1920 viewport, rail open):    `floor((1586 + 16) / 1116)` = **1 column**
+ *   content 2226 (2560 viewport, rail open):    `floor((2226 + 16) / 1116)` = **2 columns**
  *   content 2528 (the container, no rail):      `floor((2528 + 16) / 1116)` = **2 columns**
  *
  * — i.e. nothing a 1300, 1440 or 1920 monitor shows changes at either value (all three
@@ -228,7 +228,7 @@ export const APPS_CARD_LIST_GAP = 16;
  *
  * ⚠️ THE WORKED NUMBERS HERE USED TO READ "492.8px at five columns" AND ARE RE-DERIVED:
  * the left-rail re-tune moved the ladder, so the reachable top is FOUR columns — 620px in
- * the 2528 of grid a 2560 container yields with no rail, 548.5px in the 2242 it yields
+ * the 2528 of grid a 2560 container yields with no rail, 544.5px in the 2226 it yields
  * with the rail open. Both still beat the 460px four-up the 1920 container shipped, which
  * is the claim this paragraph exists to make. A FIFTH column is declared at 2840 of grid
  * and is deliberately unreachable here in every rail state; raising this constant past
@@ -388,6 +388,10 @@ export const APPS_PAGE_MEASURES = {
   '/apps/listing/[appListingId]/edit': APPS_READABLE_MEASURE,
   /** Per-app revenue detail. */
   '/apps/[appBlockId]/revenue': APPS_READABLE_MEASURE,
+  /** The conversation on one review decision — a header card and a message thread. */
+  '/apps/submissions/[subjectId]': APPS_READABLE_MEASURE,
+  /** A published app's read-only source view: a file list and one file. */
+  '/apps/source/[slug]': APPS_READABLE_MEASURE,
 } as const satisfies Record<string, AppsMeasure>;
 
 export type AppsMeasuredRoute = keyof typeof APPS_PAGE_MEASURES;
@@ -424,8 +428,12 @@ export type AppsMeasuredRoute = keyof typeof APPS_PAGE_MEASURES;
  * one decision and reverting either alone re-opens the dead-gap defect.
  */
 export const APPS_FULL_MEASURE_PAGES = [
+  /** The viewer's "My apps" home: a launcher grid that spends width on columns. */
   '/apps',
+  /** The store (it was `/apps`): its column ladder is sized against the full container. */
+  '/apps/store',
   '/apps/activity',
+  /** Also the App Assistant: chat beside a live preview wants every pixel the container has. */
   '/apps/build',
   '/apps/revenue',
   '/apps/review',
@@ -434,23 +442,51 @@ export const APPS_FULL_MEASURE_PAGES = [
 
 /**
  * Routes that deliberately have NO `AppsPageLayout` container: they host a
- * full-viewport iframe (the block runtime / the moderator's live preview) or a
- * full-bleed dev shell. Wrapping these in the apps container would letterbox the
- * app being run/reviewed AND put a second chrome band over a third-party app.
+ * full-viewport iframe (the public block runtime, the PRIVATE run of a delisted app, or
+ * the moderator's live preview) or a full-bleed dev shell. Wrapping these in the apps
+ * container would letterbox the app being run/reviewed AND put a second chrome band over
+ * a third-party app.
  *
- * 🔴 "NO CONTAINER" IS NOT "NO WIDTH BOUND" — it stopped being that, and this
- * comment used to assert the stronger claim. All three of these routes mount
- * `PageBlockHost`, which caps ITSELF at `--app-page-max-width` (1600px, see
- * `APP_PAGE_MAX_WIDTH_PX` in `~/components/AppBlocks/PageBlockHost`) and centres
- * the app past that. Two different mechanisms at two very different thresholds:
- * this module's container is 2560 and applies to the apps CHROME, the host's cap
- * is 1600 and applies to the app itself, and an app can be excused from the
- * host's via the CSS ledger in `src/styles/globals.css`. Nothing here changes —
- * these routes still pass no `measure` and still render no `AppsPageLayout` — but
- * do not read this list as evidence that a run page is unbounded.
+ * 🔴 "NO CONTAINER" IS ALSO "NO WIDTH BOUND" AGAIN — AND THE INTERVENING CLAIM IS
+ * RETRACTED RATHER THAN DELETED, BECAUSE IT WAS TRUE WHILE IT STOOD. This comment
+ * first asserted no width bound; it was then corrected to say the opposite, because
+ * all four of these routes mount `PageBlockHost` and the host capped ITSELF at
+ * `--app-page-max-width` (then `1600px`) and centred the app past that. That whole
+ * mechanism is GONE — the constant, the custom property, the `var()` read, the auto
+ * margins and the per-app CSS ledger that could re-cap one app — so a run page really
+ * is unbounded once more, by an owner decision. The record is the tombstone above
+ * `PageBlockHostProps` in `~/components/AppBlocks/PageBlockHost`.
+ *
+ * ⚠️ AND THE HEDGE THAT USED TO FOLLOW IS RETRACTED TOO, BECAUSE IT NAMED A LEVER THAT
+ * NO LONGER EXISTS. It said "a per-app platform rule in that same stylesheet could cap
+ * ONE app again (the ledger there is deliberately empty), so 'no container here' has
+ * never meant 'nothing anywhere can bound this app'". There is no such rule and no
+ * ledger to write one in: nothing on the civitai side bounds a full-page app. What DOES
+ * still hold is that these remain two separate concerns — this module's container is
+ * 2560 and applies to the apps CHROME, while the third-party app's own width is the
+ * app's business and is set inside its own iframe document. Nothing about THIS module
+ * changes: these routes still pass no `measure` and still render no `AppsPageLayout`.
  */
 export const APPS_FULL_BLEED_PAGES = [
   '/apps/run/[slug]/[[...path]]',
+  /**
+   * The PRIVATE RUN of a delisted / suspended app. Full-bleed for exactly the reasons
+   * the public run route is: it mounts `PageBlockHost` with `fit="fill"` inside a
+   * `scrollable: false` page and passes no `measure`, so the two run surfaces share one
+   * layout contract deliberately — a divergence between them would be a bug.
+   *
+   * It renders one thing the others do not: a banner, as a preceding SIBLING of the host
+   * wrapper rather than inside it. That takes its own height out of the non-scrolling
+   * `<main>` and leaves the host's `flex: 1` resolving against the remainder, so it
+   * introduces no container and no second scroll surface — which is why this route
+   * belongs here and not in `APPS_FULL_MEASURE_PAGES`.
+   *
+   * ⚠️ That paragraph described the REMOVED `/apps/private-run/<slug>` route, whose
+   * banner was unconditional. The private run now renders from `/apps/run/[slug]` above
+   * (already in this list) and its banner is CONDITIONAL on the viewer's audience. The
+   * sibling-not-child placement — the part the width bucket actually depends on — is
+   * unchanged, so the reasoning still holds for the surviving route.
+   */
   '/apps/review/preview/[publishRequestId]',
   '/apps/dev/[blockId]',
 ] as const;
@@ -474,4 +510,9 @@ export const APPS_REDIRECT_ONLY_PAGES = [
    * the app.
    */
   '/apps/[appBlockId]',
+  /**
+   * The off-site VISIT redirect. Its `getServerSideProps` 302s to the listing's stored external
+   * URL or 404s; the component renders nothing but a one-line 429 notice when rate-limited.
+   */
+  '/apps/go/[listingId]',
 ] as const;

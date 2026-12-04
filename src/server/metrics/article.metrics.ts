@@ -9,7 +9,7 @@ import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 // where this module's `articleMetrics` export was read before it was assigned →
 // `ReferenceError: Cannot access 'S' before initialization` → 500s on api-heavy.
 // Both are only used at runtime inside update(), so deferring the import is safe and
-// breaks the cycle. These are the only two imports unique to article.metrics vs the
+// avoids the init-order crash (it is still a cycle edge for the guards). These are the only two imports unique to article.metrics vs the
 // other 14 metric processors, which is why only this one threw.
 import { createLogger } from '~/utils/logging';
 import type { Task } from '~/server/utils/concurrency-helpers';
@@ -17,10 +17,10 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
   executeRefresh,
   getAffected,
-  getEntityMetricTasks,
   reactionCountKeys,
   snippets,
 } from '~/server/metrics/metric-helpers';
+import { getCollectionItemCountTasks } from '~/server/metrics/collection-item-counts';
 import { getMetricExcludedUserIdsOrThrow } from '~/server/services/metric-excluded-users.service';
 import type { ArticleMetric } from '~/shared/utils/prisma/models';
 import { templateHandler } from '~/server/db/db-helpers';
@@ -85,20 +85,21 @@ export const articleMetrics = createMetricProcessor({
     //---------------------------------------
     const affectedArticleIds = Object.keys(ctx.updates).map((id) => parseInt(id, 10));
     log('update search index', affectedArticleIds.length, 'articles');
-    // Lazy import — breaks the static circular import (see top-of-file note).
+    // Lazy import — avoids the init-order crash (see top-of-file note).
     const { articlesSearchIndex } = await import('~/server/search-index');
     await articlesSearchIndex.queueUpdate(
       affectedArticleIds.map((id) => ({
         id,
         action: SearchIndexUpdateQueueAction.Update,
-      }))
+      })),
+      { reason: 'metrics' }
     );
 
     // Bust article stat cache for all affected articles
     //---------------------------------------
     log('bust article stat cache', affectedArticleIds.length, 'articles');
     if (affectedArticleIds.length > 0) {
-      // Lazy import — breaks the static circular import (see top-of-file note).
+      // Lazy import — avoids the init-order crash (see top-of-file note).
       const { articleStatCache } = await import('~/server/redis/caches');
       await articleStatCache.bust(affectedArticleIds);
     }
@@ -106,7 +107,6 @@ export const articleMetrics = createMetricProcessor({
   rank: {
     table: 'ArticleRank',
     primaryKey: 'articleId',
-    indexes: ['reactionCountMonthRank'],
   },
 });
 
@@ -158,10 +158,9 @@ async function getReactionTasks(ctx: MetricContext) {
 async function getCommentTasks(ctx: MetricContext) {
   const affected = await getAffected(ctx)`
     -- get recent article comments
-    SELECT t."articleId" as id
-    FROM "Thread" t
-    JOIN "CommentV2" c ON c."threadId" = t.id
-    WHERE t."articleId" IS NOT NULL AND c."createdAt" > ${ctx.lastUpdate}
+    SELECT c."entityId" as id
+    FROM "CommentV3" c
+    WHERE c."entityType" = 'article' AND c."parentId" IS NULL AND c."createdAt" > ${ctx.lastUpdate}
   `;
 
   const tasks = chunk(affected, 1000).map((ids, i) => async () => {
@@ -170,14 +169,15 @@ async function getCommentTasks(ctx: MetricContext) {
     await getMetrics(ctx)`
       -- get article comment metrics
       SELECT
-        t."articleId",
+        c."entityId" AS "articleId",
         'AllTime'::"MetricTimeframe" AS timeframe,
         COUNT(c.id)::int AS "commentCount"
-      FROM "Thread" t
-      JOIN "CommentV2" c ON c."threadId" = t.id AND c."tosViolation" = false
-      WHERE t."articleId" IN (${ids})
-        AND t."articleId" BETWEEN ${ids[0]} AND ${ids[ids.length - 1]}
-      GROUP BY t."articleId"
+      FROM "CommentV3" c
+      WHERE c."entityType" = 'article' AND c."parentId" IS NULL AND c."deletedAt" IS NULL
+        AND c."tosViolation" = false
+        AND c."entityId" IN (${ids})
+        AND c."entityId" BETWEEN ${ids[0]} AND ${ids[ids.length - 1]}
+      GROUP BY c."entityId"
     `;
     log('getCommentTasks', i + 1, 'of', tasks.length, 'done');
   });
@@ -186,7 +186,7 @@ async function getCommentTasks(ctx: MetricContext) {
 }
 
 async function getCollectionTasks(ctx: MetricContext) {
-  return getEntityMetricTasks(ctx)('Article', 'collectedCount');
+  return getCollectionItemCountTasks(ctx)('Article');
 }
 
 async function getBuzzTasks(ctx: MetricContext) {

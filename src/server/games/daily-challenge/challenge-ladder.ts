@@ -38,7 +38,10 @@ export type SlotResult = { index: number; bouts: number };
  */
 export const LADDER_CONCURRENCY = 16;
 
-/** Completion claim, in minutes — `resetStuckCompletingChallenges` revokes on this. */
+/**
+ * Time budget, in minutes, for the pairwise close-time stage. Tighter than the completion claim's
+ * liveness floor (`COMPLETION_LIVENESS_MS`), so a stage that keeps to it is never revoked.
+ */
 export const CLAIM_WINDOW_MINUTES = 10;
 
 /** Measured MEDIAN latency of one two-image comparison, in seconds. */
@@ -74,6 +77,9 @@ export const TIE_STAGE_BOUT_DEPTH = 13;
  * 540s sits under the 600s cron with room for the overshoot, so a tick still cannot meet itself.
  */
 export const REVIEW_JOB_LOCK_SECONDS = 9 * 60;
+
+/** The review job's name, which is also its lock: a re-judge takes it so no tick runs mid-reset. */
+export const REVIEW_JOB_NAME = 'daily-challenge-process-entries';
 
 /** Ten minutes — the cron interval at which an overrunning run gets a concurrent sibling. */
 export const REVIEW_JOB_INTERVAL_SECONDS = 10 * 60;

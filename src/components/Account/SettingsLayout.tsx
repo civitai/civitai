@@ -1,8 +1,9 @@
-import { Card as MantineCard, Group, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { Card as MantineCard, Group, Stack, Switch, Text, ThemeIcon, Title } from '@mantine/core';
 import { IconArrowUpRight, IconCircleCheck } from '@tabler/icons-react';
 import clsx from 'clsx';
 import React from 'react';
 
+import { slugifyAnchor } from '~/components/Account/setting-links';
 import { NextLink } from '~/components/NextLink/NextLink';
 
 /**
@@ -16,15 +17,21 @@ export function SettingsSection({
   action,
   children,
   className,
+  id,
 }: {
   title?: React.ReactNode;
   description?: React.ReactNode;
   action?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
+  /** The deep-link anchor. Defaults to the slug of a string `title`. */
+  id?: string;
 }) {
   return (
-    <section className={clsx('flex flex-col', className)}>
+    <section
+      id={id ?? (typeof title === 'string' ? slugifyAnchor(title) : undefined)}
+      className={clsx('flex flex-col', className)}
+    >
       {(title || description || action) && (
         <div className="flex flex-col gap-0.5 pb-2">
           {(title || action) && (
@@ -148,6 +155,49 @@ export function SettingRow({
  * boundary telling you which column to read first, and the pairing only ever saved height on three
  * of eight panes.
  */
+/**
+ * A one-switch setting. `flat` renders it as its own settings section, with the label and
+ * description in the row; otherwise as a bare switch carrying them.
+ */
+export function SettingSwitch({
+  name,
+  sectionTitle,
+  label,
+  description,
+  checked,
+  disabled,
+  onChange,
+  flat,
+}: {
+  name: string;
+  sectionTitle: string;
+  label: string;
+  description: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  flat?: boolean;
+}) {
+  const control = (
+    <Switch
+      name={name}
+      aria-label={flat ? label : undefined}
+      label={flat ? undefined : label}
+      description={flat ? undefined : description}
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.checked)}
+      styles={flat ? undefined : { track: { flex: '0 0 1em' } }}
+    />
+  );
+  if (!flat) return control;
+  return (
+    <SettingsSection title={sectionTitle}>
+      <SettingRow label={label} description={description} control={control} />
+    </SettingsSection>
+  );
+}
+
 export function SettingsStack({ children }: { children: React.ReactNode }) {
   return <div className="flex flex-col gap-10">{children}</div>;
 }
@@ -174,15 +224,18 @@ export function CardOrSection({
 }) {
   if (flat)
     return (
-      <div id={id}>
-        <SettingsSection title={title} description={description} action={action}>
+      <div>
+        <SettingsSection title={title} description={description} action={action} id={id}>
           <Stack>{children}</Stack>
         </SettingsSection>
       </div>
     );
 
   return (
-    <MantineCard withBorder id={id}>
+    <MantineCard
+      withBorder
+      id={id ?? (typeof title === 'string' ? slugifyAnchor(title) : undefined)}
+    >
       <Stack>
         {title && <Title order={2}>{title}</Title>}
         {children}
@@ -216,7 +269,9 @@ export function PointerCard({
   href,
   action,
   tone = 'default',
+  id,
 }: {
+  id?: string;
   icon: React.ReactNode;
   title: string;
   description?: React.ReactNode;
@@ -266,12 +321,20 @@ export function PointerCard({
 
   if (href)
     return (
-      <NextLink href={href} className={clsx(className, 'hover:bg-gray-0 dark:hover:bg-dark-5')}>
+      <NextLink
+        id={id}
+        href={href}
+        className={clsx(className, 'hover:bg-gray-0 dark:hover:bg-dark-5')}
+      >
         {body}
       </NextLink>
     );
 
-  return <div className={className}>{body}</div>;
+  return (
+    <div id={id} className={className}>
+      {body}
+    </div>
+  );
 }
 
 /**

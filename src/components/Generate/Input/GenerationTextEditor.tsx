@@ -3,25 +3,26 @@ import { Button, Input } from '@mantine/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import type { Editor, JSONContent } from '@tiptap/react';
 import { EditorContent, useEditor } from '@tiptap/react';
+import styles from './GenerationTextEditor.module.scss';
+import { Placeholder } from '@tiptap/extensions';
 import StarterKit from '@tiptap/starter-kit';
-import { IconDice5, IconEye, IconX } from '@tabler/icons-react';
+import { IconEye, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { openWildcardPreview } from '~/components/Dialog/triggers/wildcard-preview';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
-import type { SnippetReference, SnippetsNodeValue } from '~/shared/data-graph/generation/common';
+import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
 import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
 import { SnippetCategory } from './SnippetCategory';
 import type { SnippetCategoryItem } from './SnippetCategoryList';
 import { createSnippetCategorySuggestion } from './snippetCategorySuggestion';
 import { useSnippetCategories } from './useSnippetCategories';
-import { useSnippetsGraph } from './useSnippetsGraph';
+import { useSnippetsForm } from './useSnippetsForm';
 
 /**
- * Tiptap-based textarea-style input for the GenerationForm. Pairs with
- * `createTextEditorGraph` from the data-graph layer — the form passes the
- * editor node's meta straight through (`snippets`, `triggerWords`), no
+ * Tiptap-based textarea-style input for the GenerationForm. The form passes the
+ * text field's meta straight through (`snippets`, `triggerWords`), with no
  * intermediate hooks.
  *
  * Mostly a dumb component:
@@ -31,13 +32,13 @@ import { useSnippetsGraph } from './useSnippetsGraph';
  *   - Optional `onPaste` observer.
  *
  * The one feature that breaks the headless contract is `snippets`:
- *   - When `snippets` is `undefined` (the editor's subgraph didn't merge
- *     `snippetsGraph`), the component is purely headless — no graph
+ *   - When `snippets` is `undefined` (the editor's block was built with
+ *     `snippets: false`), the component is purely headless — no form
  *     subscriptions, no trpc queries.
- *   - When `snippets` is defined (even `[]`), the component pulls graph
+ *   - When `snippets` is defined (even `[]`), the component pulls form
  *     context internally to fetch the loaded category list and resolves
  *     orphan chips. The `SnippetReference[]` array itself is forwarded for
- *     future per-target picker work and otherwise unused in v1.
+ *     future per-target picker work and otherwise unused.
  *
  * Form value is always a plain `string` round-tripped through Tiptap's
  * `getText()`. Snippet chips render `#${id}` so the serialized text matches
@@ -92,8 +93,8 @@ export type GenerationTextEditorProps = {
   /** Enable mod+ArrowUp / mod+ArrowDown attention-weight editing. Default false. */
   attentionEdit?: boolean;
   /**
-   * Surfaced from `createTextEditorGraph`'s `meta.snippets`. `undefined` when
-   * the subgraph didn't merge `snippetsGraph` (feature off); an array
+   * Surfaced from the text field's `meta.snippets`. `undefined` when the field
+   * was built with `snippets: false` (feature off); an array
    * (possibly empty) when it did (feature on). When defined, the component
    * loads the `SnippetCategory` extension, opens the `#`-trigger popover,
    * runs the orphan-chip scanner, and fetches the active wildcard-set
@@ -103,7 +104,7 @@ export type GenerationTextEditorProps = {
   snippets?: SnippetReference[];
   /**
    * Trigger words for the active model/resources, surfaced from
-   * `createTextEditorGraph`'s `meta.triggerWords`. Currently received but
+   * the text field's `meta.triggerWords`. Currently received but
    * not rendered — placeholder for future in-editor surfacing (chip strip,
    * inline insertion shortcut, etc.). Pass-through is harmless when empty.
    */
@@ -134,7 +135,7 @@ function SnippetsAwareEditor(props: GenerationTextEditorProps) {
   // modal writes a new seed back into `snippets.seed`. `snippets` is
   // undefined when the active subgraph doesn't have a snippets node —
   // that's fine, the footer just won't render below.
-  const { snippets: snippetsValue, getState, setSnippets } = useSnippetsGraph();
+  const { snippets: snippetsValue, getState, setSnippets } = useSnippetsForm();
   const currentSeed = snippetsValue?.seed;
 
   // The Preview button lives on every snippets-aware editor but opens the
@@ -173,7 +174,7 @@ function SnippetsAwareEditor(props: GenerationTextEditorProps) {
       // signal). Targets with at least one `#category` make the cut.
       .filter((t) => parsePromptSnippetReferences(t.text).length > 0);
     if (targets.length === 0) return;
-    openWildcardPreview({
+    openDialog(() => import('~/components/Generate/Input/WildcardPreviewModal'), {
       wildcardSetIds: snippets.wildcardSetIds,
       targets,
       // Reopening the modal after a previous OK should show the same
@@ -339,6 +340,10 @@ function EditorBody({
   // freely (see snippetCategoriesRef) without remounting.
   const snippetsEnabled = snippets !== undefined;
 
+  // The label is the fallback, as the old attribute did — an unlabelled editor with no
+  // placeholder shows nothing rather than the string "undefined".
+  const placeholderText = placeholder ?? (typeof label === 'string' ? label : '');
+
   const extensions = useMemo(() => {
     const list = [
       StarterKit.configure({
@@ -363,6 +368,14 @@ function EditorBody({
         link: false,
         underline: false,
       }),
+      // 🔴 THE EXTENSION IS WHAT MAKES A PLACEHOLDER VISIBLE. Every caller already passed
+      // `placeholder` and it was set as a `data-placeholder` attribute on the editor root in
+      // `editorProps` — where nothing read it: no rule in the tree matched that attribute, so
+      // the prop was accepted and silently dropped at every call site. This puts the attribute
+      // on the empty paragraph and adds `is-editor-empty`, which the style module renders.
+      // Same pairing as `RichTextEditorComponent`, which takes its CSS from @mantine/tiptap;
+      // this editor is raw Tiptap, so it carries its own.
+      Placeholder.configure({ placeholder: placeholderText }),
     ];
     if (snippetsEnabled) {
       const { suggestion, refresh } = createSnippetCategorySuggestion(
@@ -378,7 +391,7 @@ function EditorBody({
       list.push(SnippetCategory.configure({ suggestion }) as never);
     }
     return list;
-  }, [snippetsEnabled]);
+  }, [snippetsEnabled, placeholderText]);
 
   const editor = useEditor(
     {
@@ -400,16 +413,17 @@ function EditorBody({
       editorProps: {
         attributes: {
           class: clsx(
-            'tiptap-textarea-editor outline-none',
+            // px-3 stays here, not on the shell: a press in the shell's side padding never reaches ProseMirror.
+            'tiptap-textarea-editor px-3 outline-none',
             // Mantine input-style baseline so the editor sits naturally
             // inside Input.Wrapper labels.
             'text-sm leading-snug',
             // Preserve consecutive spaces and explicit newlines instead of
             // letting the browser collapse them. ProseMirror's default CSS
             // (which sets this on `.ProseMirror`) isn't imported globally.
-            'whitespace-pre-wrap'
+            'whitespace-pre-wrap',
+            styles.editor
           ),
-          'data-placeholder': placeholder ?? (typeof label === 'string' ? label : ''),
         },
         handleKeyDown(_view, event) {
           const isMod = event.metaKey || event.ctrlKey;
@@ -569,7 +583,7 @@ function EditorBody({
       <div
         {...rest}
         className={clsx(
-          'tiptap-textarea-shell cursor-text rounded-md border border-solid px-3 py-2',
+          'tiptap-textarea-shell cursor-text rounded-md border border-solid py-2',
           'border-gray-3 bg-gray-0 dark:border-dark-4 dark:bg-dark-6',
           'focus-within:border-blue-5 dark:focus-within:border-blue-4',
           error && 'border-red-5 dark:border-red-5',
@@ -578,11 +592,8 @@ function EditorBody({
         )}
         style={shellStyle}
         onMouseDown={(e) => {
-          // Clicks anywhere in the padding / dead horizontal space inside
-          // the shell focus the editor (matching <textarea> feel). When
-          // the click lands inside the ProseMirror element itself, bail
-          // out so the editor's own selection logic handles caret
-          // placement at the click position.
+          // Clicks in the shell's vertical padding / empty space below the text focus the
+          // editor (matching <textarea> feel); clicks inside ProseMirror keep its own caret placement.
           if (!editor || disabled) return;
           // React events bubble through portals back to their React-tree
           // parent. Tiptap's suggestion popover is rendered with
@@ -701,14 +712,8 @@ function serializeEditorToText(editor: Editor): string {
 }
 
 /**
- * Tiptap-aware port of `keyupEditAttention`. The shared text-only algorithm
- * lives in `editPromptAttentionRange`; this wrapper handles the editor's
- * own coordinate system: collapse the doc to a plain-text view, run the
- * algorithm, then write the result back via `setContent` and map the
- * post-edit selection back to ProseMirror positions so the caret lands
- * inside the bumped weight ready for repeated nudges.
- *
- * Returns `true` when the keystroke produced an edit, `false` otherwise.
+ * Tiptap wrapper around `editPromptAttentionRange`. The selection is mapped back to
+ * ProseMirror positions so the weighted token stays selected for repeated nudges.
  */
 function applyAttentionEdit(editor: Editor, isPlus: boolean, snippetsEnabled: boolean): boolean {
   const leafText = (node: PMNode): string => {

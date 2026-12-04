@@ -20,8 +20,8 @@ import {
   completeMultipartUpload,
   createMultipartUpload,
   getGetUrlByKey,
+  getModelUploadBackend,
   deleteObject,
-  getBucket,
   getS3Client,
   urlsSafeToDelete,
   getUploadBucket,
@@ -248,11 +248,8 @@ export async function resolveRepoForImport(input: { repo: string; revision?: str
 
 /** Model files go to B2 when it is configured, matching `/api/upload`. */
 async function uploadTarget() {
-  const useB2 = !!env.S3_UPLOAD_B2_ENDPOINT;
-  return {
-    s3: useB2 ? getUploadS3Client('b2') : getS3Client(),
-    bucket: useB2 ? getUploadBucket('b2') : await getBucket(),
-  };
+  const backend = getModelUploadBackend();
+  return { s3: getUploadS3Client(backend), bucket: getUploadBucket(backend) };
 }
 
 /**
@@ -377,6 +374,7 @@ export async function reuseStoredFile({
   });
 
   const name = path.split('/').pop() ?? path;
+  // The url is the object this import wrote, chosen server-side, so it is not bound like a client's.
   const file = await createModelFile({
     input: {
       modelVersionId,

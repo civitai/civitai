@@ -17,12 +17,14 @@
     PaginationPrevious,
   } from '@civitai/ui/components/ui/pagination/index.js';
   import EdgeMedia from '$lib/components/EdgeMedia.svelte';
+  import { RETRACTED_REFUSED } from '$lib/held-media';
   import {
     articleStatusFilters,
     articleStatusBadge,
-    humanizeUnpublishReason,
     articleUrl,
+    canRestoreArticle,
   } from '$lib/articles';
+  import { articleUnpublishReasonLabel } from '$lib/article-unpublish-reasons';
   import { userUrl } from '$lib/entity-url';
   import type { ActionData, PageData } from './$types';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
@@ -98,7 +100,13 @@
   <div class="flex flex-col gap-3">
     {#each data.items as article (article.id)}
       <div class="flex gap-4 rounded-xl border p-3">
-        {#if article.coverUrl}
+        {#if article.coverRestricted}
+          <div
+            class="grid size-24 shrink-0 place-items-center rounded-lg bg-muted p-1 text-center text-[10px] text-dark-2"
+          >
+            {RETRACTED_REFUSED}
+          </div>
+        {:else if article.coverUrl}
           <div class="size-24 shrink-0 overflow-hidden rounded-lg bg-muted">
             <EdgeMedia
               src={article.coverUrl}
@@ -134,10 +142,14 @@
             </a>
 
             <div class="ml-auto flex shrink-0 items-center gap-2">
-              <form method="POST" action="?/restore" use:enhance>
-                <input type="hidden" name="id" value={article.id} />
-                <Button type="submit" size="sm" variant="outline">Restore</Button>
-              </form>
+              {#if canRestoreArticle(article)}
+                <form method="POST" action="?/restore" use:enhance>
+                  <input type="hidden" name="id" value={article.id} />
+                  <Button type="submit" size="sm" variant="outline">Restore</Button>
+                </form>
+              {:else}
+                <span class="text-dark-2 text-xs">Author unpublished; only they can republish</span>
+              {/if}
               <form method="POST" action="?/delete" use:enhance={confirmDelete}>
                 <input type="hidden" name="id" value={article.id} />
                 <Button type="submit" size="sm" variant="destructive">Delete</Button>
@@ -157,11 +169,11 @@
           {/if}
 
           {#if article.status === 'UnpublishedViolation' && article.metadata?.unpublishedReason}
-            <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-sm text-red-300">
+            <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-sm text-red-300 wrap-anywhere">
               <span class="font-semibold">Reason:</span>
               {article.metadata.unpublishedReason === 'other'
                 ? (article.metadata.customMessage ?? '—')
-                : humanizeUnpublishReason(article.metadata.unpublishedReason)}
+                : articleUnpublishReasonLabel(article.metadata.unpublishedReason)}
             </div>
           {/if}
 

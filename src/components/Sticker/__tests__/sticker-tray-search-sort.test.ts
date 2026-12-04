@@ -78,7 +78,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
    * shape — though it only NAMES the `cosmetic.*` ones; a query under another
    * router still reds, as an opaque undefined-property error.
    */
+  // eslint-disable-next-line local-rules/no-hand-enumerated-trpc-mock -- pre-existing enumerated list; this file only adds the tray's inert treeFarm.getMine
   trpc: {
+    treeFarm: { getMine: { useQuery: () => ({ data: undefined }) } },
     cosmetic: new Proxy(
       {
         getStickerBalances: { useQuery: () => ({ data: [] }) },
@@ -146,14 +148,16 @@ const tray = () =>
  * tray, which a second `createRoot` would not reproduce.
  */
 const renderRoot = async () => {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
+  const mount = document.createElement('div');
+  document.body.appendChild(mount);
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-  const root = createRoot(container);
+  const root = createRoot(mount);
   await act(async () => {
     root.render(tray());
   });
-  return { container, root };
+  // The tray portals to <body>, outside the mount node; body holds only this render
+  // (cleared in beforeEach), so it is the scope to query.
+  return { container: document.body, root };
 };
 
 const render = async () => (await renderRoot()).container;

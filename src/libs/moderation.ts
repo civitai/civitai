@@ -108,6 +108,17 @@ for (const category of moderationCategories) {
   for (const child of category.children || [])
     moderationDisplayNames[child.value] = child.label.toLowerCase();
 }
+/**
+ * The canonical names of the moderation tags whose display label starts with `query`: what a
+ * search for the label the site shows ("explicit male nudity") must also find.
+ */
+export function moderationTagNamesByLabel(query: string) {
+  const prefix = query.toLowerCase().trim();
+  if (!prefix) return [];
+  return Object.entries(moderationDisplayNames)
+    .filter(([, label]) => label.startsWith(prefix))
+    .map(([name]) => name);
+}
 export const topLevelModerationCategories = moderationCategories.map((x) => x.value);
 
 export const entityModerationCategories: Record<TagVotableEntityType, ModerationCategory[]> = {

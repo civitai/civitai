@@ -1,8 +1,12 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { CacheTTL } from '~/server/common/constants';
-import { cacheIt } from '~/server/middleware.trpc';
+import { getEmbedAvailabilityHandler } from '~/server/controllers/civitai-embed.controller';
+import { cacheIt, rateLimit } from '~/server/middleware.trpc';
+import { getEmbedAvailabilitySchema } from '~/server/schema/civitai-embed.schema';
 import { getMarkdownContent, getStaticContent } from '~/server/services/content.service';
-import { publicProcedure, router } from '~/server/trpc';
+import { resolveBandcampEmbed } from '~/server/services/embed-lookup.service';
+import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const slugSchema = z.object({
@@ -25,4 +29,16 @@ export const contentRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ key: z.string() }))
     .query(({ input }) => getMarkdownContent(input)),
+  /** Bandcamp page URL -> player URL, for the editor's Embed dialog. Fetches Bandcamp hosts only. */
+  resolveBandcampEmbed: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(z.object({ url: z.string().max(500) }))
+    .use(rateLimit(usageLimits('content.bandcamp-embeds')))
+    .mutation(({ input }) => resolveBandcampEmbed(input.url)),
+  /** Article cards a reader can't see: content-free, so mature-off readers get a placeholder. */
+  getEmbedAvailability: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getEmbedAvailabilitySchema)
+    .use(rateLimit(usageLimits('content.embed-checks')))
+    .query(getEmbedAvailabilityHandler),
 });

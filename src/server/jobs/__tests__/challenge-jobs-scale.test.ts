@@ -67,10 +67,11 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: vi.fn(),
+  createChallengeWinners: vi.fn().mockResolvedValue({ written: true, persisted: [] }),
   getChallengeById: vi.fn(),
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: vi.fn(),
+  readCompletionAttempt: vi.fn().mockResolvedValue(1),
   incrementOperationSpent: vi.fn().mockResolvedValue(undefined),
   resolveEventContext: vi.fn(),
   setChallengeActive: vi.fn(),
@@ -97,8 +98,8 @@ vi.mock('~/server/services/buzz.service', () => ({
   getTransactionByExternalId: vi.fn(),
 }));
 
-vi.mock('~/server/services/commentsv2.service', () => ({
-  upsertComment: vi.fn(),
+vi.mock('~/server/services/commentv3/comment-write.service', () => ({
+  writeJudgeComment: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('~/server/services/notification.service', () => ({
@@ -111,7 +112,7 @@ vi.mock('~/server/services/reaction.service', () => ({
 
 vi.mock('~/server/games/daily-challenge/challenge-funding', () => ({
   refundUserChallengeFunds: vi.fn(),
-  buildWinnerPayoutTransactions: vi.fn(),
+  buildWinnerPrizes: vi.fn(),
   getChallengeBuzzType: vi.fn(),
 }));
 
@@ -275,6 +276,19 @@ describe('completion at volume', () => {
     // in flight at once, capped at CHALLENGE_JOB_CONCURRENCY.
     expect(maxInFlight).toBeGreaterThan(1);
     expect(maxInFlight).toBeLessThanOrEqual(CHALLENGE_JOB_CONCURRENCY);
+  });
+
+  it('still completes and reconciles when the stuck-claim reset throws', async () => {
+    mockResetStuckCompletingChallenges.mockRejectedValueOnce(new Error('reset failed'));
+    mockGetEndedActiveChallenges.mockResolvedValue(makeChallenges(2));
+    mockGetChallengesToReconcile.mockResolvedValue(makeChallenges(1));
+    mockPickWinnersForChallenge.mockResolvedValue(undefined);
+    mockReconcileCompletedChallenge.mockResolvedValue({ promoted: 0, paid: 0, buzzGranted: 0 });
+
+    await runChallengeCompletion();
+
+    expect(mockPickWinnersForChallenge).toHaveBeenCalledTimes(2);
+    expect(mockReconcileCompletedChallenge).toHaveBeenCalledTimes(1);
   });
 
   it('reconciles every recently-completed challenge concurrently, isolating a single failure from the rest', async () => {

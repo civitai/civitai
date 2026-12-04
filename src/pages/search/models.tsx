@@ -9,29 +9,39 @@ import {
   SearchableMultiSelectRefinementList,
   SortBy,
 } from '~/components/Search/CustomSearchComponents';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ModelCard } from '~/components/Cards/ModelCard';
+import { useSearchEventDecorations } from '~/components/Decorations/useSearchEventDecorations';
 import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards/ModelCardContext';
 import { SearchHeader } from '~/components/Search/SearchHeader';
 import { TimeoutLoader } from '~/components/Search/TimeoutLoader';
 import { IconCloudOff } from '@tabler/icons-react';
 import { SearchLayout } from '~/components/Search/SearchLayout';
 import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
+import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { modelFeedUrlFromLegacySearch } from '~/components/Model/Infinite/model-feed-search';
+import { feedSearchPathname } from '~/components/Search/search-target';
+import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
 import { ModelSearchIndexSortBy } from '~/components/Search/parsers/model.parser';
 import { useRouter } from 'next/router';
 import { InViewLoader } from '~/components/InView/InViewLoader';
-import { useInfiniteHitsTransformed } from '~/components/Search/search.utils2';
+import { useInfiniteHitsTransformed, useSearchFeedHits } from '~/components/Search/search.utils2';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { MasonryGrid } from '~/components/MasonryColumns/MasonryGrid';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useEngagedModelsPrefetch } from '~/hooks/useEngagedModelMembership';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { paidModelsSearchFilterClause } from '~/components/Search/paid-model-search-filter';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { isDefined } from '~/utils/type-guards';
-import { nsfwRestrictedBaseModels } from '~/server/common/constants';
+import { buildMinorExclusionFilter } from '~/components/Search/search-filters';
+import { renderBaseModelOption } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { nsfwBrowsingLevelsArray } from '~/shared/constants/browsingLevel.constants';
+import { SEARCH_FACET_LIMIT } from '~/shared/constants/search.constants';
+import { searchHitCanGenerate } from '~/shared/generation/coverage-fields';
+import { trpc } from '~/utils/trpc';
 
 export default function ModelsSearch() {
   return (
@@ -54,16 +64,18 @@ const RenderFilters = () => {
     browsingSettingsAddons.settings.disablePoi
       ? `poi != true${currentUser?.id ? ` OR user.id = ${currentUser.id}` : ''}`
       : null,
-    browsingSettingsAddons.settings.disableMinor
-      ? `minor != true${currentUser?.id ? ` OR user.id = ${currentUser.id}` : ''}`
-      : null,
+    buildMinorExclusionFilter({
+      targetIndex: 'models',
+      addons: browsingSettingsAddons.settings,
+      currentUser,
+    }),
     `availability != ${Availability.Private}${
       currentUser?.id ? ` OR user.id = ${currentUser.id}` : ''
     }`,
     paidModelsSearchFilterClause(features.paidModelSearchFilter, hidePaid),
     `NOT (nsfwLevel IN [${nsfwBrowsingLevelsArray.join(
       ', '
-    )}] AND version.baseModel IN [${nsfwRestrictedBaseModels
+    )}] AND version.baseModel IN [${matureRestrictedBaseModels('models')
       .map((model) => `'${model}'`)
       .join(', ')}])`,
   ].filter(isDefined);
@@ -88,14 +100,16 @@ const RenderFilters = () => {
         title="Filter by Base Model"
         attribute="versions.baseModel"
         sortBy={['name']}
-        limit={100}
+        limit={SEARCH_FACET_LIMIT}
         searchable
+        remoteSearch={false}
+        renderOption={renderBaseModelOption}
       />
       <ChipRefinementList
         title="Filter by Model Type"
         attribute="type"
         sortBy={['name']}
-        limit={100}
+        limit={SEARCH_FACET_LIMIT}
       />
       <ChipRefinementList
         title="Filter by Checkpoint Type"
@@ -108,7 +122,7 @@ const RenderFilters = () => {
         title="Filter by Category"
         sortBy={['name']}
         attribute="category.name"
-        limit={100}
+        limit={SEARCH_FACET_LIMIT}
       />
       <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
       <SearchableMultiSelectRefinementList
@@ -119,7 +133,7 @@ const RenderFilters = () => {
       />
       {features.paidModelSearchFilter && (
         <Checkbox
-          label="Hide paid models"
+          label="Hide Early Access & paid models"
           checked={hidePaid}
           onChange={(event) => setHidePaid(event.currentTarget.checked)}
         />
@@ -131,6 +145,7 @@ const RenderFilters = () => {
 
 export function ModelsHitList() {
   const { hits, showMore, isLastPage } = useInfiniteHitsTransformed<'models'>();
+  useSearchFeedHits(MODELS_SEARCH_INDEX, 'Model', hits);
   const { status, uiState } = useInstantSearch();
   const activeBaseModels =
     uiState[MODELS_SEARCH_INDEX]?.refinementList?.['versions.baseModel'] ?? [];
@@ -155,7 +170,25 @@ export function ModelsHitList() {
 
   // Must stay above every early return below — a hook called after one changes the hook
   // count between the loading and loaded renders (React error #310).
-  const salesByModelId = useModelSaleBadges((items as { id: number }[]).map((x) => x.id));
+  const itemIds = (items as { id: number }[]).map((x) => x.id);
+  const salesByModelId = useModelSaleBadges(itemIds);
+  useEngagedModelsPrefetch(itemIds);
+  const decorated = useSearchEventDecorations(hits, items as typeof hits, { entity: 'Model' });
+  // The live rule until the audience loads: the next rule would offer free viewers cold checkpoints.
+  const { data: audience } = trpc.generation.getCoverageAudience.useQuery(undefined, {
+    staleTime: 5 * 60_000,
+  });
+  const withCreate = useMemo(
+    () =>
+      decorated.map((hit) => ({
+        ...hit,
+        canGenerate: searchHitCanGenerate(hit, {
+          coverageNext: audience?.next ?? false,
+          member: audience?.member ?? true,
+        }),
+      })),
+    [decorated, audience]
+  );
 
   if (hits.length === 0) {
     const NotFound = (
@@ -222,7 +255,7 @@ export function ModelsHitList() {
         salesByModelId={salesByModelId}
       >
         <MasonryGrid
-          data={items as any}
+          data={withCreate as any}
           render={ModelCard}
           itemId={(x) => x.id}
           empty={<NoContent />}
@@ -259,7 +292,12 @@ ModelsSearch.getLayout = function getLayout(page: React.ReactNode) {
   );
 };
 
-// const createRenderElement = trieMemoize(
-//   [OneKeyMap, {}, WeakMap],
-//   (RenderComponent, index, model) => <RenderComponent index={index} data={model} />
-// );
+export const getServerSideProps = createServerSideProps({
+  useSession: true,
+  resolver: async ({ features, ctx }) => {
+    if (features && feedSearchPathname(features, 'models'))
+      return {
+        redirect: { destination: modelFeedUrlFromLegacySearch(ctx.query), permanent: false },
+      };
+  },
+});

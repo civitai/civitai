@@ -2,6 +2,12 @@ import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { AutoFeatureSchema } from '~/server/schema/home-block.schema';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
+import {
+  readAutoFeatureExclusionFlag,
+  withoutExcluded,
+} from '~/server/services/curation-exclusion.service';
+import { runSelector } from '~/server/services/curation-selector.service';
+import { buildPHashTwinSql, readGate } from '~/server/services/curation-gate';
 import { getFeaturedCollectionsState } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { CollectionItemStatus, HomeBlockType } from '~/shared/utils/prisma/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -13,6 +19,8 @@ import {
   getAutoFeatureUserId,
   isAutoFeaturedRow,
 } from '~/server/common/auto-feature';
+import { intervalDays } from '~/server/utils/sql-interval';
+import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 
 export type AutoFeatureCandidate = {
   imageId: number;
@@ -191,14 +199,6 @@ async function getEligibleCollectionIds(poolFallback: number[]) {
 }
 
 /**
- * `make_interval(days => n)` with `n` inlined rather than bound. Prisma binds a JS number as int8
- * and `make_interval` takes int4, so a bound parameter throws 42883 on every run. Callers pass a
- * value the schema has already bounded to an integer, which is what makes inlining it safe.
- */
-const intervalDays = (days: number) =>
-  Prisma.sql`make_interval(days => ${Prisma.raw(String(days))})`;
-
-/**
  * Built rather than issued so a test can read `.sql` off it directly. The alternative is
  * reconstructing the text from a mocked tagged template, which means guessing at Prisma's
  * internals — a guess that already exists in three other test files, and whose failure mode is a
@@ -225,8 +225,11 @@ export function buildCandidatesQuery({
         AND COALESCE(ci."reviewedAt", ci."createdAt") >= now() - ${intervalDays(windowDays)}
       ORDER BY ci."imageId", COALESCE(ci."reviewedAt", ci."createdAt") DESC
     )
-    SELECT c."imageId", i."userId", c."collectionId", c."curatedAt",
-           (SELECT count(*) FROM "ImageReaction" r WHERE r."imageId" = c."imageId") AS reactions
+    -- Only reactions since curation: the score's age clock starts at curatedAt, so counting older
+    -- reactions would let a re-curated image carry its whole history into a fresh decay window.
+    SELECT c."imageId", i."userId", c."collectionId", c."curatedAt", i.type::text AS type,
+           (SELECT count(*) FROM "ImageReaction" r
+            WHERE r."imageId" = c."imageId" AND r."createdAt" >= c."curatedAt") AS reactions
     FROM cand c
     JOIN "Image" i ON i.id = c."imageId"
     JOIN "User" u ON u.id = i."userId"
@@ -236,6 +239,7 @@ export function buildCandidatesQuery({
       AND NOT i.poi
       AND NOT i.minor
       AND i."needsReview" IS NULL
+      AND NOT ${hasBlockMarkerSql('i')}
       AND u."deletedAt" IS NULL
       AND u."bannedAt" IS NULL
       AND u.id > 0
@@ -249,16 +253,58 @@ export function buildCandidatesQuery({
   `;
 }
 
+/**
+ * `rows` without the ones the shared image gate ("KnightsImageGate") does not mark servable (no
+ * gate row is not servable), then without any whose pHash a held image has. The candidate query has no
+ * post checks; the gate view's `servable` column (`imageGateViewSql`,
+ * apps/knights/src/lib/server/image-gate.ts) carries them, and it marks every video and audio
+ * unservable, so none is auto-featured until a video gate exists.
+ */
+export async function withoutUnservable<T extends { imageId: number }>(
+  rows: T[],
+  query: (sql: Prisma.Sql) => Promise<{ imageId: number }[]> = (sql) => dbRead.$queryRaw(sql)
+) {
+  const servable = await readGate(
+    rows.map((r) => r.imageId),
+    Prisma.sql`g.servable`,
+    query
+  );
+  const gated = rows.filter((r) => servable.has(r.imageId));
+  const twins = gated.length
+    ? new Set((await query(buildPHashTwinSql(gated.map((r) => r.imageId)))).map((r) => r.imageId))
+    : new Set<number>();
+  const kept = gated.filter((r) => !twins.has(r.imageId));
+  return {
+    kept,
+    gate: {
+      rowsIn: rows.length,
+      unservable: rows.length - gated.length,
+      twins: gated.length - kept.length,
+    },
+  };
+}
+
 async function fetchCandidates(args: {
   collectionIds: number[];
   targetCollectionId: number;
   windowDays: number;
 }) {
   const rows = await dbRead.$queryRaw<
-    { imageId: number; userId: number; collectionId: number; curatedAt: Date; reactions: bigint }[]
+    {
+      imageId: number;
+      userId: number;
+      collectionId: number;
+      curatedAt: Date;
+      type: string;
+      reactions: bigint;
+    }[]
   >(buildCandidatesQuery(args));
 
-  return rows.map((r) => ({ ...r, reactions: Number(r.reactions) }));
+  const { kept, gate } = await withoutUnservable(rows);
+  return {
+    candidates: kept.map(({ type: _type, ...r }) => ({ ...r, reactions: Number(r.reactions) })),
+    gate,
+  };
 }
 
 /**
@@ -350,7 +396,7 @@ export async function runAutoFeatureImages({
   if (eligible === null) return { reason: 'eligibility-state-missing' as const };
   if (eligible.length === 0) return { reason: 'no-eligible-collections' as const };
 
-  const [candidates, counts] = await Promise.all([
+  const [{ candidates: fetched, gate }, counts] = await Promise.all([
     fetchCandidates({
       collectionIds: eligible,
       targetCollectionId: config.collectionId,
@@ -362,6 +408,20 @@ export async function runAutoFeatureImages({
       autoFeatureUserId,
     }),
   ]);
+
+  const exclusionFlag = await readAutoFeatureExclusionFlag();
+  const { candidates: unexcluded, excluded } = await withoutExcluded(fetched, exclusionFlag);
+
+  const dryRun = dryRunOverride ?? config.dryRun;
+  const selection = await runSelector(unexcluded, exclusionFlag, {
+    dryRun: dryRun || config.selectorDryRun,
+    collectionId: config.collectionId,
+    userId: autoFeatureUserId,
+  });
+  // A live selector that could not judge this run's candidates must not let them through unjudged.
+  if (selection.status === 'skip' && !(dryRun || config.selectorDryRun))
+    return { reason: `selector-${selection.reason}` as const };
+  const { candidates, ...selector } = selection;
 
   // Derived from the clock rather than stored, so a missed run doesn't park the rotation on one
   // collection: any two consecutive runs land on different offsets.
@@ -376,12 +436,22 @@ export async function runAutoFeatureImages({
     rotationOffset,
   });
 
-  const dryRun = dryRunOverride ?? config.dryRun;
   const summary = {
     dryRun,
     windowDays: config.windowDays,
     capWindowDays: config.capWindowDays,
-    candidates: candidates.length,
+    // After the gate, before exclusion; `excluded` of them were dropped.
+    candidates: fetched.length,
+    gate,
+    excluded,
+    exclusionFlag,
+    selector: {
+      ...selector,
+      dryRun: dryRun || config.selectorDryRun,
+      // Candidates into and out of the selector: the pager's signal (`trackSelectorZeroRuns`).
+      before: unexcluded.length,
+      after: candidates.length,
+    },
     // What the caps were applied to, and what they refused. A short run is legitimate — the caps
     // doing their job — but it is otherwise indistinguishable from the job not running at all,
     // which is the shape of a 79-hour outage nobody noticed in August.

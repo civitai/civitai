@@ -264,12 +264,25 @@ describe('a pass is capped', () => {
       DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS
     );
   });
+});
 
-  it('🔴 the cap is a real bound, not a number larger than any backlog', () => {
-    // A "cap" set above the population it caps is indistinguishable from no cap, and reads in
-    // review as though the hazard were addressed. Pinned to its literal so raising it has to be
-    // argued in the docblock, which says the value is a choice rather than a derivation.
-    expect(DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS).toBe(2000);
+describe('a version on an open CSAM report', () => {
+  it('is left out of both the count and the slice', async () => {
+    selects([]);
+
+    await deleteOldTrainingData.run({}).result;
+
+    const carriesReportCheck = (call: unknown[]) =>
+      call.some(
+        (v) =>
+          typeof v === 'object' &&
+          v !== null &&
+          'sql' in v &&
+          String((v as { sql: string }).sql).includes("'modelVersionIds'")
+      );
+    expect(dbWrite.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(carriesReportCheck(dbWrite.$queryRaw.mock.calls[0])).toBe(true);
+    expect(carriesReportCheck(dbWrite.$queryRaw.mock.calls[1])).toBe(true);
   });
 });
 

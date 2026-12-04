@@ -7,10 +7,12 @@ import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsPro
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NsfwLevel } from '~/server/common/enums';
 import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { Flags } from '~/shared/utils/flags';
 import { emitFeedNoImagesDrop } from '~/utils/faro/feedDrop';
 import { getBlockedNsfwWords, hasNsfwWords } from '~/utils/metadata/audit-base';
 import { isDefined, paired } from '~/utils/type-guards';
+import { isViewer } from '~/utils/is-viewer';
 
 export function useApplyHiddenPreferences<
   T extends keyof BaseDataTypeMap,
@@ -27,6 +29,7 @@ export function useApplyHiddenPreferences<
   hiddenTags = [],
   browsingLevel: browsingLevelOverride,
   allowLowerLevels,
+  ignoreViewerHidden,
 }: {
   type: T;
   data?: TData;
@@ -39,6 +42,8 @@ export function useApplyHiddenPreferences<
   hiddenTags?: number[];
   browsingLevel?: number;
   allowLowerLevels?: boolean;
+  /** Set aside the users, images and tags the viewer hid; see `withoutViewerHidden`. */
+  ignoreViewerHidden?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const previousItemsRef = useRef<any[]>([]);
@@ -52,7 +57,9 @@ export function useApplyHiddenPreferences<
   // We need to stringify the hidden preferences to trigger a re-render when they change.
   const stringified = JSON.stringify([...hiddenImages, ...hiddenUsers, ...hiddenTags]);
   const { items, hidden, feedDrop } = useMemo(() => {
-    const preferences = { ...hiddenPreferences };
+    const preferences = ignoreViewerHidden
+      ? withoutViewerHidden(hiddenPreferences, { signedIn: !!currentUser })
+      : { ...hiddenPreferences };
     if (hiddenImages.length > 0)
       preferences.hiddenImages = new Map([
         ...preferences.hiddenImages,
@@ -95,7 +102,15 @@ export function useApplyHiddenPreferences<
       feedDrop: 'feedDrop' in result ? result.feedDrop : undefined,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, hiddenPreferences, stringified, showHidden, disabled, browsingLevel]);
+  }, [
+    data,
+    hiddenPreferences,
+    stringified,
+    showHidden,
+    disabled,
+    browsingLevel,
+    ignoreViewerHidden,
+  ]);
 
   // Emit the SILENT browsing-level feed-drop telemetry from a COMMIT effect, not from the
   // render-phase memo above — emitting during render violates React purity (double-fires under
@@ -132,6 +147,28 @@ export function useApplyHiddenPreferences<
     loadingPreferences: hiddenPreferences.hiddenLoading,
     items: (isRefetching ? previousItemsRef.current : items) as TData,
     hiddenCount,
+  };
+}
+
+/**
+ * The preferences left once the users, images and tags the viewer chose to hide are set aside: what
+ * still hides an item anyway (a creator who blocked the viewer, the browsing level, site filters).
+ * Without `blockedByUsers` every block, either way, stays in force. A signed-out viewer's hidden
+ * tags are the site's defaults, not their choice, so for them nothing is set aside.
+ */
+export function withoutViewerHidden(
+  preferences: HiddenPreferencesState,
+  { signedIn }: { signedIn: boolean }
+): HiddenPreferencesState {
+  if (!signedIn) return { ...preferences };
+  const moderatedIds = new Set(preferences.moderatedTags.map((tag) => tag.id));
+  return {
+    ...preferences,
+    hiddenUsers: new Map(preferences.blockedByUsers ?? preferences.blockRelations),
+    // An image hidden by the viewer's vote on a moderated tag stays hidden, like the tag itself.
+    hiddenImages: new Map(preferences.moderatedHiddenImages),
+    // A hidden tag that is also a moderated (mature) tag stays in force.
+    hiddenTags: new Map([...preferences.hiddenTags].filter(([id]) => moderatedIds.has(id))),
   };
 }
 
@@ -196,6 +233,7 @@ export function filterPreferences<
   }
 
   const isModerator = !!currentUser?.isModerator;
+  const ownedByViewer = (userId: number | null | undefined) => isViewer(currentUser, userId);
   const { key, value } = paired<BaseDataTypeMap>(type, data);
   const {
     hiddenModels,
@@ -207,6 +245,7 @@ export function filterPreferences<
     systemHiddenTags,
   } = hiddenPreferences;
   const maxSelectedLevel = Math.max(...parseBitwiseBrowsingLevel(browsingLevel));
+  const showSfwFace = showsSfwFace(browsingLevel);
   const maxBrowsingLevel = Flags.maxValue(browsingLevel);
 
   switch (key) {
@@ -214,8 +253,10 @@ export function filterPreferences<
       const models = value
         .filter((model) => {
           const userId = model.user.id;
-          const isOwner = userId === currentUser?.id;
-          if (!canViewNsfw && (hasNsfwWords(model.name) || model.nsfw === true)) return false;
+          const isOwner = ownedByViewer(userId);
+          const shownName = (showSfwFace && model.sfwName) || model.name;
+          const matureListing = model.nsfw === true && !model.hasSfwFace;
+          if (!canViewNsfw && (hasNsfwWords(shownName) || matureListing)) return false;
           if ((isOwner || isModerator) && model.nsfwLevel === 0) return true;
           if (showHidden && !hiddenModels.get(model.id)) return false;
           if (!Flags.intersects(model.nsfwLevel, browsingLevel)) {
@@ -242,19 +283,21 @@ export function filterPreferences<
             }
           }
 
-          if (model.minor && minorDisabled) {
+          if (model.minor && minorDisabled && !ownedByViewer(userId)) {
             hidden.minor++;
             return false;
           }
           return true;
         })
         .map(({ images, ...x }) => {
-          const isModelOwner = x.user.id === currentUser?.id;
+          const isModelOwner = ownedByViewer(x.user.id);
           const filteredImages =
             images?.filter((i) => {
               const userId = i.userId;
-              const isOwner = userId && userId === currentUser?.id;
+              const isOwner = ownedByViewer(userId);
               if ((isOwner || isModerator) && i.nsfwLevel === 0) return true;
+              // A cover the creator featured from someone else's post: that author is hidden here.
+              if (userId && userId !== x.user.id && hiddenUsers.get(userId)) return false;
               if (x.nsfw) {
                 if (i.nsfwLevel > maxSelectedLevel) return false;
               } else if (!Flags.intersects(i.nsfwLevel, browsingLevel)) return false;
@@ -271,7 +314,7 @@ export function filterPreferences<
                 return false;
               }
 
-              if (i.minor && minorDisabled) {
+              if (i.minor && minorDisabled && !ownedByViewer(userId)) {
                 hidden.minor++;
                 return false;
               }
@@ -318,7 +361,7 @@ export function filterPreferences<
     case 'images':
       const images = value.filter((image) => {
         const userId = image.userId ?? image.user?.id;
-        const isOwner = userId && userId === currentUser?.id;
+        const isOwner = ownedByViewer(userId);
         if ((isOwner || isModerator) && image.nsfwLevel === 0) return true;
         if (
           allowLowerLevels
@@ -334,7 +377,7 @@ export function filterPreferences<
           return false;
         }
 
-        if (image.minor && minorDisabled) {
+        if (image.minor && minorDisabled && !ownedByViewer(userId)) {
           hidden.minor++;
           return false;
         }
@@ -368,7 +411,7 @@ export function filterPreferences<
     case 'articles':
       const articles = value.filter((article) => {
         const userId = article.user.id;
-        const isOwner = userId === currentUser?.id;
+        const isOwner = ownedByViewer(userId);
         if (!canViewNsfw && hasNsfwWords(article.title)) return false;
         if ((isOwner || isModerator) && article.nsfwLevel === 0) return true;
         if (!Flags.intersects(article.nsfwLevel, browsingLevel)) {
@@ -445,7 +488,7 @@ export function filterPreferences<
       return { hidden, items: articles };
     case 'users':
       const users = value.filter((user) => {
-        if (user.id === currentUser?.id) return true;
+        if (ownedByViewer(user.id)) return true;
         if (hiddenUsers.get(user.id)) {
           hidden.users++;
           return false;
@@ -461,7 +504,7 @@ export function filterPreferences<
       const collections = value
         .filter((collection) => {
           const userId = collection.userId ?? collection.user?.id;
-          const isOwner = userId && userId === currentUser?.id;
+          const isOwner = ownedByViewer(userId);
           if ((isOwner || isModerator) && collection.nsfwLevel === 0) return true;
           if (!Flags.intersects(collection.nsfwLevel, browsingLevel)) {
             hidden.browsingLevel++;
@@ -491,7 +534,11 @@ export function filterPreferences<
               return false;
             }
 
-            if (collection.image.minor && minorDisabled) {
+            if (
+              collection.image.minor &&
+              minorDisabled &&
+              !ownedByViewer(collection.image.userId)
+            ) {
               hidden.minor++;
               return false;
             }
@@ -503,7 +550,7 @@ export function filterPreferences<
           const filteredImages =
             mergedImages.filter((i) => {
               const userId = i.userId;
-              const isOwner = userId === currentUser?.id;
+              const isOwner = ownedByViewer(userId);
               if ((isOwner || isModerator) && i.nsfwLevel === 0) return true;
               if (!Flags.intersects(i.nsfwLevel, browsingLevel)) return false;
               if (hiddenImages.get(i.id)) return false;
@@ -517,7 +564,7 @@ export function filterPreferences<
                 hidden.poi++;
                 return false;
               }
-              if (i.minor && minorDisabled) {
+              if (i.minor && minorDisabled && !ownedByViewer(userId)) {
                 hidden.minor++;
                 return false;
               }
@@ -528,10 +575,13 @@ export function filterPreferences<
             hidden.noImages++;
           }
 
+          // `srcs` carry no rating, so they go too once any image is dropped.
+          const dropped = filteredImages.length < mergedImages.length;
           return filteredImages.length || showImageless
             ? {
                 ...x,
                 images: filteredImages,
+                ...(dropped && 'srcs' in x ? { srcs: [] } : {}),
               }
             : null;
         })
@@ -542,7 +592,7 @@ export function filterPreferences<
       const bounties = value
         .filter((bounty) => {
           const userId = bounty.user.id;
-          const isOwner = userId === currentUser?.id;
+          const isOwner = ownedByViewer(userId);
           if (!canViewNsfw && hasNsfwWords(bounty.name)) return false;
           if ((isOwner || isModerator) && bounty.nsfwLevel === 0) return true;
           if (!Flags.intersects(bounty.nsfwLevel, browsingLevel)) {
@@ -574,7 +624,7 @@ export function filterPreferences<
         .map(({ images, ...x }) => {
           const filteredImages = images?.filter((i) => {
             const userId = i.userId;
-            const isOwner = userId === currentUser?.id;
+            const isOwner = ownedByViewer(userId);
             if ((isOwner || isModerator) && i.nsfwLevel === 0) return true;
             if (!Flags.intersects(i.nsfwLevel, browsingLevel)) return false;
             if (hiddenImages.get(i.id)) return false;
@@ -588,7 +638,7 @@ export function filterPreferences<
               hidden.poi++;
               return false;
             }
-            if (i.minor && minorDisabled) {
+            if (i.minor && minorDisabled && !ownedByViewer(userId)) {
               hidden.minor++;
               return false;
             }
@@ -609,11 +659,64 @@ export function filterPreferences<
         .filter(isDefined);
 
       return { items: bounties, hidden };
+    case 'crucibles':
+      const crucibles = value
+        .filter((crucible) => {
+          const userId = crucible.user.id;
+          const isOwner = ownedByViewer(userId);
+          if (!canViewNsfw && hasNsfwWords(crucible.name)) return false;
+          if ((isOwner || isModerator) && crucible.nsfwLevel === 0) return true;
+          if (!Flags.intersects(crucible.nsfwLevel, browsingLevel)) {
+            hidden.browsingLevel++;
+            return false;
+          }
+          if (hiddenUsers.get(crucible.user.id)) {
+            hidden.users++;
+            return false;
+          }
+          for (const tag of crucible.tags ?? []) {
+            if (hiddenTags.get(tag)) {
+              hidden.tags++;
+              return false;
+            }
+            if (systemHiddenTags.get(tag) && !isOwner) {
+              hidden.tags++;
+              return false;
+            }
+          }
+
+          const image = crucible.image;
+          if (image) {
+            if (!Flags.intersects(image.nsfwLevel, browsingLevel)) {
+              hidden.browsingLevel++;
+              return false;
+            }
+            if (hiddenImages.get(image.id)) {
+              hidden.images++;
+              return false;
+            }
+            for (const tag of image.tagIds ?? []) {
+              if (hiddenTags.get(tag)) {
+                hidden.tags++;
+                return false;
+              }
+              if (systemHiddenTags.get(tag) && !isOwner) {
+                hidden.tags++;
+                return false;
+              }
+            }
+          }
+
+          return true;
+        })
+        .filter(isDefined);
+
+      return { items: crucibles, hidden };
     case 'posts':
       const posts = value
         .filter((post) => {
           const userId = post.userId ?? post.user?.id;
-          const isOwner = userId && userId === currentUser?.id;
+          const isOwner = ownedByViewer(userId);
           if (!canViewNsfw && hasNsfwWords(post.title)) return false;
           if ((isOwner || isModerator) && post.nsfwLevel === 0) return true;
           if (!Flags.intersects(post.nsfwLevel, browsingLevel)) {
@@ -631,7 +734,7 @@ export function filterPreferences<
           if (!images) return post;
           const filteredImages = images.filter((image) => {
             const userId = image.userId ?? image.user?.id;
-            const isOwner = userId === currentUser?.id;
+            const isOwner = ownedByViewer(userId);
             if ((isOwner || isModerator) && image.nsfwLevel === 0) return true;
             if (!Flags.intersects(image.nsfwLevel, browsingLevel)) return false;
             if (hiddenImages.get(image.id)) return false;
@@ -645,7 +748,7 @@ export function filterPreferences<
               hidden.poi++;
               return false;
             }
-            if (image.minor && minorDisabled) {
+            if (image.minor && minorDisabled && !ownedByViewer(userId)) {
               hidden.minor++;
               return false;
             }
@@ -706,6 +809,18 @@ export function filterPreferences<
           hidden.browsingLevel++;
           return false;
         }
+        const isOwner = ownedByViewer(comic.userId);
+        for (const tag of comic.coverImageTagIds ?? []) {
+          if (hiddenTags.get(tag)) {
+            hidden.tags++;
+            return false;
+          }
+
+          if (systemHiddenTags.get(tag) && !isOwner) {
+            hidden.tags++;
+            return false;
+          }
+        }
         return true;
       });
       return { items: comics, hidden };
@@ -713,7 +828,7 @@ export function filterPreferences<
       const challenges = value.filter((challenge) => {
         // createdById is the real creator now (the judge is a separate field), so this correctly
         // exempts the owner from their own challenge's browsing-level hide.
-        const isOwner = challenge.createdById === currentUser?.id;
+        const isOwner = ownedByViewer(challenge.createdById);
         if (isOwner || isModerator) return true;
 
         // The challenge's own rating — the highest level its `allowedNsfwLevel` permits — must
@@ -743,7 +858,7 @@ export function filterPreferences<
       // sub-filter to apply here, just the per-row checks.
       const model3ds = value.filter((m) => {
         const userId = m.user.id;
-        const isOwner = userId === currentUser?.id;
+        const isOwner = ownedByViewer(userId);
         if (!canViewNsfw && (hasNsfwWords(m.name ?? '') || m.nsfw === true)) return false;
         if (hiddenModel3Ds.get(m.id)) {
           hidden.models++;
@@ -768,7 +883,7 @@ export function filterPreferences<
             return false;
           }
         }
-        if (m.minor && minorDisabled) {
+        if (m.minor && minorDisabled && !ownedByViewer(userId)) {
           hidden.minor++;
           return false;
         }
@@ -811,6 +926,8 @@ type BaseModel = {
   nsfwLevel: number;
   nsfw?: boolean;
   name?: string | null;
+  sfwName?: string | null;
+  hasSfwFace?: boolean;
   minor?: boolean;
   poi?: boolean;
 };
@@ -909,6 +1026,8 @@ type BaseComic = {
   id: number;
   nsfwLevel: number;
   name?: string;
+  userId?: number;
+  coverImageTagIds?: number[] | null;
 };
 
 type BaseChallenge = {
@@ -930,6 +1049,22 @@ type BaseModel3D = {
   poi?: boolean;
 };
 
+type BaseCrucible = {
+  id: number;
+  user: { id: number };
+  tags?: number[];
+  nsfwLevel: number;
+  nsfw?: boolean;
+  name?: string | null;
+  image?: {
+    id: number;
+    tagIds?: number[];
+    nsfwLevel: number;
+    nsfw?: boolean;
+    userId?: number;
+  } | null;
+};
+
 export type BaseDataTypeMap = {
   images: BaseImage[];
   models: BaseModel[];
@@ -937,6 +1072,7 @@ export type BaseDataTypeMap = {
   users: BaseUser[];
   collections: BaseCollection[];
   bounties: BaseBounty[];
+  crucibles: BaseCrucible[];
   posts: BasePost[];
   tags: BaseTag[];
   tools: BaseTool[];

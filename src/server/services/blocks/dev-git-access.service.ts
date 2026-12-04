@@ -93,6 +93,12 @@ export function forgejoUsernameForUser(userId: number): string {
   return `dev-${userId}`;
 }
 
+/** The civitai user behind a `dev-<userId>` handle; null for any other account (e.g. the service account). */
+export function userIdForForgejoUsername(username: string | undefined): number | null {
+  const m = username?.match(/^dev-(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
 export type ForgejoIdentity = { forgejoUsername: string; token: string };
 
 type IdentityRow = {
@@ -133,7 +139,9 @@ const STALE_CLAIM_MS = 60_000;
  *     exactly ONE concurrent caller win the insert and become the provisioning
  *     owner; the rest get P2002 and WAIT for the owner's token to land.
  *   - OWNER: create the restricted Forgejo user, mint a `write:repository`
- *     token (HTTP-Basic-authed as that user), and UPDATE the claim row with the
+ *     token (through the internal token minter when FORGEJO_TOKEN_MINTER_URL and
+ *     FORGEJO_TOKEN_MINTER_SECRET are set, otherwise HTTP-Basic-authed as that
+ *     user with its creation password), and UPDATE the claim row with the
  *     encrypted token. On any failure, the claim row is rolled back so the next
  *     attempt re-provisions cleanly (no wedged empty row).
  *
@@ -157,7 +165,10 @@ export async function ensureForgejoIdentity(userId: number): Promise<ForgejoIden
   // Fast path: a COMPLETE identity already exists (non-empty token).
   const fast = await readIdentity(userId);
   if (fast && fast.forgejoTokenEncrypted) {
-    return { forgejoUsername: fast.forgejoUsername, token: decryptToken(fast.forgejoTokenEncrypted, secret) };
+    return {
+      forgejoUsername: fast.forgejoUsername,
+      token: decryptToken(fast.forgejoTokenEncrypted, secret),
+    };
   }
 
   // Claim provisioning by inserting a placeholder (empty-token) row.
@@ -181,9 +192,16 @@ export async function ensureForgejoIdentity(userId: number): Promise<ForgejoIden
     for (let i = 0; i < PROVISION_WAIT_TRIES; i++) {
       const row = await readIdentity(userId);
       if (row && row.forgejoTokenEncrypted) {
-        return { forgejoUsername: row.forgejoUsername, token: decryptToken(row.forgejoTokenEncrypted, secret) };
+        return {
+          forgejoUsername: row.forgejoUsername,
+          token: decryptToken(row.forgejoTokenEncrypted, secret),
+        };
       }
-      if (row && !row.forgejoTokenEncrypted && Date.now() - row.createdAt.getTime() > STALE_CLAIM_MS) {
+      if (
+        row &&
+        !row.forgejoTokenEncrypted &&
+        Date.now() - row.createdAt.getTime() > STALE_CLAIM_MS
+      ) {
         // Reclaim the abandoned claim. Guard on a RANGE (still empty + still
         // older than the threshold), NOT exact createdAt equality — Postgres
         // timestamptz(6) keeps microseconds but Prisma reads a millisecond Date,
@@ -214,27 +232,45 @@ export async function ensureForgejoIdentity(userId: number): Promise<ForgejoIden
   // We own provisioning. Create the user + mint the token + fill in the claim.
   // Any failure rolls back the claim so a retry can re-provision cleanly.
   try {
-    const { createForgejoUser, mintForgejoUserToken, deleteForgejoUser } = await import(
-      './forgejo.service'
-    );
+    const {
+      createForgejoUser,
+      mintForgejoUserToken,
+      mintForgejoUserTokenViaMinter,
+      isForgejoTokenMinterConfigured,
+      deleteForgejoUser,
+    } = await import('./forgejo.service');
+    // The minter path needs no password; createForgejoUser still generates one
+    // (Forgejo requires it) and it is discarded.
+    const useMinter = isForgejoTokenMinterConfigured();
     const email = `dev-${userId}@apps.civitai.invalid`;
     let { password, created } = await createForgejoUser({ username: forgejoUsername, email });
-    if (!created || !password) {
+    if (!created || (!useMinter && !password)) {
       // True orphan — safe to recreate: we hold the claim, no concurrent minter.
+      // Recreate on the minter path too: it clears tokens the orphan still holds,
+      // one of which may use FORGEJO_TOKEN_NAME and block the mint.
       await deleteForgejoUser(forgejoUsername);
       const recreated = await createForgejoUser({ username: forgejoUsername, email });
-      if (!recreated.created || !recreated.password) {
-        throw new Error(`Forgejo user ${forgejoUsername} could not be (re)created with a known password`);
+      if (!recreated.created || (!useMinter && !recreated.password)) {
+        throw new Error(
+          `Forgejo user ${forgejoUsername} could not be (re)created` +
+            (useMinter ? '' : ' with a known password')
+        );
       }
       password = recreated.password;
     }
 
-    const token = await mintForgejoUserToken({
-      username: forgejoUsername,
-      password: password!,
-      name: FORGEJO_TOKEN_NAME,
-      scopes: FORGEJO_TOKEN_SCOPES,
-    });
+    const token = useMinter
+      ? await mintForgejoUserTokenViaMinter({
+          username: forgejoUsername,
+          name: FORGEJO_TOKEN_NAME,
+          scopes: FORGEJO_TOKEN_SCOPES,
+        })
+      : await mintForgejoUserToken({
+          username: forgejoUsername,
+          password: password!,
+          name: FORGEJO_TOKEN_NAME,
+          scopes: FORGEJO_TOKEN_SCOPES,
+        });
 
     // Fill the token ONLY while the row is still our empty claim. If we stalled
     // >STALE_CLAIM_MS and a waiter reclaimed + filled it (against a possibly

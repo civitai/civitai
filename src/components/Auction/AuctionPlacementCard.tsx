@@ -9,10 +9,10 @@ import {
   Stack,
   Text,
   ThemeIcon,
-  Tooltip,
   useMantineTheme,
 } from '@mantine/core';
-import { openConfirmModal } from '@mantine/modals';
+import { Tooltip } from '~/components/MantineOverlays';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import {
   IconArrowUp,
   IconCircle,
@@ -56,7 +56,7 @@ import type {
   GetMyBidsReturn,
   GetMyRecurringBidsReturn,
 } from '~/server/services/auction.service';
-import type { GenerationResource } from '~/shared/types/generation.types';
+import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import type { ImagesForModelVersions } from '~/server/services/image.service';
 import {
   getHasExplicitBrowsingLevel,
@@ -452,10 +452,9 @@ export const ModelMyBidCard = memo(function ModelMyBidCard({
   });
 
   const handleDelete = () => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete bid',
-      children: 'Are you sure you want to delete this bid?',
-      centered: true,
+      message: 'Are you sure you want to delete this bid?',
       labels: { confirm: 'Delete', cancel: 'No, keep it' },
       confirmProps: { color: 'red' },
       onConfirm: () => {
@@ -635,10 +634,9 @@ export const ModelMyRecurringBidCard = memo(function ModelMyRecurringBidCard({
   });
 
   const handleDelete = () => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete bid',
-      children: 'Are you sure you want to delete this recurring bid?',
-      centered: true,
+      message: 'Are you sure you want to delete this recurring bid?',
       labels: { confirm: 'Delete', cancel: 'No, keep it' },
       confirmProps: { color: 'red' },
       onConfirm: () => {
@@ -655,10 +653,9 @@ export const ModelMyRecurringBidCard = memo(function ModelMyRecurringBidCard({
   const handleMoveToLatest = () => {
     if (data.moveToLatest?.status !== 'available') return;
     const { targetName } = data.moveToLatest;
-    openConfirmModal({
+    openConfirm({
       title: 'Move bid to latest version',
-      children: `Are you sure you want to move this recurring bid to "${targetName}"? Today's bid is not affected — the new version will be used starting tomorrow.`,
-      centered: true,
+      message: `Are you sure you want to move this recurring bid to "${targetName}"? Today's bid is not affected — the new version will be used starting tomorrow.`,
       labels: { confirm: 'Move', cancel: 'No, keep it' },
       onConfirm: () => {
         moveRecurringBid({ bidId: data.id });
@@ -667,12 +664,11 @@ export const ModelMyRecurringBidCard = memo(function ModelMyRecurringBidCard({
   };
 
   const handleTogglePause = () => {
-    openConfirmModal({
+    openConfirm({
       title: `${data.isPaused ? 'Resume' : 'Pause'} bid`,
-      children: `Are you sure you want to ${
+      message: `Are you sure you want to ${
         data.isPaused ? 'resume' : 'temporarily pause'
       } this recurring bid?`,
-      centered: true,
       labels: { confirm: 'Yes', cancel: 'No' },
       confirmProps: { color: data.isPaused ? 'green' : 'orange' },
       onConfirm: () => {
@@ -780,7 +776,7 @@ export const ModelPlacementCard = memo(function ModelPlacementCard({
 }: {
   data: ModelData;
   aboveThreshold: boolean;
-  addBidFn: (r: GenerationResource) => void;
+  addBidFn: (r: GenerationResourceValue) => void;
   searchText: string;
   canBid: boolean;
 }) {
@@ -906,8 +902,7 @@ export const ModelPlacementCard = memo(function ModelPlacementCard({
                             // TODO make a discriminator so we dont have to do this
                             ...data.entityData,
                             strength: -1,
-                            minStrength: -1,
-                            maxStrength: -1,
+                            settings: { strength: { min: -1, max: -1, default: -1 } },
                             trainedWords: [],
                             canGenerate: true,
                             hasAccess: true,

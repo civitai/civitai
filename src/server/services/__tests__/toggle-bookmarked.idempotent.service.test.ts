@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // (ON CONFLICT DO NOTHING), #1 catch P2002 + re-fetch (Prisma upsert can't target a partial index).
 
 import { Prisma } from '@prisma/client';
+import { TRPCError } from '@trpc/server';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 // Every Prisma call on the `toggleBookmarked` path goes through dbWrite — including the two
@@ -22,8 +23,10 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 // aliased dbRead and dbWrite to one object, which could not have told the two apart.
 const mockDb = dbMock.dbWrite;
 
-const { queueUpdate } = vi.hoisted(() => ({
+const { queueUpdate, modelCollectionQueue, hiddenFor } = vi.hoisted(() => ({
+  hiddenFor: { itemKey: '' },
   queueUpdate: vi.fn(() => undefined),
+  modelCollectionQueue: vi.fn(() => undefined),
 }));
 
 // `toggleBookmarked` calls metricsEngine.queueUpdate on the delete path. Stub the metrics module
@@ -32,8 +35,29 @@ vi.mock('~/server/metrics', () => ({
   articleMetrics: { queueUpdate },
   imageMetrics: { queueUpdate },
   modelMetrics: { queueUpdate },
+  modelCollectionMetrics: { queueUpdate: modelCollectionQueue },
   postMetrics: { queueUpdate },
   userMetrics: { queueUpdate },
+}));
+// Entity 66 is one user 42 may not see, under the item type the test names; the rule itself has
+// its own test.
+vi.mock('~/server/services/collection-item-visibility', () => ({
+  assertCollectionItemsVisibleToViewer: vi.fn(
+    async ({
+      itemKey,
+      ids,
+      userId,
+      isModerator,
+    }: {
+      itemKey: string;
+      ids: number[];
+      userId?: number;
+      isModerator?: boolean;
+    }) => {
+      if (itemKey === hiddenFor.itemKey && userId === 42 && ids.includes(66) && !isModerator)
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Item not found' });
+    }
+  ),
 }));
 // Mirrors the engagement-toggle test: stub the user-preferences module surface user.service
 // reaches at import time so module load doesn't pull in the real cache layer.
@@ -50,7 +74,7 @@ vi.mock('~/server/services/user-preferences.service', () => ({
 }));
 
 import { toggleBookmarked } from '~/server/services/user.service';
-import { CollectionType } from '~/shared/utils/prisma/enums';
+import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
 
 const p2002 = (target: string[]) =>
   new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
@@ -81,7 +105,9 @@ describe('toggleBookmarked — race #3: delete path is idempotent (deleteMany, n
     expect(mockDb.collectionItem.deleteMany).toHaveBeenCalledTimes(1);
     expect(mockDb.collectionItem.deleteMany).toHaveBeenCalledWith({ where: { id: 555 } });
     expect(mockDb.collectionItem.delete).not.toHaveBeenCalled();
-    expect(queueUpdate).toHaveBeenCalledWith(10);
+    // Model collectedCount is the model-collection job's; modelMetrics' queue never reached it.
+    expect(modelCollectionQueue).toHaveBeenCalledWith(10);
+    expect(queueUpdate).not.toHaveBeenCalled();
   });
 
   it('does NOT throw when the row is already gone (concurrent un-bookmark, count: 0)', async () => {
@@ -90,7 +116,7 @@ describe('toggleBookmarked — race #3: delete path is idempotent (deleteMany, n
 
     await expect(toggleBookmarked(args)).resolves.toBe(false);
     // metrics side-effect still runs on the idempotent delete path
-    expect(queueUpdate).toHaveBeenCalledWith(10);
+    expect(modelCollectionQueue).toHaveBeenCalledWith(10);
   });
 });
 
@@ -101,10 +127,26 @@ describe('toggleBookmarked — race #2: create path uses createMany({ skipDuplic
     expect(result).toBe(true); // did not exist → now added
     expect(mockDb.collectionItem.createMany).toHaveBeenCalledTimes(1);
     expect(mockDb.collectionItem.createMany).toHaveBeenCalledWith({
-      data: [{ collectionId: 999, modelId: 10 }],
+      data: [{ collectionId: 999, modelId: 10, addedById: 42 }],
       skipDuplicates: true,
     });
     expect(mockDb.collectionItem.create).not.toHaveBeenCalled();
+  });
+});
+
+// The event-engine CDC handler attributes collectedCount to `addedById` and drops events with no
+// user, so a bookmark row without it never moves the Article/Model bookmark count.
+describe('toggleBookmarked — bookmark rows carry addedById so they count', () => {
+  it.each([
+    [CollectionType.Article, 'articleId'],
+    [CollectionType.Model, 'modelId'],
+  ])('%s bookmark is written with addedById = the bookmarking user', async (type, entityProp) => {
+    await toggleBookmarked({ ...args, type });
+
+    expect(mockDb.collectionItem.createMany).toHaveBeenCalledWith({
+      data: [{ collectionId: 999, [entityProp]: 10, addedById: 42 }],
+      skipDuplicates: true,
+    });
   });
 });
 
@@ -122,7 +164,7 @@ describe('toggleBookmarked — race #1: collection.create P2002 is caught and re
     expect(result).toBe(true);
     // item op proceeds against the RE-FETCHED collection id (777), not undefined → no NPE
     expect(mockDb.collectionItem.createMany).toHaveBeenCalledWith({
-      data: [{ collectionId: 777, modelId: 10 }],
+      data: [{ collectionId: 777, modelId: 10, addedById: 42 }],
       skipDuplicates: true,
     });
   });
@@ -136,7 +178,7 @@ describe('toggleBookmarked — race #1: collection.create P2002 is caught and re
     expect(result).toBe(true);
     expect(mockDb.collection.create).toHaveBeenCalledTimes(1);
     expect(mockDb.collectionItem.createMany).toHaveBeenCalledWith({
-      data: [{ collectionId: 888, modelId: 10 }],
+      data: [{ collectionId: 888, modelId: 10, addedById: 42 }],
       skipDuplicates: true,
     });
   });
@@ -156,5 +198,63 @@ describe('toggleBookmarked — race #1: collection.create P2002 is caught and re
     await expect(toggleBookmarked(args)).rejects.toThrow(
       'bookmark collection missing after create race'
     );
+  });
+});
+
+describe('toggleBookmarked — only what the user may see', () => {
+  it.each([
+    [CollectionType.Model, 'modelId'],
+    [CollectionType.Article, 'articleId'],
+  ])('refuses to bookmark a %s the user cannot see, adding no item', async (type, itemKey) => {
+    hiddenFor.itemKey = itemKey;
+    await expect(toggleBookmarked({ ...args, type, entityId: 66 })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(mockDb.collectionItem.createMany).not.toHaveBeenCalled();
+  });
+
+  it('lets staff bookmark it', async () => {
+    hiddenFor.itemKey = 'modelId';
+    await expect(toggleBookmarked({ ...args, entityId: 66, isModerator: true })).resolves.toBe(
+      true
+    );
+  });
+
+  it('still removes an existing bookmark of it', async () => {
+    hiddenFor.itemKey = 'modelId';
+    mockDb.collectionItem.findFirst.mockResolvedValueOnce({ id: 555 });
+    await expect(toggleBookmarked({ ...args, entityId: 66 })).resolves.toBe(false);
+    expect(mockDb.collectionItem.deleteMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('toggleBookmarked — Liked Songs', () => {
+  const song = { entityId: 10, type: CollectionType.Music, userId: 42, canUseMusic: true };
+
+  it('saves a song to a new Liked Songs collection by its imageId', async () => {
+    dbMock.dbRead.image.findUnique.mockResolvedValueOnce({ type: 'audio' } as never);
+    mockDb.collection.findFirst.mockResolvedValueOnce(null);
+    mockDb.collection.create.mockResolvedValueOnce({ id: 321 });
+
+    await expect(toggleBookmarked(song)).resolves.toBe(true);
+    expect(mockDb.collection.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 42,
+        type: CollectionType.Music,
+        mode: CollectionMode.Bookmark,
+        name: 'Liked Songs',
+      }),
+    });
+    expect(mockDb.collectionItem.createMany).toHaveBeenCalledWith({
+      data: [{ collectionId: 321, imageId: 10, addedById: 42 }],
+      skipDuplicates: true,
+    });
+  });
+
+  it('refuses a picture, adding no item', async () => {
+    dbMock.dbRead.image.findUnique.mockResolvedValueOnce({ type: 'image' } as never);
+
+    await expect(toggleBookmarked(song)).rejects.toThrow('Only songs can be saved to Liked Songs');
+    expect(mockDb.collectionItem.createMany).not.toHaveBeenCalled();
   });
 });

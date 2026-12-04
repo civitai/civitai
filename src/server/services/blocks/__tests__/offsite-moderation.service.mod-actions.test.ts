@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
+import type * as LoggingClient from '~/server/logging/client';
+import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
 import { TRPCError } from '@trpc/server';
 
 import { NsfwLevel } from '~/server/common/enums';
@@ -15,8 +18,20 @@ import {
   republishOwnListing,
   resetListingToPending,
   resolveReport,
+  retryConnectOfflineCut,
   unpublishOwnListing,
 } from '~/server/services/blocks/offsite-moderation.service';
+import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+// Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
+// refusal overrides the stub.
+vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppDeveloperTermsService>()),
+  hasAcceptedAppDeveloperTerms: vi.fn(async () => true),
+  assertAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertAcceptedAppDeveloperTermsTrpc: vi.fn(async () => undefined),
+  assertOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertListingOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+}));
 
 /**
  * W13 P3b PR3 — off-site moderation ACTION service tests (delist / relist / purge
@@ -29,14 +44,24 @@ import {
 
 type WriteMock = {
   $transaction: ReturnType<typeof vi.fn>;
+  $queryRaw: ReturnType<typeof vi.fn>;
+  $executeRaw: ReturnType<typeof vi.fn>;
   appListing: {
     updateMany: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
     // purge + claim + reset + owner actions re-read the snapshot on the PRIMARY in-tx.
     findUnique: ReturnType<typeof vi.fn>;
+    // retryConnectOfflineCut reads the client's other listings on the PRIMARY.
+    findMany: ReturnType<typeof vi.fn>;
   };
   // On-site delist/relist flip the backing AppBlock's status in the same tx.
-  appBlock: { updateMany: ReturnType<typeof vi.fn> };
+  appBlock: {
+    updateMany: ReturnType<typeof vi.fn>;
+    findUnique: ReturnType<typeof vi.fn>;
+    count: ReturnType<typeof vi.fn>;
+  };
+  // Suspending a block deletes its OAuth client's app tokens in the same tx.
+  apiKey: { findMany: ReturnType<typeof vi.fn>; deleteMany: ReturnType<typeof vi.fn> };
   appListingModerationEvent: {
     create: ReturnType<typeof vi.fn>;
     // republish reads the LATEST event on the primary inside the tx.
@@ -54,6 +79,8 @@ type WriteMock = {
   appListingPublishRequest: {
     updateMany: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
+    // purge reads whether an approved request ever pointed at the listing.
+    findFirst: ReturnType<typeof vi.fn>;
   };
   // relist/republish now re-read attached assets on the primary for the go-live
   // scan-clean gate (assertAssetsScanClean).
@@ -67,7 +94,8 @@ type WriteMock = {
   appOwnershipEvent: { create: ReturnType<typeof vi.fn> };
 };
 type ReadMock = {
-  appListing: { findUnique: ReturnType<typeof vi.fn> };
+  // findMany: a takedown checks the client's OTHER approved listings for a declaration.
+  appListing: { findUnique: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
   appListingReport: { findUnique: ReturnType<typeof vi.fn> };
   appListingModerationEvent: { findMany: ReturnType<typeof vi.fn> };
   // The OUT-OF-TX table-presence probe. A missing-table error here means the
@@ -75,15 +103,31 @@ type ReadMock = {
   appCollaborator: { count: ReturnType<typeof vi.fn> };
 };
 
-const { mockRead, mockWrite, mockNotify, mockLogToAxiom, ids } = vi.hoisted(() => {
+const { mockRead, mockWrite, mockNotify, ids } = vi.hoisted(() => {
   const write: WriteMock = {
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
+    $executeRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => 0),
     appListing: {
       updateMany: vi.fn(async () => ({ count: 1 })),
       deleteMany: vi.fn(async () => ({ count: 1 })),
       findUnique: vi.fn(async () => null),
+      findMany: vi.fn(async (): Promise<unknown[]> => []),
     },
-    appBlock: { updateMany: vi.fn(async () => ({ count: 1 })) },
+    appBlock: {
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      // Restoring a block reads its slug to check the app's open review holds.
+      findUnique: vi.fn(async () => ({
+        blockId: 'held-app',
+        appId: 'appblk-held-app',
+        status: 'suspended',
+      })),
+      count: vi.fn(async () => 0),
+    },
+    apiKey: {
+      findMany: vi.fn(async () => [{ userId: 7 }, { userId: 7 }, { userId: 8 }]),
+      deleteMany: vi.fn(async () => ({ count: 3 })),
+    },
     appListingModerationEvent: {
       create: vi.fn(async (a: { data: unknown }) => a.data),
       findFirst: vi.fn(async () => null),
@@ -96,6 +140,7 @@ const { mockRead, mockWrite, mockNotify, mockLogToAxiom, ids } = vi.hoisted(() =
     appListingPublishRequest: {
       updateMany: vi.fn(async () => ({ count: 1 })),
       create: vi.fn(async (a: { data: unknown }) => a.data),
+      findFirst: vi.fn(async (): Promise<unknown> => null),
     },
     // Default: no screenshots + every queried image `Scanned` → the go-live scan-clean
     // gate is a no-op for a normally-scanned listing. A scan-gate test overrides these.
@@ -114,9 +159,11 @@ const { mockRead, mockWrite, mockNotify, mockLogToAxiom, ids } = vi.hoisted(() =
     appOwnershipEvent: { create: vi.fn(async (a: { data: unknown }) => a.data) },
   };
   // The tx client is the write mock itself, so tx.* calls land on the same spies.
-  write.$transaction.mockImplementation(async (cb: (tx: WriteMock) => Promise<unknown>) => cb(write));
+  write.$transaction.mockImplementation(async (cb: (tx: WriteMock) => Promise<unknown>) =>
+    cb(write)
+  );
   const read: ReadMock = {
-    appListing: { findUnique: vi.fn(async () => null) },
+    appListing: { findUnique: vi.fn(async () => null), findMany: vi.fn(async () => []) },
     appListingReport: { findUnique: vi.fn(async () => null) },
     appListingModerationEvent: { findMany: vi.fn(async () => []) },
     appCollaborator: { count: vi.fn(async () => 0) },
@@ -125,14 +172,50 @@ const { mockRead, mockWrite, mockNotify, mockLogToAxiom, ids } = vi.hoisted(() =
     mockRead: read,
     mockWrite: write,
     mockNotify: vi.fn(async () => undefined),
-    mockLogToAxiom: vi.fn(async () => undefined),
     ids: { n: 0 },
   };
 });
 
 vi.mock('~/server/db/client', () => ({ dbRead: mockRead, dbWrite: mockWrite }));
-// The on-site relist / owner-republish drift warn is a dynamic import of this module.
-vi.mock('~/server/logging/client', () => ({ logToAxiom: mockLogToAxiom }));
+
+// The post-commit history write is a seam: these suites pin what each go-live HANDS it;
+// `app-listing-rating.test.ts` pins that it writes one event only when the value changed.
+const { recordRatingChange } = vi.hoisted(() => ({
+  recordRatingChange: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+}));
+vi.mock('~/server/services/blocks/app-listing-rating', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppListingRating>()),
+  recordListingRatingChangeAfterCommit: (...a: unknown[]) => recordRatingChange(...a),
+}));
+const { mockRevokeOrchestratorTokens, mockDeleteAuthSubject } = vi.hoisted(() => ({
+  mockRevokeOrchestratorTokens: vi.fn(async (_a: { userId: number }) => undefined),
+  mockDeleteAuthSubject: vi.fn(async (_a: unknown) => undefined),
+}));
+// Flipt (a process boundary): every flag off unless a test turns one on, as the real client reads
+// an unconfigured Flipt.
+// `failing` makes evaluating that one flag reject, as an unreachable Flipt would.
+const flipt = vi.hoisted(() => ({ on: new Set<string>(), failing: new Set<string>() }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (key: string) => {
+    if (flipt.failing.has(key)) throw new Error(`flipt unreachable: ${key}`);
+    return flipt.on.has(key);
+  },
+}));
+// Axiom (a process boundary): spied so a test can read which events were logged.
+const { mockLogToAxiom } = vi.hoisted(() => ({
+  mockLogToAxiom: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+}));
+vi.mock('~/server/logging/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof LoggingClient>()),
+  logToAxiom: (...a: unknown[]) => mockLogToAxiom(...a),
+}));
+vi.mock('~/server/services/orchestrator/civitai', () => ({
+  revokeCivitaiUserTokens: mockRevokeOrchestratorTokens,
+}));
+vi.mock('~/server/http/orchestrator/api-key-spend', () => ({
+  deleteAuthSubject: mockDeleteAuthSubject,
+}));
 vi.mock('~/server/utils/app-block-ids', () => ({
   newAppListingReportId: () => `alrp_test_${++ids.n}`,
   newAppListingModerationEventId: () => `alme_test_${++ids.n}`,
@@ -140,8 +223,23 @@ vi.mock('~/server/utils/app-block-ids', () => ({
   // claim's seat remediation writes AppOwnershipEvents through `recordOwnershipEvent`.
   newAppOwnershipEventId: () => `aoe_test_${++ids.n}`,
 }));
+// LIVE UNPUBLISH (`app-blocks-live-unpublish`): what the takedown and relist paths hand the shared
+// static server. Its own behaviour (flag, Jobs, readiness list) is pinned in
+// live-unpublish.service.test.ts.
+const live = vi.hoisted(() => ({
+  takeDown: vi.fn(async (_slug: string): Promise<{ liveNote?: string }> => ({})),
+  restore: vi.fn(async (_input: { slug: string; appBlockId: string }) => 'restored' as const),
+}));
+vi.mock('~/server/services/blocks/live-unpublish.service', () => ({
+  takeDownLiveApp: async (slug: string) => (await live.takeDown(slug)) ?? {},
+  restoreLiveAppSoon: (input: { slug: string; appBlockId: string }) => {
+    void Promise.resolve(live.restore(input)).catch(() => undefined);
+  },
+}));
 // Assert owner-notification emission without pulling the notifications client graph.
-vi.mock('~/server/services/blocks/app-listing-notify', () => ({ notifyAppListingOwner: mockNotify }));
+vi.mock('~/server/services/blocks/app-listing-notify', () => ({
+  notifyAppListingOwner: mockNotify,
+}));
 
 const REVIEWER = 1001;
 const APP_ID = 'apl_target';
@@ -200,22 +298,37 @@ function onsiteListing(status: string) {
 beforeEach(() => {
   ids.n = 0;
   vi.clearAllMocks();
-  mockWrite.$transaction.mockImplementation(
-    async (cb: (tx: WriteMock) => Promise<unknown>) => cb(mockWrite)
+  mockWrite.$transaction.mockImplementation(async (cb: (tx: WriteMock) => Promise<unknown>) =>
+    cb(mockWrite)
   );
   mockWrite.appListing.updateMany.mockResolvedValue({ count: 1 });
   mockWrite.appListing.deleteMany.mockResolvedValue({ count: 1 });
   mockWrite.appBlock.updateMany.mockResolvedValue({ count: 1 });
+  mockWrite.appBlock.findUnique.mockResolvedValue({
+    blockId: 'held-app',
+    appId: 'appblk-held-app',
+    status: 'suspended',
+  });
+  mockWrite.appBlock.count.mockResolvedValue(0);
+  mockWrite.apiKey.findMany.mockResolvedValue([{ userId: 7 }, { userId: 7 }, { userId: 8 }]);
+  mockWrite.apiKey.deleteMany.mockResolvedValue({ count: 3 });
+  mockWrite.$queryRaw.mockImplementation(async () => []);
   // Default the in-tx purge primary read to a valid offsite listing (overridden
   // per-test where the snapshot status is load-bearing).
   mockWrite.appListing.findUnique.mockResolvedValue(offsiteListing('removed'));
-  mockWrite.appListingModerationEvent.create.mockImplementation(async (a: { data: unknown }) => a.data);
+  mockWrite.appListing.findMany.mockResolvedValue([]);
+  mockWrite.appListingModerationEvent.create.mockImplementation(
+    async (a: { data: unknown }) => a.data
+  );
   mockWrite.appListingModerationEvent.findFirst.mockResolvedValue(null);
   mockWrite.appListingReport.updateMany.mockResolvedValue({ count: 1 });
   // claim: default the target-owner lookup to a real user + the reassign to 1 row.
   mockWrite.user.findUnique.mockResolvedValue({ id: 42 });
   mockWrite.appListingPublishRequest.updateMany.mockResolvedValue({ count: 1 });
-  mockWrite.appListingPublishRequest.create.mockImplementation(async (a: { data: unknown }) => a.data);
+  mockWrite.appListingPublishRequest.create.mockImplementation(
+    async (a: { data: unknown }) => a.data
+  );
+  mockWrite.appListingPublishRequest.findFirst.mockResolvedValue(null);
   mockRead.appListing.findUnique.mockResolvedValue(null);
   mockRead.appListingReport.findUnique.mockResolvedValue(null);
   mockRead.appListingModerationEvent.findMany.mockResolvedValue([]);
@@ -226,12 +339,558 @@ beforeEach(() => {
   mockWrite.appOwnershipTransfer.updateMany.mockResolvedValue({ count: 0 });
   mockWrite.appOwnershipEvent.create.mockImplementation(async (a: { data: unknown }) => a.data);
   mockNotify.mockResolvedValue(undefined);
-  mockLogToAxiom.mockResolvedValue(undefined);
 });
 
 // ---------------------------------------------------------------------------
 // delistListing
 // ---------------------------------------------------------------------------
+
+describe('delistListing — a moderator takedown of a CONNECT listing cuts offline access', () => {
+  const connectListing = () => ({ ...offsiteListing('approved'), connectClientId: 'oc_connect' });
+  /** A row of the client's listings as the sibling read selects it. */
+  const clientListing = (r: {
+    id: string;
+    status: string;
+    connectScopeJustifications?: unknown;
+  }) => ({
+    kind: 'offsite',
+    revisionOfId: null,
+    connectScopeJustifications: null,
+    ...r,
+  });
+  // Through `deleteApiKeys`: its delete is `{ AND: [where, { id: { in } }] }`.
+  const refreshDeletes = () =>
+    mockWrite.apiKey.deleteMany.mock.calls.filter((c) =>
+      JSON.stringify(c[0]).includes('"type":"Refresh"')
+    );
+  beforeEach(() => {
+    flipt.on.clear();
+    flipt.failing.clear();
+    mockRead.appListing.findMany.mockResolvedValue([]);
+    mockWrite.apiKey.findMany.mockResolvedValue([
+      { id: 501, key: 'h1', userId: 11 },
+      { id: 502, key: 'h2', userId: 12 },
+      { id: 503, key: 'h3', userId: 11 },
+    ]);
+  });
+
+  it('🔴 flag on: deletes the client’s Refresh rows through deleteApiKeys, expiring each holder’s orchestrator auth once, after the commit', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    const order: string[] = [];
+    mockWrite.$transaction.mockImplementationOnce(
+      async (cb: (tx: WriteMock) => Promise<unknown>) => {
+        const out = await cb(mockWrite);
+        order.push('commit');
+        return out;
+      }
+    );
+    mockWrite.apiKey.deleteMany.mockImplementation(async () => {
+      order.push('delete-refresh');
+      return { count: 3 };
+    });
+    mockRevokeOrchestratorTokens.mockImplementation(async ({ userId }: { userId: number }) => {
+      order.push(`orchestrator:${userId}`);
+    });
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(refreshDeletes().map((c) => c[0])).toEqual([
+      {
+        where: {
+          AND: [{ type: 'Refresh', clientId: 'oc_connect' }, { id: { in: [501, 502, 503] } }],
+        },
+      },
+    ]);
+    // One expiry per distinct holder (11 held two tokens), after the delete.
+    expect(order[0]).toBe('commit');
+    expect(order[1]).toBe('delete-refresh');
+    expect(order.slice(2).sort()).toEqual(['orchestrator:11', 'orchestrator:12']);
+  });
+
+  it('🔴 NOT cut when another approved listing on the same client still declares offline access', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    mockRead.appListing.findMany.mockResolvedValue([
+      clientListing({ id: APP_ID, status: 'approved' }),
+      clientListing({
+        id: 'apl_other',
+        status: 'approved',
+        connectScopeJustifications: { offline_access: 'the other listing syncs nightly' },
+      }),
+    ]);
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(refreshDeletes()).toEqual([]);
+    expect(mockRevokeOrchestratorTokens).not.toHaveBeenCalled();
+  });
+
+  it('cut when the other approved listings do NOT declare it', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    mockRead.appListing.findMany.mockResolvedValue([
+      clientListing({
+        id: 'apl_other',
+        status: 'approved',
+        connectScopeJustifications: { ModelsWrite: 'uploads' },
+      }),
+    ]);
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(refreshDeletes()).toHaveLength(1);
+  });
+
+  // The cut runs after the takedown commits and must never throw: whatever fails in it, the delist
+  // stands and the failure is logged.
+  describe('🔴 a failing cut never undoes or fails the takedown', () => {
+    const delistWithCommitOrder = async () => {
+      const order: string[] = [];
+      mockWrite.$transaction.mockImplementationOnce(
+        async (cb: (tx: WriteMock) => Promise<unknown>) => {
+          const out = await cb(mockWrite);
+          order.push('commit');
+          return out;
+        }
+      );
+      mockLogToAxiom.mockImplementation(async (...a: unknown[]) => {
+        const name = (a[0] as { name?: string } | undefined)?.name;
+        if (name) order.push(name);
+      });
+      const res = await delistListing({
+        input: { appListingId: APP_ID, reason: GOOD_REASON },
+        reviewerUserId: REVIEWER,
+      });
+      return { res, order };
+    };
+
+    it.each([
+      [
+        'the sibling read rejects',
+        () => mockRead.appListing.findMany.mockRejectedValue(new Error('replica down')),
+        'replica down',
+        { offlineCut: { outcome: 'failed' } },
+      ],
+      [
+        'the refresh-key delete rejects',
+        () => mockWrite.apiKey.deleteMany.mockRejectedValue(new Error('delete failed')),
+        'delete failed',
+        { offlineCut: { outcome: 'failed' } },
+      ],
+      // An unreadable flag is NOT a failed cut: whether the feature is on is unknown, so the
+      // result carries nothing and no history row is written (see the event tests below).
+      [
+        'the flag evaluation rejects',
+        () => flipt.failing.add('oauth-offline-grant'),
+        'flipt unreachable: oauth-offline-grant',
+        {},
+      ],
+    ])(
+      '%s → the delist still resolves as removed, committed, then the failure is logged',
+      async (_l, fail, message, extra) => {
+        flipt.on.add('oauth-offline-grant');
+        mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+        fail();
+        const { res, order } = await delistWithCommitOrder();
+        expect(res).toEqual({ appListingId: APP_ID, status: 'removed', ...extra });
+        expect(mockWrite.appListing.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({ data: { status: 'removed' } })
+        );
+        const failedLogs = mockLogToAxiom.mock.calls.filter(
+          (c) => (c[0] as { name?: string }).name === 'app-listing.takedown.offline-cut-failed'
+        );
+        expect(failedLogs).toHaveLength(1);
+        expect(failedLogs[0][0]).toMatchObject({
+          payload: { clientId: 'oc_connect', message },
+        });
+        expect(order.indexOf('commit')).toBeGreaterThanOrEqual(0);
+        expect(order.indexOf('commit')).toBeLessThan(
+          order.indexOf('app-listing.takedown.offline-cut-failed')
+        );
+      }
+    );
+  });
+
+  it('flag off: a takedown is unchanged — no refresh token is touched', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(refreshDeletes()).toEqual([]);
+  });
+
+  it('an external-link listing (no OAuth client) has nothing to cut', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('approved'));
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(refreshDeletes()).toEqual([]);
+  });
+
+  it('🔴 an OWNER unpublish of the same connect listing does NOT cut (its chains only stop sliding)', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockWrite.appListing.findUnique.mockResolvedValueOnce({
+      userId: OWNER,
+      status: 'approved',
+      kind: 'offsite',
+      slug: SLUG,
+      name: 'Cool App',
+      appBlockId: null,
+      externalUrl: EXTERNAL_URL,
+      connectClientId: 'oc_connect',
+    });
+    const res = await unpublishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
+    expect(refreshDeletes()).toEqual([]);
+    expect(mockRevokeOrchestratorTokens).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The offline-access cut, recorded in the moderation history, and its retry
+// ---------------------------------------------------------------------------
+
+/** The `offline-cut*` rows written, by their `data`. */
+const cutEvents = () =>
+  mockWrite.appListingModerationEvent.create.mock.calls
+    .map((c) => (c[0] as { data: Record<string, unknown> }).data)
+    .filter((d) => String(d.action).startsWith('offline-cut'));
+const refreshDeleteCalls = () =>
+  mockWrite.apiKey.deleteMany.mock.calls.filter((c) =>
+    JSON.stringify(c[0]).includes('"type":"Refresh"')
+  );
+const CLIENT = 'oc_connect_7';
+const RETRY_MOD = 2002;
+
+describe('delistListing — the offline-access cut is recorded in the moderation history', () => {
+  const connectListing = () => ({ ...offsiteListing('approved'), connectClientId: CLIENT });
+  beforeEach(() => {
+    flipt.on.clear();
+    flipt.failing.clear();
+    mockRead.appListing.findMany.mockResolvedValue([]);
+    mockWrite.apiKey.findMany.mockResolvedValue([
+      { id: 601, key: 'k1', userId: 21 },
+      { id: 602, key: 'k2', userId: 22 },
+    ]);
+    mockWrite.apiKey.deleteMany.mockResolvedValue({ count: 7 });
+  });
+
+  it('🔴 a FAILED cut writes one offline-cut-failed row AFTER the commit, with the client and the error', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    const order: string[] = [];
+    mockWrite.$transaction.mockImplementationOnce(
+      async (cb: (tx: WriteMock) => Promise<unknown>) => {
+        const out = await cb(mockWrite);
+        order.push('commit');
+        return out;
+      }
+    );
+    mockWrite.apiKey.deleteMany.mockRejectedValue(new Error('refresh delete exploded'));
+    mockWrite.appListingModerationEvent.create.mockImplementation(
+      async (a: { data: { action: string } }) => {
+        order.push(`event:${a.data.action}`);
+        return a.data;
+      }
+    );
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({
+      appListingId: APP_ID,
+      status: 'removed',
+      offlineCut: { outcome: 'failed' },
+    });
+    expect(cutEvents()).toEqual([
+      {
+        id: expect.stringMatching(/^alme_test_/),
+        appListingId: APP_ID,
+        slug: SLUG,
+        actorUserId: REVIEWER,
+        action: 'offline-cut-failed',
+        reason: null,
+        detail: 'refresh delete exploded',
+        after: { clientId: CLIENT },
+      },
+    ]);
+    expect(order).toEqual(['event:delist', 'commit', 'event:offline-cut-failed']);
+  });
+
+  it('a failed SIBLING READ is a failed cut too: one offline-cut-failed row, nothing deleted', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    mockRead.appListing.findMany.mockRejectedValue(new Error('sibling read down'));
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(cutEvents().map((d) => [d.action, d.detail])).toEqual([
+      ['offline-cut-failed', 'sibling read down'],
+    ]);
+    expect(refreshDeleteCalls()).toEqual([]);
+  });
+
+  it('a SUCCESSFUL cut records offline-cut with the deleted count and returns it', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({
+      appListingId: APP_ID,
+      status: 'removed',
+      offlineCut: { outcome: 'cut', deleted: 7 },
+    });
+    expect(cutEvents()).toEqual([
+      expect.objectContaining({
+        action: 'offline-cut',
+        actorUserId: REVIEWER,
+        detail: null,
+        after: { clientId: CLIENT, deleted: 7 },
+      }),
+    ]);
+  });
+
+  it('🔴 DARK: flag off → no cut row, and the result is exactly the pre-feature shape', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
+    expect(cutEvents()).toEqual([]);
+    // Exactly the delist row.
+    expect(mockWrite.appListingModerationEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unreadable flag records nothing (it may be off) and returns no offlineCut', async () => {
+    flipt.failing.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
+    expect(cutEvents()).toEqual([]);
+  });
+
+  it('another approved listing declaring offline access → nothing attempted, nothing recorded', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    mockRead.appListing.findMany.mockResolvedValue([
+      {
+        id: 'apl_sibling',
+        kind: 'offsite',
+        status: 'approved',
+        revisionOfId: null,
+        connectScopeJustifications: { offline_access: 'keeps syncing' },
+      },
+    ]);
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
+    expect(cutEvents()).toEqual([]);
+  });
+
+  it('🔴 the cut-row write failing does not break the takedown: still removed, still returns the cut result', async () => {
+    flipt.on.add('oauth-offline-grant');
+    mockRead.appListing.findUnique.mockResolvedValueOnce(connectListing());
+    mockWrite.apiKey.deleteMany.mockRejectedValue(new Error('refresh delete exploded'));
+    mockWrite.appListingModerationEvent.create.mockImplementation(
+      async (a: { data: { action: string } }) => {
+        if (a.data.action.startsWith('offline-cut'))
+          throw new Error('new row violates check constraint');
+        return a.data;
+      }
+    );
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({
+      appListingId: APP_ID,
+      status: 'removed',
+      offlineCut: { outcome: 'failed' },
+    });
+    const eventFailedLogs = mockLogToAxiom.mock.calls.filter(
+      (c) => (c[0] as { name?: string }).name === 'app-listing.takedown.offline-cut-event-failed'
+    );
+    expect(eventFailedLogs).toHaveLength(1);
+    expect(eventFailedLogs[0][0]).toMatchObject({
+      payload: {
+        appListingId: APP_ID,
+        outcome: 'failed',
+        message: 'new row violates check constraint',
+      },
+    });
+  });
+});
+
+describe('retryConnectOfflineCut', () => {
+  /** The listing as the retry reads it on the primary. */
+  const takenDown = (over: Record<string, unknown> = {}) => ({
+    id: APP_ID,
+    kind: 'offsite',
+    status: 'removed',
+    slug: SLUG,
+    connectClientId: CLIENT,
+    ...over,
+  });
+  beforeEach(() => {
+    flipt.on.clear();
+    flipt.failing.clear();
+    flipt.on.add('oauth-offline-grant');
+    mockWrite.appListing.findUnique.mockResolvedValue(takenDown());
+    // The newest status-changing event is the moderator's delist.
+    mockWrite.appListingModerationEvent.findFirst.mockResolvedValue({
+      action: 'delist',
+      before: { status: 'approved' },
+    });
+    mockWrite.appListing.findMany.mockResolvedValue([]);
+    mockWrite.apiKey.findMany.mockResolvedValue([{ id: 701, key: 'r1', userId: 31 }]);
+    mockWrite.apiKey.deleteMany.mockResolvedValue({ count: 5 });
+  });
+
+  const retry = () => retryConnectOfflineCut({ appListingId: APP_ID, moderatorUserId: RETRY_MOD });
+
+  it('🔴 success: deletes the client’s Refresh keys and records offline-cut by the RETRYING moderator', async () => {
+    await expect(retry()).resolves.toEqual({ appListingId: APP_ID, outcome: 'cut', deleted: 5 });
+    expect(refreshDeleteCalls()).toHaveLength(1);
+    expect(JSON.stringify(refreshDeleteCalls()[0][0])).toContain(`"clientId":"${CLIENT}"`);
+    expect(cutEvents()).toEqual([
+      {
+        id: expect.stringMatching(/^alme_test_/),
+        appListingId: APP_ID,
+        slug: SLUG,
+        actorUserId: RETRY_MOD,
+        action: 'offline-cut',
+        reason: null,
+        detail: null,
+        after: { clientId: CLIENT, deleted: 5 },
+      },
+    ]);
+  });
+
+  it('🔴 failure: records offline-cut-failed with the error and RETURNS failed (does not throw)', async () => {
+    mockWrite.apiKey.deleteMany.mockRejectedValue(new Error('still broken'));
+    await expect(retry()).resolves.toEqual({ appListingId: APP_ID, outcome: 'failed' });
+    expect(cutEvents()).toEqual([
+      expect.objectContaining({
+        action: 'offline-cut-failed',
+        actorUserId: RETRY_MOD,
+        detail: 'still broken',
+        after: { clientId: CLIENT },
+      }),
+    ]);
+  });
+
+  it('idempotent: a second retry after a success deletes what is left (0) and records that', async () => {
+    mockWrite.apiKey.findMany.mockResolvedValue([]);
+    mockWrite.apiKey.deleteMany.mockResolvedValue({ count: 0 });
+    await expect(retry()).resolves.toEqual({ appListingId: APP_ID, outcome: 'cut', deleted: 0 });
+    expect(cutEvents().map((d) => d.after)).toEqual([{ clientId: CLIENT, deleted: 0 }]);
+  });
+
+  it('🔴 refuses with the flag OFF: FORBIDDEN, nothing read, deleted or recorded', async () => {
+    flipt.on.clear();
+    await expect(retry()).rejects.toMatchObject({
+      name: 'OffsiteModerationError',
+      code: 'FORBIDDEN',
+    });
+    expect(mockWrite.appListing.findUnique).not.toHaveBeenCalled();
+    expect(refreshDeleteCalls()).toEqual([]);
+    expect(cutEvents()).toEqual([]);
+  });
+
+  it.each([
+    ['relisted (approved)', { status: 'approved' }, 'delist'],
+    ['back in review (pending)', { status: 'pending' }, 'reset-to-pending'],
+    // `removed`, but by the OWNER's own unpublish after the takedown was undone.
+    ['removed by the owner’s own unpublish', {}, 'owner-unpublish'],
+  ])(
+    '🔴 refuses a listing no longer taken down — %s: NOT_TRANSITIONABLE, nothing deleted or recorded',
+    async (_l, over, lastAction) => {
+      mockWrite.appListing.findUnique.mockResolvedValue(takenDown(over));
+      mockWrite.appListingModerationEvent.findFirst.mockResolvedValue({
+        action: lastAction,
+        before: null,
+      });
+      await expect(retry()).rejects.toMatchObject({
+        name: 'OffsiteModerationError',
+        code: 'NOT_TRANSITIONABLE',
+        message: expect.stringContaining('no longer taken down'),
+      });
+      expect(refreshDeleteCalls()).toEqual([]);
+      expect(cutEvents()).toEqual([]);
+    }
+  );
+
+  it('reads the last status-changing event on the PRIMARY, filtered to the status set', async () => {
+    await retry();
+    const args = mockWrite.appListingModerationEvent.findFirst.mock.calls[0][0] as {
+      where: { appListingId: string; action: { in: string[] } };
+    };
+    expect(args.where.appListingId).toBe(APP_ID);
+    expect(args.where.action.in).toContain('delist');
+    expect(args.where.action.in).not.toContain('offline-cut-failed');
+  });
+
+  it('🔴 refuses when ANOTHER approved listing on the client declares offline access', async () => {
+    mockWrite.appListing.findMany.mockResolvedValue([
+      {
+        id: 'apl_sibling',
+        kind: 'offsite',
+        status: 'approved',
+        revisionOfId: null,
+        connectScopeJustifications: { offline_access: 'keeps syncing' },
+      },
+    ]);
+    await expect(retry()).rejects.toMatchObject({
+      code: 'NOT_TRANSITIONABLE',
+      message: expect.stringContaining('Another approved listing'),
+    });
+    expect(mockWrite.appListing.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { connectClientId: CLIENT } })
+    );
+    expect(refreshDeleteCalls()).toEqual([]);
+    expect(cutEvents()).toEqual([]);
+  });
+
+  it('the listing itself is excluded from the sibling check (its own declaration does not block)', async () => {
+    mockWrite.appListing.findMany.mockResolvedValue([
+      {
+        id: APP_ID,
+        kind: 'offsite',
+        status: 'approved',
+        revisionOfId: null,
+        connectScopeJustifications: { offline_access: 'its own' },
+      },
+    ]);
+    await expect(retry()).resolves.toMatchObject({ outcome: 'cut' });
+  });
+
+  it('NOT_FOUND on a missing listing; NOT_TRANSITIONABLE on one with no OAuth client or on-site', async () => {
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(null);
+    await expect(retry()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(takenDown({ connectClientId: null }));
+    await expect(retry()).rejects.toMatchObject({ code: 'NOT_TRANSITIONABLE' });
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(takenDown({ kind: 'onsite' }));
+    await expect(retry()).rejects.toMatchObject({ code: 'NOT_TRANSITIONABLE' });
+    expect(refreshDeleteCalls()).toEqual([]);
+    expect(cutEvents()).toEqual([]);
+  });
+});
 
 describe('delistListing', () => {
   it('flips approved → removed (status+kind-guarded) and writes exactly ONE delist event', async () => {
@@ -262,12 +921,17 @@ describe('delistListing', () => {
     });
     // No linked report → the report table is untouched.
     expect(mockWrite.appListingReport.updateMany).not.toHaveBeenCalled();
+    // No backing block → no token revoke.
+    expect(mockWrite.appBlock.findUnique).not.toHaveBeenCalled();
+    expect(mockWrite.apiKey.deleteMany).not.toHaveBeenCalled();
     // OFF-SITE hide → the owner is notified (post-commit), carrying the reason.
     expect(mockNotify).toHaveBeenCalledTimes(1);
     expect(mockNotify).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'app-listing-hidden',
         userId: OWNER,
+        // A takedown names the team, never the moderator.
+        attribution: { kind: 'team' },
         details: expect.objectContaining({ slug: SLUG, reason: GOOD_REASON }),
       })
     );
@@ -292,6 +956,9 @@ describe('delistListing', () => {
       where: { id: BLOCK_ID, status: 'approved' },
       data: { status: 'suspended' },
     });
+    expect(mockWrite.apiKey.deleteMany).toHaveBeenCalledWith({
+      where: { clientId: 'appblk-held-app', type: { in: ['Access', 'Refresh'] } },
+    });
     // Still exactly one audit event.
     expect(mockWrite.appListingModerationEvent.create).toHaveBeenCalledTimes(1);
     expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data.action).toBe('delist');
@@ -305,6 +972,64 @@ describe('delistListing', () => {
         details: expect.objectContaining({ slug: SLUG, reason: GOOD_REASON }),
       })
     );
+  });
+
+  it('🔴 ON-SITE delist revokes the app tokens through the transaction, not outside it', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('approved'));
+    const txApiKey = {
+      findMany: vi.fn(async () => [{ userId: 7 }]),
+      deleteMany: vi.fn(async () => ({ count: 1 })),
+    };
+    mockWrite.$transaction.mockImplementationOnce(async (cb: (tx: WriteMock) => Promise<unknown>) =>
+      cb({ ...mockWrite, apiKey: txApiKey })
+    );
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(txApiKey.deleteMany).toHaveBeenCalledTimes(1);
+    expect(mockWrite.apiKey.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('ON-SITE delist of an already-suspended block (0-count flip) still revokes its tokens', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('approved'));
+    mockWrite.appBlock.updateMany.mockResolvedValueOnce({ count: 0 });
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(mockWrite.apiKey.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 ON-SITE delist drops the orchestrator auth of each token holder, after the commit', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('approved'));
+    const order: string[] = [];
+    mockWrite.$transaction.mockImplementationOnce(
+      async (cb: (tx: WriteMock) => Promise<unknown>) => {
+        const out = await cb(mockWrite);
+        order.push('commit');
+        return out;
+      }
+    );
+    mockRevokeOrchestratorTokens.mockImplementation(async ({ userId }: { userId: number }) => {
+      order.push(`orchestrator:${userId}`);
+    });
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(order).toEqual(['commit', 'orchestrator:7', 'orchestrator:8']);
+    // The consent survives a suspension, so its orchestrator subject (and spend window) stays.
+    expect(mockDeleteAuthSubject).not.toHaveBeenCalled();
+  });
+
+  it('a relist drops no orchestrator auth', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('removed'));
+    await relistListing({
+      input: { appListingId: APP_ID, reason: 'appeal upheld' },
+      reviewerUserId: REVIEWER,
+    });
+    expect(mockRevokeOrchestratorTokens).not.toHaveBeenCalled();
   });
 
   /**
@@ -467,7 +1192,10 @@ describe('delistListing', () => {
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('approved'));
     mockWrite.appListing.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(
-      delistListing({ input: { appListingId: APP_ID, reason: GOOD_REASON }, reviewerUserId: REVIEWER })
+      delistListing({
+        input: { appListingId: APP_ID, reason: GOOD_REASON },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ name: 'OffsiteModerationError', code: 'NOT_TRANSITIONABLE' });
     // Guard threw BEFORE the audit write — no event on a rolled-back mutation.
     expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
@@ -501,7 +1229,10 @@ describe('delistListing', () => {
   it('a missing listing → generic NOT_FOUND (indistinguishable from on-site)', async () => {
     mockRead.appListing.findUnique.mockResolvedValueOnce(null);
     await expect(
-      delistListing({ input: { appListingId: APP_ID, reason: GOOD_REASON }, reviewerUserId: REVIEWER })
+      delistListing({
+        input: { appListingId: APP_ID, reason: GOOD_REASON },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
@@ -518,7 +1249,9 @@ describe('delistListing', () => {
       data: { status: 'resolved', resolvedByUserId: REVIEWER, resolvedAt: expect.any(Date) },
     });
     // The event carries the reportId link.
-    expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data.reportId).toBe(REPORT_ID);
+    expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data.reportId).toBe(
+      REPORT_ID
+    );
   });
 
   it('a reportId belonging to a DIFFERENT listing is NOT resolved (0-row no-op); the delist still succeeds', async () => {
@@ -577,7 +1310,10 @@ describe('relistListing', () => {
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('approved'));
     mockWrite.appListing.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(
-      relistListing({ input: { appListingId: APP_ID, reason: 'appeal upheld' }, reviewerUserId: REVIEWER })
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'NOT_TRANSITIONABLE' });
     expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
@@ -598,7 +1334,26 @@ describe('relistListing', () => {
       where: { id: BLOCK_ID, status: 'suspended' },
       data: { status: 'approved' },
     });
+    // Restoring revokes nothing.
+    expect(mockWrite.apiKey.deleteMany).not.toHaveBeenCalled();
     expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data.action).toBe('relist');
+  });
+
+  it("refused while the listing's owner has not accepted the App Developer Terms; nothing flips", async () => {
+    const terms = await import('~/server/services/blocks/app-developer-terms.service');
+    vi.mocked(terms.assertListingOwnerAcceptedAppDeveloperTerms).mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'The app owner must accept the terms' })
+    );
+    mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
+    await expect(
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'The app owner must accept the terms' });
+    expect(terms.assertListingOwnerAcceptedAppDeveloperTerms).toHaveBeenCalledWith(APP_ID);
+    expect(mockWrite.appListing.updateMany).not.toHaveBeenCalled();
+    expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
 
   it('OFF-SITE relist does NOT touch app_blocks', async () => {
@@ -683,7 +1438,10 @@ describe('relistListing / republishOwnListing — go-live ACTIONABILITY gate', (
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
     mockWrite.appListing.findUnique.mockResolvedValue(deadCta());
     await expect(
-      relistListing({ input: { appListingId: APP_ID, reason: 'appeal upheld' }, reviewerUserId: REVIEWER })
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: expect.stringContaining('needs a working link before it can go live'),
@@ -700,11 +1458,12 @@ describe('relistListing / republishOwnListing — go-live ACTIONABILITY gate', (
     // the allowed set — which is why the URL is null here, a shape that is
     // non-actionable under BOTH versions of the view-model.
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
-    mockWrite.appListing.findUnique.mockResolvedValue(
-      deadCta({ connectClientId: 'client-123' })
-    );
+    mockWrite.appListing.findUnique.mockResolvedValue(deadCta({ connectClientId: 'client-123' }));
     await expect(
-      relistListing({ input: { appListingId: APP_ID, reason: 'appeal upheld' }, reviewerUserId: REVIEWER })
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockWrite.appListing.updateMany).not.toHaveBeenCalled();
   });
@@ -713,7 +1472,10 @@ describe('relistListing / republishOwnListing — go-live ACTIONABILITY gate', (
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
     mockWrite.appListing.findUnique.mockResolvedValue(offsiteListing('removed'));
     await expect(
-      relistListing({ input: { appListingId: APP_ID, reason: 'appeal upheld' }, reviewerUserId: REVIEWER })
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
     ).resolves.toEqual({ appListingId: APP_ID, status: 'approved' });
     expect(mockWrite.appListing.updateMany).toHaveBeenCalled();
   });
@@ -723,7 +1485,10 @@ describe('relistListing / republishOwnListing — go-live ACTIONABILITY gate', (
     // No destination at all — an on-site listing never has one, and must still relist.
     mockWrite.appListing.findUnique.mockResolvedValue(onsiteListing('removed'));
     await expect(
-      relistListing({ input: { appListingId: APP_ID, reason: 'appeal upheld' }, reviewerUserId: REVIEWER })
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
     ).resolves.toEqual({ appListingId: APP_ID, status: 'approved' });
     expect(mockWrite.appListing.updateMany).toHaveBeenCalled();
   });
@@ -750,8 +1515,14 @@ describe('relistListing — go-live scan-clean gate', () => {
     mockWrite.appListing.findUnique.mockResolvedValue(withAssets(offsiteListing('removed')));
     mockWrite.image.findMany.mockImplementation(injectIngestion({ 1: 'Pending' }));
     await expect(
-      relistListing({ input: { appListingId: APP_ID, reason: 'appeal upheld' }, reviewerUserId: REVIEWER })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining('still scanning') });
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('still scanning'),
+    });
     expect(mockWrite.appListing.updateMany).not.toHaveBeenCalled();
     expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
@@ -761,7 +1532,10 @@ describe('relistListing — go-live scan-clean gate', () => {
     mockWrite.appListing.findUnique.mockResolvedValue(withAssets(offsiteListing('removed')));
     mockWrite.image.findMany.mockImplementation(injectIngestion({ 2: 'Blocked' }));
     await expect(
-      relistListing({ input: { appListingId: APP_ID, reason: 'appeal upheld' }, reviewerUserId: REVIEWER })
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining('blocked') });
     expect(mockWrite.appListing.updateMany).not.toHaveBeenCalled();
   });
@@ -832,7 +1606,12 @@ describe('claimListing', () => {
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('approved'));
     mockWrite.appListing.findUnique.mockResolvedValueOnce(primarySnapshot('approved'));
     await claimListing({
-      input: { appListingId: APP_ID, targetUserId: TARGET, reason: GOOD_REASON, reportId: REPORT_ID },
+      input: {
+        appListingId: APP_ID,
+        targetUserId: TARGET,
+        reason: GOOD_REASON,
+        reportId: REPORT_ID,
+      },
       reviewerUserId: REVIEWER,
     });
     // Scoped to THIS listing (appListingId) AND pending — a reportId for another
@@ -842,7 +1621,9 @@ describe('claimListing', () => {
       data: { status: 'resolved', resolvedByUserId: REVIEWER, resolvedAt: expect.any(Date) },
     });
     // The claim event carries the reportId link.
-    expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data.reportId).toBe(REPORT_ID);
+    expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data.reportId).toBe(
+      REPORT_ID
+    );
   });
 
   it('a reportId belonging to a DIFFERENT listing is NOT resolved (0-row no-op); the claim still succeeds', async () => {
@@ -852,7 +1633,12 @@ describe('claimListing', () => {
     // another listing) — the claim must still succeed (silent no-op).
     mockWrite.appListingReport.updateMany.mockResolvedValueOnce({ count: 0 });
     const res = await claimListing({
-      input: { appListingId: APP_ID, targetUserId: TARGET, reason: GOOD_REASON, reportId: REPORT_ID },
+      input: {
+        appListingId: APP_ID,
+        targetUserId: TARGET,
+        reason: GOOD_REASON,
+        reportId: REPORT_ID,
+      },
       reviewerUserId: REVIEWER,
     });
     expect(res).toEqual({ appListingId: APP_ID, userId: TARGET });
@@ -894,8 +1680,8 @@ describe('claimListing', () => {
   it('a draft/pending/rejected status → NOT_TRANSITIONABLE, ZERO events, no reassign', async () => {
     for (const status of ['draft', 'pending', 'rejected']) {
       vi.clearAllMocks();
-      mockWrite.$transaction.mockImplementation(
-        async (cb: (tx: WriteMock) => Promise<unknown>) => cb(mockWrite)
+      mockWrite.$transaction.mockImplementation(async (cb: (tx: WriteMock) => Promise<unknown>) =>
+        cb(mockWrite)
       );
       mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing(status));
       mockWrite.appListing.findUnique.mockResolvedValueOnce(primarySnapshot(status));
@@ -928,7 +1714,7 @@ describe('claimListing', () => {
     mockWrite.user.findUnique.mockResolvedValueOnce(null);
     await expect(
       claimListing({
-        input: { appListingId: APP_ID, targetUserId: 999999, reason: GOOD_REASON },
+        input: { appListingId: APP_ID, targetUserId: 990100026, reason: GOOD_REASON },
         reviewerUserId: REVIEWER,
       })
     ).rejects.toMatchObject({ name: 'OffsiteModerationError', code: 'INVALID_TARGET_USER' });
@@ -954,7 +1740,9 @@ describe('claimListing', () => {
   it('snapshots before.userId from the in-tx PRIMARY read, not the (lagging) replica classify', async () => {
     // The replica classify sees a stale row; the primary tx read sees the TRUE owner.
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('approved'));
-    mockWrite.appListing.findUnique.mockResolvedValueOnce(primarySnapshot('approved', 'offsite', 777));
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      primarySnapshot('approved', 'offsite', 777)
+    );
     await claimListing({
       input: { appListingId: APP_ID, targetUserId: TARGET, reason: GOOD_REASON },
       reviewerUserId: REVIEWER,
@@ -1245,6 +2033,8 @@ describe('purgeListing', () => {
           { kind: 'offsite' },
           { kind: 'onsite', status: 'draft', appBlockId: null, revisionOfId: null },
         ],
+        // A connect listing that went live in between is not deleted.
+        NOT: { connectClientId: { not: null }, status: { in: ['approved', 'removed'] } },
       },
     });
   });
@@ -1298,6 +2088,7 @@ describe('purgeListing', () => {
         name: true,
         appBlockId: true,
         revisionOfId: true,
+        connectClientId: true,
         // The relation term's projection. Without it `isPurgeableListing` would read
         // `undefined` for the pending-request count — which THROWS rather than defaulting
         // to "not under review", so the destructive op refuses instead of proceeding.
@@ -1316,7 +2107,10 @@ describe('purgeListing', () => {
   it('rejects a NON-DRAFT on-site listing at the replica classify (no tx)', async () => {
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed', 'onsite'));
     await expect(
-      purgeListing({ input: { appListingId: APP_ID, reason: 'spam expunge' }, reviewerUserId: REVIEWER })
+      purgeListing({
+        input: { appListingId: APP_ID, reason: 'spam expunge' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(mockWrite.$transaction).not.toHaveBeenCalled();
   });
@@ -1326,7 +2120,10 @@ describe('purgeListing', () => {
     // Passed the replica classify, but the primary tx read finds it gone.
     mockWrite.appListing.findUnique.mockResolvedValueOnce(null);
     await expect(
-      purgeListing({ input: { appListingId: APP_ID, reason: 'spam expunge' }, reviewerUserId: REVIEWER })
+      purgeListing({
+        input: { appListingId: APP_ID, reason: 'spam expunge' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     // Guard threw before the event write.
     expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
@@ -1338,8 +2135,79 @@ describe('purgeListing', () => {
     mockWrite.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
     mockWrite.appListing.deleteMany.mockResolvedValueOnce({ count: 0 });
     await expect(
-      purgeListing({ input: { appListingId: APP_ID, reason: 'spam expunge' }, reviewerUserId: REVIEWER })
+      purgeListing({
+        input: { appListingId: APP_ID, reason: 'spam expunge' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  // The removed row is what keeps a delisted connect app "listed but undeclared" at the auth hub;
+  // with no row left the app reads as unlisted and gets offline access back.
+  describe('an off-site CONNECT listing that was ever live is refused', () => {
+    const connect = (status: string) => ({
+      ...offsiteListing(status),
+      connectClientId: 'oc_connect',
+    });
+    const purge = () =>
+      purgeListing({
+        input: { appListingId: APP_ID, reason: 'spam expunge' },
+        reviewerUserId: REVIEWER,
+      });
+    const expectNothingDeleted = () => {
+      expect(mockWrite.appListing.deleteMany).not.toHaveBeenCalled();
+      expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
+    };
+
+    it.each(['removed', 'approved'])('status %s → refused, nothing deleted', async (status) => {
+      mockRead.appListing.findUnique.mockResolvedValueOnce(connect(status));
+      mockWrite.appListing.findUnique.mockResolvedValueOnce(connect(status));
+      await expect(purge()).rejects.toMatchObject({
+        code: 'NOT_TRANSITIONABLE',
+        message: expect.stringContaining('Delist it instead'),
+      });
+      expectNothingDeleted();
+    });
+
+    it('a pending listing an approved publish request points at → refused', async () => {
+      mockRead.appListing.findUnique.mockResolvedValueOnce(connect('pending'));
+      mockWrite.appListing.findUnique.mockResolvedValueOnce(connect('pending'));
+      mockWrite.appListingPublishRequest.findFirst.mockImplementation(
+        async (a: { where: { appListingId: string; status: string } }) =>
+          a.where.appListingId === APP_ID && a.where.status === 'approved' ? { id: 'alpr_1' } : null
+      );
+      await expect(purge()).rejects.toMatchObject({ code: 'NOT_TRANSITIONABLE' });
+      expectNothingDeleted();
+    });
+
+    it('a pending listing with a moderation event → refused', async () => {
+      mockRead.appListing.findUnique.mockResolvedValueOnce(connect('pending'));
+      mockWrite.appListing.findUnique.mockResolvedValueOnce(connect('pending'));
+      mockWrite.appListingModerationEvent.findFirst.mockImplementation(
+        async (a: { where: { appListingId?: string } }) =>
+          a.where.appListingId === APP_ID ? { id: 'alme_old' } : null
+      );
+      await expect(purge()).rejects.toMatchObject({ code: 'NOT_TRANSITIONABLE' });
+      expectNothingDeleted();
+    });
+
+    it.each(['draft', 'pending', 'rejected'])(
+      'a never-live connect listing (%s) is still purged',
+      async (status) => {
+        mockRead.appListing.findUnique.mockResolvedValueOnce(connect(status));
+        mockWrite.appListing.findUnique.mockResolvedValueOnce(connect(status));
+        await expect(purge()).resolves.toEqual({ appListingId: APP_ID, purged: true });
+        expect(mockWrite.appListing.deleteMany).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('a removed off-site listing with no connect client is still purged', async () => {
+      mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
+      mockWrite.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
+      mockWrite.appListingModerationEvent.findFirst.mockResolvedValue({ id: 'alme_old' });
+      await expect(purge()).resolves.toEqual({ appListingId: APP_ID, purged: true });
+      expect(mockWrite.appListing.deleteMany).toHaveBeenCalledTimes(1);
+    });
   });
 });
 
@@ -1348,11 +2216,19 @@ describe('purgeListing', () => {
 // ---------------------------------------------------------------------------
 
 describe('resolveReport / dismissReport', () => {
-  const report = { id: REPORT_ID, status: 'pending', appListingId: APP_ID, appListing: { slug: SLUG } };
+  const report = {
+    id: REPORT_ID,
+    status: 'pending',
+    appListingId: APP_ID,
+    appListing: { slug: SLUG },
+  };
 
   it('resolveReport flips pending → resolved (guarded) + a report-resolve event with the note', async () => {
     mockRead.appListingReport.findUnique.mockResolvedValueOnce(report);
-    await resolveReport({ input: { reportId: REPORT_ID, note: '  handled  ' }, reviewerUserId: REVIEWER });
+    await resolveReport({
+      input: { reportId: REPORT_ID, note: '  handled  ' },
+      reviewerUserId: REVIEWER,
+    });
     expect(mockWrite.appListingReport.updateMany).toHaveBeenCalledWith({
       where: { id: REPORT_ID, status: 'pending' },
       data: { status: 'resolved', resolvedByUserId: REVIEWER, resolvedAt: expect.any(Date) },
@@ -1506,7 +2382,10 @@ describe('resetListingToPending', () => {
     mockWrite.appListing.findUnique.mockResolvedValueOnce(primary('removed'));
     mockWrite.appListing.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(
-      resetListingToPending({ input: { appListingId: APP_ID, reason: GOOD_REASON }, reviewerUserId: REVIEWER })
+      resetListingToPending({
+        input: { appListingId: APP_ID, reason: GOOD_REASON },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'NOT_TRANSITIONABLE' });
     expect(mockWrite.appListingPublishRequest.create).not.toHaveBeenCalled();
     expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
@@ -1516,14 +2395,20 @@ describe('resetListingToPending', () => {
   it('a missing / on-site listing → generic NOT_FOUND (offsite-only), no tx', async () => {
     mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('approved', 'onsite'));
     await expect(
-      resetListingToPending({ input: { appListingId: APP_ID, reason: GOOD_REASON }, reviewerUserId: REVIEWER })
+      resetListingToPending({
+        input: { appListingId: APP_ID, reason: GOOD_REASON },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(mockWrite.$transaction).not.toHaveBeenCalled();
   });
 
   it('a too-short reason is a BAD_REQUEST with no DB touch', async () => {
     await expect(
-      resetListingToPending({ input: { appListingId: APP_ID, reason: 'x' }, reviewerUserId: REVIEWER })
+      resetListingToPending({
+        input: { appListingId: APP_ID, reason: 'x' },
+        reviewerUserId: REVIEWER,
+      })
     ).rejects.toBeInstanceOf(TRPCError);
     expect(mockRead.appListing.findUnique).not.toHaveBeenCalled();
   });
@@ -1534,7 +2419,12 @@ describe('resetListingToPending', () => {
 // ---------------------------------------------------------------------------
 
 describe('unpublishOwnListing', () => {
-  function ownerPrimary(status: string, kind = 'offsite', userId = OWNER, appBlockId: string | null = null) {
+  function ownerPrimary(
+    status: string,
+    kind = 'offsite',
+    userId = OWNER,
+    appBlockId: string | null = null
+  ) {
     // `externalUrl` present for the same reason as `offsiteListing` above: republish
     // is a go-live and runs the off-site actionability gate.
     return {
@@ -1574,7 +2464,9 @@ describe('unpublishOwnListing', () => {
   });
 
   it('🔴 ON-SITE full takedown: flips BOTH app_listings AND the backing app_blocks (approved → suspended) in ONE tx + owner-unpublish event', async () => {
-    mockWrite.appListing.findUnique.mockResolvedValueOnce(ownerPrimary('approved', 'onsite', OWNER, BLOCK_ID));
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('approved', 'onsite', OWNER, BLOCK_ID)
+    );
     const res = await unpublishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
     expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
     // The listing flip is kind-scoped to onsite.
@@ -1587,6 +2479,10 @@ describe('unpublishOwnListing', () => {
       where: { id: BLOCK_ID, status: 'approved' },
       data: { status: 'suspended' },
     });
+    expect(mockWrite.apiKey.deleteMany).toHaveBeenCalledWith({
+      where: { clientId: 'appblk-held-app', type: { in: ['Access', 'Refresh'] } },
+    });
+    expect(mockRevokeOrchestratorTokens).toHaveBeenCalledWith({ userId: 8 });
     expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data).toMatchObject({
       action: 'owner-unpublish',
       before: { status: 'approved' },
@@ -1595,7 +2491,9 @@ describe('unpublishOwnListing', () => {
   });
 
   it('a NON-owner caller → NOT_OWNED (FORBIDDEN), no flip/event', async () => {
-    mockWrite.appListing.findUnique.mockResolvedValueOnce(ownerPrimary('approved', 'offsite', OWNER));
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('approved', 'offsite', OWNER)
+    );
     await expect(
       unpublishOwnListing({ input: { appListingId: APP_ID }, userId: 999 })
     ).rejects.toMatchObject({ name: 'OffsiteModerationError', code: 'NOT_OWNED' });
@@ -1621,7 +2519,12 @@ describe('unpublishOwnListing', () => {
 });
 
 describe('republishOwnListing (🔴 the last-event safety guard)', () => {
-  function ownerPrimary(status: string, kind = 'offsite', userId = OWNER, appBlockId: string | null = null) {
+  function ownerPrimary(
+    status: string,
+    kind = 'offsite',
+    userId = OWNER,
+    appBlockId: string | null = null
+  ) {
     // `externalUrl` present for the same reason as `offsiteListing` above: republish
     // is a go-live and runs the off-site actionability gate.
     return {
@@ -1655,7 +2558,9 @@ describe('republishOwnListing (🔴 the last-event safety guard)', () => {
   });
 
   it('🔴 ON-SITE republish restores BOTH app_listings AND the backing app_blocks (suspended → approved) in ONE tx + owner-republish event', async () => {
-    mockWrite.appListing.findUnique.mockResolvedValueOnce(ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID));
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID)
+    );
     mockWrite.appListingModerationEvent.findFirst.mockResolvedValueOnce(ownerUnpublishEvent());
     const res = await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
     expect(res).toEqual({ appListingId: APP_ID, status: 'approved' });
@@ -1672,8 +2577,74 @@ describe('republishOwnListing (🔴 the last-event safety guard)', () => {
     });
   });
 
+  function openHoldForRepublish() {
+    mockWrite.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) =>
+      strings.join('?').includes('app_publish_request_holds') ? [{ id: 12, slug: 'held-app' }] : []
+    );
+  }
+
+  it('🔴 the owner republishing an on-site app is refused, and the block stays suspended', async () => {
+    openHoldForRepublish();
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID)
+    );
+    mockWrite.appListingModerationEvent.findFirst.mockResolvedValueOnce(ownerUnpublishEvent());
+    const err = await republishOwnListing({
+      input: { appListingId: APP_ID },
+      userId: OWNER,
+    }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'NOT_TRANSITIONABLE' });
+    // 🔴 The owner is told plainly that a moderator hold is on the app, and nothing more.
+    expect((err as Error).message).toBe(
+      "A moderator hold is on this app, so it can't be republished right now. Contact support."
+    );
+    expect((err as Error).message).not.toContain('held-app');
+    expect(mockWrite.appBlock.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('once a moderator clears the hold, the same republish restores the app', async () => {
+    mockWrite.$queryRaw.mockImplementation(async () => []);
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID)
+    );
+    mockWrite.appListingModerationEvent.findFirst.mockResolvedValueOnce(ownerUnpublishEvent());
+    await expect(
+      republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER })
+    ).resolves.toEqual({ appListingId: APP_ID, status: 'approved' });
+    expect(mockWrite.appBlock.updateMany).toHaveBeenCalledWith({
+      where: { id: BLOCK_ID, status: 'suspended' },
+      data: { status: 'approved' },
+    });
+  });
+
+  it('fails closed when the holds cannot be read', async () => {
+    mockWrite.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      if (strings.join('?').includes('app_publish_request_holds'))
+        throw new Error('relation "app_publish_request_holds" does not exist');
+      return [];
+    });
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID)
+    );
+    mockWrite.appListingModerationEvent.findFirst.mockResolvedValueOnce(ownerUnpublishEvent());
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const err = await republishOwnListing({
+        input: { appListingId: APP_ID },
+        userId: OWNER,
+      }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: 'NOT_TRANSITIONABLE' });
+      expect((err as Error).message).not.toMatch(/hold|review|moderat/i);
+      expect(mockWrite.appBlock.updateMany).not.toHaveBeenCalled();
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+
   it('🔴 ON-SITE republish FORBIDDEN when the last event is a MOD delist — no listing flip AND no block flip', async () => {
-    mockWrite.appListing.findUnique.mockResolvedValueOnce(ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID));
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID)
+    );
     mockWrite.appListingModerationEvent.findFirst.mockResolvedValueOnce({ action: 'delist' });
     await expect(
       republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER })
@@ -1683,21 +2654,16 @@ describe('republishOwnListing (🔴 the last-event safety guard)', () => {
     expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
 
-  it('ON-SITE republish whose block-restore flip is a 0-count (drift) emits the post-commit warn (observability, mirrors mod relist)', async () => {
-    mockWrite.appListing.findUnique.mockResolvedValueOnce(ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID));
+  it('ON-SITE republish whose block-restore flip is a 0-count (drift) still restores the listing', async () => {
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('removed', 'onsite', OWNER, BLOCK_ID)
+    );
     mockWrite.appListingModerationEvent.findFirst.mockResolvedValueOnce(ownerUnpublishEvent());
     // The backing block wasn't `suspended` → the guarded block flip matches 0 rows.
     mockWrite.appBlock.updateMany.mockResolvedValueOnce({ count: 0 });
     const res = await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
     // The listing is still restored (non-fatal) — visibility IS back.
     expect(res).toEqual({ appListingId: APP_ID, status: 'approved' });
-    // …but the block-serve divergence is warned post-commit (best-effort dynamic import).
-    await vi.waitFor(() => expect(mockLogToAxiom).toHaveBeenCalledTimes(1));
-    expect(mockLogToAxiom.mock.calls[0][0]).toMatchObject({
-      type: 'warning',
-      name: 'app-listing-relist-block-drift',
-      details: { appListingId: APP_ID, appBlockId: BLOCK_ID },
-    });
   });
 
   it('🔴 FORBIDDEN when the last event is a MOD delist (takedown-for-cause) — no flip, no event', async () => {
@@ -1728,7 +2694,9 @@ describe('republishOwnListing (🔴 the last-event safety guard)', () => {
   });
 
   it('a NON-owner caller → NOT_OWNED (FORBIDDEN)', async () => {
-    mockWrite.appListing.findUnique.mockResolvedValueOnce(ownerPrimary('removed', 'offsite', OWNER));
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(
+      ownerPrimary('removed', 'offsite', OWNER)
+    );
     await expect(
       republishOwnListing({ input: { appListingId: APP_ID }, userId: 999 })
     ).rejects.toMatchObject({ code: 'NOT_OWNED' });
@@ -1758,7 +2726,10 @@ describe('republishOwnListing (🔴 the last-event safety guard)', () => {
     mockWrite.image.findMany.mockImplementation(injectIngestion({ 1: 'Pending' }));
     await expect(
       republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining('still scanning') });
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('still scanning'),
+    });
     expect(mockWrite.appListing.updateMany).not.toHaveBeenCalled();
     expect(mockWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
@@ -1814,7 +2785,10 @@ describe('listMyListingModerationEvents', () => {
     // Ownership check reads the listing owner...
     mockRead.appListing.findUnique.mockResolvedValueOnce({ userId: OWNER });
     // ...then the events query returns the page.
-    mockRead.appListingModerationEvent.findMany.mockResolvedValueOnce([evt('alme_2'), evt('alme_1')]);
+    mockRead.appListingModerationEvent.findMany.mockResolvedValueOnce([
+      evt('alme_2'),
+      evt('alme_1'),
+    ]);
     const res = await listMyListingModerationEvents({
       input: { appListingId: APP_ID, limit: 1 },
       userId: OWNER,
@@ -1824,7 +2798,19 @@ describe('listMyListingModerationEvents', () => {
     const args = mockRead.appListingModerationEvent.findMany.mock.calls[0][0];
     expect(args.where).toEqual({
       appListingId: APP_ID,
-      action: { notIn: ['purge-user-storage'] },
+      action: {
+        notIn: [
+          'purge-user-storage',
+          'storage-doc-hide',
+          'storage-doc-unhide',
+          'storage-doc-delete',
+          'storage-doc-dismiss',
+          'storage-mark-migration',
+          'storage-collection-purge',
+          'offline-cut',
+          'offline-cut-failed',
+        ],
+      },
     });
     expect(args.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
@@ -1841,7 +2827,19 @@ describe('listMyListingModerationEvents', () => {
     mockRead.appListingModerationEvent.findMany.mockResolvedValueOnce([]);
     await listMyListingModerationEvents({ input: { appListingId: APP_ID }, userId: OWNER });
     const ownerWhere = mockRead.appListingModerationEvent.findMany.mock.calls[0][0].where;
-    expect(ownerWhere.action).toEqual({ notIn: ['purge-user-storage'] });
+    expect(ownerWhere.action).toEqual({
+      notIn: [
+        'purge-user-storage',
+        'storage-doc-hide',
+        'storage-doc-unhide',
+        'storage-doc-delete',
+        'storage-doc-dismiss',
+        'storage-mark-migration',
+        'storage-collection-purge',
+        'offline-cut',
+        'offline-cut-failed',
+      ],
+    });
 
     mockRead.appListingModerationEvent.findMany.mockResolvedValueOnce([]);
     await listModerationEvents({ appListingId: APP_ID });
@@ -1864,7 +2862,15 @@ describe('listMyListingModerationEvents', () => {
       unknown
     >;
     expect(select).toEqual({ id: true, action: true, reason: true, createdAt: true });
-    for (const dropped of ['actor', 'reportId', 'detail', 'before', 'after', 'appListingId', 'slug']) {
+    for (const dropped of [
+      'actor',
+      'reportId',
+      'detail',
+      'before',
+      'after',
+      'appListingId',
+      'slug',
+    ]) {
       expect(select).not.toHaveProperty(dropped);
     }
   });
@@ -2005,7 +3011,9 @@ describe('republishOwnListing — go-live RATING FLOOR (uniform, both kinds)', (
       iconId: icon,
       coverId: cover,
     });
-    mockWrite.appListingScreenshot.findMany.mockResolvedValue(shots.map((imageId) => ({ imageId })));
+    mockWrite.appListingScreenshot.findMany.mockResolvedValue(
+      shots.map((imageId) => ({ imageId }))
+    );
     mockWrite.image.findMany.mockImplementation(
       async (args: { where?: { id?: { in?: number[] } } }) =>
         (args?.where?.id?.in ?? []).map((id) => ({ id, ingestion, nsfwLevel: levels[id] ?? 0 }))
@@ -2020,6 +3028,23 @@ describe('republishOwnListing — go-live RATING FLOOR (uniform, both kinds)', (
           screenshots: shots.map((imageId) => ({ imageId, caption: null })),
         })
       )
+    );
+  }
+
+  /** `APP_ID` is split; the face read answers `faceLevels` by image id. */
+  function splitFake(faceLevels: Record<number, number> = {}) {
+    mockWrite.$queryRaw.mockImplementation(
+      async (strings: TemplateStringsArray, ...v: unknown[]) => {
+        const text = strings.join('?');
+        if (text.includes('to_regclass'))
+          return [{ present: true, can_select: true, can_insert: true, can_update: true }];
+        if (text.includes('FROM app_listing_red_media')) return [{ split: v[0] === APP_ID }];
+        if (text.includes('FROM "Image"')) {
+          const ids = (v[0] as { values: number[] }).values;
+          return ids.map((id) => ({ nsfwLevel: faceLevels[id] ?? 0 }));
+        }
+        return [];
+      }
     );
   }
 
@@ -2064,6 +3089,15 @@ describe('republishOwnListing — go-live RATING FLOOR (uniform, both kinds)', (
     });
     await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
     expect(flipData()).toEqual({ status: 'approved', contentRating: 'r' });
+    // Handed an unchanged pair, which the recorder writes nothing for.
+    expect(recordRatingChange).toHaveBeenCalledTimes(1);
+    expect(recordRatingChange).toHaveBeenCalledWith({
+      appListingId: APP_ID,
+      slug: SLUG,
+      before: 'r',
+      after: 'r',
+      actorUserId: OWNER,
+    });
   });
 
   it.each(KINDS)('%s: media ABOVE declared → rating RAISED to the derived value', async (kind) => {
@@ -2076,6 +3110,14 @@ describe('republishOwnListing — go-live RATING FLOOR (uniform, both kinds)', (
     });
     await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
     expect(flipData()).toEqual({ status: 'approved', contentRating: 'x' });
+    expect(recordRatingChange).toHaveBeenCalledTimes(1);
+    expect(recordRatingChange).toHaveBeenCalledWith({
+      appListingId: APP_ID,
+      slug: SLUG,
+      before: 'g',
+      after: 'x',
+      actorUserId: OWNER,
+    });
     // 🔴 The derive is scoped to THIS listing. Asserted over EVERY screenshot read, not
     // via `toHaveBeenCalledWith` — the scan gate makes the same call with the same id
     // one step earlier, so a "was it ever called with APP_ID" matcher is satisfied by
@@ -2190,6 +3232,41 @@ describe('republishOwnListing — go-live RATING FLOOR (uniform, both kinds)', (
     expect(flipData()).toEqual({ status: 'approved', contentRating: 'x' });
   });
 
+  it('🔴 a split a moderator granted is kept: the mature screenshot does not floor the republish', async () => {
+    wire({
+      kind: 'offsite',
+      contentRating: 'g',
+      levels: { [ICON_ID]: LVL_PG, [COVER_ID]: LVL_PG13, [SHOT_ID]: LVL_X },
+    });
+    splitFake();
+    try {
+      await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
+      expect(flipData()).toEqual({ status: 'approved', contentRating: 'pg13' });
+    } finally {
+      mockWrite.$queryRaw.mockReset().mockImplementation(async () => []);
+    }
+  });
+
+  // The same rule as an image re-rate: an icon raised above SFW since the grant does not end
+  // the split. civitai.com shows the placeholder, and the state this leaves (SFW rating, R
+  // icon) is the one the T8 seam (`listing-media-split.seam.test.ts`) pins `sfw-slot-mature`
+  // on. The face read still answers R, so a republish that re-checked the face would floor
+  // by all media ('r') and fail here.
+  it('🔴 …and kept when its icon is above SFW: the listing stays on civitai.com, floored by its civitai.com media', async () => {
+    wire({
+      kind: 'offsite',
+      contentRating: 'g',
+      levels: { [ICON_ID]: LVL_R, [COVER_ID]: LVL_PG13, [SHOT_ID]: LVL_PG },
+    });
+    splitFake({ [ICON_ID]: LVL_R, [COVER_ID]: LVL_PG13 });
+    try {
+      await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
+      expect(flipData()).toEqual({ status: 'approved', contentRating: 'pg13' });
+    } finally {
+      mockWrite.$queryRaw.mockReset().mockImplementation(async () => []);
+    }
+  });
+
   it('[INVARIANT GUARD — green at origin/main] 🔴 a BLOCKED asset still refuses via the PRE-EXISTING scan gate (the floor did not displace it)', async () => {
     // Reachability/attribution: the media is ALSO over-rated (X), so both the scan gate
     // and the floor would have something to say. The scan gate runs FIRST, so the
@@ -2223,7 +3300,11 @@ describe('republishOwnListing — go-live RATING FLOOR (uniform, both kinds)', (
     mockWrite.image.findMany.mockImplementation(
       async (args: { where?: { id?: { in?: number[] } } }) => {
         if (++call >= 2) throw new Error('nsfwLevel read failed');
-        return (args?.where?.id?.in ?? []).map((id) => ({ id, ingestion: 'Scanned', nsfwLevel: 0 }));
+        return (args?.where?.id?.in ?? []).map((id) => ({
+          id,
+          ingestion: 'Scanned',
+          nsfwLevel: 0,
+        }));
       }
     );
     await expect(
@@ -2290,5 +3371,256 @@ describe('republishOwnListing — go-live RATING FLOOR (uniform, both kinds)', (
     );
     expect(relistCall?.[0]?.data).not.toHaveProperty('contentRating');
     expect(mockWrite.appListingReport.create).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// LIVE UNPUBLISH: every path that suspends a live on-site block also removes it from the shared
+// static server after the takedown commits, and every relist that approves the block again puts it
+// back. The readiness app's store takedown is never refused: only its server-side step is skipped.
+// ---------------------------------------------------------------------------
+const READINESS_NOTE = `${SLUG} keeps serving: it is the static server's readiness app`;
+
+describe('live unpublish on takedown', () => {
+  beforeEach(() => {
+    live.takeDown.mockResolvedValue({});
+  });
+
+  it('ON-SITE mod delist: takes the app down after the delist commits', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('approved'));
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
+    expect(live.takeDown).toHaveBeenCalledWith(SLUG);
+    expect(live.takeDown.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockWrite.appBlock.updateMany.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('OFF-SITE mod delist: nothing to take down (no hosted app)', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('approved'));
+    await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(live.takeDown).not.toHaveBeenCalled();
+  });
+
+  it('the readiness app: the delist SUCCEEDS as a store delist (no FORBIDDEN) and says it keeps serving', async () => {
+    live.takeDown.mockResolvedValue({ liveNote: READINESS_NOTE });
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('approved'));
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed', liveNote: READINESS_NOTE });
+    // The store takedown went through in full.
+    expect(mockWrite.appListing.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'removed' } })
+    );
+    expect(mockWrite.appBlock.updateMany).toHaveBeenCalledWith({
+      where: { id: BLOCK_ID, status: 'approved' },
+      data: { status: 'suspended' },
+    });
+    expect(mockWrite.appListingModerationEvent.create.mock.calls[0][0].data.action).toBe('delist');
+  });
+
+  it('a failing live step never fails the delist', async () => {
+    live.takeDown.mockRejectedValue(new Error('k8s down'));
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('approved'));
+    const res = await delistListing({
+      input: { appListingId: APP_ID, reason: GOOD_REASON },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
+    expect(live.takeDown).toHaveBeenCalledWith(SLUG);
+  });
+
+  it('ON-SITE owner unpublish: takes the app down after the takedown commits', async () => {
+    mockWrite.appListing.findUnique.mockResolvedValueOnce({
+      userId: OWNER,
+      status: 'approved',
+      kind: 'onsite',
+      slug: SLUG,
+      name: 'Cool App',
+      appBlockId: BLOCK_ID,
+      externalUrl: null,
+      connectClientId: null,
+    });
+    const res = await unpublishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed' });
+    expect(live.takeDown).toHaveBeenCalledWith(SLUG);
+  });
+
+  it('owner unpublish of the readiness app: unpublished from the store, with the note', async () => {
+    live.takeDown.mockResolvedValue({ liveNote: READINESS_NOTE });
+    mockWrite.appListing.findUnique.mockResolvedValueOnce({
+      userId: OWNER,
+      status: 'approved',
+      kind: 'onsite',
+      slug: SLUG,
+      name: 'Cool App',
+      appBlockId: BLOCK_ID,
+      externalUrl: null,
+      connectClientId: null,
+    });
+    const res = await unpublishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'removed', liveNote: READINESS_NOTE });
+  });
+
+  it('owner unpublish of someone else’s listing: nothing is taken down', async () => {
+    mockWrite.appListing.findUnique.mockResolvedValueOnce({
+      userId: OWNER + 1,
+      status: 'approved',
+      kind: 'onsite',
+      slug: SLUG,
+      name: 'Cool App',
+      appBlockId: BLOCK_ID,
+      externalUrl: null,
+      connectClientId: null,
+    });
+    await expect(
+      unpublishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER })
+    ).rejects.toMatchObject({ code: 'NOT_OWNED' });
+    expect(live.takeDown).not.toHaveBeenCalled();
+  });
+});
+
+describe('live restore on relist', () => {
+  it('ON-SITE mod relist: re-publishes the app after the relist commits', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('removed'));
+    await relistListing({
+      input: { appListingId: APP_ID, reason: 'appeal upheld' },
+      reviewerUserId: REVIEWER,
+    });
+    expect(live.restore).toHaveBeenCalledTimes(1);
+    expect(live.restore).toHaveBeenCalledWith({ slug: SLUG, appBlockId: BLOCK_ID });
+    expect(live.restore.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockWrite.appBlock.updateMany.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('a failing live restore never fails the relist', async () => {
+    live.restore.mockRejectedValueOnce(new Error('k8s down'));
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('removed'));
+    const res = await relistListing({
+      input: { appListingId: APP_ID, reason: 'appeal upheld' },
+      reviewerUserId: REVIEWER,
+    });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'approved' });
+    expect(live.restore).toHaveBeenCalledWith({ slug: SLUG, appBlockId: BLOCK_ID });
+    // The rejection is handled where the restore is started: nothing is left unhandled.
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+  it('OFF-SITE mod relist: nothing to restore', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(offsiteListing('removed'));
+    await relistListing({
+      input: { appListingId: APP_ID, reason: 'appeal upheld' },
+      reviewerUserId: REVIEWER,
+    });
+    expect(live.restore).not.toHaveBeenCalled();
+  });
+
+  it('ON-SITE relist whose block was not suspended (drift): the block is not approved, nothing restored', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('removed'));
+    mockWrite.appBlock.updateMany.mockResolvedValueOnce({ count: 0 });
+    await relistListing({
+      input: { appListingId: APP_ID, reason: 'appeal upheld' },
+      reviewerUserId: REVIEWER,
+    });
+    expect(live.restore).not.toHaveBeenCalled();
+  });
+
+  it('a relist that fails its guard restores nothing', async () => {
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('approved'));
+    mockWrite.appListing.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_TRANSITIONABLE' });
+    expect(live.restore).not.toHaveBeenCalled();
+  });
+
+  function ownerRemovedOnsite() {
+    return {
+      userId: OWNER,
+      status: 'removed',
+      kind: 'onsite',
+      slug: SLUG,
+      name: 'Cool App',
+      appBlockId: BLOCK_ID,
+      externalUrl: null,
+      connectClientId: null,
+    };
+  }
+
+  // Icon + cover set and matching the recorded baseline, so the republish takes the IMMEDIATE arm
+  // (the same fixture shape as the republish scan-gate tests).
+  // Every mock it reads is re-established here: earlier suites (the rating floor's wire())
+  // leave screenshot and image implementations behind, which would make the live assets
+  // differ from this baseline and route the republish to review.
+  function republishImmediately() {
+    mockWrite.appListing.findUnique.mockResolvedValue(withAssets(ownerRemovedOnsite()));
+    mockWrite.appListingScreenshot.findMany.mockResolvedValue([]);
+    mockWrite.image.findMany.mockImplementation(injectIngestion({}));
+    mockWrite.appListingModerationEvent.findFirst.mockResolvedValue(
+      ownerUnpublishEvent(approvedAssets({ iconId: 1, coverId: 2 }))
+    );
+  }
+
+  it('ON-SITE owner republish (immediate): re-publishes the app', async () => {
+    republishImmediately();
+    const res = await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
+    expect(res).toEqual({ appListingId: APP_ID, status: 'approved' });
+    expect(live.restore).toHaveBeenCalledWith({ slug: SLUG, appBlockId: BLOCK_ID });
+  });
+
+  it('ON-SITE owner republish whose block was not suspended (drift): nothing restored', async () => {
+    republishImmediately();
+    mockWrite.appBlock.updateMany.mockResolvedValueOnce({ count: 0 });
+    await republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER });
+    expect(live.restore).not.toHaveBeenCalled();
+  });
+
+  it('owner republish FORBIDDEN after a mod delist: nothing restored', async () => {
+    mockWrite.appListing.findUnique.mockResolvedValueOnce(ownerRemovedOnsite());
+    mockWrite.appListingModerationEvent.findFirst.mockResolvedValueOnce({ action: 'delist' });
+    await expect(
+      republishOwnListing({ input: { appListingId: APP_ID }, userId: OWNER })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(live.restore).not.toHaveBeenCalled();
+  });
+});
+
+describe('restoring a block refuses while the app has an open review hold', () => {
+  // Every hold read answers one open hold; every other raw read answers nothing.
+  function openHold() {
+    mockWrite.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) =>
+      strings.join('?').includes('app_publish_request_holds') ? [{ id: 12, slug: 'held-app' }] : []
+    );
+  }
+
+  it('🔴 a moderator relist of an on-site app is refused, and the block stays suspended', async () => {
+    openHold();
+    mockRead.appListing.findUnique.mockResolvedValueOnce(onsiteListing('removed'));
+    await expect(
+      relistListing({
+        input: { appListingId: APP_ID, reason: 'appeal upheld' },
+        reviewerUserId: REVIEWER,
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringMatching(/open review hold/),
+    });
+    expect(mockWrite.appBlock.updateMany).not.toHaveBeenCalled();
+    expect(mockWrite.appBlock.findUnique).toHaveBeenCalledWith({
+      where: { id: BLOCK_ID },
+      select: { blockId: true },
+    });
   });
 });

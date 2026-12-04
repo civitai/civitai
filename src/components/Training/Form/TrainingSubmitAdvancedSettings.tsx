@@ -1,3 +1,4 @@
+import { AI_TOOLKIT_OPTION_FIELDS, aiToolkitOptionSupport } from '@civitai/shared/training-options';
 import {
   Accordion,
   Badge,
@@ -11,8 +12,8 @@ import {
   Textarea,
   ThemeIcon,
   Title,
-  Tooltip,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import { usePrevious } from '@mantine/hooks';
 import { IconAlertTriangle, IconCheck, IconChevronDown, IconConfetti } from '@tabler/icons-react';
 import React, { useEffect, useRef, useState } from 'react';
@@ -29,7 +30,10 @@ import { NumberInputWrapper } from '~/libs/form/components/NumberInputWrapper';
 import { SelectWrapper } from '~/libs/form/components/SelectWrapper';
 import { TextInputWrapper } from '~/libs/form/components/TextInputWrapper';
 import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
-import { audioSampleOverrideSchema } from '~/server/schema/model-version.schema';
+import {
+  audioSampleOverrideSchema,
+  yue2SampleOverrideSchema,
+} from '~/server/schema/model-version.schema';
 import {
   getDefaultTrainingStateFor,
   getDefaultTrainingParams,
@@ -43,6 +47,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import {
   discountInfo,
   isValidRapid,
+  getAiToolkitEcosystem,
   isAiToolkitEnabled,
   isAiToolkitMandatory,
   isAudioTrainingBaseType,
@@ -56,6 +61,7 @@ import {
   aiToolkitStepDefault,
   aiToolkitSaveEveryDefault,
   aiToolkitBatchMax,
+  networkDimSizeHint,
 } from '~/utils/training';
 import type { AudioSampleOverride } from '~/utils/training';
 import { buildSamplePromptsFromCaptions } from '~/components/Training/Form/trainingSamplePrompts';
@@ -212,6 +218,13 @@ export const AdvancedSettings = ({
     selectedRun.params.maxTrainEpochs,
     features.trainingStepsPricing,
   ]);
+
+  useEffect(() => {
+    const { lrWarmupSteps, targetSteps } = selectedRun.params;
+    if (lrWarmupSteps !== undefined && lrWarmupSteps > targetSteps)
+      doUpdate({ params: { lrWarmupSteps: targetSteps } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRun.params.targetSteps]);
 
   // Adjust optimizer and related settings
   useEffect(() => {
@@ -415,13 +428,36 @@ export const AdvancedSettings = ({
   // reused both in the always-visible Steps/Checkpoints block (AI Toolkit) and inside the
   // collapsible "Advanced settings" accordion.
   const buildRow = (ts: (typeof trainingSettings)[number]) => {
+    const optionSupport = aiToolkitOptionSupport({
+      engine: selectedRun.params.engine,
+      ecosystem: getAiToolkitEcosystem(selectedRun.base, selectedRun.baseType) ?? '',
+      lrScheduler: selectedRun.params.lrScheduler,
+      steps: features.trainingStepsPricing ? selectedRun.params.targetSteps : undefined,
+    });
+
     let inp: React.ReactNode;
 
     const baseOverride = ts.overrides?.[runBase];
     const override = baseOverride?.all ?? baseOverride?.[selectedRun.params.engine];
 
-    const disabledOverride = override?.disabled;
-    const hint = override?.hint ?? ts.hint;
+    // The orchestrator's AI Toolkit input has no resolution, so the step never sends it.
+    const resolutionIgnored =
+      ts.name === 'resolution' && selectedRun.params.engine === 'ai-toolkit';
+    const disabledOverride = resolutionIgnored || override?.disabled;
+    const baseHint = resolutionIgnored
+      ? "AI Toolkit doesn't accept a training resolution, so this setting has no effect."
+      : override?.hint ?? ts.hint;
+    const sizeHint =
+      ts.name === 'networkDim'
+        ? networkDimSizeHint(selectedRun.baseType, selectedRun.params.networkDim)
+        : null;
+    const hint = sizeHint ? (
+      <>
+        {baseHint} {sizeHint}
+      </>
+    ) : (
+      baseHint
+    );
     const disabled =
       selectedRun.params.engine === 'rapid'
         ? true
@@ -450,6 +486,8 @@ export const AdvancedSettings = ({
         inpMin = 1;
         inpMax = aiToolkitBatchMax(selectedRun.baseType);
       }
+
+      if (ts.name === 'lrWarmupSteps') inpMax = Math.min(10000, selectedRun.params.targetSteps);
 
       inp = (
         <NumberInputWrapper
@@ -639,18 +677,22 @@ export const AdvancedSettings = ({
     return {
       label: labelInner,
       value: inp,
-      visible: !(
-        ts.name === 'engine' ||
-        (ts.name === 'optimizerArgs' && selectedRun.params.engine === 'ai-toolkit') ||
-        // "Save every" is no longer surfaced for AI Toolkit steps pricing (the user sets the
-        // checkpoint count directly); keep it hidden everywhere it isn't relevant.
-        ts.name === 'saveEvery' ||
-        // Steps pricing (AI Toolkit): user sets Checkpoints (maxTrainEpochs) directly, numRepeats
-        // is deprecated, batchSize is configurable.
-        // Legacy AI Toolkit keeps the old layout (batchSize hidden, numRepeats shown).
-        (selectedRun.params.engine === 'ai-toolkit' &&
-          (features.trainingStepsPricing ? ts.name === 'numRepeats' : ts.name === 'trainBatchSize'))
-      ),
+      visible:
+        !AI_TOOLKIT_OPTION_FIELDS.some((field) => field === ts.name && !optionSupport[field]) &&
+        !(
+          ts.name === 'engine' ||
+          (ts.name === 'optimizerArgs' && selectedRun.params.engine === 'ai-toolkit') ||
+          // "Save every" is no longer surfaced for AI Toolkit steps pricing (the user sets the
+          // checkpoint count directly); keep it hidden everywhere it isn't relevant.
+          ts.name === 'saveEvery' ||
+          // Steps pricing (AI Toolkit): user sets Checkpoints (maxTrainEpochs) directly, numRepeats
+          // is deprecated, batchSize is configurable.
+          // Legacy AI Toolkit keeps the old layout (batchSize hidden, numRepeats shown).
+          (selectedRun.params.engine === 'ai-toolkit' &&
+            (features.trainingStepsPricing
+              ? ts.name === 'numRepeats'
+              : ts.name === 'trainBatchSize'))
+        ),
     };
   };
 
@@ -880,7 +922,11 @@ export const AdvancedSettings = ({
                 // after submit.
                 const overrideIssues: Partial<Record<keyof AudioSampleOverride, string>> = isAudio
                   ? (() => {
-                      const parsed = audioSampleOverrideSchema.safeParse(override);
+                      const parsed = (
+                        selectedRun.baseType === 'yue2'
+                          ? yue2SampleOverrideSchema
+                          : audioSampleOverrideSchema
+                      ).safeParse(override);
                       if (parsed.success) return {};
                       const map: Partial<Record<keyof AudioSampleOverride, string>> = {};
                       for (const issue of parsed.error.issues) {
@@ -933,95 +979,105 @@ export const AdvancedSettings = ({
                                 setOverrideAt({ duration: typeof v === 'number' ? v : undefined })
                               }
                             />
-                            <NumberInputWrapper
-                              label="BPM"
-                              min={20}
-                              max={300}
-                              value={override.bpm ?? ''}
-                              error={overrideIssues.bpm}
-                              onChange={(v) =>
-                                setOverrideAt({ bpm: typeof v === 'number' ? v : undefined })
-                              }
-                            />
-                            <TextInputWrapper
-                              label="Time signature"
-                              placeholder="4"
-                              value={override.timeSignature ?? ''}
-                              error={overrideIssues.timeSignature}
-                              onChange={(e) =>
-                                setOverrideAt({ timeSignature: e.currentTarget.value })
-                              }
-                            />
                           </Group>
-                          <Group grow wrap="wrap" align="flex-start">
-                            <TextInputWrapper
-                              label="Language"
-                              placeholder="en"
-                              value={override.language ?? ''}
-                              error={overrideIssues.language}
-                              onChange={(e) => setOverrideAt({ language: e.currentTarget.value })}
-                            />
-                            <TextInputWrapper
-                              label="Key"
-                              placeholder="A minor"
-                              value={override.key ?? ''}
-                              error={overrideIssues.key}
-                              onChange={(e) => setOverrideAt({ key: e.currentTarget.value })}
-                            />
-                          </Group>
-                          <Group grow wrap="wrap" align="flex-start">
-                            <NumberInputWrapper
-                              label="Instrumental weight"
-                              min={0}
-                              max={1}
-                              step={0.1}
-                              decimalScale={2}
-                              value={override.instrumentalWeight ?? ''}
-                              error={overrideIssues.instrumentalWeight}
-                              onChange={(v) =>
-                                setOverrideAt({
-                                  instrumentalWeight: typeof v === 'number' ? v : undefined,
-                                })
-                              }
-                            />
-                            <NumberInputWrapper
-                              label="Vocal weight"
-                              min={0}
-                              max={1}
-                              step={0.1}
-                              decimalScale={2}
-                              value={override.vocalWeight ?? ''}
-                              error={overrideIssues.vocalWeight}
-                              onChange={(v) =>
-                                setOverrideAt({
-                                  vocalWeight: typeof v === 'number' ? v : undefined,
-                                })
-                              }
-                            />
-                          </Group>
+                          {selectedRun.baseType !== 'yue2' && (
+                            <>
+                              <Group grow wrap="wrap" align="flex-start">
+                                <NumberInputWrapper
+                                  label="BPM"
+                                  min={20}
+                                  max={300}
+                                  value={override.bpm ?? ''}
+                                  error={overrideIssues.bpm}
+                                  onChange={(v) =>
+                                    setOverrideAt({ bpm: typeof v === 'number' ? v : undefined })
+                                  }
+                                />
+                                <TextInputWrapper
+                                  label="Time signature"
+                                  placeholder="4"
+                                  value={override.timeSignature ?? ''}
+                                  error={overrideIssues.timeSignature}
+                                  onChange={(e) =>
+                                    setOverrideAt({ timeSignature: e.currentTarget.value })
+                                  }
+                                />
+                              </Group>
+                              <Group grow wrap="wrap" align="flex-start">
+                                <TextInputWrapper
+                                  label="Language"
+                                  placeholder="en"
+                                  value={override.language ?? ''}
+                                  error={overrideIssues.language}
+                                  onChange={(e) =>
+                                    setOverrideAt({ language: e.currentTarget.value })
+                                  }
+                                />
+                                <TextInputWrapper
+                                  label="Key"
+                                  placeholder="A minor"
+                                  value={override.key ?? ''}
+                                  error={overrideIssues.key}
+                                  onChange={(e) => setOverrideAt({ key: e.currentTarget.value })}
+                                />
+                              </Group>
+                              <Group grow wrap="wrap" align="flex-start">
+                                <NumberInputWrapper
+                                  label="Instrumental weight"
+                                  min={0}
+                                  max={1}
+                                  step={0.1}
+                                  decimalScale={2}
+                                  value={override.instrumentalWeight ?? ''}
+                                  error={overrideIssues.instrumentalWeight}
+                                  onChange={(v) =>
+                                    setOverrideAt({
+                                      instrumentalWeight: typeof v === 'number' ? v : undefined,
+                                    })
+                                  }
+                                />
+                                <NumberInputWrapper
+                                  label="Vocal weight"
+                                  min={0}
+                                  max={1}
+                                  step={0.1}
+                                  decimalScale={2}
+                                  value={override.vocalWeight ?? ''}
+                                  error={overrideIssues.vocalWeight}
+                                  onChange={(v) =>
+                                    setOverrideAt({
+                                      vocalWeight: typeof v === 'number' ? v : undefined,
+                                    })
+                                  }
+                                />
+                              </Group>
+                            </>
+                          )}
                           <Group grow wrap="wrap" align="flex-start">
                             <NumberInputWrapper
                               label="Steps"
                               min={1}
-                              max={200}
+                              max={selectedRun.baseType === 'yue2' ? 100 : 200}
                               value={override.steps ?? ''}
                               error={overrideIssues.steps}
                               onChange={(v) =>
                                 setOverrideAt({ steps: typeof v === 'number' ? v : undefined })
                               }
                             />
-                            <NumberInputWrapper
-                              label="CFG"
-                              min={0}
-                              max={20}
-                              step={0.5}
-                              decimalScale={2}
-                              value={override.cfg ?? ''}
-                              error={overrideIssues.cfg}
-                              onChange={(v) =>
-                                setOverrideAt({ cfg: typeof v === 'number' ? v : undefined })
-                              }
-                            />
+                            {selectedRun.baseType !== 'yue2' && (
+                              <NumberInputWrapper
+                                label="CFG"
+                                min={0}
+                                max={20}
+                                step={0.5}
+                                decimalScale={2}
+                                value={override.cfg ?? ''}
+                                error={overrideIssues.cfg}
+                                onChange={(v) =>
+                                  setOverrideAt({ cfg: typeof v === 'number' ? v : undefined })
+                                }
+                              />
+                            )}
                           </Group>
                         </Stack>
                       </Card>
@@ -1052,21 +1108,23 @@ export const AdvancedSettings = ({
                             the model defaults.
                           </Text>
                           <Group grow wrap="wrap" align="flex-start">
-                            <NumberInputWrapper
-                              label="Sample CFG Scale"
-                              min={0}
-                              max={20}
-                              step={0.5}
-                              decimalScale={2}
-                              value={selectedRun.params.sampleCfgScale ?? ''}
-                              onChange={(v) =>
-                                doUpdate({
-                                  params: {
-                                    sampleCfgScale: typeof v === 'number' ? v : undefined,
-                                  },
-                                })
-                              }
-                            />
+                            {selectedRun.baseType !== 'yue2' && (
+                              <NumberInputWrapper
+                                label="Sample CFG Scale"
+                                min={0}
+                                max={20}
+                                step={0.5}
+                                decimalScale={2}
+                                value={selectedRun.params.sampleCfgScale ?? ''}
+                                onChange={(v) =>
+                                  doUpdate({
+                                    params: {
+                                      sampleCfgScale: typeof v === 'number' ? v : undefined,
+                                    },
+                                  })
+                                }
+                              />
+                            )}
                             <NumberInputWrapper
                               label="Sample LoRA Strength"
                               min={0}

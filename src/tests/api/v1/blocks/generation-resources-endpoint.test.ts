@@ -52,7 +52,13 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
   handleEndpointError: (res: any, e: any) => res.status(500).json({ error: String(e) }),
 }));
 
+/**
+ * A minted token carries BOTH maturity claims. Unless a test names the viewer's
+ * own level, the viewer sits at the full domain ceiling, so a case about the
+ * DOMAIN clamp reads the domain alone; the viewer-level cases set it.
+ */
 function fakeClaims(over: Partial<BlockTokenClaims>): BlockTokenClaims {
+  const viewer = 'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
   return {
     iss: 'civitai',
     aud: 'civitai-app-block',
@@ -66,6 +72,7 @@ function fakeClaims(over: Partial<BlockTokenClaims>): BlockTokenClaims {
     blockInstanceId: 'bki_test',
     ctx: {},
     scopes: [],
+    ...viewer,
     ...over,
   };
 }
@@ -96,7 +103,12 @@ function fakeRes() {
 async function invoke(query: Record<string, unknown>, method = 'GET') {
   const mod = await import('~/pages/api/v1/blocks/generation-resources');
   const handler = mod.default as (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
-  const req = { method, query, headers: {}, url: '/api/v1/blocks/generation-resources' } as unknown as NextApiRequest;
+  const req = {
+    method,
+    query,
+    headers: {},
+    url: '/api/v1/blocks/generation-resources',
+  } as unknown as NextApiRequest;
   const res = fakeRes();
   await handler(req, res);
   return res;
@@ -109,10 +121,8 @@ function row(over: Partial<Record<string, unknown>> = {}) {
     name: 'v1',
     baseModel: 'SDXL 1.0',
     strength: 0.7,
-    minStrength: -1,
-    maxStrength: 2,
+    settings: { strength: { min: -1, max: 2, default: 0.7 }, clipSkip: 2 },
     trainedWords: ['w'],
-    clipSkip: 2,
     model: { id: 1, name: 'M', type: 'LORA', nsfw: false },
     image: { id: 9, url: 'u', nsfwLevel: NsfwLevel.PG },
     hasAccess: true,
@@ -163,7 +173,13 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
       row({ id: 100, hasAccess: true, availability: 'Public' }),
       // getResourceData returns Draft/Private/Unpublished rows with hasAccess=false;
       // they must NOT leak their name/trainedWords.
-      row({ id: 200, hasAccess: false, availability: 'Private', name: 'secret-v', trainedWords: ['secretTrigger'] }),
+      row({
+        id: 200,
+        hasAccess: false,
+        availability: 'Private',
+        name: 'secret-v',
+        trainedWords: ['secretTrigger'],
+      }),
     ]);
     const res = await invoke({ ids: '100,200' });
 
@@ -195,6 +211,58 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
     const res = await invoke({ ids: '100,200' });
 
     expect(res.body.items.map((i: any) => i.versionId)).toEqual([100, 200]);
+    expect(res.body.maturity.sfwOnly).toBe(false);
+  });
+
+  it('RED domain + a PG-only viewer: mature resources are dropped, SFW-only', async () => {
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: allBrowsingLevelsFlag, viewerBrowsingLevel: 1 });
+    mockGetResourceData.mockResolvedValue([
+      row({ id: 100 }),
+      row({ id: 200, image: { id: 2, url: 'x', nsfwLevel: NsfwLevel.R } }),
+      row({ id: 300, image: undefined, model: { id: 3, name: 'N', type: 'LORA', nsfw: true } }),
+    ]);
+    const res = await invoke({ ids: '100,200,300' });
+
+    expect(res.body.items.map((i: any) => i.versionId)).toEqual([100]);
+    expect(res.body.maturity).toEqual({ browsingLevel: 1, sfwOnly: true });
+  });
+
+  /**
+   * An app's SAVED nsfw-flagged checkpoint on a mature domain: the VIEWER's browsing level decides,
+   * as it does everywhere else (the clamp from #9311). A product decision, pinned here: a saved
+   * resource gets no exemption. `getResourceData` carries no cover here, so `model.nsfw` is the
+   * whole signal, and both cases use the same row so only the viewer's level differs.
+   */
+  const savedNsfwCheckpoint = () =>
+    row({
+      id: 400,
+      image: undefined,
+      model: { id: 4, name: 'Saved Checkpoint', type: 'Checkpoint', nsfw: true },
+    });
+
+  it("🔴 mature domain + an SFW viewer: an app's saved nsfw-flagged checkpoint is dropped", async () => {
+    claimsBox.claims = fakeClaims({
+      maxBrowsingLevel: allBrowsingLevelsFlag,
+      viewerBrowsingLevel: 1,
+    });
+    mockGetResourceData.mockResolvedValue([row({ id: 100 }), savedNsfwCheckpoint()]);
+    const res = await invoke({ ids: '100,400' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.items.map((i: any) => i.versionId)).toEqual([100]);
+    expect(res.body.maturity).toEqual({ browsingLevel: 1, sfwOnly: true });
+  });
+
+  it('🔴 mature domain + a viewer allowed mature content: the same checkpoint is served', async () => {
+    claimsBox.claims = fakeClaims({
+      maxBrowsingLevel: allBrowsingLevelsFlag,
+      viewerBrowsingLevel: allBrowsingLevelsFlag,
+    });
+    mockGetResourceData.mockResolvedValue([row({ id: 100 }), savedNsfwCheckpoint()]);
+    const res = await invoke({ ids: '100,400' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.items.map((i: any) => i.versionId)).toEqual([100, 400]);
     expect(res.body.maturity.sfwOnly).toBe(false);
   });
 

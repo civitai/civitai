@@ -3,8 +3,8 @@
 Two workstreams from the ad provider's 2026-07 report of ~200 policy-flagged pages:
 
 1. **Stop gated pages requesting ads** — pages already hidden behind the `.red` gate that
-   still fire an auction. Implemented; everything up to "Deferred" below.
-2. **Audit model names and page content for ad-unsafe text** — pages that are SFW by *our*
+   still fire an auction. Implemented; everything before "Workstream 2" below.
+2. **Audit model names and page content for ad-unsafe text** — pages that are SFW by _our_
    rules but still trip GAM's classifier. See "Workstream 2" near the end.
 
 ## Problem
@@ -12,12 +12,12 @@ Two workstreams from the ad provider's 2026-07 report of ~200 policy-flagged pag
 Gated NSFW pages on `.com` still make an ad request behind the "This content has a new
 home" card. Measured headless + logged out on 2026-07-27:
 
-| | `/models/1972981/sex-nudes-...` (gated) | `/models/1166008` (control) |
-| --- | --- | --- |
-| GAM ad requests (`gampad/ads`) | **1** | 1 |
-| ad units requested | **`adhesive`** | `side_1`, `side_2`, `adhesive` |
-| prebid / SSP auction calls | **1145** | 1443 |
-| rendered ad iframes | **1** | 0 |
+|                                | `/models/1972981/sex-nudes-...` (gated) | `/models/1166008` (control)    |
+| ------------------------------ | --------------------------------------- | ------------------------------ |
+| GAM ad requests (`gampad/ads`) | **1**                                   | 1                              |
+| ad units requested             | **`adhesive`**                          | `side_1`, `side_2`, `adhesive` |
+| prebid / SSP auction calls     | **1145**                                | 1443                           |
+| rendered ad iframes            | **1**                                   | 0                              |
 
 The request carries `page_url` = the gated `.com` URL. That is what puts the URL into GAM's
 inventory and therefore into the policy violation center — our provider reports ~200 flagged
@@ -31,7 +31,7 @@ children for `state === 'page'`), so on a gated page they are never defined as G
 never auctioned. The control page defines three slots; the gated page defines one.
 
 The sole leak is **`adhesive`**, rendered from
-[`AppLayout.tsx`](../src/components/AppLayout/AppLayout.tsx) — *outside* `{children}`, so the
+[`AppLayout.tsx`](../src/components/AppLayout/AppLayout.tsx) — _outside_ `{children}`, so the
 gate cannot reach it:
 
 ```tsx
@@ -43,11 +43,11 @@ gate cannot reach it:
 Since a prebid auction only runs for a defined slot, removing the adhesive slot removes both
 the GAM request and all 1145 SSP calls.
 
-**We do not need to block `loader.js`.** The Snigel loader, `gpt.js`, and the adengine
-bootstrap are inert on their own — they create no inventory without a slot request. Blocking
-them would require resolving the gate before `_app` renders (i.e. server-side plumbing
-through `getServerSideProps` → `pageProps`), which is a much larger change for no additional
-policy benefit. See "Deferred" below for the one residual it would buy us.
+**Withholding the loader is not what gates a page.** Our placements are empty boxes Sparteo
+fills, and the gate removes them. The Sparteo tag also places formats of its own (its sticky
+footer, slide-up and corner units), which only keeping the tag off the page stops. The tag never
+loads on a gated page, and a gated page reached by client-side navigation after the tag loaded
+reloads without it, once per visit (see "Loader on gated pages" below).
 
 ## The rule: content rating, not gate state
 
@@ -58,14 +58,14 @@ The decision is about the **content**, not the viewer.
 return !!nsfw || !hasSafeBrowsingLevel(contentNsfwLevel);
 ```
 
-| Content | Ads |
-| --- | --- |
-| PG | serve |
-| PG13 | serve |
-| R / X / XXX | block |
+| Content     | Ads                    |
+| ----------- | ---------------------- |
+| PG          | serve                  |
+| PG13        | serve                  |
+| R / X / XXX | block                  |
 | unrated (0) | block — rating unknown |
 
-**civitai.com serves PG *and* PG13**, so a PG13 page is ad-safe even when an anonymous viewer
+**civitai.com serves PG _and_ PG13**, so a PG13 page is ad-safe even when an anonymous viewer
 sees a login gate instead of the content. An earlier cut of this keyed off the `Gated` verdict
 (`state !== 'page'`), which blocked ads on every PG13 page for logged-out users — most of the
 site's ad traffic. Don't reintroduce that.
@@ -103,13 +103,13 @@ two mechanisms are complements, not redundancy.
 adsEnabled: adsEnabled && !((gated || gateBlocked) && !useDirectAds),
 ```
 
-Ad units all read `adsEnabled` from context, so this reaches every one of them — including the
-adhesive footer that started this, which renders outside the page tree. Meanwhile the
-`<Script>` blocks and the adblock probe keep using the ungated local:
+Placements all read `adsEnabled` from context, so this reaches every one of them. (The adhesive
+footer that started this is now .red-only; on .com Sparteo places its own.) Meanwhile Google's
+consent tag and the adblock probe keep using the ungated local; the Sparteo tag does not:
 
-- the Snigel loader still mounts on gated pages. It's inert without a slot, and it drives the
-  CMP handshake that sets `ready` — skipping it when a session starts on a gated page would
-  delay the first ad on every later page by a full round-trip.
+- Google's consent tag still mounts on gated pages. The
+  Sparteo tag does not load on a gated page, and waits one render so a client-only `<Gated>` lands
+  first; if it loaded earlier in the session, the gated page reloads without it (once per visit).
 - the `.red` adblock probe still runs. It hits our own ad server for detection rather than
   requesting an ad; skipping it would leave `adsBlocked` unresolved for the rest of the
   session, breaking the closeable-bar logic and the `SupportUs` fallback.
@@ -120,11 +120,10 @@ client-side, `!features.canViewNsfw` server-side.
 
 ### Client-side slot teardown
 
-Mostly already handled: `AdUnitContent`'s cleanup calls `googletag.destroySlots()` on unmount
-([lines 62-71](../src/components/Ads/AdUnitFactory.tsx#L62-L71)), so a unit that stops
-rendering tears down its own slot. Verify that the adhesive unit actually unmounts (rather
-than just hiding) when `adsEnabled` flips mid-session, and that no stale slot survives a
-transition into a gated page.
+On .com, placements are empty `civ-p-*` boxes that Sparteo finds by class and fills; unmounting
+one removes the box, and our code does not destroy Sparteo's GPT slot. Sparteo also places its
+own sticky footer. A gated page reached by client-side navigation reloads without the tag;
+verify that Sparteo serves nothing after that transition.
 
 ### Known gap
 
@@ -138,14 +137,15 @@ contest collection can still see the old flash.
 Run `node scripts/ad-request-check.mjs [origin]`.
 
 **This cannot be verified locally.** `adsEnabled` is hard-`false` when `isDev`
-([`AdsProvider.tsx:125`](../src/components/Ads/AdsProvider.tsx#L125)), so a dev server never
+(the `adsEnabled` expression in [`AdsProvider.tsx`](../src/components/Ads/AdsProvider.tsx)), so a dev server never
 requests ads at all and would pass the gated check for the wrong reason. Point the script at
 a preview or production deploy.
 
 Pass criteria, logged out:
 
 - gated (R+) URL: `gampad/ads` count **0**, prebid/SSP calls **0**, defined GPT slots `[]`
-- control URL: unchanged — 1 request, `side_1` + `side_2` + `adhesive` still defined
+- control URL: ads served — at least one gampad/ads request and at least one defined GPT slot (the
+  slot names are Sparteo's, not ours)
 - **a PG13 URL, logged out: ads still serve.** This is the case most likely to regress
   silently, since over-blocking looks like "working" on the gated check alone.
 
@@ -155,16 +155,16 @@ Pass criteria, logged out:
 
 Each declares `gating` in its resolver; `<Gated>` is unchanged apart from the `useAdGate` call.
 
-| Surface | `<Gated>` call site | `gating` declared in |
-| --- | --- | --- |
-| Models | [`models/[id]/[[...slug]].tsx:824`](../src/pages/models/[id]/[[...slug]].tsx#L824) | same file |
-| Images | [`ImageDetail2.tsx:319`](../src/components/Image/DetailV2/ImageDetail2.tsx#L319) | `images/[imageId].tsx` |
-| Posts | [`PostDetail.tsx:169`](../src/components/Post/Detail/PostDetail.tsx#L169) | `posts/[postId]/[[...postSlug]].tsx` |
-| Articles | [`articles/[id]/[[...slug]].tsx:315`](../src/pages/articles/[id]/[[...slug]].tsx#L315) | same file |
-| Bounties | [`bounties/[id]/[[...slug]].tsx:202`](../src/pages/bounties/[id]/[[...slug]].tsx#L202) | same file |
-| Challenges | [`challenges/[id]/[[...slug]].tsx:473`](../src/pages/challenges/[id]/[[...slug]].tsx#L473) | same file |
-| 3D models | [`3d-models/[id]/[[...slug]].tsx:345`](../src/pages/3d-models/[id]/[[...slug]].tsx#L345) | same file |
-| Collections | [`Collection.tsx:557`](../src/components/Collections/Collection.tsx#L557) | `collections/[collectionId]/index.tsx` |
+| Surface     | `<Gated>` call site                                                                        | `gating` declared in                   |
+| ----------- | ------------------------------------------------------------------------------------------ | -------------------------------------- |
+| Models      | [`models/[id]/[[...slug]].tsx:824`](../src/pages/models/[id]/[[...slug]].tsx#L824)         | same file                              |
+| Images      | [`ImageDetail2.tsx:319`](../src/components/Image/DetailV2/ImageDetail2.tsx#L319)           | `images/[imageId].tsx`                 |
+| Posts       | [`PostDetail.tsx:169`](../src/components/Post/Detail/PostDetail.tsx#L169)                  | `posts/[postId]/[[...postSlug]].tsx`   |
+| Articles    | [`articles/[id]/[[...slug]].tsx:315`](../src/pages/articles/[id]/[[...slug]].tsx#L315)     | same file                              |
+| Bounties    | [`bounties/[id]/[[...slug]].tsx:202`](../src/pages/bounties/[id]/[[...slug]].tsx#L202)     | same file                              |
+| Challenges  | [`challenges/[id]/[[...slug]].tsx:473`](../src/pages/challenges/[id]/[[...slug]].tsx#L473) | same file                              |
+| 3D models   | [`3d-models/[id]/[[...slug]].tsx:345`](../src/pages/3d-models/[id]/[[...slug]].tsx#L345)   | same file                              |
+| Collections | [`Collection.tsx:557`](../src/components/Collections/Collection.tsx#L557)                  | `collections/[collectionId]/index.tsx` |
 
 The failure mode to watch is a `gating` declaration drifting from its `<Gated>` props. 3D
 models gained `useSSG: true` plus a `model3d.getById` fetch — it previously SSR'd a loader
@@ -176,7 +176,7 @@ with no `<Gated>` mounted, shipping an ad slot every time.
 
 **@ai:\* Should the gate become a real HTTP redirect instead of a 200 card?**
 Everything above treats the `200 OK` + render-swap as fixed. If gated `.com` URLs returned
-`301`/`308` to `.red`, the ad problem disappears as a side effect *and* the URLs leave GAM's
+`301`/`308` to `.red`, the ad problem disappears as a side effect _and_ the URLs leave GAM's
 and Google's inventory entirely — which is the direct answer to the provider's point that
 these URLs "still live on the .com domain."
 
@@ -192,11 +192,11 @@ only thing that gets these URLs out of Google's index as well as GAM's inventory
 Workstream 1 only helps pages the gate already catches. Most of the provider's examples are
 **not** gated — they are rated SFW by our rules and still got flagged:
 
-| Flagged URL | Why it tripped |
-| --- | --- |
-| `/models/1166008/undressing-clothes-over-head` | title only — provider notes the image "might appear normal" |
-| `/models/452459/krea2-gpt-grand-pussy-truth-or-mist2` | slug, plus description behind "Show more" |
-| `/models/2107271/frontbend` | image classifier read the subject as a minor |
+| Flagged URL                                           | Why it tripped                                              |
+| ----------------------------------------------------- | ----------------------------------------------------------- |
+| `/models/1166008/undressing-clothes-over-head`        | title only — provider notes the image "might appear normal" |
+| `/models/452459/krea2-gpt-grand-pussy-truth-or-mist2` | slug, plus description behind "Show more"                   |
+| `/models/2107271/frontbend`                           | image classifier read the subject as a minor                |
 
 The lesson: **our NSFW rating and GAM ad-safety are different thresholds.** A model can be
 correctly rated SFW for Civitai and still be unmonetizable. We currently have no
@@ -204,7 +204,7 @@ representation of the second thing.
 
 ### What already exists
 
-[`entity-moderation.ts:201-204`](../src/server/jobs/entity-moderation.ts#L201-L204) already
+[`entity-moderation.ts:131-134`](../src/server/jobs/entity-moderation.ts#L131-L134) already
 queues and scans `Model.name` and `Model.description` through
 [`text-moderation.service.ts`](../src/server/services/text-moderation.service.ts), with
 policies managed via the XGuard scanner services. This is a tuning and coverage problem, not
@@ -224,7 +224,7 @@ a greenfield build — resist writing a parallel scanner.
 #### Close coverage gaps
 
 - [ ] `ModelVersion.name` is unscanned — there's a `// TODO possibly add modelVersion` at
-      [`entity-moderation.ts:180`](../src/server/jobs/entity-moderation.ts#L180). Version
+      [`entity-moderation.ts:110`](../src/server/jobs/entity-moderation.ts#L110). Version
       names render on the page and reach the `<title>`
 - [ ] Tags and trigger words — both render on the page, neither is in the queue config
 - [ ] Description behind "Show more" — confirm we scan the full field, not a truncated
@@ -262,17 +262,11 @@ a greenfield build — resist writing a parallel scanner.
 - [ ] Is there an appeal path for creators whose model gets demonetized? Relevant if any
       creator revenue is tied to page monetization
 
-## Deferred: blocking the loader entirely
+## Loader on gated pages
 
-Suppressing the slot stops the ad request, but Snigel still registers a **pageview** for the
-gated URL (loader + adengine still boot). That doesn't create GAM policy exposure, but it does
-dilute our pageview-to-request ratio in Snigel's reporting — plausibly part of why the
-provider sees "pages delivering no ads."
-
-The `adsGated` prop already tells `_app` before render, so the loader could be withheld by
-moving that term onto the local `adsEnabled`. Deliberately not done — it would cost the CMP
-handshake on any session that starts at a gated URL (see "Where it applies"). Revisit only if
-the provider says the pageview-to-request ratio matters.
+With Snigel, the loader booted on gated pages and registered a pageview with no ad request,
+diluting the provider's pageview-to-request ratio. The Sparteo tag never loads on a gated page
+(Google's consent tag, a separate script, still does), and a gated page reached by client-side navigation after the tag loaded reloads without it, once per visit.
 
 ## Out of scope (tracked separately)
 

@@ -8,12 +8,12 @@ import {
   Container,
   Group,
   Loader,
-  Menu,
   Modal,
   Stack,
   Text,
   Title,
 } from '@mantine/core';
+import { Menu } from '~/components/MantineOverlays';
 import { useDisclosure } from '@mantine/hooks';
 import { IconCalendarEvent, IconDots, IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
 import dayjs from '~/shared/utils/dayjs';
@@ -22,27 +22,25 @@ import * as z from 'zod';
 import { BackButton } from '~/components/BackButton/BackButton';
 import { challengeEventTitleColors } from '~/server/schema/challenge.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { Meta } from '~/components/Meta/Meta';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  Form,
-  InputDateTimePicker,
-  InputSelect,
-  InputNumber,
-  InputSimpleImageUpload,
-  InputSwitch,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { formatDate, fromDisplayUTC, toDisplayUTC } from '~/utils/date-helpers';
 import { showSuccessNotification, showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import { MatureRestrictedBadge } from '~/components/Image/MatureRestrictedBadge/MatureRestrictedBadge';
 
 const titleColorSwatches: Record<string, string> = {
   blue: '#60a5fa',
@@ -79,7 +77,7 @@ const eventFormSchema = z.object({
   active: z.boolean().default(false),
   winnerCooldownDays: z.number().int().min(0).max(365).nullable().optional(),
   coverImage: z
-    .object({ id: z.number().optional(), url: z.string() })
+    .object({ id: z.number().optional(), url: z.string(), restricted: z.boolean().optional() })
     .passthrough()
     .nullable()
     .optional(),
@@ -94,7 +92,7 @@ type ChallengeEventItem = {
   endDate: Date;
   active: boolean;
   winnerCooldownDays: number | null;
-  coverImage: { id?: number; url: string } | null;
+  coverImage: { id?: number; url: string; restricted?: boolean } | null;
   _count: { challenges: number };
 };
 
@@ -126,6 +124,7 @@ function EventFormModal({
       coverImage: event?.coverImage ?? null,
     },
   });
+  const coverImageWatch = form.watch('coverImage');
 
   const upsertMutation = trpc.challenge.upsertEvent.useMutation({
     onSuccess: () => {
@@ -228,6 +227,7 @@ function EventFormModal({
             description="Wide banner shown on the challenges page. Suggested 1600x600."
             withNsfwLevel={false}
           />
+          <MatureRestrictedBadge restricted={coverImageWatch?.restricted} />
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel
@@ -269,19 +269,16 @@ export default function ModeratorChallengeEventsPage() {
   };
 
   const handleDelete = (eventId: number) => {
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Delete Event',
-        message: (
-          <Text>
-            Are you sure? Challenges assigned to this event will be unlinked but not deleted.
-          </Text>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'Delete' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => deleteMutation.mutateAsync({ id: eventId }),
-      },
+    openConfirm({
+      title: 'Delete Event',
+      message: (
+        <Text>
+          Are you sure? Challenges assigned to this event will be unlinked but not deleted.
+        </Text>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Delete' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => deleteMutation.mutateAsync({ id: eventId }),
     });
   };
 

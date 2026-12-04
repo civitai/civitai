@@ -23,10 +23,12 @@ const queryFor = async (type: string) => {
     lastSentDate: new Date('2026-01-01'),
     clickhouse: undefined,
   });
-  return typeof q === 'string' ? q : undefined;
+  // Collapsed so DERIVES_RECIPIENTS' literal spaces and `LEFT ` lookbehinds survive a line break.
+  return typeof q === 'string' ? q.replace(/\s+/g, ' ') : undefined;
 };
 
-const OPT_OUT_CLAUSE = 'NOT EXISTS (SELECT 1 FROM "UserNotificationSettings"';
+/** Whitespace-tolerant: a literal substring would assert SQL layout, not polarity. */
+const OPT_OUT_CLAUSE = /NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+"UserNotificationSettings"/;
 
 /** Types that render a toggle and ignore it. Pinned empty — see the guard below. */
 const KNOWN_INERT: string[] = [];
@@ -38,7 +40,9 @@ describe('notification settings polarity', () => {
     for (const [type, def] of Object.entries(notificationProcessors)) {
       const query = await queryFor(type);
 
-      if (def.optIn) {
+      if (def.externalProducer) {
+        expect(query, `${type} is externalProducer, so it must not have a query`).toBeUndefined();
+      } else if (def.optIn) {
         // An opt-in type MUST have a query that derives recipients from the table. Without one, the
         // row still means opted-out server-side (or, on the event path, gets the subscriber dropped
         // by create.ts) while the UI renders it as subscribed — a perfect inversion. Asserted
@@ -48,11 +52,11 @@ describe('notification settings polarity', () => {
         expect(query, `${type} is optIn, so it must derive recipients by joining`).toMatch(
           DERIVES_RECIPIENTS
         );
-        expect(query, `${type} is optIn, so a row must not also mean opted-out`).not.toContain(
+        expect(query, `${type} is optIn, so a row must not also mean opted-out`).not.toMatch(
           OPT_OUT_CLAUSE
         );
       } else if (query?.includes('"UserNotificationSettings"')) {
-        expect(query, `${type} is not optIn, so it must gate on NOT EXISTS`).toContain(
+        expect(query, `${type} is not optIn, so it must gate on NOT EXISTS`).toMatch(
           OPT_OUT_CLAUSE
         );
         // ...and must not ALSO derive recipients from the table, which would make a row mean both.
@@ -80,7 +84,7 @@ describe('notification settings polarity', () => {
       const query = await queryFor(type);
       // No query means the event path, where create.ts applies the filter.
       if (!query) continue;
-      if (!query.includes(OPT_OUT_CLAUSE)) inert.push(type);
+      if (!OPT_OUT_CLAUSE.test(query)) inert.push(type);
     }
 
     // Joined rather than compared as an array: vitest truncates a long array in
@@ -110,7 +114,7 @@ describe('notification settings polarity', () => {
     // — the shape it must reject, which is what the real defect looked like.
     const clauseless = `SELECT 'x' "key", u.id "userId" FROM "User" u`;
 
-    expect(clauseless.includes(OPT_OUT_CLAUSE)).toBe(false);
+    expect(OPT_OUT_CLAUSE.test(clauseless)).toBe(false);
   });
 
   it('actually reaches the async processors', async () => {
@@ -152,7 +156,7 @@ describe('notification settings polarity', () => {
       'new-3d-model-comment-nested',
     ]) {
       expect(notificationProcessors[type].optIn).toBeFalsy();
-      expect(await queryFor(type)).toContain(OPT_OUT_CLAUSE);
+      expect(await queryFor(type)).toMatch(OPT_OUT_CLAUSE);
     }
   });
 
@@ -176,37 +180,13 @@ describe('notification settings polarity', () => {
     expect(toggle).toMatch(/mutate\(\{\s*toggle:\s*!isEnabled/);
   });
 
-  it('the auto-space pointer asks for the state it is NOT in, too', () => {
-    // A THIRD caller of updateUserSettings, and the first to bypass the shared hook. It has to:
-    // the hook lives in the module that pulls all 36 notification processors, and this component
-    // is statically reachable from a public route, so importing it put 43 KB gzipped into that
-    // page's chunk. Bypassing the hook means bypassing the guard above, so the same property is
-    // pinned here.
-    //
-    // Passing `subscribedToAuto` straight through is a click that does nothing in either
-    // direction -- the exact bug the /shop bell shipped.
-    //
-    // Asserted here AND behaviourally in PlacementSpaceSection.freeSlots.browser.test.tsx, which is
-    // the stronger of the two. The duplication is deliberate: the browser project runs in no CI job,
-    // so the behavioural one protects nobody who is not running it locally. Drop this textual pin if
-    // that ever changes. The cost of keeping it is that renaming `subscribedToAuto` reddens a test in
-    // this file, which the rename is not looking at -- the failure message names the file to fix.
-    const section = readFileSync('src/components/Account/PlacementSpaceSection.tsx', 'utf8');
-    // Anchored on the CALL, exactly like the /shop bell's assertion four tests down. Without
-    // `mutate({` the positive is satisfied by the string appearing anywhere -- including in the
-    // four-line comment above that call, which explains this very polarity -- and the negative
-    // reddens when someone rewords that comment. Both failures are one documentation edit away.
-    expect(section).toMatch(/mutate\(\{\s*toggle:\s*!subscribedToAuto/);
-    expect(section).not.toMatch(/mutate\(\{\s*toggle:\s*subscribedToAuto/);
-  });
-
   it('the two callers that CAN share one optimistic update do', () => {
     // They used to hand-roll it separately; updating one left the /shop bell writing correctly to
     // the server while its own cache patch no-opped, so the control looked inert in both directions.
     //
-    // Two, not all three: `PlacementSpaceSection` is deliberately outside this list for the bundle
-    // reason above, and writes no optimistic state at all -- it invalidates, which cannot silently
-    // no-op the way an inverted cache patch can. Its polarity is pinned by the test above instead.
+    // Two, not all three: `PlacementSpaceSection` bypasses the hook (importing it pulls every
+    // notification processor into a public page's bundle) and writes no optimistic state -- it
+    // invalidates. Its polarity is pinned in PlacementSpaceSection.freeSlots.browser.test.tsx.
     for (const path of [
       'src/components/Account/NotificationsCard.tsx',
       'src/components/Notifications/NotificationToggle.tsx',

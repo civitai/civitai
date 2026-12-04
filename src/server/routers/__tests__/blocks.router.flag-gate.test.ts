@@ -81,6 +81,8 @@ vi.mock('~/server/services/block-registry.service', () => ({
     toggleEnabled: vi.fn(),
     uninstallFromModel: vi.fn(),
     resolveBlockInstance: vi.fn(),
+    // A non-null answer, so a gate that lets the call through is visible in the result.
+    getEffectiveCheckpoint: vi.fn(async () => 'ckpt_reached_registry'),
   },
 }));
 // rateLimit pulls in redis + heavy deps; the gate under test is the flag
@@ -113,13 +115,16 @@ function fakeCtx(user: unknown) {
     user,
     apiKeyId: null,
     tokenScope: TokenScope.Full,
-    req: { headers: {} } as never,
+    req: { headers: { host: 'example.test' } } as never,
     res: { setHeader: () => undefined } as never,
     cache: { edgeTTL: 0 },
-    // ctx.features.appBlocks mirrors the client gate. For the listForModel
-    // happy path we set it true for the mod so the registry is reached; the
-    // middleware gate is the unit under test.
-    features: { appBlocks: !!(user as { isModerator?: boolean })?.isModerator } as never,
+    // ctx.features mirrors the client gate. For the listForModel happy path we
+    // set both model-slot flags (`appBlocks` and `appBlocksModelSlots`) true for
+    // the mod so the registry is reached; the middleware gate is the unit under test.
+    features: {
+      appBlocks: !!(user as { isModerator?: boolean })?.isModerator,
+      appBlocksModelSlots: !!(user as { isModerator?: boolean })?.isModerator,
+    } as never,
     track: undefined,
   };
 }
@@ -150,6 +155,18 @@ describe('enforceAppBlocksFlag — query (listForModel)', () => {
     expect(mockIsAppBlocksEnabled).toHaveBeenCalledWith({ user: modUser });
   });
 
+  it("🔴 threads the viewer's OWN browsing level so R/X blocks follow it", async () => {
+    // PG|R|X = 13: equal to no browsing-level constant, so a hardcoded flag cannot pass.
+    const viewer = { ...modUser, showNsfw: true, browsingLevel: 13 };
+    const ctx = fakeCtx(viewer);
+    const caller = blocksRouter.createCaller({
+      ...ctx,
+      features: { ...(ctx.features as object), canViewNsfw: true },
+    } as never);
+    await caller.listForModel(listInput);
+    expect(mockListForModel.mock.calls[0][0]).toMatchObject({ viewerBrowsingLevel: 13 });
+  });
+
   it('non-moderator: gate disables → [] (no-widening), registry NOT consulted', async () => {
     const caller = blocksRouter.createCaller(fakeCtx(normalUser) as never);
     const result = await caller.listForModel(listInput);
@@ -167,7 +184,69 @@ describe('enforceAppBlocksFlag — query (listForModel)', () => {
   });
 });
 
-describe('listAvailable — anon-capable read path, dark behind the flag gate (F-E E1)', () => {
+/**
+ * 🔴 THE MODEL-PAGE SLOT HAS ITS OWN FLAG. `app-blocks-enabled` is to widen to every signed-in
+ * user while the model-page slot stays with its cohort, so `appBlocks` (and the middleware's
+ * `isAppBlocksEnabled`) passing must NOT be enough: without `appBlocksModelSlots` the slot's
+ * procedures answer empty and never reach the registry. The viewer here passes every OTHER
+ * gate (moderator, flag middleware on, `appBlocks` on), so the new flag is the only thing that
+ * can refuse.
+ */
+describe('🔴 the model-slot flag (appBlocksModelSlots) gates listForModel + getEffectiveCheckpoint', () => {
+  const ctxWith = (appBlocksModelSlots: boolean | undefined) => ({
+    ...fakeCtx(modUser),
+    features: { appBlocks: true, appBlocksModelSlots } as never,
+  });
+
+  it.each([false, undefined])(
+    'appBlocks on, appBlocksModelSlots %s: listForModel → [], registry NOT consulted',
+    async (flag) => {
+      const caller = blocksRouter.createCaller(ctxWith(flag) as never);
+      const result = await caller.listForModel(listInput);
+      expect(result).toEqual([]);
+      expect(mockListForModel).not.toHaveBeenCalled();
+      // The middleware DID pass, so the refusal is the new flag, not the kill switch.
+      expect(mockIsAppBlocksEnabled).toHaveBeenCalledWith({ user: modUser });
+    }
+  );
+
+  it('appBlocks on, appBlocksModelSlots on: listForModel reaches the registry', async () => {
+    const caller = blocksRouter.createCaller(ctxWith(true) as never);
+    expect(await caller.listForModel(listInput)).toEqual([{ id: 'blk_1' }]);
+    expect(mockListForModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('appBlocksModelSlots on WITHOUT appBlocks: [] (app-blocks-enabled stays the kill switch)', async () => {
+    const caller = blocksRouter.createCaller({
+      ...fakeCtx(modUser),
+      features: { appBlocks: false, appBlocksModelSlots: true },
+    } as never);
+    expect(await caller.listForModel(listInput)).toEqual([]);
+    expect(mockListForModel).not.toHaveBeenCalled();
+  });
+
+  it('getEffectiveCheckpoint: null checkpoint without appBlocksModelSlots', async () => {
+    const caller = blocksRouter.createCaller(ctxWith(false) as never);
+    const result = await caller.getEffectiveCheckpoint({
+      blockInstanceId: 'bki_1',
+      modelId: 7,
+      slotId: 'model.sidebar_top',
+    });
+    expect(result).toEqual({ checkpoint: null });
+  });
+
+  it('getEffectiveCheckpoint: reaches the registry WITH appBlocksModelSlots (positive control)', async () => {
+    const caller = blocksRouter.createCaller(ctxWith(true) as never);
+    const result = await caller.getEffectiveCheckpoint({
+      blockInstanceId: 'bki_1',
+      modelId: 7,
+      slotId: 'model.sidebar_top',
+    });
+    expect(result).toEqual({ checkpoint: 'ckpt_reached_registry' });
+  });
+});
+
+describe('listAvailable — legacy read: flag gate, then moderator-only (F-E E1)', () => {
   it('anonymous WITHOUT the flag: gate disables → empty (dark today), registry NOT consulted', async () => {
     // Real anon today: the mod-segmented flag can never match without a mod
     // context, so the middleware sets _appBlocksDisabled → empty. This is the
@@ -187,16 +266,36 @@ describe('listAvailable — anon-capable read path, dark behind the flag gate (F
     expect(mockListAvailable).not.toHaveBeenCalled();
   });
 
-  it('anonymous WITH the flag granted (the dark path, lit): registry IS consulted', async () => {
-    // Simulate the post-launch segment widen: the flag resolves ON even with no
-    // user. The procedure must then serve the anon caller (no session) — proving
-    // it is anon-CAPABLE, not just mod-only. listAvailable is publicProcedure;
-    // there is NO secondary isModerator gate left to block this.
+  // 🔴 MODERATOR-ONLY, INDEPENDENT OF THE FLAG. The service SQL reads `app_blocks` with no
+  // join to `app_listings`, so it never applies per-listing visibility. Once
+  // civitai/flipt-state#263 widens `app-blocks-enabled` to every user, a flag-only gate would
+  // let any caller enumerate testers-only and private apps. Nothing in the product calls
+  // this procedure for a non-moderator any more (the store reads `appListings.listAvailable`),
+  // so it is closed to everyone but moderators rather than taught visibility.
+  const LEAKY_ROWS = {
+    items: [
+      { id: 'ab_testers', visibility: 'testers' },
+      { id: 'ab_private', visibility: 'private' },
+    ],
+    nextCursor: undefined,
+  };
+
+  it('🔴 anonymous WITH the flag on for everyone (post-#263): empty, registry NOT consulted', async () => {
     mockIsAppBlocksEnabled.mockResolvedValue(true);
+    mockListAvailable.mockResolvedValue(LEAKY_ROWS);
     const caller = blocksRouter.createCaller(fakeCtx(undefined) as never);
     const result = await caller.listAvailable({ limit: 20 });
-    expect(result).toEqual({ items: [{ id: 'ab_1' }], nextCursor: undefined });
-    expect(mockListAvailable).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ items: [], nextCursor: undefined });
+    expect(mockListAvailable).not.toHaveBeenCalled();
+  });
+
+  it('🔴 non-mod WITH the flag on for everyone (post-#263): empty, registry NOT consulted', async () => {
+    mockIsAppBlocksEnabled.mockResolvedValue(true);
+    mockListAvailable.mockResolvedValue(LEAKY_ROWS);
+    const caller = blocksRouter.createCaller(fakeCtx(normalUser) as never);
+    const result = await caller.listAvailable({ limit: 20 });
+    expect(result).toEqual({ items: [], nextCursor: undefined });
+    expect(mockListAvailable).not.toHaveBeenCalled();
   });
 
   it('moderator: gate passes, registry IS consulted (mods-only is the live state)', async () => {

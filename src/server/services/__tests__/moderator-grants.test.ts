@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -21,11 +23,30 @@ vi.mock('~/server/db/kyselyDb', () => {
   return { kyselyWrite: { selectFrom: () => query } };
 });
 
-import { hasModeratorGrant } from '~/server/services/moderator-grants';
+import { hasModeratorGrant, hasModeratorPageAccess } from '~/server/services/moderator-grants';
 
 beforeEach(() => {
   vi.clearAllMocks();
   row.value = undefined;
+});
+
+// The page grant `/admin` writes is the row keyed by the page's own path (`allows` in access.ts).
+describe('hasModeratorPageAccess', () => {
+  it('allows a role on the page row, reading the row for that path', async () => {
+    row.value = { roles: ['moderator:reports'] };
+    expect(await hasModeratorPageAccess({ roles: ['moderator:reports'] }, '/reports')).toBe(true);
+    expect(where).toHaveBeenCalledWith('app', '=', 'moderator');
+    expect(where).toHaveBeenCalledWith('path', '=', '/reports');
+  });
+
+  it('refuses a role not on the row, and everyone but admin with no row', async () => {
+    row.value = { roles: ['moderator:reports'] };
+    expect(await hasModeratorPageAccess({ roles: ['moderator:triage'] }, '/reports')).toBe(false);
+    row.value = undefined;
+    expect(await hasModeratorPageAccess({ roles: ['moderator:reports'] }, '/reports')).toBe(false);
+    expect(await hasModeratorPageAccess({ roles: ['moderator:admin'] }, '/reports')).toBe(true);
+    expect(await hasModeratorPageAccess({}, '/reports')).toBe(false);
+  });
 });
 
 describe('hasModeratorGrant', () => {
@@ -63,5 +84,22 @@ describe('hasModeratorGrant', () => {
   it('refuses a user with no roles', async () => {
     row.value = { roles: ['moderator:gdpr'] };
     expect(await hasModeratorGrant({}, 'user.deleteAccount')).toBe(false);
+  });
+});
+
+describe('ModeratorGrantId', () => {
+  // /admin can only grant ids the moderator app declares; an undeclared one opens to admins only.
+  it('every id is declared in the moderator app', () => {
+    const root = path.resolve(__dirname, '../../../..');
+    const grants = readFileSync(path.join(root, 'src/server/services/moderator-grants.ts'), 'utf8');
+    const union = grants.match(/export type ModeratorGrantId =([^;]+);/)?.[1] ?? '';
+    const ids = [...union.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const declared = readFileSync(path.join(root, 'apps/moderator/src/lib/permissions.ts'), 'utf8')
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('//'))
+      .join('\n');
+
+    expect(ids.length).toBeGreaterThan(4);
+    expect(ids.filter((id) => !declared.includes(`id: '${id}'`))).toEqual([]);
   });
 });

@@ -7,10 +7,11 @@ import {
   getLiveNow,
 } from '~/server/services/system-cache';
 import { edgeCacheIt } from '~/server/middleware.trpc';
-import { CacheTTL } from '~/server/common/constants';
+import { CacheTTL, KEY_VALUE_KEYS } from '~/server/common/constants';
 import { dbKV } from '~/server/db/db-helpers';
 import { getClientBenignLists } from '~/server/services/blocklist.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { parseUserMenuDefaultPins } from '~/shared/constants/user-menu.constants';
 
 /**
  * `KeyValue` is a general-purpose store: alongside job cursors it holds OAuth codes, scoring
@@ -40,10 +41,11 @@ export const systemRouter = router({
   // client-side against Meili and have no server hop to strip on.
   getBenignPhrases: publicProcedure
     .meta({ requiredScope: TokenScope.Full })
-    .use(edgeCacheIt({ ttl: CacheTTL.hour }))
+    // Short, because it also bounds how long a moderator edit or a flag-off takes to reach users.
+    .use(edgeCacheIt({ ttl: CacheTTL.md }))
     .query(async ({ ctx }) => {
       const lists = await getClientBenignLists();
-      // A fail-open result is a 200 the edge would otherwise hold for an hour, pinning empty
+      // A fail-open result is a 200 the edge would otherwise hold for its TTL, pinning empty
       // whitelists site-wide off one transient error.
       //
       // `ctx.cache.skip = true` would now also work from here — `edgeCacheIt` re-reads it
@@ -62,6 +64,13 @@ export const systemRouter = router({
       }
       return lists;
     }),
+  // Edited by hand in SQL, so a change shows once this edge TTL runs out; there is no purge.
+  getUserMenuDefaultPins: publicProcedure
+    .meta({ requiredScope: TokenScope.Full })
+    .use(edgeCacheIt({ ttl: CacheTTL.sm }))
+    .query(async () =>
+      parseUserMenuDefaultPins(await dbKV.get(KEY_VALUE_KEYS.USER_MENU_DEFAULT_PINS))
+    ),
   getDbKV: publicProcedure
     .meta({ requiredScope: TokenScope.Full })
     .input(z.object({ key: z.enum(PUBLIC_DB_KV_KEYS) }))

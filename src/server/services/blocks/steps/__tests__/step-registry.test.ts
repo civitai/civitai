@@ -32,6 +32,8 @@ import {
   type StepModerationPosture,
 } from '~/server/services/blocks/steps';
 import type { OrchestratorBlobLike } from '~/server/services/blocks/steps/output';
+import { isPlatformInternalStepType } from '~/server/services/blocks/steps/orchestrator-denylist';
+import { findStepPositionProblem } from '~/server/services/blocks/app-step-positions';
 
 /**
  * Coverage for the App Blocks step-type registry (RFC #3515 migration step 1).
@@ -188,6 +190,40 @@ describe('block step registry — the shipped population', () => {
     for (const [id, step] of listRegisteredSteps()) {
       expect(() => assertStepInvariants(id, step)).not.toThrow();
     }
+  });
+
+  // The position rule the router applies at request time, held at CI for every entry's canonical
+  // build: an entry that places a url or reference outside a media input fails here first.
+  const canonicalPositionProblem = (step: {
+    variants: readonly string[];
+    canonicalParamsFor(variant: string): unknown;
+    buildStep(params: never): { $type: string; input: unknown };
+  }) => {
+    for (const variant of step.variants) {
+      const built = step.buildStep(step.canonicalParamsFor(variant) as never);
+      const problem = findStepPositionProblem(built.input, 1, undefined, built.$type);
+      if (problem) return problem;
+    }
+    return null;
+  };
+
+  it("every registered entry's canonical build passes the step position rule", () => {
+    for (const [id, step] of listRegisteredSteps()) {
+      expect(canonicalPositionProblem(step), `step '${id}'`).toBeNull();
+    }
+  });
+
+  it('CONTROL: an entry whose canonical build puts a url outside a media input is caught', () => {
+    const entry = (key: string) => ({
+      variants: ['default'],
+      canonicalParamsFor: () => ({}),
+      buildStep: () => ({ $type: 'fixtureType', input: { [key]: 'https://files.example/a' } }),
+    });
+    expect(canonicalPositionProblem(entry('weightsUrl'))).toMatchObject({
+      form: 'url',
+      key: 'weightsUrl',
+    });
+    expect(canonicalPositionProblem(entry('image'))).toBeNull();
   });
 
   it("every registered entry's paramSchema is .strict() — an unknown param is REJECTED", () => {
@@ -885,13 +921,17 @@ describe('block step registry — load-time invariants (each guard, mutation-pro
     // is only safe because of this guard — otherwise a registered entry could
     // silently take over textToImage extraction.
     for (const nativeType of NATIVELY_EXTRACTED_STEP_TYPES) {
+      // `textToImage` is natively extracted AND denylisted (retired), and the denylist runs
+      // first — still refused, for the other reason.
       expect(() =>
         assertStepInvariants(
           'fixture-step',
           makeFixtureStep({ orchestratorType: nativeType } as Partial<AnyBlockStep>)
         )
       ).toThrow(
-        /is natively extracted by workflow\.service — a registered step must not shadow it/
+        isPlatformInternalStepType(nativeType)
+          ? /is platform-internal and cannot be submitted by an app block/
+          : /is natively extracted by workflow\.service — a registered step must not shadow it/
       );
     }
   });
@@ -1668,7 +1708,7 @@ describe('block step registry — posture ↔ orchestratorType agreement (clause
     // silently covering no type at all. The generated client is the
     // authoritative enumeration; this is the only thing that can catch it.
     const generated = readFileSync(
-      require.resolve('@civitai/client/dist/generated/types.gen.d.ts'),
+      require.resolve('@civitai/orchestration-client/dist/generated/types.gen.d.ts'),
       'utf8'
     );
     const declared = new Set(
@@ -1794,20 +1834,5 @@ describe('block step registry — declared $type vs built $type (clause 7a)', ()
 
   it('NEGATIVE CONTROL: an agreeing entry passes', () => {
     expect(() => assertStepInvariants('fixture-step', makeFixtureStep())).not.toThrow();
-  });
-
-  // 🔴 REDUNDANT WITH THE LOAD-TIME GATE, labelled rather than left to look
-  // like independent coverage: `assertStepInvariants` runs at module import, so
-  // an entry violating 7a crashes the import before this test can collect. It
-  // documents the invariant; it cannot independently fail.
-  it('every SHIPPED entry agrees, on every variant (redundant with load-time gate)', () => {
-    for (const [id, step] of listRegisteredSteps()) {
-      for (const variant of step.variants) {
-        const params = step.paramSchema.parse(step.canonicalParamsFor(variant));
-        expect(step.buildStep(params).$type, `${id} variant '${variant}'`).toBe(
-          step.orchestratorType
-        );
-      }
-    }
   });
 });

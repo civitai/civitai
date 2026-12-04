@@ -1,6 +1,9 @@
 CREATE OR REPLACE FUNCTION update_version_availability()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.availability IS NOT DISTINCT FROM OLD.availability THEN
+        RETURN NEW;
+    END IF;
     IF NEW.availability = 'Private'::"Availability" THEN
         UPDATE "ModelVersion" SET availability = 'Private'::"Availability" WHERE "modelId" = NEW.id;
     ELSIF NEW.availability = 'Public'::"Availability" THEN

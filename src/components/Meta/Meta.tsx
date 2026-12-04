@@ -4,6 +4,8 @@ import Head from 'next/head';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { resolveMetaHref } from '~/components/Meta/canonical';
+import { ogImageUrl } from '~/components/Meta/og-image-url';
+import { useCurrentDomainHref } from '~/hooks/useCurrentDomainHref';
 import { useAppContext } from '~/providers/AppProvider';
 import { useBrowserRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { create } from 'zustand';
@@ -48,16 +50,25 @@ function useMetaLevel() {
 type MetaBaseProps<TImage> = {
   title?: string;
   description?: string;
+  /** What link previews read (og:/twitter: tags) when it differs from what the page shows. */
+  linkPreview?: { title?: string; description?: string };
   schema?: object;
   /** Emitted as its own JSON-LD block, so `Gated`'s paywall augmentation of
    *  `schema` can't reach in and attach entity properties to the crumb list. */
   breadcrumb?: object;
   images?: TImage | TImage[] | null;
-  imageUrl?: string;
   ogEndpoint?: string;
+  /** Serve the og card from the host being viewed: for cards that /api/og draws by host. */
+  ogOnViewedHost?: boolean;
   keywords?: string | string[];
   ogType?: 'website' | 'article' | 'profile' | 'video.other';
-};
+} & MetaImageUrlProps;
+
+// og:image and twitter:image are read by crawlers and link unfurlers that never see the page's
+// rating gate, so a raw image URL carries its rating and is emitted only when safe-rated.
+type MetaImageUrlProps =
+  | { imageUrl?: never; imageNsfwLevel?: never }
+  | { imageUrl: string; imageNsfwLevel: number };
 
 export type MetaProps<TImage> = MetaBaseProps<TImage> &
   (
@@ -68,6 +79,7 @@ export type MetaProps<TImage> = MetaBaseProps<TImage> &
 export function Meta<TImage extends { nsfwLevel: number; url: string; type?: MediaType }>({
   title,
   description,
+  linkPreview,
   schema,
   breadcrumb,
   deIndex,
@@ -75,18 +87,29 @@ export function Meta<TImage extends { nsfwLevel: number; url: string; type?: Med
   alternate,
   images,
   imageUrl,
+  imageNsfwLevel,
   ogEndpoint,
+  ogOnViewedHost,
   keywords,
   ogType = 'website',
 }: MetaProps<TImage>) {
+  const toViewedHost = useCurrentDomainHref();
+  const previewTitle = linkPreview?.title ?? title;
+  const previewDescription = linkPreview?.description ?? description;
   const _images = images ? ([] as TImage[]).concat(images) : undefined;
   const _image = _images?.find((image) => getIsSafeBrowsingLevel(image.nsfwLevel));
   const _imageProps =
     _image?.type === 'video' ? { anim: false, transcode: true, optimized: true } : {};
   const _fallbackImageUrl = _image
     ? getEdgeUrl(_image.url, { width: 1200, ..._imageProps })
-    : imageUrl;
-  const _ogImageUrl = ogEndpoint ? `${env.NEXT_PUBLIC_BASE_URL}${ogEndpoint}` : _fallbackImageUrl;
+    : Number.isInteger(imageNsfwLevel) && getIsSafeBrowsingLevel(imageNsfwLevel as number)
+    ? imageUrl
+    : undefined;
+  const _ogImageUrl = ogEndpoint
+    ? ogOnViewedHost
+      ? toViewedHost(ogImageUrl(ogEndpoint))
+      : ogImageUrl(ogEndpoint)
+    : _fallbackImageUrl;
   const { query } = useBrowserRouter();
   const hasDialogParam = !!(query as Record<string, unknown>)?.dialog;
   const { canIndex } = useAppContext();
@@ -102,15 +125,19 @@ export function Meta<TImage extends { nsfwLevel: number; url: string; type?: Med
         <>
           <title>{title}</title>
           <meta name="title" content={title} />
-          <meta property="og:title" content={title} />
-          <meta property="twitter:title" content={title} />
         </>
       )}
-      {description && (
+      {previewTitle && (
         <>
-          <meta name="description" content={description} />
-          <meta property="og:description" content={description} />
-          <meta property="twitter:description" content={description} />
+          <meta property="og:title" content={previewTitle} />
+          <meta property="twitter:title" content={previewTitle} />
+        </>
+      )}
+      {description && <meta name="description" content={description} />}
+      {previewDescription && (
+        <>
+          <meta property="og:description" content={previewDescription} />
+          <meta property="twitter:description" content={previewDescription} />
         </>
       )}
       {stringifiedKeywords && <meta name="keywords" content={stringifiedKeywords} />}

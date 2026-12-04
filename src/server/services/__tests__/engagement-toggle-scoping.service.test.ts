@@ -183,4 +183,24 @@ describe('toggleHidden kind=tag — writes are scoped by type', () => {
     });
     expect(tags.updateMany).toHaveBeenCalledTimes(2);
   });
+
+  it('hiding a tag deleted since it was listed records the tags that still exist', async () => {
+    // Tag 7 is gone: inserting a row for it fails the foreign key and the whole batch.
+    dbMock.dbWrite.tag.findMany.mockResolvedValue([{ id: 6 }]);
+
+    await toggleHidden({
+      kind: 'tag',
+      data: [
+        { id: 6, name: 'kept' },
+        { id: 7, name: 'deleted' },
+      ],
+      hidden: true,
+      userId,
+    });
+
+    expect(tags.createMany).toHaveBeenCalledWith({
+      data: [{ userId, tagId: 6, type: 'Hide' }],
+      skipDuplicates: true,
+    });
+  });
 });

@@ -1,3 +1,4 @@
+import { songsHiddenSql } from '~/server/services/song-visibility-sql';
 import { Prisma } from '@prisma/client';
 import { updateDocs } from '~/server/meilisearch/client';
 import { getOrCreateIndex, onSearchIndexDocumentsCleanup } from '~/server/meilisearch/util';
@@ -13,20 +14,26 @@ import type {
   CosmeticSource,
   CosmeticType,
 } from '~/shared/utils/prisma/enums';
-import { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import type { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
 import { COLLECTIONS_SEARCH_INDEX } from '~/server/common/constants';
 import { collectionsFilterableAttributes } from '~/server/search-index/filterable-attributes';
 import { collectionsSortableAttributes } from '~/server/search-index/sortable-attributes';
 import { isDefined } from '~/utils/type-guards';
+import { COLLECTION_SEARCH_ELIGIBLE } from '~/server/search-index/collection-search-eligibility';
 import { uniqBy } from 'lodash-es';
 import { tagIdsForImagesCache } from '~/server/redis/caches';
+import { getServableProfilePictures } from '~/server/services/profile-picture.sql';
 import {
   collectionIndexImageSql,
   type CollectionIndexImage,
 } from '~/server/search-index/collection-index-image';
 import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type { ProfileImage } from '~/server/selectors/image.selector';
-import { profileImageSelect } from '~/server/selectors/image.selector';
+import {
+  collectionItemCoversSql,
+  coverUploadSql,
+  servableCollectionCoverSql,
+} from '~/server/services/collection-cover-visibility';
 
 const READ_BATCH_SIZE = 1000; // 10 items per collection are fetched for images. Careful with this number
 const MEILISEARCH_DOCUMENT_BATCH_SIZE = 1000;
@@ -109,9 +116,9 @@ type CollectionForSearchIndex = {
   };
   user: {
     id: number;
-    image: string | null;
     username: string | null;
     deletedAt: Date | null;
+    image: null;
     profilePictureId: number | null;
   };
   cosmetics: {
@@ -132,14 +139,6 @@ type CollectionImageRaw = {
   image: ImageProps | null;
   src: string | null;
 };
-
-const WHERE = [
-  Prisma.sql`c."userId" != -1`,
-  Prisma.sql`c.read = ${CollectionReadConfiguration.Public}::"CollectionReadConfiguration"`,
-  // Don't index empty collections:
-  Prisma.sql`EXISTS (SELECT 1 FROM "CollectionItem" ci WHERE ci."collectionId" = c.id)`,
-  Prisma.sql`c."availability" != 'Unsearchable'::"Availability"`,
-];
 
 /**
  * What `pullData` hands `transformData`. Declared so `pullData` can be annotated with
@@ -165,22 +164,19 @@ export const transformData = async ({
   profilePictures,
   disqualifiedIds,
 }: CollectionPullData) => {
+  const tagIdsOf = (imageId: number) =>
+    tags.filter((t) => t.imageId === imageId).map((t) => t.tagId);
+
   const records = collections
     .map(({ cosmetics, user, image, ...collection }) => {
       const collectionImage = image
-        ? {
-            ...image,
-            tags: tags.filter((t) => t.imageId === image.id).map((t) => ({ id: t.tagId })),
-          }
+        ? { ...image, tags: tagIdsOf(image.id).map((id) => ({ id })) }
         : null;
       const collectionImages = itemImages.filter((i) => i.id === collection.id);
       const images = collectionImages
         .map((i) => i.image)
         .filter(isDefined)
-        .map((i) => ({
-          ...i,
-          tags: tags.filter((t) => t.imageId === i.id).map((t) => ({ id: t.tagId })),
-        }));
+        .map((i) => ({ ...i, tags: tagIdsOf(i.id).map((id) => ({ id })) }));
       const profilePicture = profilePictures.find((p) => p.id === user.profilePictureId) ?? null;
 
       return {
@@ -212,7 +208,7 @@ export const pullData = async (
 ): Promise<CollectionPullData> => {
   logger(`PullData :: Pulling data for batch: ${batch}`);
   const where = [
-    ...WHERE,
+    ...COLLECTION_SEARCH_ELIGIBLE,
     batch.type === 'update' ? Prisma.sql`c.id IN (${Prisma.join(batch.ids)})` : undefined,
     batch.type === 'new'
       ? Prisma.sql`c.id >= ${batch.startId} AND c.id <= ${batch.endId}`
@@ -244,7 +240,7 @@ export const pullData = async (
         'id', u.id,
         'username', u.username,
         'deletedAt', u."deletedAt",
-        'image', u.image,
+        'image', NULL,
         'profilePictureId', u."profilePictureId"
       ) user
     FROM "User" u
@@ -274,13 +270,19 @@ export const pullData = async (
     GROUP BY uc."userId"
   ), images AS MATERIALIZED (
     SELECT
-      i.id,
+      t.id "collectionId",
       ${collectionIndexImageSql}
-    FROM "Image" i
-    WHERE i.id IN (SELECT "imageId" FROM target)
-      AND i."ingestion" = 'Scanned'
-      AND i."needsReview" IS NULL
-    GROUP BY i.id
+    FROM target t
+    JOIN "Image" i ON i.id = t."imageId"
+    LEFT JOIN "Post" p ON p.id = i."postId"
+    WHERE ${servableCollectionCoverSql({
+      postlessAllowed: coverUploadSql({
+        collectionId: Prisma.sql`t.id`,
+        collectionOwnerId: Prisma.sql`t."userId"`,
+      }),
+    })}
+      -- A song cover falls through to the item covers: the index is read by everyone.
+      AND ${songsHiddenSql({ music: false })!}
   ), metrics as MATERIALIZED (
     SELECT
       cm."collectionId",
@@ -296,7 +298,7 @@ export const pullData = async (
   SELECT
     t.*,
     (SELECT metrics FROM metrics m WHERE m."collectionId" = t.id),
-    (SELECT "image" FROM images i WHERE i.id = t."imageId"),
+    (SELECT "image" FROM images i WHERE i."collectionId" = t.id),
     (SELECT "user" FROM users u WHERE u.id = t."userId"),
     (SELECT cosmetics FROM cosmetics c WHERE c."userId" = t."userId")
   FROM target t
@@ -318,86 +320,13 @@ export const pullData = async (
   let itemImages: CollectionImageRaw[] = [];
 
   if (collectionsNeedingImages.length > 0) {
-    itemImages = await db.$queryRaw<CollectionImageRaw[]>`
-    WITH target AS MATERIALIZED (
-      SELECT *
-      FROM (
-        SELECT *,
-        ROW_NUMBER() OVER (
-            PARTITION BY ci."collectionId"
-            ORDER BY ci.id
-          ) AS idx
-        FROM "CollectionItem" ci
-        WHERE ci.status = 'ACCEPTED'
-          AND ci."collectionId" IN (${Prisma.join(collectionsNeedingImages)})
-      ) t
-      WHERE idx <= 10
-    ), imageItemImage AS MATERIALIZED (
-      SELECT
-        i.id,
-        ${collectionIndexImageSql}
-      FROM "Image" i
-      WHERE i.id IN (SELECT "imageId" FROM target WHERE "imageId" IS NOT NULL)
-        AND i."ingestion" = 'Scanned'
-        AND i."needsReview" IS NULL
-    ), postItemImage AS MATERIALIZED (
-      SELECT * FROM (
-          SELECT
-            i."postId" id,
-            ${collectionIndexImageSql},
-            ROW_NUMBER() OVER (PARTITION BY i."postId" ORDER BY i.index) rn
-          FROM "Image" i
-          WHERE i."postId" IN (SELECT "postId" FROM target WHERE "postId" IS NOT NULL)
-            AND i."ingestion" = 'Scanned'
-            AND i."needsReview" IS NULL
-      ) t
-      WHERE t.rn = 1
-    ), modelItemImage AS MATERIALIZED (
-      SELECT * FROM (
-          SELECT
-            m.id,
-            ${collectionIndexImageSql},
-            ROW_NUMBER() OVER (PARTITION BY m.id ORDER BY mv.index, i."postId", i.index) rn
-          FROM "Image" i
-          JOIN "Post" p ON p.id = i."postId"
-          JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
-          JOIN "Model" m ON mv."modelId" = m.id AND m."userId" = p."userId"
-          WHERE m."id" IN (SELECT "modelId" FROM target WHERE "modelId" IS NOT NULL)
-              AND i."ingestion" = 'Scanned'
-              AND i."needsReview" IS NULL
-      ) t
-      WHERE t.rn = 1
-    ), articleItemImage AS MATERIALIZED (
-        SELECT a.id, ${collectionIndexImageSql}
-        FROM "Article" a
-        JOIN "Image" i ON i.id = a."coverId"
-        WHERE a.id IN (SELECT "articleId" FROM target WHERE "articleId" IS NOT NULL)
-          AND i."ingestion" = 'Scanned'
-          AND i."needsReview" IS NULL
-    ), articleItemSrc AS MATERIALIZED (
-        SELECT a.id, a.cover src FROM "Article" a
-        WHERE a.id IN (SELECT "articleId" FROM target WHERE "articleId" IS NOT NULL)
-    ), model3dItemImage AS MATERIALIZED (
-        SELECT m3.id, ${collectionIndexImageSql}
-        FROM "Model3D" m3
-        JOIN "Image" i ON i.id = m3."thumbnailImageId"
-        WHERE m3.id IN (SELECT "model3dId" FROM target WHERE "model3dId" IS NOT NULL)
-          AND i."ingestion" = 'Scanned'
-          AND i."needsReview" IS NULL
-    )
-    SELECT
-        target."collectionId" id,
-        COALESCE(
-          (SELECT image FROM imageItemImage iii WHERE iii.id = target."imageId"),
-          (SELECT image FROM postItemImage pii WHERE pii.id = target."postId"),
-          (SELECT image FROM modelItemImage mii WHERE mii.id = target."modelId"),
-          (SELECT image FROM articleItemImage aii WHERE aii.id = target."articleId"),
-          (SELECT image FROM model3dItemImage m3i WHERE m3i.id = target."model3dId"),
-          NULL
-        ) image,
-        (SELECT src FROM articleItemSrc ais WHERE ais.id = target."articleId") src
-    FROM target
-  `;
+    itemImages = await db.$queryRaw<CollectionImageRaw[]>`${collectionItemCoversSql({
+      collectionIds: collectionsNeedingImages,
+      itemsPerCollection: 10,
+      imageSql: collectionIndexImageSql,
+      // The index is read by everyone: no song is a cover in it.
+      songsHidden: songsHiddenSql({ music: false }),
+    })}`;
   }
 
   const collectionImages = collections.map((c) => c.image?.id).filter(isDefined);
@@ -408,16 +337,18 @@ export const pullData = async (
 
   logger(`PullData :: Pulled collection images.`);
 
-  // Use Redis cache for tag lookups (much faster than direct DB query)
-  const imageTagsCache = await tagIdsForImagesCache.fetch(imageIds);
+  // Use Redis cache for tag lookups (much faster than direct DB query).
+  // Past this process's L1: a document written here keeps these tag ids until its next reindex, so an
+  // L1 entry from before a tag edit would outlive the L1 window by that much.
+  const imageTagsCache = await tagIdsForImagesCache.fetch(imageIds, { bypassLocal: true });
   const tags = Object.entries(imageTagsCache).flatMap(([imageId, cache]) =>
     cache.tags.map((tagId) => ({ imageId: +imageId, tagId }))
   );
 
-  const profilePictures = await db.image.findMany({
-    where: { id: { in: collections.map((c) => c.user.profilePictureId).filter(isDefined) } },
-    select: profileImageSelect,
-  });
+  const profilePictures = await getServableProfilePictures(
+    db,
+    collections.map((c) => c.user.profilePictureId).filter(isDefined)
+  );
 
   logger(`PullData :: Pulled tags & profile pics.`);
 
@@ -454,7 +385,7 @@ export const collectionsSearchIndex = createSearchIndexUpdateProcessor({
   setup: onIndexSetup,
   prepareBatches: async ({ db, logger }, lastUpdatedAt) => {
     const where = [
-      ...WHERE,
+      ...COLLECTION_SEARCH_ELIGIBLE,
       lastUpdatedAt ? Prisma.sql`c."createdAt" >= ${lastUpdatedAt}` : undefined,
     ].filter(isDefined);
 

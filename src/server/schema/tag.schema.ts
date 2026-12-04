@@ -39,9 +39,10 @@ export const getTagsInput = getAllQuerySchema.extend({
   nsfwLevel: z.number().optional(),
   include: z.enum(['nsfwLevel', 'isCategory']).array().optional(),
   moderation: z.boolean().optional(),
+  /** Also match a moderation tag when the query starts its display label. */
+  includeModerationAliases: z.boolean().optional(),
 });
 export type GetTagsInput = z.infer<typeof getTagsInput>;
-
 
 export const getTrendingTagsSchema = z.object({
   limit: z.number().optional(),

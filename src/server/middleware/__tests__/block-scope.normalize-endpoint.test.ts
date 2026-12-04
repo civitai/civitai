@@ -352,6 +352,10 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       // this file's docblock calls the easy one to ship unnoticed.
       'gated-images',
       'generation-resources',
+      // `v1/blocks/generation-samplers.ts` takes no parameters, so no `:seg` position.
+      'generation-samplers',
+      // v1/blocks/generation-sources/persist.ts
+      'generation-sources',
       'get',
       'goods',
       'images',
@@ -359,7 +363,12 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       'item',
       'list',
       'me',
+      // mine, sub-listings, upsert: v1/blocks/sub-listings/*.ts
+      'mine',
       'models',
+      // `moderation` / `reports`: v1/blocks/moderation/reports.ts, the report moderation API.
+      'moderation',
+      'persist',
       'poll',
       'purchase',
       // `v1/blocks/workflows/query.ts` — the app-subqueue read. The cursor and
@@ -367,8 +376,17 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       'query',
       'quota',
       'report',
+      'reports',
+      // `v1/blocks/resource-intent.ts` — the Jev resource-intent primitive. The
+      // prompt and every parameter ride the POST body, so there is no `:seg`
+      // position to lose. Added deliberately with the route.
+      'resource-intent',
       'set',
       'shared-storage',
+      // `v1/blocks/storage/[[...path]].ts` — the document store, ONE optional catch-all, so
+      // `storage` is its only static segment; every later segment is a value.
+      'storage',
+      'sub-listings',
       'submit',
       'tip',
       'tip-allowance',
@@ -379,6 +397,7 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       'top',
       'unvote',
       'update',
+      'upsert',
       // `user-checkpoint` — the per-viewer checkpoint override write
       // (`v1/blocks/user-checkpoint/set.ts`), the REST twin of the
       // SET_USER_CHECKPOINT bridge message. One new STATIC segment; `set` was
@@ -398,6 +417,7 @@ describe('KNOWN_STATIC_ENDPOINT_SEGMENTS ⇄ withBlockScope route files drift gu
       'v1',
       'vote',
       'withdraw',
+      'workflow-media',
       'workflows',
     ]);
   });

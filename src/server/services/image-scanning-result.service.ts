@@ -6,6 +6,11 @@ import type {
 import { orchestratorNsfwLevelMap } from '~/shared/constants/browsingLevel.constants';
 import { logToAxiom } from '~/server/logging/client';
 import {
+  combineFrameAxes,
+  readRatingAxes,
+  type RatingAxes,
+} from '~/server/services/image-nsfw-axes';
+import {
   applyIngestionSideEffects,
   buildAndInsertScanTags,
   extractFailedSteps,
@@ -20,8 +25,12 @@ import {
 import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
 import { computePerceptualHash } from '~/server/services/orchestrator/orchestrator.service';
 import { recordImageScanningResult } from '~/server/services/scanner-audit.service';
+import { recordScanLabelFlag } from '~/server/services/scan-label-flag.service';
+import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
+import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { framesOfType, isFrameRepeatOf } from '~/server/services/scan-frame-repeats';
 
 type RawRepeatStep = {
   $type?: string;
@@ -32,11 +41,7 @@ type RawRepeatStep = {
 /** Whether a workflow was submitted with imageScanning, whatever state its steps ended in. */
 export function isImageScanningWorkflow(steps: unknown[]) {
   return (steps as RawRepeatStep[]).some(
-    (step) =>
-      step.$type === 'imageScanning' ||
-      (step.$type === 'repeat' &&
-        (step.input?.template?.$type === 'imageScanning' ||
-          step.output?.steps?.[0]?.$type === 'imageScanning'))
+    (step) => step.$type === 'imageScanning' || isFrameRepeatOf(step, 'imageScanning')
   );
 }
 
@@ -49,9 +54,13 @@ export type ImageScanningResult = {
   csam: boolean | null;
   ageDetections: ImageScanningJointAgeDetection[];
   minorDetected: boolean;
+  /** Set when the orchestrator refuses the image; null when it passes. */
+  blockedReason: string | null;
   aiRecognition?: Recognition;
   animeRecognition?: Recognition;
   perceptualHash?: string;
+  /** Rating axes, when the rater that produces them ran. */
+  axes?: RatingAxes;
 };
 
 type RawStep = { $type?: string; name?: string; status?: string; output?: unknown };
@@ -79,8 +88,10 @@ function readScan(output: ImageScanningOutput, workflowId: string): ImageScannin
     csam: output.csam ?? null,
     ageDetections: jointAgeClassification?.detections ?? [],
     minorDetected: !!jointAgeClassification?.minorDetected,
+    blockedReason: output.blockedReason || null,
     aiRecognition: output.aiRecognition,
     animeRecognition: output.animeRecognition,
+    axes: readRatingAxes(output.ratingV2),
   };
 }
 
@@ -88,7 +99,8 @@ const higher = (a?: Recognition, b?: Recognition) => (!a || (b && b.score > a.sc
 
 // Every result is kept (a max or an OR per field), so a frame can only raise what the video reports.
 function combineFrames(frames: ImageScanningResult[]): ImageScanningResult {
-  return frames.reduce((acc, frame) => {
+  const axes = combineFrameAxes(frames.map((frame) => frame.axes));
+  const combined = frames.reduce((acc, frame) => {
     const tags = { ...acc.tags };
     for (const [tag, score] of Object.entries(frame.tags))
       tags[tag] = Math.max(score, tags[tag] ?? 0);
@@ -101,10 +113,12 @@ function combineFrames(frames: ImageScanningResult[]): ImageScanningResult {
       csam: acc.csam || frame.csam ? true : acc.csam ?? frame.csam,
       ageDetections: [...acc.ageDetections, ...frame.ageDetections],
       minorDetected: acc.minorDetected || frame.minorDetected,
+      blockedReason: acc.blockedReason ?? frame.blockedReason,
       aiRecognition: higher(acc.aiRecognition, frame.aiRecognition),
       animeRecognition: higher(acc.animeRecognition, frame.animeRecognition),
     };
   });
+  return { ...combined, axes };
 }
 
 /**
@@ -123,14 +137,8 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   const single = steps.find((step) => step.$type === 'imageScanning')?.output;
   if (single) return { ...readScan(single as ImageScanningOutput, workflowId), perceptualHash };
 
-  const frames = (
-    steps.find(
-      (step) =>
-        step.$type === 'repeat' &&
-        (step.output as { steps?: RawStep[] } | undefined)?.steps?.[0]?.$type === 'imageScanning'
-    )?.output as { steps: RawStep[] } | undefined
-  )?.steps;
-  if (!frames?.length || !frames.every((frame) => frame.output))
+  const frames = framesOfType(steps, 'imageScanning') as RawStep[];
+  if (!frames.length || !frames.every((frame) => frame.output))
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
 
   return {
@@ -138,6 +146,27 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
       frames.map((frame) => readScan(frame.output as ImageScanningOutput, workflowId))
     ),
     perceptualHash,
+  };
+}
+
+/** The scanner outputs a moderator label is later checked against; kept so they outlive the workflow. */
+export function scanLabelSnapshot(scan: ImageScanningResult) {
+  return {
+    nsfwLevel: scan.nsfwLevel,
+    csam: scan.csam,
+    minorDetected: scan.minorDetected,
+    ageDetections: scan.ageDetections.map(
+      ({ ageBand, under13Probability, under18Probability, oodProbability, domain }) => ({
+        ageBand,
+        under13Probability,
+        under18Probability,
+        oodProbability,
+        domain,
+      })
+    ),
+    tags: scan.tags,
+    aiRecognition: scan.aiRecognition,
+    animeRecognition: scan.animeRecognition,
   };
 }
 
@@ -157,7 +186,8 @@ async function failScan(
   }
 ) {
   const { articleImageScanning, logType, message, stack, ...error } = input;
-  const { retryCount, mediaType, userId, failureClass } = await markImageScanError(error);
+  const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    await markImageScanError(error);
   logToAxiom(
     {
       name: IMAGE_SCANNING_LOG.name,
@@ -171,11 +201,12 @@ async function failScan(
       retryCount,
     },
     'webhooks'
-  ).catch(() => null);
+  );
   await sendIngestionSignal({
     imageId: error.imageId,
     userId,
-    ingestion: ImageIngestionStatus.Error,
+    ingestion: ingestion ?? ImageIngestionStatus.Error,
+    blockedFor,
     log: IMAGE_SCANNING_LOG,
   });
   if (articleImageScanning) await fanOutArticleImageUpdates(error.imageId);
@@ -256,6 +287,7 @@ export async function processImageScanningWorkflow({
       workflowId,
       prompt,
       negativePrompt,
+      axes: scan.axes,
       log: IMAGE_SCANNING_LOG,
     });
   } catch (error) {
@@ -297,14 +329,31 @@ export async function processImageScanningWorkflow({
         ingestion: outcome.ingestion,
       },
       'webhooks'
-    ).catch(() => null);
+    );
+    // Backstop: the in-pipeline showcase bust may not have run if an earlier step threw.
+    if (image.postId) await bustPostCachesLazy(image.postId);
+    // Likewise the home-block refresh, which never throws.
+    if (outcome.ingestion === ImageIngestionStatus.Blocked)
+      await evictHomeBlocksForImages({ imageIds: [image.id] });
   }
+
+  // A label for moderators to verify, recorded after the verdict so it cannot change it.
+  if (scan.blockedReason)
+    await recordScanLabelFlag({
+      imageId,
+      source: 'orchestrator-scan',
+      reason: scan.blockedReason,
+      workflowId,
+      flaggedAt: completedAt ? new Date(completedAt) : new Date(),
+      snapshot: scanLabelSnapshot(scan),
+    });
 
   await sendIngestionSignal({
     imageId,
     userId: image.userId,
     ingestion: outcome.ingestion,
     blockedFor: outcome.blockedFor,
+    nsfwLevel: outcome.nsfwLevel,
     log: IMAGE_SCANNING_LOG,
   });
 }

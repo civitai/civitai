@@ -5,7 +5,7 @@ import type {
   TrainingStep,
   Workflow,
   WorkflowStatus,
-} from '@civitai/client';
+} from '@civitai/orchestration-client';
 import type { TrainingResultsV2 } from '~/server/schema/model-file.schema';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
 
@@ -62,6 +62,7 @@ export class TrainingRecordNotFoundError extends PermanentTrainingWebhookError {
 export type DerivedTrainingWorkflowState = {
   modelFileId: number;
   trainingStatus: TrainingStatus;
+  underReview: boolean;
   epochs: TrainingResultsV2['epochs'];
   sampleImagesPrompts: string[];
   workflowId: string | null;
@@ -71,6 +72,10 @@ export type DerivedTrainingWorkflowState = {
   completedAt: string | null;
   transactionData: TrainingResultsV2['transactionData'] | null;
 };
+
+/** A failed or unavailable sample stays '' so sample N is prompt N. */
+export const sampleSlotUrl = (sample: { url?: string | null; available?: boolean }) =>
+  sample.available !== false && sample.url ? sample.url : '';
 
 /**
  * The single mapping from an orchestrator workflow to our training state. Shared by the
@@ -117,7 +122,6 @@ export function deriveTrainingWorkflowState(
     moderationStatus = output?.moderationStatus;
     sampleImagesPrompts = trainingStep.input?.samples?.prompts ?? [];
 
-    // Map TrainingEpochResult to our internal format
     const trainingOutput = output as TrainingOutput | undefined;
     // Pending epochs arrive with an unavailable model; only finished checkpoints belong in trainingResults.
     epochs = (trainingOutput?.epochs ?? [])
@@ -126,7 +130,7 @@ export function deriveTrainingWorkflowState(
         epochNumber: epoch.epochNumber ?? -1,
         blobUrl: epoch.model?.url ?? '',
         blobSize: 0, // Not provided in TrainingStep
-        sampleImages: (epoch.samples ?? []).map((s) => s.url ?? ''),
+        sampleImages: (epoch.samples ?? []).map(sampleSlotUrl),
       }));
   } else if (stepType === 'imageResourceTraining') {
     // ImageResourceTrainingStep: legacy format
@@ -146,7 +150,8 @@ export function deriveTrainingWorkflowState(
     throw new PermanentTrainingWebhookError(`Unsupported step type: ${stepType}`);
   }
 
-  if (moderationStatus === 'underReview') trainingStatus = TrainingStatus.Paused;
+  const underReview = moderationStatus === 'underReview';
+  if (underReview) trainingStatus = TrainingStatus.Paused;
   else if (moderationStatus === 'rejected') {
     // If the workflow expired, the rejection was due to timeout, not a moderator decision
     if (trainingStatus !== TrainingStatus.Expired) {
@@ -157,6 +162,7 @@ export function deriveTrainingWorkflowState(
   return {
     modelFileId,
     trainingStatus,
+    underReview,
     epochs: epochs.map((e) => ({
       epochNumber: e.epochNumber ?? -1,
       modelUrl: e.blobUrl ?? '',
@@ -170,6 +176,22 @@ export function deriveTrainingWorkflowState(
     completedAt: completedAt ? new Date(completedAt).toISOString() : null,
     transactionData: transactions?.list ?? null,
   };
+}
+
+/**
+ * Shifts a continuation run's epochs past its source run's, so a resumed run's epoch 1 reads as
+ * `offset + 1`. The workflow numbers from 1 every time; anything that shows or resolves epochs by
+ * number must go through this, or the page, the stored copy and the download disagree.
+ */
+export function offsetEpochNumbers(
+  epochs: TrainingResultsV2['epochs'],
+  epochOffset: number | undefined
+): TrainingResultsV2['epochs'] {
+  const offset = epochOffset ?? 0;
+  return epochs.map((e) => ({
+    ...e,
+    epochNumber: e.epochNumber >= 0 ? e.epochNumber + offset : -1,
+  }));
 }
 
 /** Tag `createTrainingWorkflow` puts on every training workflow, and the only handle we have to find them again. */
@@ -236,10 +258,11 @@ export function applyTrainingWorkflowOverlay<T extends OverlayableVersion>(
       // Sticky: once a run has started, a workflow read that omits the field must not un-start it.
       startedAt: stored.startedAt ?? derived.startedAt,
       completedAt: derived.completedAt,
-      epochs: derived.epochs,
+      epochs: offsetEpochNumbers(derived.epochs, stored.epochOffset),
       history: appendLiveStatus(history, derived),
       sampleImagesPrompts: derived.sampleImagesPrompts,
       transactionData: derived.transactionData ?? stored.transactionData ?? [],
+      heldForReview: derived.underReview || undefined,
     };
 
     return { ...file, metadata: { ...metadata, trainingResults } };

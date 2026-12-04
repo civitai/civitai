@@ -1,18 +1,20 @@
 import type { ActionIconProps } from '@mantine/core';
-import { ActionIcon, Loader, Menu } from '@mantine/core';
-import { openConfirmModal } from '@mantine/modals';
+import { ActionIcon, Loader } from '@mantine/core';
+import { Menu } from '~/components/MantineOverlays';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import {
   IconBan,
   IconDotsVertical,
   IconFlag,
+  IconLink,
   IconPencil,
   IconRadar2,
   IconTrash,
 } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
-import dynamic from 'next/dynamic';
 
+import { openArticleShareDraftModal } from '~/components/Article/ArticleShareDraftModal';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -23,23 +25,21 @@ import { AddToCollectionMenuItem } from '~/components/MenuItems/AddToCollectionM
 import { ArticleStatus, CollectionType, CosmeticEntity } from '~/shared/utils/prisma/enums';
 import React from 'react';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { ToggleLockComments } from '../CommentsV2/ToggleLockComments';
+import { ToggleLockComments } from '~/components/CommentsV3/ToggleLockComments';
 import { IconLock, IconRosetteDiscountCheck } from '@tabler/icons-react';
 import { ToggleSearchableMenuItem } from '../MenuItems/ToggleSearchableMenuItem';
 import { AddArtFrameMenuItem } from '~/components/Decorations/AddArtFrameMenuItem';
+import { AddEventDecorationMenuItem } from '~/components/Decorations/AddEventDecorationMenuItem';
 import { useRescanArticle } from '~/hooks/useRescanArticle';
 import type { ArticleGetById } from '~/types/router';
 import { openAddToCollectionModal } from '~/components/Dialog/triggers/add-to-collection';
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { createDialogTrigger } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { moderatorArticleLookupPath } from '~/shared/constants/moderator-app';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
-
-const ArticleUnpublishModal = dynamic(() => import('~/components/Modals/ArticleUnpublishModal'), {
-  ssr: false,
-});
-const openArticleUnpublishModal = createDialogTrigger(ArticleUnpublishModal);
+import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 
 export function ArticleContextMenu({ article, ...props }: Props) {
   const queryUtils = trpc.useUtils();
@@ -56,9 +56,9 @@ export function ArticleContextMenu({ article, ...props }: Props) {
 
   const deleteArticleMutation = trpc.article.delete.useMutation();
   const handleDeleteArticle = () => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete article',
-      children:
+      message:
         'Are you sure you want to delete this article? This action is destructive and cannot be reverted.',
       labels: { cancel: "No, don't delete it", confirm: 'Delete article' },
       confirmProps: { color: 'red' },
@@ -176,12 +176,28 @@ export function ArticleContextMenu({ article, ...props }: Props) {
         />
         {currentUser && (isOwner || isModerator) && (
           <>
+            {isOwner && article.status === ArticleStatus.Published && (
+              <AddToShowcaseMenuItem entityType="Article" entityId={article.id} />
+            )}
+            {isOwner && article.status === ArticleStatus.Published && (
+              <AddToFolderMenuItem type="Article" id={article.id} />
+            )}
             {isOwner && article.coverImage && !atDetailsPage && (
               <AddArtFrameMenuItem
                 entityType={CosmeticEntity.Article}
                 entityId={article.id}
                 image={article.coverImage}
                 currentCosmetic={article.cosmetic}
+              />
+            )}
+            {/* On the article's own page too: otherwise its cover image is the nearest thing to hat. */}
+            {isOwner && article.coverImage && (
+              <AddEventDecorationMenuItem
+                entityType={CosmeticEntity.Article}
+                entityId={article.id}
+                image={article.coverImage}
+                currentCosmetic={article.eventDecoration}
+                findWornHat={atDetailsPage}
               />
             )}
             <Menu.Item
@@ -226,7 +242,9 @@ export function ArticleContextMenu({ article, ...props }: Props) {
                     onClick={(e: React.MouseEvent) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      openArticleUnpublishModal({ props: { articleId: article.id } });
+                      openDialog(() => import('~/components/Modals/ArticleUnpublishModal'), {
+                        articleId: article.id,
+                      });
                     }}
                   >
                     Unpublish as Violation
@@ -241,6 +259,19 @@ export function ArticleContextMenu({ article, ...props }: Props) {
             >
               Edit
             </Menu.Item>
+            {(article.status === ArticleStatus.Draft ||
+              article.status === ArticleStatus.Unpublished) && (
+              <Menu.Item
+                leftSection={<IconLink size={14} stroke={1.5} />}
+                onClick={(e: React.MouseEvent) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openArticleShareDraftModal(article.id, { canCreate: isOwner });
+                }}
+              >
+                {isOwner ? 'Share draft' : 'Draft share links'}
+              </Menu.Item>
+            )}
             {atDetailsPage && features.articleImageScanning && (
               <Menu.Item
                 leftSection={

@@ -1,15 +1,18 @@
+import { parsePlainEmailAddress } from '@civitai/auth/plain-email';
+import addressparser from 'nodemailer/lib/addressparser/index.js';
 import { CacheTTL } from '~/server/common/constants';
 import { BlocklistType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
+import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
 import type { UpsertBlocklistSchema } from '~/server/schema/blocklist.schema';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { createLruCache } from '~/server/utils/lru-cache';
 import { logToAxiom } from '~/server/logging/client';
 import { buildBenignPhraseRegex, stripBenignPhrasesWith } from '~/shared/utils/benign-phrases';
 import { removeTags, removeTagsCompact } from '~/utils/string-helpers';
-import { foldConfusables } from '~/server/utils/confusable-fold';
+import { foldConfusables } from '@civitai/shared/confusable-fold';
 import { FLIPT_FEATURE_FLAGS, getFliptBoolean } from '~/server/flipt/client';
 import { domainAcceptsMail } from '~/server/utils/email-domain';
 
@@ -37,11 +40,56 @@ function getBlocklistKey(type: string) {
  */
 const BLOCKLIST_CACHE_TTL = 5 * 60;
 
-// No in-process cache: pod-local copies can't be invalidated cross-pod on upsert.
+// No in-process cache on the normal path: pod-local copies can't be invalidated cross-pod on upsert.
+// (`lastKnown` below is read only while this cache is unreadable.) Best-effort and bounded: the
+// value is already read from the database, so a cache that cannot take it must not fail the read.
+// Resolves true when the write landed (the on-demand populate ignores it; the refresh job counts it).
 async function setCache({ type, data }: { type: string; data: BlocklistDTO }) {
-  await redis.set(getBlocklistKey(type), JSON.stringify(data), {
-    EX: BLOCKLIST_CACHE_TTL,
-  });
+  const value = JSON.stringify(data);
+  return clusterCacheGuard.writeBestEffort('blocklist.setCache', () =>
+    redis.set(getBlocklistKey(type), value, { EX: BLOCKLIST_CACHE_TTL })
+  );
+}
+
+/**
+ * The copy of each list this process last read, and when. Read ONLY when the cache cannot be read
+ * (error, timeout, open cluster-cache breaker) — never on the normal path, so the cross-pod
+ * invalidation above is unaffected while the cache works.
+ *
+ * ⚠️ It is NOT invalidated by a write. After a moderator adds an entry, a pod whose cache read then
+ * fails or times out can keep enforcing its pre-addition copy for up to BLOCKLIST_CACHE_TTL
+ * (5 minutes) from when it read that copy — the same ceiling the cache entry itself has.
+ *
+ * 🔴 A blocklist is enforcement: an unreadable cache must never read as an empty, allow-everything
+ * list. So, with the cache unreadable:
+ * 1. a copy younger than BLOCKLIST_CACHE_TTL — the staleness the cache itself already allows — is
+ *    served as is, sparing the database a read per check during the outage;
+ * 2. otherwise the row is read from the database;
+ * 3. if that fails too, the database error is thrown: the caller fails closed. A copy older than
+ *    the TTL is staler than the cache itself would ever serve, so it is never used.
+ */
+const lastKnown = new Map<string, { dto: BlocklistDTO; at: number }>();
+
+/** Tests only: forget every last-known copy, so one test's reads cannot answer another's. */
+export function resetBlocklistLastKnownForTests() {
+  lastKnown.clear();
+}
+
+function remember(type: string, dto: BlocklistDTO) {
+  lastKnown.set(type, { dto, at: Date.now() });
+}
+
+/** Where a read was answered from: the database row, or a cached copy (Redis or last-known). */
+export type BlocklistReadSource = 'db' | 'cache';
+type SourcedBlocklist = { dto: BlocklistDTO; source: BlocklistReadSource };
+
+async function readBlocklistCacheUnavailable(type: BlocklistType): Promise<SourcedBlocklist> {
+  const known = lastKnown.get(type);
+  if (known && Date.now() - known.at < BLOCKLIST_CACHE_TTL * 1000)
+    return { dto: known.dto, source: 'cache' };
+  const row = await readBlocklistRow(type);
+  remember(type, row);
+  return { dto: row, source: 'db' };
 }
 
 /**
@@ -80,7 +128,7 @@ async function bustCache(type: string) {
         blocklistType: type,
         error: error instanceof Error ? error.message : String(error),
       },
-    }).catch(() => undefined);
+    });
   }
 }
 
@@ -139,9 +187,8 @@ export async function upsertBlocklist({ id, type, blocklist }: UpsertBlocklistSc
         // is what closes it, and production already has it — verified against `pg_index`,
         // 2026-09-09 — so the duplicate is unrepresentable there. An environment where that
         // migration has not been applied by hand can still produce one. Note the Prisma schema
-        // does NOT declare `@unique` on this column: the drift-gate catalog snapshot predates the
-        // August migration, so declaring it blocks the gate on a stale snapshot rather than on
-        // real drift. Declare it when that snapshot is recaptured.
+        // does NOT declare `@unique` on this column yet. The 2026-10-16 drift-gate catalog
+        // snapshot has a unique index on `Blocklist(type)`, so declaring it no longer blocks the gate.
         if (id !== undefined) return undefined;
         await tx.blocklist.create({ data: { data: blocklistData, type }, select: { id: true } });
         return blocklistData;
@@ -183,8 +230,8 @@ export async function upsertBlocklist({ id, type, blocklist }: UpsertBlocklistSc
  * has exactly one row, so the guard is currently inert. It is kept because nothing PREVENTS a
  * duplicate; see the first-insert race in `upsertBlocklist`.)
  *
- * No writer calls this any more. Its one caller is the cache-aside populate in `getBlocklistDTO` —
- * so this is what decides which row the whole system enforces, and a write busts the key, making
+ * No writer calls this any more. Its callers are the cache-aside populate in `getBlocklistDTO` and
+ * that function's cache-unavailable path — so this is what decides which row the whole system enforces, and a write busts the key, making
  * the next read a post-write read whose value then serves every pod until it expires.
  *
  * This picks the lowest id, always, and reports the duplicate. It deliberately does NOT
@@ -214,7 +261,7 @@ async function readBlocklistRow(type: BlocklistType): Promise<BlocklistDTO> {
         ignoredIds: rows.slice(1).map((row) => row.id),
         ignoredEntryCounts: rows.slice(1).map((row) => row.data.length),
       },
-    }).catch(() => undefined);
+    });
   }
 
   // The absent-row fallback deliberately carries NO `id`: `getClientBenignLists` reads that as
@@ -224,7 +271,18 @@ async function readBlocklistRow(type: BlocklistType): Promise<BlocklistDTO> {
 }
 
 export async function getBlocklistDTO({ type }: { type: BlocklistType }) {
-  const cached = await redis.get(getBlocklistKey(type));
+  return (await readBlocklistWithSource(type)).dto;
+}
+
+export async function readBlocklistWithSource(type: BlocklistType): Promise<SourcedBlocklist> {
+  let cached: string | null;
+  try {
+    cached = await clusterCacheGuard.call('blocklist.getBlocklistDTO', () =>
+      redis.get(getBlocklistKey(type))
+    );
+  } catch {
+    return readBlocklistCacheUnavailable(type);
+  }
   if (cached) {
     // 🔴 `data ?? []` is load-bearing. A cached value with no `data` key is a shape three
     // separately-released apps can write into this key, and every consumer here calls `.some`,
@@ -233,13 +291,35 @@ export async function getBlocklistDTO({ type }: { type: BlocklistType }) {
     // new BlocklistType consumer inherits it. The spread preserves the absent-`id` sentinel that
     // `getClientBenignLists` reads as "no moderator row yet".
     const parsed = JSON.parse(cached) as BlocklistDTO;
-    return { ...parsed, data: parsed.data ?? [] };
+    const dto = { ...parsed, data: parsed.data ?? [] };
+    remember(type, dto);
+    return { dto, source: 'cache' };
   }
 
   const result = await readBlocklistRow(type);
+  remember(type, result);
 
   await setCache({ type: result.type, data: result });
-  return result;
+  return { dto: result, source: 'db' };
+}
+
+/**
+ * Rewrite one type's cache key from the database row, as the on-demand populate in
+ * `readBlocklistWithSource` writes it on a miss: the same `readBlocklistRow` read (lowest id; no `id`
+ * when the type has no row) and the same `setCache` write (`system:blocklist:<type>`, the JSON
+ * BlocklistDTO, `EX` BLOCKLIST_CACHE_TTL). Like that populate it takes no lock: the write is a plain
+ * best-effort `SET`. `write_failed` when the cache cluster refused it; a database read that throws
+ * propagates.
+ *
+ * Written unconditionally, not only on a miss, so the key never lapses between reads. It is the same
+ * read-then-write the populate is, with the same race against an edit's delete (a pre-commit read
+ * landing after the bust); the next run's write replaces such a snapshot.
+ */
+export async function refreshBlocklistCache(
+  type: BlocklistType
+): Promise<'wrote' | 'write_failed'> {
+  const row = await readBlocklistRow(type);
+  return (await setCache({ type: row.type, data: row })) ? 'wrote' : 'write_failed';
 }
 
 export async function getBlocklistData(type: BlocklistType) {
@@ -331,17 +411,15 @@ export async function stripBenignPhrases(text = '', type: BlocklistType) {
   return stripBenignPhrasesWith(text, pattern);
 }
 /**
- * The benign lists the BROWSER needs. The search gates (`AutocompleteSearch`,
- * `SearchLayout`) run their POI / minor / profanity checks client-side against Meili
- * directly, so there is no server hop to strip on — the lists have to be shipped down.
- * Public and edge-cached; these are phrases moderators have declared SAFE, so the list
- * says nothing about what we block.
+ * The benign lists the BROWSER needs: its POI / minor checks, and its profanity check where the
+ * server does not run one (`browserChecksProfanity`), must strip them before checking.
+ * Public and edge-cached. Never carries a managed blocked word.
  */
 export type ClientBenignLists = {
   prompt: string[];
   /** `null` means "no moderator row", which is NOT the same as an empty one — see the filter. */
   profanityWords: string[] | null;
-  /** False when the lists could not be read. The caller MUST NOT let the edge cache this. */
+  /** False when any list could not be read. The caller MUST NOT let the edge cache this. */
   available: boolean;
 };
 
@@ -359,7 +437,7 @@ export async function getClientBenignLists(): Promise<ClientBenignLists> {
   } catch (error) {
     // Fails OPEN, and empty is the safe direction: nothing is stripped, so the gates flag
     // more rather than less. `available: false` exists because the caller must then skip the
-    // edge cache — a 200 carrying empty lists would otherwise be held for an hour, and every
+    // edge cache — a 200 carrying empty lists would otherwise be held for the edge TTL, and every
     // session started in that window pins it for its whole life, reinstating globally the
     // false positives this work removes. The throw it replaced was never cached.
     logToAxiom({
@@ -367,7 +445,7 @@ export async function getClientBenignLists(): Promise<ClientBenignLists> {
       type: 'warning',
       message: 'Serving empty benign lists to the client; search gates will not strip',
       details: { error: error instanceof Error ? error.message : String(error) },
-    }).catch(() => undefined);
+    });
     return { prompt: [], profanityWords: null, available: false };
   }
 }
@@ -383,6 +461,15 @@ export async function getClientBenignLists(): Promise<ClientBenignLists> {
 function findBlockedPattern(value: string, blockedPatterns: string[]) {
   const lowerValue = value.toLowerCase();
   return blockedPatterns.find((pattern) => lowerValue.includes(pattern));
+}
+
+/** Position of the first entry `value` contains in the STORED list (empties keep their slot), or -1. */
+function findBlockedPatternId(value: string, blockedPatterns: string[]) {
+  const lowerValue = value.toLowerCase();
+  return blockedPatterns.findIndex(
+    // Load-bearing: `includes('')` is true for every string, so one empty entry would block everything.
+    (pattern) => pattern.trim().length > 0 && lowerValue.includes(pattern)
+  );
 }
 
 /**
@@ -477,13 +564,40 @@ export function scannableTextForms(content: string) {
   return [...new Set([...forms, ...forms.map(foldConfusables)])];
 }
 
+/** Which list rejected the text. Callers that classify a block read this rather than the message. */
+export type BlockedContentKind = 'link' | 'pattern';
+
 /**
- * Both blocklists over one or more pieces of user-authored text.
+ * One blocklist hit, attributed to the INPUT VALUE it came from. `index` is the position in the
+ * array the caller passed (absent/empty entries keep their slot), so a caller scanning
+ * `[title, body]` can tell which field tripped the list.
  *
- * The two exported wrappers below differ only in the message a pattern hit produces. Everything
- * that decides what is caught lives here, so a surface cannot end up with a weaker version of
- * the check by calling a different helper — which is the state this replaced, where comments got
- * both lists over every form and nine other surfaces got the link list over the raw string.
+ * At most one `link` and one `pattern` hit per value, each from the first scanned form that
+ * matched: the forms are spellings of the same text, so reporting each would count one write
+ * several times. A `link` hit carries every blocked URL that form contained.
+ */
+export type BlockedContentHit =
+  | { kind: 'link'; index: number; matched: string[] }
+  | {
+      kind: 'pattern';
+      index: number;
+      matched: string;
+      patternId: number;
+      /** The `Blocklist` row `patternId` indexes into; null when the type has no row. */
+      listId: number | null;
+    };
+
+type UserText = string | null | undefined;
+
+/**
+ * Both blocklists over one or more pieces of user-authored text — the DECISION only. It reads the
+ * lists and returns every hit; it does not throw, log, or read a flag. The enforcing wrappers
+ * below decide what a hit costs.
+ *
+ * Everything that decides what is caught lives here, so a surface cannot end up with a weaker
+ * version of the check by calling a different helper — which is the state this replaced, where
+ * comments got both lists over every form and nine other surfaces got the link list over the raw
+ * string.
  *
  * Each value is scanned SEPARATELY rather than joined. Joining is not merely untidy: a pattern
  * spanning the seam between two independent fields would match text no user ever wrote.
@@ -492,9 +606,91 @@ export function scannableTextForms(content: string) {
  * Empty and absent values are skipped, so a caller can hand over an optional field without
  * guarding the call. That removes the `if (x) await check(x)` shape, which is where a surface
  * loses its check by degrees — the guard follows the field rather than the call site.
+ *
+ * Hits are returned in value order, link before pattern within a value — the order the enforcing
+ * wrapper acts on them, which is what keeps its throw-vs-record sequence identical to the
+ * pre-split scan.
+ */
+async function findBlockedText(
+  values: UserText[],
+  { exemptFromLinks, exemptFromPatterns }: { exemptFromLinks: boolean; exemptFromPatterns: boolean }
+): Promise<BlockedContentHit[]> {
+  // 🔴 TWO exemptions, not one. A single `isModerator` short-circuit over both lists is wrong on
+  // the non-comment surfaces: the link-domain check there had NO exemption before this guard
+  // existed, so exempting moderators from it would silently switch off a control that is live in
+  // production. Comments are the case that exempts both, and that asymmetry is why these are two
+  // flags rather than one.
+  if (exemptFromLinks && exemptFromPatterns) return [];
+
+  const present = values.flatMap((value, index) => (value ? [{ value, index }] : []));
+  if (!present.length) return [];
+
+  const [blockedDomains, patternList] = await Promise.all([
+    getBlocklistData(BlocklistType.LinkDomain),
+    getBlocklistDTO({ type: BlocklistType.MessagePattern }),
+  ]);
+  const blockedPatterns = patternList.data;
+  const listId = patternList.id ?? null;
+  const matchableDomains = exactEntries(blockedDomains);
+
+  const hits: BlockedContentHit[] = [];
+  for (const { value, index } of present) {
+    const forms = scannableTextForms(value);
+
+    for (const form of exemptFromLinks ? [] : forms) {
+      const blockedFor = findBlockedLinkDomains(form, matchableDomains);
+      if (blockedFor.length) {
+        hits.push({ kind: 'link', index, matched: blockedFor });
+        break;
+      }
+    }
+
+    for (const form of exemptFromPatterns ? [] : forms) {
+      const patternId = findBlockedPatternId(form, blockedPatterns);
+      if (patternId !== -1) {
+        hits.push({
+          kind: 'pattern',
+          index,
+          matched: blockedPatterns[patternId],
+          patternId,
+          listId,
+        });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+/**
+ * The pure classifier behind `throwOnBlockedUserContent`, for a caller that wants to know what the
+ * guard WOULD do without it doing it (shadow moderation). Same lists, same forms, same
+ * per-value scan; no Axiom event, no Flipt read, no throw.
+ *
+ * `exemptFromPatterns` is the moderator exemption `throwOnBlockedUserContent` applies via
+ * `isModerator`. There is deliberately no link exemption — see that function.
+ */
+export async function findBlockedUserContent(
+  values: UserText | UserText[],
+  { exemptFromPatterns = false }: { exemptFromPatterns?: boolean } = {}
+): Promise<BlockedContentHit[]> {
+  return findBlockedText(Array.isArray(values) ? values : [values], {
+    exemptFromLinks: false,
+    exemptFromPatterns,
+  });
+}
+
+/**
+ * Enforces `findBlockedText`'s hits, in order.
+ *
+ * A link hit calls `onLinkMatch` and STOPS: every caller's `onLinkMatch` throws, and returning
+ * rather than falling through means a future one that does not cannot silently turn the link half
+ * into a no-op that still reads as a scan. A pattern hit awaits `onPatternMatch`, which is allowed
+ * NOT to throw (record-only mode), and continues to the next value — so a recorded pattern hit on
+ * one value never shortens the link scan of a later one.
  */
 async function throwOnBlockedText(
-  values: Array<string | null | undefined>,
+  values: UserText[],
   {
     exemptFromLinks,
     exemptFromPatterns,
@@ -504,56 +700,21 @@ async function throwOnBlockedText(
     exemptFromLinks: boolean;
     exemptFromPatterns: boolean;
     onLinkMatch: (matched: string[]) => void;
-    onPatternMatch: (matched: string) => Promise<void> | void;
+    onPatternMatch: (patternId: number) => Promise<void> | void;
   }
 ) {
-  // 🔴 TWO exemptions, not one. A single `isModerator` short-circuit over both lists is wrong on
-  // the non-comment surfaces: the link-domain check there had NO exemption before this guard
-  // existed, so exempting moderators from it would silently switch off a control that is live in
-  // production. Comments are the case that exempts both, and that asymmetry is why these are two
-  // flags rather than one.
-  if (exemptFromLinks && exemptFromPatterns) return;
-
-  const present = values.filter((value): value is string => !!value);
-  if (!present.length) return;
-
-  const [blockedDomains, blockedPatterns] = await Promise.all([
-    getBlocklistData(BlocklistType.LinkDomain),
-    getBlocklistData(BlocklistType.MessagePattern),
-  ]);
-  const matchable = substringEntries(blockedPatterns);
-  const matchableDomains = exactEntries(blockedDomains);
-
-  for (const value of present) {
-    const forms = scannableTextForms(value);
-
-    // The two lists are scanned in separate passes, not interleaved per form, because
-    // `onPatternMatch` is allowed NOT to throw. Interleaved, a caller in record-only mode would
-    // leave the remaining forms of this value unscanned for LINK hits, which do still throw —
-    // the weaker half would silently shorten the stronger one.
-    for (const form of exemptFromLinks ? [] : forms) {
-      const blockedFor = findBlockedLinkDomains(form, matchableDomains);
-      if (blockedFor.length) {
-        onLinkMatch(blockedFor);
-        // Every caller's `onLinkMatch` throws. Returning here rather than falling through means a
-        // future one that does not cannot silently turn the link half into a no-op that still
-        // reads as a scan.
-        return;
-      }
+  const hits = await findBlockedText(values, { exemptFromLinks, exemptFromPatterns });
+  for (const hit of hits) {
+    if (hit.kind === 'link') {
+      onLinkMatch(hit.matched);
+      return;
     }
-
-    for (const form of exemptFromPatterns ? [] : forms) {
-      const matched = findBlockedPattern(form, matchable);
-      if (matched !== undefined) {
-        await onPatternMatch(matched);
-        // One notification per value. The forms are spellings of the same text, so a caller that
-        // records rather than throws would otherwise count one write up to six times and read as
-        // a false-positive rate several times its real value.
-        break;
-      }
-    }
+    await onPatternMatch(hit.patternId);
   }
 }
+
+/** What `throwOnBlockedCommentContent` hands its `onBlocked` hook. */
+export type CommentContentBlock = { kind: 'link'; urls: string[] } | { kind: 'pattern' };
 
 /**
  * Comments never called the pattern list at all until 2026-08-24, which is how 366 accounts
@@ -566,21 +727,34 @@ async function throwOnBlockedText(
  *
  * The DM precedent is not uniform and should not be cited as though it were: chat SEND exempts
  * moderators from both lists, chat EDIT exempts nobody.
+ *
+ * `onBlocked` replaces the thrown comment-worded `BAD_REQUEST` for a surface that reuses this
+ * check under its own wording (app feedback). It is handed the blocked URLs on a link hit, so the
+ * caller never parses them back out of the `invalid urls: …` prose; a pattern hit carries NO
+ * matched text on purpose — echoing a pattern to the writer teaches them what to misspell. The
+ * URLs are the matched link text as scanned, i.e. lowercased and possibly from a normalised form
+ * (an `href`, a confusable-folded spelling), not always byte-identical to what was typed.
  */
 export async function throwOnBlockedCommentContent(
   content: string,
-  { isModerator = false }: { isModerator?: boolean } = {}
+  {
+    isModerator = false,
+    onBlocked,
+  }: { isModerator?: boolean; onBlocked?: (block: CommentContentBlock) => never } = {}
 ) {
   await throwOnBlockedText([content], {
     exemptFromLinks: isModerator,
     exemptFromPatterns: isModerator,
-    onLinkMatch: (blockedFor) => throwBadRequestError(`invalid urls: ${blockedFor.join(', ')}`),
-    onPatternMatch: () => throwBadRequestError('Comment blocked by content filter'),
+    onLinkMatch: (blockedFor) => {
+      if (onBlocked) onBlocked({ kind: 'link', urls: blockedFor });
+      throwBadRequestError(`invalid urls: ${blockedFor.join(', ')}`);
+    },
+    onPatternMatch: () => {
+      if (onBlocked) onBlocked({ kind: 'pattern' });
+      throwBadRequestError('Comment blocked by content filter');
+    },
   });
 }
-
-/** Which list rejected the text. Callers that classify a block read this rather than the message. */
-export type BlockedContentKind = 'link' | 'pattern';
 
 /**
  * The same check for the OTHER surfaces that carry user-authored text — descriptions, titles,
@@ -622,10 +796,18 @@ export async function throwOnBlockedUserContent(
   {
     isModerator = false,
     surface,
+    entityType,
+    entityId,
+    userId,
     onBlocked,
   }: {
     isModerator?: boolean;
     surface?: string;
+    /** The row being written, for the pattern-match log. Omitted on a create (no id yet). */
+    entityType?: string;
+    entityId?: number;
+    /** The user saving the content, when the caller has one. */
+    userId?: number;
     /**
      * Replaces the thrown `BAD_REQUEST` for a caller that has its own error type. It is handed
      * WHICH list rejected the text, so a caller that classifies a block never has to read the
@@ -646,7 +828,7 @@ export async function throwOnBlockedUserContent(
     exemptFromLinks: false,
     exemptFromPatterns: isModerator,
     onLinkMatch: (blockedFor) => reject('link', `invalid urls: ${blockedFor.join(', ')}`),
-    onPatternMatch: async (matched) => {
+    onPatternMatch: async (patternId) => {
       // No try/catch: `getBoolean` swallows its own failures and returns `false`, so an
       // unreachable or uninitialised Flipt already degrades to recording. A catch here would be
       // unreachable code that reads as a safety net, and the only test able to exercise it would
@@ -662,8 +844,8 @@ export async function throwOnBlockedUserContent(
         message: enforce
           ? 'Blocked pattern found in user content; write rejected'
           : 'Blocked pattern found in user content; not enforced on this surface yet',
-        details: { surface, matched, enforced: enforce },
-      }).catch(() => undefined);
+        details: { surface, entityType, entityId, userId, patternId, enforced: enforce },
+      });
 
       if (enforce) {
         reject('pattern', 'Content blocked by content filter');
@@ -755,11 +937,14 @@ export function matchesBlockedSuffix(entries: string[], domain: string) {
  * Callers must exempt users who ALREADY have this address. A domain appended to the upstream list
  * later must not lock out an account that predates it — same rule as the hub's login action.
  */
-export async function assertEmailAllowed(email: string) {
-  // `lastIndexOf`, not `split('@')[1]`: a quoted-local address ("a@b"@host) has more than one `@`,
-  // and taking the first segment yields a domain that matches nothing. A trailing dot is the FQDN
-  // root and resolves identically, so `provider.com.` would otherwise miss every list entry, pass
-  // the MX probe, and take a second slot in a citext-unique column for one real mailbox.
+export async function assertEmailAllowed(input: string) {
+  // `addressparser` from the same nodemailer `~/server/email/client` sends with.
+  const email = parsePlainEmailAddress(input, addressparser);
+  if (!email) throw throwBadRequestError('Please provide a valid email address');
+
+  // A trailing dot is the FQDN root and resolves identically, so `provider.com.` would otherwise
+  // miss every list entry, pass the MX probe, and take a second slot in a citext-unique column for
+  // one real mailbox.
   // Kept identical to the hub's `emailDomain` -- fixing one side only is how the two diverge.
   const at = email.lastIndexOf('@');
   const rawDomain = at === -1 ? '' : email.slice(at + 1);
@@ -796,7 +981,7 @@ export async function assertEmailAllowed(email: string) {
         blocklistType,
         error: result.reason instanceof Error ? result.reason.message : String(result.reason),
       },
-    }).catch(() => undefined);
+    });
     return [] as string[];
   };
 

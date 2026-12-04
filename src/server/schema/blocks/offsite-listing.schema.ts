@@ -2,19 +2,24 @@ import * as z from 'zod';
 
 import {
   MAX_EXTERNAL_URL_LENGTH,
+  MAX_ISSUE_TRACKER_URL_LENGTH,
   MAX_REPOSITORY_URL_LENGTH,
   assertNoOnPlatformSurface,
   validateExternalUrl,
+  validateIssueTrackerUrl,
   validateRepositoryUrl,
 } from '~/server/schema/blocks/external-app.schema';
-import { SLUG_REGEX } from '~/server/schema/blocks/publish-request.schema';
+import { holdReasonSchema, SLUG_REGEX } from '~/server/schema/blocks/publish-request.schema';
+import { MAX_OPEN_HOLDS_PER_APP } from '~/shared/constants/publish-request-holds.constants';
+import { APP_LISTING_VISIBILITIES } from '~/shared/utils/app-listing-visibility';
+import { LISTING_MEDIA_SPLIT_DECISIONS } from '~/shared/constants/listing-media-split.constants';
 import {
   OFFSITE_MOD_REASON_MAX,
   OFFSITE_MOD_REASON_MIN,
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { MARKETPLACE_CATEGORIES } from '~/server/services/blocks/marketplace-categories.constants';
 import {
-  ALL_SCOPES,
+  LEGACY_TOKEN_SCOPE_MASK,
   SCOPE_JUSTIFICATION_MAX_LENGTH,
 } from '~/shared/constants/token-scope.constants';
 
@@ -115,22 +120,25 @@ export const submitExternalListingSchema = z
     name: z.string().min(1).max(OFFSITE_NAME_MAX),
     // REQUIRED: every external app links its own OAuth client.
     connectClientId: z.string().min(1).max(64),
-    // Non-negative bitmask, UPPER-BOUNDED at the full defined scope set (`ALL_SCOPES`,
-    // the OR of every TokenScope bit). Without the max, a crafted value beyond int4
-    // (e.g. 2**32, or 2**32 + a real bit) survives the subset check — JS bitwise ToInt32
-    // in `connectScopesSubsetOfCeiling` truncates it away — then the int4 INSERT raises
-    // Postgres 22003, which the service's P2002-only catch surfaces as a raw 500. The
-    // `.max` rejects it at the schema boundary (400) instead. `ALL_SCOPES` (not
-    // `TokenScope.Full`) is the correct ceiling: Full excludes the AppBlocksSubmit /
-    // AppBlocksDevTunnel bits, which a client's `allowedScopes` MAY legitimately carry,
-    // so bounding at Full could reject a valid subset. The per-client subset check still
-    // lives in the service (it needs the client's `allowedScopes`).
+    // Non-negative bitmask, UPPER-BOUNDED at `LEGACY_TOKEN_SCOPE_MASK` (2^31 - 1), the most
+    // the int4 `connect_requested_scopes` column holds. Without the max, a value beyond int4
+    // reaches the INSERT, which raises Postgres 22003, which the service's P2002-only catch
+    // surfaces as a raw 500. The `.max` rejects it at the schema boundary (400) instead. Not
+    // `TokenScope.Full`: Full excludes the opt-in bits, which a client's `allowedScopes` MAY
+    // legitimately carry, so bounding at Full could reject a valid subset. The per-client
+    // subset check still lives in the service (it needs the client's `allowedScopes`).
     // OPTIONAL + IGNORED by the service. The listing's requested scopes are
-    // AUTO-DERIVED server-side from the client's CURRENT `allowedScopes` at submit
+    // AUTO-DERIVED server-side from the client's CURRENT consentable scopes at submit
     // time (server-authoritative snapshot — a form-supplied mask is never trusted).
-    // Still bounded here (int/nonnegative/≤ALL_SCOPES) so a provided value can't
-    // overflow int4, but the stored value comes from the client, not this field.
-    requestedScopes: z.number().int().nonnegative().max(ALL_SCOPES).optional(),
+    // Still bounded here so a provided value can't overflow int4, but the stored value
+    // comes from the client, not this field. A number on the wire, a bigint once parsed.
+    requestedScopes: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(Number(LEGACY_TOKEN_SCOPE_MASK))
+      .transform((v) => BigInt(v))
+      .optional(),
     // Per-value length bound only; full key/subset validation is in the service
     // (validated against the DERIVED scope set = the client's allowedScopes).
     scopeJustifications: z.record(z.string(), z.string().max(SCOPE_JUSTIFICATION_MAX_LENGTH)),
@@ -143,6 +151,10 @@ export const submitExternalListingSchema = z
     // the on-site manifest path uses, so the two store kinds cannot disagree about what
     // a valid source link is. Omitted ⇒ no Source row on the detail page.
     sourceRepoUrl: z.string().min(1).max(MAX_REPOSITORY_URL_LENGTH).optional(),
+    // OPTIONAL public issue-tracker / support link. Any host; https / no credentials / no
+    // port / ≤200 chars, checked by the shared `validateIssueTrackerUrl` in the superRefine
+    // below (the same function the on-site manifest `bugs` key goes through).
+    issueTrackerUrl: z.string().min(1).max(MAX_ISSUE_TRACKER_URL_LENGTH).optional(),
     description: z.string().max(OFFSITE_DESCRIPTION_MAX).optional(),
     // Validated against the shared taxonomy const so adding a category needs no
     // schema change (mirrors the read-path `listAppListingsSchema.category`).
@@ -170,6 +182,12 @@ export const submitExternalListingSchema = z
       const repo = validateRepositoryUrl(val.sourceRepoUrl);
       if (!repo.ok) {
         ctx.addIssue({ code: 'custom', message: repo.error, path: ['sourceRepoUrl'] });
+      }
+    }
+    if (val.issueTrackerUrl != null) {
+      const tracker = validateIssueTrackerUrl(val.issueTrackerUrl);
+      if (!tracker.ok) {
+        ctx.addIssue({ code: 'custom', message: tracker.error, path: ['issueTrackerUrl'] });
       }
     }
     const surface = assertNoOnPlatformSurface({
@@ -219,6 +237,11 @@ export const updateListingPatchSchema = z
     // listing it routes through a shadow revision and re-enters moderator review,
     // because it is an outbound link on a public store page.
     sourceRepoUrl: z.string().min(1).max(MAX_REPOSITORY_URL_LENGTH).nullable().optional(),
+    // Public issue-tracker / support link, on the same terms as `sourceRepoUrl`: omitted leaves
+    // it, `null` clears it, a value is re-validated + normalised in the service, and a change is
+    // MATERIAL (an outbound link on a public page), so on an approved listing it is staged on a
+    // shadow revision for moderator review.
+    issueTrackerUrl: z.string().min(1).max(MAX_ISSUE_TRACKER_URL_LENGTH).nullable().optional(),
     description: z.string().max(OFFSITE_DESCRIPTION_MAX).nullable().optional(),
     category: z.enum(MARKETPLACE_CATEGORIES).nullable().optional(),
     contentRating: z.enum(OFFSITE_CONTENT_RATINGS).optional(),
@@ -241,13 +264,28 @@ export const updateListingPatchSchema = z
      */
     isBeta: z.boolean().optional(),
     betaMessage: z.string().max(BETA_MESSAGE_MAX).nullable().optional(),
+    /**
+     * AUTHOR OPT-IN: "Let others fork this app's source" (on-site listings only).
+     *
+     * 🔴 TRIVIAL, NOT MATERIAL — absent from `MATERIAL_LISTING_PATCH_FIELDS`, so it applies IN
+     * PLACE with no moderator review, like `isBeta`. It grants nothing a moderator approved: a
+     * fork is a separate app that passes its own publish review. Written to the LIVE listing
+     * only, never staged on a shadow revision (`updateRevisionDraft` refuses it).
+     */
+    forkable: z.boolean().optional(),
     // OAuth-connect scope disclosure edit (connect sub-kind only). The two travel
     // as a pair: the SERVICE re-runs the subset-of-ceiling + justification checks
     // (needs the listing's client `allowedScopes`) and rejects justifications
     // without a `requestedScopes` mask, so a scope change re-enters mod review.
-    // Upper-bounded at `ALL_SCOPES` for the same int4-overflow reason as the submit
-    // schema (a value beyond int4 would 500 on the UPDATE, not 400 at the boundary).
-    requestedScopes: z.number().int().nonnegative().max(ALL_SCOPES).optional(),
+    // Upper-bounded at `LEGACY_TOKEN_SCOPE_MASK` for the same int4-overflow reason as the
+    // submit schema (a value beyond int4 would 500 on the UPDATE, not 400 at the boundary).
+    requestedScopes: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(Number(LEGACY_TOKEN_SCOPE_MASK))
+      .transform((v) => BigInt(v))
+      .optional(),
     scopeJustifications: z
       .record(z.string(), z.string().max(SCOPE_JUSTIFICATION_MAX_LENGTH))
       .optional(),
@@ -256,12 +294,38 @@ export const updateListingPatchSchema = z
     message: 'patch must change at least one field',
   });
 export type UpdateListingPatch = z.infer<typeof updateListingPatchSchema>;
+/** The patch as the client sends it: `requestedScopes` is a number on the wire. */
+export type UpdateListingPatchInput = z.input<typeof updateListingPatchSchema>;
 
 export const updateListingSchema = z.object({
   listingId: z.string().min(1).max(64),
   patch: updateListingPatchSchema,
 });
 export type UpdateListingInput = z.infer<typeof updateListingSchema>;
+
+/**
+ * Set a listing's per-listing VISIBILITY LEVEL. ONE schema for BOTH the owner proc and the
+ * moderator proc, so the two cannot drift about what a level is.
+ *
+ * 🔴 `visibility` IS NOT A KEY OF `updateListingPatchSchema`, AND THAT IS THE DECISION, NOT
+ * AN OVERSIGHT. Routing it through the patch would force it into or out of
+ * `MATERIAL_LISTING_PATCH_FIELDS`, and BOTH answers are wrong. Material would stage a
+ * `public -> private` flip on a shadow revision and leave the listing publicly visible
+ * until a moderator approved the hiding — backwards — and would refuse the change outright
+ * on an owner-unpublished listing. Non-material would put an audience control in the same
+ * in-place bucket as `tagline`, with no moderator path and no audit row. Its own mutation
+ * gets both.
+ *
+ * 🔴 `z.enum` OVER THE RUNTIME TUPLE, never a hand-written list of the four strings. A
+ * second spelling of the value space is how a validator ends up accepting a level the
+ * resolver does not know, which `narrowListingVisibility` would then fail closed to
+ * `private` — i.e. the owner picks `testers`, the write succeeds, and their app goes dark.
+ */
+export const setListingVisibilitySchema = z.object({
+  listingId: z.string().min(1).max(64),
+  visibility: z.enum(APP_LISTING_VISIBILITIES),
+});
+export type SetListingVisibilityInput = z.infer<typeof setListingVisibilitySchema>;
 
 /**
  * AUTHOR: begin (or re-open) a shadow-draft revision of an APPROVED listing so
@@ -307,6 +371,7 @@ export type GetMyListingForAppInput = z.infer<typeof getMyListingForAppSchema>;
  */
 export const getMyListingForEditSchema = z.object({
   listingId: z.string().min(1).max(64),
+  readOnly: z.boolean().optional(),
 });
 export type GetMyListingForEditInput = z.infer<typeof getMyListingForEditSchema>;
 
@@ -347,6 +412,9 @@ export const approveExternalRequestSchema = z.object({
   // nsfwLevel; when provided the service FLOORS it at the derived value (never
   // publishes mature assets under a too-low rating). See `approveExternalRequest`.
   contentRating: z.enum(OFFSITE_CONTENT_RATINGS).optional(),
+  mediaSplit: z.enum(LISTING_MEDIA_SPLIT_DECISIONS).optional(),
+  holdOverrideReason: holdReasonSchema.optional(),
+  holdOverrideIds: z.array(z.number().int().positive()).max(MAX_OPEN_HOLDS_PER_APP).optional(),
 });
 export type ApproveExternalRequestInput = z.infer<typeof approveExternalRequestSchema>;
 

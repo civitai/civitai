@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { dbWrite } from '~/server/db/client';
@@ -33,16 +34,23 @@ export default JobEndpoint(async function (req: NextApiRequest, res: NextApiResp
     GROUP BY 1, 2
   `);
 
-  const tasks = versions.map(({ id, meta: modelMeta, versionIds }, i) => async () => {
-    const { needsReview, unpublishedReason, unpublishedAt, customMessage, ...meta } =
-      modelMeta || {};
+  const tasks = versions.map(({ id, versionIds }, i) => async () => {
     const consoleKey = `Republishing ${i + 1} of ${versions.length}`;
     console.time(consoleKey);
     await publishModelById({
       id,
       versionIds,
       republishing: true,
-      meta,
+      meta: (stored) => {
+        const { needsReview, unpublishedReason, unpublishedAt, customMessage, ...meta } =
+          stored || {};
+        return meta;
+      },
+    }).catch((error) => {
+      // A publish rule refusing one model must not abort the rest of the batch.
+      if (error instanceof TRPCError && ['UNAUTHORIZED', 'BAD_REQUEST'].includes(error.code))
+        return;
+      throw error;
     });
     console.timeEnd(consoleKey);
   });

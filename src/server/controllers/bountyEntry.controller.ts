@@ -1,3 +1,8 @@
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+  ownerOrModeratorViewer,
+} from '~/server/auth/full-user-credential';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import type { GetByIdInput } from '../schema/base.schema';
@@ -9,6 +14,10 @@ import {
 } from '../utils/errorHandling';
 import { userWithCosmeticsSelect } from '../selectors/user.selector';
 import { getImagesByEntity } from '~/server/services/image.service';
+import { seesReportListed } from '~/server/utils/report-listed-viewer';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { capNestedImages } from '~/server/utils/browsing-level';
+import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
 import {
   awardBountyEntry,
   deleteBountyEntry,
@@ -16,17 +25,22 @@ import {
   getBountyEntryFilteredFiles,
   getEntryById,
   upsertBountyEntry,
+  BOUNTY_ENTRY_LIMIT_REACHED,
 } from '../services/bountyEntry.service';
 import type {
   SubmitBountyEntryInput,
   UpsertBountyEntryInput,
 } from '~/server/schema/bounty-entry.schema';
 import { Currency, MediaType } from '~/shared/utils/prisma/enums';
-import { getReactionsSelectV2 } from '~/server/selectors/reaction.selector';
+import { viewerReactionsSelect } from '~/server/selectors/reaction.selector';
 import { getBountyById } from '../services/bounty.service';
 import { bountiesSearchIndex } from '~/server/search-index';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import { constants } from '~/server/common/constants';
 import { amIBlockedByUser } from '~/server/services/user.service';
+import { assertBountyStarted } from '~/server/services/bounty-schedule';
+import { assertBountyVisible } from '~/server/services/bounty-visibility';
+import { throwIfBlockedEitherWay } from '~/server/services/block-check.service';
 
 export const getBountyEntryHandler = async ({
   input,
@@ -36,6 +50,7 @@ export const getBountyEntryHandler = async ({
   ctx: Context;
 }) => {
   try {
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const entry = await getEntryById({
       input,
       select: {
@@ -44,9 +59,7 @@ export const getBountyEntryHandler = async ({
         createdAt: true,
         bountyId: true,
         user: { select: userWithCosmeticsSelect },
-        reactions: {
-          select: getReactionsSelectV2,
-        },
+        reactions: viewerReactionsSelect(ctx.user?.id),
         stats: {
           select: {
             likeCountAllTime: true,
@@ -67,24 +80,33 @@ export const getBountyEntryHandler = async ({
       if (blocked) throw throwNotFoundError();
     }
 
-    const images = await getImagesByEntity({
-      id: entry.id,
-      type: 'BountyEntry',
-      isModerator: ctx.user?.isModerator,
-      userId: ctx.user?.id,
-      imagesPerId: 10,
-    });
+    const canEdit = !!ctx.user && (ctx.user.isModerator || ctx.user.id === entry.user?.id);
+    const [images, showsImage] = await Promise.all([
+      getImagesByEntity({
+        id: entry.id,
+        type: 'BountyEntry',
+        include: ['tags'],
+        isModerator: actsAsModerator(ctx),
+        userId: ownerOrModeratorViewer(ctx)?.id,
+        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        seesReportListed: seesReportListed(ctx),
+        asModerator: actsAsModerator(ctx),
+        imagesPerId: canEdit ? constants.bounties.maxEntryImagesForEdit : 10,
+      }),
+      getRequestImageFilter(ctx),
+    ]);
     const files = await getBountyEntryFilteredFiles({
       id: entry.id,
       userId: ctx.user?.id,
       isModerator: ctx.user?.isModerator,
+      ownerView: credentialViews(ctx).asOwner,
     });
 
     const awardedTotal = await getBountyEntryEarnedBuzz({ ids: [entry.id] });
 
     return {
       ...entry,
-      images: images.map((i) => ({
+      images: capNestedImages(images.filter(showsImage), ctx).map((i) => ({
         ...i,
         metadata: i.metadata as MixedObject,
       })),
@@ -107,18 +129,36 @@ export const getBountyEntryHandler = async ({
 export const upsertBountyEntryHandler = async ({
   input,
   ctx,
+  replaceImages,
 }: {
   input: UpsertBountyEntryInput;
   ctx: ProtectedContext;
+  /** See `upsertBountyEntry`. */
+  replaceImages?: boolean;
 }) => {
   const { id: userId } = ctx.user;
   try {
+    await assertBountyVisible({ bountyId: input.bountyId }, ctx.user);
     const bounty = await getBountyById({
       id: input.bountyId,
-      select: { complete: true, entryLimit: true, entries: { select: { userId: true } } },
+      select: {
+        userId: true,
+        complete: true,
+        startsAt: true,
+        entryLimit: true,
+        entries: { select: { userId: true } },
+      },
     });
     if (!bounty) throw throwNotFoundError('Bounty not found');
+    await throwIfBlockedEitherWay({
+      userId,
+      otherUserId: bounty.userId,
+      isModerator: ctx.user.isModerator,
+    });
     if (bounty.complete) throw throwBadRequestError('Bounty is already complete');
+    if (!input.id) assertBountyStarted(bounty);
+    if (!input.id && bounty.userId === userId)
+      throw throwBadRequestError('You cannot submit entries to your own bounty.');
 
     // if the current user has more entries than allowed, throw an error
     if (
@@ -126,12 +166,13 @@ export const upsertBountyEntryHandler = async ({
       bounty.entryLimit &&
       bounty.entries.filter((entry) => entry.userId === userId).length >= bounty.entryLimit
     ) {
-      throw throwBadRequestError('You have reached the maximum number of entries for this bounty');
+      throw throwBadRequestError(BOUNTY_ENTRY_LIMIT_REACHED);
     }
 
     const entry = await upsertBountyEntry({
       ...input,
       userId,
+      replaceImages,
     });
 
     if (!entry) throw throwNotFoundError(`No bounty entry with id ${input.id as number}`);
@@ -179,7 +220,8 @@ export const submitBountyEntryHandler = async ({
     images: imageUuids.map((url) => ({ url, type: MediaType.image })),
   };
 
-  return upsertBountyEntryHandler({ input: upsertInput, ctx });
+  // Sends the entry's whole image set and never reads the stored one, so an edit replaces it.
+  return upsertBountyEntryHandler({ input: upsertInput, ctx, replaceImages: true });
 };
 
 export const awardBountyEntryHandler = async ({
@@ -190,6 +232,13 @@ export const awardBountyEntryHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
+    const entry = await getEntryById({ input, select: { userId: true } });
+    await throwIfBlockedEitherWay({
+      userId: ctx.user.id,
+      otherUserId: entry?.userId,
+      isModerator: ctx.user.isModerator,
+    });
+
     const benefactor = await awardBountyEntry({
       ...input,
       userId: ctx.user.id,
@@ -223,10 +272,12 @@ export const getBountyEntryFilteredFilesHandler = async ({
   ctx: Context;
 }) => {
   try {
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const files = await getBountyEntryFilteredFiles({
       ...input,
       userId: ctx.user?.id,
       isModerator: ctx.user?.isModerator,
+      ownerView: credentialViews(ctx).asOwner,
     });
 
     return files;
@@ -246,6 +297,7 @@ export const deleteBountyEntryHandler = async ({
   try {
     const deleted = await deleteBountyEntry({
       ...input,
+      userId: ctx.user.id,
       isModerator: !!ctx.user.isModerator,
     });
     if (!deleted) throw throwNotFoundError(`No bounty entry with id ${input.id}`);

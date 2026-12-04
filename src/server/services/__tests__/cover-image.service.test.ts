@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The module under test imports the (very large) image service, the db client and the s3
 // helpers only to build its production deps. The behaviour under test is injected, so stub
@@ -18,17 +18,20 @@ vi.mock('~/utils/s3-utils', () => ({
 
 import type { CoverImageDeps, ReusableCoverImageCandidate } from '../cover-image.service';
 import {
+  COVER_IMAGE_BLURHASH_TIMEOUT_MS,
   COVER_IMAGE_EXISTS_TIMEOUT_MS,
-  COVER_IMAGE_EXISTS_UNKNOWN_LOG,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   isReusableCoverImage,
   productionCoverImageDeps,
+  RESTRICTED_COVER_IMAGE_MESSAGE,
   resolveCoverImageId,
 } from '../cover-image.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { imageUrlOwnersFake } from '~/server/services/__tests__/image-url-ownership.fake';
+import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
+
 const dbWriteMock = dbMock.dbWrite;
-const logToAxiomMock = loggingMock.logToAxiom;
 
 const coverImage = { url: '0d5f0a4e-0000-4000-8000-000000000001', name: 'cover.png' } as any;
 
@@ -36,8 +39,11 @@ function makeDeps(overrides: Partial<CoverImageDeps> = {}): CoverImageDeps {
   return {
     findReusableImageId: vi.fn().mockResolvedValue(null),
     objectExists: vi.fn().mockResolvedValue(true),
+    assertUrlUsable: vi.fn().mockResolvedValue(undefined),
     createImage: vi.fn().mockResolvedValue({ id: 999 }),
     logExistenceUnknown: vi.fn(),
+    assertUsableAsCover: vi.fn().mockResolvedValue(undefined),
+    computeBlurhash: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
@@ -46,6 +52,7 @@ const unattached: ReusableCoverImageCandidate = {
   id: 10,
   postId: null,
   article: null,
+  articleBanner: null,
   _count: { connections: 0, challengesCover: 0, challengeEventCovers: 0 },
 };
 
@@ -64,7 +71,7 @@ describe('resolveCoverImageId — the client supplied an id (the hot path)', () 
 
     expect(result).toBe(42);
     // 🔴 This is the whole point of keeping the check off the hot path: an id-carrying cover
-    // must not pay for a db probe or a HeadObject.
+    // must not pay for a url lookup or a HeadObject.
     expect(deps.findReusableImageId).not.toHaveBeenCalled();
     expect(deps.objectExists).not.toHaveBeenCalled();
     expect(deps.createImage).not.toHaveBeenCalled();
@@ -86,9 +93,95 @@ describe('resolveCoverImageId — the client supplied an id (the hot path)', () 
   });
 });
 
+describe('resolveCoverImageId — an image restricted by its base model', () => {
+  const refuse = () => vi.fn().mockRejectedValue(new Error(RESTRICTED_COVER_IMAGE_MESSAGE));
+
+  it('refuses a client-supplied id', async () => {
+    const deps = makeDeps({ assertUsableAsCover: refuse() });
+    await expect(
+      resolveCoverImageId({ coverImage: { ...coverImage, id: 42 }, userId: 7 }, deps)
+    ).rejects.toThrow(RESTRICTED_COVER_IMAGE_MESSAGE);
+    expect(deps.assertUsableAsCover).toHaveBeenCalledWith(42);
+  });
+
+  it("keeps the entity's current cover, so a later flag doesn't block unrelated edits", async () => {
+    const deps = makeDeps({ assertUsableAsCover: refuse() });
+    await expect(
+      resolveCoverImageId(
+        { coverImage: { ...coverImage, id: 42 }, userId: 7, currentCoverId: 42 },
+        deps
+      )
+    ).resolves.toBe(42);
+  });
+
+  it('keeps the current cover sent back with no url, as an editor who may not see it sends it', async () => {
+    const deps = makeDeps({ assertUsableAsCover: refuse() });
+    await expect(
+      resolveCoverImageId(
+        { coverImage: { ...coverImage, id: 42, url: '' }, userId: 7, currentCoverId: 42 },
+        deps
+      )
+    ).resolves.toBe(42);
+  });
+
+  it('refuses a reused row', async () => {
+    const deps = makeDeps({
+      findReusableImageId: vi.fn().mockResolvedValue({ id: 1234, restricted: true }),
+    });
+    await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).rejects.toThrow(
+      RESTRICTED_COVER_IMAGE_MESSAGE
+    );
+  });
+
+  it('keeps a reused row that is already the current cover', async () => {
+    const deps = makeDeps({
+      findReusableImageId: vi.fn().mockResolvedValue({ id: 1234, restricted: true }),
+    });
+    await expect(
+      resolveCoverImageId({ coverImage, userId: 7, currentCoverId: 1234 }, deps)
+    ).resolves.toBe(1234);
+  });
+
+  it.each([
+    ['a mature restricted image', { nsfwLevel: 4, modelRestricted: true }, true],
+    ['a SFW image from a restricting model', { nsfwLevel: 1, modelRestricted: true }, false],
+    ['a mature unrestricted image', { nsfwLevel: 8, modelRestricted: false }, false],
+  ])('in production, decides %s (refused: %s)', async (_, row, refused) => {
+    dbWriteMock.image.findUnique.mockResolvedValue(row as never);
+    const result = productionCoverImageDeps.assertUsableAsCover(42);
+    if (refused) await expect(result).rejects.toThrow(RESTRICTED_COVER_IMAGE_MESSAGE);
+    else await expect(result).resolves.toBeUndefined();
+  });
+
+  it("in production, refuses a deal file's scan copy, which no cover may use", async () => {
+    dbWriteMock.image.findUnique.mockResolvedValue({
+      nsfwLevel: 1,
+      modelRestricted: false,
+    } as never);
+    dbWriteMock.$queryRaw.mockImplementationOnce(dealCopyCheckFor(42));
+    await expect(productionCoverImageDeps.assertUsableAsCover(42)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('runs the same check on a reused row that is not the current cover', async () => {
+    const deps = makeDeps({
+      findReusableImageId: vi.fn().mockResolvedValue({ id: 1234, restricted: false }),
+      assertUsableAsCover: refuse(),
+    });
+    await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).rejects.toThrow();
+    expect(deps.assertUsableAsCover).toHaveBeenCalledWith(1234);
+    await expect(
+      resolveCoverImageId({ coverImage, userId: 7, currentCoverId: 1234 }, deps)
+    ).resolves.toBe(1234);
+  });
+});
+
 describe('resolveCoverImageId — no id (a raw upload key)', () => {
   it('reuses an existing row for the same url instead of minting a duplicate', async () => {
-    const deps = makeDeps({ findReusableImageId: vi.fn().mockResolvedValue(1234) });
+    const deps = makeDeps({
+      findReusableImageId: vi.fn().mockResolvedValue({ id: 1234, restricted: false }),
+    });
 
     const result = await resolveCoverImageId({ coverImage, userId: 7, currentCoverId: 1234 }, deps);
 
@@ -115,6 +208,24 @@ describe('resolveCoverImageId — no id (a raw upload key)', () => {
     expect(deps.createImage).not.toHaveBeenCalled();
   });
 
+  it('refuses a url the caller may not use exactly as it refuses a missing object', async () => {
+    const refusal = new TRPCError({
+      code: 'BAD_REQUEST',
+      message: COVER_IMAGE_UNAVAILABLE_MESSAGE,
+    });
+    const deps = makeDeps({
+      assertUrlUsable: vi.fn(async () => {
+        throw refusal;
+      }),
+    });
+
+    const error = await resolveCoverImageId({ coverImage, userId: 7 }, deps).catch((e) => e);
+
+    expect(error).toBe(refusal);
+    expect(deps.assertUrlUsable).toHaveBeenCalledWith({ url: coverImage.url, userId: 7 });
+    expect(deps.createImage).not.toHaveBeenCalled();
+  });
+
   it('creates the row when the object is present, dropping the absent id from the payload', async () => {
     const deps = makeDeps();
 
@@ -132,6 +243,59 @@ describe('resolveCoverImageId — no id (a raw upload key)', () => {
     expect(payload).not.toHaveProperty('id');
   });
 
+  it('computes the blurhash for a key that arrived without one, so a blurred cover has a placeholder', async () => {
+    const blur = { hash: 'LKO2?U%2Tw=w]~RBVZRi};RPxuwH', width: 640, height: 480 };
+    const deps = makeDeps({ computeBlurhash: vi.fn().mockResolvedValue(blur) });
+
+    await resolveCoverImageId(
+      { coverImage: { ...coverImage, metadata: { size: 1 } }, userId: 7 },
+      deps
+    );
+
+    expect(deps.computeBlurhash).toHaveBeenCalledWith(coverImage.url);
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({
+      hash: blur.hash,
+      width: 640,
+      height: 480,
+      metadata: { size: 1, hash: blur.hash, width: 640, height: 480 },
+    });
+  });
+
+  it('keeps a size the client sent over the computed one', async () => {
+    const blur = { hash: 'LKO2?U%2Tw=w]~RBVZRi};RPxuwH', width: 640, height: 480 };
+    const deps = makeDeps({ computeBlurhash: vi.fn().mockResolvedValue(blur) });
+
+    await resolveCoverImageId(
+      { coverImage: { ...coverImage, width: 1280, height: 960 }, userId: 7 },
+      deps
+    );
+
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({
+      width: 1280,
+      height: 960,
+      metadata: { width: 640, height: 480 },
+    });
+  });
+
+  it('keeps a client-computed hash and never hashes a video', async () => {
+    const deps = makeDeps({
+      computeBlurhash: vi.fn().mockResolvedValue({ hash: 'x', width: 1, height: 1 }),
+    });
+
+    await resolveCoverImageId({ coverImage: { ...coverImage, hash: 'client' }, userId: 7 }, deps);
+    await resolveCoverImageId({ coverImage: { ...coverImage, type: 'video' }, userId: 7 }, deps);
+
+    expect(deps.computeBlurhash).not.toHaveBeenCalled();
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).toMatchObject({ hash: 'client' });
+  });
+
+  it('still creates the cover when no blurhash could be computed', async () => {
+    const deps = makeDeps();
+
+    await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).resolves.toBe(999);
+    expect(vi.mocked(deps.createImage).mock.calls[0][0]).not.toHaveProperty('hash');
+  });
+
   it('fails OPEN when the bucket could not be consulted at all', async () => {
     // `null` is "we do not know" (no credentials, 403 from a rotated key, network blip).
     // Treating it as absent would turn an infrastructure hiccup into a user-facing rejection.
@@ -139,47 +303,6 @@ describe('resolveCoverImageId — no id (a raw upload key)', () => {
 
     await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).resolves.toBe(999);
     expect(deps.createImage).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('resolveCoverImageId — the fail-open branch is observable', () => {
-  // 🔴 Failing open is correct, but it is SILENT: while it is happening the guard is off, and
-  // "no bad drafts found" is indistinguishable from "the check never ran". These pin the signal
-  // that tells those apart.
-  it('reports the indeterminate check when it proceeds unverified', async () => {
-    const deps = makeDeps({ objectExists: vi.fn().mockResolvedValue(null) });
-
-    await expect(resolveCoverImageId({ coverImage, userId: 7 }, deps)).resolves.toBe(999);
-
-    expect(deps.logExistenceUnknown).toHaveBeenCalledTimes(1);
-    expect(deps.logExistenceUnknown).toHaveBeenCalledWith({ userId: 7 });
-  });
-
-  it('stays quiet when the object was definitively present', async () => {
-    const deps = makeDeps({ objectExists: vi.fn().mockResolvedValue(true) });
-
-    await resolveCoverImageId({ coverImage, userId: 7 }, deps);
-
-    expect(deps.logExistenceUnknown).not.toHaveBeenCalled();
-  });
-
-  it('stays quiet when the object was definitively absent', async () => {
-    const deps = makeDeps({ objectExists: vi.fn().mockResolvedValue(false) });
-
-    await resolveCoverImageId({ coverImage, userId: 7 }, deps).catch(() => undefined);
-
-    // A rejection is a decision the user sees; it is not the silent no-op this signal counts.
-    expect(deps.logExistenceUnknown).not.toHaveBeenCalled();
-  });
-
-  it('stays quiet on the hot path and on reuse — neither consults the bucket', async () => {
-    const idDeps = makeDeps();
-    await resolveCoverImageId({ coverImage: { ...coverImage, id: 42 }, userId: 7 }, idDeps);
-    expect(idDeps.logExistenceUnknown).not.toHaveBeenCalled();
-
-    const reuseDeps = makeDeps({ findReusableImageId: vi.fn().mockResolvedValue(1234) });
-    await resolveCoverImageId({ coverImage, userId: 7 }, reuseDeps);
-    expect(reuseDeps.logExistenceUnknown).not.toHaveBeenCalled();
   });
 });
 
@@ -195,6 +318,7 @@ describe('isReusableCoverImage', () => {
 
   it.each([
     ['already covers another article', { article: { id: 5 } }],
+    ["is another article's banner", { articleBanner: { id: 5 } }],
     ['belongs to a post', { postId: 3 }],
     ['has image connections', { _count: { ...unattached._count, connections: 1 } }],
     ['covers a challenge', { _count: { ...unattached._count, challengesCover: 1 } }],
@@ -218,7 +342,7 @@ describe('productionCoverImageDeps.findReusableImageId', () => {
       userId: 7,
     });
 
-    expect(result).toBe(10);
+    expect(result).toEqual({ id: 10, restricted: false });
     // 🔴 `Image.url` is the bare object key and is visible in public image URLs. An unscoped
     // lookup would let anyone attach someone else's image by reading a key off the site.
     expect(dbWriteMock.image.findMany).toHaveBeenCalledWith(
@@ -243,20 +367,6 @@ describe('productionCoverImageDeps.objectExists', () => {
 
     await expect(productionCoverImageDeps.objectExists(coverImage.url)).resolves.toBeNull();
     expect(checkFileExistsMock).not.toHaveBeenCalled();
-  });
-
-  it('reports the indeterminate check when the uploads client cannot be built', async () => {
-    getImageUploadBackendMock.mockRejectedValue(
-      new Error('B2 image upload credentials not configured')
-    );
-
-    await productionCoverImageDeps.objectExists(coverImage.url);
-
-    expect(logToAxiomMock).toHaveBeenCalledTimes(1);
-    expect(logToAxiomMock.mock.calls[0][0]).toMatchObject({
-      name: COVER_IMAGE_EXISTS_UNKNOWN_LOG,
-      reason: 'client-unavailable',
-    });
   });
 
   it('probes the uploads bucket the app actually writes to', async () => {
@@ -305,35 +415,78 @@ describe('productionCoverImageDeps.objectExists', () => {
     expect(COVER_IMAGE_EXISTS_TIMEOUT_MS).toBeGreaterThan(0);
     expect(COVER_IMAGE_EXISTS_TIMEOUT_MS).toBeLessThanOrEqual(5000);
   });
+
+  it('keeps the blurhash read small enough to stack on the probe', () => {
+    expect(COVER_IMAGE_BLURHASH_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(COVER_IMAGE_BLURHASH_TIMEOUT_MS).toBeLessThanOrEqual(5000);
+  });
 });
 
-describe('productionCoverImageDeps.logExistenceUnknown', () => {
-  it('emits a structured warning naming the branch, and never throws', () => {
-    expect(() => productionCoverImageDeps.logExistenceUnknown({ userId: 7 })).not.toThrow();
+describe('resolveCoverImageId with its production deps', () => {
+  const OTHER = 8;
+  beforeEach(() => {
+    getImageUploadBackendMock.mockResolvedValue({ s3: { send: vi.fn() }, bucket: 'uploads' });
+    checkFileExistsMock.mockResolvedValue(true);
+    createImageMock.mockResolvedValue({ id: 31 });
+  });
+  afterEach(() => dbWriteMock.$queryRaw.mockReset());
 
-    expect(logToAxiomMock).toHaveBeenCalledTimes(1);
-    expect(logToAxiomMock.mock.calls[0][0]).toMatchObject({
-      type: 'warning',
-      name: COVER_IMAGE_EXISTS_UNKNOWN_LOG,
-      reason: 'proceeded-unverified',
-      userId: 7,
+  it('creates the cover without a hash when the stored object cannot be read', async () => {
+    dbWriteMock.$queryRaw.mockImplementation(
+      imageUrlOwnersFake([{ url: coverImage.url, userId: 7 }])
+    );
+    getImageUploadBackendMock.mockResolvedValue({
+      s3: { send: vi.fn().mockRejectedValue(new Error('SlowDown')) },
+      bucket: 'uploads',
     });
-    // The object key is deliberately NOT logged — the decision is what needs counting.
-    expect(logToAxiomMock.mock.calls[0][0]).not.toHaveProperty('url');
+
+    await expect(resolveCoverImageId({ coverImage, userId: 7 })).resolves.toBe(31);
+    expect(createImageMock.mock.calls[0][0]).not.toHaveProperty('hash');
   });
 
-  // The `.catch()` on that `logToAxiom(...)` — the thing that stops a logging failure surfacing
-  // as an unhandled rejection — is pinned in `cover-image.service.logging.test.ts`, NOT here.
-  //
-  // 🔴 The reason is a trap worth knowing: it cannot be tested through THIS file's mocks. The
-  // only observable difference between having and not having the `.catch()` is whether Node
-  // emits `unhandledRejection`, and a `vi.fn()` mock suppresses that by construction — it
-  // attaches `returnValue.then(onFulfilled, onRejected)` to whatever the implementation returns
-  // (that is how `mock.settledResults` is populated), which marks a returned rejected promise
-  // handled. Measured both ways: with `logToAxiom` mocked as a `vi.fn()`, an assertion that no
-  // `unhandledRejection` fires passes whether or not the production `.catch()` exists —
-  // unfalsifiable, which is worse than no test. Mocked as a PLAIN function returning a rejected
-  // promise, the same assertion fails the moment the `.catch()` is deleted. Since this file's
-  // other tests need `logToAxiom` to be a `vi.fn()` to assert on payloads, and `vi.mock` is
-  // per-file, the falsifiable version lives in its own file.
+  it('refuses a url owned by another user, and creates the row for one the caller owns', async () => {
+    dbWriteMock.$queryRaw.mockImplementation(
+      imageUrlOwnersFake([{ url: coverImage.url, userId: OTHER }])
+    );
+
+    await expect(resolveCoverImageId({ coverImage, userId: 7 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: COVER_IMAGE_UNAVAILABLE_MESSAGE,
+    });
+    expect(createImageMock).not.toHaveBeenCalled();
+
+    await expect(resolveCoverImageId({ coverImage, userId: OTHER })).resolves.toBe(31);
+  });
+
+  describe('a key issued to another user', () => {
+    const MODERATOR = 9;
+    beforeEach(() => {
+      dbWriteMock.$queryRaw.mockImplementation(imageUrlOwnersFake([]));
+      redisMock.redis.mGet.mockResolvedValue([String(OTHER)] as never);
+    });
+    afterEach(() => redisMock.redis.mGet.mockReset());
+
+    it('is refused before a row is created', async () => {
+      await expect(resolveCoverImageId({ coverImage, userId: 7 })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: COVER_IMAGE_UNAVAILABLE_MESSAGE,
+      });
+      expect(createImageMock).not.toHaveBeenCalled();
+    });
+
+    it('is refused when someone else uploaded it for the owner', async () => {
+      await expect(
+        resolveCoverImageId({ coverImage, userId: 7, uploaderId: MODERATOR })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(createImageMock).not.toHaveBeenCalled();
+    });
+
+    it('is accepted when that user uploaded it for the owner', async () => {
+      redisMock.redis.mGet.mockResolvedValue([String(MODERATOR)] as never);
+
+      await expect(
+        resolveCoverImageId({ coverImage, userId: 7, uploaderId: MODERATOR })
+      ).resolves.toBe(31);
+    });
+  });
 });

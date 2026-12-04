@@ -31,6 +31,7 @@ import type * as AppBlockIds from '~/server/utils/app-block-ids';
 
 const { mockDb } = vi.hoisted(() => {
   const db = {
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
     appBlock: { findUnique: vi.fn(async (..._a: unknown[]): Promise<unknown> => null) },
     appListing: {
       findUnique: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
@@ -203,7 +204,7 @@ beforeEach(() => {
  * 🔴 The `moderator` column differs BY ENTRY POINT, and that is a faithful record of a
  * PRE-EXISTING divergence (ledger D1), not a new inconsistency introduced here:
  * `app-listing-assets::loadOwnedListing` has always bypassed for moderators, while
- * `offsite-listing::loadOwnedEditableListing` has always refused them ("no mod override
+ * `listing-revision::loadOwnedEditableListing` has always refused them ("no mod override
  * on the author edit path").
  */
 const MATRIX: Record<string, Record<string, boolean>> = {

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
+import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 import { useRouter } from 'next/router';
 import { CONNECT_CLIENT_TRANSFER_REFUSAL } from '~/shared/constants/app-transfer.constants';
 import { capabilitiesForKind } from '~/shared/constants/app-capabilities.constants';
@@ -106,10 +107,6 @@ vi.mock('~/components/Apps/useAppsNavSections', () => ({
   useAppsNavSections: () => [],
 }));
 
-vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 10, username: 'owner' }),
-}));
-
 vi.mock('~/components/AppLayout/NotFound', () => ({
   NotFound: () => <div data-testid="not-found">Not found</div>,
 }));
@@ -186,40 +183,49 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   });
   return {
     ...actual,
-    trpc: {
-      useUtils: () => ({
-        appCollaborators: {
-          list: { invalidate: vi.fn().mockResolvedValue(undefined) },
-          getPendingTransfer: { invalidate: vi.fn().mockResolvedValue(undefined) },
-        },
-      }),
-      appListings: {
-        getAuthoringContext: {
+    trpc: makeTrpcProxy(
+      {
+        'appListings.getAuthoringContext': {
           useQuery: () => ({
             data: state.context,
             isLoading: state.context == null,
             error: null,
           }),
         },
-      },
-      appCollaborators: {
-        list: { useQuery: () => ({ data: state.rows, isLoading: false, error: null }) },
-        getPendingTransfer: {
+        // The page asks whether the listing has feedback before deriving its tabs; not this
+        // suite's subject, so the answer is "none" and no Feedback tab renders.
+        'appFeedback.hasAnyForListing': {
+          useQuery: () => ({ data: { hasAny: false }, isLoading: false, error: null }),
+        },
+        'appCollaborators.list': {
+          useQuery: () => ({ data: state.rows, isLoading: false, error: null }),
+        },
+        'appCollaborators.getPendingTransfer': {
           useQuery: () => ({ data: state.pendingTransfer, isLoading: false, error: null }),
         },
         // The invite picker screens the candidates it is offering against the server. Nothing
         // here exercises that answer — these cases are about transfer — but the panel calls it
         // on every render, so an absent entry renders the whole tab as an empty <div>.
-        ineligibleTargets: { useQuery: () => ({ data: [], isLoading: false, error: null }) },
-        invite: mutation(),
-        remove: mutation(),
-        setDisplayed: mutation(),
-        leave: mutation(),
+        'appCollaborators.ineligibleTargets': {
+          useQuery: () => ({ data: [], isLoading: false, error: null }),
+        },
+        'appCollaborators.invite': mutation(),
+        'appCollaborators.remove': mutation(),
+        'appCollaborators.setDisplayed': mutation(),
+        'appCollaborators.leave': mutation(),
         // 🔴 Recorded, and asserted EMPTY. A refused listing must not be able to submit.
-        initiateTransfer: mutation((args) => state.initiateCalls.push(args)),
-        cancelTransfer: mutation(),
+        'appCollaborators.initiateTransfer': mutation((args) => state.initiateCalls.push(args)),
+        'appCollaborators.cancelTransfer': mutation(),
       },
-    },
+      {
+        useUtils: () => ({
+          appCollaborators: {
+            list: { invalidate: vi.fn().mockResolvedValue(undefined) },
+            getPendingTransfer: { invalidate: vi.fn().mockResolvedValue(undefined) },
+          },
+        }),
+      }
+    ),
   };
 });
 
@@ -274,7 +280,7 @@ describe('the authoring-context fake honours its input (positive control)', () =
    */
   test('the payload reaches the page and different payloads render differently', async () => {
     state.context = contextFor({ kind: 'onsite', connectClientId: null });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
     await expect
       .element(page.getByTestId('apps-collaborators-invite-disclosure'))
       .toHaveTextContent(/Push code/i);
@@ -282,7 +288,7 @@ describe('the authoring-context fake honours its input (positive control)', () =
 
   test('…and the off-site payload renders the other way (same assertion, other shape)', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: null });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
     const disclosure = page.getByTestId('apps-collaborators-invite-disclosure');
     await expect.element(disclosure).toBeInTheDocument();
     await expect.element(disclosure).not.toHaveTextContent(/Push code/i);
@@ -302,7 +308,7 @@ describe('🔴 an OFF-SITE listing WITH a connect client — refused UP FRONT', 
    */
   test('the refusal is on screen before the owner picks anyone, with the server’s reason', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: 'oc_linked' });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     const blocked = page.getByTestId('apps-transfer-blocked');
     await expect.element(blocked).toBeInTheDocument();
@@ -333,7 +339,7 @@ describe('🔴 an OFF-SITE listing WITH a connect client — refused UP FRONT', 
    */
   test('the recipient control is DISABLED, and the real picker is not mounted at all', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: 'oc_linked' });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     // Positive control FIRST: the section is present, so the absence below is a real
     // absence and not an un-awaited render. (`elements()` is synchronous.)
@@ -356,7 +362,7 @@ describe('🔴 an OFF-SITE listing WITH a connect client — refused UP FRONT', 
    */
   test('the section itself still renders — the refusal explains a control, not a void', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: 'oc_linked' });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     await expect.element(page.getByTestId('apps-transfer-owner-section')).toBeInTheDocument();
     await expect.element(page.getByTestId('apps-transfer-owner-disclosure')).toBeInTheDocument();
@@ -370,7 +376,7 @@ describe('🔴 an OFF-SITE listing WITH a connect client — refused UP FRONT', 
    */
   test('the one-offer-at-a-time expiry copy is suppressed', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: 'oc_linked' });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     const section = page.getByTestId('apps-transfer-owner-section');
     await expect.element(section).toBeInTheDocument();
@@ -384,7 +390,7 @@ describe('🔴 an OFF-SITE listing WITH a connect client — refused UP FRONT', 
    */
   test('no mutation error panel, and initiateTransfer is never called', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: 'oc_linked' });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     await expect.element(page.getByTestId('apps-transfer-blocked')).toBeInTheDocument();
     expect(page.getByTestId('apps-transfer-owner-error').elements()).toHaveLength(0);
@@ -415,7 +421,7 @@ describe('🔴 a LIVE OFFER on a connect-linked listing — dead on accept, and 
   test('the refusal, a dead-offer notice, and a still-usable Cancel all render together', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: 'oc_linked' });
     state.pendingTransfer = { id: 'aot_live', toUserId: 42, expiresAt: new Date() };
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     // The verdict still applies while an offer is open…
     await expect.element(page.getByTestId('apps-transfer-blocked')).toBeInTheDocument();
@@ -435,7 +441,7 @@ describe('🔴 a LIVE OFFER on a connect-linked listing — dead on accept, and 
   test('CONTROL — an offer on a listing with no client shows no dead-offer notice', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: null });
     state.pendingTransfer = { id: 'aot_live', toUserId: 42, expiresAt: new Date() };
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     await expect.element(page.getByTestId('apps-transfer-pending')).toBeInTheDocument();
     await expect.element(page.getByTestId('apps-transfer-cancel')).toBeEnabled();
@@ -458,7 +464,7 @@ describe('🔴 THE CONTROL ARM — an OFF-SITE listing with NO connect client', 
    */
   test('the transfer picker is ENABLED and no refusal is shown', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: null });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     const picker = page.getByTestId('stub-transfer-picker');
     await expect.element(picker).toBeInTheDocument();
@@ -483,7 +489,7 @@ describe('🔴 THE CONTROL ARM — an OFF-SITE listing with NO connect client', 
    */
   test('…and the transfer helper copy DOES render on a listing that can transfer', async () => {
     state.context = contextFor({ kind: 'offsite', connectClientId: null });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     const section = page.getByTestId('apps-transfer-owner-section');
     await expect.element(section).toBeInTheDocument();
@@ -505,7 +511,7 @@ describe('🔴 an ON-SITE listing — transfer stays available', () => {
    */
   test('the transfer picker is ENABLED and no refusal is shown', async () => {
     state.context = contextFor({ kind: 'onsite', connectClientId: null });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     const picker = page.getByTestId('stub-transfer-picker');
     await expect.element(picker).toBeInTheDocument();
@@ -526,7 +532,7 @@ describe('🔴 an ON-SITE listing — transfer stays available', () => {
    */
   test('a (hypothetical) on-site row carrying a client id is still transferable', async () => {
     state.context = contextFor({ kind: 'onsite', connectClientId: 'oc_onsite' });
-    renderWithProviders(<AppListingEditPage />);
+    renderWithProviders(<AppListingEditPage />, { user: { id: 10, username: 'owner' } });
 
     await expect.element(page.getByTestId('stub-transfer-picker')).toBeEnabled();
     expect(page.getByTestId('apps-transfer-blocked').elements()).toHaveLength(0);

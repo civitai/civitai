@@ -1,9 +1,35 @@
 import { Alert, Badge, Button, Group, Loader, Stack, Text } from '@mantine/core';
-import { useEffect, useRef } from 'react';
-import { IconInfoCircle, IconRefresh, IconRobot, IconX } from '@tabler/icons-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  IconAlertTriangle,
+  IconInfoCircle,
+  IconRefresh,
+  IconRobot,
+  IconX,
+} from '@tabler/icons-react';
 import { ReportTabs } from '~/components/Apps/ReportTabs';
 import { AgentReviewChat } from '~/components/Apps/AgentReviewChat';
-import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import { CivitaiChecksBlock } from '~/components/Apps/CivitaiChecksBlock';
+import {
+  AgentReviewModelInput,
+  AgentReviewReportPicker,
+  isDispatchableModelInput,
+} from '~/components/Apps/AgentReviewPickers';
+import {
+  AGENT_REPORT_SECTION_LABELS,
+  degradedReportSummary,
+  failedAgentReportSections,
+  hasUsableAgentReportSection,
+  missingAgentReportSections,
+  sectionErrorMessage,
+  type AgentReportSection,
+} from '~/components/Apps/agentReviewReport';
+import {
+  showErrorNotification,
+  showSuccessNotification,
+  showWarningNotification,
+} from '~/utils/notifications';
+import { fromRunnerModelId } from '~/shared/constants/agent-review-model.constants';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -62,10 +88,11 @@ export function computeAgentReviewPollInterval(input: {
 }
 
 /**
- * Whether a review request is on-site (this panel's scope). External / OAuth-
- * connect requests are out of P2 scope — the on-site modal only ever holds
- * on-site requests, but this stays defensive so a mis-routed external/connect
- * request never surfaces the agentic panel. Pure + structural (no heuristic).
+ * Whether a review request is on-site — the ON-SITE modal's gate. The on-site
+ * modal only ever holds on-site requests, but this stays defensive so a mis-routed
+ * external/connect request never surfaces the on-site lane's panel there. OAuth-connect
+ * requests get this same panel from the off-site modal instead, behind their own flag
+ * (`ConnectAgentReviewSection` in OffsiteReviewQueue). Pure + structural (no heuristic).
  */
 export function isOnsiteReviewRequest(request: {
   manifest?: unknown;
@@ -81,7 +108,12 @@ export function isOnsiteReviewRequest(request: {
   if (topKind && topKind !== 'onsite') return false;
   const m = (request.manifest ?? {}) as Record<string, unknown>;
   const mKind = typeof m.kind === 'string' ? m.kind : typeof m.type === 'string' ? m.type : null;
-  if (mKind === 'external' || mKind === 'external-link' || mKind === 'connect' || mKind === 'offsite')
+  if (
+    mKind === 'external' ||
+    mKind === 'external-link' ||
+    mKind === 'connect' ||
+    mKind === 'offsite'
+  )
     return false;
   return true;
 }
@@ -106,8 +138,28 @@ export function AgentReviewPanel({
   // `running`; cleared on any terminal status; reset by the manual "Check again".
   const pollStartedAt = useRef<number | null>(null);
 
-  const reportQuery = trpc.blocks.getAgentReview.useQuery(
+  // The run on screen (report picker); `null` = the latest. A new dispatch snaps back to latest.
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  // The model for a whole-report run; blank = the review agent's default.
+  const [modelInput, setModelInput] = useState('');
+
+  // Every run of this request, newest first, for the picker. Re-read while the newest is running,
+  // so a run finishing is reflected even while an older report is on screen.
+  const runsQuery = trpc.blocks.listAgentReviews.useQuery(
     { publishRequestId },
+    {
+      retry: false,
+      refetchInterval: (query) =>
+        query.state.data?.[0]?.status === 'running' &&
+        (query.state.fetchFailureCount ?? 0) < MAX_CONSECUTIVE_POLL_ERRORS
+          ? AGENT_REVIEW_POLL_MS
+          : false,
+    }
+  );
+  const runs = runsQuery.data ?? [];
+
+  const reportQuery = trpc.blocks.getAgentReview.useQuery(
+    { publishRequestId, reportId: selectedReportId ?? undefined },
     {
       retry: false,
       // react-query v5: the callback receives the Query; poll only while running,
@@ -121,17 +173,40 @@ export function AgentReviewPanel({
     }
   );
 
+  // Which single analysis a targeted re-run is in flight for, so the per-section control
+  // can show its own spinner rather than the whole panel going busy.
+  const [rerunningSection, setRerunningSection] = useState<AgentReportSection | null>(null);
+
   const startMut = trpc.blocks.startAgentReview.useMutation({
     onSuccess: async () => {
       showSuccessNotification({ message: `Agentic review started for ${slug}.` });
-      await utils.blocks.getAgentReview.invalidate({ publishRequestId });
+      setRerunningSection(null);
+      setSelectedReportId(null);
+      await Promise.all([
+        utils.blocks.getAgentReview.invalidate({ publishRequestId }),
+        utils.blocks.listAgentReviews.invalidate({ publishRequestId }),
+      ]);
     },
     onError: (e) => {
+      // 🔴 CLEAR THE TARGETED MARKER ON THE ERROR PATH TOO. It was cleared only in
+      // `onSuccess`, so after a FAILED targeted re-run the stale section survived — and the
+      // next "Re-run all analyses" painted its spinner on that one section's button while a
+      // whole-report run was in flight.
+      setRerunningSection(null);
       // A CONFLICT ("a review is already running for this request") is EXPECTED
       // when a run is already in flight — refetch so the panel falls into the
       // running state instead of surfacing an error / crashing.
       if (isAlreadyRunningError(e)) {
-        showSuccessNotification({ message: 'A review is already running for this request.' });
+        // 🔴 NOT A SUCCESS TOAST. This path means the request was DROPPED — the server
+        // refused it because a run is already in flight — and a green "a review is already
+        // running" told a moderator their re-run was fine. It is not: the section they asked
+        // for is never re-run, the next report still shows it failed, and that reads as "the
+        // re-run didn't help" and earns another click. Say what happened instead.
+        showWarningNotification({
+          title: 'Not re-run',
+          message:
+            'A review is already running for this submission, so this request was dropped. Wait for it to finish, then try again.',
+        });
         void utils.blocks.getAgentReview.invalidate({ publishRequestId });
         return;
       }
@@ -148,6 +223,51 @@ export function AgentReviewPanel({
   const hasReport = status === 'complete' || status === 'cost-capped';
   const failed = status === 'failed';
   const tornDown = status === 'torn-down';
+
+  /**
+   * 🔴 A `failed` REPORT IS USUALLY A PARTIAL ONE, AND THIS IS THE FIX FOR IT.
+   *
+   * The runner's own `any_failed()` marks the WHOLE report `failed` when any ONE of its
+   * three analyses fails, and this panel took that at face value: it rendered a red "the
+   * agentic review failed" banner and NOTHING ELSE — so a mod lost a complete security
+   * audit and a complete scope trace because the code review came back as prose. Measured
+   * on live rows: 4 of 11 runs were `failed`, and the most recent of them had
+   * `code_review = {"error":"non-json-response"}` beside two sections with real content.
+   *
+   * So the banner is now a degraded HEADER over the report body rather than a replacement
+   * for it, whenever at least one section survived. `hasUsableAgentReportSection` reads the
+   * RAW slots (the tolerant parse would flatten an `{ error }` to an empty section and make
+   * "broken" indistinguishable from "found nothing"), so this cannot be satisfied by a
+   * report where everything failed — that case keeps the plain banner, which is then the
+   * honest surface.
+   */
+  const partiallyUsable = failed && !!report && hasUsableAgentReportSection(report);
+  const failedSections = report ? failedAgentReportSections(report) : [];
+  const missingSections = report ? missingAgentReportSections(report) : [];
+  // `ReportTabs` carries the model in its own header; the other branches need it here.
+  const bodyShowsModel = hasReport || partiallyUsable;
+
+  /**
+   * 🔴 A PER-SECTION RE-RUN IS ONLY OFFERED ON THE LATEST RUN. It carries the other analyses
+   * forward from the LATEST report, not from the one on screen, so offering it under an older
+   * run would merge that run's retry into a different report than the one the moderator read.
+   */
+  const viewingLatest = selectedReportId == null || runs[0]?.id === selectedReportId;
+  // 🔴 …AND ON THE MODEL THAT WROTE IT. The carried analyses came from the latest run's model, so
+  // the re-run one must too, or the report mixes two models' work. The server enforces this; the
+  // client sends that run's model (in the id form the input takes). A stored model this client
+  // cannot read is sent as nothing, and the server refuses it with a pointer to "Re-run all".
+  const latestRunModel = report?.model ? fromRunnerModelId(report.model) : null;
+  const rerunSection = viewingLatest
+    ? (section: AgentReportSection) => {
+        setRerunningSection(section);
+        startMut.mutate({
+          publishRequestId,
+          sections: [section],
+          ...(latestRunModel ? { model: latestRunModel } : {}),
+        });
+      }
+    : undefined;
 
   // Mark / clear the per-run poll start so the time ceiling is measured per-run.
   useEffect(() => {
@@ -169,17 +289,57 @@ export function AgentReviewPanel({
       elapsedMs: pollStartedAt.current != null ? Date.now() - pollStartedAt.current : 0,
     }) === false;
 
+  /**
+   * 🔴 ONE FLAG FOR EVERY DISPATCH CONTROL ON THIS SURFACE — the whole-report button AND the
+   * three per-section ones, which is the half that was open.
+   *
+   * `ReportTabs` disabled only the SECTION YOU CLICKED (`disabled={rerunning}`), so while a
+   * targeted re-run was in flight the other two stayed live and each would dispatch its own.
+   * That costs a second ephemeral agent and a second full model run over the bundle, against
+   * a server pre-check that is a replica read and cannot see the row just written. `loading`
+   * stays per-section so only the clicked one spins.
+   *
+   * ⚠️ IT IS `isPending` ALONE, AND AN EARLIER REVISION ADDED `|| reportQuery.isFetching` ON
+   * A MECHANISM THAT IS NOT REAL. The claim was that `onSuccess` clears the pending flag and
+   * THEN awaits the invalidation, leaving a live button over a stale row. `@tanstack/query-core`
+   * does the opposite: `Mutation.execute` awaits `options.onSuccess` (mutation.js:123) and
+   * dispatches `{type:'success'}` only afterwards (mutation.js:144) — so `isPending` already
+   * spans the invalidate and its awaited refetch. Measured with a live observer: the flag is
+   * still true on `onSuccess` EXIT. The extra term bought nothing and added a failure the
+   * flag alone cannot produce — `retry: false` plus a hung request holds `isFetching` true
+   * for as long as the socket hangs, disabling the primary action with no mutation in flight.
+   */
+  const dispatchBusy = startMut.isPending;
+
+  /**
+   * A whole-report run, on the default model or a chosen one. Offered in every state that has a
+   * run button — including a COMPLETE report, so a moderator can ask a second model for its
+   * opinion; each run is kept, and the report picker switches between them.
+   */
+  const modelValid = isDispatchableModelInput(modelInput);
   const runButton = (label: string) => (
-    <Button
-      size="xs"
-      variant="light"
-      leftSection={<IconRobot size={14} />}
-      loading={startMut.isPending}
-      disabled={startMut.isPending}
-      onClick={() => startMut.mutate({ publishRequestId })}
-    >
-      {label}
-    </Button>
+    <Group gap="xs" align="flex-end" wrap="wrap">
+      <AgentReviewModelInput
+        publishRequestId={publishRequestId}
+        value={modelInput}
+        onChange={setModelInput}
+        disabled={dispatchBusy}
+      />
+      <Button
+        size="xs"
+        variant="light"
+        leftSection={<IconRobot size={14} />}
+        loading={dispatchBusy}
+        disabled={dispatchBusy || !modelValid}
+        onClick={() => {
+          const model = modelInput.trim();
+          startMut.mutate({ publishRequestId, ...(model ? { model } : {}) });
+        }}
+        data-testid="apps-agent-run"
+      >
+        {label}
+      </Button>
+    </Group>
   );
 
   return (
@@ -198,11 +358,24 @@ export function AgentReviewPanel({
             {status}
           </Badge>
         )}
+        {report?.model && !bodyShowsModel && (
+          <Badge size="sm" variant="outline" color="gray" data-testid="apps-agent-model">
+            {report.model}
+          </Badge>
+        )}
       </Group>
       <Text size="xs" c="dimmed">
-        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this
-        pending bundle. Advisory decision-support only.
+        Dispatch an ephemeral, sandboxed agent to code-review + security-audit this pending bundle.
+        Advisory decision-support only.
       </Text>
+      {report?.civitaiChecks && <CivitaiChecksBlock view={report.civitaiChecks} />}
+      {runs.length > 1 && (
+        <AgentReviewReportPicker
+          runs={runs}
+          value={selectedReportId}
+          onChange={setSelectedReportId}
+        />
+      )}
 
       {reportQuery.isLoading ? (
         <Group gap={6}>
@@ -245,11 +418,76 @@ export function AgentReviewPanel({
             </Text>
           </Group>
         )
+      ) : partiallyUsable ? (
+        <Stack gap={6}>
+          {/*
+            A DEGRADED HEADER, NOT A REPLACEMENT FOR THE REPORT. It names WHICH analyses
+            failed — the mod's next question — and the body below renders the ones that did
+            not, each failed tab carrying its own reason and its own re-run control.
+          */}
+          <Alert
+            color="orange"
+            variant="light"
+            icon={<IconAlertTriangle size={14} />}
+            data-testid="apps-agent-partial-failure"
+          >
+            <Text size="xs">{degradedReportSummary(failedSections, missingSections)}</Text>
+            {/*
+              🔴 `summaryMd` IS RENDERED HERE AND NOWHERE ELSE ON THIS BRANCH. It is the
+              only place a PROVISIONING failure says what went wrong ("Provisioning failed:
+              …", written by `startAgentReview`'s catch), and a provisioning failure on a
+              targeted re-run produces exactly this shape — one carried-forward section
+              complete, the retried ones missing. Dropping it left the moderator with a
+              partially-rendered report and no account of why it is partial.
+              Inert text, like every other value from this row.
+            */}
+            {report.summaryMd && (
+              <Text
+                size="xs"
+                mt={4}
+                style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+                data-testid="apps-agent-partial-summary"
+              >
+                {report.summaryMd}
+              </Text>
+            )}
+          </Alert>
+          <ReportTabs
+            report={report}
+            costCapped={false}
+            onRerunSection={rerunSection}
+            rerunningSection={dispatchBusy ? rerunningSection : null}
+            dispatchBusy={dispatchBusy}
+          />
+          <Group gap="xs">{runButton('Re-run all analyses')}</Group>
+        </Stack>
       ) : failed ? (
         <Stack gap={6}>
           <Alert color="red" variant="light" icon={<IconX size={14} />}>
             The agentic review failed.
             {report.summaryMd ? ` ${report.summaryMd}` : ''}
+            {/*
+              🔴 EVERY ANALYSIS FAILED, SO SAY WHY, PER ANALYSIS. This branch used to stop at the
+              line above, and the per-section reasons — "the model provider returned an error",
+              with the provider's own text — were stored on the row and shown nowhere. Inert text.
+            */}
+            {failedSections.length > 0 && (
+              <Stack gap={4} mt={6} data-testid="apps-agent-failed-sections">
+                {failedSections.map((section) => (
+                  <Text
+                    key={section}
+                    size="xs"
+                    style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+                    data-section={section}
+                  >
+                    <Text span size="xs" fw={600}>
+                      {AGENT_REPORT_SECTION_LABELS[section]}:
+                    </Text>{' '}
+                    {sectionErrorMessage(report[section])}
+                  </Text>
+                ))}
+              </Stack>
+            )}
           </Alert>
           <Group gap="xs">{runButton('Run again')}</Group>
         </Stack>
@@ -261,14 +499,41 @@ export function AgentReviewPanel({
           <Group gap="xs">{runButton('Run again')}</Group>
         </Stack>
       ) : hasReport ? (
-        <ReportTabs report={report} costCapped={status === 'cost-capped'} />
+        <Stack gap={6}>
+          <ReportTabs
+            report={report}
+            costCapped={status === 'cost-capped'}
+            onRerunSection={rerunSection}
+            rerunningSection={dispatchBusy ? rerunningSection : null}
+            dispatchBusy={dispatchBusy}
+          />
+          {/*
+            🔴 A `complete` REPORT CAN STILL BE MISSING AN ANALYSIS, and until this was added
+            that mod had no way to run it. `buildReportUpdate` writes only the fields the
+            callback body carries, so a runner reporting `status: 'complete'` while omitting
+            one section produces a green-badged report with a "not run" tab — and this branch
+            rendered `ReportTabs` and nothing else, so the only re-run affordance on the whole
+            panel was the per-section one inside the missing tab. It becomes the COMMON shape
+            once the pod honours `AGENT_REVIEW_SECTIONS`, because a targeted re-run's callback
+            reports on one section by design.
+          */}
+          <Group gap="xs">{runButton('Re-run all analyses')}</Group>
+        </Stack>
       ) : null}
 
-      {/* AGENTIC MOD CODE-REVIEW (App Blocks P3) — in-modal chat with the agent.
-          Shown ONLY while the agent POD is up: running (mid-analysis), complete,
-          or cost-capped. Hidden for failed / torn-down / no-report (no pod to
-          talk to). Inherits the panel's client-flag + onsite-pending gate. */}
-      {(running || hasReport) && <AgentReviewChat publishRequestId={publishRequestId} />}
+      {/* AGENTIC MOD CODE-REVIEW (App Blocks P3) — chat with the agent about its report.
+          🔴 THE GATE IS "IS THERE SOMETHING TO GROUND ON", NOT "IS A POD UP" — chat was
+          decoupled from the live pod (it is a stateless civitai→LLM completion grounded on
+          the PERSISTED report), and the service's own `CHAT_GROUNDABLE_STATUSES` already
+          includes `failed` for exactly that reason. So a PARTIALLY failed report — whose
+          surviving sections are precisely what a mod would want to ask about — is chattable
+          too. Still hidden for no-report and torn-down: there is nothing persisted to ground
+          on. Inherits the panel's client-flag + onsite-pending gate. */}
+      {(running || hasReport || partiallyUsable) && report && (
+        // Keyed and grounded on the run on screen: switching runs starts a fresh conversation
+        // about the report now shown, never one that mixes two runs' answers.
+        <AgentReviewChat key={report.id} publishRequestId={publishRequestId} reportId={report.id} />
+      )}
     </Stack>
   );
 }

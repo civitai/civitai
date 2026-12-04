@@ -26,7 +26,9 @@ import { Flags } from '~/shared/utils/flags';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { createDebouncer } from '~/utils/debouncer';
 import { TagSort } from '~/server/common/enums';
-import { openConfirmModal } from '@mantine/modals';
+import { TagTarget } from '~/shared/utils/prisma/enums';
+import { hiddenTagChipLabel, hiddenTagLabel } from '~/libs/tags';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import classes from './GalleryModerationModal.module.scss';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -45,15 +47,14 @@ export function GalleryModerationModal({
   const { copySettings, updating, copySettingsLoading } = useGallerySettings({ modelId: modelId });
 
   const handleCopySettings = () => {
-    openConfirmModal({
+    openConfirm({
       title: (
         <div className="flex flex-row flex-nowrap gap-2">
           <IconAlertTriangle color="gold" />
           <p className="text-lg">Copy Gallery Moderation Preferences</p>
         </div>
       ),
-      centered: true,
-      children:
+      message:
         'This will copy the gallery moderation preferences from this model to all your models and future ones. Are you sure you want to proceed?',
       onConfirm: async () => {
         try {
@@ -98,11 +99,14 @@ export function HiddenTagsSection({ modelId }: { modelId: number }) {
     query: debouncedSearch.toLowerCase().trim(),
     excludedTagIds: gallerySettings?.hiddenTags.map((x) => x.id),
     sort: TagSort.MostHidden,
+    // Only a tag that can be on an image can hide one from the gallery.
+    entityType: [TagTarget.Image],
+    includeModerationAliases: true,
   });
   const options =
     data?.items
       .filter((x) => !gallerySettings?.hiddenTags.some((y) => y.id === x.id))
-      .map(({ id, name }) => ({ id, value: name })) ?? [];
+      .map(({ id, name }) => ({ id, name, value: hiddenTagLabel(name) })) ?? [];
 
   const hiddenTags = gallerySettings?.hiddenTags ?? [];
 
@@ -129,7 +133,7 @@ export function HiddenTagsSection({ modelId }: { modelId: number }) {
           onOptionSubmit={(value: string) => {
             const item = options.find((o) => o.value === value);
             if (!item) return;
-            handleToggleBlockedTag({ id: item.id, name: item.value });
+            handleToggleBlockedTag({ id: item.id, name: item.name });
             searchInputRef.current?.focus();
           }}
           variant="unstyled"
@@ -155,7 +159,7 @@ export function HiddenTagsSection({ modelId }: { modelId: number }) {
                     </LegacyActionIcon>
                   }
                 >
-                  {tag.name}
+                  {hiddenTagChipLabel(tag.name)}
                 </Badge>
               ))}
             </Group>

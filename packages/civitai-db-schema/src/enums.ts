@@ -114,6 +114,8 @@ export type PaymentProvider = (typeof PaymentProvider)[keyof typeof PaymentProvi
 export const MembershipGiftStatus = {
   Pending: 'Pending',
   Fulfilled: 'Fulfilled',
+  Active: 'Active',
+  Completed: 'Completed',
   Failed: 'Failed',
   Refunded: 'Refunded',
   Revoked: 'Revoked',
@@ -300,6 +302,7 @@ export type ModelVersionMonetizationType =
 
 export const LicensingFeeType = {
   PerImageBuzz: 'PerImageBuzz',
+  PercentOfCompute: 'PercentOfCompute',
 } as const;
 
 export type LicensingFeeType = (typeof LicensingFeeType)[keyof typeof LicensingFeeType];
@@ -457,6 +460,14 @@ export const EntityModerationStatus = {
 export type EntityModerationStatus =
   (typeof EntityModerationStatus)[keyof typeof EntityModerationStatus];
 
+export const TextScanHoldStatus = {
+  Pending: 'Pending',
+  Dismissed: 'Dismissed',
+  Confirmed: 'Confirmed',
+} as const;
+
+export type TextScanHoldStatus = (typeof TextScanHoldStatus)[keyof typeof TextScanHoldStatus];
+
 export const ImageEngagementType = {
   Favorite: 'Favorite',
   Hide: 'Hide',
@@ -531,9 +542,31 @@ export const ApiKeyType = {
   User: 'User',
   Access: 'Access',
   Refresh: 'Refresh',
+  Worker: 'Worker',
 } as const;
 
 export type ApiKeyType = (typeof ApiKeyType)[keyof typeof ApiKeyType];
+
+export const CommentEntityType = {
+  model: 'model',
+  image: 'image',
+  post: 'post',
+  article: 'article',
+  review: 'review',
+  bounty: 'bounty',
+  bountyEntry: 'bountyEntry',
+  comicChapter: 'comicChapter',
+  challenge: 'challenge',
+  model3d: 'model3d',
+  model3dReview: 'model3dReview',
+  appListing: 'appListing',
+  crucible: 'crucible',
+  storyline: 'storyline',
+  postText: 'postText',
+  featurePage: 'featurePage',
+} as const;
+
+export type CommentEntityType = (typeof CommentEntityType)[keyof typeof CommentEntityType];
 
 export const TagEngagementType = {
   Hide: 'Hide',
@@ -560,6 +593,8 @@ export const CosmeticType = {
   ProfileBackground: 'ProfileBackground',
   Sticker: 'Sticker',
   ChatTheme: 'ChatTheme',
+  CardDecoration: 'CardDecoration',
+  SidebarBackground: 'SidebarBackground',
 } as const;
 
 export type CosmeticType = (typeof CosmeticType)[keyof typeof CosmeticType];
@@ -682,6 +717,7 @@ export const CollectionType = {
   Post: 'Post',
   Image: 'Image',
   Model3D: 'Model3D',
+  Music: 'Music',
 } as const;
 
 export type CollectionType = (typeof CollectionType)[keyof typeof CollectionType];
@@ -689,6 +725,7 @@ export type CollectionType = (typeof CollectionType)[keyof typeof CollectionType
 export const CollectionMode = {
   Contest: 'Contest',
   Bookmark: 'Bookmark',
+  Folder: 'Folder',
 } as const;
 
 export type CollectionMode = (typeof CollectionMode)[keyof typeof CollectionMode];
@@ -806,6 +843,14 @@ export const CsamReportType = {
 
 export type CsamReportType = (typeof CsamReportType)[keyof typeof CsamReportType];
 
+export const CsamQueueSetAsideOutcome = {
+  AfterReport: 'AfterReport',
+  Dismissed: 'Dismissed',
+} as const;
+
+export type CsamQueueSetAsideOutcome =
+  (typeof CsamQueueSetAsideOutcome)[keyof typeof CsamQueueSetAsideOutcome];
+
 export const Availability = {
   Public: 'Public',
   Unsearchable: 'Unsearchable',
@@ -897,11 +942,13 @@ export const EntityType = {
   Collection: 'Collection',
   Comment: 'Comment',
   CommentV2: 'CommentV2',
+  CommentV3: 'CommentV3',
   User: 'User',
   UserProfile: 'UserProfile',
   ResourceReview: 'ResourceReview',
   ChatMessage: 'ChatMessage',
   Model3D: 'Model3D',
+  Storyline: 'Storyline',
 } as const;
 
 export type EntityType = (typeof EntityType)[keyof typeof EntityType];
@@ -916,6 +963,12 @@ export const JobQueueType = {
   BlockedImageDelete: 'BlockedImageDelete',
   ImageScan: 'ImageScan',
   ReplacedImageDelete: 'ReplacedImageDelete',
+  ImageStorageDelete: 'ImageStorageDelete',
+  ImageDelete: 'ImageDelete',
+  CdnAccessSync: 'CdnAccessSync',
+  ImageCdnPersistRetry: 'ImageCdnPersistRetry',
+  CsamArchive: 'CsamArchive',
+  PendingDelete: 'PendingDelete',
 } as const;
 
 export type JobQueueType = (typeof JobQueueType)[keyof typeof JobQueueType];
@@ -965,6 +1018,24 @@ export const AppealStatus = {
 
 export type AppealStatus = (typeof AppealStatus)[keyof typeof AppealStatus];
 
+export const AppealCategory = {
+  Account: 'Account',
+  Article: 'Article',
+  Model: 'Model',
+  Other: 'Other',
+} as const;
+
+export type AppealCategory = (typeof AppealCategory)[keyof typeof AppealCategory];
+
+export const TrackLyricsSource = {
+  generator: 'generator',
+  user: 'user',
+  aligned: 'aligned',
+  transcribed: 'transcribed',
+} as const;
+
+export type TrackLyricsSource = (typeof TrackLyricsSource)[keyof typeof TrackLyricsSource];
+
 export const AuctionType = {
   Model: 'Model',
   Image: 'Image',
@@ -996,6 +1067,7 @@ export const NewOrderRankType = {
   Acolyte: 'Acolyte',
   Knight: 'Knight',
   Templar: 'Templar',
+  Paladin: 'Paladin',
 } as const;
 
 export type NewOrderRankType = (typeof NewOrderRankType)[keyof typeof NewOrderRankType];
@@ -1073,6 +1145,7 @@ export const EntityMetric_MetricType_Type = {
   Comment: 'Comment',
   Collection: 'Collection',
   Buzz: 'Buzz',
+  Play: 'Play',
 } as const;
 
 export type EntityMetric_MetricType_Type =
@@ -1151,6 +1224,7 @@ export const UserRestrictionStatus = {
   Pending: 'Pending',
   Upheld: 'Upheld',
   Overturned: 'Overturned',
+  AccountDeleted: 'AccountDeleted',
 } as const;
 
 export type UserRestrictionStatus =
@@ -1164,6 +1238,8 @@ export const StrikeReason = {
   HarassmentContent: 'HarassmentContent',
   ProhibitedContent: 'ProhibitedContent',
   ManualModAction: 'ManualModAction',
+  Scam: 'Scam',
+  Copyright: 'Copyright',
 } as const;
 
 export type StrikeReason = (typeof StrikeReason)[keyof typeof StrikeReason];
@@ -1244,9 +1320,171 @@ export const OutboxEntity = {
   Model: 'Model',
   Post: 'Post',
   ModelVersion: 'ModelVersion',
+  Comic: 'Comic',
+  Song: 'Song',
 } as const;
 
 export type OutboxEntity = (typeof OutboxEntity)[keyof typeof OutboxEntity];
+
+export const StorylineStatus = {
+  Ongoing: 'Ongoing',
+  Complete: 'Complete',
+} as const;
+
+export type StorylineStatus = (typeof StorylineStatus)[keyof typeof StorylineStatus];
+
+export const StorylineWhoCanContinue = {
+  Anyone: 'Anyone',
+  Collaborators: 'Collaborators',
+} as const;
+
+export type StorylineWhoCanContinue =
+  (typeof StorylineWhoCanContinue)[keyof typeof StorylineWhoCanContinue];
+
+export const StorylineFollowScope = {
+  Canon: 'Canon',
+  Endorsed: 'Endorsed',
+  Everything: 'Everything',
+} as const;
+
+export type StorylineFollowScope = (typeof StorylineFollowScope)[keyof typeof StorylineFollowScope];
+
+export const ServiceOfferingStatus = {
+  Draft: 'Draft',
+  Active: 'Active',
+  Paused: 'Paused',
+  Removed: 'Removed',
+} as const;
+
+export type ServiceOfferingStatus =
+  (typeof ServiceOfferingStatus)[keyof typeof ServiceOfferingStatus];
+
+export const ServiceOfferingIngestionStatus = {
+  Pending: 'Pending',
+  Scanned: 'Scanned',
+  Blocked: 'Blocked',
+  Error: 'Error',
+} as const;
+
+export type ServiceOfferingIngestionStatus =
+  (typeof ServiceOfferingIngestionStatus)[keyof typeof ServiceOfferingIngestionStatus];
+
+export const ServicePreviewKind = {
+  Image: 'Image',
+  Video: 'Video',
+  SampleOutputs: 'SampleOutputs',
+  None: 'None',
+} as const;
+
+export type ServicePreviewKind = (typeof ServicePreviewKind)[keyof typeof ServicePreviewKind];
+
+export const ServiceLicensePreset = {
+  Personal: 'Personal',
+  CommercialCredit: 'CommercialCredit',
+  CommercialNoCredit: 'CommercialNoCredit',
+  Custom: 'Custom',
+} as const;
+
+export type ServiceLicensePreset = (typeof ServiceLicensePreset)[keyof typeof ServiceLicensePreset];
+
+export const ServiceBuzzType = {
+  yellow: 'yellow',
+  blue: 'blue',
+  green: 'green',
+} as const;
+
+export type ServiceBuzzType = (typeof ServiceBuzzType)[keyof typeof ServiceBuzzType];
+
+export const ServiceDealStatus = {
+  Requested: 'Requested',
+  Accepted: 'Accepted',
+  Delivered: 'Delivered',
+  InRevision: 'InRevision',
+  Completed: 'Completed',
+  Declined: 'Declined',
+  Expired: 'Expired',
+  CancellationRequested: 'CancellationRequested',
+  Cancelled: 'Cancelled',
+  Disputed: 'Disputed',
+} as const;
+
+export type ServiceDealStatus = (typeof ServiceDealStatus)[keyof typeof ServiceDealStatus];
+
+export const ServiceDealEventType = {
+  Requested: 'Requested',
+  Accepted: 'Accepted',
+  Declined: 'Declined',
+  Expired: 'Expired',
+  Delivered: 'Delivered',
+  RevisionRequested: 'RevisionRequested',
+  Completed: 'Completed',
+  CancellationRequested: 'CancellationRequested',
+  CancellationAccepted: 'CancellationAccepted',
+  CancellationDeclined: 'CancellationDeclined',
+  Cancelled: 'Cancelled',
+  Disputed: 'Disputed',
+  DisputeResolved: 'DisputeResolved',
+  DeadlineExtended: 'DeadlineExtended',
+  Held: 'Held',
+  Released: 'Released',
+  Refunded: 'Refunded',
+  ReviewedHappy: 'ReviewedHappy',
+} as const;
+
+export type ServiceDealEventType = (typeof ServiceDealEventType)[keyof typeof ServiceDealEventType];
+
+export const ServiceDealFileKind = {
+  Preview: 'Preview',
+  Final: 'Final',
+  Attachment: 'Attachment',
+} as const;
+
+export type ServiceDealFileKind = (typeof ServiceDealFileKind)[keyof typeof ServiceDealFileKind];
+
+export const ServiceDealFileStatus = {
+  Uploading: 'Uploading',
+  Processing: 'Processing',
+  Ready: 'Ready',
+  Failed: 'Failed',
+} as const;
+
+export type ServiceDealFileStatus =
+  (typeof ServiceDealFileStatus)[keyof typeof ServiceDealFileStatus];
+
+export const ServiceDealFileScanStatus = {
+  Pending: 'Pending',
+  Passed: 'Passed',
+  Failed: 'Failed',
+  NotScanned: 'NotScanned',
+} as const;
+
+export type ServiceDealFileScanStatus =
+  (typeof ServiceDealFileScanStatus)[keyof typeof ServiceDealFileScanStatus];
+
+export const ServiceDisputeResolution = {
+  Refund: 'Refund',
+  Release: 'Release',
+} as const;
+
+export type ServiceDisputeResolution =
+  (typeof ServiceDisputeResolution)[keyof typeof ServiceDisputeResolution];
+
+export const ServiceDealLeg = {
+  Hold: 'Hold',
+  Release: 'Release',
+  Fee: 'Fee',
+  Refund: 'Refund',
+} as const;
+
+export type ServiceDealLeg = (typeof ServiceDealLeg)[keyof typeof ServiceDealLeg];
+
+export const ServiceDealReviewVerdict = {
+  Happy: 'Happy',
+  NotQuite: 'NotQuite',
+} as const;
+
+export type ServiceDealReviewVerdict =
+  (typeof ServiceDealReviewVerdict)[keyof typeof ServiceDealReviewVerdict];
 
 export const UserHubSourceType = {
   User: 'User',
@@ -1257,3 +1495,36 @@ export const UserHubSourceType = {
 } as const;
 
 export type UserHubSourceType = (typeof UserHubSourceType)[keyof typeof UserHubSourceType];
+
+export const CrucibleStatus = {
+  Pending: 'Pending',
+  Active: 'Active',
+  Completed: 'Completed',
+  Cancelled: 'Cancelled',
+} as const;
+
+export type CrucibleStatus = (typeof CrucibleStatus)[keyof typeof CrucibleStatus];
+
+export const CrucibleIngestionStatus = {
+  Pending: 'Pending',
+  Scanned: 'Scanned',
+  Blocked: 'Blocked',
+  Error: 'Error',
+} as const;
+
+export type CrucibleIngestionStatus =
+  (typeof CrucibleIngestionStatus)[keyof typeof CrucibleIngestionStatus];
+
+export const CrucibleEngagementType = {
+  Notify: 'Notify',
+} as const;
+
+export type CrucibleEngagementType =
+  (typeof CrucibleEngagementType)[keyof typeof CrucibleEngagementType];
+
+export const PrizeSourceType = {
+  Crucible: 'Crucible',
+  Challenge: 'Challenge',
+} as const;
+
+export type PrizeSourceType = (typeof PrizeSourceType)[keyof typeof PrizeSourceType];

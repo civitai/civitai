@@ -1,8 +1,10 @@
 import { describe, expect, test, vi } from 'vitest';
 import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
+import type * as UserAvatarMod from '~/components/UserAvatar/UserAvatar';
 import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type * as NotificationsModule from '~/utils/notifications';
 import type * as TrpcModule from '~/utils/trpc';
@@ -31,11 +33,18 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
 }));
 // The modal body renders the listing preview (AppListingCard + AppListingDetailBody),
 // which reads useCurrentUser — boundary-stub it (null user is fine).
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
+// The embedded listing card's creator is the shared `UserAvatar` (hover card), which reads user data
+// this suite's `trpc` stand-in does not serve. Stubbed to a profile link carrying the username.
+vi.mock('~/components/UserAvatar/UserAvatar', async (importOriginal) => ({
+  ...(await importOriginal<typeof UserAvatarMod>()),
+  UserAvatar: (props: { user?: { username?: string | null } }) => (
+    <a href={`/user/${props.user?.username}`}>{props.user?.username}</a>
+  ),
+}));
 // Same spread, same reason as the FeatureFlagsProvider factory above — and this one is the
 // case that actually fired. #5082 added `showWarningNotification` to
 // `HideUserButton/BlockUserButton`, reached from here through
-// OffsiteReviewQueue -> AppListingDetailBody -> AppListingComments -> CommentsV2/Comment, and
+// OffsiteReviewQueue -> AppListingDetailBody -> AppListingComments -> CommentsV3/CommentItem, and
 // the one-key factory failed the WHOLE FILE at the browser's ESM link step: `SyntaxError: The
 // requested module '/src/utils/notifications.tsx' does not provide an export named
 // 'showWarningNotification'`. #5102
@@ -55,16 +64,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   const mutation = () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false });
   return {
     ...actual,
-    trpc: {
-      useUtils: () => ({
-        appListings: {
-          listPendingRequests: { invalidate: vi.fn() },
-          listApprovedRequests: { invalidate: vi.fn() },
-          listRejectedRequests: { invalidate: vi.fn() },
-        },
-      }),
-      appListings: {
-        getAssets: {
+    trpc: makeTrpcProxy(
+      {
+        'appListings.getAssets': {
           useQuery: () => ({
             data: {
               listingId: 'listing-c',
@@ -78,15 +80,24 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
             error: null,
           }),
         },
-        approveExternalRequest: { useMutation: mutation },
-        rejectExternalRequest: { useMutation: mutation },
+        'appListings.approveExternalRequest': { useMutation: mutation },
+        'appListings.rejectExternalRequest': { useMutation: mutation },
         // Listing-preview projection — undefined data → the section falls back to
         // the placeholder-art layout preview (fine for these connect-panel tests).
-        getListingPreviewForReview: {
+        'appListings.getListingPreviewForReview': {
           useQuery: () => ({ data: undefined, isLoading: false, error: null }),
         },
       },
-    },
+      {
+        useUtils: () => ({
+          appListings: {
+            listPendingRequests: { invalidate: vi.fn() },
+            listApprovedRequests: { invalidate: vi.fn() },
+            listRejectedRequests: { invalidate: vi.fn() },
+          },
+        }),
+      }
+    ),
   };
 });
 
@@ -160,7 +171,7 @@ function makeRow(appListing: Record<string, unknown>) {
     submittedAt: new Date('2026-01-01T00:00:00Z'),
     changelog: null,
     appListing,
-    submittedBy: { id: 42, username: 'dev', image: null },
+    submittedBy: { id: 42, username: 'dev', deletedAt: null, image: null },
   } as never;
 }
 
@@ -205,5 +216,31 @@ describe('OffsiteReviewModal — ConnectScopesPanel conditional', () => {
     await expect.element(page.getByText('https://example.com/app')).toBeInTheDocument();
     // …but the connect scope panel is absent.
     expect(page.getByTestId('connect-scopes-panel').elements()).toHaveLength(0);
+  });
+});
+
+describe('ConnectScopesPanel — offline-access declaration', () => {
+  test('declared: an offline_access row, badged sensitive, with the justification', async () => {
+    renderWithProviders(
+      <ConnectScopesPanel
+        requestedScopes={Number(TokenScope.ModelsRead)}
+        justifications={{ offline_access: 'copies new images every night' }}
+      />
+    );
+    const row = page.getByTestId('connect-offline-access-declared');
+    await expect.element(row).toBeInTheDocument();
+    await expect.element(row.getByText('offline_access')).toBeInTheDocument();
+    await expect.element(row.getByTestId('sensitive-scope-badge')).toBeInTheDocument();
+    await expect.element(row.getByText('copies new images every night')).toBeInTheDocument();
+    expect(page.getByTestId('connect-offline-access-undeclared').elements()).toHaveLength(0);
+  });
+
+  test('not declared (every listing from before this existed): says so', async () => {
+    renderWithProviders(
+      <ConnectScopesPanel requestedScopes={Number(TokenScope.ModelsRead)} justifications={{}} />
+    );
+    await expect
+      .element(page.getByTestId('connect-offline-access-undeclared'))
+      .toHaveTextContent('Offline access (offline_access): not declared.');
   });
 });

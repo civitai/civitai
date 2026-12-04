@@ -5,6 +5,7 @@ import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
   BROWSING_LEVEL_FALLBACK,
+  domainForcedBrowsingLevel,
   intersectBrowsingCaps,
   resolvePageBrowsingLevel,
   resolveViewerBrowsingLevel,
@@ -71,18 +72,12 @@ export function BrowsingLevelProvider({
   // below instead.
   const [imperativeForcedBrowsingLevel, setForcedBrowsingLevel] = useState<number | undefined>();
 
-  // Cap rules mirror the server middleware (src/server/trpc.ts applyDomainFeature):
-  //   anonymous (any domain)     → publicBrowsingLevelsFlag (PG)
-  //   logged-in on green domain  → sfwBrowsingLevelsFlag    (PG + PG-13)
-  //   logged-in on blue/red      → no forced cap, use saved preference
-  // Verified bots aren't a special case here — on green they're treated as
-  // any public user (PG only); on blue/red their session settings express
-  // allBrowsingLevelsFlag and pass through unchecked.
-  const domainForcedLevel = !features.canViewNsfw
-    ? currentUser
-      ? sfwBrowsingLevelsFlag
-      : publicBrowsingLevelsFlag
-    : undefined;
+  // Verified bots aren't special-cased: on green they're treated as any public user, and on
+  // blue/red their session settings pass through unchecked.
+  const domainForcedLevel = domainForcedBrowsingLevel({
+    canViewNsfw: !!features.canViewNsfw,
+    loggedIn: !!currentUser,
+  });
 
   return (
     <BrowsingModeOverrideCtx.Provider
@@ -154,6 +149,22 @@ export function useViewerBrowsingLevelDebounced() {
   });
   const [debounced] = useDebouncedValue(browsingLevel, 500);
   return debounced ? debounced : BROWSING_LEVEL_FALLBACK;
+}
+
+/**
+ * Drops the page-level override for this subtree; the forced cap is kept. Use it rather than
+ * `useViewerBrowsingLevelDebounced` at one site when several readers derive from the level
+ * (e.g. the addons provider) and must agree.
+ */
+export function ViewerBrowsingLevelScope({ children }: { children: React.ReactNode }) {
+  const ctx = useBrowsingLevelContext();
+  return (
+    <BrowsingModeOverrideCtx.Provider
+      value={{ ...ctx, browsingLevelOverride: undefined, childBrowsingLevelOverride: undefined }}
+    >
+      {children}
+    </BrowsingModeOverrideCtx.Provider>
+  );
 }
 
 export function BrowsingLevelProviderOptional({

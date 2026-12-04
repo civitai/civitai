@@ -151,6 +151,13 @@ mkobs "${WORK}/obs-gen-matrix.json" \
 mkobs "${WORK}/obs-playable-collections.json" \
       'Pro / Create ZA 2.3M Home Models Images Videos Hubs Articles Shop / Apps / Playable Collections Terms of Service Privacy Safety API Status' \
       '[{"frameId":4059,"url":"https://playable-collections.civit.ai/"}]'
+# Live-observed 2026-10-10 on the `personal` laptop profile (moderator), from the
+# `observed.json` the first oauth-probe capture.sh run wrote — flattened and
+# truncated, NOT derived from the recipe. oauth-probe is SUSPENDED and reached by
+# the moderator private-run fallback, hence the moderator notice in topText.
+mkobs "${WORK}/obs-oauth-probe.json" \
+      'Pro / Create ZA 2.1M You are viewing this app as a moderator. It is not publicly listed or publicly runnable, and this page is serving its last approved build. / Marketplace / OAuth Probe Terms of Service Privacy Safety API Status' \
+      '[{"frameId":3160,"url":"https://oauth-probe.civit.ai/"}]'
 
 # ── THE host -> observed-fixture MAP: ONE PLACE. ────────────────────────────
 # 🔴 This used to be open-coded in THREE python heredocs (P2, P3, G3), so adding
@@ -176,6 +183,7 @@ json.dump({
     "app-requests.civit.ai":         work + "/obs-app-requests.json",
     "gen-matrix.civit.ai":           work + "/obs-gen-matrix.json",
     "playable-collections.civit.ai": work + "/obs-playable-collections.json",
+    "oauth-probe.civit.ai":          work + "/obs-oauth-probe.json",
 }, open(out, "w"))
 MAPPY
 # Fail LOUD if the map does not name a real file — a missing fixture must not
@@ -186,8 +194,8 @@ m = json.load(open(sys.argv[1]))
 missing = sorted(h for h, f in m.items() if not os.path.exists(f))
 if missing:
     print("fixture-map names files that do not exist: %s" % missing); raise SystemExit(1)
-if len(m) < 7:
-    print("fixture-map has %d entries, expected >= 7" % len(m)); raise SystemExit(1)
+if len(m) < 8:
+    print("fixture-map has %d entries, expected >= 8" % len(m)); raise SystemExit(1)
 MAPCHK
 
 steps_of() {  # steps_of <plan.json>  ->  "op|argv joined" per line
@@ -5863,7 +5871,8 @@ else:
 # full_frame to an AND on both axes, so nothing downstream catches a bad one.
 FORMS = {"model-benchmarking": "appFrame", "custom-generators": "appFrame",
          "panorama-360": "detect", "gen-matrix": "detect", "sensei": "appFrame",
-         "app-requests": "appFrame", "playable-collections": "appFrame"}
+         "app-requests": "appFrame", "playable-collections": "appFrame",
+         "oauth-probe": "detect"}
 shipped = sorted(f[:-5] for f in os.listdir(RECIPES) if f.endswith(".json"))
 if shipped != sorted(FORMS):
     bad.append("the crop-form ledger does not cover every shipped recipe: ledger=%s "
@@ -6173,17 +6182,32 @@ for slug, form in sorted(FORMS.items()):
                                "the anchor disagree" % (slug, box["y"], want_y))
 
 # plan.py emits the key capture.sh branches on, and ONLY for the optional verb
-# 🔴 THE STATE NAME MOVED 2026-09-27 AND THAT IS WHY IT IS NAMED HERE, NOT INDEXED.
-# It was "grid", one of the three tab-panel states; 0.4.7 deleted the tab strip and
-# the states became three OVERLAYS (grid-contribute / matchup-detail / prompt-detail).
-# This check is about the `optional` key, not about which state carries it, so any
-# state would do — but a name makes the coupling VISIBLE in the diff when the recipe
-# is re-pointed again, where an index would have silently kept passing on whatever
-# state happened to be first.
+# 🔴 THE STATE NAME HAS MOVED THREE TIMES AND THAT IS WHY IT IS NAMED HERE, NOT
+# INDEXED. "grid" (a tab panel) -> "matchup-detail" (an overlay, 0.4.7) -> and on
+# 2026-09-30 the two detail states were DELETED outright, because the live store
+# gallery is three shots and the detail assets mapped to none of them. ✅ THE
+# NAMING IS DOING ITS JOB, TWICE NOW: this line went RED with
+# `REFUSE[unknown_state]` on the 0.4.11 re-point AND again on this deletion —
+# exactly the visible coupling an index would have hidden by silently re-pointing
+# at whatever state happened to be first and staying green.
+# This check is about the `optional` key, not about which state carries it — but it
+# does need a state with TWO clicks (the dismissal plus one trigger), which rules
+# out `grids-board`: that state clicks nothing but the how-to.
+# 🔴 THAT REQUIREMENT IS WHY THE DELETION HAD TO BE THOUGHT ABOUT RATHER THAN JUST
+# APPLIED. `matchup-detail` looked like the last two-click state, so removing it
+# looked like it would leave this check with no subject. It does not:
+# `matchups-board` and `prompts-board` each click the how-to and then one
+# `board-nav-*` segment — verified by planning all three survivors (1/2/2 clicks,
+# one optional each). `matchups-board` is taken because it is the FIRST two-click
+# state in the recipe's own order — a rule the next reader can re-apply, not a
+# preference. 🔴 RETAINING ONE DETAIL STATE PURELY TO FEED THIS LINE WAS THE OTHER
+# OPTION AND IT WAS REJECTED: it would make a test the reason a recipe ships an
+# asset the listing does not want. The guard is not weakened to buy that — it
+# still names a state, and it still fails loudly when that state goes away.
 p = subprocess.run(["python3", PLAN, os.path.join(RECIPES, "model-benchmarking.json"),
-                    "--observed", OBS, "--state", "grid-contribute"], capture_output=True, text=True)
+                    "--observed", OBS, "--state", "matchups-board"], capture_output=True, text=True)
 if p.returncode != 0:
-    bad.append("model-benchmarking/grid-contribute did not plan: %s" % p.stderr[:120])
+    bad.append("model-benchmarking/matchups-board did not plan: %s" % p.stderr[:120])
 else:
     steps = json.loads(p.stdout)["steps"]
     opt = [s for s in steps if s.get("optional")]
@@ -6193,7 +6217,7 @@ else:
     elif "howto-dismiss" not in " ".join(opt[0]["argv"]):
         bad.append("the optional step is not the how-to dismissal: %s" % opt[0]["argv"])
     if len(clicks) != 2:
-        bad.append("%d click ops, expected the dismissal plus the overlay trigger" % len(clicks))
+        bad.append("%d click ops, expected the dismissal plus the board-nav trigger" % len(clicks))
     if any(s.get("optional") for s in clicks if "howto-dismiss" not in " ".join(s["argv"])):
         bad.append("a REQUIRED click was marked optional — every selector miss in "
                    "this recipe would go silent")
@@ -6203,7 +6227,7 @@ print("\n".join(bad))
 sys.exit(1 if bad else 0)
 PY
 then
-  pass "P18: model-benchmarking dismisses the how-to with \`clickIfPresent\` (its persistence makes the control present on a fresh profile and absent on a used one) and KEEPS the waitForGone that stops the next click racing the dismissal on a fresh one; its content veto is corrected but the Buzz caveat is not; EVERY shipped recipe is in the crop-form ledger and matches it (3 detect, 4 frame-relative WITH their measurements recorded AND their rects run against a canvas built at the viewport those measurements name — sensei included since 2026-08-27 — and NO shipped absolute); and exactly ONE planned step carries the \`optional\` key capture.sh branches on"
+  pass "P18: model-benchmarking dismisses the how-to with \`clickIfPresent\` (its persistence makes the control present on a fresh profile and absent on a used one) and KEEPS the waitForGone that stops the next click racing the dismissal on a fresh one; its content veto is corrected but the Buzz caveat is not; EVERY shipped recipe is in the crop-form ledger and matches it (3 detect, 5 frame-relative WITH their measurements recorded AND their rects run against a canvas built at the viewport those measurements name — sensei included since 2026-08-27 — and NO shipped absolute); and exactly ONE planned step carries the \`optional\` key capture.sh branches on"
 else
   fail "P18: a recipe-side fact drifted"
   sed 's/^/          /' "${WORK}/p18.txt" | head -12

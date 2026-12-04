@@ -6,6 +6,7 @@ import {
   COLLECTIONS_SEARCH_INDEX,
   COMICS_SEARCH_INDEX,
   MODELS_SEARCH_INDEX,
+  SONGS_SEARCH_INDEX,
   TOOLS_SEARCH_INDEX,
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
@@ -17,14 +18,15 @@ import {
   type CursorDiscardReason,
 } from '~/server/meilisearch/cleanup-cursor';
 import { assessPassCoverage } from '~/server/meilisearch/cleanup-coverage';
+import { modelSearchIndexEligibilitySql } from '~/server/search-index/model-index-eligibility';
 import { userSearchIndexEligibilitySql } from '~/server/search-index/user-index-eligibility';
+import { songSearchEligibleIdsSql } from '~/server/search-index/song-index-eligibility';
 import type { JobContext } from '~/server/jobs/job';
 import {
   ArticleIngestionStatus,
   ArticleStatus,
   Availability,
   CollectionReadConfiguration,
-  ModelStatus,
 } from '~/shared/utils/prisma/enums';
 
 /**
@@ -59,8 +61,8 @@ export const EMPTY_PAGE_TRUST_COVERAGE = 0.9;
  *
  * 🔴 State precisely what this does and does not bound, because an earlier version of
  * this comment claimed a total it did not enforce. EVERY delay is charged against it,
- * including the first — so escalation really is capped at 5 minutes per index, ~35
- * minutes across the seven configured indexes, against the job's 2 h lock.
+ * including the first — so escalation really is capped at 5 minutes per index, ~40
+ * minutes across the eight configured indexes, against the job's 2 h lock.
  *
  * What it does NOT bound: every empty page still gets ONE confirmation even after the
  * budget is gone, because never confirming at all is the original defect. That residual
@@ -77,7 +79,8 @@ export type CleanupIndexKey =
   | 'collections'
   | 'bounties'
   | 'tools'
-  | 'comics';
+  | 'comics'
+  | 'songs';
 
 type IndexConfig = {
   key: CleanupIndexKey;
@@ -93,10 +96,10 @@ export const CLEANUP_INDEXES: IndexConfig[] = [
     indexName: MODELS_SEARCH_INDEX,
     tableName: 'Model',
     alias: 'm',
+    // Shares its predicate with the write side (`models.search-index.ts`), as `users` does below.
     where: (ids) => Prisma.sql`
       m.id IN (${Prisma.join(ids)})
-      AND m.status = ${ModelStatus.Published}::"ModelStatus"
-      AND m.availability != ${Availability.Unsearchable}::"Availability"
+      AND ${modelSearchIndexEligibilitySql()}
     `,
   },
   {
@@ -111,6 +114,7 @@ export const CLEANUP_INDEXES: IndexConfig[] = [
       AND a.ingestion = ${ArticleIngestionStatus.Scanned}::"ArticleIngestionStatus"
       AND a."tosViolation" = FALSE
       AND a.availability != ${Availability.Unsearchable}::"Availability"
+      AND a.availability != ${Availability.Private}::"Availability"
     `,
   },
   {
@@ -168,11 +172,9 @@ export const CLEANUP_INDEXES: IndexConfig[] = [
     indexName: COMICS_SEARCH_INDEX,
     tableName: 'ComicProject',
     alias: 'cp',
-    // MUST mirror `comics.search-index.ts:WHERE`. Cleanup compares
-    // index docs against this predicate to decide which still belong
-    // — a permissive predicate here means newly TOS-violated, banned-
-    // user, or tainted-image projects are kept "valid" and never
-    // pruned from Meilisearch.
+    // Looser than `comicSearchEligibleWhere`: cleanup prunes only projects failing these checks.
+    // The rest leave the index through `search-index-comics-refresh`, which re-indexes every comic
+    // against the full rule.
     where: (ids) => Prisma.sql`
       cp.id IN (${Prisma.join(ids)})
       AND cp.status = 'Active'::"ComicProjectStatus"
@@ -212,6 +214,14 @@ export const CLEANUP_INDEXES: IndexConfig[] = [
         )
       )
     `,
+  },
+  {
+    key: 'songs',
+    indexName: SONGS_SEARCH_INDEX,
+    tableName: 'Image',
+    alias: 'i',
+    // The write side's own predicate: removes a song deleted while its delete-time queueing failed.
+    where: songSearchEligibleIdsSql,
   },
 ];
 

@@ -1,3 +1,9 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
+import { getPostTextsForViewer } from '~/server/services/post-text.service';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
+import { storylineReaderLevel } from '~/server/utils/storyline-reader-level';
 import { TRPCError } from '@trpc/server';
 import dayjs from '~/shared/utils/dayjs';
 import { increaseDate } from '~/utils/date-helpers';
@@ -14,6 +20,7 @@ import type {
   CreatePostWithImagesInput,
   PostCreateInput,
   RemoveResourceFromPostImageInput,
+  GetPostResourceCoversInput,
 } from '~/server/schema/post.schema';
 import {
   bulkSaveItems,
@@ -22,8 +29,15 @@ import {
   validateContestCollectionEntry,
 } from '~/server/services/collection.service';
 import { sendMessagesToCollaborators } from '~/server/services/entity-collaborator.service';
+import { readPostAppChip } from '~/server/services/blocks/post-app-chip.service';
+import {
+  getRequestBrowsingLevel,
+  requestServableLevels,
+  resolveRequestBrowsingLevels,
+  viewerBrowsingLevel,
+} from '~/server/utils/browsing-level';
 import { publishModel3D } from '~/server/services/model3d.service';
-import { amIBlockedByUser } from '~/server/services/user.service';
+import { createPostOwnerCheck } from '~/server/services/image.service';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -32,12 +46,22 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { updateEntityMetric } from '~/server/utils/metric-helpers';
+import { domainSpendType } from '~/server/utils/buzz-helpers';
+import { contentRestriction } from '~/server/common/content-restriction';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+} from '~/server/services/oauth/enforce-token-scope';
 import { updateVimeoVideo } from '~/server/vimeo/client';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
+import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
 import { dbReadFallbackCounter } from '~/server/prom/client';
+import { getGalleryPostIds, getHeldGalleryLevel } from '~/server/services/model.service';
+import { Flags } from '~/shared/utils/flags';
 import type { GetByIdInput } from './../schema/base.schema';
 import type {
   AddPostTagInput,
@@ -56,8 +80,8 @@ import {
   createPost,
   deletePost,
   getPostContestCollectionDetails,
-  getPostDetail,
   getPostResources,
+  getPostResourceCovers,
   getPostsInfinite,
   getPostTags,
   removePostTag,
@@ -76,12 +100,44 @@ export const getPostsInfiniteHandler = async ({
   ctx: Context;
 }) => {
   try {
-    return await getPostsInfinite({ ...input, user: ctx.user });
+    // A minor or SFW-only model's posts are served only at its gallery's held level, and a
+    // taken-down model's only to its owner, except to moderators, who must see what they may need
+    // to remove.
+    const selector = { ...input, postIds: input.ids };
+    const views = credentialViews(ctx);
+    const moderator = views.asModerator;
+    const ownerId = ownerViewerId(ctx.user?.id, views.asOwner);
+    const [heldLevel, gallery] = moderator
+      ? [undefined, { postIds: input.ids }]
+      : await Promise.all([getHeldGalleryLevel(selector), getGalleryPostIds(selector, ownerId)]);
+    if (!gallery) return { items: [], nextCursor: undefined };
+    input = { ...input, ids: gallery.postIds ?? undefined };
+    if (heldLevel !== undefined) {
+      const browsingLevel = Flags.intersection(input.browsingLevel, heldLevel);
+      // An empty intersection is an empty page; passed on, the feed would read 0 as the public level.
+      if (!browsingLevel) return { items: [], nextCursor: undefined };
+      input = { ...input, browsingLevel };
+    }
+    return await getPostsInfinite({
+      ...input,
+      user: ctx.user,
+      ...views,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
   }
 };
+
+async function assertCanPostToCollection(collectionId: number, ctx: ProtectedContext) {
+  const permissions = await getUserCollectionPermissionsById({
+    id: collectionId,
+    userId: ctx.user.id,
+    isModerator: ctx.user.isModerator,
+  });
+  if (!permissions.write && !permissions.writeReview)
+    throw throwAuthorizationError('You cannot post to this collection');
+}
 
 export const createPostHandler = async ({
   input,
@@ -93,6 +149,11 @@ export const createPostHandler = async ({
   try {
     const { ip } = ctx;
     const today = new Date();
+    // The storyline router's flag, for the one storyline write that goes through posts.
+    if ((input.storylineId || input.parentChapterId) && !ctx.features.storylines)
+      throw new TRPCError({ code: 'FORBIDDEN' });
+
+    if (input.collectionId != null) await assertCanPostToCollection(input.collectionId, ctx);
 
     const post = await createPost({
       ...input,
@@ -137,6 +198,15 @@ export const createPostHandler = async ({
 };
 
 /**
+ * The router's image input, plus what only a server caller may set: the schema has neither field,
+ * so a client value never reaches here. See `addPostImage`.
+ */
+type PostWithImagesImage = CreatePostWithImagesInput['images'][number] & {
+  generationWorkflowId?: string;
+  serverMintedUrl?: boolean;
+};
+
+/**
  * Composite create-with-images handler for headless/agent (MCP) use.
  *
  * Creates the post, attaches each image in order, and optionally publishes —
@@ -155,7 +225,7 @@ export const createPostWithImagesHandler = async ({
   input,
   ctx,
 }: {
-  input: CreatePostWithImagesInput;
+  input: Omit<CreatePostWithImagesInput, 'images'> & { images: PostWithImagesImage[] };
   ctx: ProtectedContext;
 }) => {
   const { images, publish, collectionId, ...createInput } = input;
@@ -172,8 +242,16 @@ export const createPostWithImagesHandler = async ({
     // 2) Attach each image in order.
     const sortedImages = [...images].sort((a, b) => a.index - b.index);
     const attachedImageIds: number[] = [];
+    // createImage's own primary-DB post-owner check runs once per request per post;
+    // addPostImage keeps its existing per-image check.
+    const assertPostOwnedBy = createPostOwnerCheck();
     for (const image of sortedImages) {
-      const attached = await addPostImage({ ...image, postId: post.id, user: ctx.user });
+      const attached = await addPostImage({
+        ...image,
+        postId: post.id,
+        user: ctx.user,
+        assertPostOwnedBy,
+      });
       attachedImageIds.push(attached.id);
     }
 
@@ -215,14 +293,18 @@ export const createPostWithImagesHandler = async ({
     };
   } catch (error) {
     // Roll back the orphan draft so no empty/partial post lingers.
-    await deletePost({ id: post.id, isModerator: ctx.user.isModerator }).catch(handleLogError);
+    await deletePost({
+      id: post.id,
+      isModerator: ctx.user.isModerator,
+      actor: ctx.user,
+    }).catch(handleLogError);
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
   }
 };
 
 export const updatePostHandler = async ({
-  input: { collectionTagId, ...input },
+  input: { collectionTagId, expectedPrice, ...input },
   ctx,
 }: {
   input: PostUpdateInput;
@@ -268,14 +350,22 @@ export const updatePostHandler = async ({
       input.publishedAt = today;
     }
 
-    if (post && input.publishedAt && input.collectionId) {
+    // Pointing a post at a collection needs the same access as posting to it; clearing it doesn't.
+    if (post && input.collectionId != null && input.collectionId !== post.collectionId)
+      await assertCanPostToCollection(input.collectionId, ctx);
+
+    // Publishing enters the post into its collection, whether this request names it or the post
+    // already has it.
+    const publishCollectionId =
+      input.collectionId !== undefined ? input.collectionId : post?.collectionId;
+    if (post && input.publishedAt && publishCollectionId) {
       // Confirm & Validate in the case of a contest collection
       // That a submission can be made. We only do this as the user publishes
       // Because images are ready only at this point.
 
       // Check if user has access to the collection
       const permissions = await getUserCollectionPermissionsById({
-        id: input.collectionId,
+        id: publishCollectionId,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
       });
@@ -285,7 +375,7 @@ export const updatePostHandler = async ({
       }
 
       const collection = await getCollectionById({
-        input: { id: input.collectionId },
+        input: { id: publishCollectionId },
       });
 
       if (collection.type !== CollectionType.Post && collection.type !== CollectionType.Image) {
@@ -313,6 +403,7 @@ export const updatePostHandler = async ({
             postId: input.id,
             tools: { none: {} },
           },
+          select: { id: true },
         });
 
         if (exists) throw throwBadRequestError('All images must have tools to be submitted');
@@ -340,7 +431,22 @@ export const updatePostHandler = async ({
       }
     }
 
-    const updatedPost = await updatePost({ ...input, user: ctx.user });
+    const updatedPost = await updatePost({
+      ...input,
+      user: ctx.user,
+      // `placement.submitStorylineContinuation`'s procedure guards, for the continuation a
+      // storyline draft submits as it is published (its rate limit is on `post.update` itself).
+      // An owner's draft is held to the owner's own standing in the service.
+      storyline: ctx.features.storylines
+        ? {
+            expectedPrice,
+            spendType: domainSpendType(ctx.features),
+            submitRefusal: contentRestriction(ctx.user),
+            // `post.update` asks a token only for MediaWrite, and a continuation spends Buzz.
+            canSpend: isSessionOrFullUserKey(ctx),
+          }
+        : undefined,
+    });
     const collection = updatedPost.collectionId
       ? await getCollectionById({
           input: { id: updatedPost.collectionId },
@@ -378,6 +484,8 @@ export const updatePostHandler = async ({
           userId: ctx.user.id,
           isModerator: ctx.user.isModerator,
         });
+        if (!permissions.write && !permissions.writeReview)
+          throw throwAuthorizationError('You cannot post to this collection');
 
         if (collection.type === CollectionType.Post) {
           await bulkSaveItems({
@@ -388,6 +496,7 @@ export const updatePostHandler = async ({
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
               canAccessUserChallenges: ctx.features.userChallenges,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
@@ -412,7 +521,11 @@ export const updatePostHandler = async ({
               imageIds: images.map((i) => i.id),
               userId: ctx.user.id,
               tagId: collectionTagId,
+              isModerator: ctx.user.isModerator,
+              csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              canUseMusic: ctx.features.music,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
@@ -540,6 +653,8 @@ export const updatePostHandler = async ({
         );
       }
     }
+
+    if ('storyline' in updatedPost) return { storyline: updatedPost.storyline };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -548,15 +663,49 @@ export const updatePostHandler = async ({
 
 export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
   try {
-    const post = await getPostDetail({ ...input, user: ctx.user });
-    if (!post) throw throwNotFoundError();
+    const views = credentialViews(ctx);
+    const post = await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
 
-    if (ctx.user && !ctx.user.isModerator) {
-      const blocked = await amIBlockedByUser({ userId: ctx.user.id, targetUserId: post.user.id });
-      if (blocked) throw throwNotFoundError();
-    }
+    // "Published with <app>" chip. Resolved HERE rather than inside
+    // `getPostDetail` for two reasons: this is the single tRPC read the post
+    // page actually renders from, and the chip needs the REQUEST's viewer and
+    // host to resolve a store-visibility scope and a maturity gate — both
+    // request-scoped concerns, like the block check above. `getPostDetail` has
+    // two other callers (the page's SSR gating read, which throws its result
+    // away, and `getPostEditDetail`) that would each pay for a resolution
+    // nothing renders.
+    //
+    // 🔴 AFTER the authorisation above, never before, and keyed on `post.id` —
+    // the id of the row that was actually RETURNED — never on `input.id`. The
+    // resolver takes the post as already-admitted for this viewer and does not
+    // re-derive its visibility, so handing it an unvetted id would disclose
+    // whether that post was app-published. The chip READ is fail-open (`null` on any
+    // error inside `readPostAppChip`), so a failed read cannot take the post page down.
+    // Its `viewerBrowsingLevel` argument is computed HERE, outside that try: it is a pure
+    // read of `ctx.features` and `ctx.user`, and a throw from it would fail this handler.
+    //
+    // `host` drives the store's maturity gate and is fail-closed on absence: a
+    // missing host refuses a mature app, i.e. under-links rather than over-links.
+    const publishedWithApp = await readPostAppChip({
+      postId: post.id,
+      user: ctx.user,
+      host: ctx.req?.headers?.host ?? '',
+      // The chip icon follows the store's listing-media rule, which on a red-capable host
+      // admits the viewer's opted-in levels on top of the non-red ceiling.
+      viewerBrowsingLevel: getRequestBrowsingLevel(ctx),
+    });
 
-    return post;
+    // Storyline text items, after the post's own visibility above.
+    const texts = ctx.features.storylineText
+      ? await getPostTextsForViewer({
+          postId: post.id,
+          browsingLevel: storylineReaderLevel(ctx, undefined),
+          seesAll:
+            !!ctx.user && ((views.asOwner && ctx.user.id === post.user.id) || views.asModerator),
+        })
+      : [];
+
+    return { ...post, publishedWithApp, texts };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -586,8 +735,18 @@ export const deletePostHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    const result = await deletePost({ ...input });
-    if (result) {
+    const result = await deletePost({
+      ...input,
+      actor: ctx.user,
+      viewerIsModerator: ctx.user.isModerator,
+    });
+    if (result && 'id' in result) {
+      // The deleter, not the content's owner: a moderator delete must not close the owner's appeal.
+      await closeAppealsDeletedByOwner({
+        entityType: EntityType.Image,
+        entityIds: result.deletedImageIds,
+        ownerId: ctx.user.id,
+      });
       await ctx.track.post({
         type: 'Delete',
         nsfw: !getIsSafeBrowsingLevel(result.nsfwLevel),
@@ -596,6 +755,9 @@ export const deletePostHandler = async ({
       });
     }
 
+    // A member's own delete answers the same whether it went or any hold kept it, a review they can
+    // see included: that one lasts until the report is sent, so telling it apart would say when.
+    if (!ctx.user.isModerator) return { deleteNotice: DELETE_PROCESSING_MESSAGE };
     return result;
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -606,12 +768,13 @@ export const deletePostHandler = async ({
 // #region [post images]
 export const updatePostImageHandler = async ({
   input,
+  ctx,
 }: {
   input: UpdatePostImageInput;
   ctx: ProtectedContext;
 }) => {
   try {
-    return await updatePostImage({ ...input });
+    return await updatePostImage({ ...input }, { asModerator: actsAsModerator(ctx) });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -641,7 +804,11 @@ export const removeResourceFromPostImageHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    return await removeResourceFromPostImage({ ...input, user: ctx.user });
+    return await removeResourceFromPostImage({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: !!ctx.user.isModerator,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -650,12 +817,21 @@ export const removeResourceFromPostImageHandler = async ({
 
 export const reorderPostImagesHandler = async ({
   input,
+  ctx,
 }: {
   input: ReorderPostImagesInput;
   ctx: ProtectedContext;
 }) => {
+  // Text items move only with their flag; without it a reorder moves images alone.
+  if (input.items && !ctx.features.storylineText) throw throwAuthorizationError();
   try {
-    return await reorderPostImages({ ...input });
+    return await reorderPostImages({
+      ...input,
+      user: ctx.user,
+      servableLevels: requestServableLevels(ctx),
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -732,11 +908,60 @@ export const removePostTagHandler = async ({
 // #endregion
 
 // #region [post resources]
-export const getPostResourcesHandler = async ({ input }: { input: GetByIdInput }) => {
+export const getPostResourcesHandler = async ({
+  input,
+  ctx,
+}: {
+  input: GetByIdInput;
+  ctx: Context;
+}) => {
   try {
-    const resources = await getPostResources({ ...input });
+    const views = credentialViews(ctx);
+    await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
+    // The same reader the assert used: a narrow-scope key gets no owner or moderator rows.
+    const reader = postDetailReader(ctx.user, views);
+    const resources = await getPostResources({
+      ...input,
+      userId: reader?.id,
+      isModerator: reader?.isModerator,
+    });
 
-    return resources.filter((x) => x.name !== 'vae');
+    const rows = resources.filter((x) => x.name !== 'vae');
+    const modelIds = [...new Set(rows.map((x) => x.modelId).filter(isDefined))];
+    const models = modelIds.length
+      ? await dbRead.model.findMany({
+          where: { id: { in: modelIds } },
+          select: { id: true, userId: true },
+        })
+      : [];
+    const ownerByModelId = new Map(models.map((m) => [m.id, m.userId]));
+    return rows.map((x) => ({
+      ...x,
+      modelUserId: x.modelId != null ? ownerByModelId.get(x.modelId) ?? null : null,
+    }));
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    else throw throwDbError(error);
+  }
+};
+
+export const getPostResourceCoversHandler = async ({
+  input,
+  ctx,
+}: {
+  input: GetPostResourceCoversInput;
+  ctx: ProtectedContext;
+}) => {
+  try {
+    // The level comes from the client: without this clamp it could ask for covers above its domain's cap.
+    const levels = { browsingLevel: input.browsingLevel };
+    resolveRequestBrowsingLevels(levels, ctx);
+    return await getPostResourceCovers({
+      id: input.id,
+      user: ctx.user,
+      browsingLevel: viewerBrowsingLevel(ctx, levels.browsingLevel ?? input.browsingLevel),
+      asOwner: credentialViews(ctx).asOwner,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -747,13 +972,27 @@ export const getPostResourcesHandler = async ({ input }: { input: GetByIdInput }
 // #region [post for collections]
 export const getPostContestCollectionDetailsHandler = async ({
   input,
+  ctx,
 }: {
   input: GetByIdInput;
   ctx: Context;
 }) => {
   try {
-    const items = await getPostContestCollectionDetails({ ...input });
-    return items;
+    const views = credentialViews(ctx);
+    const visible = await assertPostVisibleToViewer({ ...input, user: ctx.user, views }).catch(
+      (e) => {
+        if (e instanceof TRPCError && e.code === 'NOT_FOUND') return null;
+        throw e;
+      }
+    );
+    if (!visible) return { collection: null, permissions: null, items: [] };
+
+    return await getPostContestCollectionDetails({
+      ...input,
+      userId: ctx.user?.id,
+      isModerator: views.asModerator,
+      ownerView: views.asOwner,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -762,11 +1001,17 @@ export const getPostContestCollectionDetailsHandler = async ({
 
 export const updatePostCollectionTagIdHandler = async ({
   input,
+  ctx,
 }: {
   input: UpdatePostCollectionTagIdInput;
+  ctx: ProtectedContext;
 }) => {
   try {
-    return updatePostCollectionTagId({ ...input });
+    return await updatePostCollectionTagId({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: ctx.user.isModerator,
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);

@@ -1,5 +1,4 @@
 import { Prisma } from '@prisma/client';
-import { sessionClient } from '~/server/auth/session-client';
 import { NotificationCategory } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { getUserCollectionPermissionsById } from '~/server/services/collection.service';
@@ -11,6 +10,7 @@ import {
   isCollaboratorRow,
 } from '~/server/services/collection-permission.utils';
 import { createNotification } from '~/server/services/notification.service';
+import { isMemberTier } from '~/server/services/subscriptions.service';
 import type {
   CollectionReadConfiguration,
   CollectionWriteConfiguration,
@@ -132,15 +132,6 @@ async function countCollaborators(
   return [collaboratorIds.size, managerIds.size];
 }
 
-// The collection owner's membership is what licenses collaboration, so a Manager inviting on
-// the owner's behalf has to be checked against the OWNER's tier. `getSessionUserById` is the
-// same hub-backed resolver `ctx.user.tier` comes from, so both sides of the gate agree.
-async function isMemberUser(userId?: number) {
-  if (!userId || userId <= 0) return false;
-  const user = await sessionClient.getSessionUserById(userId);
-  return !!user?.tier && user.tier !== 'free';
-}
-
 export async function inviteCollaborator({
   collectionId,
   userId,
@@ -168,7 +159,8 @@ export async function inviteCollaborator({
 
   if (
     permission.collectionMode === CollectionMode.Bookmark ||
-    permission.collectionMode === CollectionMode.Contest
+    permission.collectionMode === CollectionMode.Contest ||
+    permission.collectionMode === CollectionMode.Folder
   ) {
     throw throwBadRequestError('This collection does not support collaborators.');
   }
@@ -212,7 +204,7 @@ export async function inviteCollaborator({
   }
 
   if (!isModerator) {
-    const ownerIsMember = permission.isOwner ? !!isMember : await isMemberUser(collection?.userId);
+    const ownerIsMember = permission.isOwner ? !!isMember : await isMemberTier(collection?.userId);
     if (!ownerIsMember) {
       throw throwAuthorizationError(
         'A membership is required to add collaborators to this collection.'
@@ -290,7 +282,11 @@ export async function respondToInvite({
     select: { mode: true, read: true, write: true },
   });
   if (!collection) throw throwBadRequestError('Invite not found.');
-  if (collection.mode === CollectionMode.Bookmark || collection.mode === CollectionMode.Contest) {
+  if (
+    collection.mode === CollectionMode.Bookmark ||
+    collection.mode === CollectionMode.Contest ||
+    collection.mode === CollectionMode.Folder
+  ) {
     throw throwBadRequestError('This collection does not support collaborators.');
   }
 
@@ -577,7 +573,7 @@ export async function getCollaborators({
       },
       select: { id: true, userId: true, role: true, createdAt: true },
     }),
-    isModerator ? Promise.resolve(true) : isMemberUser(collection.userId),
+    isModerator ? Promise.resolve(true) : isMemberTier(collection.userId),
   ]);
 
   // `owner-membership` names the owner's billing state, so only the owner is told it. Everyone

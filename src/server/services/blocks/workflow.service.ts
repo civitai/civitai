@@ -1,31 +1,71 @@
 import { TRPCError } from '@trpc/server';
-import { coveredBy, nextCoverageEnabled } from '~/server/services/generation/coverage-source';
-import type { CustomComfyStepTemplate, Workflow, WorkflowStatus } from '@civitai/client';
+import * as z from 'zod';
+import { coveragePair, nextCoverageEnabled } from '~/server/services/generation/coverage-source';
+import type {
+  CustomComfyStepTemplate,
+  Workflow,
+  WorkflowStatus,
+} from '@civitai/orchestration-client';
 import type { AnyBlockRecipe, CustomComfyStepInput, ResolvedRecipeResources } from './recipes';
 import {
   getStepByOrchestratorType,
+  canonicalTrainingStepType,
+  NATIVE_STEP_OUTPUT_KEY,
   NATIVELY_EXTRACTED_STEP_TYPES,
   postureProducesMedia,
-  splitPassThroughStepOutput,
+  splitPassThroughStep,
+  withEveryBlobSurfaceable,
 } from './steps';
+import { isBlockedBlob, mediaSlotsFromBlobs, slotFromMedia } from './steps';
+import type { OrchestratorBlobLike, StepOutputSlot, TrainedEpoch } from './steps';
+import { isNeverRatedVideoStep, isUnratedOutput } from '~/shared/orchestrator/workflow-data';
+import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
+import { classifyBlockOutput, isUnrestrictedOutput } from './block-output-restriction';
+import type { BlockOutputWorkflowFacts } from './block-output-restriction';
+import {
+  applyServingOffRules,
+  applyServingRules,
+  restrictWhileServingUnknown,
+  isPrivateGenerationWorkflow,
+  mintBlockOutput,
+  type BlockOutputView,
+} from './block-output-mint';
+import { hasRecasedTwin, isRepeatStepType } from './workflow-graph';
+import {
+  BLOCK_STEP_NAME,
+  readBlockWorkflowSteps,
+  resolveBlockWorkflowStep,
+} from './block-workflow-steps';
+import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
+import { stepFailureReason, workflowFailure } from './workflow-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { dbRead } from '~/server/db/client';
 import { nsfwLevelFromContentRating } from '~/shared/constants/browsingLevel.constants';
 import { getBaseModelSetType } from '~/shared/constants/generation.constants';
 import { getEcosystem } from '~/shared/constants/basemodel.constants';
-import { isWorkflowAvailable } from '~/shared/data-graph/generation/config/workflows';
-import { resolveVersionWorkflowScope } from '~/shared/data-graph/generation/workflow-capability';
+import { isWorkflowAvailable } from '~/shared/generation/config/workflows';
+import { resolveVersionWorkflowScope } from '~/shared/generation/workflow-capability';
 import {
   readModelSubstitutionsFromMetadata,
   WORKFLOW_METADATA_MODEL_SUBSTITUTIONS_KEY,
-} from '~/shared/data-graph/generation/model-substitution';
-import { getImagesLimit } from '~/shared/data-graph/generation/images-limit';
+} from '~/shared/generation/model-substitution';
+import { getImagesLimit } from '~/shared/generation/images-limit';
+import { resolveDefaultSampler } from '~/shared/generation/sampler-options';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { isSingletonSlotResource } from '~/shared/utils/resource.utils';
+import {
+  recordOutputTruncated,
+  type AppBlockSucceededWithoutMediaReason,
+} from '~/server/metrics/app-block-runtime.metrics';
 import type {
+  BlockModel3dOutput,
+  BlockPublishedModel,
   BlockSourceImage,
   BlockWorkflowBody,
+  BlockWorkflowEta,
+  BlockWorkflowOutput,
   BlockWorkflowSnapshot,
+  BlockWorkflowStepSnapshot,
 } from '~/server/schema/blocks/workflow.schema';
 
 // Map orchestrator-internal states the block contract doesn't expose to the
@@ -45,7 +85,7 @@ const ORCH_STATUS_MAP: Record<WorkflowStatus, BlockWorkflowSnapshot['status']> =
 /**
  * 🔴 The key + reader for silent checkpoint substitutions persisted on the
  * ORCHESTRATOR WORKFLOW's `metadata` (issue #3520) now live in
- * `~/shared/data-graph/generation/model-substitution` — the tRPC generation path
+ * `~/shared/generation/model-substitution` — the tRPC generation path
  * needs the identical parse (#3665), and a second copy of a validating predicate
  * is how the same bug gets fixed at one site and not the other. Re-exported here
  * because this module is where the block path's callers already look for it.
@@ -78,9 +118,18 @@ export { WORKFLOW_METADATA_MODEL_SUBSTITUTIONS_KEY, readModelSubstitutionsFromMe
  * receives. Only image URLs that are `available` and have a non-null url are
  * surfaced — pending/blocked blobs are dropped rather than sending dead links
  * the block would render as broken images.
+ *
+ * 🔴 `view` IS REQUIRED, and that is the guard: its ceiling is the calling token's
+ * maturity ceiling, and every available output is passed through `classifyBlockOutput`
+ * with it. A RESTRICTED output is reported on
+ * `outputs` (and `steps[].outputs`) in position, with no url, and is left out of
+ * `imageUrls`, `steps[].imageUrls` and `model3dOutputs`. See `outputs` in
+ * `schema/blocks/workflow.schema`. Its `mint` (`resolveBlockOutputView`) turns every
+ * url the app is given into a host media ticket while serving is on for the viewer.
  */
 export function snapshotFromWorkflow(
   workflow: Workflow,
+  view: BlockOutputView,
   /**
    * Facts known to the SUBMITTING request that the orchestrator Workflow object
    * does not itself model — currently only the silent checkpoint substitutions
@@ -101,12 +150,10 @@ export function snapshotFromWorkflow(
      * will incur that the orchestrator's own cost does not include — today only
      * the App Blocks per-generation AUTHOR FEE, on the two ESTIMATE arms.
      *
-     * 🔴 IT WIDENS THE NUMBER, NEVER THE WIRE SHAPE. `cost` stays `{ total }`:
-     * adding an itemised `authorFee` field would publish a cost breakdown to
-     * every third-party app, which is the thing this projection deliberately
-     * does not do, and it would also be INERT — an itemised field discloses
-     * nothing until each third-party author writes a renderer for it, whereas a
-     * corrected total is read by every app that already displays a price.
+     * `cost.total` includes it, and the same amount is reported beside it as
+     * `cost.authorFee`. Passing this argument at all — `0` included — is what
+     * makes `authorFee` appear: `0` tells the block "no fee on this request",
+     * while omitting the argument leaves the total un-itemised.
      *
      * 🔴 AND IT IS AN ESTIMATE-ONLY ARGUMENT. A SUBMIT must not pass it: there
      * the orchestrator's realized `cost.total` is the generation's own price and
@@ -119,102 +166,75 @@ export function snapshotFromWorkflow(
      * correct, and inventing one would report a fee as if it were the price.
      */
     additionalCostBuzz?: number;
+    /** The clock for the rating hold's deadline ({@link isRatingHoldExpired}); tests only. */
+    now?: number;
   }
 ): BlockWorkflowSnapshot {
-  const status = ORCH_STATUS_MAP[workflow.status] ?? 'pending';
+  // The orchestrator's status. The app is told `appWorkflowStatus(...)` of it instead.
+  const status = orchestratorBlockStatus(workflow);
+  const now = extra?.now ?? Date.now();
   const imageUrls: string[] = [];
+  const outputs: BlockWorkflowOutput[] = [];
   const stepOutputs: NonNullable<BlockWorkflowSnapshot['stepOutputs']> = [];
+  const trainedEpochs: TrainedEpoch[] = [];
+  const model3dOutputs: BlockModel3dOutput[] = [];
+  // `kind:'workflow'` only: which steps that submit named, read back from the
+  // workflow's own metadata. `null` for every other kind.
+  const submittedSteps = readBlockWorkflowSteps(workflow.metadata);
+  const steps: BlockWorkflowStepSnapshot[] = [];
+  const workflowTerminal = TERMINAL_SNAPSHOT_STATUSES.has(status);
   for (const step of workflow.steps ?? []) {
-    // A `customComfy` step (App Blocks customComfy bridge) surfaces its outputs
-    // as `output.blobs` (CustomComfyOutput), NOT `output.images` — so it needs
-    // its own extraction, otherwise its rendered panorama is silently dropped.
-    if (step.$type === 'customComfy') {
-      const blobs = (
-        step as unknown as {
-          output?: { blobs?: Array<{ url?: string | null; available?: boolean }> };
-        }
-      ).output?.blobs;
-      for (const blob of blobs ?? []) {
-        if (blob.available && typeof blob.url === 'string' && blob.url.length > 0) {
-          imageUrls.push(blob.url);
-        }
+    const member = submittedSteps ? resolveBlockWorkflowStep(submittedSteps, step.name) : null;
+    if (member) {
+      // A `repeat` step's own output is a copy of the child steps it generated,
+      // and those are steps of this workflow in their own right — each handled
+      // below as a member. Extracting the copy too would publish every child
+      // image twice.
+      const extracted = isRepeatStepType(step.$type)
+        ? EMPTY_STEP_EXTRACT
+        : extractSnapshotStep(step, true);
+      const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+      const stepUrls = unrestrictedUrls(stepOutputList);
+      if (!member.suppressOutput) {
+        imageUrls.push(...stepUrls);
+        outputs.push(...stepOutputList);
+        // Labels only for urls that are in `imageUrls` — see the field's own doc.
+        model3dOutputs.push(...labelsFor(extracted.model3d, extracted.media, stepOutputList));
       }
+      trainedEpochs.push(...extracted.trainedEpochs);
+      const error = stepFailureReason(step);
+      const live = stepLiveState(step, workflowTerminal);
+      steps.push({
+        name: step.name,
+        $type: step.$type,
+        status: ORCH_STATUS_MAP[step.status] ?? 'pending',
+        ...(!member.suppressOutput && stepUrls.length > 0 ? { imageUrls: stepUrls } : {}),
+        ...(!member.suppressOutput && stepOutputList.length > 0 ? { outputs: stepOutputList } : {}),
+        ...(!member.suppressOutput && anyPending(stepOutputList)
+          ? { ratingPending: true as const }
+          : {}),
+        ...(extracted.rest !== undefined ? { output: extracted.rest } : {}),
+        ...(error ? { error } : {}),
+        // Each omitted when there is nothing to report — see the fields' docs.
+        ...(live.queue ? { queue: live.queue } : {}),
+        ...(live.progress !== null ? { progress: live.progress } : {}),
+        ...(live.startedAt !== null ? { startedAt: live.startedAt } : {}),
+        ...(live.completedAt !== null ? { completedAt: live.completedAt } : {}),
+      });
       continue;
     }
-    // A REGISTERED step type (`kind: 'step'`) declares its OWN output extraction
-    // in its registry entry, because the output key is step-type-specific —
-    // `convertImage` returns `{ blob }` (SINGULAR). Without this branch the
-    // native `$type` filter below `continue`s on every registered step and its
-    // result is unreachable: the caller is charged, the workflow reaches
-    // `succeeded`, and `imageUrls` is absent on every poll.
-    //
-    // 🔴 ADDITIVE BY CONSTRUCTION. A registry entry may not claim one of the
-    // natively-extracted `$type` values (`NATIVELY_EXTRACTED_STEP_TYPES`,
-    // enforced at registry load), so this branch cannot shadow the customComfy /
-    // textToImage / imageGen / comfy behaviour below — it only reaches `$type`s
-    // that used to fall through to `continue`.
-    const registeredStep = getStepByOrchestratorType(step.$type);
-    if (registeredStep) {
-      // 🔴 POSTURE-GATED, and this is the THIRD enforcement of the one
-      // media-XOR-text rule (`stepOutputShape`), not a redundant null check. A
-      // text-posture step publishes through `attachModeratedStepTextOutputs`
-      // and ONLY through it; `StepOutputMedia.url` is a bare string that reaches
-      // this array without ever meeting the scan, so reading a media extractor
-      // off a text entry is exactly the smuggling channel the registry's
-      // clause 8-ii and `TextOutputSurface.extractOutput?: never` exist to
-      // close. Keying on the POSTURE rather than on `extractOutput != null`
-      // means this holds even if a future cast puts one there.
-      if (postureProducesMedia(registeredStep.moderationPosture)) {
-        for (const media of registeredStep.extractOutput?.(step) ?? []) {
-          imageUrls.push(media.url);
-        }
-      }
-      continue;
-    }
-    // 🔴 THE CONSTANT, NOT A RESTATED TRIPLE. The false branch of this test used
-    // to `continue` — dropping the step silently — and now forwards the step's
-    // output to the app, so a fifth native `$type` added to
-    // `NATIVELY_EXTRACTED_STEP_TYPES` without editing a literal in THIS file
-    // would start publishing that type's output through the unmoderated
-    // pass-through channel. Reading the constant removes the second edit.
-    if (!NATIVELY_EXTRACTED_STEP_TYPES.includes(step.$type)) {
-      // A PASS-THROUGH step (`kind:'step'` with a bare `$type`): not native, not
-      // registered, so there is no declared extractor to ask.
-      //
-      // 🔴 GATED ON THE SERVER-STAMPED STEP NAME, NOT ON "the `$type` is
-      // unrecognised". Those are different sets: an unrecognised `$type` is
-      // anything nobody extracts, which includes a step the ORCHESTRATOR put on
-      // the workflow. Forwarding one of those would publish a platform step's
-      // output to an app through a channel with no moderation posture, and it
-      // would do it for `textToImage` and `customComfy` workflows too — neither
-      // of which this arm has anything to do with. `BLOCK_STEP_NAME` is stamped
-      // by the submit and echoed back on a required response field, so it says
-      // "this bridge submitted this step". Anything else keeps the pre-existing
-      // behaviour: dropped.
-      //
-      // 🔴 THE BLOBS GO TO `imageUrls`, NOT TO `stepOutputs`. That keeps every
-      // image this arm produces on the one channel the publish path and the
-      // per-viewer gated read already own; see `stepOutputs` in
-      // `schema/blocks/workflow.schema`.
-      if (step.name !== BLOCK_STEP_NAME) continue;
-      const { media, rest } = splitPassThroughStepOutput(
-        (step as unknown as { output?: unknown }).output
-      );
-      for (const m of media) imageUrls.push(m.url);
-      // A step with no output yet — the submit reply — would otherwise get an
-      // entry saying nothing.
-      if (rest !== undefined) stepOutputs.push({ $type: step.$type, output: rest });
-      continue;
-    }
-    const stepOutput = (
-      step as unknown as {
-        output?: { images?: Array<{ url?: string | null; available?: boolean }> };
-      }
-    ).output;
-    for (const img of stepOutput?.images ?? []) {
-      if (img.available && typeof img.url === 'string' && img.url.length > 0) {
-        imageUrls.push(img.url);
-      }
+    const extracted = extractSnapshotStep(step, step.name === BLOCK_STEP_NAME);
+    const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+    const stepUrls = unrestrictedUrls(stepOutputList);
+    imageUrls.push(...stepUrls);
+    outputs.push(...stepOutputList);
+    trainedEpochs.push(...extracted.trainedEpochs);
+    // ADDITIVE: the 3D models among those urls, labelled — `imageUrls` is unchanged.
+    model3dOutputs.push(...labelsFor(extracted.model3d, extracted.media, stepOutputList));
+    // A step with no output yet — the submit reply — would otherwise get an
+    // entry saying nothing.
+    if (extracted.rest !== undefined) {
+      stepOutputs.push({ $type: step.$type, output: extracted.rest });
     }
   }
   const orchestratorTotal = workflow.cost?.total;
@@ -232,12 +252,16 @@ export function snapshotFromWorkflow(
   // with nothing objecting. (`isInteger` implies `isFinite`, which is why that
   // leg is gone rather than kept alongside.)
   const additional = extra?.additionalCostBuzz;
+  // What actually goes into the total: 0 for an addend the guard above rejects.
+  const addedAuthorFee =
+    additional === undefined
+      ? undefined
+      : typeof additional === 'number' && Number.isInteger(additional) && additional > 0
+      ? additional
+      : 0;
   const total =
-    typeof orchestratorTotal === 'number' &&
-    typeof additional === 'number' &&
-    Number.isInteger(additional) &&
-    additional > 0
-      ? orchestratorTotal + additional
+    typeof orchestratorTotal === 'number' && addedAuthorFee !== undefined
+      ? orchestratorTotal + addedAuthorFee
       : orchestratorTotal;
   const spentAccountType = primaryDebitedAccountType(workflow.transactions);
   // #3520 — prefer the CALLER-SUPPLIED record (the submit/estimate reply, where
@@ -247,6 +271,10 @@ export function snapshotFromWorkflow(
   const modelSubstitutions = extra?.modelSubstitutions?.length
     ? extra.modelSubstitutions
     : readModelSubstitutionsFromMetadata(workflow.metadata);
+  const publishedModel = readBlockPublishedModel(workflow);
+  const eta = selectWorkflowEta(workflow.steps ?? [], workflowTerminal);
+  // Failed or expired only — see `workflowFailure`.
+  const failure = workflowFailure(workflow);
   return {
     // The orchestrator stamps a server-minted id on EVERY workflow it returns,
     // whatIf included (`WorkflowGrain.TryInitializeAsync` sets `Id` from the
@@ -263,9 +291,15 @@ export function snapshotFromWorkflow(
     // treats estimate results as a cost quote only and never polls on this id
     // (the request is correlated by requestId, not workflowId).
     workflowId: workflow.id ?? 'whatif',
-    status,
-    ...(typeof total === 'number' ? { cost: { total } } : {}),
+    status: appWorkflowStatus(workflow, status, outputs, now),
+    ...(typeof total === 'number'
+      ? { cost: { total, ...(addedAuthorFee !== undefined ? { authorFee: addedAuthorFee } : {}) } }
+      : {}),
     ...(imageUrls.length > 0 ? { imageUrls } : {}),
+    // See the field's own doc in `schema/blocks/workflow.schema`. Omitted when empty.
+    ...(outputs.length > 0 ? { outputs } : {}),
+    // See the field's own doc in `schema/blocks/workflow.schema`. Omitted when false.
+    ...(anyPending(outputs) ? { ratingPending: true as const } : {}),
     // See the field's own doc in `schema/blocks/workflow.schema`.
     ...(stepOutputs.length > 0 ? { stepOutputs } : {}),
     // Surface the realized spent account (money page blocks). Additive +
@@ -275,6 +309,805 @@ export function snapshotFromWorkflow(
     // Omitted entirely when nothing was substituted — the common case — so a
     // normal snapshot is unchanged on the wire.
     ...(modelSubstitutions?.length ? { modelSubstitutions } : {}),
+    ...(trainedEpochs.length > 0 ? { trainedEpochs } : {}),
+    ...(publishedModel ? { publishedModel } : {}),
+    // See the field's own doc in `schema/blocks/workflow.schema`. Omitted when none.
+    ...(model3dOutputs.length > 0 ? { model3dOutputs } : {}),
+    // See the field's own doc in `schema/blocks/workflow.schema`.
+    ...(steps.length > 0 ? { steps } : {}),
+    // See the field's own doc in `schema/blocks/workflow.schema`. Omitted when null.
+    ...(eta ? { eta } : {}),
+    ...(failure ?? {}),
+  };
+}
+
+/**
+ * Each output position of ONE step, through the restriction rule, in order — the one
+ * classification both producers run, so the snapshot and the listing cannot disagree.
+ * A 3D mesh first takes its rating from the step's thumbnail and the workflow's
+ * `model3DPreview` renders ({@link propagateMeshRating}).
+ */
+function classifyOutputs(
+  slots: readonly StepOutputSlot[],
+  step: { $type: string; status?: string; output?: unknown; metadata?: unknown; input?: unknown },
+  workflow: Workflow,
+  view: BlockOutputView
+): BlockWorkflowOutput[] {
+  const neverRatedVideo = isBlockNeverRatedVideoStep(step, workflow);
+  const mintStep = view.mint
+    ? {
+        workflowId: workflow.id ?? '',
+        privateGen: isPrivateGenerationWorkflow(workflow, step),
+        neverRatedVideoStep: neverRatedVideo,
+      }
+    : null;
+  return propagateMeshRating(slots, step, workflow).map((m) => {
+    const output = classifyBlockOutput(m, workflow as BlockOutputWorkflowFacts, view, {
+      neverRated: m.neverRated === true,
+      // 🔴 MIRRORS THE SITE (`workflow-data.ts`, `NEVER_RATED_VIDEO_ECOSYSTEMS`): the
+      // provider moderates a never-rated engine's own output, so an UNRATED video from
+      // one is delivered — neither held nor locked — whatever the ceiling. A rating
+      // that does arrive still meets every ceiling check.
+      unratedDelivered: neverRatedVideo && m.type === 'video',
+    });
+    if (view.servingUnknown) return restrictWhileServingUnknown(output);
+    if (view.mint && mintStep) {
+      return mintBlockOutput(output, m, mintStep, { ...view, mint: view.mint });
+    }
+    return view.serving
+      ? applyServingRules(output, m, { neverRatedVideoStep: neverRatedVideo })
+      : applyServingOffRules(
+          output,
+          m,
+          { neverRatedVideoStep: neverRatedVideo },
+          { neverRated: m.neverRated === true }
+        );
+  });
+}
+
+/**
+ * The orchestrator `videoGen` engines whose output is never rated, as App Blocks submits
+ * them: `input.engine` is the value the block sent, echoed back unchanged. The SAME set
+ * as the site's `NEVER_RATED_VIDEO_ECOSYSTEMS` (`GeminiOmni`, `Grok`, `Kling`, `Veo3`,
+ * `Vidu`), spelled as engines — the site reads the ECOSYSTEM from
+ * `workflow.metadata.params`, which the App Blocks submit never writes. A versioned
+ * engine (`kling-v3`, `vidu-q4`) matches by its family prefix.
+ */
+const NEVER_RATED_VIDEO_ENGINES = ['gemini-omni', 'grok', 'kling', 'veo3', 'vidu'] as const;
+
+/** Whether a step's videos will never be rated: the site's rule, or the engine the block sent. */
+export function isBlockNeverRatedVideoStep(
+  step: { $type: string; metadata?: unknown; input?: unknown },
+  workflow: Pick<Workflow, 'metadata'>
+): boolean {
+  if (step.$type !== 'videoGen') return false;
+  if (
+    isNeverRatedVideoStep(
+      step as Parameters<typeof isNeverRatedVideoStep>[0],
+      (workflow.metadata as { params?: Parameters<typeof isNeverRatedVideoStep>[1] } | undefined)
+        ?.params
+    )
+  ) {
+    // The ecosystem is read from `metadata.params`. A recipe submit builds those params
+    // from the APP's own params through the generation graph, and the step's engine is
+    // derived from that same ecosystem. So it is app-chosen, not server-chosen: what it
+    // selects is an engine the provider moderates, the same set the engine check below
+    // delivers.
+    return true;
+  }
+  const input = step.input;
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return false;
+  // 🔴 `input` IS THE APP'S OWN OBJECT. A re-cased twin (`Engine`) may be the key the
+  // orchestrator binds, so with one present the engine is unknown: not never-rated,
+  // and its outputs go through the normal hold.
+  if (hasRecasedTwin(input as Record<string, unknown>, 'engine')) return false;
+  const engine = (input as { engine?: unknown }).engine;
+  if (typeof engine !== 'string') return false;
+  const e = engine.trim().toLowerCase();
+  return NEVER_RATED_VIDEO_ENGINES.some((n) => e === n || e.startsWith(`${n}-`));
+}
+
+type MeshLevel = NonNullable<Parameters<typeof maxNsfwLevel>[0][number]>;
+
+type MeshRating =
+  /** Every source has rated: the most severe of them. */
+  | { kind: 'rated'; rating: MeshLevel }
+  /**
+   * A source exists that has not rated yet. `landed`: the verdict of the sources that HAVE
+   * rated, by the same rule as `rated`; absent when none has.
+   */
+  | { kind: 'pending'; landed?: MeshLevel }
+  /** No source exists and none can come (the step is finished): no rating will arrive. */
+  | { kind: 'never' }
+  /** A source was BLOCKED by the orchestrator: the mesh takes that block, whatever else. */
+  | { kind: 'blocked'; blockedReason: string };
+
+const FINISHED_STEP_STATUSES: ReadonlySet<string> = new Set([
+  'succeeded',
+  'failed',
+  'expired',
+  'canceled',
+]);
+
+/**
+ * What a 3D mesh in this step is rated, from its RATING SOURCES — the step's
+ * auto-`thumbnail` and every `model3DPreview` render in the workflow.
+ *
+ * 🔴 PARTIAL IS NOT RATED. `maxNsfwLevel` skips an unrated value, so taking the max over
+ * whatever has rated so far would hand a mesh `pg` from a `pg` thumbnail while a preview
+ * render that will come back `x` is still running. So: a declared thumbnail without a
+ * rating, a preview step that has not finished, or a finished preview with any unrated
+ * image makes the mesh PENDING. Only when every source has rated is it `rated`. What HAS
+ * landed is still reported (`landed`), for the one mesh the site does not hold
+ * ({@link propagateMeshRating}). A preview step that finished with no image contributes
+ * nothing.
+ */
+function meshRatingOf(
+  step: { status?: string; output?: unknown },
+  workflow: Pick<Workflow, 'steps'>
+): MeshRating {
+  const ratings: Array<Parameters<typeof maxNsfwLevel>[0][number]> = [];
+  let pending = false;
+  let blockedReason: string | null = null;
+  const read = (source: unknown) => {
+    if (source === null || typeof source !== 'object') {
+      pending = true;
+      return;
+    }
+    // 🔴 A BLOCKED SOURCE BLOCKS THE MESH. A thumbnail or render the orchestrator blocked
+    // (moderation, or `MatureContent`) is a verdict on the mesh's own content, whatever
+    // rating it carries — and it may carry none, which would otherwise read as "nothing
+    // landed" and hand a GLB out unrated.
+    if (isBlockedBlob(source as OrchestratorBlobLike)) {
+      blockedReason = strongerBlock(
+        blockedReason,
+        (source as { blockedReason: string }).blockedReason
+      );
+      return;
+    }
+    const level = (source as { nsfwLevel?: unknown }).nsfwLevel;
+    if (typeof level !== 'string' || level === '') pending = true;
+    else ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
+  };
+  const thumbnail = (step.output as { thumbnail?: unknown } | undefined)?.thumbnail;
+  if (thumbnail && typeof thumbnail === 'object') read(thumbnail);
+  for (const preview of workflow.steps ?? []) {
+    if (preview?.$type !== 'model3DPreview') continue;
+    if (!FINISHED_STEP_STATUSES.has(preview.status)) {
+      pending = true;
+      continue;
+    }
+    const images = (preview as { output?: { images?: unknown[] | null } }).output?.images ?? [];
+    for (const image of images) read(image);
+  }
+  if (blockedReason !== null) return { kind: 'blocked', blockedReason };
+  const verdict = meshVerdict(ratings);
+  if (pending) return verdict ? { kind: 'pending', landed: verdict } : { kind: 'pending' };
+  if (verdict) return { kind: 'rated', rating: verdict };
+  return FINISHED_STEP_STATUSES.has(step.status ?? '') ? { kind: 'never' } : { kind: 'pending' };
+}
+
+/**
+ * The most severe of these ratings; with none to a level, all `'na'` — the verdict with no
+ * level — or a value `maxNsfwLevel` does not know, which is passed on so the classifier
+ * fails closed on it. `undefined` for no rating at all.
+ */
+function meshVerdict(
+  ratings: Array<Parameters<typeof maxNsfwLevel>[0][number]>
+): MeshLevel | undefined {
+  if (ratings.length === 0) return undefined;
+  const rating = maxNsfwLevel(ratings);
+  if (rating) return rating;
+  const odd = ratings.find((r) => !isNaVerdict(r));
+  return (odd ?? 'na') as MeshLevel;
+}
+
+/**
+ * Of two block reasons, the one the classifier should report: a moderation block beats
+ * `MatureContent` (which rule 0 reports as a maturity restriction), so a moderation block
+ * is never relabelled as a maturity one. Neither is ever a url.
+ */
+function strongerBlock(a: string | null, b: string): string {
+  if (a === null) return b;
+  return a.trim().toLowerCase() === 'maturecontent' ? b : a;
+}
+
+/**
+ * The `'na'` verdict, in ANY case or padding, as the classifier reads it
+ * (`classifyBlockOutput` trims and lower-cases). Compared exactly, an `'NA'` on the mesh
+ * would read as a real value here, mask an unknown source value, and then be delivered
+ * by the classifier as `'na'`.
+ */
+function isNaVerdict(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'na';
+}
+
+/** A mesh carrying `rating` as its own, the most severe real rating winning. */
+function meshWithRating(s: StepOutputSlot, rating: MeshLevel): StepOutputSlot {
+  return {
+    ...s,
+    nsfwLevel:
+      maxNsfwLevel([s.nsfwLevel as Parameters<typeof maxNsfwLevel>[0][number], rating]) ??
+      // A source value `maxNsfwLevel` does not know beats a mesh's own `'na'`, so
+      // it reaches the classifier and fails closed there.
+      (s.nsfwLevel && !isNaVerdict(s.nsfwLevel) ? s.nsfwLevel : rating),
+  };
+}
+
+/**
+ * Whether this mesh waits for its rating sources, by the SITE'S OWN predicate
+ * (`isUnratedOutput` in `workflow-data.ts`): a GLB does not, any other format does.
+ */
+function meshAwaitsRating(s: StepOutputSlot): boolean {
+  return isUnratedOutput(
+    {
+      type: 'model3d',
+      format: s.format ?? undefined,
+      available: true,
+      nsfwLevel: undefined,
+      blockedReason: undefined,
+    },
+    false
+  );
+}
+
+/**
+ * 🔴 THE ORCHESTRATOR NEVER RATES A 3D MESH (`nsfwLevel: null` on every `model3d` blob —
+ * `model`, `fbxModel`, rigged and animated variants alike). The on-site formatter
+ * (`formatStepOutputs`) copies the most severe of the step's auto-`thumbnail` rating and
+ * the workflow's `model3DPreview` render rating onto it; this is that rule for App Blocks.
+ *
+ * Whether a mesh WAITS for a source that has not rated is the site's rule, not a second
+ * one: `isUnratedOutput` ({@link meshAwaitsRating}).
+ *   - A GLB does not wait. It carries the most severe rating that HAS landed, exactly the
+ *     site's `maxNsfwLevel` over its sources, so a thumbnail already rated above the
+ *     viewer's ceiling still restricts it; with none landed it keeps its own value, which
+ *     the orchestrator never sets, so it is delivered unrated (`classifyBlockOutput`
+ *     rule 1a), as the site shows it.
+ *   - Any other mesh (an FBX) is strict ({@link meshRatingOf}): every source must have
+ *     rated, else it stays unrated and is held; with no source at all on a finished step
+ *     it is marked `neverRated`.
+ *   - Any mesh, GLB included, whose thumbnail or a render was BLOCKED by the orchestrator
+ *     takes that block (stricter than the site, which reads ratings only).
+ * Non-mesh slots — the thumbnail itself included — are untouched.
+ */
+export function propagateMeshRating(
+  slots: readonly StepOutputSlot[],
+  step: { status?: string; output?: unknown },
+  workflow: Pick<Workflow, 'steps'>
+): StepOutputSlot[] {
+  if (!slots.some((s) => s.type === 'model3d')) return [...slots];
+  const mesh = meshRatingOf(step, workflow);
+  return slots.map((s) => {
+    if (s.type !== 'model3d') return s;
+    // A blocked source: the classifier's rule 0 decides (`MatureContent` → ceiling,
+    // anything else → blocked). Never a url.
+    if (mesh.kind === 'blocked') {
+      return { ...s, blockedReason: strongerBlock(s.blockedReason, mesh.blockedReason) };
+    }
+    if (mesh.kind === 'rated') return meshWithRating(s, mesh.rating);
+    if (mesh.kind === 'pending') {
+      // A GLB carries what has landed, else its own value (none: unrated, delivered by
+      // rule 1a). Any other mesh is held, whatever it carries itself.
+      if (meshAwaitsRating(s)) return { ...s, nsfwLevel: null };
+      return mesh.landed ? meshWithRating(s, mesh.landed) : s;
+    }
+    // No source at all: a rating on the mesh itself is all there is; without one, none
+    // will ever come.
+    return s.nsfwLevel ? s : { ...s, nsfwLevel: null, neverRated: true as const };
+  });
+}
+
+/**
+ * 🔴 HOW LONG A FINISHED WORKFLOW MAY STILL BE REPORTED `processing` WHILE AN OUTPUT
+ * WAITS FOR ITS RATING, measured from the workflow's completion
+ * ({@link ratingHoldAnchorMs}). After it the workflow's real terminal status is
+ * reported again, the output still `{ pending: true }` with `ratingPending` (exactly
+ * what #8994 sends), so no app polls forever. The output is NOT turned into a
+ * restricted `'unrated'` entry: that reason means "no rating will ever come" and is
+ * terminal in the wire contract, and the unlock dialog answers it as such.
+ *
+ * 5 minutes: well past the blob scan latency tail
+ * (`orchestration_blob_scan_latency_seconds`), and under `@civitai/blocks-react` `watch`'s
+ * default 10 minute timeout, which counts from the watch's start, not from completion.
+ */
+export const RATING_HOLD_MAX_MS = 5 * 60_000;
+
+/**
+ * When the workflow finished, in epoch ms: its `completedAt`, else its latest step
+ * `completedAt`, else its `createdAt` — so a workflow missing every completion stamp is
+ * still bounded. `null` only when none of them parses.
+ */
+function ratingHoldAnchorMs(workflow: Workflow): number | null {
+  const candidates: Array<string | null | undefined> = [workflow.completedAt];
+  if (!workflow.completedAt) {
+    for (const step of workflow.steps ?? []) {
+      candidates.push((step as { completedAt?: string | null }).completedAt);
+    }
+  }
+  let anchor: number | null = null;
+  for (const c of candidates) {
+    const t = typeof c === 'string' ? Date.parse(c) : NaN;
+    if (Number.isFinite(t) && (anchor === null || t > anchor)) anchor = t;
+  }
+  if (anchor !== null) return anchor;
+  const created = Date.parse(workflow.createdAt);
+  return Number.isFinite(created) ? created : null;
+}
+
+/**
+ * Whether the rating hold has run out for this workflow: it is terminal and finished at
+ * least {@link RATING_HOLD_MAX_MS} before `now`. A record with no parseable timestamp
+ * at all (`createdAt` is required on every orchestrator workflow, so only a malformed
+ * one) is never run out: its output stays held, which never hands out a url.
+ */
+export function isRatingHoldExpired(workflow: Workflow, now: number): boolean {
+  if (!TERMINAL_SNAPSHOT_STATUSES.has(orchestratorBlockStatus(workflow))) return false;
+  const anchor = ratingHoldAnchorMs(workflow);
+  return anchor !== null && now - anchor >= RATING_HOLD_MAX_MS;
+}
+
+/**
+ * The workflow's REAL block-contract status, before {@link appWorkflowStatus}. For the
+ * host's own bookkeeping (the read model, settle, the post terminality gate), which must
+ * not wait on a rating the way an app is told to.
+ */
+export function orchestratorBlockStatus(
+  workflow: Pick<Workflow, 'status'>
+): BlockWorkflowSnapshot['status'] {
+  return ORCH_STATUS_MAP[workflow.status] ?? 'pending';
+}
+
+/**
+ * 🔴 THE STATUS AN APP IS TOLD, for every snapshot and listing producer — the one place
+ * this rule lives. A `succeeded` workflow with an output still held for its rating
+ * (`{ pending: true }`) is reported `processing`.
+ *
+ * WHY. Apps built on `@civitai/app-sdk` before `ratingPending` existed stop polling at
+ * the first `succeeded` and keep whatever `imageUrls` it carried, so an output held for
+ * its rating was lost for good although the viewer paid for it. Every app already keeps
+ * polling on `processing`. The hold is bounded: after {@link RATING_HOLD_MAX_MS} the
+ * real status returns with the output still pending. `failed` / `expired` / `canceled`
+ * are passed through: no app keeps outputs on them as a success, and the cancel and
+ * refund paths key on them.
+ *
+ * ⚠️ Applies to every app, new SDKs included: the host cannot tell which apps need it,
+ * and an app that polls by hand and stops at `succeeded` loses the image whatever its
+ * SDK version. Cost: a `watch` caller can hit its own timeout on this `processing`
+ * snapshot.
+ */
+export function appWorkflowStatus(
+  workflow: Workflow,
+  status: BlockWorkflowSnapshot['status'],
+  outputs: readonly BlockWorkflowOutput[],
+  now: number
+): BlockWorkflowSnapshot['status'] {
+  if (status !== 'succeeded' || !anyPending(outputs)) return status;
+  return isRatingHoldExpired(workflow, now) ? status : 'processing';
+}
+
+/** True when any entry is held for its rating — what sets `ratingPending`. */
+function anyPending(outputs: readonly BlockWorkflowOutput[]): boolean {
+  return outputs.some((o) => 'pending' in o && o.pending === true);
+}
+
+/** The urls of the unrestricted entries, in order — what `imageUrls` carries. */
+function unrestrictedUrls(outputs: readonly BlockWorkflowOutput[]): string[] {
+  const urls: string[] = [];
+  for (const o of outputs) if (isUnrestrictedOutput(o)) urls.push(o.url);
+  return urls;
+}
+
+/**
+ * 3D labels only for urls the app is given (a restricted model's url is withheld), each
+ * carrying the url the app was given for that position.
+ */
+function labelsFor(
+  labels: readonly BlockModel3dOutput[],
+  slots: readonly StepOutputSlot[],
+  outputs: readonly BlockWorkflowOutput[]
+): BlockModel3dOutput[] {
+  if (labels.length === 0) return [];
+  const given = new Map<string, string>();
+  slots.forEach((slot, i) => {
+    const output = outputs[i];
+    if (output && isUnrestrictedOutput(output)) given.set(slot.url, output.url);
+  });
+  return labels.flatMap((l) => {
+    const url = given.get(l.url);
+    return url === undefined ? [] : [url === l.url ? l : { ...l, url }];
+  });
+}
+
+export const TERMINAL_SNAPSHOT_STATUSES: ReadonlySet<BlockWorkflowSnapshot['status']> = new Set<
+  BlockWorkflowSnapshot['status']
+>(['succeeded', 'failed', 'expired', 'canceled']);
+
+/**
+ * The step `$type`s whose orchestrator `estimatedProgressRate` is a fraction of the
+ * WHOLE step, so it can be shown as "x% done" as it stands. An ALLOWLIST: every
+ * other type — including one added to the orchestrator after this list — reports
+ * no progress, because the failure it prevents is a bar that fills and restarts.
+ *
+ *   - `textToImage` — image generation (the original step type).
+ *   - `imageGen`    — image generation (the engine-routed successor).
+ *   - `videoGen`    — video generation.
+ *
+ * Deliberately left out, from the orchestrator's step `$type` union:
+ *   - `training`, `imageResourceTraining` — the rate is PER EPOCH (0→1 inside each
+ *     epoch; see `overallProgressPct` in the training studio, which has to fold it
+ *     into a completed-epoch count to make it whole-run).
+ *   - `comfy`, `customComfy` — a graph of many nodes; nothing here shows what the
+ *     rate covers, so it is not claimed.
+ *   - everything else (upscalers, scans, captioning, chat, audio, …) — not
+ *     generation, and not checked.
+ * Adding a type is a claim about what its rate means; check it against a real run.
+ */
+export const WHOLE_STEP_PROGRESS_STEP_TYPES: ReadonlySet<string> = new Set([
+  'textToImage',
+  'imageGen',
+  'videoGen',
+]);
+
+type WorkflowStepLike = NonNullable<Workflow['steps']>[number];
+
+type StepLiveState = {
+  queue: NonNullable<BlockWorkflowStepSnapshot['queue']> | null;
+  progress: number | null;
+  startedAt: string | null;
+  completedAt: string | null;
+};
+
+const stringOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+/**
+ * A step's queue position, progress and timestamps, read defensively: the orchestrator
+ * declares these optional, an older one omits them, and anything of the wrong type is
+ * reported as null rather than passed to a block.
+ */
+function stepLiveState(step: WorkflowStepLike, workflowTerminal: boolean): StepLiveState {
+  const raw = step as {
+    queuePosition?: unknown;
+    estimatedProgressRate?: unknown;
+    startedAt?: unknown;
+    completedAt?: unknown;
+  };
+  // A finished step, or any step of a finished workflow, is not waiting and not running,
+  // whatever stale estimate it still carries.
+  const settled = workflowTerminal || TERMINAL_SNAPSHOT_STATUSES.has(ORCH_STATUS_MAP[step.status]);
+
+  let queue: StepLiveState['queue'] = null;
+  const qp = raw.queuePosition;
+  if (!settled && typeof qp === 'object' && qp !== null) {
+    const { support, precedingJobs, estimatedStartAt, estimatedCompleteAt } = qp as Record<
+      string,
+      unknown
+    >;
+    if (typeof support === 'string') {
+      queue = {
+        precedingJobs:
+          typeof precedingJobs === 'number' && Number.isInteger(precedingJobs) && precedingJobs >= 0
+            ? precedingJobs
+            : null,
+        estimatedStartAt: stringOrNull(estimatedStartAt),
+        estimatedCompleteAt: stringOrNull(estimatedCompleteAt),
+        support,
+      };
+    }
+  }
+
+  const rate = raw.estimatedProgressRate;
+  const progress =
+    !settled &&
+    WHOLE_STEP_PROGRESS_STEP_TYPES.has(step.$type) &&
+    typeof rate === 'number' &&
+    Number.isFinite(rate)
+      ? Math.min(1, Math.max(0, rate))
+      : null;
+
+  return {
+    queue,
+    progress,
+    startedAt: stringOrNull(raw.startedAt),
+    completedAt: stringOrNull(raw.completedAt),
+  };
+}
+
+/**
+ * The snapshot's `eta`: the first step (orchestrator order) with a queue, else the first
+ * `processing` step, else none — and none at all once the workflow is terminal. The
+ * queued-first order is the generator queue's own (`QueueItem`): a step waiting for a
+ * worker is what the viewer is waiting on.
+ *
+ * Read off EVERY orchestrator step, not off the `steps[]` members: those exist only for
+ * `kind:'workflow'`, and the single-step kinds are most of what blocks submit.
+ */
+function selectWorkflowEta(
+  workflowSteps: ReadonlyArray<WorkflowStepLike>,
+  workflowTerminal: boolean
+): BlockWorkflowEta | null {
+  if (workflowTerminal) return null;
+  const states = workflowSteps.map((step) => ({ step, live: stepLiveState(step, false) }));
+  const chosen =
+    states.find(({ live }) => live.queue !== null) ??
+    states.find(({ step }) => ORCH_STATUS_MAP[step.status] === 'processing');
+  if (!chosen) return null;
+  const { step, live } = chosen;
+  return {
+    stepName: step.name,
+    queuedAhead: live.queue?.precedingJobs ?? null,
+    startsAt: live.queue?.estimatedStartAt ?? null,
+    completesAt: live.queue?.estimatedCompleteAt ?? null,
+    progress: live.progress,
+    support: live.queue?.support ?? null,
+  };
+}
+
+export { WORKFLOW_METADATA_BLOCK_STEPS_KEY } from './block-workflow-steps';
+
+/** One recorded step. `suppressOutput` is stored only when it is set. */
+export type BlockWorkflowStepRecord = { name: string; suppressOutput?: true };
+
+/** The value a `kind:'workflow'` submit writes under the key above. */
+export function buildBlockWorkflowStepsMetadata(
+  steps: ReadonlyArray<{ name: string; suppressOutput: boolean }>
+): BlockWorkflowStepRecord[] {
+  return steps.map((step) => ({
+    name: step.name,
+    ...(step.suppressOutput ? { suppressOutput: true as const } : {}),
+  }));
+}
+
+type SnapshotStepExtract = {
+  /** Output positions (surfaceable and blocked), in the order the step produced them. */
+  media: StepOutputSlot[];
+  /** A pass-through step's non-blob output; `undefined` for every other step. */
+  rest?: unknown;
+  trainedEpochs: TrainedEpoch[];
+  /** A pass-through step's 3D models, labelled; every url is also in `media`. */
+  model3d: BlockModel3dOutput[];
+};
+
+const EMPTY_STEP_EXTRACT: SnapshotStepExtract = { media: [], trainedEpochs: [], model3d: [] };
+
+/**
+ * What ONE orchestrator step contributes to a snapshot. `bridgeSubmitted` says
+ * whether this bridge submitted the step; it only matters for a `$type` nobody
+ * extracts (see the note at that branch).
+ */
+function extractSnapshotStep(
+  step: NonNullable<Workflow['steps']>[number],
+  bridgeSubmitted: boolean
+): SnapshotStepExtract {
+  const media: StepOutputSlot[] = [];
+  const trainedEpochs: TrainedEpoch[] = [];
+  // A REGISTERED step type (`kind: 'step'`) declares its OWN output extraction
+  // in its registry entry, because the output key is step-type-specific —
+  // `convertImage` returns `{ blob }` (SINGULAR). Without this branch the
+  // native `$type` filter below skips every registered step and its
+  // result is unreachable: the caller is charged, the workflow reaches
+  // `succeeded`, and `imageUrls` is absent on every poll.
+  //
+  // 🔴 ADDITIVE BY CONSTRUCTION. A registry entry may not claim one of the
+  // natively-extracted `$type` values (`NATIVELY_EXTRACTED_STEP_TYPES`,
+  // enforced at registry load), so this branch cannot shadow the customComfy /
+  // textToImage / imageGen / comfy behaviour below — it only reaches `$type`s
+  // that used to be dropped.
+  const registeredStep = getStepByOrchestratorType(step.$type);
+  if (registeredStep) {
+    // 🔴 POSTURE-GATED, and this is the THIRD enforcement of the one
+    // media-XOR-text rule (`stepOutputShape`), not a redundant null check. A
+    // text-posture step publishes through `attachModeratedStepTextOutputs`
+    // and ONLY through it; `StepOutputMedia.url` is a bare string that reaches
+    // this array without ever meeting the scan, so reading a media extractor
+    // off a text entry is exactly the smuggling channel the registry's
+    // clause 8-ii and `TextOutputSurface.extractOutput?: never` exist to
+    // close. Keying on the POSTURE rather than on `extractOutput != null`
+    // means this holds even if a future cast puts one there.
+    if (postureProducesMedia(registeredStep.moderationPosture)) {
+      for (const entry of registeredStep.extractOutput?.(step) ?? []) {
+        media.push(slotFromMedia(entry));
+      }
+    }
+    return { media, trainedEpochs, model3d: [] };
+  }
+  // 🔴 THE CONSTANT, NOT A RESTATED TRIPLE. The false branch of this test used
+  // to `continue` — dropping the step silently — and now forwards the step's
+  // output to the app, so a fifth native `$type` added to
+  // `NATIVELY_EXTRACTED_STEP_TYPES` without editing a literal in THIS file
+  // would start publishing that type's output through the unmoderated
+  // pass-through channel. Reading the constant removes the second edit.
+  if (!NATIVELY_EXTRACTED_STEP_TYPES.includes(step.$type)) {
+    // A PASS-THROUGH step (`kind:'step'` with a bare `$type`): not native, not
+    // registered, so there is no declared extractor to ask.
+    //
+    // 🔴 GATED ON "THIS BRIDGE SUBMITTED IT", NOT ON "the `$type` is
+    // unrecognised". Those are different sets: an unrecognised `$type` is
+    // anything nobody extracts, which includes a step the ORCHESTRATOR put on
+    // the workflow. Forwarding one of those would publish a platform step's
+    // output to an app through a channel with no moderation posture, and it
+    // would do it for `textToImage` and `customComfy` workflows too — neither
+    // of which this arm has anything to do with. `bridgeSubmitted` is the
+    // caller's answer to "did this bridge submit this step": the server-stamped
+    // `BLOCK_STEP_NAME` for a single-step submit, or membership of the name
+    // list a `kind:'workflow'` submit recorded on the workflow's metadata. Both
+    // are echoed back by the orchestrator. Anything else keeps the pre-existing
+    // behaviour: dropped.
+    //
+    // 🔴 THE BLOBS GO TO `imageUrls`, NOT TO `stepOutputs` (an unapproved training
+    // run's go to neither). That keeps every image this arm produces on the one
+    // channel the publish path and the per-viewer gated read already own; see `stepOutputs` in
+    // `schema/blocks/workflow.schema`. A training checkpoint goes to NEITHER —
+    // `splitPassThroughStep` drops it.
+    if (!bridgeSubmitted) return { media, trainedEpochs, model3d: [] };
+    const split = splitPassThroughStep(
+      step.$type,
+      (step as unknown as { output?: unknown }).output
+    );
+    if (split.truncated > 0) recordOutputTruncated(split.truncated);
+    for (const m of split.slots) media.push(m);
+    return {
+      media,
+      rest: split.rest,
+      trainedEpochs: split.trainedEpochs,
+      model3d: split.model3d,
+    };
+  }
+  for (const entry of nativeStepOutputMedia(step)) media.push(entry);
+  return { media, trainedEpochs, model3d: [] };
+}
+
+/**
+ * The media a NATIVELY extracted step (`NATIVELY_EXTRACTED_STEP_TYPES`)
+ * produced — the ONE read both `extractSnapshotStep` and `projectAppWorkflow`
+ * use for those `$type`s.
+ *
+ * Output key per `$type` comes from `NATIVE_STEP_OUTPUT_KEY`.
+ *
+ * The availability + non-empty-url filter is `mediaSlotsFromBlobs`, the slot form of the
+ * `mediaFromBlobs` the registry entries use: a blob the orchestrator has not made
+ * available yet (pending) is dropped, and a BLOCKED one keeps its position as a slot
+ * with a `blockedReason` and no url a block is given.
+ */
+function nativeStepOutputMedia(step: { $type: string; output?: unknown }): StepOutputSlot[] {
+  const key = (NATIVE_STEP_OUTPUT_KEY as Record<string, 'images' | 'blobs' | undefined>)[
+    step.$type
+  ];
+  if (!key) return [];
+  const output = step.output as
+    | Partial<Record<'images' | 'blobs', OrchestratorBlobLike[] | null>>
+    | null
+    | undefined;
+  return mediaSlotsFromBlobs(output?.[key]);
+}
+
+/** `step_type` label for a pass-through step: its `$type` is app-supplied, an open set. */
+export const SUCCEEDED_WITHOUT_MEDIA_PASSTHROUGH_LABEL = 'passthrough';
+/** `step_type` label when the empty media steps span more than one label. */
+export const SUCCEEDED_WITHOUT_MEDIA_MIXED_LABEL = 'mixed';
+
+/**
+ * The `step_type` label for `civitai_app_block_succeeded_without_media_total`
+ * when a SUCCEEDED workflow has at least one bridge-submitted MEDIA step that
+ * itself succeeded and produced no media of its own; `null` otherwise. This is
+ * the #8132 defect shape: a `comfy` step succeeded, the viewer was charged, and
+ * no media reached the block because the extractor read the wrong output key.
+ *
+ * 🔴 PER MEDIA STEP, NOT PER WORKFLOW. What sibling steps delivered does not
+ * matter: a `chatCompletion` step that released text next to a `textToImage`
+ * step that produced no images IS counted, because the images the viewer paid
+ * for are still missing. Each step's own media is read with
+ * `extractSnapshotStep`, the extractor `snapshotFromWorkflow` uses, so "no
+ * media" here means exactly "nothing this step put on the snapshot".
+ *
+ * MEDIA STEPS. Only a step this bridge submitted and the snapshot extracts:
+ * a `kind:'workflow'` member, a native `$type`, a registered `$type`, or a
+ * pass-through step stamped `BLOCK_STEP_NAME`. Then:
+ *   - a registered step counts only when its moderation posture produces MEDIA
+ *     (`postureProducesMedia`); a text-posture step (`chatCompletion`) never
+ *     does, so a text-only workflow is never counted;
+ *   - a native `$type` (`NATIVELY_EXTRACTED_STEP_TYPES`) is always a media step;
+ *   - a PASS-THROUGH step has no posture, so whether it should produce media is
+ *     unknown. It is counted only when it produced NOTHING: no media and no
+ *     non-blob output (which would reach `stepOutputs`);
+ *   - skipped: training `$type`s (they deliver epochs, and only after
+ *     moderation approves them), `suppressOutput` members, `repeat` parents
+ *     (their children are members in their own right), steps the bridge did not
+ *     submit, and steps whose own status is not `succeeded`.
+ *
+ * 🔴 BOUNDED LABELS. `stepType`: a native or registered `$type` is code-owned
+ * and is used as-is; every pass-through `$type` (app-chosen, an open set)
+ * collapses to `passthrough`; more than one distinct label is `mixed`.
+ * `reason`, per empty media step, re-running the same extractor over
+ * `withEveryBlobSurfaceable(output)`:
+ *   - `absent`: the location the extractor reads held no blobs at all. This is
+ *     the #8132 defect shape (blobs under a key nobody reads) and the one to
+ *     alert on;
+ *   - `unavailable`: blobs were there but `mediaFromBlobs` dropped every one
+ *     (pending, withheld or blocked by the orchestrator). The viewer still saw
+ *     nothing, but this is not necessarily a bridge bug.
+ * Several empty steps with different reasons report `absent`.
+ */
+export function classifySucceededWithoutMedia(
+  workflow: Workflow,
+  snapshot: Pick<BlockWorkflowSnapshot, 'status'>
+): { stepType: string; reason: AppBlockSucceededWithoutMediaReason } | null {
+  if (snapshot.status !== 'succeeded') return null;
+  const submittedSteps = readBlockWorkflowSteps(workflow.metadata);
+  const labels = new Set<string>();
+  let anyAbsent = false;
+  for (const step of workflow.steps ?? []) {
+    if (step.status !== 'succeeded') continue;
+    const member = submittedSteps ? resolveBlockWorkflowStep(submittedSteps, step.name) : null;
+    if (member && (member.suppressOutput || isRepeatStepType(step.$type))) continue;
+    if (canonicalTrainingStepType(step.$type) !== null) continue;
+    const registered = getStepByOrchestratorType(step.$type);
+    let label: string;
+    if (registered) {
+      if (!postureProducesMedia(registered.moderationPosture)) continue;
+      label = step.$type;
+    } else if (NATIVELY_EXTRACTED_STEP_TYPES.includes(step.$type)) {
+      label = step.$type;
+    } else if (member || step.name === BLOCK_STEP_NAME) {
+      label = SUCCEEDED_WITHOUT_MEDIA_PASSTHROUGH_LABEL;
+    } else {
+      continue;
+    }
+    const own = extractSnapshotStep(step, true);
+    const delivered =
+      own.media.some((m) => m.blockedReason === null) ||
+      (label === SUCCEEDED_WITHOUT_MEDIA_PASSTHROUGH_LABEL && own.rest !== undefined);
+    if (delivered) continue;
+    labels.add(label);
+    // Same extractor, over a copy with every blob made surfaceable: media now
+    // means blobs WERE at the expected location but all withheld.
+    const probed = extractSnapshotStep(
+      {
+        ...step,
+        output: withEveryBlobSurfaceable((step as unknown as { output?: unknown }).output),
+      } as typeof step,
+      true
+    );
+    if (!probed.media.some((m) => m.blockedReason === null)) anyAbsent = true;
+  }
+  if (labels.size === 0) return null;
+  return {
+    stepType: labels.size === 1 ? [...labels][0] : SUCCEEDED_WITHOUT_MEDIA_MIXED_LABEL,
+    // The defect signal wins: one absent step makes the workflow `absent`.
+    reason: anyAbsent ? 'absent' : 'unavailable',
+  };
+}
+
+/** True when the workflow carries a training step THIS bridge submitted. */
+function hasBlockTrainingStep(workflow: Workflow): boolean {
+  const submittedSteps = readBlockWorkflowSteps(workflow.metadata);
+  return (workflow.steps ?? []).some(
+    (step) =>
+      canonicalTrainingStepType(step.$type) !== null &&
+      (step.name === BLOCK_STEP_NAME ||
+        (submittedSteps !== null && resolveBlockWorkflowStep(submittedSteps, step.name) !== null))
+  );
+}
+
+const isPositiveInteger = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) > 0;
+
+/**
+ * The model a block-run training workflow became, from the ids the training
+ * publish wizard merges into the workflow's metadata (`stampWorkflowDraftModel`,
+ * `stampWorkflowPublished`). Gated on a block-submitted training step so a stray
+ * `modelId` on any other workflow's metadata is never reported as its model.
+ */
+function readBlockPublishedModel(workflow: Workflow): BlockPublishedModel | undefined {
+  if (!hasBlockTrainingStep(workflow)) return undefined;
+  const meta = (workflow.metadata ?? {}) as Record<string, unknown>;
+  if (!isPositiveInteger(meta.modelId) || !isPositiveInteger(meta.modelVersionId)) {
+    return undefined;
+  }
+  return {
+    modelId: meta.modelId,
+    modelVersionId: meta.modelVersionId,
+    published: meta.published === true,
   };
 }
 
@@ -291,7 +1124,17 @@ export function snapshotFromWorkflow(
  * from the VERIFIED block token, never client input.
  */
 export function appBlockTag(appId: string): string {
-  return `app-block:${appId}`;
+  return `${APP_BLOCK_TAG_PREFIX}${appId}`;
+}
+
+/**
+ * The per-INSTANCE tag. Server-stamped at submit (`buildWorkflowTags`) from the
+ * VERIFIED token's `blockInstanceId`, never client input. Same single-source rule
+ * as `appBlockTag`: the stamp and `assertBlockWorkflowTaggedForInstance` both call
+ * this, so they cannot desync.
+ */
+export function appBlockInstanceTag(blockInstanceId: string): string {
+  return `${APP_BLOCK_TAG_PREFIX}instance:${blockInstanceId}`;
 }
 
 /**
@@ -308,9 +1151,26 @@ export function appBlockTag(appId: string): string {
  *           are null when the orchestrator hasn't populated them. `nsfwLevel` is
  *           the numeric civitai browsing-level bitflag (1/2/4/8/16) mapped from
  *           the orchestrator's string rating; `null` for an unrated ('na') blob.
+ *           RESTRICTED outputs are left out, so this is a convenience view and
+ *           NOT an index space — indexes are positions in `outputs`.
  *   cost:   the workflow's realized/estimated buzz total, or null when absent.
  *   status: the block-contract status (see ORCH_STATUS_MAP) — the orchestrator's
- *           unassigned/preparing/scheduled all collapse to `pending`.
+ *           unassigned/preparing/scheduled all collapse to `pending`, and a
+ *           `succeeded` workflow still holding an output for its rating reads
+ *           `processing` ({@link appWorkflowStatus}).
+ *   trainedEpochs: OPTIONAL, same value and rule as the snapshot field — see
+ *           `BlockWorkflowSnapshot.trainedEpochs`. Absent unless an approved
+ *           pass-through training run has a ready checkpoint.
+ *   publishedModel: OPTIONAL, same value and rule as the snapshot field — see
+ *           `BlockWorkflowSnapshot.publishedModel`. Absent on every other item.
+ *   model3dOutputs: OPTIONAL, same value and rule as the snapshot field — see
+ *           `BlockWorkflowSnapshot.model3dOutputs`. Every url is also in `images`.
+ *   outputs: OPTIONAL, same value and rule as `BlockWorkflowSnapshot.outputs`: every
+ *           available output in order, RESTRICTED ones in position with no url.
+ *           🔴 `outputs` IS THE INDEX SPACE: publish / post `imageIndexes` and
+ *           persist's `imageIndex` are positions in it (see
+ *           `projectAppWorkflowWithPositions`). `images` drops restricted outputs
+ *           and is a convenience view, NOT for indexing.
  */
 export type AppWorkflowImage = {
   url: string;
@@ -324,39 +1184,81 @@ export type AppWorkflow = {
   images: AppWorkflowImage[];
   cost: number | null;
   createdAt: string;
+  trainedEpochs?: TrainedEpoch[];
+  publishedModel?: BlockPublishedModel;
+  model3dOutputs?: BlockModel3dOutput[];
+  outputs?: BlockWorkflowOutput[];
+  /** Same value and rule as `BlockWorkflowSnapshot.ratingPending`. */
+  ratingPending?: true;
 };
 
 /**
  * Pure projection Workflow → AppWorkflow. No IO, no throws — safe to map over a
  * whole page of LIST results. See `AppWorkflow` for the field-by-field contract.
+ *
+ * 🔴 `view` IS REQUIRED for the same reason as on `snapshotFromWorkflow`: the
+ * calling token's maturity ceiling decides which outputs are RESTRICTED, and a
+ * restricted output's url is in neither `images` nor `model3dOutputs`. Every
+ * consumer — the listing, the cancel reply, publish, post and persist — passes the
+ * calling token's ceiling and serving rules, so the positions a block indexed are the
+ * positions the server resolves its `imageIndexes` against.
  */
-export function projectAppWorkflow(workflow: Workflow): AppWorkflow {
-  const status = ORCH_STATUS_MAP[workflow.status] ?? 'pending';
-  const images: AppWorkflowImage[] = [];
+export function projectAppWorkflow(
+  workflow: Workflow,
+  view: BlockOutputView,
+  opts?: { now?: number }
+): AppWorkflow {
+  return projectAppWorkflowWithPositions(workflow, view, opts).workflow;
+}
+
+/**
+ * One output POSITION of a workflow — the index space of `AppWorkflow.outputs`, and the
+ * index space every `imageIndexes` / `imageIndex` (publish, post, persist) addresses.
+ * `image` is the server-side media at that position; it carries a url even when
+ * `output` is restricted, so it must NEVER be handed to a block — callers check
+ * `output` first and refuse a restricted position.
+ */
+export type AppWorkflowOutputPosition = { image: AppWorkflowImage; output: BlockWorkflowOutput };
+
+/**
+ * {@link projectAppWorkflow}, plus the server-side media at each output position.
+ *
+ * 🔴 POSITIONS ARE STABLE. Position `n` is the `n`-th available output, whatever its
+ * rating — a restricted output keeps its slot — so a rating that lands after the app
+ * read the list never moves an index. The filtered `images` list is a convenience view
+ * and is NOT an index space.
+ */
+export function projectAppWorkflowWithPositions(
+  workflow: Workflow,
+  view: BlockOutputView,
+  /** `now`: the clock for the rating hold's deadline ({@link isRatingHoldExpired}); tests only. */
+  opts?: { now?: number }
+): { workflow: AppWorkflow; positions: AppWorkflowOutputPosition[] } {
+  const status = orchestratorBlockStatus(workflow);
+  const now = opts?.now ?? Date.now();
+  // Every output position (surfaceable and blocked), in order, and its verdict —
+  // classified PER STEP, the same call `snapshotFromWorkflow` makes.
+  const available: StepOutputSlot[] = [];
+  const outputs: BlockWorkflowOutput[] = [];
+  const add = (step: Parameters<typeof classifyOutputs>[1], slots: readonly StepOutputSlot[]) => {
+    available.push(...slots);
+    outputs.push(...classifyOutputs(slots, step, workflow, view));
+  };
+  const trainedEpochs: TrainedEpoch[] = [];
+  const model3dOutputs: BlockModel3dOutput[] = [];
+  // Mirrors `snapshotFromWorkflow`'s member-step handling.
+  const submittedSteps = readBlockWorkflowSteps(workflow.metadata);
   for (const step of workflow.steps ?? []) {
-    // A `customComfy` step surfaces its outputs as `output.blobs`
-    // (CustomComfyOutput) — no width/height, `nsfwLevel` is the same string
-    // rating the image steps carry. Extract it here so the app subqueue read
-    // picks up recipe-generated images (mirrors the snapshotFromWorkflow branch).
-    if (step.$type === 'customComfy') {
-      const blobs = (
-        step as unknown as {
-          output?: {
-            blobs?: Array<{ url?: string | null; available?: boolean; nsfwLevel?: string | null }>;
-          };
-        }
-      ).output?.blobs;
-      for (const blob of blobs ?? []) {
-        if (!blob.available || typeof blob.url !== 'string' || blob.url.length === 0) continue;
-        images.push({
-          url: blob.url,
-          width: null,
-          height: null,
-          nsfwLevel:
-            blob.nsfwLevel && blob.nsfwLevel !== 'na'
-              ? nsfwLevelFromContentRating(blob.nsfwLevel)
-              : null,
-        });
+    const member = submittedSteps ? resolveBlockWorkflowStep(submittedSteps, step.name) : null;
+    if (member && isRepeatStepType(step.$type)) continue;
+    if (member?.suppressOutput) {
+      // Still report a suppressed training step's ready epochs: `suppressOutput`
+      // hides images, and a checkpoint is never one.
+      if (canonicalTrainingStepType(step.$type) !== null) {
+        trainedEpochs.push(
+          ...splitPassThroughStep(step.$type, (step as unknown as { output?: unknown }).output)
+            .trainedEpochs
+        );
       }
       continue;
     }
@@ -373,20 +1275,9 @@ export function projectAppWorkflow(workflow: Workflow): AppWorkflow {
       // `images[].url` would be the only channel a text step could reach it
       // through.
       if (!postureProducesMedia(registeredStep.moderationPosture)) continue;
-      for (const media of registeredStep.extractOutput?.(step) ?? []) {
-        images.push({
-          url: media.url,
-          width: media.width,
-          height: media.height,
-          // The RAW orchestrator rating string is mapped by the SAME canonical
-          // helper the native branches use — the registry hands over the string,
-          // never a bitflag, so the mapping stays in one place.
-          nsfwLevel:
-            media.nsfwLevel && media.nsfwLevel !== 'na'
-              ? nsfwLevelFromContentRating(media.nsfwLevel)
-              : null,
-        });
-      }
+      // The registry hands over the RAW rating string, never a bitflag, so the
+      // mapping stays in one place (`toAppWorkflowImage`).
+      add(step, (registeredStep.extractOutput?.(step) ?? []).map(slotFromMedia));
       continue;
     }
     if (!NATIVELY_EXTRACTED_STEP_TYPES.includes(step.$type)) {
@@ -398,63 +1289,70 @@ export function projectAppWorkflow(workflow: Workflow): AppWorkflow {
       //
       // The non-media half is deliberately DROPPED, not forwarded: `AppWorkflow`
       // is the cross-surface queue contract and exists to hand a block nothing
-      // but images, cost and status.
+      // but images, cost and status. The one addition is `trainedEpochs`, taken
+      // from the same split the snapshot uses, so a block listing its runs can
+      // offer an approved one to the publish wizard.
       //
-      // Same `BLOCK_STEP_NAME` gate as `snapshotFromWorkflow` — see the note
-      // there for why "unrecognised `$type`" is the wrong set.
-      if (step.name !== BLOCK_STEP_NAME) continue;
-      for (const m of splitPassThroughStepOutput((step as unknown as { output?: unknown }).output)
-        .media) {
-        images.push({
-          url: m.url,
-          width: m.width,
-          height: m.height,
-          nsfwLevel:
-            m.nsfwLevel && m.nsfwLevel !== 'na' ? nsfwLevelFromContentRating(m.nsfwLevel) : null,
-        });
-      }
+      // Same "this bridge submitted it" gate as `snapshotFromWorkflow` — see the
+      // note there for why "unrecognised `$type`" is the wrong set.
+      if (step.name !== BLOCK_STEP_NAME && !member) continue;
+      const split = splitPassThroughStep(
+        step.$type,
+        (step as unknown as { output?: unknown }).output
+      );
+      if (split.truncated > 0) recordOutputTruncated(split.truncated);
+      trainedEpochs.push(...split.trainedEpochs);
+      model3dOutputs.push(...split.model3d);
+      add(step, split.slots);
       continue;
     }
-    const stepOutput = (
-      step as unknown as {
-        output?: {
-          images?: Array<{
-            url?: string | null;
-            available?: boolean;
-            width?: number | null;
-            height?: number | null;
-            nsfwLevel?: string | null;
-          }>;
-        };
-      }
-    ).output;
-    for (const img of stepOutput?.images ?? []) {
-      if (!img.available || typeof img.url !== 'string' || img.url.length === 0) continue;
-      images.push({
-        url: img.url,
-        width: typeof img.width === 'number' ? img.width : null,
-        height: typeof img.height === 'number' ? img.height : null,
-        // Map the orchestrator's string rating to the numeric civitai browsing-
-        // level bitflag via the CANONICAL helper (handles the SFW 'g' the raw map
-        // lacks + all of pg/pg13/r/x/xxx, fail-closed to PG for an unexpected
-        // string — so it can't drift from the platform mapping). null ONLY for the
-        // genuinely-unrated sentinel ('na') / unset.
-        nsfwLevel:
-          img.nsfwLevel && img.nsfwLevel !== 'na'
-            ? nsfwLevelFromContentRating(img.nsfwLevel)
-            : null,
-      });
-    }
+    // A NATIVE `$type` — `output.images` or `output.blobs` per `$type`; see
+    // `nativeStepOutputMedia`.
+    add(step, nativeStepOutputMedia(step));
   }
+  // `outputs` keeps every position, `images` only the unrestricted ones, each with the
+  // url the app is given for it.
+  const images: AppWorkflowImage[] = [];
+  available.forEach((m, i) => {
+    const output = outputs[i];
+    if (isUnrestrictedOutput(output)) images.push({ ...toAppWorkflowImage(m), url: output.url });
+  });
   const total = workflow.cost?.total;
+  const publishedModel = readBlockPublishedModel(workflow);
+  const labels = labelsFor(model3dOutputs, available, outputs);
   return {
-    // A real LIST/GET item always carries an id; empty-string only if the
-    // orchestrator ever omits it (never for a persisted workflow).
-    workflowId: workflow.id ?? '',
-    status,
-    images,
-    cost: typeof total === 'number' ? total : null,
-    createdAt: workflow.createdAt,
+    workflow: {
+      // A real LIST/GET item always carries an id; empty-string only if the
+      // orchestrator ever omits it (never for a persisted workflow).
+      workflowId: workflow.id ?? '',
+      status: appWorkflowStatus(workflow, status, outputs, now),
+      images,
+      cost: typeof total === 'number' ? total : null,
+      createdAt: workflow.createdAt,
+      ...(trainedEpochs.length > 0 ? { trainedEpochs } : {}),
+      ...(publishedModel ? { publishedModel } : {}),
+      ...(labels.length > 0 ? { model3dOutputs: labels } : {}),
+      ...(outputs.length > 0 ? { outputs } : {}),
+      ...(anyPending(outputs) ? { ratingPending: true as const } : {}),
+    },
+    positions: available.map((m, i) => ({ image: toAppWorkflowImage(m), output: outputs[i] })),
+  };
+}
+
+function toAppWorkflowImage(media: StepOutputSlot): AppWorkflowImage {
+  return {
+    url: media.url,
+    width: media.width,
+    height: media.height,
+    // Map the orchestrator's string rating to the numeric civitai browsing-
+    // level bitflag via the CANONICAL helper (handles the SFW 'g' the raw map
+    // lacks + all of pg/pg13/r/x/xxx, fail-closed to PG for an unexpected
+    // string — so it can't drift from the platform mapping). null ONLY for the
+    // genuinely-unrated sentinel ('na') / unset.
+    nsfwLevel:
+      media.nsfwLevel && media.nsfwLevel !== 'na'
+        ? nsfwLevelFromContentRating(media.nsfwLevel)
+        : null,
   };
 }
 
@@ -545,7 +1443,7 @@ export async function resolveBlockVersionContext(modelVersionId: number, expecte
       availability: version.availability,
       usageControl: version.usageControl,
       baseModel: version.baseModel,
-      covered: coveredBy(version, await nextCoverageEnabled()) ?? false,
+      ...coveragePair(version.generationCoverage, await nextCoverageEnabled()),
       modelUserId: version.model.userId,
       modelType: version.model.type,
       flags: version.flags,
@@ -618,7 +1516,7 @@ export async function resolvePageResourceContext(modelVersionId: number) {
       availability: version.availability,
       usageControl: version.usageControl,
       baseModel: version.baseModel,
-      covered: coveredBy(version, await nextCoverageEnabled()) ?? false,
+      ...coveragePair(version.generationCoverage, await nextCoverageEnabled()),
       modelUserId: version.model.userId,
       modelType: version.model.type,
       flags: version.flags,
@@ -710,8 +1608,8 @@ export function normalizeBlockSourceImages(
  *
  * Variant selection is DETERMINISTIC via `isWorkflowAvailable` (the same
  * availability check the generation graph uses) — it never leans on
- * `DataGraph.safeParse` auto-correcting a mis-routed ecosystem (the #3127 bug
- * class: safeParse runs `_evaluate` before `_validate`, silently rewriting an
+ * `generationHub.parse` auto-correcting a mis-routed ecosystem (the #3127 bug
+ * class: `correct` policies rewrite the value during the resolve pass, silently
  * unsupported ecosystem to a supported one and returning a mis-routed graph as
  * success). `ecosystemId` is the checkpoint's resolved ecosystem id; when it is
  * omitted (unrecognized base model) a source-image body is rejected fail-closed.
@@ -758,7 +1656,7 @@ export function resolveBlockImageWorkflowType(
  * ecosystem scopes its checkpoint versions BY WORKFLOW.
  *
  * THE BUG THIS CLOSES. Several image ecosystems ship DIFFERENT checkpoint
- * versions per workflow (`createCheckpointGraph({ workflowVersions })` in
+ * versions per workflow (`checkpointDef({ workflowVersions })` in
  * qwen-graph / boogu-graph / mage-flow-graph). Qwen model 2268063, for example,
  * hosts BOTH `2558804` ("Image Edit 2511", offered only on `img2img:edit`) and
  * `2552908` (offered only on `txt2img`).
@@ -769,26 +1667,17 @@ export function resolveBlockImageWorkflowType(
  * DIFFERENT checkpoint: `model.id` 2558804 → 2552908. The caller was billed,
  * got images, and never learned about the swap.
  *
- * THE MECHANISM is the `modelLocked` clamp in `createCheckpointGraph`'s
- * `checkpointInputSchema` (`shared/data-graph/generation/common.ts`, the
- * `if (modelLocked && modelVersionId && val.id !== modelVersionId)` branch):
- * on a `modelLocked` ecosystem, ANY id not in the CURRENT workflow's visible
- * version list is replaced with that workflow's `defaultModelId`.
+ * THE MECHANISM is the `modelLocked` clamp in `checkpointDef`'s `correct`
+ * (`shared/form-graph/generation/checkpoint.ts`): on a `modelLocked` ecosystem,
+ * ANY id not in the CURRENT workflow's visible version list is replaced with that
+ * workflow's `defaultModelId` — regardless of its position in the sibling list,
+ * or of whether the ecosystem has ever heard of it.
  *
- * It is NOT `buildModelTransform`'s same-index sibling mapping. That transform
- * is gated on `depsChanged && !isDirectUpdate` (`libs/data-graph/data-graph.ts`)
- * — a one-shot `safeParse` that passes `model` explicitly, which is exactly what
- * this bridge does, IS a direct update, so the transform never runs at all here.
- * It belongs to the interactive form path, where the workflow changes underneath
- * a model the user did not just set. Measured: 0 invocations across these
- * inputs, and stubbing it to `undefined` changes no output.
- *
- * That distinction is not cosmetic: it decides which inputs are affected, and
- * it is pinned by an executed discriminator (see the `SILENTLY SUBSTITUTES to
- * the workflow DEFAULT` tests). Index-mapping and the default-clamp predict
- * different outputs for the index-0 edit version 2133258 — 2110043 vs 2552908.
- * The real graph returns 2552908. Every id lands on the default, regardless of
- * its position or whether the ecosystem has ever heard of it.
+ * It is NOT an index-equivalent remap. One family has that — MageFlow, via its own
+ * `workflow_version_remap` `correct`, which runs first and pre-empts the clamp —
+ * and the distinction decides which inputs are affected, so it is pinned by an
+ * executed discriminator rather than described (the `SILENTLY SUBSTITUTES` tests
+ * in `workflow.service.test.ts` choose ids where the two rules predict differently).
  *
  * Nothing in the response, the snapshot, or the `block_workflows` read-model
  * reveals the substitution, which makes it the worst available failure mode: a
@@ -801,9 +1690,9 @@ export function resolveBlockImageWorkflowType(
  *  - An UNRECOGNIZED id (a community checkpoint, a brand-new upload) on a
  *    `modelLocked` ecosystem is also clamped to the workflow default —
  *    `{ workflow: 'txt2img', ecosystem: 'Qwen', model: { id: 987654321 } }`
- *    returns success with `model.id` 2552908. It is NOT "left alone". 23 of the
- *    35 image ecosystems are `modelLocked`, so this is the wide part of the
- *    class, and rejecting it here would reject ids the graph is willing to run.
+ *    returns success with `model.id` 2552908. It is NOT "left alone". MOST image
+ *    ecosystems are `modelLocked`, so this is the wide part of the class, and
+ *    rejecting it here would reject ids the graph is willing to run.
  *  - The reverse direction (a txt2img-only version sent WITH a `sourceImage`)
  *    is substituted the same way and is likewise not rejected here.
  *
@@ -855,14 +1744,12 @@ export function assertCheckpointVersionSupportsWorkflow(opts: {
  * Enforce the PER-ECOSYSTEM source-image cap.
  *
  * The cap is not a constant — it is declared per ecosystem in the graph's own
- * `imagesNode({ min, max })` and the spread is wide: Boogu / Flux.1 Kontext /
- * MAI / SD-family accept 1, Qwen / Qwen2 / MageFlow 3, Reve / HiDream-O1 4,
- * WanImage 5, Flux.2 / Klein / OpenAI / NanoBanana / Seedream / Grok 7. A flat
- * constant would over-allow the 1-image ecosystems and under-allow the 7-image
- * ones, so `getImagesLimit` reads the real graph config instead.
+ * `imagesDef({ min, max })` and ranges 1–10. A flat constant would over-allow the
+ * 1-image ecosystems and under-allow the widest ones, so `getImagesLimit` reads the
+ * real graph config instead.
  *
- * WHY REJECT RATHER THAN LET THE GRAPH HANDLE IT: `imagesNode`'s INPUT
- * transform does `arr.slice(0, effectiveMax)` — an over-cap array is silently
+ * WHY REJECT RATHER THAN LET THE GRAPH HANDLE IT: `imagesDef`'s INPUT
+ * transform AND its `correct` truncate — an over-cap array is silently
  * TRUNCATED, and the caller is billed for a generation conditioned on fewer
  * images than it sent, with nothing in the response saying so. Same
  * silent-wrong-answer class the ecosystem/variant guard above exists to stop.
@@ -877,9 +1764,9 @@ export function assertCheckpointVersionSupportsWorkflow(opts: {
  * exported so it can be exercised directly rather than left unverified.
  *
  * The MINIMUM is deliberately NOT re-checked here. Every image workflow's
- * `imagesNode` has `min: 1` today, and we only call this with `count >= 1`; if
+ * `imagesDef` has `min: 1` today, and we only call this with `count >= 1`; if
  * a future ecosystem raises its minimum, the graph's own OUTPUT schema
- * (`.min(effectiveMin, 'At least N images are required')`) rejects LOUDLY
+ * (`.min(min, …)`) rejects LOUDLY
  * during `safeParse` — that failure mode is already an error, not a silent
  * wrong answer, so duplicating it here would only add a second place to drift.
  */
@@ -910,9 +1797,8 @@ export function assertSourceImageCount(opts: {
  * Translate the block's narrow body into the platform's generation-graph
  * `input` (the flat `Record<string, unknown>` shape `generateFromGraph` /
  * `createWorkflowStepsFromGraphInput` consume), for the IMAGE workflow class
- * (txt2img / img2img). Defaults are intentionally conservative — matches the
- * comics-router preset (sampler=Euler, steps=25, priority=low) so block
- * submissions and platform submissions share the same orchestrator cost profile.
+ * (txt2img / img2img). Defaults are intentionally conservative (steps=25,
+ * priority=low). An omitted sampler is the family's own default — see SAMPLER below.
  *
  * Migrated off the deleted legacy `createTextToImageStep` path (which consumed
  * the old `{ params, resources }` `GenerateImageSchema`). The new graph
@@ -1000,8 +1886,8 @@ export function buildImageWorkflowInput(
   // override-paths). Plain `img2img` ("Image Variations") is SD-family-only and
   // `img2img:edit` is EDIT_IMG_IDS-only (OpenAI/Qwen/Flux Kontext/…) in the
   // generation graph. Reject a variant the checkpoint's ecosystem doesn't support
-  // HERE rather than lean on the graph: `DataGraph.safeParse` runs its auto-
-  // correct pass (`_evaluate`) BEFORE `_validate`, so an unsupported checkpoint
+  // HERE rather than lean on the graph: the hub's `correct` policies rewrite during
+  // the resolve pass, BEFORE validation, so an unsupported checkpoint
   // would be silently REWRITTEN to a supported ecosystem (keeping the caller's
   // checkpoint version id) and returned as a SUCCESSFUL but mis-routed graph —
   // the whatIf preflight would price that mis-route too. Deriving support from
@@ -1131,6 +2017,9 @@ export function buildImageWorkflowInput(
     }
   }
 
+  const sampler =
+    body.params.sampler ?? resolveDefaultSampler(ecosystem, resolved.checkpointVersionId);
+
   const input: Record<string, unknown> = {
     workflow: workflowType,
     ecosystem,
@@ -1139,7 +2028,14 @@ export function buildImageWorkflowInput(
     prompt: body.params.prompt,
     ...(body.params.negativePrompt != null ? { negativePrompt: body.params.negativePrompt } : {}),
     ...(body.params.cfgScale != null ? { cfgScale: body.params.cfgScale } : {}),
-    sampler: body.params.sampler ?? 'Euler',
+    // SAMPLER: an omitted sampler is the family default the generator preselects and
+    // `GET /api/v1/blocks/generation-samplers` reports — one source (`resolveDefaultSampler`),
+    // never a literal. A literal 'Euler' was silently swapped by the graph's `selectDef` in
+    // families that do not offer it, and overrode the generator's default in the SD family,
+    // which offers 'Euler' but preselects 'Euler a'.
+    // No key at all when the family has no sampler control, or the catalog cannot say: the
+    // graph then applies its own default (the same source the catalog reads).
+    ...(sampler != null ? { sampler } : {}),
     steps: body.params.steps ?? 25,
     ...(body.params.seed != null ? { seed: body.params.seed } : {}),
     // Per-resource clipSkip carried from the showcase image's meta. Flux
@@ -1159,7 +2055,7 @@ export function buildImageWorkflowInput(
     // qwen-graph: `images` node shown `when: !workflow.startsWith('txt')`). The
     // denoise/edit node applies at its default and output dimensions derive from
     // the source (SD) or the ecosystem's aspectRatio default (edit) — so
-    // aspectRatio is OMITTED here. The graph's imagesNode reads
+    // aspectRatio is OMITTED here. The graph's imagesDef reads
     // { url, width, height }; extra fields are stripped by its object parse.
     //
     // MULTI-IMAGE: the source images are the NORMALIZED array, so the singular
@@ -1224,18 +2120,7 @@ export function buildCustomComfyWorkflowInput(
 /** The step name every block customComfy step carries (queue provenance). */
 export const BLOCK_CUSTOM_COMFY_STEP_NAME = 'block-custom-comfy';
 
-/**
- * Orchestrator step name stamped on BOTH `kind:'step'` arms' submissions.
- *
- * 🔴 IT LIVES HERE, NOT IN `blocks.router`, BECAUSE THE EXTRACTORS READ IT. The
- * pass-through branch in `snapshotFromWorkflow` / `projectAppWorkflow` keys on
- * it to tell "a step THIS BRIDGE submitted" from "some other step that ended up
- * on the workflow", and a second copy of that literal is how the stamp and the
- * read stop agreeing. `WorkflowStep.name` is a REQUIRED field on the
- * orchestrator's response type, so the value we submit is the value that comes
- * back.
- */
-export const BLOCK_STEP_NAME = 'block-step';
+export { BLOCK_STEP_NAME } from './block-workflow-steps';
 
 // Format a whole-second timeout as the orchestrator's `HH:MM:SS` step-timeout
 // string (WorkflowStep.timeout). 180 → '00:03:00'.
@@ -1277,9 +2162,10 @@ export function createBlockCustomComfyStep(
 // LONG-POLL BOUNDS for `blocks.pollWorkflow`.
 //
 // The orchestrator's `GET /v2/consumer/workflows/{id}` accepts `?wait=<seconds>`
-// and holds the response until the workflow reaches a terminal status, replying
-// 202 with the current snapshot if the hold elapses first
-// (`GetWorkflowData.query.wait`, `@civitai/client`). civitai already uses it on
+// and holds the response until the workflow reaches a terminal status — or, with
+// `?until=change` (which `blocks.pollWorkflow` sends), until the workflow or one of
+// its steps changes — replying 202 with the current snapshot if the hold elapses
+// first (`GetWorkflowData.query`, `@civitai/orchestration-client`). civitai already uses it on
 // four non-blocks paths (`orchestrator.service.ts`, `comics/orchestrator-chat`,
 // `product-badge.service`, `training.service`); the blocks poll did not.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1310,6 +2196,13 @@ export function createBlockCustomComfyStep(
 export const MAX_BLOCK_POLL_WAIT_SECONDS = 15;
 
 /**
+ * Concurrent held polls per (install, viewer). The rate bucket alone allows ~300 at once by Little's
+ * law; past this cap a poll is answered without a hold, i.e. today's short poll, never refused. 4
+ * covers a viewer watching a few generations; a larger batch degrades to short polls.
+ */
+export const MAX_BLOCK_POLL_CONCURRENT_HOLDS = 4;
+
+/**
  * Normalize a caller-supplied `waitSeconds` into a value safe to hand the
  * orchestrator.
  *
@@ -1337,3 +2230,11 @@ export function resolveBlockPollWaitSeconds(waitSeconds?: number): number | unde
   if (floored <= 0) return undefined;
   return Math.min(floored, MAX_BLOCK_POLL_WAIT_SECONDS);
 }
+
+/**
+ * The wire schema for `waitSeconds` on `blocks.pollWorkflow` and its REST twin. It never rejects: a
+ * missing, `null`, non-number or non-finite value becomes `undefined`, and every finite number is
+ * left for `resolveBlockPollWaitSeconds` to floor and cap. A
+ * rejected poll reaches the block as a failed generation, which a tuning value must not cause.
+ */
+export const blockPollWaitSecondsInput = z.number().optional().catch(undefined);

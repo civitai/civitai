@@ -108,7 +108,6 @@ vi.mock('~/server/routers/apps-shared.router', async () => {
   // the same failure mode the numeric bounds note below describes.
   const z = await import('zod');
   return {
-    assertValidCounterKey: vi.fn(),
     incrementSharedCounter: vi.fn(),
     getTopSharedCounters: vi.fn(),
     listSharedRows: vi.fn(),
@@ -125,7 +124,7 @@ vi.mock('~/server/routers/apps-shared.router', async () => {
     // `z.string().max(undefined)` throw during the import under test.
     SHARED_KEY_MAX: 64,
     SHARED_PREFIX_MAX: 64,
-    SHARED_CURSOR_MAX: 200,
+    SHARED_CURSOR_MAX: 400,
     SHARED_LIST_LIMIT_MAX: 100,
     SHARED_LIST_LIMIT_DEFAULT: 50,
     SHARED_COUNTS_KEYS_MAX: 100,
@@ -150,6 +149,11 @@ vi.mock('~/server/routers/apps-shared.router', async () => {
  * derived set honest AND makes a silent flip on any of them fail.
  */
 const ENDPOINTS: Array<{ module: string; requiredScope: string; allowOpaqueOrigin: boolean }> = [
+  {
+    module: '~/pages/api/v1/blocks/generation-sources/persist',
+    requiredScope: 'ai:write:budgeted',
+    allowOpaqueOrigin: true,
+  },
   {
     module: '~/pages/api/v1/blocks/collections/index',
     requiredScope: 'collections:read:self',
@@ -182,6 +186,23 @@ const ENDPOINTS: Array<{ module: string; requiredScope: string; allowOpaqueOrigi
   {
     module: '~/pages/api/v1/blocks/entitlements',
     requiredScope: 'goods:read:self',
+    allowOpaqueOrigin: true,
+  },
+  // App Store items. Called from inside the app frame after a publish / withdraw and on
+  // mount (mine), from an opaque origin like the routes above.
+  {
+    module: '~/pages/api/v1/blocks/sub-listings/upsert',
+    requiredScope: 'apps:store:items:write',
+    allowOpaqueOrigin: true,
+  },
+  {
+    module: '~/pages/api/v1/blocks/sub-listings/withdraw',
+    requiredScope: 'apps:store:items:write',
+    allowOpaqueOrigin: true,
+  },
+  {
+    module: '~/pages/api/v1/blocks/sub-listings/mine',
+    requiredScope: 'apps:store:items:write',
     allowOpaqueOrigin: true,
   },
   // The BALANCE self-read is a withBlockScope REST route again — restored so a
@@ -229,6 +250,21 @@ const ENDPOINTS: Array<{ module: string; requiredScope: string; allowOpaqueOrigi
   // that half of each entry is the authorization claim, not a transport one, and
   // a route that silently downgraded to `:read` would still pass a CORS-only
   // check.
+  // The DOCUMENT STORE — one catch-all route for every storage operation. Same opaque-origin
+  // argument as the shared-storage routes; its scope is the consent-exempt base scope (the
+  // consent-gated publish scope is an in-handler sub-check).
+  {
+    module: '~/pages/api/v1/blocks/storage/[[...path]]',
+    requiredScope: 'apps:storage',
+    allowOpaqueOrigin: true,
+  },
+  // The report moderation API: the document store's own scope and opaque-origin argument; a
+  // POST only, so no extra preflight methods.
+  {
+    module: '~/pages/api/v1/blocks/moderation/reports',
+    requiredScope: 'apps:storage',
+    allowOpaqueOrigin: true,
+  },
   {
     module: '~/pages/api/v1/blocks/shared-storage/append',
     requiredScope: 'apps:storage:shared:write',
@@ -268,16 +304,12 @@ const ENDPOINTS: Array<{ module: string; requiredScope: string; allowOpaqueOrigi
     requiredScope: 'social:tip:self',
     allowOpaqueOrigin: true,
   },
-  // 🔴 ALSO found ABSENT by the derived check, and the reason `allowOpaqueOrigin`
-  // is a per-entry field: `me.ts` declares `requiredScope: 'user:read:self'` and
-  // does NOT opt into opaque origins, so an UNVERIFIED block's direct fetch of the
-  // viewer self-read 405s on the preflight. Recorded as-is rather than "fixed"
-  // here — changing a live route's CORS posture is a behaviour change that belongs
-  // in its own change with its own reasoning, not a side effect of widening a
-  // ledger. The pin is what makes the current posture visible and a silent flip
-  // loud. (me.ts's own header says "CORS: handled in withBlockScope from
-  // BLOCK_ALLOWED_ORIGINS", which is consistent with omission rather than intent.)
-  { module: '~/pages/api/v1/blocks/me', requiredScope: 'user:read:self', allowOpaqueOrigin: false },
+  // ALSO found ABSENT by the derived check. `me.ts` was recorded here with
+  // `allowOpaqueOrigin: false`, which made an unverified block's direct fetch of
+  // the viewer self-read fail its preflight. It now opts in like every other block
+  // route (`no-opaque-origin-refusing-block-route` requires it): the Bearer block
+  // JWT is its only credential.
+  { module: '~/pages/api/v1/blocks/me', requiredScope: 'user:read:self', allowOpaqueOrigin: true },
   // The WORKFLOW surface. Same opaque-origin argument as the shared writes, and it
   // bites hardest of all here: a block whose catalog renders but whose Generate
   // button 405s on the preflight is the most confusing failure this platform can
@@ -421,14 +453,18 @@ describe('scoped block endpoints — opaque-origin CORS wiring', () => {
 
       ENDPOINTS.forEach(({ module, requiredScope, allowOpaqueOrigin }, i) => {
         const opts = captured[i];
-        // Pinned per entry, not asserted uniformly true: every route here EXCEPT
-        // me.ts opts in, and an unverified (opaque-origin) block's direct fetch of
-        // one that stops opting in 405s on the CORS preflight again.
+        // Pinned per entry: an unverified (opaque-origin) block's direct fetch of
+        // a route that stops opting in 405s on the CORS preflight again.
         expect(opts.allowOpaqueOrigin ?? false, `${module} allowOpaqueOrigin`).toBe(
           allowOpaqueOrigin
         );
         // CORS-only change: the per-user authorization gate must be unchanged.
         expect(opts.requiredScope, `${module} requiredScope`).toBe(requiredScope);
+        // PUT/DELETE in the preflight: only the document store writes with them, and a browser
+        // refuses a cross-origin PUT or DELETE the preflight does not allow.
+        expect(opts.extraCorsMethods, `${module} extraCorsMethods`).toEqual(
+          module === '~/pages/api/v1/blocks/storage/[[...path]]' ? ['PUT', 'DELETE'] : undefined
+        );
       });
     }
   );
@@ -457,5 +493,42 @@ describe('scoped block endpoints — opaque-origin CORS wiring', () => {
         '`allowOpaqueOrigin: true` from it would break the unverified-block fetch with this ' +
         'whole suite green. Add it, with its scope.'
     ).toEqual(scopedRoutesFromSource());
+  });
+});
+
+/**
+ * The document store's INTERNAL route (app-data-go's forwarded writes,
+ * `src/server/services/apps/doc-store-internal-route.ts`) must hand `withBlockScope` the public
+ * route's options: the same required scope, refusal envelope, endpoint label and CORS. Compared
+ * as VALUES (functions by identity), so an option changed on one side only, whatever its
+ * spelling, fails here.
+ */
+describe('the internal storage route passes withBlockScope the public route’s options', () => {
+  it('deep-equals the public storage route’s options', { timeout: 60000 }, async () => {
+    for (const { module } of ENDPOINTS) {
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+      await import(module);
+    }
+    const publicIndex = ENDPOINTS.findIndex(
+      (e) => e.module === '~/pages/api/v1/blocks/storage/[[...path]]'
+    );
+    const publicOpts = captured[publicIndex];
+    expect(publicOpts?.requiredScope).toBe('apps:storage');
+
+    const { createInternalStorageRoute } = await import(
+      '~/server/services/apps/doc-store-internal-route'
+    );
+    const before = captured.length;
+    createInternalStorageRoute();
+    expect(captured).toHaveLength(before + 1);
+    const internalOpts = captured[before];
+
+    expect(Object.keys(internalOpts).sort()).toEqual(Object.keys(publicOpts).sort());
+    expect(internalOpts).toEqual(publicOpts);
+    // Negative control: the comparison sees a difference between two other routes' options.
+    const otherIndex = ENDPOINTS.findIndex(
+      (e) => e.module === '~/pages/api/v1/blocks/shared-storage/append'
+    );
+    expect(captured[otherIndex]).not.toEqual(publicOpts);
   });
 });

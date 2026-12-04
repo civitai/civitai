@@ -17,7 +17,7 @@ const mockGetAppealCount = mockDbRead.appeal.count;
 // object, so `dbWrite.appeal.create` only ever saw calls made OUTSIDE the transaction; handing the
 // callback the canonical write client instead would collapse the two and let an in-transaction
 // call satisfy an assertion that means "written outside the transaction".
-const tx = { image: { update: vi.fn() }, appeal: { create: vi.fn() } };
+const tx = { $executeRaw: vi.fn(async () => 1), appeal: { create: vi.fn() } };
 mockDbWrite.$transaction.mockImplementation((cb: (t: typeof tx) => unknown) => cb(tx));
 
 const { mockCreateMultiAccountBuzzTransaction, mockRefundMultiAccountTransaction } = vi.hoisted(
@@ -47,10 +47,10 @@ describe('createEntityAppeal — skipFee', () => {
     mockGetAppealCount.mockResolvedValue(5);
 
     await createEntityAppeal({
-      entityId: 2186217,
+      entityId: 990100031,
       entityType: EntityType.Model,
       message: 'This is my own character design.',
-      userId: 602767,
+      userId: 990100013,
       buzzType: 'user',
       skipFee: true,
     });
@@ -64,10 +64,10 @@ describe('createEntityAppeal — skipFee', () => {
     mockGetAppealCount.mockResolvedValue(5);
 
     await createEntityAppeal({
-      entityId: 2186217,
+      entityId: 990100031,
       entityType: EntityType.Model,
       message: 'This is my own character design.',
-      userId: 602767,
+      userId: 990100013,
       buzzType: 'user',
       skipFee: true,
     });
@@ -82,7 +82,7 @@ describe('createEntityAppeal — skipFee', () => {
       entityId: 99,
       entityType: EntityType.Image,
       message: 'Please review again.',
-      userId: 602767,
+      userId: 990100013,
       buzzType: 'user',
     });
 

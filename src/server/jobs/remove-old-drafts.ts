@@ -1,11 +1,16 @@
+import { Prisma } from '@prisma/client';
 import { createLogger } from '~/utils/logging';
 import { createJob } from './job';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { draftKeptSql, draftModeratedSql } from '~/server/common/draft-keep';
 import { deregisterFileLocationsBatch } from '~/utils/storage-resolver';
 import { chunk } from 'lodash-es';
 
 const log = createLogger('remove-old-drafts');
+
+const draftKept = Prisma.raw(draftKeptSql('m'));
+const draftModerated = Prisma.raw(draftModeratedSql('m'));
 
 /**
  * The reaping schedule now lives in `src/server/common/draft-reaping.ts` and is
@@ -132,6 +137,8 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
     FROM "Model" m
     JOIN "ModelMetric" mm ON mm."modelId" = m.id
     WHERE m.status IN ('Draft', 'Deleted')
+      -- Kept drafts (draft-keep.ts); the DELETE checks it again on the primary.
+      AND NOT ${draftKept}
       -- REAP_AGE_DAYS. Abandonment threshold: lowering this WIDENS what is
       -- destroyed. Not part of the fence below, and not tied to its window.
       AND m."updatedAt" < now() - INTERVAL '30 days'
@@ -191,6 +198,7 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
   let deletedCount = 0;
   let errorCount = 0;
   let skippedCount = 0;
+  let reportedCount = 0;
 
   log(`Found ${modelIds.length} old draft models to remove`);
 
@@ -230,17 +238,61 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
 
       if (deletable.length === 0) continue;
 
-      const deletableSet = new Set(deletable);
-      // Only the versions of models we are actually about to delete. Deregistering
-      // a spared model's file_locations would drop its objects out of the
-      // dereference-quarantine allowlist — the same data loss by another route.
-      const versionIds = versionRows.filter((v) => deletableSet.has(v.modelId)).map((v) => v.id);
-
-      await dbWrite.$executeRaw`
-        DELETE FROM "Model"
-        WHERE id = ANY(${deletable})
+      // Checked in the DELETE itself, so a report filed after the replica SELECT still stops it.
+      const deletedRows = await dbWrite.$queryRaw<{ id: number }[]>`
+        DELETE FROM "Model" m
+        WHERE m.id = ANY(${deletable})
+          AND NOT ${draftKept}
+        RETURNING m.id
       `;
-      deletedCount += deletable.length;
+      const deletedSet = new Set(deletedRows.map((r) => r.id));
+      const deleted = deletable.filter((id) => deletedSet.has(id));
+      deletedCount += deleted.length;
+
+      // Not deleted and still there was kept; gone already (another delete got there first) was not.
+      // Reporting only, so a failure here must not fail a batch whose deletes have committed.
+      const notDeleted = deletable.filter((id) => !deletedSet.has(id));
+      if (notDeleted.length > 0) {
+        await dbWrite.$queryRaw<{ id: number; moderated: boolean }[]>`
+          SELECT m.id, ${draftModerated} AS moderated
+          FROM "Model" m WHERE m.id = ANY(${notDeleted}) ORDER BY m.id
+        `.then(
+          (rows) => {
+            const moderated = rows.filter((r) => r.moderated).map((r) => r.id);
+            const reported = rows.filter((r) => !r.moderated).map((r) => r.id);
+            reportedCount += reported.length;
+            // Model ids only: the same kept drafts come up every night.
+            if (moderated.length > 0)
+              logToAxiom({
+                type: 'info',
+                name: 'remove-old-drafts',
+                message: 'Kept old draft models a moderator acted on',
+                modelIds: moderated,
+              });
+            if (reported.length > 0)
+              logToAxiom({
+                type: 'info',
+                name: 'remove-old-drafts',
+                message: 'Kept old draft models tied to a CsamReport',
+                modelIds: reported,
+              });
+          },
+          (error: unknown) =>
+            logToAxiom({
+              type: 'error',
+              name: 'remove-old-drafts',
+              message: 'Failed to read why old draft models were kept',
+              error: (error as Error)?.message,
+              modelIds: notDeleted,
+            })
+        );
+      }
+      if (deleted.length === 0) continue;
+
+      // Only the versions of models actually deleted. Deregistering a spared model's file_locations
+      // would drop its objects out of the dereference-quarantine allowlist — the same data loss by
+      // another route.
+      const versionIds = versionRows.filter((v) => deletedSet.has(v.modelId)).map((v) => v.id);
 
       // Identify what was destroyed. The delete is irreversible and cascades, so
       // without the ids a later "my model vanished" report is unanswerable.
@@ -249,8 +301,8 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
         type: 'info',
         name: 'remove-old-drafts',
         message: 'Removed old draft models',
-        modelIds: deletable,
-        userIds: deletable.map((id) => userByModelId.get(id) ?? null),
+        modelIds: deleted,
+        userIds: deleted.map((id) => userByModelId.get(id) ?? null),
       });
 
       // Post-delete: deregister storage-resolver file_locations for the reaped
@@ -291,6 +343,7 @@ export const removeOldDrafts = createJob('remove-old-drafts', '43 2 * * *', asyn
   log(
     `Removed ${deletedCount} old draft models` +
       `${skippedCount > 0 ? `, ${skippedCount} skipped for recent activity` : ''}` +
+      `${reportedCount > 0 ? `, ${reportedCount} kept for a report` : ''}` +
       `${errorCount > 0 ? `, ${errorCount} failed` : ''}`
   );
 });

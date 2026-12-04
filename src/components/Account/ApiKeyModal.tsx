@@ -7,7 +7,6 @@ import {
   Button,
   Checkbox,
   Code,
-  CopyButton,
   Group,
   Modal,
   NumberInput,
@@ -17,21 +16,27 @@ import {
   Table,
   Text,
 } from '@mantine/core';
-import { IconCheck, IconClipboard } from '@tabler/icons-react';
 import type * as z from 'zod';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { Form, InputText, useForm } from '~/libs/form';
+import { GenerationPresetHint } from '~/components/Account/ApiKeyGeneration';
+import { Form } from '~/libs/form/components/Form';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { addApiKeyInputSchema, simpleBuzzLimitToBudgets } from '~/server/schema/api-key.schema';
 import {
+  hasScope,
+  toggleGridScope,
   TokenScope,
-  TokenScopePresets,
-  tokenScopePresetLabels,
   tokenScopeGrid,
+  tokenScopePresetLabels,
+  TokenScopePresets,
 } from '~/shared/constants/token-scope.constants';
-import { Flags } from '~/shared/utils/flags';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
-import { LegacyActionIcon } from '../LegacyActionIcon/LegacyActionIcon';
+import {
+  COPY_BODY_PADDING_RIGHT,
+  CopyAffordance,
+} from '~/components/CopyAffordance/CopyAffordance';
 
 const schema = addApiKeyInputSchema;
 
@@ -39,7 +44,7 @@ const presetOptions = (
   Object.keys(tokenScopePresetLabels) as (keyof typeof TokenScopePresets)[]
 ).map((key) => ({ value: key, label: tokenScopePresetLabels[key] }));
 
-function getPresetKey(tokenScope: number): string | null {
+function getPresetKey(tokenScope: bigint): string | null {
   for (const [key, value] of Object.entries(TokenScopePresets)) {
     if (tokenScope === value) return key;
   }
@@ -57,7 +62,7 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
   // Optional deeplink prefill (e.g. the App Blocks CLI scaffold link). These are
   // read once at mount; ApiKeysCard remounts the modal (via `key`) to apply them.
   const startScope = initialTokenScope ?? TokenScope.Full;
-  const [tokenScope, setTokenScope] = useState<number>(startScope);
+  const [tokenScope, setTokenScope] = useState<bigint>(startScope);
   const [preset, setPreset] = useState<string | null>(getPresetKey(startScope));
   const [limitEnabled, setLimitEnabled] = useState(false);
   const [limitAmount, setLimitAmount] = useState<number | ''>(5000);
@@ -69,7 +74,7 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
     shouldUnregister: false,
     defaultValues: {
       name: initialName ?? '',
-      tokenScope: startScope,
+      tokenScope: Number(startScope),
     },
   });
   const queryUtils = trpc.useUtils();
@@ -91,10 +96,10 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
     },
   });
 
-  const updateTokenScope = (newScope: number) => {
+  const updateTokenScope = (newScope: bigint) => {
     setTokenScope(newScope);
     setPreset(getPresetKey(newScope));
-    form.setValue('tokenScope', newScope);
+    form.setValue('tokenScope', Number(newScope));
   };
 
   const handlePresetChange = (value: string | null) => {
@@ -103,13 +108,12 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
     const newScope = TokenScopePresets[value as keyof typeof TokenScopePresets];
     if (newScope != null) {
       setTokenScope(newScope);
-      form.setValue('tokenScope', newScope);
+      form.setValue('tokenScope', Number(newScope));
     }
   };
 
-  const handleToggleFlag = (flag: number) => {
-    const newScope = Flags.toggleFlag(tokenScope, flag);
-    updateTokenScope(newScope);
+  const handleToggleFlag = (flag: bigint) => {
+    updateTokenScope(toggleGridScope(tokenScope, flag));
   };
 
   const handleSaveApiKey = (values: z.infer<typeof schema>) => {
@@ -119,7 +123,7 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
         : null;
     mutate({
       ...values,
-      tokenScope,
+      tokenScope: Number(tokenScope),
       buzzLimit,
     });
   };
@@ -146,23 +150,31 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
       {apiKey ? (
         <Stack gap={4}>
           <Text fw={500}>Here is your API Key:</Text>
-          <CopyButton value={apiKey}>
-            {({ copied, copy }) => (
-              <Box pos="relative" onClick={copy} style={{ cursor: 'pointer' }}>
-                <Code block color={copied ? 'green' : undefined}>
-                  {copied ? 'Copied' : apiKey}
-                </Code>
-                <LegacyActionIcon
-                  className="absolute right-2 top-1/2 -translate-y-1/2"
-                  right={10}
-                  variant="transparent"
-                  color="gray"
-                >
-                  {copied ? <IconCheck /> : <IconClipboard />}
-                </LegacyActionIcon>
-              </Box>
+          {/* 🔴 THE ACCESSIBLE NAME IS THE POINT OF ROUTING THIS THROUGH `CopyAffordance`,
+              NOT THE DE-DUPLICATION. This was a hand-rolled copy of that component's shell
+              whose `ActionIcon` carried no `aria-label` and no text, so the one control that
+              puts a live API key on the clipboard announced itself to a screen reader as
+              "button". `CopyAffordance`'s `label` is a required prop with no default, which
+              is what keeps the next copy of this block from shipping the same way. */}
+          <CopyAffordance value={apiKey} label="Copy your API key">
+            {({ copied }) => (
+              // `paddingRight`: the control is a SIBLING of this body — `CopyAffordance`
+              // renders `<Box pos="relative">{children}<LegacyActionIcon …/></Box>`, so the
+              // control is positioned against that wrapper and merely OVERLAPS this body. It
+              // could not be inside it: `Code` computes `overflow: auto`, so a control
+              // genuinely inside would scroll away with the text. The overlap is why the body
+              // reserves the control's width. Measured without it, the key's last characters
+              // sat 26px under the clipboard icon at 390 and at 360. See
+              // `COPY_BODY_PADDING_RIGHT` for what the clearance does and does not cover.
+              <Code
+                block
+                color={copied ? 'green' : undefined}
+                style={{ paddingRight: COPY_BODY_PADDING_RIGHT }}
+              >
+                {copied ? 'Copied' : apiKey}
+              </Code>
             )}
-          </CopyButton>
+          </CopyAffordance>
           <Text size="xs" c="dimmed">
             {`Be sure to save this, you won't be able to see it again.`}
           </Text>
@@ -196,6 +208,7 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
               placeholder="Custom"
               clearable={false}
             />
+            <GenerationPresetHint />
             <Box>
               <Text size="sm" fw={500} mb={4}>
                 Permissions
@@ -218,7 +231,7 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
                       <Table.Td style={{ textAlign: 'center' }}>
                         {'read' in row && row.read ? (
                           <Checkbox
-                            checked={Flags.hasFlag(tokenScope, row.read)}
+                            checked={hasScope(tokenScope, row.read)}
                             onChange={() => handleToggleFlag(row.read)}
                             styles={{ input: { cursor: 'pointer' } }}
                           />
@@ -231,7 +244,7 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
                       <Table.Td style={{ textAlign: 'center' }}>
                         {'write' in row && row.write ? (
                           <Checkbox
-                            checked={Flags.hasFlag(tokenScope, row.write)}
+                            checked={hasScope(tokenScope, row.write)}
                             onChange={() => handleToggleFlag(row.write)}
                             styles={{ input: { cursor: 'pointer' } }}
                           />
@@ -244,7 +257,7 @@ export function ApiKeyModal({ initialName, initialTokenScope, ...props }: Props)
                       <Table.Td style={{ textAlign: 'center' }}>
                         {'delete' in row && row.delete ? (
                           <Checkbox
-                            checked={Flags.hasFlag(tokenScope, row.delete)}
+                            checked={hasScope(tokenScope, row.delete)}
                             onChange={() => handleToggleFlag(row.delete)}
                             styles={{ input: { cursor: 'pointer' } }}
                           />
@@ -315,5 +328,5 @@ type Props = ModalProps & {
   /** Deeplink prefill — initial key name (defaults to empty). */
   initialName?: string;
   /** Deeplink prefill — initial tokenScope bitmask (defaults to TokenScope.Full). */
-  initialTokenScope?: number;
+  initialTokenScope?: bigint;
 };

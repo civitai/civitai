@@ -3,7 +3,9 @@
 // shared primitives as their own modules and re-export them below.
 export * from './flags';
 export * from './browsing-levels';
+export * from './browsing-addon-tags';
 export * from './model-version-flags.constants';
 export * from './comic-views.constants';
 export * from './model3d-views.constants';
 export * from './missing-media';
+export * from './song-time';

@@ -1,7 +1,9 @@
+import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { REDIS_KEYS } from '~/server/redis/client';
+import { recordedOwnership } from './model-ownership-db';
 import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 
@@ -24,7 +26,7 @@ const SOURCE_USER_ID = 5;
 const TARGET_USER_ID = 9;
 const MOD_USER_ID = 1;
 
-type RawCall = { sql: string; values: unknown[] };
+type RawCall = { sql: string; values: unknown[]; text: string };
 
 /** Where an interpolated value sat, so a value can be tied to the fragment it followed. */
 const PARAM = ' ?? ';
@@ -104,11 +106,11 @@ vi.mock('~/server/clickhouse/client', () => ({
 vi.mock('~/server/search-index', () => ({
   collectionsSearchIndex: { queueUpdate: vi.fn() },
   imagesMetricsSearchIndex: { queueUpdate: vi.fn() },
-  imagesSearchIndex: { queueUpdate: vi.fn() },
   modelsSearchIndex: { queueUpdate: mockQueueModelsIndex },
 }));
 
 import { transferModelOwnership } from '~/server/services/model.service';
+import { constants } from '~/server/common/constants';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 
 /** The operations handed to the ONE $transaction call, in order. */
@@ -199,10 +201,27 @@ beforeEach(() => {
   // A tagged-template stand-in for Prisma's $executeRaw. The marker it returns is what lands in the
   // $transaction array, so a statement can be identified there by its own SQL. Interpolated values are
   // kept SEPARATE from the SQL: joining the template strings drops every one of them.
+  // A statement built elsewhere arrives as one Prisma.Sql rather than a template.
   dbMock.dbWrite.$executeRaw.mockImplementation(
-    (strings: TemplateStringsArray, ...values: unknown[]) => ({
-      __raw: { sql: strings.join(PARAM), values },
-    })
+    (
+      strings: TemplateStringsArray | { strings: string[]; values: unknown[] },
+      ...values: unknown[]
+    ) =>
+      Array.isArray(strings)
+        ? {
+            __raw: {
+              sql: strings.join(PARAM),
+              values,
+              text: Prisma.sql(strings as TemplateStringsArray, ...(values as never[])).text,
+            },
+          }
+        : {
+            __raw: {
+              sql: strings.strings.join(PARAM),
+              values: strings.values,
+              text: (strings as Prisma.Sql).text,
+            },
+          }
   );
   dbMock.dbWrite.$transaction.mockImplementation(async (ops: unknown[]) => {
     transactionOps = ops;
@@ -352,6 +371,18 @@ describe('transferModelOwnership moves the PaidAccess owner', () => {
     expect(order.indexOf('lag')).toBeLessThan(order.indexOf('del'));
   });
 
+  // Owner checks that read one version at a time (App Blocks `ownedModelVersions`) route on the
+  // 'modelVersion' key; flagging only 'model' leaves them reading the previous owner off a replica.
+  it("flags every transferred version under the 'modelVersion' key too", async () => {
+    await transferModelOwnership({
+      modelIds: MODEL_IDS,
+      targetUserId: TARGET_USER_ID,
+      modUserId: MOD_USER_ID,
+    });
+
+    expect(mockPreventModelLag).toHaveBeenCalledWith('modelVersion', VERSION_IDS);
+  });
+
   it('moves DonationGoal.userId in the same transaction, on both target spellings', async () => {
     await transferModelOwnership({
       modelIds: MODEL_IDS,
@@ -381,6 +412,61 @@ describe('transferModelOwnership moves the PaidAccess owner', () => {
       // and every other assertion here still passes.
       expectScopedToTransfer(statement);
     }
+  });
+
+  it('records the target as an owner of the moved models, in the same transaction', async () => {
+    await transferModelOwnership({
+      modelIds: MODEL_IDS,
+      targetUserId: TARGET_USER_ID,
+      modUserId: MOD_USER_ID,
+    });
+
+    // The transaction's raw statements run in order against Postgres, with the ORM move between them.
+    const ops = transactionOps as { __raw?: RawCall; __op?: string }[];
+    const rows = await recordedOwnership(
+      MODEL_IDS.map((id) => [id, SOURCE_USER_ID]),
+      ops.flatMap((op) =>
+        op?.__raw?.sql.includes('"ModelOwnership"')
+          ? [op.__raw]
+          : op?.__op === 'model'
+          ? [
+              (db) =>
+                db.query(`UPDATE "Model" SET "userId" = $1 WHERE id = ANY($2)`, [
+                  TARGET_USER_ID,
+                  MODEL_IDS,
+                ]),
+            ]
+          : []
+      )
+    );
+    expect(rows, 'the previous and the new owner are both on record').toEqual([
+      ...MODEL_IDS.map((modelId) => ({
+        modelId,
+        userId: SOURCE_USER_ID,
+        reason: 'baseline',
+        actorId: null,
+      })),
+      ...MODEL_IDS.map((modelId) => ({
+        modelId,
+        userId: TARGET_USER_ID,
+        reason: 'transfer',
+        actorId: MOD_USER_ID,
+      })),
+    ]);
+  });
+
+  it('records the outgoing owner first, before the move, in the same transaction', async () => {
+    await transferModelOwnership({
+      modelIds: MODEL_IDS,
+      targetUserId: TARGET_USER_ID,
+      modUserId: MOD_USER_ID,
+    });
+
+    const ops = transactionOps as { __raw?: RawCall; __op?: string }[];
+    const baseline = ops.findIndex((op) => op?.__raw?.sql.includes("'baseline'"));
+    const move = ops.findIndex((op) => op?.__op === 'model');
+    expect(baseline, 'no baseline for the outgoing owner in the transfer transaction').toBe(0);
+    expect(move).toBeGreaterThan(baseline);
   });
 
   it('does not fail a COMMITTED transfer when an invalidation throws', async () => {
@@ -430,5 +516,51 @@ describe('transferModelOwnership moves the PaidAccess owner', () => {
     );
     expect(result.postsUpdated).toBe(1000 + postsPos);
     expect(result.imagesUpdated).toBe(1000 + imagesPos);
+  });
+});
+
+/**
+ * The same transaction's Model row also carries `isOfficial`. It is here rather than in its own file
+ * because the scaffold above is what makes `transferModelOwnership` callable at all.
+ *
+ * `isOfficial` gates the official-models cache and is the signal resource attribution is meant to key
+ * on. Nothing but `model.setOfficial` used to write it, so 14 official releases shipped unflagged
+ * between 2026-07-27 and 2026-09-28 with nothing on the model page to show it. A revert drops the
+ * field from the update args, which the first assertion names.
+ */
+describe('transferModelOwnership marks a model official on arrival', () => {
+  const OFFICIAL_USER_ID = constants.system.officialUserId;
+
+  const modelUpdateArgs = () =>
+    (transactionOps as { __op?: string; args?: { data?: Record<string, unknown> } }[]).find(
+      (op) => op?.__op === 'model'
+    )?.args;
+
+  it('sets isOfficial when the target is the official account', async () => {
+    dbMock.dbWrite.user.findFirst.mockResolvedValue({ id: OFFICIAL_USER_ID });
+
+    await transferModelOwnership({
+      modelIds: MODEL_IDS,
+      targetUserId: OFFICIAL_USER_ID,
+      modUserId: MOD_USER_ID,
+    });
+
+    const args = modelUpdateArgs();
+    expect(args, 'no Model update in the transfer transaction').toBeDefined();
+    expect(args?.data).toMatchObject({ userId: OFFICIAL_USER_ID, isOfficial: true });
+  });
+
+  // Not merely "isOfficial !== true": the flag is also set on partner-hosted models that never
+  // belonged to this account, so writing `false` here would revoke a claim this code never granted.
+  it('leaves isOfficial untouched when the target is anyone else', async () => {
+    await transferModelOwnership({
+      modelIds: MODEL_IDS,
+      targetUserId: TARGET_USER_ID,
+      modUserId: MOD_USER_ID,
+    });
+
+    const args = modelUpdateArgs();
+    expect(args?.data).toEqual({ userId: TARGET_USER_ID });
+    expect(args?.data).not.toHaveProperty('isOfficial');
   });
 });

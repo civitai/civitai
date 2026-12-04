@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MISSING_MEDIA_PUBLISH_MESSAGE } from '@civitai/shared';
 import type * as S3Utils from '~/utils/s3-utils';
 
@@ -37,18 +38,51 @@ vi.mock('~/server/search-index', async (importOriginal) => ({
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { resolveArticleImageScan } from '~/server/services/article.service';
+
+vi.setConfig({ hookTimeout: 60_000 });
+
+// The resolving UPDATE runs on PGlite.
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 const IMAGE_KEY = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const ARTICLE_ID = 77;
 const IMAGE_ID = 4242;
 
 const run = () =>
-  resolveArticleImageScan({ articleId: ARTICLE_ID, imageId: IMAGE_ID, nsfwLevel: 1, userId: 7 });
+  resolveArticleImageScan({
+    csamReview: true,
+    articleId: ARTICLE_ID,
+    imageId: IMAGE_ID,
+    nsfwLevel: 1,
+    userId: 7,
+  });
 
 const ownMocks = [headObject, getImageUploadBackend, queueUpdate];
 
-beforeEach(() => {
+/** The image's ingestion after the case: `Scanned` once the override published it. */
+const ingestion = async () =>
+  (
+    await holder.db.query<{ ingestion: string }>(
+      `SELECT ingestion FROM "Image" WHERE id = ${IMAGE_ID}`
+    )
+  ).rows[0]?.ingestion;
+
+beforeAll(async () => {
+  holder.db = new PGlite();
+  await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
+  await holder.db.exec(`INSERT INTO "User" (id) VALUES (99)`);
+});
+
+beforeEach(async () => {
+  await holder.db.exec(`DELETE FROM "Image";
+    INSERT INTO "Image" (id, url, ingestion, "userId") VALUES (${IMAGE_ID}, 'img', 'Error', 99);`);
   // clear globally (the canonical dbMock/loggingMock defaults installed by setup.ts must survive),
   // reset only this file's own mocks — see the sibling suite for why `resetAllMocks` is wrong here.
   vi.clearAllMocks();
@@ -69,6 +103,7 @@ beforeEach(() => {
     userId: 99,
     metadata: {},
     url: IMAGE_KEY,
+    user: { bannedAt: null, deletedAt: null },
   } as never);
 
   // The article-level recompute that runs AFTER a successful override. `$transaction` in the db
@@ -95,7 +130,7 @@ describe('resolveArticleImageScan — the missing-media guard reaches this calle
     await expect(run()).rejects.toThrow(MISSING_MEDIA_PUBLISH_MESSAGE);
 
     // The image write is the harm this guard exists to prevent.
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect(await ingestion()).toBe('Error');
   });
 
   it('surfaces it as a BAD_REQUEST, so the article UI shows the message not a 500', async () => {
@@ -134,8 +169,10 @@ describe('resolveArticleImageScan — the missing-media guard reaches this calle
 
     await expect(run()).resolves.toBeUndefined();
 
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
-    expect(queueUpdate).toHaveBeenCalledWith([{ id: ARTICLE_ID, action: expect.anything() }]);
+    expect(await ingestion()).toBe('Scanned');
+    expect(queueUpdate).toHaveBeenCalledWith([{ id: ARTICLE_ID, action: expect.anything() }], {
+      reason: 'image-scan',
+    });
   });
 
   it('never consults the bucket for a url that is not a key', async () => {
@@ -148,6 +185,7 @@ describe('resolveArticleImageScan — the missing-media guard reaches this calle
       userId: 99,
       metadata: {},
       url: 'https://cdn.discordapp.com/avatars/123/abc.png',
+      user: { bannedAt: null, deletedAt: null },
     } as never);
     // Armed ABSENT: if the probe ran, the override would be refused.
     headObject.mockResolvedValue({ status: 'absent' });
@@ -155,6 +193,6 @@ describe('resolveArticleImageScan — the missing-media guard reaches this calle
     await expect(run()).resolves.toBeUndefined();
 
     expect(headObject).not.toHaveBeenCalled();
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect(await ingestion()).toBe('Scanned');
   });
 });

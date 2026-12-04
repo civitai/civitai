@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useDisclosure } from '@mantine/hooks';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import {
   Text,
   Stack,
@@ -31,7 +31,6 @@ import {
   IconEdit,
   IconRefresh,
   IconCheck,
-  IconClipboard,
   IconCalendar,
   IconKey,
   IconHash,
@@ -43,19 +42,24 @@ import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import {
+  COPY_BODY_PADDING_RIGHT,
+  CopyAffordance,
+} from '~/components/CopyAffordance/CopyAffordance';
+import {
+  hasScope,
+  toggleGridScope,
   TokenScope,
-  TokenScopePresets,
-  tokenScopePresetLabels,
   tokenScopeGrid,
+  tokenScopePresetLabels,
+  TokenScopePresets,
 } from '~/shared/constants/token-scope.constants';
-import { Flags } from '~/shared/utils/flags';
 import classes from './OAuthAppsCard.module.css';
 
 const presetOptions = (
   Object.keys(tokenScopePresetLabels) as (keyof typeof TokenScopePresets)[]
 ).map((key) => ({ value: key, label: tokenScopePresetLabels[key] }));
 
-function getPresetKey(tokenScope: number): string | null {
+function getPresetKey(tokenScope: bigint): string | null {
   for (const [key, value] of Object.entries(TokenScopePresets)) {
     if (tokenScope === value) return key;
   }
@@ -66,8 +70,8 @@ function ScopeSelector({
   tokenScope,
   onChange,
 }: {
-  tokenScope: number;
-  onChange: (scope: number) => void;
+  tokenScope: bigint;
+  onChange: (scope: bigint) => void;
 }) {
   const preset = getPresetKey(tokenScope);
 
@@ -77,8 +81,8 @@ function ScopeSelector({
     if (newScope != null) onChange(newScope);
   };
 
-  const handleToggleFlag = (flag: number) => {
-    onChange(Flags.toggleFlag(tokenScope, flag));
+  const handleToggleFlag = (flag: bigint) => {
+    onChange(toggleGridScope(tokenScope, flag));
   };
 
   return (
@@ -113,7 +117,7 @@ function ScopeSelector({
                 <Table.Td style={{ textAlign: 'center' }}>
                   {'read' in row && row.read ? (
                     <Checkbox
-                      checked={Flags.hasFlag(tokenScope, row.read)}
+                      checked={hasScope(tokenScope, row.read)}
                       onChange={() => handleToggleFlag(row.read)}
                       styles={{ input: { cursor: 'pointer' } }}
                     />
@@ -126,7 +130,7 @@ function ScopeSelector({
                 <Table.Td style={{ textAlign: 'center' }}>
                   {'write' in row && row.write ? (
                     <Checkbox
-                      checked={Flags.hasFlag(tokenScope, row.write)}
+                      checked={hasScope(tokenScope, row.write)}
                       onChange={() => handleToggleFlag(row.write)}
                       styles={{ input: { cursor: 'pointer' } }}
                     />
@@ -139,7 +143,7 @@ function ScopeSelector({
                 <Table.Td style={{ textAlign: 'center' }}>
                   {'delete' in row && row.delete ? (
                     <Checkbox
-                      checked={Flags.hasFlag(tokenScope, row.delete)}
+                      checked={hasScope(tokenScope, row.delete)}
                       onChange={() => handleToggleFlag(row.delete)}
                       styles={{ input: { cursor: 'pointer' } }}
                     />
@@ -158,7 +162,15 @@ function ScopeSelector({
   );
 }
 
-function SecretDisplay({
+/**
+ * The post-registration panel. Props-only — no hooks, no tRPC.
+ *
+ * EXPORTED FOR `src/components/CopyAffordance/CopyAffordance.geometry.test.tsx`, which
+ * measures that its two credential bodies reserve the copy control's width. Nothing else
+ * imports it. The alternative was a fixture re-typing this JSX, which would have measured the
+ * fixture; the other two bodies in this family sit behind a tRPC mutation and are not mounted.
+ */
+export function SecretDisplay({
   clientId,
   clientSecret,
   onClose,
@@ -177,22 +189,33 @@ function SecretDisplay({
         <Text size="sm" fw={500} mb={4}>
           Client ID
         </Text>
-        <CopyButton value={clientId}>
-          {({ copied, copy }) => (
-            <Box pos="relative" onClick={copy} style={{ cursor: 'pointer' }}>
-              <Code block color={copied ? 'green' : undefined}>
-                {copied ? 'Copied' : clientId}
-              </Code>
-              <LegacyActionIcon
-                className="absolute right-2 top-1/2 -translate-y-1/2"
-                variant="transparent"
-                color="gray"
-              >
-                {copied ? <IconCheck /> : <IconClipboard />}
-              </LegacyActionIcon>
-            </Box>
+        {/* Three hand-rolled copies of `CopyAffordance`'s shell lived in this file — this
+            one, the client secret below, and the rotated secret at the bottom — and all
+            three rendered an `ActionIcon` with no `aria-label` and no text. Two of them
+            copy a credential. See `CopyAffordance`'s header for why the fix is the
+            component's required `label` rather than three hand-written attributes. */}
+        <CopyAffordance value={clientId} label="Copy the client ID">
+          {({ copied }) => (
+            // `paddingRight` on all three bodies in this file: the control is a SIBLING of the
+            // body, not inside it — `CopyAffordance` renders
+            // `<Box pos="relative">{children}<LegacyActionIcon …/></Box>`, so the control is
+            // positioned against that wrapper and merely OVERLAPS the body. It could not be
+            // inside it: `Code` computes `overflow: auto`, so a control genuinely inside would
+            // scroll away with the text. The overlap is why the body reserves the control's
+            // width. Measured without it, the value's last characters sat 26px under the
+            // clipboard icon at 390 and at
+            // 360. `src/components/CopyAffordance/CopyAffordance.geometry.test.tsx` measures
+            // this one and the secret below; the rotated secret further down is the same
+            // spelling and is not separately mounted.
+            <Code
+              block
+              color={copied ? 'green' : undefined}
+              style={{ paddingRight: COPY_BODY_PADDING_RIGHT }}
+            >
+              {copied ? 'Copied' : clientId}
+            </Code>
           )}
-        </CopyButton>
+        </CopyAffordance>
       </Box>
       {isPublic ? (
         <Box>
@@ -226,22 +249,17 @@ function SecretDisplay({
             <Text size="sm" fw={500} mb={4}>
               Client Secret
             </Text>
-            <CopyButton value={clientSecret}>
-              {({ copied, copy }) => (
-                <Box pos="relative" onClick={copy} style={{ cursor: 'pointer' }}>
-                  <Code block color={copied ? 'green' : undefined}>
-                    {copied ? 'Copied' : clientSecret}
-                  </Code>
-                  <LegacyActionIcon
-                    className="absolute right-2 top-1/2 -translate-y-1/2"
-                    variant="transparent"
-                    color="gray"
-                  >
-                    {copied ? <IconCheck /> : <IconClipboard />}
-                  </LegacyActionIcon>
-                </Box>
+            <CopyAffordance value={clientSecret} label="Copy the client secret">
+              {({ copied }) => (
+                <Code
+                  block
+                  color={copied ? 'green' : undefined}
+                  style={{ paddingRight: COPY_BODY_PADDING_RIGHT }}
+                >
+                  {copied ? 'Copied' : clientSecret}
+                </Code>
               )}
-            </CopyButton>
+            </CopyAffordance>
           </Box>
           <Text size="xs" fw={500} c="red.5">
             Save the client secret now — you will not be able to see it again.
@@ -455,7 +473,7 @@ function RegisterAppModal({ opened, onClose }: { opened: boolean; onClose: () =>
       redirectUris: uris,
       allowedOrigins,
       isConfidential,
-      allowedScopes: tokenScope,
+      allowedScopes: Number(tokenScope),
     });
   };
 
@@ -562,7 +580,8 @@ function EditAppModal({
   const [description, setDescription] = useState(client.description ?? '');
   const [redirectUrisText, setRedirectUrisText] = useState(client.redirectUris.join('\n'));
   const [allowedOriginsText, setAllowedOriginsText] = useState(client.allowedOrigins.join('\n'));
-  const [tokenScope, setTokenScope] = useState(client.allowedScopes);
+  // The client's scope arrives from tRPC as a number; held as a bigint for the bitwise edits.
+  const [tokenScope, setTokenScope] = useState(BigInt(client.allowedScopes));
   const [uriError, setUriError] = useState<string | null>(null);
   const [originError, setOriginError] = useState<string | null>(null);
 
@@ -617,7 +636,8 @@ function EditAppModal({
       description: description.trim(),
       redirectUris: uris,
       allowedOrigins: originsParsed.value,
-      allowedScopes: tokenScope,
+      // Opt-in bits above `Full` aren't editable here.
+      allowedScopes: Number(tokenScope & TokenScope.Full),
     });
   };
 
@@ -725,9 +745,9 @@ export function OAuthAppsCard({ flat }: { flat?: boolean } = {}) {
   });
 
   const handleDelete = (id: string, name: string) => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete OAuth Application',
-      children: (
+      message: (
         <Stack gap="xs">
           <Text size="sm">
             Are you sure you want to delete <strong>{name}</strong>?
@@ -735,9 +755,12 @@ export function OAuthAppsCard({ flat }: { flat?: boolean } = {}) {
           <Text size="sm" c="red">
             This will revoke all tokens and disconnect all users.
           </Text>
+          <Text size="sm">
+            Any store items other creators listed through this app will also be removed from the
+            store. To list them again they would need to be republished and reviewed.
+          </Text>
         </Stack>
       ),
-      centered: true,
       labels: { confirm: 'Delete Application', cancel: 'Cancel' },
       confirmProps: { color: 'red' },
       onConfirm: () => deleteMutation.mutate({ id }),
@@ -745,9 +768,9 @@ export function OAuthAppsCard({ flat }: { flat?: boolean } = {}) {
   };
 
   const handleRotateSecret = (id: string, name: string) => {
-    openConfirmModal({
+    openConfirm({
       title: 'Rotate Client Secret',
-      children: (
+      message: (
         <Stack gap="xs">
           <Text size="sm">
             Generate a new client secret for <strong>{name}</strong>?
@@ -758,7 +781,6 @@ export function OAuthAppsCard({ flat }: { flat?: boolean } = {}) {
           </Text>
         </Stack>
       ),
-      centered: true,
       labels: { confirm: 'Rotate Secret', cancel: 'Cancel' },
       confirmProps: { color: 'orange' },
       onConfirm: () => rotateMutation.mutate({ id }),
@@ -951,22 +973,17 @@ export function OAuthAppsCard({ flat }: { flat?: boolean } = {}) {
       >
         {rotatedSecret && (
           <Stack>
-            <CopyButton value={rotatedSecret}>
-              {({ copied, copy }) => (
-                <Box pos="relative" onClick={copy} style={{ cursor: 'pointer' }}>
-                  <Code block color={copied ? 'green' : undefined}>
-                    {copied ? 'Copied' : rotatedSecret}
-                  </Code>
-                  <LegacyActionIcon
-                    className="absolute right-2 top-1/2 -translate-y-1/2"
-                    variant="transparent"
-                    color="gray"
-                  >
-                    {copied ? <IconCheck /> : <IconClipboard />}
-                  </LegacyActionIcon>
-                </Box>
+            <CopyAffordance value={rotatedSecret} label="Copy the new client secret">
+              {({ copied }) => (
+                <Code
+                  block
+                  color={copied ? 'green' : undefined}
+                  style={{ paddingRight: COPY_BODY_PADDING_RIGHT }}
+                >
+                  {copied ? 'Copied' : rotatedSecret}
+                </Code>
               )}
-            </CopyButton>
+            </CopyAffordance>
             <Text size="xs" c="red.5" fw={500}>
               Save the new client secret now — you will not be able to see it again.
             </Text>

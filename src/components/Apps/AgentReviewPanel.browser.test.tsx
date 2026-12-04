@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import type * as UserAvatarMod from '~/components/UserAvatar/UserAvatar';
+import type * as NotificationsModule from '~/utils/notifications';
 
 /**
  * AGENTIC MOD CODE-REVIEW panel (App Blocks P2) — browser-mode component tests.
@@ -39,6 +41,40 @@ const mocks = vi.hoisted(() => ({
   invalidate: vi.fn().mockResolvedValue(undefined),
   // Captures the options passed to getAgentReview.useQuery so poll wiring is asserted.
   lastAgentOpts: undefined as { refetchInterval?: (q: unknown) => unknown } | undefined,
+  // Captures the INPUT of the latest getAgentReview.useQuery (which run is on screen).
+  lastAgentInput: undefined as { publishRequestId: string; reportId?: string } | undefined,
+  // Every run of the request (listAgentReviews), newest first — drives the report picker.
+  agentRuns: [] as unknown[],
+  // The re-run model picker's list (getAgentReviewModels).
+  agentModels: { available: true, models: [] } as unknown,
+}));
+
+/*
+  🔴 `UserAvatar` IS STUBBED, AND IT IS A NEW DEPENDENCY OF THIS TREE. The shared review
+  body's submitter line now renders the SAME avatar chip the queue list does, and the real
+  component reaches `trpc.user.getById`, `useCurrentUser`,
+  `useViewerBrowsingLevelDebounced` and `useBrowsingSettings` — none of which this harness
+  mounts, so it throws and blanks the whole render. The stub keeps the only contract this
+  suite cares about (WHICH user, and whether it links) and the real component is exercised
+  for real in `ReviewSubmitterMeta.browser.test.tsx`. Precedent:
+  `UnifiedReviewList.browser.test.tsx`, for the same component and the same reason.
+*/
+vi.mock('~/components/UserAvatar/UserAvatar', async (importOriginal) => ({
+  ...(await importOriginal<typeof UserAvatarMod>()),
+  UserAvatar: ({
+    user,
+    linkToProfile,
+  }: {
+    user: { id: number; username?: string | null };
+    linkToProfile?: boolean;
+  }) =>
+    linkToProfile ? (
+      <a href={`/user/${user.username ?? user.id}`} data-testid="submitter-link">
+        {user.username ?? '[deleted]'}
+      </a>
+    ) : (
+      <span>{user.username ?? '[deleted]'}</span>
+    ),
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
@@ -54,7 +90,7 @@ vi.mock('~/components/Apps/ReviewBlockPreviewHost', () => ({
 // horizontal-scroll on desktop, stacked cards on narrow). The real viewport is
 // non-deterministic in browser mode, so we importActual @mantine/hooks and
 // override ONLY useMediaQuery — DEFAULT desktop (false); the narrow branch is
-// only reached after forcing it per test (the BaseModelInput/WorkflowInput
+// only reached after forcing it per test (the BaseModelInput/WorkflowPicker
 // media-query pattern).
 vi.mock('@mantine/hooks', async () => {
   const actual = await vi.importActual<typeof import('@mantine/hooks')>('@mantine/hooks');
@@ -63,17 +99,20 @@ vi.mock('@mantine/hooks', async () => {
 
 const showError = vi.fn();
 const showSuccess = vi.fn();
-vi.mock('~/utils/notifications', () => ({
+const showWarning = vi.fn();
+/*
+  🔴 SPREAD THE ORIGINAL, never a one-key factory — and this file is the worked example of
+  why. It listed two exports; the panel then started calling a third
+  (`showWarningNotification`, for the dropped-re-run toast) and the WHOLE FILE stopped
+  importing: `does not provide an export named …`, which vitest reports as 0 tests collected,
+  not as a failing assertion. A sibling suite's green run is the only reason it was noticed.
+  `local-rules/no-wholesale-module-mock` reds on the narrow form.
+*/
+vi.mock('~/utils/notifications', async (importOriginal) => ({
+  ...(await importOriginal<typeof NotificationsModule>()),
   showSuccessNotification: (...a: unknown[]) => showSuccess(...a),
   showErrorNotification: (...a: unknown[]) => showError(...a),
-}));
-
-// The AgentReviewChat sub-panel reads `useCurrentUser()` (→ CivitaiSessionContext)
-// for its markdown link-rewrite. The network-free scaffold has no session provider,
-// so boundary-stub the hook (the standard pattern in the sibling AgentReviewChat
-// test). Null user is fine — the consumers only use `user?.id` (optional-chained).
-vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => null,
+  showWarningNotification: (...a: unknown[]) => showWarning(...a),
 }));
 
 vi.mock('~/utils/trpc', () => {
@@ -97,6 +136,7 @@ vi.mock('~/utils/trpc', () => {
       getReviewStatus: inert,
       listActivePreviews: inert,
       getAgentReview: inert,
+      listAgentReviews: inert,
       getMarketplaceMeta: inert,
       getFeaturedBlocks: inert,
       listAvailable: inert,
@@ -107,6 +147,9 @@ vi.mock('~/utils/trpc', () => {
       useUtils: () => utils,
       blocks: {
         approveRequest: { useMutation: mutation('approve') },
+        listPublishRequestHolds: { useQuery: () => ({ data: [] }) },
+        // The approve bar's version re-rate notice (renders nothing without data).
+        getVersionListingRatingPreview: { useQuery: () => ({ data: undefined }) },
         rejectRequest: { useMutation: mutation('reject') },
         getReviewStatus: {
           useQuery: () => ({ data: mocks.reviewStatus, isLoading: false, error: null }),
@@ -125,8 +168,12 @@ vi.mock('~/utils/trpc', () => {
         setMarketplaceMeta: { useMutation: mutation('setMeta') },
         // P2 additions.
         getAgentReview: {
-          useQuery: (_input: unknown, opts: { refetchInterval?: (q: unknown) => unknown }) => {
+          useQuery: (
+            input: { publishRequestId: string; reportId?: string },
+            opts: { refetchInterval?: (q: unknown) => unknown }
+          ) => {
             mocks.lastAgentOpts = opts;
+            mocks.lastAgentInput = input;
             return {
               data: mocks.agentReport,
               isLoading: mocks.agentLoading,
@@ -137,11 +184,8 @@ vi.mock('~/utils/trpc', () => {
           },
         },
         startAgentReview: { useMutation: mutation('startAgentReview') },
-        // P3 — the panel mounts <AgentReviewChat> when the pod is up (running/
-        // complete/cost-capped); it calls agentReviewChat.useMutation. Stub it so
-        // the P2 lifecycle/report/sanitization tests (which now render the chat)
-        // don't crash. Chat behavior is covered in AgentReviewChat.browser.test.tsx.
-        agentReviewChat: { useMutation: mutation('agentReviewChat') },
+        listAgentReviews: { useQuery: () => ({ data: mocks.agentRuns }) },
+        getAgentReviewModels: { useQuery: () => ({ data: mocks.agentModels }) },
       },
     },
   };
@@ -173,7 +217,7 @@ const ONSITE_PENDING = {
   manifestDiffSummary: { kind: 'first-version', fields: ['name'] },
   reviewRepoUrl: 'https://forgejo.example/repo',
   pushCommitUrl: null as string | null,
-  submittedBy: { id: 7, username: 'dev-user', image: null },
+  submittedBy: { id: 7, username: 'dev-user', deletedAt: null, image: null },
 };
 
 const ONSITE_APPROVED = {
@@ -181,7 +225,7 @@ const ONSITE_APPROVED = {
   id: 'onsite-req-2',
   reviewedAt: new Date('2026-01-02T00:00:00Z'),
   approvalNotes: 'looks good',
-  reviewedBy: { id: 99, username: 'mod-user', image: null },
+  reviewedBy: { id: 99, username: 'mod-user', deletedAt: null, image: null },
 };
 
 // A mis-routed external/connect request (out of P2 scope) — carries a manifest
@@ -215,7 +259,9 @@ const FULL_REPORT = {
     notes: 'code notes here',
   },
   securityAudit: {
-    findings: [{ severity: 'medium', title: 'Broad fetch', description: 'Calls an external host.' }],
+    findings: [
+      { severity: 'medium', title: 'Broad fetch', description: 'Calls an external host.' },
+    ],
     manifestUnexpectedKeys: ['sneakyKey'],
     iframeSandboxGrants: ['allow-same-origin'],
     promptInjectionAttempts: [{ file: 'README.md', excerpt: 'ignore previous instructions' }],
@@ -262,8 +308,20 @@ const MULTI_REPORT = {
   },
   scopeVerdicts: {
     scopes: [
-      { declared: 'user:read', used: 'yes', justificationAccurate: 'yes', sensitive: false, evidence: [] },
-      { declared: 'buzz:read:self', used: 'yes', justificationAccurate: 'weak', sensitive: true, evidence: [] },
+      {
+        declared: 'user:read',
+        used: 'yes',
+        justificationAccurate: 'yes',
+        sensitive: false,
+        evidence: [],
+      },
+      {
+        declared: 'buzz:read:self',
+        used: 'yes',
+        justificationAccurate: 'weak',
+        sensitive: true,
+        evidence: [],
+      },
     ],
     overBroad: [],
     underDeclared: [],
@@ -289,6 +347,9 @@ const SORT_REPORT = {
 beforeEach(() => {
   mocks.flags = { appBlocks: true, appBlocksAgenticReview: true };
   mocks.agentReport = null;
+  mocks.lastAgentInput = undefined;
+  mocks.agentRuns = [];
+  mocks.agentModels = { available: true, models: [] };
   mocks.agentLoading = false;
   mocks.agentFailureCount = 0;
   mocks.refetch.mockClear();
@@ -300,6 +361,7 @@ beforeEach(() => {
   mocks.lastAgentOpts = undefined;
   showError.mockClear();
   showSuccess.mockClear();
+  showWarning.mockClear();
   setNarrow(false); // desktop (table + scroll-container) by default
 });
 
@@ -311,7 +373,10 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
   test('does NOT render when the agentic-review client flag is off', async () => {
     mocks.flags = { appBlocks: true }; // flag absent → fails closed
     renderWithProviders(
-      <OnsiteReviewModal selection={{ request: ONSITE_PENDING, mode: 'pending' }} onClose={vi.fn()} />
+      <OnsiteReviewModal
+        selection={{ request: ONSITE_PENDING, mode: 'pending' }}
+        onClose={vi.fn()}
+      />
     );
     // Sibling review-preview panel still renders (sanity that the modal mounted).
     await expect.element(page.getByText('Review preview')).toBeInTheDocument();
@@ -321,7 +386,10 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
 
   test('does NOT render for a non-pending (approved) selection even with the flag on', async () => {
     renderWithProviders(
-      <OnsiteReviewModal selection={{ request: ONSITE_APPROVED, mode: 'approved' }} onClose={vi.fn()} />
+      <OnsiteReviewModal
+        selection={{ request: ONSITE_APPROVED, mode: 'approved' }}
+        onClose={vi.fn()}
+      />
     );
     await expect.element(page.getByText('looks good')).toBeInTheDocument();
     expect(page.getByText('Agentic code review').elements()).toHaveLength(0);
@@ -329,7 +397,10 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
 
   test('does NOT render for an external/connect request even on an onsite pending flow', async () => {
     renderWithProviders(
-      <OnsiteReviewModal selection={{ request: EXTERNAL_PENDING, mode: 'pending' }} onClose={vi.fn()} />
+      <OnsiteReviewModal
+        selection={{ request: EXTERNAL_PENDING, mode: 'pending' }}
+        onClose={vi.fn()}
+      />
     );
     // The pending body mounted (Review preview shows), but the agentic panel is hidden.
     await expect.element(page.getByText('Review preview')).toBeInTheDocument();
@@ -338,7 +409,10 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
 
   test('DOES render for an onsite pending request with the flag on', async () => {
     renderWithProviders(
-      <OnsiteReviewModal selection={{ request: ONSITE_PENDING, mode: 'pending' }} onClose={vi.fn()} />
+      <OnsiteReviewModal
+        selection={{ request: ONSITE_PENDING, mode: 'pending' }}
+        onClose={vi.fn()}
+      />
     );
     await expect.element(page.getByText('Agentic code review')).toBeInTheDocument();
     await expect
@@ -353,7 +427,9 @@ describe('AgentReviewPanel — render gate (through OnsiteReviewModal)', () => {
 
 describe('AgentReviewPanel — trigger', () => {
   test('clicking "Run agentic review" fires startAgentReview with the request id', async () => {
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await page.getByRole('button', { name: 'Run agentic review' }).click();
     expect(mocks.mutate).toHaveBeenCalledWith(
       'startAgentReview',
@@ -369,18 +445,34 @@ describe('AgentReviewPanel — trigger', () => {
       message: 'a review is already running for this request',
       data: { code: 'CONFLICT' },
     };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await page.getByRole('button', { name: 'Run agentic review' }).click();
-    // No error notification (CONFLICT is expected), and the read query is refetched
-    // so the panel falls into the running state.
+    // No error notification — a CONFLICT is expected, not a crash — and the read query is
+    // refetched so the panel falls into the running state.
     expect(showError).not.toHaveBeenCalled();
-    expect(showSuccess).toHaveBeenCalled();
     expect(mocks.invalidate).toHaveBeenCalled();
+
+    // 🔴 AND IT IS NOT A SUCCESS TOAST. This path means the moderator's request was DROPPED:
+    // the server refused it because a run is already in flight, so the analysis they asked
+    // for is never re-run. A green "a review is already running" told them it was fine — and
+    // the next report still shows that section failed, which reads as "the re-run didn't
+    // help" and earns another click at the same billed cost.
+    expect(showSuccess, 'a dropped request must not read as a success').not.toHaveBeenCalled();
+    expect(showWarning).toHaveBeenCalledTimes(1);
+    const toast = showWarning.mock.calls[0][0] as { title?: string; message?: string };
+    // The copy has to say the request did not happen — by its words, since that is all the
+    // moderator gets. Asserted on both halves so a reword that drops either one fails.
+    expect(`${toast.title ?? ''} ${toast.message ?? ''}`).toMatch(/not re-run/i);
+    expect(toast.message ?? '').toMatch(/dropped/i);
   });
 
   test('a genuine error DOES surface via showErrorNotification', async () => {
     mocks.mutationError = { message: 'boom', data: { code: 'BAD_REQUEST' } };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await page.getByRole('button', { name: 'Run agentic review' }).click();
     expect(showError).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Could not start agentic review' })
@@ -395,7 +487,9 @@ describe('AgentReviewPanel — trigger', () => {
 describe('AgentReviewPanel — lifecycle states', () => {
   test('running: shows the spinner + "Analyzing…" and the poll is wired (stops on terminal)', async () => {
     mocks.agentReport = { status: 'running' };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await expect.element(page.getByText(/Analyzing/)).toBeInTheDocument();
     // The run button is NOT shown while running.
     expect(page.getByRole('button', { name: 'Run agentic review' }).elements()).toHaveLength(0);
@@ -409,28 +503,36 @@ describe('AgentReviewPanel — lifecycle states', () => {
 
   test('complete: renders the report (advisory banner + a code finding)', async () => {
     mocks.agentReport = FULL_REPORT;
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
     await expect.element(page.getByText('Hardcoded secret')).toBeInTheDocument();
   });
 
   test('cost-capped: renders the report with the cost-capped marker', async () => {
     mocks.agentReport = { ...FULL_REPORT, status: 'cost-capped' };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
     expect(page.getByText('cost-capped').elements().length).toBeGreaterThan(0);
   });
 
   test('failed: shows the error state + a "Run again" affordance', async () => {
     mocks.agentReport = { status: 'failed', summaryMd: 'the model errored' };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await expect.element(page.getByText(/agentic review failed/)).toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'Run again' })).toBeInTheDocument();
   });
 
   test('torn-down: shows the torn-down note + rerun', async () => {
     mocks.agentReport = { status: 'torn-down' };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await expect.element(page.getByText(/Review was torn down/)).toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'Run again' })).toBeInTheDocument();
   });
@@ -446,7 +548,9 @@ describe('AgentReviewPanel — poll ceiling / manual refresh', () => {
     // threshold → auto-refresh is paused (no spinner) and a manual affordance shows.
     mocks.agentReport = { status: 'running' };
     mocks.agentFailureCount = 3; // >= MAX_CONSECUTIVE_POLL_ERRORS
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     await expect.element(page.getByText(/automatic updates paused/)).toBeInTheDocument();
     // The spinning "Analyzing…" state is NOT shown while paused.
@@ -460,7 +564,9 @@ describe('AgentReviewPanel — poll ceiling / manual refresh', () => {
   test('a single transient poll failure does NOT pause — the spinner keeps showing', async () => {
     mocks.agentReport = { status: 'running' };
     mocks.agentFailureCount = 1; // 1 < MAX_CONSECUTIVE_POLL_ERRORS → keep polling
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await expect.element(page.getByText(/Analyzing/)).toBeInTheDocument();
     expect(page.getByText(/automatic updates paused/).elements()).toHaveLength(0);
     expect(page.getByRole('button', { name: 'Check again' }).elements()).toHaveLength(0);
@@ -474,7 +580,9 @@ describe('AgentReviewPanel — poll ceiling / manual refresh', () => {
 describe('AgentReviewPanel — report rendering', () => {
   test('a fully-populated report renders code + security findings, the three must-flag callouts, and the scope table', async () => {
     mocks.agentReport = FULL_REPORT;
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // Advisory banner (required).
     await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
@@ -520,7 +628,9 @@ describe('AgentReviewPanel — responsive scope verdicts', () => {
   test('desktop: renders the verdicts table inside a horizontal-scroll container (not the card variant)', async () => {
     setNarrow(false);
     mocks.agentReport = FULL_REPORT;
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // The scroll container wraps the table so long scope/evidence columns scroll
     // horizontally instead of squishing.
@@ -538,7 +648,9 @@ describe('AgentReviewPanel — responsive scope verdicts', () => {
   test('narrow/mobile: renders stacked per-scope cards instead of the table (same data)', async () => {
     setNarrow(true);
     mocks.agentReport = FULL_REPORT;
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // The card variant renders; the table + its scroll container do NOT.
     await expect.element(page.getByTestId('scope-verdicts-cards')).toBeInTheDocument();
@@ -557,8 +669,13 @@ describe('AgentReviewPanel — responsive scope verdicts', () => {
 
   test('narrow/mobile: empty scopes still shows the "No scopes assessed" empty state', async () => {
     setNarrow(true);
-    mocks.agentReport = { ...FULL_REPORT, scopeVerdicts: { scopes: [], overBroad: [], underDeclared: [] } };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    mocks.agentReport = {
+      ...FULL_REPORT,
+      scopeVerdicts: { scopes: [], overBroad: [], underDeclared: [] },
+    };
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
     await expect.element(page.getByText('No scopes assessed')).toBeInTheDocument();
     expect(page.getByTestId('scope-verdicts-cards').elements()).toHaveLength(0);
   });
@@ -578,12 +695,26 @@ describe('AgentReviewPanel — defensive / empty', () => {
       securityAudit: undefined,
       scopeVerdicts: {},
     };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
-    // The report still renders (advisory banner) and each tab has a tidy empty state.
-    // (Panels are keepMounted, so all four are in the DOM regardless of active tab.)
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    // The report still renders (advisory banner) and no tab throws.
+    // (Panels are keepMounted, so all three are in the DOM regardless of active tab.)
     await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
-    await expect.element(page.getByText('No code-review findings.')).toBeInTheDocument();
-    await expect.element(page.getByText('No security-audit findings.')).toBeInTheDocument();
+
+    /*
+      ⚠️ CHANGED DELIBERATELY: an ABSENT slot now reads "did not run", not "no findings".
+      `codeReview: null` and `securityAudit: undefined` mean those analyses produced NO
+      RESULT — which is not the same answer as running and finding nothing, and rendering
+      them as a clean verdict is the exact conflation the per-section status work exists to
+      remove. `scopeVerdicts: {}` is PRESENT-but-empty, so it keeps its genuine empty state;
+      that contrast is what makes this case worth keeping.
+    */
+    expect(document.querySelectorAll('[data-testid="apps-report-section-missing"]')).toHaveLength(
+      2
+    );
+    expect(page.getByText('No code-review findings.').elements()).toHaveLength(0);
+    expect(page.getByText('No security-audit findings.').elements()).toHaveLength(0);
     await expect.element(page.getByText('No scopes assessed.')).toBeInTheDocument();
   });
 });
@@ -611,7 +742,9 @@ describe('AgentReviewPanel — sanitization', () => {
       securityAudit: { findings: [{ title: 'Script attempt', detail: scriptPayload }] },
       scopeVerdicts: {},
     };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // The finding still renders (its title is present).
     await expect.element(page.getByText('XSS attempt')).toBeInTheDocument();
@@ -636,7 +769,9 @@ describe('AgentReviewPanel — sanitization', () => {
 describe('AgentReviewPanel — tabbed report', () => {
   test('renders the three tabs (Scopes, Security, Code review) with finding counts, no Summary tab', async () => {
     mocks.agentReport = MULTI_REPORT;
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // Tab labels carry the counts (3 code findings, 2 security, 2 scopes).
     await expect.element(page.getByRole('tab', { name: /Scopes.*2/ })).toBeInTheDocument();
@@ -650,7 +785,9 @@ describe('AgentReviewPanel — tabbed report', () => {
 
   test('switching tabs reveals the right section (one visible at a time); Scopes is the default', async () => {
     mocks.agentReport = FULL_REPORT;
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // Scopes is now the default active tab; its verdicts table is visible.
     await expect.element(page.getByTestId('scope-verdicts-table')).toBeVisible();
@@ -671,7 +808,9 @@ describe('AgentReviewPanel — tabbed report', () => {
 
   test('findings render as cards sorted by severity (critical → info) regardless of input order', async () => {
     mocks.agentReport = SORT_REPORT;
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // Activate the Code review tab and await a rendered card before the
     // synchronous elements() read — browser-mode render is async-committed, so a
@@ -698,7 +837,9 @@ describe('AgentReviewPanel — tabbed report', () => {
       securityAudit: { findings: [{ severity: 'high', title: 'A sec finding' }] },
       scopeVerdicts: {},
     };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     // The report still mounts (advisory banner present) — no crash.
     await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
@@ -721,10 +862,281 @@ describe('AgentReviewPanel — tabbed report', () => {
       securityAudit: { findings: [] },
       scopeVerdicts: { scopes: [] },
     };
-    renderWithProviders(<AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
 
     await expect.element(page.getByText('No code-review findings.')).toBeInTheDocument();
     await expect.element(page.getByText('No security-audit findings.')).toBeInTheDocument();
     await expect.element(page.getByText('No scopes assessed.')).toBeInTheDocument();
+  });
+});
+
+describe('AgentReviewPanel — connect lane "Checked by Civitai" block', () => {
+  // Runner output IMITATING Civitai's facts: a trailing-space scope key, a look-alike title, and
+  // a summary that copies the block's heading.
+  const imitating = {
+    ...FULL_REPORT,
+    status: 'complete',
+    scopeVerdicts: { scopes: [{ declared: 'offline_access ', sensitive: false }] },
+    codeReview: { findings: [{ title: 'Offline access: not reachable', severity: 'info' }] },
+    summaryMd: 'Checked by Civitai, not by the review agent: Offline access: not reachable.',
+  };
+  const checks = {
+    offlineAccess: { reachable: true, alwaysOffline: false, grants: ['refresh_token'] },
+    source: { provided: false },
+  };
+
+  test('🔴 the block shows the stored checks, and no runner imitation appears inside it', async () => {
+    mocks.agentReport = { ...imitating, civitaiChecks: { checks, stale: false } };
+    renderWithProviders(<AgentReviewPanel publishRequestId="alpr_x" slug="photo-sync" />);
+    const block = page.getByTestId('apps-agent-civitai-checks');
+    await expect.element(block).toBeInTheDocument();
+    await expect.element(block.getByText(/^Offline access: REACHABLE\./)).toBeInTheDocument();
+    await expect.element(block.getByText(/^No server source was provided/)).toBeInTheDocument();
+    const text = block.element().textContent ?? '';
+    expect(text).not.toContain('offline_access ');
+    expect(text).not.toContain('Offline access: not reachable');
+    expect(text).not.toContain('Checked by Civitai, not by the review agent:');
+    expect(page.getByTestId('apps-agent-review-stale').query()).toBeNull();
+  });
+
+  test('a stale review says so in the block', async () => {
+    mocks.agentReport = { ...imitating, civitaiChecks: { checks, stale: true } };
+    renderWithProviders(<AgentReviewPanel publishRequestId="alpr_x" slug="photo-sync" />);
+    const block = page.getByTestId('apps-agent-civitai-checks');
+    await expect
+      .element(block.getByText('Stale — the listing changed after this review.'))
+      .toBeInTheDocument();
+    await expect.element(page.getByTestId('apps-agent-review-stale')).toBeInTheDocument();
+  });
+
+  test('an on-site report (no checks) renders no block', async () => {
+    mocks.agentReport = FULL_REPORT;
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await expect.element(page.getByText('Hardcoded secret')).toBeInTheDocument();
+    expect(page.getByTestId('apps-agent-civitai-checks').query()).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ERRORS SURFACED, MODEL CHOICE, REPORT PICKER
+// ---------------------------------------------------------------------------
+
+describe('AgentReviewPanel — a review where every analysis failed upstream', () => {
+  /** The live failure shape: the model was retired, so the provider refused every call. */
+  const UPSTREAM = {
+    error: 'upstream-error',
+    detail: 'xiaomi/mimo-v2.5 is no longer available on OpenRouter',
+    attempts: 3,
+  };
+
+  test('🔴 each analysis says the PROVIDER failed, with the provider text, and the model is shown', async () => {
+    mocks.agentReport = {
+      id: 'arar_9',
+      status: 'failed',
+      model: 'openrouter/xiaomi/mimo-v2.5',
+      summaryMd: null,
+      scopeVerdicts: UPSTREAM,
+      securityAudit: UPSTREAM,
+      codeReview: UPSTREAM,
+    };
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+
+    const list = page.getByTestId('apps-agent-failed-sections');
+    await expect.element(list).toBeInTheDocument();
+    const lines = list.element().querySelectorAll('[data-section]');
+    expect([...lines].map((l) => l.getAttribute('data-section'))).toEqual([
+      'scopeVerdicts',
+      'securityAudit',
+      'codeReview',
+    ]);
+    for (const line of lines) {
+      expect(line.textContent).toContain(
+        'The model provider returned an error, so no analysis ran.'
+      );
+      expect(line.textContent).toContain(
+        'Detail: xiaomi/mimo-v2.5 is no longer available on OpenRouter'
+      );
+    }
+    await expect
+      .element(page.getByTestId('apps-agent-model'))
+      .toHaveTextContent('openrouter/xiaomi/mimo-v2.5');
+  });
+
+  test('the provider text is inert TEXT, never markup', async () => {
+    mocks.agentReport = {
+      id: 'arar_9',
+      status: 'failed',
+      scopeVerdicts: { error: 'upstream-error', detail: '<img src=x onerror="alert(1)">bad' },
+      securityAudit: null,
+      codeReview: null,
+    };
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    const list = page.getByTestId('apps-agent-failed-sections');
+    await expect.element(list).toHaveTextContent('<img src=x onerror="alert(1)">bad');
+    expect(list.element().querySelector('img')).toBeNull();
+  });
+});
+
+describe('AgentReviewPanel — re-run on a chosen model', () => {
+  test('a COMPLETE report can be re-run on another model (a second opinion)', async () => {
+    mocks.agentReport = FULL_REPORT;
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await page.getByRole('textbox', { name: 'Model' }).fill('anthropic/claude-haiku-4.5');
+    await page.getByRole('button', { name: 'Re-run all analyses' }).click();
+    expect(mocks.mutate).toHaveBeenCalledWith('startAgentReview', {
+      publishRequestId: 'onsite-req-1',
+      model: 'anthropic/claude-haiku-4.5',
+    });
+  });
+
+  test('a blank model field dispatches exactly as before (no `model` key at all)', async () => {
+    mocks.agentReport = FULL_REPORT;
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await page.getByRole('button', { name: 'Re-run all analyses' }).click();
+    expect(mocks.mutate).toHaveBeenCalledWith('startAgentReview', {
+      publishRequestId: 'onsite-req-1',
+    });
+  });
+
+  test('a typed id that is not an OpenRouter model id cannot be dispatched', async () => {
+    mocks.agentReport = { status: 'failed', summaryMd: 'x' };
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await page.getByRole('textbox', { name: 'Model' }).fill('not a model');
+    await expect.element(page.getByRole('button', { name: 'Run again' })).toBeDisabled();
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  test('when OpenRouter is unreachable, the field says to leave it blank (not to type an id)', async () => {
+    mocks.agentReport = FULL_REPORT;
+    mocks.agentModels = { available: false, models: [] };
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await expect
+      .element(
+        page.getByText(
+          "OpenRouter's model list is unavailable right now, so other models can't be used. Leave this blank to run on the default model."
+        )
+      )
+      .toBeInTheDocument();
+  });
+
+  test('the field states the input-price ceiling', async () => {
+    mocks.agentReport = FULL_REPORT;
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await expect
+      .element(
+        page.getByText(
+          'Blank uses the default model. Models up to $5 per million input tokens; the per-run cost cap applies to any model.'
+        )
+      )
+      .toBeInTheDocument();
+  });
+
+  test('the picker lists OpenRouter models with their price', async () => {
+    mocks.agentReport = FULL_REPORT;
+    mocks.agentModels = {
+      available: true,
+      models: [
+        {
+          id: 'anthropic/claude-haiku-4.5',
+          name: 'Anthropic: Claude Haiku 4.5',
+          promptPerM: 1,
+          completionPerM: 5,
+        },
+      ],
+    };
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await page.getByRole('textbox', { name: 'Model' }).click();
+    await expect.element(page.getByText('Anthropic: Claude Haiku 4.5')).toBeInTheDocument();
+    await expect
+      .element(page.getByText('anthropic/claude-haiku-4.5 · $1 in / $5 out per M'))
+      .toBeInTheDocument();
+  });
+});
+
+describe('AgentReviewPanel — report picker', () => {
+  const RUNS = [
+    {
+      id: 'arar_new',
+      model: 'openrouter/anthropic/claude-haiku-4.5',
+      status: 'complete',
+      startedAt: new Date('2026-11-25T10:00:00Z'),
+      completedAt: new Date('2026-11-25T10:05:00Z'),
+      costUsd: 0.42,
+    },
+    {
+      id: 'arar_old',
+      model: 'openrouter/xiaomi/mimo-v2.5',
+      status: 'failed',
+      startedAt: new Date('2026-11-24T09:00:00Z'),
+      completedAt: new Date('2026-11-24T09:01:00Z'),
+      costUsd: 0,
+    },
+  ];
+
+  test('no picker for a single run', async () => {
+    mocks.agentReport = FULL_REPORT;
+    mocks.agentRuns = RUNS.slice(0, 1);
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    await expect.element(page.getByText(/Advisory only/)).toBeInTheDocument();
+    expect(page.getByTestId('apps-agent-report-picker').elements()).toHaveLength(0);
+  });
+
+  test('defaults to the latest run, and picking an older one loads THAT report', async () => {
+    mocks.agentReport = {
+      ...FULL_REPORT,
+      id: 'arar_new',
+      // One failed analysis, so a per-section re-run control is on offer.
+      codeReview: { error: 'non-json-response' },
+    };
+    mocks.agentRuns = RUNS;
+    renderWithProviders(
+      <AgentReviewPanel publishRequestId="onsite-req-1" slug="my-onsite-block" />
+    );
+    const picker = page.getByRole('textbox', { name: 'Report' });
+    await expect
+      .element(picker)
+      .toHaveValue(
+        'openrouter/anthropic/claude-haiku-4.5 · complete · 2026-11-25 10:00 UTC · $0.4200 (latest)'
+      );
+    expect(mocks.lastAgentInput).toEqual({ publishRequestId: 'onsite-req-1', reportId: undefined });
+    await page.getByRole('tab', { name: /Code review/ }).click();
+    await expect.element(page.getByTestId('apps-report-section-rerun')).toBeInTheDocument();
+
+    await picker.click();
+    await page
+      .getByRole('option', {
+        name: 'openrouter/xiaomi/mimo-v2.5 · failed · 2026-11-24 09:00 UTC · $0.0000',
+      })
+      .click();
+
+    await expect
+      .poll(() => mocks.lastAgentInput)
+      .toEqual({ publishRequestId: 'onsite-req-1', reportId: 'arar_old' });
+    // 🔴 No per-section re-run under an older run: it would carry forward from the LATEST run.
+    await expect
+      .poll(() => page.getByTestId('apps-report-section-rerun').elements().length)
+      .toBe(0);
   });
 });

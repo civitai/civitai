@@ -11,18 +11,34 @@ interface BlockHostProps {
 /**
  * Dispatches a single block install to the correct host implementation.
  *
- * In v1 every approved block has `trustTier='unverified'`, so the dispatcher
- * always routes to IframeHost. The InlineHost code path is in the file tree
- * so v2 can light it up without a structural refactor.
+ * ⚠️ RETRACTED (#5209): this used to claim "in v1 every approved block has
+ * `trustTier='unverified'`", and the codebase itself refutes it. See
+ * `~/server/services/blocks/app-cap-limits.constants.ts`, which records a live-DB
+ * measurement from 2026-07-31: **3 rows at `trust_tier='internal'`** against 18
+ * `unverified`. The tier is not uniform and never was.
+ *
+ * The dispatcher always routes to IframeHost regardless, because the InlineHost
+ * path is not lit up yet — that is the real reason, and it is unrelated to the
+ * tier. The InlineHost code path is in the file tree so v2 can light it up
+ * without a structural refactor.
+ *
+ * Why the correction matters rather than being pedantry: `internal`/`verified`
+ * tiers get `allow-same-origin` (`mayGrantSameOrigin`, on an app-frame host), so
+ * such a frame runs at a REAL origin with cookies; with the
+ * `appBlocksSameOriginFrames` flag on, so does an unverified one on its app host. Anyone reasoning about what a link, a popup or a
+ * postMessage transport can do in a block frame gets the opposite answer for
+ * those 3 rows, and the retracted sentence said there were none.
  */
 export function BlockHost({ blockInstall, slotContext }: BlockHostProps) {
   const {
     token,
     expiresAt,
     kind,
+    buzzBudget,
     terminal,
     pending,
     missingScopes,
+    signedScopes,
     // 🔴 THE MINT ALREADY REPORTED THIS AND NOTHING HERE READ IT. `useBlockToken`
     // has surfaced `needsConsent` since A6, but this dispatcher destructured every
     // sibling field and dropped this one — so the model slot's host had no
@@ -32,6 +48,12 @@ export function BlockHost({ blockInstall, slotContext }: BlockHostProps) {
     needsConsent,
     domain,
     maxBrowsingLevel,
+    // The mint's per-viewer narrowing of `maxBrowsingLevel` — the same value the
+    // page host forwards. Without it BLOCK_INIT omits `effectiveBrowsingLevel` and
+    // the SDK falls back to the DOMAIN ceiling, so on a mature-capable domain a
+    // viewer with mature content off is described to the block as permitting it.
+    effectiveBrowsingLevel,
+    viewerImage,
     refresh,
   } = useBlockToken(blockInstall, slotContext);
 
@@ -93,10 +115,14 @@ export function BlockHost({ blockInstall, slotContext }: BlockHostProps) {
       token={token}
       expiresAt={expiresAt}
       tokenKind={kind}
+      buzzBudget={buzzBudget}
       missingScopes={missingScopes}
+      signedScopes={signedScopes}
       needsConsent={needsConsent}
       domain={domain}
       maxBrowsingLevel={maxBrowsingLevel}
+      effectiveBrowsingLevel={effectiveBrowsingLevel}
+      viewerImage={viewerImage}
       onConsentGranted={() => {
         void refresh();
       }}

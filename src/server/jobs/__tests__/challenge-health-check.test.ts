@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   isFlipt: vi.fn(async () => true),
@@ -21,6 +21,8 @@ vi.mock('~/server/jobs/job', () => ({
 import { challengeHealthCheckJob } from '~/server/jobs/challenge-health-check';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { PGlite } from '@electric-sql/pglite';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 type Health = {
   hasUpcoming: boolean;
@@ -36,8 +38,13 @@ const healthy: Health = {
   lastActivatedAt: new Date('2026-08-31T00:00:00Z'),
 };
 
+const isHealthQuery = (strings: unknown) =>
+  Array.isArray(strings) && strings.join('').includes('"hasUpcoming"');
+
+/** The schedule query gets `row`; the stuck-completion queries get nothing stuck. */
 function answerWith(row: Partial<Health>) {
-  dbMock.dbRead.$queryRaw.mockResolvedValue([{ ...healthy, ...row }]);
+  dbMock.dbRead.$queryRaw.mockImplementation((async (strings: unknown) =>
+    isHealthQuery(strings) ? [{ ...healthy, ...row }] : []) as never);
 }
 
 /** The tagged-template args the job actually hands the database: [strings, ...binds]. */
@@ -136,5 +143,74 @@ describe('challenge-health-check alerting', () => {
     expect(result).toMatchObject({ skipped: true });
     expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('challenge-health-check stuck completions (#3841)', () => {
+  // The two stuck-completion queries run against real SQL; the schedule query stays healthy.
+  let db: PGlite | undefined;
+  afterEach(async () => {
+    await db?.close();
+    db = undefined;
+  });
+  async function withChallenges(rows: string) {
+    db = new PGlite();
+    await db.exec(`
+      CREATE TYPE "ChallengeStatus" AS ENUM ('Scheduled', 'Active', 'Completing', 'Completed', 'Cancelled');
+      CREATE TABLE "Challenge" (id int, status "ChallengeStatus", "endsAt" timestamptz, metadata jsonb);
+      INSERT INTO "Challenge" VALUES ${rows};
+    `);
+    const raw = pgliteRaw(db);
+    dbMock.dbRead.$queryRaw.mockImplementation((async (strings: never, ...values: never[]) =>
+      isHealthQuery(strings) ? [healthy] : raw.queryRaw(strings, ...values)) as never);
+  }
+  const attempts = (n: unknown) =>
+    `'${JSON.stringify({
+      completion: { attempts: n, lastAttemptAt: '2026-12-01T00:00:30.000Z' },
+    })}'`;
+
+  it('tells mods about a challenge that failed 3+ times, and not one that failed twice', async () => {
+    await withChallenges(`
+      (1, 'Completing', now() - interval '1 day', ${attempts(3)}),
+      (2, 'Completing', now() - interval '1 day', ${attempts(2)}),
+      (3, 'Completed', now() - interval '1 day', ${attempts(9)}),
+      (4, 'Completing', now() - interval '1 day', ${attempts('7')})
+    `);
+
+    const result = await challengeHealthCheckJob.run();
+
+    expect(result).toMatchObject({ healthy: false, failures: 1 });
+    const message = warnings()[0].message ?? '';
+    expect(message).toContain('Completion failing');
+    expect(message).toContain('#1 (Completing, 3 attempts');
+    expect(message).not.toMatch(/#2 |#3 |#4 /);
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
+
+  it('tells mods about an ended challenge no run has claimed', async () => {
+    await withChallenges(`
+      (5, 'Active', now() - interval '5 hours', NULL),
+      (6, 'Active', now() - interval '3 hours', NULL),
+      (7, 'Active', now() + interval '1 day', NULL)
+    `);
+
+    const result = await challengeHealthCheckJob.run();
+
+    expect(result).toMatchObject({ healthy: false, failures: 1 });
+    const message = warnings()[0].message ?? '';
+    expect(message).toContain('Not completed');
+    expect(message).toMatch(/still Active: 5\. /);
+  });
+
+  it('says so when the alert could not be delivered', async () => {
+    await withChallenges(`(5, 'Active', now() - interval '5 hours', NULL)`);
+    mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+    await challengeHealthCheckJob.run();
+
+    const errors = loggingMock.logToAxiom.mock.calls
+      .map(([arg]) => arg as { type?: string; name?: string })
+      .filter((arg) => arg.name === 'challenge-health-check' && arg.type === 'error');
+    expect(errors).toHaveLength(1);
   });
 });

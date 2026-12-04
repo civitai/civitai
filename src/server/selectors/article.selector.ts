@@ -1,7 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { imageSelect } from '~/server/selectors/image.selector';
 
-import { getReactionsSelectV2 } from '~/server/selectors/reaction.selector';
 import { simpleTagSelect } from '~/server/selectors/tag.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 
@@ -39,9 +38,6 @@ export const articleDetailSelect = Prisma.validator<Prisma.ArticleSelect>()({
   user: {
     select: { ...userWithCosmeticsSelect, isModerator: true },
   },
-  reactions: {
-    select: getReactionsSelectV2,
-  },
   stats: {
     select: {
       viewCountAllTime: true,
@@ -63,3 +59,19 @@ export const articleDetailSelect = Prisma.validator<Prisma.ArticleSelect>()({
   lockedProperties: true,
   metadata: true,
 });
+
+/** A body image's row, with what `RenderRichText`'s `imageGuard` needs to guard it by level. */
+export const articleContentImageSelect = {
+  id: true,
+  url: true,
+  ingestion: true,
+  nsfwLevel: true,
+  userId: true,
+  hash: true,
+  width: true,
+  height: true,
+  needsReview: true,
+  blockedFor: true,
+  tosViolation: true,
+  modelRestricted: true,
+} satisfies Prisma.ImageSelect;

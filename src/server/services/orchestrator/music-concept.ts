@@ -1,6 +1,9 @@
-import type { ChatCompletionStepTemplate } from '@civitai/client';
+import type {
+  ChatCompletionMessage,
+  ChatCompletionStepTemplate,
+} from '@civitai/orchestration-client';
+import { DEFAULT_CHAT_COMPLETION_MODEL } from './chatCompletion';
 
-const SIMPLE_CHAT_MODEL = 'gpt-4o-mini';
 const SIMPLE_CHAT_TEMPERATURE = 0.9;
 
 /**
@@ -31,10 +34,18 @@ const SIMPLE_RESPONSE_FORMAT = {
 /** Shared Simple-mode drafting contract for music models requiring description + lyrics. */
 export function createMusicConceptStep(
   prompt: string | undefined,
-  duration: number
+  duration: number,
+  instrumental = false
 ): ChatCompletionStepTemplate {
-  const messages = [
-    { role: 'system', content: SIMPLE_SYSTEM_PROMPT },
+  const messages: ChatCompletionMessage[] = [
+    {
+      role: 'system',
+      content:
+        SIMPLE_SYSTEM_PROMPT +
+        (instrumental
+          ? ' This request is instrumental. Return an empty lyrics string. Describe instruments, not singers, and specify no vocals in the caption.'
+          : ''),
+    },
     {
       role: 'user',
       content: `Write a song of at most ${duration} seconds. ${prompt}. Output JSON with caption and lyrics.`,
@@ -43,7 +54,7 @@ export function createMusicConceptStep(
   return {
     $type: 'chatCompletion',
     input: {
-      model: SIMPLE_CHAT_MODEL,
+      model: DEFAULT_CHAT_COMPLETION_MODEL,
       messages,
       temperature: SIMPLE_CHAT_TEMPERATURE,
       responseFormat: SIMPLE_RESPONSE_FORMAT,

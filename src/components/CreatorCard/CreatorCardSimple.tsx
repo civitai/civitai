@@ -1,3 +1,5 @@
+import clsx from 'clsx';
+import { creatorCardSectionStyle } from '~/components/CreatorCard/section-style';
 import { uniqBy } from 'lodash-es';
 import { memo } from 'react';
 import type { CardProps } from '@mantine/core';
@@ -11,13 +13,12 @@ import {
   useMantineTheme,
   useComputedColorScheme,
 } from '@mantine/core';
-import { DomainIcon } from '~/components/DomainIcon/DomainIcon';
+import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
-import { UserAvatar, UserProfileLink } from '~/components/UserAvatar/UserAvatar';
+import { UserAvatarBase, UserProfileLink } from '~/components/UserAvatar/UserAvatarBase';
 import { constants, creatorCardStatsDefaults } from '~/server/common/constants';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { formatDate } from '~/utils/date-helpers';
-import { getDomainLinkLabel, sortDomainLinks } from '~/utils/domain-link';
 import { trpc } from '~/utils/trpc';
 import type { UserStats } from '../UserStatBadges/UserStatBadges';
 import { UserStatBadgesV2 } from '../UserStatBadges/UserStatBadges';
@@ -30,11 +31,15 @@ import { CosmeticType } from '~/shared/utils/prisma/enums';
 import { BadgeDisplay, Username } from '../User/Username';
 import type { UserPublicSettingsSchema } from '~/server/schema/user.schema';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
+import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { ElementInView, useElementInView } from '~/components/IntersectionObserver/ElementInView';
 import { Metrics } from '~/components/Metrics';
 import classes from './CreatorCard.module.css';
-import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { cardGlowOf } from './card-glow';
 import type { UserCreator } from '~/server/services/user.service';
+
+/** The 70px avatar offset plus about 100px of name. */
+const NAME_SIDE_MIN_WIDTH = 170;
 
 export const CreatorCardSimple = memo((props: CreatorCardSimpleProps) => (
   <CreatorCardSimpleContent {...props} />
@@ -48,10 +53,12 @@ const CreatorCardSimpleContent = ({
   statDisplayOverwrite,
   subText,
   actions,
+  footer,
   ...cardProps
 }: CreatorCardSimpleProps) => {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
+  const autoplayGifs = useBrowsingSettings((x) => x.autoplayGifs);
   const { data } = trpc.user.getCreator.useQuery(
     { id: user.id },
     { enabled: user.id !== constants.system.user.id }
@@ -102,6 +109,15 @@ const CreatorCardSimpleContent = ({
   const isVideo = backgroundImage?.data?.type === 'video';
 
   const badge = cosmetics.find(({ cosmetic }) => cosmetic?.type === CosmeticType.Badge)?.cosmetic;
+  const glow = cardGlowOf(
+    cosmetics.find(({ cosmetic }) => cosmetic?.type === CosmeticType.CardDecoration)?.cosmetic?.data
+  );
+  const glowProps: Pick<CardProps, 'className' | 'style'> = glow
+    ? {
+        className: clsx(cardProps.className, classes.glow, glow.animated && classes.glowAnimated),
+        style: [glow.style, cardProps.style],
+      }
+    : {};
   const stats = creator?.stats;
 
   const displayStats = data
@@ -111,7 +127,7 @@ const CreatorCardSimpleContent = ({
     : // Avoid displaying stats until we load the data
       [];
   return (
-    <ElementInView component={Card} p="md" withBorder {...cardProps}>
+    <ElementInView component={Card} p="md" withBorder {...cardProps} {...glowProps}>
       <Card.Section style={{ position: 'relative' }}>
         {/* Default background as a base layer so the card always shows an image
             (no blank flash) while a custom cosmetic loads on top of it. */}
@@ -131,8 +147,9 @@ const CreatorCardSimpleContent = ({
           <EdgeMedia2
             src={backgroundImage.data.url}
             type={backgroundImage.data.type ?? 'image'}
-            anim={true}
             width={450}
+            // Animated image backgrounds always play; video follows the setting (it lags weak GPUs).
+            anim={isVideo ? autoplayGifs : true}
             wrapperProps={{
               style: {
                 position: 'absolute',
@@ -140,6 +157,8 @@ const CreatorCardSimpleContent = ({
                 left: 0,
                 width: '100%',
                 height: '100%',
+                // Decorative: out of hit-testing so no <video> sits under the name or buttons.
+                pointerEvents: 'none',
               },
             }}
             contain
@@ -180,14 +199,15 @@ const CreatorCardSimpleContent = ({
           </Group>
           <Box className={classes.profileDetailsContainer}>
             <Stack gap="xs" className={classes.profileDetails} py={8} h="100%">
-              <Group align="center" justify="space-between" wrap="nowrap" gap="xs">
-                {/* Name side yields (shrinks + clips) so the fixed action icons
-                    below never get pushed off the card on smaller widths. */}
-                <Box style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
+              <Group align="center" justify="space-between" wrap="wrap" gap="xs">
+                {/* The name keeps NAME_SIDE_MIN_WIDTH; actions that would squeeze it wrap under it. */}
+                <Box
+                  style={{ minWidth: 0, flex: `1 1 ${NAME_SIDE_MIN_WIDTH}px`, overflow: 'hidden' }}
+                >
                   <UserProfileLink user={creator} linkToProfile>
                     <Group wrap="nowrap">
                       <Box className={classes.avatar}>
-                        <UserAvatar
+                        <UserAvatarBase
                           size="lg"
                           avatarProps={{
                             size: 60,
@@ -197,7 +217,7 @@ const CreatorCardSimpleContent = ({
                             },
                           }}
                           user={creatorWithCosmetics}
-                          withHoverCard={false}
+                          withShowcaseHat
                         />
                       </Box>
                       <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
@@ -223,7 +243,9 @@ const CreatorCardSimpleContent = ({
                     </Group>
                   </UserProfileLink>
                 </Box>
-                {actions ? <Box style={{ flexShrink: 0 }}>{actions(creator)}</Box> : null}
+                {actions ? (
+                  <Box style={{ flexShrink: 0, marginLeft: 'auto' }}>{actions(creator)}</Box>
+                ) : null}
               </Group>
             </Stack>
           </Box>
@@ -233,26 +255,22 @@ const CreatorCardSimpleContent = ({
         <Card.Section
           withBorder
           inheritPadding
-          style={{
-            background: colorScheme === 'dark' ? theme.colors.dark[7] : theme.colors.gray[0],
-          }}
+          style={creatorCardSectionStyle(theme, colorScheme)}
           py={5}
         >
           <Group gap={4}>
-            {sortDomainLinks(creator.links).map((link, index) => (
-              <LegacyActionIcon
-                key={index}
-                component="a"
-                href={link.url}
-                target="_blank"
-                rel="nofollow noreferrer"
-                size={32}
-                aria-label={getDomainLinkLabel(link)}
-              >
-                <DomainIcon domain={link.domain} size={20} />
-              </LegacyActionIcon>
-            ))}
+            <DomainLinkIcons links={creator.links} size={32} iconSize={20} />
           </Group>
+        </Card.Section>
+      ) : null}
+      {footer ? (
+        <Card.Section
+          withBorder
+          inheritPadding
+          style={creatorCardSectionStyle(theme, colorScheme)}
+          py="xs"
+        >
+          {footer}
         </Card.Section>
       ) : null}
     </ElementInView>
@@ -266,6 +284,8 @@ export type CreatorCardSimpleProps = {
   useEquippedCosmetics?: boolean;
   statDisplayOverwrite?: string[];
   actions?: (creator: UserCreator) => React.ReactElement;
+  /** Extra content in its own section under a divider, below the links. Nothing renders without it. */
+  footer?: React.ReactNode;
 } & Omit<CardProps, 'children'>;
 
 type CreatorStats = NonNullable<UserCreator['stats']>;

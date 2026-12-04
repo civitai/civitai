@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { answerSendableImages } from '~/__tests__/mocks/sendable-images';
+import type * as FliptClient from '~/server/flipt/client';
 import type * as LoggingClient from '~/server/logging/client';
-import { freshPersistedWinner } from './persisted-winner.fixture';
+import { freshPersistedWinner, winnersVia } from './persisted-winner.fixture';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 const mockDbReadQueryRaw = dbMock.dbRead.$queryRaw;
@@ -13,9 +15,9 @@ const mockLogToAxiom = loggingMock.logToAxiom;
 dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
 dbMock.dbWrite.challenge.update.mockResolvedValue(undefined);
 dbMock.dbWrite.challenge.findUnique.mockResolvedValue({
-    prizePool: 0,
-    prizeDistribution: null,
-  });
+  prizePool: 0,
+  prizeDistribution: null,
+});
 
 // Task 19: hardens the LLM-winner -> judged-entry mapping in pickWinnersForChallenge against
 // creator-name spoofing. generateWinners (a TEXT-only LLM call) returns
@@ -47,7 +49,6 @@ const {
   mockCreateNotification,
   mockCreateChallengeWinner,
   mockGetChallengeById,
-  
 } = vi.hoisted(() => ({
   mockGetChallengeConfig: vi.fn(),
   mockGetJudgingConfig: vi.fn(),
@@ -62,7 +63,6 @@ const {
   mockCreateNotification: vi.fn().mockResolvedValue(undefined),
   mockCreateChallengeWinner: vi.fn(),
   mockGetChallengeById: vi.fn().mockResolvedValue(null),
-  
 }));
 
 vi.mock('~/server/events', () => ({
@@ -70,7 +70,7 @@ vi.mock('~/server/events', () => ({
 }));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/flipt/client')>();
+  const actual = await importOriginal<typeof FliptClient>();
   return { ...actual, isFlipt: vi.fn().mockResolvedValue(false) };
 });
 
@@ -91,12 +91,13 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 
 vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: vi.fn().mockResolvedValue(true),
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
   computeDynamicPool: vi.fn(),
   distributePrizes: vi.fn(),
   createChallengeRecord: vi.fn(),
-  createChallengeWinner: mockCreateChallengeWinner,
+  createChallengeWinners: (args: never) => winnersVia(mockCreateChallengeWinner)(args),
   getChallengeById: mockGetChallengeById,
   getChallengeEntryCount: vi.fn().mockResolvedValue(0),
   getExistingWinnersForRetry: mockGetExistingWinnersForRetry,
@@ -108,6 +109,7 @@ vi.mock('~/server/games/daily-challenge/challenge-helpers', () => ({
 
 vi.mock('~/server/games/daily-challenge/challenge-rewards', () => ({
   distributeParticipationPrizes: vi.fn().mockResolvedValue([]),
+  refundBannedEntrantReviews: vi.fn().mockResolvedValue([]),
   promoteChallengeEntries: vi.fn().mockResolvedValue(0),
 }));
 
@@ -124,8 +126,8 @@ vi.mock('~/server/services/buzz.service', () => ({
   getTransactionByExternalId: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('~/server/services/commentsv2.service', () => ({
-  upsertComment: vi.fn().mockResolvedValue(undefined),
+vi.mock('~/server/services/commentv3/comment-write.service', () => ({
+  writeJudgeComment: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('~/server/services/notification.service', () => ({
@@ -138,7 +140,7 @@ vi.mock('~/server/services/reaction.service', () => ({
 
 vi.mock('~/server/games/daily-challenge/challenge-funding', () => ({
   refundUserChallengeFunds: mockRefundUserChallengeFunds,
-  buildWinnerPayoutTransactions: vi.fn().mockReturnValue([]),
+  buildWinnerPrizes: vi.fn().mockReturnValue([]),
   getChallengeBuzzType: vi.fn().mockResolvedValue('user'),
   reportPoolFundingShortfall: vi.fn(),
 }));
@@ -229,6 +231,7 @@ function mockJudgedEntryRows(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  answerSendableImages(mockDbWriteQueryRaw);
   mockDbWriteExecuteRaw.mockResolvedValue(1);
   mockGetChallengeConfig.mockResolvedValue(BASE_CONFIG);
   mockGetJudgingConfig.mockResolvedValue(JUDGING_CONFIG);
@@ -400,7 +403,12 @@ describe('pickWinnersForChallenge unmatched picks (challenge 390)', () => {
 
   it('resolves a creatorId the judge returned as a numeric string', async () => {
     mockChallengeJudgeRow(ChallengeSource.System);
-    mockJudgedEntryRows([{ imageId: 1, userId: 100, username: 'Alice' }]);
+    // Two entrants: a single one is awarded place 1 without asking the judge, so the string id
+    // below would never be read.
+    mockJudgedEntryRows([
+      { imageId: 1, userId: 100, username: 'Alice' },
+      { imageId: 2, userId: 200, username: 'Bob' },
+    ]);
     mockDbWriteQueryRaw.mockResolvedValueOnce([]);
 
     mockGenerateWinners.mockResolvedValue({
@@ -419,6 +427,44 @@ describe('pickWinnersForChallenge unmatched picks (challenge 390)', () => {
     expect(mockCreateChallengeWinner).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ userId: 100, imageId: 1, place: 1, buzzAwarded: 500 })
+    );
+  });
+});
+
+describe('pickWinnersForChallenge with a judged entry whose note is not a verdict', () => {
+  it('ranks the other entries and still awards them', async () => {
+    mockChallengeJudgeRow(ChallengeSource.System);
+    mockDbReadQueryRaw.mockResolvedValueOnce([
+      ...[
+        { imageId: 1, userId: 100, username: 'Alice' },
+        { imageId: 2, userId: 200, username: 'Bob' },
+      ].map((row) => ({
+        ...row,
+        note: JSON.stringify({
+          score: { theme: 10, aesthetic: 8, humor: 8, wittiness: 8 },
+          summary: `entry by ${row.username}`,
+        }),
+      })),
+      { imageId: 3, userId: 300, username: 'Carol', note: 'challenge-review-380-3' },
+    ]);
+    mockDbWriteQueryRaw.mockResolvedValueOnce([]);
+    mockGenerateWinners.mockResolvedValue({
+      process: 'llm',
+      outcome: 'llm-picked',
+      model: 'test-model',
+      usage: {},
+      winners: [
+        { creator: 'Alice', creatorId: 100, reason: 'first' },
+        { creator: 'Bob', creatorId: 200, reason: 'second' },
+      ],
+    });
+
+    await pickWinnersForChallenge(currentChallenge, BASE_CONFIG);
+
+    expect(mockCreateChallengeWinner).toHaveBeenCalledTimes(2);
+    expect(mockCreateChallengeWinner).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ userId: 100, place: 1 })
     );
   });
 });

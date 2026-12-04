@@ -70,13 +70,11 @@ import type { MintReviewBlockTokenResult } from '~/server/services/blocks/publis
  * "no overflow" in both arms. It is an INVARIANT GUARD, not regression coverage:
  * it passes on `origin/main` too, by construction.
  *
- * NOTE ON REACH: this suite runs in CI as the REPORT-ONLY
- * `preview / component-tests` status. The gating half of this contract is the
+ * NOTE ON REACH: this suite runs in CI as the
+ * `Component tests` check. The node-tier half of this contract is the
  * `fill` opt-in ledger in `AppBlocks/__tests__/pageRunScrollContract.test.ts`.
  * This file is the empirical half, and it is the one that can see layout at all.
  */
-
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1, username: 'mod' }) }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FlagsMod>()),
@@ -95,7 +93,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       follow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       unfollow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
-    generation: { resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
+    generation: {
+      resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      resolveResourceFile: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+    },
     blocks: {
       // The mint the review host fires on mount. Resolves synchronously to a
       // render-only token, which is the state the preview is in by default.
@@ -126,6 +127,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       previewPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       createPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getImagesByIds: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      getWorkflowMedia: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     apps: {
       shared: {
@@ -206,7 +208,8 @@ function renderInModalPanel(children: React.ReactNode, overflow: 'hidden' | 'aut
       }}
     >
       {children}
-    </div>
+    </div>,
+    { user: { id: 1, username: 'mod' } }
   );
 }
 
@@ -365,7 +368,8 @@ describe('the mod review preview fits its panel instead of being clipped out of 
           slug="review-fit-app"
           iframeSrc={SAME_ORIGIN_SRC}
         />
-      </div>
+      </div>,
+      { user: { id: 1, username: 'mod' } }
     );
     await expect.element(page.getByTestId('app-page-frame')).toBeInTheDocument();
 

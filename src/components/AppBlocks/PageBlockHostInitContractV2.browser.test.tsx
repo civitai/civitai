@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { expectReplyKeys } from '../../../test/expectReplyKeys';
 // Type-only namespace import for the `importOriginal` spread below (the repo's
 // local-rules/no-wholesale-module-mock cure). NOT `typeof import(...)`, which
 // @typescript-eslint/consistent-type-imports rejects.
@@ -27,8 +28,6 @@ import type * as TrpcMod from '~/utils/trpc';
  * scaffold): only the ambient tRPC client and useCurrentUser are stubbed.
  */
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
   // FeatureFlagsProvider (in PageBlockHost's real render graph) statically
@@ -36,6 +35,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   // the module wholesale, so the factory must re-declare it or the ESM link
   // fails.
   setTrpcBatchingEnabled: vi.fn(),
+  // eslint-disable-next-line local-rules/no-hand-enumerated-trpc-mock -- the inert proxy fails every test here (PageBlockHost reads hook shapes at render); converting is its own change
   trpc: {
     // Collection follow/unfollow host bridge (SET_COLLECTION_FOLLOW). Both
     // hosts register the handler, so every host-rendering suite needs these
@@ -44,7 +44,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       follow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       unfollow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
-    generation: { resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
+    generation: {
+      resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      resolveResourceFile: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+    },
     blocks: {
       submitWorkflow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getMyBuzzBalance: { useMutation: () => ({ mutateAsync: vi.fn() }) },
@@ -65,6 +68,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       previewPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       createPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getImagesByIds: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      getWorkflowMedia: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     apps: {
       shared: {
@@ -102,6 +106,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 import { PageBlockHost } from '~/components/AppBlocks/PageBlockHost';
 // eslint-disable-next-line import/first
 import type { BlockInitPayload } from '~/components/AppBlocks/types';
+// eslint-disable-next-line import/first
+import type { BlockHostSurface } from '~/components/AppBlocks/blockInitFragmentGate';
 
 const SAME_ORIGIN_SRC = `${window.location.origin}/`;
 
@@ -165,7 +171,7 @@ const baseProps = {
   appName: 'Lanternfish Studio',
   iframeSrc: SAME_ORIGIN_SRC,
   // The public run surface. Required since the init-fragment gate keys on it.
-  surface: 'page-run' as const,
+  surface: 'page-run' as BlockHostSurface,
   // Required. These suites cover the DEFAULT (host-veil) presentation;
   // the bootSkeleton path is covered in PageBlockHostLaunchReveal.
   bootSkeleton: false,
@@ -191,7 +197,12 @@ const baseProps = {
  * from a genuine zero, so nothing is asserted until the channel has been proven
  * to carry traffic.
  */
-async function mountAndCaptureInit(overrides: Partial<typeof baseProps> = {}) {
+async function mountAndCaptureInit(
+  overrides: Partial<typeof baseProps> & {
+    tokenKind?: 'block' | 'oauth';
+    appData?: { url: string; slug: string };
+  } = {}
+) {
   await renderWithProviders(
     <PageBlockHost
       {...baseProps}
@@ -210,6 +221,75 @@ async function mountAndCaptureInit(overrides: Partial<typeof baseProps> = {}) {
   const init = posts.last('BLOCK_INIT')!.payload as BlockInitPayload;
   return { posts, init };
 }
+
+describe('PageBlockHost BLOCK_INIT — capabilities', () => {
+  test('🔴 advertises workflowMedia:v1, so the SDK may send GET_WORKFLOW_MEDIA to this host', async () => {
+    // The SDK sends GET_WORKFLOW_MEDIA only to a host that advertises it; any other host
+    // would leave the request unanswered.
+    const { posts, init } = await mountAndCaptureInit();
+    expect(init.capabilities).toContain('workflowMedia:v1');
+    posts.stop();
+  });
+});
+
+describe('PageBlockHost BLOCK_INIT — blockErrors:v1, only where the host collects errors', () => {
+  test('🔴 the review preview lists blockErrors:v1, so a new SDK sends it non-fatal errors', async () => {
+    const { posts, init } = await mountAndCaptureInit({
+      surface: 'review-preview' as BlockHostSurface,
+    });
+    expect(init.capabilities).toEqual(['workflowMedia:v1', 'blockErrors:v1']);
+    // …without turning the review app's document store local: that is the dev tunnel's signal.
+    expect(init).not.toHaveProperty('storageMode');
+    posts.stop();
+  });
+
+  test('the public run surface does not: a published app is never asked for them', async () => {
+    const { posts, init } = await mountAndCaptureInit({ surface: 'page-run' as BlockHostSurface });
+    expect(init.capabilities).toEqual(['workflowMedia:v1']);
+    posts.stop();
+  });
+});
+
+describe('PageBlockHost — the block’s BLOCK_READY and BLOCK_ERROR reach the mounter', () => {
+  test('🔴 onBlockReady gets the BLOCK_READY payload (the SDK name and version); onBlockError every report', async () => {
+    const onBlockReady = vi.fn();
+    const onBlockError = vi.fn();
+    await renderWithProviders(
+      <PageBlockHost
+        {...baseProps}
+        surface="review-preview"
+        onBlockReady={onBlockReady}
+        onBlockError={onBlockError}
+        onConsentGranted={vi.fn()}
+        onRetryToken={vi.fn()}
+      />
+    );
+    await vi.waitFor(() => {
+      if (!iframeEl().contentWindow) throw new Error('not mounted yet');
+    });
+    // The channel is live: the host has posted BLOCK_INIT, so its listeners are attached.
+    const posts = listenForHostPosts();
+    await vi.waitFor(() => {
+      if (posts.of('BLOCK_INIT').length === 0) throw new Error('listener saw no BLOCK_INIT');
+    });
+    posts.stop();
+    postFromBlock('BLOCK_READY', { height: 0, sdkName: 'sdk', sdkVersion: '0.29.0' });
+    postFromBlock('BLOCK_ERROR', {
+      message: 'late failure',
+      fatal: false,
+      source: 'console',
+      at: 7,
+    });
+    await vi.waitFor(() => expect(onBlockError).toHaveBeenCalledTimes(1));
+    expect(onBlockReady).toHaveBeenCalledWith({ height: 0, sdkName: 'sdk', sdkVersion: '0.29.0' });
+    expect(onBlockError).toHaveBeenCalledWith({
+      message: 'late failure',
+      fatal: false,
+      source: 'console',
+      at: 7,
+    });
+  });
+});
 
 describe('PageBlockHost BLOCK_INIT — viewer.signedIn (v2)', () => {
   test('🔴 signedIn: true reaches the block through the PROP path, not the projection', async () => {
@@ -380,6 +460,7 @@ describe('PageBlockHost REQUEST_TOKEN → TOKEN_REFRESH_RESPONSE.requestId', () 
     });
     const reply = posts.last('TOKEN_REFRESH_RESPONSE')!.payload as { token?: { raw?: string } };
     expect(reply.token?.raw).toBe('tok_saffron_1938');
+    expectReplyKeys('REQUEST_TOKEN', 'success', ['token'], reply);
     posts.stop();
   });
 
@@ -443,6 +524,88 @@ describe('PageBlockHost REQUEST_TOKEN → TOKEN_REFRESH_RESPONSE.requestId', () 
     expect(
       posts.of('TOKEN_REFRESH_RESPONSE').map((m) => (m.payload as { requestId?: string }).requestId)
     ).toEqual(['req-thistle-8806', 'req-cobweb-2371']);
+    posts.stop();
+  });
+});
+
+describe('PageBlockHost BLOCK_INIT — storageMode is set from the SURFACE', () => {
+  // Negative cases use a token with NO storage scope: the input a scope-derived
+  // signal would key on, so such a signal would wrongly fire there.
+  const NO_STORAGE_SCOPES = { declaredScopes: ['ai:write'] };
+
+  test('🔴 dev-tunnel emits storageMode: "local-preview"', async () => {
+    const { posts, init } = await mountAndCaptureInit({
+      ...NO_STORAGE_SCOPES,
+      surface: 'dev-tunnel',
+    });
+    expect(init.storageMode).toBe('local-preview');
+    posts.stop();
+  });
+
+  test('dev-tunnel emits it even when the token DOES carry a storage scope', async () => {
+    const { posts, init } = await mountAndCaptureInit({ surface: 'dev-tunnel' });
+    expect(init.token.scopes).toContain('apps:storage:read');
+    expect(init.storageMode).toBe('local-preview');
+    posts.stop();
+  });
+
+  // One non-dev surface proves the host wiring; the unit test on
+  // `blockInitStorageMode` covers every surface.
+  test('🔴 page-run does NOT emit storageMode, even when the token lacks apps:storage', async () => {
+    const { posts, init } = await mountAndCaptureInit({
+      ...NO_STORAGE_SCOPES,
+      surface: 'page-run',
+    });
+    expect(init.token.scopes.filter((s) => s.startsWith('apps:storage'))).toEqual([]);
+    expect(init.token.scopes).toContain('ai:write');
+    expect(init).not.toHaveProperty('storageMode');
+    posts.stop();
+  });
+});
+
+describe('PageBlockHost BLOCK_INIT — appData is the mint decision, forwarded on page-run only', () => {
+  // `slug` equals baseProps.blockId; the URL is distinct from every other fixture value.
+  const SERVICE = { url: 'https://records.example.test/v2', slug: 'lanternfish-studio' };
+
+  test('🔴 page-run with a block token forwards { url, slug } as given', async () => {
+    const { posts, init } = await mountAndCaptureInit({
+      surface: 'page-run',
+      tokenKind: 'block',
+      appData: SERVICE,
+    });
+    expect(init.appData).toEqual({
+      url: 'https://records.example.test/v2',
+      slug: 'lanternfish-studio',
+    });
+    posts.stop();
+  });
+
+  test('page-run without a decision from the mint: the key is ABSENT', async () => {
+    const { posts, init } = await mountAndCaptureInit({
+      surface: 'page-run',
+      tokenKind: 'block',
+    });
+    expect(init).not.toHaveProperty('appData');
+    posts.stop();
+  });
+
+  test('private-run with the same decision: the key is ABSENT', async () => {
+    const { posts, init } = await mountAndCaptureInit({
+      surface: 'private-run',
+      tokenKind: 'block',
+      appData: SERVICE,
+    });
+    expect(init).not.toHaveProperty('appData');
+    posts.stop();
+  });
+
+  test('an OAuth token with the same decision: the key is ABSENT', async () => {
+    const { posts, init } = await mountAndCaptureInit({
+      surface: 'page-run',
+      tokenKind: 'oauth',
+      appData: SERVICE,
+    });
+    expect(init).not.toHaveProperty('appData');
     posts.stop();
   });
 });

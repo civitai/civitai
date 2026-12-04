@@ -1,31 +1,25 @@
 import { Badge, Group, Stack, Text } from '@mantine/core';
+import { useId } from 'react';
+import { blockScopeGroups } from '~/components/Apps/listingPermissions';
 import { SensitiveScopeBadge } from '~/components/Apps/SensitiveScopeBadge';
 import { isSensitiveBlockScope } from '~/shared/constants/block-scope.constants';
 import { SCOPE_DESCRIPTIONS } from '~/server/services/blocks/scope-descriptions.constants';
 
 /**
- * Renders a list of block scope ids as a badge + friendly-description list. Unknown scopes (not
- * in SCOPE_DESCRIPTIONS) render as a bare badge with an italic "(no description)" — keeping the
- * description map a soft contract so new scopes ship without breaking the UI.
+ * Block scope ids as a badge + description list, for surfaces where the exact id is the point:
+ * today the moderator's view of a listing under review (`AppListingDetailBody`'s preview branch,
+ * fed the RAW `approved_scopes`). Anything a viewer reads about their own permissions —
+ * store listing, consent prompt, details modal, settings, the permissions drawer and
+ * /apps/activity — uses the plain-language `ListingPermissionGroups` instead.
  *
- * 🔴 THIS COMPONENT IS PRESENTATION ONLY AND MAKES NO CLAIM ABOUT WHICH SET IT IS HANDED.
- * ⚠️ The previous docstring said it was "shared by the install/manage modal … and the
- * /apps/activity panel so the two surfaces never drift". That guarantee was false and is DELETED
- * rather than restated: there are FOUR call sites and they are fed from THREE different sets, by
- * design —
+ * Grouped and ordered by `blockScopeGroups` (the store listing's `groupListingPermissions`), with
+ * the store listing's heading rule: the sensitive group is always named; the other group is named
+ * only when there is a sensitive group to tell it apart from. Unknown scopes (not in
+ * SCOPE_DESCRIPTIONS) render as a bare badge with an italic "(no description)", last in "Other".
  *
- *   - `src/pages/apps/activity.tsx` and `src/components/AppBlocks/AppPermissionsActivityDrawer.tsx`
- *     pass `listMyScopeGrants().scopes` = `manifest.scopes ∩ approved_scopes`.
- *   - `src/components/Apps/AppSettingsModal.tsx` passes `installConfig?.scopes ?? manifest.scopes
- *     ?? []` — that same intersection when `getInstallConfig` has resolved, but falling back to
- *     the RAW manifest on the Manage path when it has not. Pre-existing; not changed here.
- *   - `src/components/Apps/AppListingDetailBody.tsx` passes `detail.scopes` = RAW
- *     `approved_scopes`, with no intersection, deliberately — it is a PUBLIC pre-launch
- *     disclosure and over-disclosing the stale approval is the safe direction there. The
- *     reasoning lives at `src/server/services/blocks/app-listing.service.ts`; do not "align" it.
- *
- * So the set is the CALLER'S choice and each caller documents its own. A docstring here that
- * promised they agree would read as coverage while providing none.
+ * 🔴 THE SCOPE ID IS NEVER TRUNCATED. Mantine's Badge label ellipsises by default; the label
+ * classes let it wrap (mid-token — an id has no spaces) and `h="auto"` lets the badge root grow
+ * with it. `text-start` keeps a wrapped id from centring.
  */
 export function BlockScopeList({
   scopes,
@@ -34,6 +28,7 @@ export function BlockScopeList({
   scopes: string[];
   emptyLabel?: string;
 }) {
+  const groupId = useId();
   if (scopes.length === 0) {
     return (
       <Text size="xs" c="dimmed" fs="italic">
@@ -41,29 +36,74 @@ export function BlockScopeList({
       </Text>
     );
   }
+  const groups = blockScopeGroups(scopes);
+  const hasSensitive = groups.some((g) => g.key === 'sensitive');
+
   return (
-    <Stack gap={4}>
-      {scopes.map((scope) => {
-        const desc = SCOPE_DESCRIPTIONS[scope];
-        const sensitive = isSensitiveBlockScope(scope);
+    <Stack gap="md" data-testid="block-scope-list">
+      {groups.map((g) => {
+        const named = g.key === 'sensitive' || hasSensitive;
         return (
-          <Group key={scope} gap="xs" wrap="nowrap" align="flex-start">
-            <Badge size="sm" variant="light" color={sensitive ? 'orange' : undefined}>
-              {scope}
-            </Badge>
-            {sensitive && <SensitiveScopeBadge size="sm" />}
-            {desc ? (
-              <Text size="xs" c="dimmed">
-                {desc}
+          <Stack
+            key={g.key}
+            gap="xs"
+            data-scope-group={g.key}
+            role={named ? 'group' : undefined}
+            aria-labelledby={named ? `${groupId}-${g.key}` : undefined}
+          >
+            {named ? (
+              <Text
+                id={`${groupId}-${g.key}`}
+                size="sm"
+                fw={600}
+                c={g.key === 'sensitive' ? 'orange' : undefined}
+                data-testid="block-scope-group-label"
+              >
+                {g.label} ({g.scopes.length})
               </Text>
-            ) : (
-              <Text size="xs" c="dimmed" fs="italic">
-                (no description)
-              </Text>
-            )}
-          </Group>
+            ) : null}
+            {/* The gap between rows must exceed the one inside a row, or the list stops saying
+                which description belongs to which id. */}
+            <Stack gap="xs" role="list">
+              {g.scopes.map((scope) => (
+                <BlockScopeRow key={scope} scope={scope} />
+              ))}
+            </Stack>
+          </Stack>
         );
       })}
+    </Stack>
+  );
+}
+
+function BlockScopeRow({ scope }: { scope: string }) {
+  const desc = SCOPE_DESCRIPTIONS[scope];
+  const sensitive = isSensitiveBlockScope(scope);
+  return (
+    <Stack gap={2} role="listitem" data-testid="block-scope-row">
+      {/* `wrap="nowrap"` keeps the "Sensitive" marker beside the id it qualifies. */}
+      <Group gap="xs" wrap="nowrap" align="center">
+        <Badge
+          size="sm"
+          variant="light"
+          color={sensitive ? 'orange' : undefined}
+          h="auto"
+          classNames={{ label: 'whitespace-normal break-all text-start' }}
+          data-testid="block-scope-id"
+        >
+          {scope}
+        </Badge>
+        {sensitive && <SensitiveScopeBadge size="sm" />}
+      </Group>
+      {desc ? (
+        <Text size="xs" c="dimmed">
+          {desc}
+        </Text>
+      ) : (
+        <Text size="xs" c="dimmed" fs="italic">
+          (no description)
+        </Text>
+      )}
     </Stack>
   );
 }

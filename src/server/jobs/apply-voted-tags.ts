@@ -1,12 +1,16 @@
-import { uniqBy } from 'lodash-es';
+import { Prisma } from '@prisma/client';
+import { partition, uniqBy } from 'lodash-es';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
+import { isScannerRatingRow } from './appeal-decision-records';
 import { createJob, getJobDate } from './job';
+import { withheldImageIds } from '~/server/services/moderator-withheld.service';
 import {
   deleteTagsOnImageNew,
   insertTagsOnImageNew,
   upsertTagsOnImageNew,
 } from '~/server/services/tagsOnImageNew.service';
+import { notSongGenreTagVote } from '~/shared/constants/song-genres';
 
 const UPVOTE_TAG_THRESHOLD = constants.tagVoting.upvoteThreshold;
 const DOWNVOTE_TAG_THRESHOLD = 0;
@@ -32,6 +36,11 @@ async function applyUpvotes() {
           vote.vote > 0
         AND vote."createdAt" > ${lastApplied}
         AND applied."tagId" IS NULL
+        AND ${notSongGenreTagVote(
+          Prisma.sql,
+          Prisma.raw('vote."imageId"'),
+          Prisma.raw('vote."tagId"')
+        )}
     ), over_threshold AS (
       SELECT
         a."imageId",
@@ -65,7 +74,7 @@ async function applyUpvotes() {
   `;
 
   await upsertTagsOnImageNew(
-    toAdd.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: false }))
+    toRestore.map(({ imageId, tagId }) => ({ imageId, tagId, disabled: false }))
   );
 
   // Get affected images to update search index, cache, and votes
@@ -101,35 +110,15 @@ async function applyDownvotes() {
 
   // Delete tags under the threshold (not moderation)
   // --------------------------------------------
-  const toDelete = await dbWrite.$queryRaw<{ imageId: number; tagId: number }[]>`
-    -- Delete downvoted tags (not moderation)
-    WITH affected AS (
-      SELECT DISTINCT vote."imageId", vote."tagId"
-      FROM "TagsOnImageVote" vote
-      JOIN "TagsOnImageDetails" applied ON applied."imageId" = vote."imageId" AND applied."tagId" = vote."tagId"
-      WHERE
-          vote.vote < 0
-        AND vote."createdAt" > (${lastApplied} - INTERVAL '1 minute')
-        AND applied."disabled" = FALSE
-        AND applied."needsReview" = FALSE
-        AND applied."automated" = TRUE
-    ), under_threshold AS (
-      SELECT
-        a."imageId",
-        a."tagId"
-      FROM affected a
-      JOIN "TagsOnImageVote" votes ON votes."tagId" = a."tagId" AND votes."imageId" = a."imageId"
-      GROUP BY a."imageId", a."tagId"
-      HAVING SUM(votes.vote) <= ${DOWNVOTE_TAG_THRESHOLD}
-    )
-    SELECT
-        "tagId",
-        "imageId"
-      FROM under_threshold ut
-      JOIN "Tag" t ON t.id = ut."tagId"
-      WHERE t.type != 'Moderation';
-  `;
-  await deleteTagsOnImageNew(toDelete);
+  // A rated tag of any type counts toward the image's level, so deleting one can lower it. The job
+  // holds no grant: on an image withheld from a moderator without one the tag stays.
+  const toDeleteAny = await downvotedTagsToDelete(lastApplied);
+  const withheldDelete = await withheldImageIds(
+    toDeleteAny.map(({ imageId }) => imageId),
+    { csamReview: false }
+  );
+  const toDelete = toDeleteAny.filter(({ imageId }) => !withheldDelete.has(imageId));
+  await deleteTagsOnImageNew(toDelete, undefined, { withheld: { csamReview: false } });
 
   // Disable tags under the threshold (moderation) where voted by moderator
   // --------------------------------------------
@@ -188,18 +177,34 @@ async function applyDownvotes() {
     WHERE t.type = 'Moderation';
   `;
 
-  await upsertTagsOnImageNew([
-    ...toDisable.map(({ imageId, tagId }) => ({
-      imageId,
-      tagId,
-      disabled: true,
-      needsReview: false,
-    })),
-    ...toReview.map(({ imageId, tagId }) => ({ imageId, tagId, needsReview: true })),
-  ]);
+  // Disabling a moderation tag can lower the level too: on a withheld image it goes to review instead.
+  const withheld = await withheldImageIds(
+    toDisable.map(({ imageId }) => imageId),
+    { csamReview: false }
+  );
+  const [heldDisable, disable] = partition(toDisable, ({ imageId }) => withheld.has(imageId));
+
+  await upsertTagsOnImageNew(
+    [
+      ...disable.map(({ imageId, tagId }) => ({
+        imageId,
+        tagId,
+        disabled: true,
+        needsReview: false,
+      })),
+      ...uniqBy([...heldDisable, ...toReview], ({ imageId, tagId }) => `${imageId}-${tagId}`).map(
+        ({ imageId, tagId }) => ({
+          imageId,
+          tagId,
+          needsReview: true,
+        })
+      ),
+    ],
+    { withheld: { csamReview: false, then: 'review' } }
+  );
 
   const affectedImageTags = uniqBy(
-    [...toDelete, ...toDisable],
+    [...toDelete, ...disable],
     ({ imageId, tagId }) => `${imageId}-${tagId}`
   );
 
@@ -219,4 +224,41 @@ async function applyDownvotes() {
   // Update the last sent time
   // --------------------------------------------
   await setLastApplied();
+}
+
+/** The automated tags whose downvotes since `lastApplied` put them under the threshold. */
+export function downvotedTagsToDelete(lastApplied: Date) {
+  return dbWrite.$queryRaw<{ imageId: number; tagId: number }[]>`
+    -- Delete downvoted tags (not moderation, never a scan rating: the appeal training copy reads it)
+    WITH affected AS (
+      SELECT DISTINCT vote."imageId", vote."tagId"
+      FROM "TagsOnImageVote" vote
+      JOIN "TagsOnImageDetails" applied ON applied."imageId" = vote."imageId" AND applied."tagId" = vote."tagId"
+      WHERE
+          vote.vote < 0
+        AND vote."createdAt" > (${lastApplied} - INTERVAL '1 minute')
+        AND applied."disabled" = FALSE
+        AND applied."needsReview" = FALSE
+        AND applied."automated" = TRUE
+    ), under_threshold AS (
+      SELECT
+        a."imageId",
+        a."tagId"
+      FROM affected a
+      JOIN "TagsOnImageVote" votes ON votes."tagId" = a."tagId" AND votes."imageId" = a."imageId"
+      GROUP BY a."imageId", a."tagId"
+      HAVING SUM(votes.vote) <= ${DOWNVOTE_TAG_THRESHOLD}
+    )
+    SELECT
+        "tagId",
+        "imageId"
+      FROM under_threshold ut
+      JOIN "Tag" t ON t.id = ut."tagId"
+      WHERE t.type != 'Moderation'
+        AND NOT EXISTS (
+          SELECT 1 FROM "TagsOnImageNew" st
+          WHERE st."imageId" = ut."imageId" AND st."tagId" = ut."tagId"
+            AND ${isScannerRatingRow(Prisma.sql`st`)}
+        );
+  `;
 }

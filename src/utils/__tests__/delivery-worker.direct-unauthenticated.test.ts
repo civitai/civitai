@@ -57,10 +57,13 @@ describe('a direct ask without the internal token', () => {
     expect(body).not.toHaveProperty('direct');
   });
 
-  it('still sends the ordinary Basic credential, so normal downloads are unaffected', async () => {
+  // STORAGE_RESOLVER_AUTH is still set in this env (the old Basic credential), so
+  // this also pins that it is no longer read: without the internal token, no
+  // Authorization header is sent at all.
+  it('sends no credential without the internal token', async () => {
     await getDownloadUrlByFileId(1, 'model.safetensors', { direct: true });
 
     const headers = fetchMock.mock.calls[0][1].headers as Record<string, string>;
-    expect(headers.Authorization).toBe(`Basic ${Buffer.from('user:pass').toString('base64')}`);
+    expect(headers).not.toHaveProperty('Authorization');
   });
 });

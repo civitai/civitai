@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { isValidRapid, isInvalidRapid, isInvalidAiToolkit } from '~/utils/training';
+import {
+  isValidRapid,
+  isInvalidRapid,
+  isInvalidAiToolkit,
+  canGenerateWithEpochs,
+  paidMemberHostFlag,
+  networkDimSizeHint,
+} from '~/utils/training';
 
 /**
  * Unit coverage for the training engine/base-model compatibility guards.
@@ -76,5 +83,51 @@ describe('isInvalidAiToolkit', () => {
   it('never flags when the engine is not ai-toolkit', () => {
     expect(isInvalidAiToolkit('flux2', 'rapid')).toBe(false);
     expect(isInvalidAiToolkit('sdxl', 'kohya')).toBe(false);
+  });
+});
+
+describe('canGenerateWithEpochs', () => {
+  it('is true for any signed-in user, member or not', () => {
+    const nonMember = { id: 1, isMember: false, isModerator: false };
+    expect(canGenerateWithEpochs(nonMember)).toBe(true);
+  });
+
+  it('is false with no user', () => {
+    expect(canGenerateWithEpochs(null)).toBe(false);
+    expect(canGenerateWithEpochs(undefined)).toBe(false);
+  });
+});
+
+describe('paidMemberHostFlag', () => {
+  it('is true only for a paid member', () => {
+    expect(paidMemberHostFlag({ isPaidMember: true })).toBe(true);
+  });
+
+  it('is false for a signed-in user without a paid membership', () => {
+    expect(paidMemberHostFlag({ isPaidMember: false })).toBe(false);
+    expect(paidMemberHostFlag({})).toBe(false);
+  });
+
+  it('is undefined (unknown) with no user, never a definite false', () => {
+    expect(paidMemberHostFlag(null)).toBeUndefined();
+    expect(paidMemberHostFlag(undefined)).toBeUndefined();
+  });
+});
+
+describe('networkDimSizeHint', () => {
+  it('scales the size with the dim entered for a measured base type', () => {
+    expect(networkDimSizeHint('sdxl', 32)).toBe(
+      'At dim 32 the file is about 218MB (≈6.8MB per dim).'
+    );
+    expect(networkDimSizeHint('sdxl', 8)).toBe('At dim 8 the file is about 54MB (≈6.8MB per dim).');
+    expect(networkDimSizeHint('sd15', 32)).toBe(
+      'At dim 32 the file is about 36MB (≈1.1MB per dim).'
+    );
+  });
+
+  it('gives no size for an unmeasured base type or an empty dim', () => {
+    expect(networkDimSizeHint('wan', 32)).toBeNull();
+    expect(networkDimSizeHint('sdxl', 0)).toBeNull();
+    expect(networkDimSizeHint('sdxl', undefined)).toBeNull();
   });
 });

@@ -1,0 +1,266 @@
+import * as z from 'zod';
+import { hubFetch } from './hub';
+
+export interface MintServiceTokenInput {
+  clientId: string;
+  clientSecret: string;
+  /** The API the token is for; the hub makes it the token's audience. */
+  resource: string;
+  signal?: AbortSignal;
+}
+
+/** The HTTP Basic credentials a confidential client authenticates with at the hub (RFC 6749 §2.3.1). */
+export function clientBasicAuth(clientId: string, clientSecret: string): string {
+  return `Basic ${Buffer.from(
+    `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`
+  ).toString('base64')}`;
+}
+
+export class ServiceTokenError extends Error {
+  constructor(public readonly status: number) {
+    super(`hub service token refused: ${status}`);
+    this.name = 'ServiceTokenError';
+  }
+}
+
+const tokenResponseSchema = z.object({
+  access_token: z.string().min(1),
+  expires_in: z.number().int().positive(),
+});
+
+/**
+ * A service client's own token for one resource (`client_credentials` with `resource`). Callers cache
+ * it; in the main app that is `hubServiceToken`. See docs/auth/service-clients.md.
+ */
+export async function mintServiceToken({
+  clientId,
+  clientSecret,
+  resource,
+  signal,
+}: MintServiceTokenInput): Promise<{ accessToken: string; expiresIn: number }> {
+  const res = await hubFetch('/api/auth/oauth/token', {
+    signal,
+    method: 'POST',
+    headers: {
+      authorization: clientBasicAuth(clientId, clientSecret),
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({ grant_type: 'client_credentials', resource }),
+  });
+  if (!res.ok) throw new ServiceTokenError(res.status);
+  const body = tokenResponseSchema.parse(await res.json());
+  return { accessToken: body.access_token, expiresIn: body.expires_in };
+}
+
+export interface ServiceTokenSourceInput extends Omit<MintServiceTokenInput, 'signal'> {
+  /** Per mint. Always set, so a mint never runs on hubFetch's much shorter default. */
+  timeoutMs?: number;
+}
+
+export interface ServiceTokenSourceDeps {
+  mint?: typeof mintServiceToken;
+  now?: () => number;
+  /** Hears the first failed background refresh of each failure streak. */
+  onRefreshError?: (error: unknown) => void;
+}
+
+// After the resource rejects a token, at most one replacement is minted per window: a burst of
+// rejections would otherwise spend the hub's per-client mint limit and get good mints refused.
+const FORCED_MINT_FLOOR_MS = 30_000;
+const DEFAULT_MINT_TIMEOUT_MS = 8_000;
+// After a failed mint (a refusal or a timeout), no mint is tried for this long, doubling per failure up
+// to the cap: during a hub outage, mint traffic would otherwise follow the request rate.
+const MINT_BACKOFF_MS = 5_000;
+const MINT_BACKOFF_MAX_MS = 60_000;
+
+/**
+ * A service client's token for one resource, cached in this process. A token is served as is for the
+ * first third of its lifetime, refreshed in the background during the second, and never served past
+ * two thirds. Concurrent callers share one mint. Call `invalidate()` when the resource answers 401;
+ * the next `token()` mints a replacement. For a cache shared across pods, see the main app's
+ * `hubServiceToken`.
+ */
+export function createServiceTokenSource(
+  {
+    clientId,
+    clientSecret,
+    resource,
+    timeoutMs = DEFAULT_MINT_TIMEOUT_MS,
+  }: ServiceTokenSourceInput,
+  {
+    mint = mintServiceToken,
+    now = Date.now,
+    onRefreshError = (error) => console.warn('[service-token] background refresh failed', error),
+  }: ServiceTokenSourceDeps = {}
+) {
+  let current: { token: string; mintedAt: number; lifetimeMs: number } | null = null;
+  let inflight: Promise<string> | null = null;
+  let rejected = false;
+  let lastForcedMintAt = -Infinity;
+  let failure: { error: unknown; until: number; delayMs: number } | null = null;
+  let refreshErrorReported = false;
+
+  const servable = (at: number) =>
+    current !== null && at - current.mintedAt < (current.lifetimeMs * 2) / 3;
+
+  const startMint = (): Promise<string> => {
+    if (inflight) return inflight;
+    if (failure && now() < failure.until) return Promise.reject(failure.error);
+    const minting = (async () => {
+      const startedAt = now();
+      try {
+        const { accessToken, expiresIn } = await mint({
+          clientId,
+          clientSecret,
+          resource,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        current = { token: accessToken, mintedAt: startedAt, lifetimeMs: expiresIn * 1000 };
+        rejected = false;
+        failure = null;
+        refreshErrorReported = false;
+        return accessToken;
+      } catch (error) {
+        const delayMs = failure
+          ? Math.min(failure.delayMs * 2, MINT_BACKOFF_MAX_MS)
+          : MINT_BACKOFF_MS;
+        failure = { error, until: now() + delayMs, delayMs };
+        throw error;
+      }
+    })();
+    inflight = minting;
+    const clear = () => {
+      if (inflight === minting) inflight = null;
+    };
+    minting.then(clear, clear);
+    return minting;
+  };
+
+  return {
+    async token(): Promise<string> {
+      const at = now();
+      if (current && rejected) {
+        if (at - lastForcedMintAt < FORCED_MINT_FLOOR_MS) {
+          if (inflight) return inflight;
+          if (servable(at)) return current.token;
+        } else if (!inflight && !(failure && at < failure.until)) {
+          // Only a mint that actually starts spends the window, not one the backoff refuses.
+          lastForcedMintAt = at;
+        }
+        return startMint();
+      }
+      if (current && at - current.mintedAt < current.lifetimeMs / 3) return current.token;
+      if (current && servable(at)) {
+        // A failed background refresh leaves the current token in use; a later call retries once the
+        // mint backoff has passed.
+        startMint().catch((error: unknown) => {
+          if (refreshErrorReported) return;
+          refreshErrorReported = true;
+          onRefreshError(error);
+        });
+        return current.token;
+      }
+      return startMint();
+    },
+    /** The resource rejected the token: the next `token()` mints a replacement. */
+    invalidate(): void {
+      rejected = true;
+    },
+  };
+}
+
+export type ServiceTokenSource = ReturnType<typeof createServiceTokenSource>;
+
+/**
+ * A drop-in `fetch` that sends `credential()`'s token as the bearer and invalidates it when the
+ * resource answers 401. A failed mint rejects, as a transport failure does; with no credential the
+ * request goes out as it came.
+ */
+export function serviceTokenFetch(
+  credential: () => Pick<ServiceTokenSource, 'token' | 'invalidate'> | null
+): typeof fetch {
+  return async (input, init) => {
+    const source = credential();
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined)
+    );
+    if (source) headers.set('Authorization', `Bearer ${await source.token()}`);
+    const res = await fetch(input, { ...init, headers });
+    if (res.status === 401) source?.invalidate();
+    return res;
+  };
+}
+
+export const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
+
+export type SystemOrchestratorEnv = {
+  ORCHESTRATOR_CLIENT_ID?: string;
+  ORCHESTRATOR_CLIENT_SECRET?: string;
+  ORCHESTRATOR_ACCESS_TOKEN?: string;
+  ORCHESTRATOR_MODE?: string;
+  // So a whole env object (`process.env`, `$env/dynamic/private`) can be passed.
+  [key: string]: string | undefined;
+};
+
+export type OrchestratorCredential = Pick<ServiceTokenSource, 'token' | 'invalidate'> & {
+  kind: 'service' | 'classic';
+};
+
+const orchestratorSources = new Map<string, ServiceTokenSource>();
+
+export type OrchestratorMisconfiguration = {
+  endpointOrigin: string | null;
+  resourceOrigin: string;
+};
+
+const originOf = (url: string | undefined) => {
+  try {
+    return url ? new URL(url).origin : null;
+  } catch {
+    return null;
+  }
+};
+const reportedMisconfigurations = new Set<string>();
+
+/**
+ * An app's own orchestrator credential: a hub service token when `ORCHESTRATOR_CLIENT_ID` and
+ * `ORCHESTRATOR_CLIENT_SECRET` are set, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`;
+ * else null. `ORCHESTRATOR_MODE=dev` stays classical, since the service resource is the prod
+ * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` on another origin than that resource, it is
+ * null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
+ * neither the dev nor the origin rule, deliberately.
+ */
+export function systemOrchestratorCredential(
+  env: SystemOrchestratorEnv,
+  { onMisconfigured }: { onMisconfigured?: (detail: OrchestratorMisconfiguration) => void } = {}
+): OrchestratorCredential | null {
+  const { ORCHESTRATOR_CLIENT_ID: clientId, ORCHESTRATOR_CLIENT_SECRET: clientSecret } = env;
+  if (clientId && clientSecret && env.ORCHESTRATOR_MODE !== 'dev') {
+    // The token's audience is the prod orchestrator: never send it to any other host, and never
+    // fall back to the classical key when the client is configured.
+    const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
+    const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
+    if (endpointOrigin !== resourceOrigin) {
+      const reportKey = `${clientId}\n${endpointOrigin}`;
+      if (!reportedMisconfigurations.has(reportKey)) {
+        reportedMisconfigurations.add(reportKey);
+        onMisconfigured?.({ endpointOrigin, resourceOrigin });
+      }
+      return null;
+    }
+    const key = `${clientId}\n${clientSecret}`;
+    let source = orchestratorSources.get(key);
+    if (!source) {
+      source = createServiceTokenSource({
+        clientId,
+        clientSecret,
+        resource: ORCHESTRATION_RESOURCE,
+      });
+      orchestratorSources.set(key, source);
+    }
+    return { kind: 'service', token: source.token, invalidate: source.invalidate };
+  }
+  const classic = env.ORCHESTRATOR_ACCESS_TOKEN;
+  if (!classic) return null;
+  return { kind: 'classic', token: async () => classic, invalidate: () => undefined };
+}

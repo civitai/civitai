@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 // Correctness tests for the SQL statement `updateUserProfile` emits for
 // `creatorCardStatsPreferences`.
@@ -38,11 +39,11 @@ const record = (first: any, rest: unknown[]) => {
   }
 };
 
-// The whole path is on the WRITE client: `getUserWithProfile` reads through `tx ?? dbWrite`
-// (user-profile.service.ts:86), the preferences statement is `dbWrite.$executeRaw` (:242) and the
-// links/profile write is `dbWrite.$transaction` (:275). The one replica read on the path is the
-// stat lookup at :110. The mock this replaces aliased dbRead and dbWrite to a single object, so a
-// mis-attributed call could not have shown up.
+// The whole path is on the WRITE client: the profile read, the preferences `$executeRaw` and the
+// links/profile `$transaction` all go through dbWrite (with `kysely-hot-reads-9` on, the read goes
+// through kyselyWrite, also the primary). The one replica read on the path is the userStat lookup.
+// The mock this replaces aliased dbRead and dbWrite to a single object, so a mis-attributed call
+// could not have shown up.
 const profileRow = { userId: 1, coverImage: null };
 
 // 🔴 The transaction client stays a SEPARATE object rather than inheriting the canonical
@@ -81,6 +82,7 @@ vi.mock('~/server/redis/caches', () => ({
   getUserContentOverviewSfw: vi.fn(async () => ({})),
 }));
 
+import { imageUrlOwnersFake } from '~/server/services/__tests__/image-url-ownership.fake';
 import { updateUserProfile } from '~/server/services/user-profile.service';
 
 const USER_ID = 4242;
@@ -120,6 +122,7 @@ beforeEach(() => {
     meta: {},
     settings: {},
     publicSettings: {},
+    cosmetics: [],
     profile: { userId: 1, message: null, coverImage: null },
   });
   mockDb.user.findUnique.mockResolvedValue({ id: 1 });
@@ -192,5 +195,271 @@ describe('updateUserProfile — the creator-card stats preferences statement', (
     await updateUserProfile({ userId: USER_ID });
 
     expect(statements).toHaveLength(0);
+  });
+});
+
+describe('updateUserProfile — a new cover image', () => {
+  it('creates the cover row from client columns only', async () => {
+    redisMock.redis.mGet.mockResolvedValue([String(USER_ID)] as never);
+    await updateUserProfile({
+      userId: USER_ID,
+      coverImage: {
+        url: '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33',
+        type: 'image',
+        width: 640,
+        postId: 9_001,
+        index: 2,
+      } as never,
+    });
+
+    const { coverImage } = (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+    expect(coverImage.connectOrCreate.create).toMatchObject({
+      url: '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33',
+      width: 640,
+      userId: USER_ID,
+    });
+    expect(coverImage.connectOrCreate.create).not.toHaveProperty('postId');
+    expect(coverImage.connectOrCreate.create).not.toHaveProperty('index');
+  });
+
+  describe('whose url is owned by another user', () => {
+    const KEY = '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33';
+    const OTHER = 77;
+    const cover = { url: KEY, type: 'image' } as never;
+
+    for (const slot of ['coverImage', 'sfwCoverImage'] as const) {
+      it(`refuses ${slot} before writing`, async () => {
+        mockDb.$queryRaw.mockImplementation(imageUrlOwnersFake([{ url: KEY, userId: OTHER }]));
+
+        await expect(
+          updateUserProfile({
+            userId: USER_ID,
+            [slot]: cover,
+            creatorCardStatsPreferences: ['downloadCount'],
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(tx.userProfile.update).not.toHaveBeenCalled();
+        expect(statements).toHaveLength(0);
+      });
+
+      it(`leaves ${slot} unchecked when it names an existing image by id`, async () => {
+        mockDb.$queryRaw.mockImplementation(imageUrlOwnersFake([{ url: KEY, userId: OTHER }]));
+
+        await updateUserProfile({ userId: USER_ID, [slot]: { id: 5, url: KEY, type: 'image' } });
+        expect(tx.userProfile.update).toHaveBeenCalled();
+      });
+
+      it(`writes ${slot} when the caller owns the url`, async () => {
+        mockDb.$queryRaw.mockImplementation(imageUrlOwnersFake([{ url: KEY, userId: USER_ID }]));
+
+        await updateUserProfile({ userId: USER_ID, [slot]: cover });
+        expect(tx.userProfile.update).toHaveBeenCalled();
+      });
+    }
+  });
+
+  describe('whose key was issued to another user', () => {
+    const KEY = '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33';
+    const OTHER = 77;
+    const cover = { url: KEY, type: 'image' } as never;
+    beforeEach(() => {
+      mockDb.$queryRaw.mockImplementation(imageUrlOwnersFake([]));
+    });
+    afterEach(() => redisMock.redis.mGet.mockReset());
+
+    for (const slot of ['coverImage', 'sfwCoverImage'] as const) {
+      it(`refuses ${slot} before writing`, async () => {
+        redisMock.redis.mGet.mockResolvedValue([String(OTHER)] as never);
+
+        await expect(
+          updateUserProfile({
+            userId: USER_ID,
+            sessionUserId: USER_ID,
+            [slot]: cover,
+            creatorCardStatsPreferences: ['downloadCount'],
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(tx.userProfile.update).not.toHaveBeenCalled();
+        expect(statements).toHaveLength(0);
+      });
+
+      it(`writes ${slot} when that user saved it for the profile`, async () => {
+        redisMock.redis.mGet.mockResolvedValue([String(OTHER)] as never);
+
+        await updateUserProfile({ userId: USER_ID, sessionUserId: OTHER, [slot]: cover });
+        expect(tx.userProfile.update).toHaveBeenCalled();
+      });
+    }
+  });
+});
+
+describe('updateUserProfile — a stored cover whose block refuses its owner the media', () => {
+  const save = (asModerator = false) =>
+    updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      asModerator,
+      bio: 'new bio',
+      // What the edit form sends back for a cover its read withheld.
+      coverImage: null,
+      sfwCoverImage: null,
+    } as never);
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  it.each(['tos', 'moderated'])('is kept by a bio-only save (blocked for %s)', async (reason) => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      coverImage: { ingestion: 'Blocked', blockedFor: reason },
+      sfwCoverImage: { ingestion: 'Blocked', blockedFor: reason },
+    } as never);
+    await save();
+
+    expect(written().coverImage).toBeUndefined();
+    expect(written().sfwCoverImage).toBeUndefined();
+    expect(written().bio).toBe('new bio');
+  });
+
+  it('is cleared by a moderator, whose read showed it', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      coverImage: { ingestion: 'Blocked', blockedFor: 'tos' },
+      sfwCoverImage: null,
+    } as never);
+    await save(true);
+
+    expect(written().coverImage).toEqual({ disconnect: true });
+  });
+
+  it('is cleared when the cover was one the owner could see (control)', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      coverImage: { ingestion: 'Scanned', blockedFor: null },
+      sfwCoverImage: { ingestion: 'Blocked', blockedFor: 'AiNotVerified' },
+    } as never);
+    await save();
+
+    expect(written().coverImage).toEqual({ disconnect: true });
+    expect(written().sfwCoverImage).toEqual({ disconnect: true });
+  });
+});
+
+describe('updateUserProfile — a stored page background whose block refuses its owner the media', () => {
+  const save = () =>
+    updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      profileRedesign: true,
+      bio: 'new bio',
+      // What the redesign's form sends back for a background its read withheld.
+      backgroundImage: null,
+      sfwBackgroundImage: null,
+    } as never);
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  it('is kept by a bio-only save', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      backgroundImage: { ingestion: 'Blocked', blockedFor: 'tos' },
+      sfwBackgroundImage: { ingestion: 'Blocked', blockedFor: 'moderated' },
+    } as never);
+    await save();
+
+    expect(written().backgroundImage).toBeUndefined();
+    expect(written().sfwBackgroundImage).toBeUndefined();
+    expect(written().bio).toBe('new bio');
+  });
+
+  it('is cleared when it was one the owner could see (control)', async () => {
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      backgroundImage: { ingestion: 'Scanned', blockedFor: null },
+      sfwBackgroundImage: null,
+    } as never);
+    await save();
+
+    expect(written().backgroundImage).toEqual({ disconnect: true });
+  });
+});
+
+describe('updateUserProfile — links', () => {
+  it('updates an existing link only on the profile being saved', async () => {
+    await updateUserProfile({
+      userId: USER_ID,
+      socialLinks: [{ id: 990300001, url: 'https://example.invalid/a', type: 'Social' }],
+    } as never);
+
+    expect(tx.userLink.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.userLink.updateMany).toHaveBeenCalledWith({
+      where: { id: 990300001, userId: USER_ID },
+      data: expect.objectContaining({ userId: USER_ID, url: 'https://example.invalid/a' }),
+    });
+  });
+});
+
+// The redesigned customizer can no longer edit the legacy announcement, only remove it, and the
+// profile keeps rendering it until it is migrated: this save is the owner's only way to take it down.
+describe('updateUserProfile — removing the legacy profile announcement', () => {
+  const addedAt = new Date('2026-01-01T00:00:00Z');
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  beforeEach(() => {
+    mockDb.user.findUniqueOrThrow.mockResolvedValue({
+      id: USER_ID,
+      meta: {},
+      settings: {},
+      publicSettings: {},
+      cosmetics: [],
+      profile: {
+        userId: USER_ID,
+        message: 'old banner',
+        messageAddedAt: addedAt,
+        sfwMessage: 'old sfw banner',
+        sfwMessageAddedAt: addedAt,
+        coverImage: null,
+      },
+    });
+  });
+
+  it('nulls both variants and both stamps', async () => {
+    await updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      message: null,
+      sfwMessage: null,
+    } as never);
+
+    expect(written()).toMatchObject({
+      message: null,
+      messageAddedAt: null,
+      sfwMessage: null,
+      sfwMessageAddedAt: null,
+    });
+  });
+
+  it('leaves the announcement and its stamps alone when the save omits it (control)', async () => {
+    await updateUserProfile({ userId: USER_ID, sessionUserId: USER_ID, bio: 'b' } as never);
+
+    expect(written().message).toBeUndefined();
+    expect(written().messageAddedAt).toBeUndefined();
+    expect(written().sfwMessage).toBeUndefined();
+    expect(written().sfwMessageAddedAt).toBeUndefined();
+  });
+});
+
+describe("updateUserProfile — civitai.com's own colours", () => {
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  it('stores colours only, dropping a reaction boxes opacity a pre-fix row round-trips', async () => {
+    const sfwPageTheme = { dark: { color: '#445566' }, reactions: { opacity: 90 } };
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      backgroundImageId: null,
+      sfwBackgroundImageId: null,
+      pageTheme: null,
+      sfwPageTheme,
+    });
+
+    await updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      profileRedesign: true,
+      sfwPageTheme,
+    } as never);
+
+    expect(written().sfwPageTheme).toEqual({ dark: { color: '#445566' } });
   });
 });

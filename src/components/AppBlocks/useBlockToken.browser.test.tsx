@@ -64,8 +64,18 @@ const mintForbidden = { ok: false, status: 403, json: async () => ({}) } as unkn
 const mint429 = { ok: false, status: 429, json: async () => ({}) } as unknown as Response;
 
 /** Surfaces the hook's returned contract as observable DOM attributes. */
-function TokenProbe({ instanceId = INSTANCE_ID }: { instanceId?: string }) {
-  const r = useBlockToken({ blockInstanceId: instanceId } as unknown as BlockInstall, context);
+function TokenProbe({
+  instanceId = INSTANCE_ID,
+  devTunnel,
+}: {
+  instanceId?: string;
+  devTunnel?: boolean;
+}) {
+  const r = useBlockToken(
+    { blockInstanceId: instanceId } as unknown as BlockInstall,
+    context,
+    devTunnel === undefined ? undefined : { devTunnel }
+  );
   return (
     <div
       data-testid="probe"
@@ -74,6 +84,7 @@ function TokenProbe({ instanceId = INSTANCE_ID }: { instanceId?: string }) {
       data-error={r.error ? 'true' : 'false'}
       data-retrying={String(r.retrying)}
       data-terminal={String(r.terminal)}
+      data-appdata={r.appData === undefined ? 'absent' : JSON.stringify(r.appData)}
     />
   );
 }
@@ -406,8 +417,8 @@ describe('lifecycle', () => {
 
 describe('identity scope — the hook can outlive the app instance', () => {
   /**
-   * 🔴 The two standalone routes (`/apps/run/[slug]`, `/apps/dev/[blockId]`) call
-   * this hook from the PAGE component, and Next does NOT remount a page on a
+   * 🔴 The two standalone mounters (`/apps/run/[slug]`'s page and `DevTunnelBlockHost`) call this
+   * hook with no `key` on the app, and Next does NOT remount a page on a
    * same-route dynamic-segment navigation — so the hook instance, and every ref
    * in it, survives an app change. The model slot is already safe (it renders
    * with `key={install.blockInstanceId}`), which is exactly why this needs its
@@ -501,5 +512,91 @@ describe('🔴 a TERMINAL mint refusal (403) is not a blip', () => {
     expect(readToken()).toBe('tok_1');
     expect(readRetrying()).toBe(true);
     expect(readTerminal()).toBe(false);
+  });
+});
+
+describe('the dev-tunnel marker on the mint request', () => {
+  /** The parsed JSON body of the Nth mint request. */
+  const bodyOf = (n: number) =>
+    JSON.parse((fetchSpy.mock.calls[n] as [string, RequestInit])[1].body as string) as Record<
+      string,
+      unknown
+    >;
+
+  test('devTunnel: true is sent as `devTunnel: true`, on the first mint AND on refresh', async () => {
+    renderWithProviders(<TokenProbe devTunnel />);
+    await waitForToken('tok_1');
+    expect(bodyOf(0)).toEqual({
+      blockInstanceId: INSTANCE_ID,
+      slotContext: context,
+      devTunnel: true,
+    });
+    await advance(REFRESH_AT_MS);
+    await waitForToken('tok_2');
+    expect(bodyOf(1).devTunnel).toBe(true);
+  });
+
+  test('every other caller sends NO devTunnel key at all (the /apps/run request is unchanged)', async () => {
+    renderWithProviders(<TokenProbe />);
+    await waitForToken('tok_1');
+    expect(bodyOf(0)).toEqual({ blockInstanceId: INSTANCE_ID, slotContext: context });
+  });
+
+  test('devTunnel: false sends no key either', async () => {
+    renderWithProviders(<TokenProbe devTunnel={false} />);
+    await waitForToken('tok_1');
+    expect('devTunnel' in bodyOf(0)).toBe(false);
+  });
+});
+
+describe('appData — the mint decision, carried as the mint answered it', () => {
+  const SERVICE = { url: 'https://records.example.test/v2', slug: 'kestrel-notes' };
+  const mintWith = (extra: Record<string, unknown>) => {
+    let n = 0;
+    respondWith(
+      () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            token: `tok_${++n}`,
+            expiresAt: new Date(Date.now() + TOKEN_TTL_MS).toISOString(),
+            kind: 'block',
+            ...extra,
+          }),
+        } as unknown as Response)
+    );
+  };
+  const readAppData = () => attr('data-appdata');
+
+  test('a mint answering appData exposes exactly { url, slug }', async () => {
+    mintWith({ appData: { ...SERVICE, extra: 'dropped' } });
+    renderWithProviders(<TokenProbe />);
+    await waitForToken('tok_1');
+    expect(JSON.parse(readAppData() ?? 'null')).toEqual(SERVICE);
+  });
+
+  test('a mint without it: absent', async () => {
+    renderWithProviders(<TokenProbe />);
+    await waitForToken('tok_1');
+    expect(readAppData()).toBe('absent');
+  });
+
+  test('a malformed appData: absent', async () => {
+    mintWith({ appData: { url: 42, slug: 'kestrel-notes' } });
+    renderWithProviders(<TokenProbe />);
+    await waitForToken('tok_1');
+    expect(readAppData()).toBe('absent');
+  });
+
+  test("🔴 another instance never sees the previous instance's appData", async () => {
+    mintWith({ appData: SERVICE });
+    const { rerender } = await renderWithProviders(<TokenProbe instanceId="bki_app_A" />);
+    await waitForToken('tok_1');
+    expect(JSON.parse(readAppData() ?? 'null')).toEqual(SERVICE);
+    // The new instance's mint hangs, so only the identity scope can clear it.
+    fetchSpy.mockImplementation(() => new Promise<Response>(() => undefined));
+    await rerender(<TokenProbe instanceId="bki_app_B" />);
+    expect(readAppData()).toBe('absent');
   });
 });

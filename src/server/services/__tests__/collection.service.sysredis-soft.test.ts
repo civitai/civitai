@@ -23,6 +23,12 @@ const mockGet = redisMock.sysRedis.get;
 const mockSet = redisMock.sysRedis.set;
 const mockWithSysReadDeadline = redisMock.withSysReadDeadline;
 
+vi.mock('~/server/events/points/hooks', () => ({
+  onStorySparked: vi.fn(),
+  onStorySparkLost: vi.fn(),
+  onStorySparkPostsHidden: vi.fn(),
+  onStorySparkPostsRestored: vi.fn(),
+}));
 vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: mockLogSysRedisFailOpen }));
 
 // @civitai/db's index re-exports ./kysely, whose top-level `import 'kysely'` is
@@ -34,6 +40,7 @@ vi.mock('@civitai/db', () => ({
 }));
 
 vi.mock('~/server/db/pgDb', () => ({ pgDbReadLong: {}, pgDbRead: {}, pgDbWrite: {} }));
+vi.mock('~/server/db/datapacketDb', () => ({ datapacketDbRead: {} }));
 vi.mock('~/server/db/db-lag-helpers', () => ({
   getDbWithoutLag: vi.fn(),
   preventReplicationLag: vi.fn(),

@@ -1,4 +1,5 @@
-import { Badge, Popover, Text, Tooltip, UnstyledButton } from '@mantine/core';
+import { Badge, Text, UnstyledButton } from '@mantine/core';
+import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { IconPlus, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
@@ -15,8 +16,9 @@ import {
   kindColor,
   removeHubGroup,
   removeHubTag,
+  sourceModelStateLabel,
 } from '~/components/Hubs/hub.utils';
-import type { HubSourceScope } from '~/server/schema/user-hub.schema';
+import type { HubSourceScope, SourceModelState } from '~/server/schema/user-hub.schema';
 import { hubLimits, hubSourceKey } from '~/server/schema/user-hub.schema';
 import { UserHubSourceType } from '~/shared/utils/prisma/enums';
 import { showErrorNotification } from '~/utils/notifications';
@@ -34,13 +36,15 @@ export type HubSourceValue = {
    * match; null is a group of one, which is every source that predates the column.
    */
   groupKey?: number | null;
+  /** The owner's own deleted model, or another user's model that is not published. Sent to the hub owner only. */
+  modelState?: SourceModelState;
 };
 
 /**
  * The add-another-tag affordance. The Tooltip sits OUTSIDE the Popover rather than
  * inside `Popover.Target`: both clone their child to attach a ref, and stacking them on
- * one element is the shape that silently stops the trigger opening (CLAUDE.md records
- * it for `Menu.Target`).
+ * one element is the shape that silently stops the trigger opening (docs/dev/convention-guards.md
+ * records it for `Menu.Target`).
  */
 function AddToGroup({
   exclude,
@@ -170,6 +174,12 @@ function SourceChip({
       >
         {hubSourceKindLabel(first.type)}
       </Badge>
+
+      {first.modelState && (
+        <Badge size="xs" variant="outline" color="gray" className="shrink-0">
+          {sourceModelStateLabel[first.modelState]}
+        </Badge>
+      )}
 
       {addControl}
 

@@ -14,8 +14,8 @@ import type { ListingDetail } from '~/server/schema/blocks/app-listing-read.sche
  *   - *"'Reviews' are not clickable."*
  *
  * 🔴 READ BEFORE TREATING ANY RESULT HERE AS A GATE: IT IS NOT ONE. This file is in
- * the Vitest browser-mode `component` project, which CI runs only as the preview
- * pipeline's `preview / component-tests` — report-only and non-blocking. The GATING
+ * the Vitest browser-mode `component` project, which CI runs as `Component tests`;
+ * no check in this repo blocks a merge. The GATING
  * claims for this change live in the node project:
  * `__tests__/appListingReviewsAnchor.test.ts` (the link/target seam, which fails
  * SILENTLY in production and so is the one that matters) and
@@ -32,8 +32,6 @@ import type { ListingDetail } from '~/server/schema/blocks/app-listing-read.sche
  */
 
 const WIDE: [number, number] = [1440, 900];
-
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 
 // `importOriginal` SPREAD, not a wholesale replacement (local-rules/
 // no-wholesale-module-mock): a hand-written factory silently breaks every importer
@@ -103,6 +101,9 @@ function base(over: Partial<ListingDetail> = {}): ListingDetail {
     contentRating: null,
     isBeta: false,
     betaMessage: null,
+    forkable: false,
+    forkOf: null,
+    restrictedAudience: null,
     iconUrl: null,
     coverUrl: null,
     creator: null,
@@ -110,7 +111,9 @@ function base(over: Partial<ListingDetail> = {}): ListingDetail {
     recommend: { recommendedCount: 7, notRecommendedCount: 1, recommendPct: 0.875 },
     reviewCount: 8,
     installCount: 4213,
+    openCount: 2718,
     sourceRepoUrl: SOURCE_URL,
+    issueTrackerUrl: null,
     updatedAt: '2026-03-04T05:06:07.000Z',
     screenshots: [],
     scopes: [],

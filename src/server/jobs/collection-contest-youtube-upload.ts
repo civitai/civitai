@@ -1,6 +1,11 @@
 import { CollectionMode, CollectionType } from '@prisma/client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { env } from '~/env/server';
+import {
+  getImageIdsThatMayLeaveSite,
+  imageMayLeaveSiteSql,
+  imageNotRestrictedSql,
+} from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { createJob, getJobDate } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
@@ -14,7 +19,7 @@ const logWebhook = (data: MixedObject) => {
       ...data,
     },
     'webhooks'
-  ).catch();
+  );
 };
 
 const ATTEMPT_LIMIT = 3;
@@ -74,6 +79,8 @@ export const contestCollectionYoutubeUpload = createJob(
             AND ci."status" = 'ACCEPTED'
             AND i.type = 'video'
             AND i."ingestion" = 'Scanned'
+            AND ${imageNotRestrictedSql()}
+            AND ${imageMayLeaveSiteSql()}
             -- We only want to upload videos that are longer than 30 seconds
             AND (i.metadata->'duration')::int > 30
             AND (i.metadata->'youtubeVideoId') IS NULL
@@ -98,6 +105,10 @@ export const contestCollectionYoutubeUpload = createJob(
               continue;
             }
 
+            // No record is kept for a withheld item; it is re-read each run only while setLastRun
+            // stays commented out.
+            if (!(await mayLeaveSite(item.imageId))) continue;
+
             const callbackUrl = `${env.NEXT_PUBLIC_BASE_URL}/api/webhooks/youtube-upload?token=${env.WEBHOOK_TOKEN}`;
 
             const res = await fetch(env.YOUTUBE_VIDEO_UPLOAD_URL, {
@@ -119,28 +130,25 @@ export const contestCollectionYoutubeUpload = createJob(
               throw new Error(`Failed to upload video ${item.imageId}`);
             }
 
-            await dbWrite.image.update({
-              where: { id: item.imageId },
-              data: {
-                metadata: {
-                  ...item.metadata,
-                  youtubeUploadEnqueuedAt: new Date().toISOString(),
-                },
-              },
-            });
+            // Merged in place: the batch row may predate other metadata written since.
+            await dbWrite.$executeRaw`
+              UPDATE "Image"
+              SET "metadata" = COALESCE("metadata", '{}'::jsonb)
+                || jsonb_build_object('youtubeUploadEnqueuedAt', NOW())
+              WHERE id = ${item.imageId}
+            `;
           } catch (error) {
             console.error(`Error uploading video ${item.imageId}: ${(error as Error).message}`);
             logWebhook({ error, imageId: item.imageId });
 
-            await dbWrite.image.update({
-              where: { id: item.imageId },
-              data: {
-                metadata: {
-                  ...item.metadata,
-                  youtubeUploadAttempt: (item.metadata.youtubeUploadAttempt ?? 0) + 1,
-                },
-              },
-            });
+            await dbWrite.$executeRaw`
+              UPDATE "Image"
+              SET "metadata" = COALESCE("metadata", '{}'::jsonb) || jsonb_build_object(
+                'youtubeUploadAttempt',
+                ${(item.metadata.youtubeUploadAttempt ?? 0) + 1}::int
+              )
+              WHERE id = ${item.imageId}
+            `;
 
             await dbWrite.collectionItem.updateMany({
               where: {
@@ -162,3 +170,13 @@ export const contestCollectionYoutubeUpload = createJob(
     // await setLastRun();
   }
 );
+
+/** Re-read just before the upload request; a failed read counts as no. */
+async function mayLeaveSite(imageId: number) {
+  try {
+    return (await getImageIdsThatMayLeaveSite(dbWrite, [imageId])).has(imageId);
+  } catch (error) {
+    logWebhook({ error, imageId, message: 'Image check failed; upload skipped' });
+    return false;
+  }
+}

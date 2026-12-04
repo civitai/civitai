@@ -1,14 +1,13 @@
 import {
   CloseButton,
   Group,
-  HoverCard,
   Skeleton,
   ScrollArea,
   Text,
   TextInput,
   ThemeIcon,
-  Tooltip,
 } from '@mantine/core';
+import { HoverCard, Tooltip } from '~/components/MantineOverlays';
 import { useDebouncedValue } from '@mantine/hooks';
 import { IconInfoCircle, IconSearch, IconSticker } from '@tabler/icons-react';
 import clsx from 'clsx';
@@ -24,8 +23,10 @@ import { browseShopItems } from '~/components/Shop/shop-browse';
 import { STICKER_HOVER_CARD_WIDTH } from '~/components/Sticker/StickerPlacementHoverCard';
 import { HOVER_DELAY_MS } from '~/components/UserAvatar/hover-card.constants';
 import { StickerPriceBadge } from '~/components/Sticker/StickerPriceBadge';
+import { SHELF_TILE_STYLE } from '~/components/Sticker/shelf-tile-style';
 import { useStickerDragOut } from '~/components/Sticker/use-sticker-drag-out';
 import { stickerPurchaseTerms } from '~/components/Sticker/sticker.util';
+import { isStickerKeptOffImage } from '~/shared/constants/cosmetic-flags.constants';
 import { CosmeticShopSort } from '~/server/common/enums';
 import type { StickerCosmetic } from '~/server/selectors/cosmetic.selector';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
@@ -33,6 +34,7 @@ import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema'
 import { CIVITAI_SHOP_ATTRIBUTION } from '~/server/schema/cosmetic-shop.schema';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 import { numberWithCommas } from '~/utils/number-helpers';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 // Loaded with the hover, not with the shelf. The creator card drags in profile
 // cosmetics, live metrics and edge media, and the panel renders dozens of tiles
@@ -49,9 +51,6 @@ const SKELETON_TILES = 12;
 
 /** The single page of the community catalog this panel holds client-side. */
 const COMMUNITY_PAGE_SIZE = 100;
-
-const matches = (query: string, ...fields: (string | null | undefined)[]) =>
-  !query || fields.some((field) => field?.toLowerCase().includes(query));
 
 type Tile = {
   shopItemId: number;
@@ -78,12 +77,14 @@ type Tile = {
 export function StickerShopPanel({
   onClose,
   maxScale,
+  imageNsfwLevel,
 }: {
   onClose: () => void;
   /** The space's own ceiling, so a sticker dragged from here starts inside it. */
   maxScale: number;
+  imageNsfwLevel: number;
 }) {
-  const { grab, dragging } = useStickerDragOut(maxScale);
+  const { grab, dragging, shelfRef } = useStickerDragOut(maxScale);
   const [search, setSearch] = useState('');
   // The community half searches server-side, so this is a request per keystroke
   // without the debounce. The official half is already in memory and filters
@@ -112,7 +113,6 @@ export function StickerShopPanel({
   });
 
   const isLoading = loadingOfficial || loadingCommunity;
-  const query = search.trim().toLowerCase();
 
   const tiles = useMemo(() => {
     // Official first, then community, each most-sold first. Not interleaved: the
@@ -122,28 +122,26 @@ export function StickerShopPanel({
       entries: (cosmeticShopSections ?? []).flatMap((section) => section.items),
       shopItemOf: (entry) => entry.shopItem,
       listedAtOf: (entry) => entry.createdAt,
-      // `getShop` already filtered the types server-side; this is the owned rule.
-      filters: { modifier: 'notOwned' },
+      // `getShop` already filtered the types server-side; this is the owned rule
+      // and the search. Only this half is searched here: the community half got
+      // back what the server matched.
+      filters: { modifier: 'notOwned', search },
       sort: CosmeticShopSort.MostPopular,
       ownedCosmeticIds,
       wishlistedIds: new Set<number>(),
-    })
-      // Only this half is filtered here. The community half asked the server for
-      // the search and got back what matched — re-testing those titles locally
-      // would drop the ones that matched on the cosmetic's own name.
-      .filter(({ shopItem }) => matches(query, shopItem.title, shopItem.cosmetic?.name))
-      .map(({ shopItem }) => ({
-        shopItemId: shopItem.id,
-        cosmeticId: shopItem.cosmeticId,
-        title: shopItem.title,
-        unitAmount: shopItem.unitAmount,
-        cosmeticData: shopItem.cosmetic?.data,
-        meta: shopItem.meta,
-        creatorUsername: shopItem.cosmetic?.creator?.username ?? null,
-        creator: shopItem.cosmetic?.creator ?? null,
-        description: shopItem.description,
-        viaShopUserId: CIVITAI_SHOP_ATTRIBUTION,
-      }));
+    }).map(({ shopItem }) => ({
+      shopItemId: shopItem.id,
+      cosmeticId: shopItem.cosmeticId,
+      title: shopItem.title,
+      unitAmount: shopItem.unitAmount,
+      cosmeticData: shopItem.cosmetic?.data,
+      cosmeticFlags: shopItem.cosmetic?.flags,
+      meta: shopItem.meta,
+      creatorUsername: shopItem.cosmetic?.creator?.username ?? null,
+      creator: shopItem.cosmetic?.creator ?? null,
+      description: shopItem.description,
+      viaShopUserId: CIVITAI_SHOP_ATTRIBUTION,
+    }));
 
     const community = communityItems.map((item) => ({
       shopItemId: item.id,
@@ -151,12 +149,13 @@ export function StickerShopPanel({
       title: item.title,
       unitAmount: item.unitAmount,
       cosmeticData: item.cosmetic?.data,
+      cosmeticFlags: item.cosmetic?.flags,
       meta: item.meta,
       // Who drew it, which is not always who listed it — a resold sticker is
       // sold by one creator and made by another, and the purchase line names
       // the maker.
-      creatorUsername: item.cosmetic?.creator?.username ?? item.addedBy?.username ?? null,
-      creator: item.cosmetic?.creator ?? item.addedBy ?? null,
+      creatorUsername: shopItemCredit(item)?.username ?? null,
+      creator: shopItemCredit(item),
       description: item.description,
       // Attributes the sale to the shop it was bought from, the same way the
       // storefront grid does.
@@ -169,6 +168,9 @@ export function StickerShopPanel({
       if (entry.cosmeticId == null || seen.has(entry.shopItemId)) return acc;
       const data = entry.cosmeticData as StickerCosmetic['data'] | undefined;
       if (!data?.url) return acc;
+      // Bought here and then refused by the placement is money for nothing.
+      if (isStickerKeptOffImage({ cosmeticFlags: entry.cosmeticFlags ?? 0, imageNsfwLevel }))
+        return acc;
 
       seen.add(entry.shopItemId);
       acc.push({
@@ -185,7 +187,7 @@ export function StickerShopPanel({
       });
       return acc;
     }, []);
-  }, [cosmeticShopSections, communityItems, ownedCosmeticIds, query]);
+  }, [cosmeticShopSections, communityItems, ownedCosmeticIds, search, imageNsfwLevel]);
 
   return (
     <div className="mb-2 w-full overflow-hidden rounded-lg border border-gray-3 bg-white shadow-lg dark:border-dark-4 dark:bg-dark-7">
@@ -213,7 +215,7 @@ export function StickerShopPanel({
       </div>
 
       <ScrollArea.Autosize mah={260} type="auto" scrollbarSize={6}>
-        <div className="flex flex-wrap gap-2 p-2">
+        <div ref={shelfRef} className="flex flex-wrap gap-2 p-2">
           {/* Two rows of them, which is what the shelf holds before it scrolls —
               so the panel opens at the height it will keep, instead of growing
               under the cursor as the stickers land. */}
@@ -268,7 +270,7 @@ export function StickerShopPanel({
                       'relative flex shrink-0 cursor-grab flex-col items-center rounded border p-2',
                       dragging === tile.cosmeticId ? 'border-blue-5' : 'border-transparent'
                     )}
-                    style={{ touchAction: 'none' }}
+                    style={SHELF_TILE_STYLE}
                     onPointerDown={grab(tile.cosmeticId, {
                       pack: {
                         shopItemId: tile.shopItemId,

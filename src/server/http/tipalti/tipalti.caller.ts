@@ -1,11 +1,19 @@
+import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
 import { createHmac } from 'crypto';
 import { env } from '~/env/server';
 import { HttpCaller } from '~/server/http/httpCaller';
 import { Tipalti } from '~/server/http/tipalti/tipalti.schema';
 import { QS } from '~/utils/qs';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 // DOCUMENTATION
 // https://documentation.tipalti.com/reference/quick-start
+
+const SIGNATURE_MAX_AGE_SECONDS = 5 * 60;
+const SIGNATURE_MAX_CLOCK_SKEW_SECONDS = 60;
+// Longest a signature stays acceptable: a `t` at the skew limit is valid for the full age after it.
+export const TIPALTI_SIGNATURE_LIFETIME_SECONDS =
+  SIGNATURE_MAX_AGE_SECONDS + SIGNATURE_MAX_CLOCK_SKEW_SECONDS;
 
 type TipaltiAccessToken = {
   accessToken: string;
@@ -13,9 +21,9 @@ type TipaltiAccessToken = {
   createdAt: number;
 };
 
-class TipaltiCaller extends HttpCaller {
+export class TipaltiCaller extends HttpCaller {
   private static instance: TipaltiCaller;
-  private static acessToken: TipaltiAccessToken;
+  private static acessToken: TipaltiAccessToken | undefined;
 
   protected constructor(baseUrl?: string, token?: TipaltiAccessToken) {
     baseUrl ??= env.TIPALTI_API_URL;
@@ -37,12 +45,15 @@ class TipaltiCaller extends HttpCaller {
 
     if (
       TipaltiCaller.acessToken &&
-      Date.now() - TipaltiCaller.acessToken.createdAt < TipaltiCaller.acessToken.expiresIn
+      // expires_in is seconds; renew a minute early so a call never carries a just-expired token.
+      Date.now() - TipaltiCaller.acessToken.createdAt <
+        (TipaltiCaller.acessToken.expiresIn - 60) * 1000
     ) {
       return TipaltiCaller.acessToken;
     }
 
-    const response = await fetch(env.TIPALTI_API_TOKEN_URL, {
+    const response = await outboundFetch(env.TIPALTI_API_TOKEN_URL, {
+      timeoutMs: 30_000,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
@@ -72,6 +83,20 @@ class TipaltiCaller extends HttpCaller {
   static async getInstance(): Promise<TipaltiCaller> {
     const token = await TipaltiCaller.getAccessToken();
     return new TipaltiCaller(undefined, token);
+  }
+
+  // A token can be revoked before its expires_in; drop the cached copy so the next instance re-authenticates.
+  private static forgetTokenIfRejected(response: Response) {
+    if (response.status === 401) TipaltiCaller.acessToken = undefined;
+    return response;
+  }
+
+  override async getRaw(...args: Parameters<HttpCaller['getRaw']>) {
+    return TipaltiCaller.forgetTokenIfRejected(await super.getRaw(...args));
+  }
+
+  override async postRaw(...args: Parameters<HttpCaller['postRaw']>) {
+    return TipaltiCaller.forgetTokenIfRejected(await super.postRaw(...args));
   }
 
   async getPayeeByRefCode(refCode: string) {
@@ -171,30 +196,25 @@ class TipaltiCaller extends HttpCaller {
     return url;
   }
 
-  validateWebhookEvent(signature: string, payload: string | Buffer) {
+  // Static: checking a signature needs only the webhook secret, never an API token.
+  static validateWebhookEvent(signature: string, payload: string | Buffer) {
     if (!env.TIPALTI_WEBTOKEN_SECRET) throw new Error('Missing TIPALTI_WEBTOKEN_SECRET env');
 
     const [t, v] = signature.split(',');
     const tValue = t.split('=')[1];
-    const fiveMinAgo = Date.now() - 5 * 60 * 1000;
-    const isTooOld = new Date(Number.parseInt(tValue) * 1000).getTime() < fiveMinAgo;
+    if (!/^\d+$/.test(tValue ?? '')) throw new Error('Signature timestamp is not a number');
 
-    if (isTooOld) throw new Error('Signature is too old');
+    const ageSeconds = Date.now() / 1000 - Number(tValue);
+    if (ageSeconds > SIGNATURE_MAX_AGE_SECONDS) throw new Error('Signature is too old');
+    if (ageSeconds < -SIGNATURE_MAX_CLOCK_SKEW_SECONDS)
+      throw new Error('Signature timestamp is in the future');
 
     const stringToSign = `${tValue}-${payload}`;
     const hash = createHmac('sha256', env.TIPALTI_WEBTOKEN_SECRET)
       .update(stringToSign)
       .digest('hex');
 
-    const vValue = v.split('=')[1];
-
-    return {
-      isValid: hash.toString().toLowerCase() === vValue,
-      hash: hash.toString().toLowerCase(),
-      vValue,
-      stringToSign,
-      signature,
-    };
+    return { isValid: timingSafeEqualStrings(hash.toLowerCase(), v.split('=')[1]) };
   }
 
   async createPaymentBatch(payments: Tipalti.PaymentInput[]) {
@@ -217,17 +237,20 @@ class TipaltiCaller extends HttpCaller {
     });
 
     if (response.status === 404) return null;
-    if (!response.ok) {
-      console.error('Failed to get payment by refCode', response.statusText);
-      return null;
-    }
+    if (!response.ok)
+      throw new Error(
+        `Failed to get payment by refCode: ${response.status} ${response.statusText}`
+      );
 
     const data = (await response.json()) as {
       items: Tipalti.Payment[];
       totalCount: number;
     };
 
-    if (!data.items.length) return null;
+    if (!data.items?.length) return null;
+    // Legacy refCodes could be shared by two payments; items[0] may be the other one's fees.
+    if (data.items.length > 1)
+      throw new Error(`refCode ${refCode} matches ${data.items.length} Tipalti payments`);
     return data.items[0];
   }
 }

@@ -17,18 +17,69 @@ const mocks = vi.hoisted(() => ({
   getCsamsToReport: vi.fn(),
   archiveCsamDataForReport: vi.fn(),
   processCsamReport: vi.fn(),
+  logBlockedCsamReports: vi.fn(),
+  logOverdueEvidenceApprovals: vi.fn(async () => undefined),
   getCsamsToRemoveContent: vi.fn(async () => []),
+  sweepStaleSendDirs: vi.fn(async (): Promise<string[]> => []),
+  sweepArchiveScratchDirs: vi.fn(async (): Promise<string[]> => []),
 }));
 
 vi.mock('~/server/services/csam.service-new', () => mocks);
 
+const evidence = vi.hoisted(() => ({ checkCsamArchiveEvidence: vi.fn() }));
+vi.mock('~/server/services/csam-archive-evidence.service', () => evidence);
+
+// The archive switch: the flag, the separate archiver's queue, and the stamp read-back.
+const sw = vi.hoisted(() => ({
+  flag: true as boolean | null,
+  // Like the real client: nothing to evaluate until init has run, so a read before init is null.
+  initialised: false,
+  initFails: false,
+  queued: new Set<number>(),
+  stamped: new Set<number>(),
+  stampReads: [] as unknown[][],
+  stampFails: new Set<number>(),
+  archiveQueueStates: vi.fn(),
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ensureFliptInitialized: vi.fn(async () => {
+    if (sw.initFails) throw new Error('synthetic init failure');
+    sw.initialised = true;
+  }),
+  isFliptSync: vi.fn(() => (sw.initialised ? sw.flag : null)),
+}));
+vi.mock('@civitai/db-queries/evidence-archive-queue', () => ({
+  archiveQueueStates: sw.archiveQueueStates,
+}));
+vi.mock('~/server/db/kyselyDb', () => ({
+  kyselyWrite: {
+    selectFrom: (table: string) => ({
+      select: (column: string) => ({
+        where: (where: string, op: string, id: number) => {
+          sw.stampReads.push([table, column, where, op, id]);
+          return {
+            executeTakeFirst: async () => {
+              if (sw.stampFails.has(id)) throw new Error('synthetic read failure');
+              return { archivedAt: sw.stamped.has(id) ? new Date() : null };
+            },
+          };
+        },
+      }),
+    }),
+  },
+}));
+
 import {
   CSAM_ARCHIVE_JOB_LOCK_SECONDS,
   CSAM_ARCHIVE_MEASURED_PASS_SECONDS,
+  CSAM_SEND_JOB_LOCK_SECONDS,
   csamJobs,
 } from '~/server/jobs/process-csam';
 import { createDisconnectHandler, createJob } from '~/server/jobs/job';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { JOB_QUEUE_OVERDUE_MINUTES } from '@civitai/shared/job-queue';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 
 const archiveJob = csamJobs.find((job) => job.name === 'archive-csam-reports');
 const sendJob = csamJobs.find((job) => job.name === 'send-csam-reports');
@@ -37,10 +88,23 @@ const reports = [{ id: 8801 }, { id: 8802 }, { id: 8803 }];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sw.flag = true;
+  sw.initialised = false;
+  sw.initFails = false;
+  sw.queued = new Set();
+  sw.stamped = new Set();
+  sw.stampReads = [];
+  sw.stampFails = new Set();
+  sw.archiveQueueStates.mockImplementation(
+    async (_db: unknown, ids: number[]) =>
+      new Map(ids.filter((id) => sw.queued.has(id)).map((id) => [id, 'queued']))
+  );
   mocks.getCsamsToArchive.mockResolvedValue(reports);
   mocks.getCsamsToReport.mockResolvedValue(reports);
   mocks.archiveCsamDataForReport.mockResolvedValue(undefined);
   mocks.processCsamReport.mockResolvedValue(undefined);
+  mocks.logBlockedCsamReports.mockResolvedValue(undefined);
+  evidence.checkCsamArchiveEvidence.mockResolvedValue(undefined);
 });
 
 /** The exact pre-fix failure: `Promise.reject()` with no argument. */
@@ -110,6 +174,25 @@ describe('archive-csam-reports batch isolation', () => {
       .filter((arg) => arg?.subType === 'archive-data');
     expect(logged[0].message).toBe('synthetic archive failure');
   });
+
+  it('checks the stored evidence after the batch, even when a report failed', async () => {
+    mocks.archiveCsamDataForReport.mockImplementationOnce(() =>
+      Promise.reject(new Error('synthetic archive failure'))
+    );
+
+    await archiveJob!.run({}).result;
+
+    expect(evidence.checkCsamArchiveEvidence).toHaveBeenCalledTimes(1);
+    expect(evidence.checkCsamArchiveEvidence.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mocks.archiveCsamDataForReport.mock.invocationCallOrder.at(-1)!
+    );
+  });
+
+  it('finishes the job when the evidence check fails', async () => {
+    evidence.checkCsamArchiveEvidence.mockRejectedValueOnce(new Error('synthetic check failure'));
+
+    await expect(archiveJob!.run({}).result).resolves.not.toThrow();
+  });
 });
 
 describe('the archive job asks for a lock that can hold a real archival pass', () => {
@@ -171,7 +254,7 @@ describe('the archive job asks for a lock that can hold a real archival pass', (
   });
 });
 
-describe('the archive job’s lock survives the caller hanging up', () => {
+describe('the CSAM jobs’ locks survive the caller hanging up', () => {
   // 🔴 THE HALF THAT MAKES THE CONSTANT ABOVE MEAN ANYTHING. The caller holds the trigger request
   // open under a client-side timeout and retries; a pass longer than that timeout loses its socket.
   // On the default path the route's close handler releases the lock there and then — throwing the
@@ -196,12 +279,24 @@ describe('the archive job’s lock survives the caller hanging up', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
-  it('CONTROL: the sibling job, which does not opt in, still releases on a disconnect', async () => {
-    // Same handler, same harness, a real un-opted job — so a green above is a fact about the
-    // opt-in and not about the harness. This is also the default-unchanged claim, checked against
-    // a job that ships today rather than a fixture.
-    expect(sendJob!.options.keepLockOnDisconnect).toBeUndefined();
-    const { cancel, release, handler } = harness(sendJob!.options);
+  it('the send job keeps its lock on a disconnect too, and holds it as long', async () => {
+    const { release, handler } = harness(sendJob!.options);
+
+    await handler();
+
+    expect(release).not.toHaveBeenCalled();
+    expect(sendJob!.options.lockExpiration).toBe(CSAM_SEND_JOB_LOCK_SECONDS);
+    // Shorter than the hourly cron, or than the default, and two runs can overlap on one report.
+    const inherited = createJob('probe', '0 */1 * * *', async () => undefined);
+    expect(sendJob!.cron).toBe('0 */1 * * *');
+    expect(CSAM_SEND_JOB_LOCK_SECONDS).toBeGreaterThan(60 * 60);
+    expect(CSAM_SEND_JOB_LOCK_SECONDS).toBeGreaterThan(inherited.options.lockExpiration);
+  });
+
+  it('CONTROL: a job that does not opt in still releases on a disconnect', async () => {
+    const unopted = createJob('probe', '0 */1 * * *', async () => undefined);
+    expect(unopted.options.keepLockOnDisconnect).toBeUndefined();
+    const { cancel, release, handler } = harness(unopted.options);
 
     await handler();
 
@@ -224,5 +319,229 @@ describe('send-csam-reports batch isolation', () => {
       .filter((arg) => arg?.subType === 'send-report');
     expect(logged).toHaveLength(1);
     expect(logged[0].message).toBe('undefined');
+  });
+
+  it("names the report that failed, and its open CyberTip, on the batch's error line", async () => {
+    mocks.getCsamsToReport.mockResolvedValueOnce([{ id: 8801 }, { id: 8802, reportId: 4401 }]);
+    mocks.processCsamReport
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('http status 500 - ServerError'));
+
+    await sendJob!.run({}).result;
+
+    expect(
+      loggingMock.logToAxiom.mock.calls
+        .map(([arg]) => arg as { subType?: string })
+        .filter((arg) => arg?.subType === 'send-report')
+    ).toEqual([
+      expect.objectContaining({
+        message: 'http status 500 - ServerError',
+        reportId: 8802,
+        ncmecReportId: 4401,
+      }),
+    ]);
+  });
+});
+
+describe('send-csam-reports scratch sweep', () => {
+  it('sweeps before the first report is claimed', async () => {
+    await sendJob!.run({}).result;
+    expect(mocks.sweepStaleSendDirs.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.processCsamReport.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('still sends every report when the sweep fails, and logs the failure', async () => {
+    mocks.sweepStaleSendDirs.mockRejectedValueOnce(new Error('EACCES'));
+
+    await sendJob!.run({}).result;
+
+    expect(mocks.processCsamReport).toHaveBeenCalledTimes(reports.length);
+    const logged = loggingMock.logToAxiom.mock.calls
+      .map(([arg]) => arg as { subType?: string; message?: unknown })
+      .filter((arg) => arg?.subType === 'send-scratch-sweep');
+    expect(logged).toEqual([expect.objectContaining({ message: 'EACCES' })]);
+  });
+});
+
+describe('archive-csam-reports scratch sweep', () => {
+  it('sweeps before the first report is archived', async () => {
+    await archiveJob!.run({}).result;
+    expect(mocks.sweepArchiveScratchDirs).toHaveBeenCalledTimes(1);
+    expect(mocks.sweepArchiveScratchDirs.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.archiveCsamDataForReport.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('still archives every report when the sweep fails, and logs the failure', async () => {
+    mocks.sweepArchiveScratchDirs.mockRejectedValueOnce(new Error('EACCES'));
+
+    await archiveJob!.run({}).result;
+
+    expect(mocks.archiveCsamDataForReport).toHaveBeenCalledTimes(reports.length);
+    const logged = loggingMock.logToAxiom.mock.calls
+      .map(([arg]) => arg as { subType?: string; message?: unknown })
+      .filter((arg) => arg?.subType === 'archive-scratch-sweep');
+    expect(logged).toEqual([expect.objectContaining({ message: 'EACCES' })]);
+  });
+});
+
+describe('send-csam-reports blocked-report alert', () => {
+  it('checks every fetched report after the batch, even when one failed', async () => {
+    mocks.processCsamReport.mockRejectedValueOnce(new Error('synthetic send failure'));
+
+    await sendJob!.run({}).result;
+
+    expect(mocks.logBlockedCsamReports).toHaveBeenCalledTimes(1);
+    expect(mocks.logBlockedCsamReports).toHaveBeenCalledWith([8801, 8802, 8803]);
+    expect(mocks.logBlockedCsamReports.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mocks.processCsamReport.mock.invocationCallOrder.at(-1)!
+    );
+  });
+
+  it('finishes the job when the check fails', async () => {
+    mocks.logBlockedCsamReports.mockRejectedValueOnce(new Error('synthetic check failure'));
+
+    await expect(sendJob!.run({}).result).resolves.not.toThrow();
+  });
+});
+
+describe('archive-csam-reports and the separate archiver', () => {
+  const withUsers = [
+    { id: 8801, userId: 501 },
+    { id: 8802, userId: 502 },
+    { id: 8803, userId: null },
+  ];
+  const archived = () =>
+    mocks.archiveCsamDataForReport.mock.calls.map(([r]) => (r as { id: number }).id);
+  const logs = (subType: string) =>
+    loggingMock.logToAxiom.mock.calls
+      .map(([arg]) => arg as Record<string, unknown>)
+      .filter((arg) => arg?.subType === subType);
+  const pl = (t: Record<string, unknown>) =>
+    t.payload as { tickId: string; inAppOn: boolean; readable: boolean };
+
+  beforeEach(() => mocks.getCsamsToArchive.mockResolvedValue(withUsers));
+
+  it('ON: skips a report the archiver queued after the list was read, checked just before its turn', async () => {
+    // The archiver's backfill queues 8802 while 8801 is being archived.
+    mocks.archiveCsamDataForReport.mockImplementation(async (r: { id: number }) => {
+      if (r.id === 8801) sw.queued.add(8802);
+    });
+
+    await archiveJob!.run({}).result;
+
+    expect(archived()).toEqual([8801, 8803]);
+    // The null-user report needs no lookup: nothing queues it.
+    expect(sw.archiveQueueStates.mock.calls.map(([, ids]) => ids)).toEqual([[8801], [8802]]);
+    // On the primary, with the queue's own overdue window.
+    for (const [db, , minutes] of sw.archiveQueueStates.mock.calls) {
+      expect(db).toBe(kyselyWrite);
+      expect(minutes).toBe(JOB_QUEUE_OVERDUE_MINUTES.CsamArchive);
+    }
+  });
+
+  it('ON: also skips a report whose queue row is failing or overdue: the archiver owns it while its row exists', async () => {
+    sw.archiveQueueStates.mockImplementation(
+      async (_db: unknown, ids: number[]) =>
+        new Map(ids.map((id) => [id, id === 8801 ? 'failing' : 'overdue']))
+    );
+    await archiveJob!.run({}).result;
+    expect(archived()).toEqual([8803]);
+  });
+
+  it('OFF: archives only the report with no user', async () => {
+    sw.flag = false;
+    await archiveJob!.run({}).result;
+    expect(archived()).toEqual([8803]);
+  });
+
+  it('an unreadable flag runs as ON, alerts, and lists each report it stamped', async () => {
+    sw.flag = null;
+    sw.stamped = new Set([8801]);
+    await archiveJob!.run({}).result;
+
+    expect(archived()).toEqual([8801, 8802, 8803]);
+    const unreadable = logs('archive-flag-unreadable');
+    expect(unreadable.filter((l) => l.reportId === undefined)).toHaveLength(1);
+    expect(unreadable.filter((l) => l.reportId !== undefined).map((l) => l.reportId)).toEqual([
+      8801,
+    ]);
+    expect(unreadable.every((l) => l.type === 'error')).toBe(true);
+    // civitai-prod is at Axiom's field cap: a new top-level key would be dropped on ingest.
+    expect(unreadable.map((l) => Object.keys(l).sort())).toEqual([
+      ['name', 'payload', 'pod', 'subType', 'type'],
+      ['name', 'payload', 'pod', 'reportId', 'subType', 'type'],
+    ]);
+    // The stamp read-back reads archivedAt by report id.
+    expect(sw.stampReads).toEqual([
+      ['CsamReport', 'archivedAt', 'id', '=', 8801],
+      ['CsamReport', 'archivedAt', 'id', '=', 8802],
+      ['CsamReport', 'archivedAt', 'id', '=', 8803],
+    ]);
+  });
+
+  it('under an unreadable flag, a stamp read-back that fails still lists the report', async () => {
+    sw.flag = null;
+    sw.stampFails = new Set([8802]);
+    await archiveJob!.run({}).result;
+
+    const listed = logs('archive-flag-unreadable').filter((l) => l.reportId !== undefined);
+    expect(listed.map((l) => l.reportId)).toEqual([8802]);
+    // The archive itself succeeded: nothing reports it as failed.
+    expect(logs('archive-data')).toEqual([]);
+  });
+
+  it('a Flipt init that throws runs the tick as ON and logs the flag as unreadable', async () => {
+    sw.flag = false;
+    sw.initFails = true;
+    await archiveJob!.run({}).result;
+
+    expect(archived()).toEqual([8801, 8802, 8803]);
+    expect(logs('archive-tick').map((t) => [t.phase, pl(t).inAppOn, pl(t).readable])).toEqual([
+      ['start', true, false],
+      ['end', true, false],
+    ]);
+  });
+
+  it('control: a readable flag logs nothing as unreadable', async () => {
+    sw.stamped = new Set([8801]);
+    await archiveJob!.run({}).result;
+    expect(logs('archive-flag-unreadable')).toEqual([]);
+  });
+
+  it('a failed queue lookup leaves the report for the next tick, logged by id and class only', async () => {
+    sw.archiveQueueStates.mockImplementation(async (_db: unknown, ids: number[]) => {
+      if (ids[0] === 8802)
+        throw Object.assign(new Error('synthetic lookup failure'), { name: 'DatabaseError' });
+      return new Map();
+    });
+    await archiveJob!.run({}).result;
+
+    expect(archived()).toEqual([8801, 8803]);
+    expect(logs('archive-queue-lookup')).toEqual([
+      {
+        name: 'csam-report',
+        type: 'error',
+        subType: 'archive-queue-lookup',
+        reportId: 8802,
+        error: 'DatabaseError',
+      },
+    ]);
+  });
+
+  it('logs the tick start and end with the flag reading, even when the tick throws', async () => {
+    sw.flag = false;
+    mocks.getCsamsToArchive.mockRejectedValueOnce(new Error('synthetic list failure'));
+    await expect(archiveJob!.run({}).result).rejects.toThrow('synthetic list failure');
+
+    const ticks = logs('archive-tick');
+    expect(ticks.map((t) => t.phase)).toEqual(['start', 'end']);
+    expect(ticks.every((t) => pl(t).inAppOn === false && pl(t).readable === true)).toBe(true);
+    expect(pl(ticks[0]).tickId).toBe(pl(ticks[1]).tickId);
+    expect(pl(ticks[0]).tickId).toMatch(/^[0-9a-f-]{36}$/);
+    // civitai-prod is at Axiom's field cap: a new top-level key would be dropped on ingest.
+    for (const t of ticks)
+      expect(Object.keys(t).sort()).toEqual(['name', 'payload', 'phase', 'pod', 'subType', 'type']);
   });
 });

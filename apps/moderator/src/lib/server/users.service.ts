@@ -1,5 +1,6 @@
 import { sql } from '@civitai/db/kysely';
 import { dbRead } from './db';
+import { escapeLike } from './like';
 
 // Account -1 is `civitai`, the system bot: it auto-posts chat join lines and owns 14% of ChatMessage.
 // It is also flagged `isModerator`, so treating it as a person has already shipped one bug — the User
@@ -14,7 +15,27 @@ export const MAX_INT4 = 2_147_483_647;
 export const isInt4Id = (value: number) =>
   Number.isInteger(value) && value > 0 && value <= MAX_INT4;
 
-export type UserSearchResult = { id: number; username: string | null; image: string | null };
+export type AccountStatus = 'active' | 'banned' | 'deleted' | 'gone';
+
+/** `gone`: no `User` row, so a hard-deleted account or an id that never existed. */
+export const accountStatus = (
+  user: Pick<UserSummary, 'bannedAt' | 'deletedAt'> | null | undefined
+): AccountStatus =>
+  !user ? 'gone' : user.bannedAt ? 'banned' : user.deletedAt ? 'deleted' : 'active';
+
+const INSTANT_VERIFY_SECONDS = 120;
+
+/** Email verified within `INSTANT_VERIFY_SECONDS` of signup. Null when either timestamp is missing,
+ *  which is not the same as false. */
+export const isInstantVerify = (
+  createdAt: Date | string | null,
+  verifiedAt: Date | string | null
+): boolean | null =>
+  createdAt && verifiedAt
+    ? new Date(verifiedAt).getTime() - new Date(createdAt).getTime() < INSTANT_VERIFY_SECONDS * 1000
+    : null;
+
+export type UserSearchResult = { id: number; username: string | null };
 
 export type UserSummary = {
   username: string | null;
@@ -23,6 +44,7 @@ export type UserSummary = {
    *  flag, so testing the timestamp badges accounts as muted that every other surface shows as not. */
   muted: boolean | null;
   deletedAt: Date | null;
+  isModerator: boolean | null;
 };
 
 // Rows from ClickHouse and from aggregate queries carry user ids and no names; four places were each
@@ -34,17 +56,33 @@ export async function usersByIds(ids: number[]): Promise<Map<number, UserSummary
 
   const rows = await dbRead
     .selectFrom('User')
-    .select(['id', 'username', 'bannedAt', 'muted', 'deletedAt'])
+    .select(['id', 'username', 'bannedAt', 'muted', 'deletedAt', 'isModerator'])
     .where('id', 'in', unique)
     .execute();
   return new Map(
     rows.map((r) => [
       r.id,
-      { username: r.username, bannedAt: r.bannedAt, muted: r.muted, deletedAt: r.deletedAt },
+      {
+        username: r.username,
+        bannedAt: r.bannedAt,
+        muted: r.muted,
+        deletedAt: r.deletedAt,
+        isModerator: r.isModerator,
+      },
     ])
   );
 }
 
+/** Strips zero-width format characters and a leading `@`/`#`, which a paste carries and typing never
+ *  does; unstripped, a pasted name matches nothing. */
+export const normalizeUserSearchTerm = (query: string): string =>
+  query
+    .replace(/\p{Cf}/gu, '')
+    .trim()
+    .replace(/^[@#]/, '')
+    .trim();
+
+/** An all-digit term is both a pasted id and a plausible username, so the id's account goes first. */
 export async function searchUsers({
   query,
   limit = 10,
@@ -52,18 +90,31 @@ export async function searchUsers({
   query: string;
   limit?: number;
 }): Promise<UserSearchResult[]> {
-  const q = query.trim();
+  const q = normalizeUserSearchTerm(query);
   if (!q) return [];
 
-  return dbRead
-    .selectFrom('User')
-    .select(['id', 'username', 'image'])
-    .where('username', 'like', `${q}%`)
-    .where('deletedAt', 'is', null)
-    .where('id', '!=', SYSTEM_USER_ID)
-    .orderBy(sql`length(username)`, 'asc')
-    .limit(limit)
-    .execute();
+  const id = /^\d+$/.test(q) ? Number(q) : NaN;
+  const [byId, byName] = await Promise.all([
+    isInt4Id(id)
+      ? dbRead
+          .selectFrom('User')
+          .select(['id', 'username'])
+          .where('id', '=', id)
+          .where('deletedAt', 'is', null)
+          .executeTakeFirst()
+      : undefined,
+    dbRead
+      .selectFrom('User')
+      .select(['id', 'username'])
+      .where('username', 'like', `${escapeLike(q)}%`)
+      .where('deletedAt', 'is', null)
+      .where('id', '!=', SYSTEM_USER_ID)
+      .orderBy(sql`length(username)`, 'asc')
+      .limit(limit)
+      .execute(),
+  ]);
+  if (!byId) return byName;
+  return [byId, ...byName.filter((u) => u.id !== byId.id)].slice(0, limit);
 }
 
 /** Does a user with exactly this username exist? Disambiguates an all-digit search term, which is both
@@ -76,4 +127,15 @@ export async function usernameExists(username: string): Promise<boolean> {
     .where('username', '=', username)
     .executeTakeFirst();
   return !!row;
+}
+
+/** citext: matches case-insensitively via the unique index. */
+export async function userIdByUsername(username: string): Promise<number | null> {
+  const row = await dbRead
+    .selectFrom('User')
+    .select('id')
+    .where('username', '=', username)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  return row?.id ?? null;
 }

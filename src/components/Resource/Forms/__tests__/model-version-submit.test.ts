@@ -42,6 +42,7 @@ const baseCtx = (): ModelVersionSubmitContext => ({
   showClipSkip: true,
   genMode: 'bundled',
   requiresRightsAffirmation: false,
+  requiresBaseModelAttestation: false,
   isDirty: true,
   versionId: 10,
   storedPaidAccessConfig: null,
@@ -277,13 +278,40 @@ describe('decideModelVersionSubmit: refusals and skip', () => {
     });
   });
 
+  it('refuses an unticked base-model attestation when one is required', () => {
+    expect(decide({ baseModel: 'MiniMax H3' }, { requiresBaseModelAttestation: true })).toEqual({
+      kind: 'refuse',
+      code: 'base_model_attestation_required',
+      title: 'Confirmation required',
+      message: 'Confirm you have the right to train and share this MiniMax H3 model',
+      field: 'baseModelAttested',
+    });
+  });
+
+  it('sends the ticked attestation through to the server', () => {
+    const d = submitOf(
+      decide(
+        { baseModel: 'MiniMax H3', baseModelAttested: true },
+        { requiresBaseModelAttestation: true }
+      )
+    );
+    expect(d.payload.baseModelAttested).toBe(true);
+  });
+
   it('skips a clean save of an existing version', () => {
     expect(decide({}, { isDirty: false })).toEqual({ kind: 'skip' });
   });
 
-  it('a template forces the submit even when clean', () => {
-    const d = submitOf(decide({}, { isDirty: false, templateId: 77 }));
+  it('a template seeds the first save of a version', () => {
+    const d = submitOf(decide({ id: undefined }, { versionId: undefined, templateId: 77 }));
     expect(d.payload.templateId).toBe(77);
+  });
+
+  it('a saved version is edited in place, not re-created from its template', () => {
+    const d = submitOf(decide({ paidAccessConfig: timedGate() }, { templateId: 77 }));
+    expect(d.payload.id).toBe(10);
+    expect(d.payload.templateId).toBeUndefined();
+    expect(decide({}, { isDirty: false, templateId: 77 })).toEqual({ kind: 'skip' });
   });
 
   it('a paid-access change forces the submit even when RHF says clean', () => {

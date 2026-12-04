@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OWNER_HIDDEN_REVIEWS } from '@civitai/shared/owner-hidden-reviews';
 import {
   assembleReactorPage,
   parseReactorQuery,
@@ -43,7 +44,9 @@ vi.mock('@civitai/db/kysely', () => {
   };
   sql.table = (name: string): Ident => ({ ident: `"${name}"` });
   sql.ref = (name: string): Ident => ({ ident: `"${name}"` });
-  sql.lit = (value: number): Ident => ({ ident: String(value) });
+  sql.lit = (value: number | string): Ident => ({
+    ident: typeof value === 'string' ? `'${value}'` : String(value),
+  });
   return { sql };
 });
 
@@ -82,7 +85,9 @@ function database(
       return id === IMAGE && userId === OWNER ? [{ id: IMAGE }] : [];
     }
     if (q.text.includes('count(*)'))
-      return Object.entries(counts).map(([reaction, n]) => ({ reaction, n }));
+      return q.text.includes('GROUP BY')
+        ? Object.entries(counts).map(([reaction, n]) => ({ reaction, n }))
+        : [{ n: counts[q.params[1] as string] ?? 0 }];
     if (isFollowProbe(q)) {
       const [target, ids] = q.params as [number, number[]];
       return target === OWNER
@@ -165,14 +170,30 @@ describe('getReactors page', () => {
     expect(page?.reactors[1]).toMatchObject({ deleted: false, banned: true, username: 'u2' });
   });
 
+  it('serves no avatar under any review hold, binding no review list', async () => {
+    await getReactors({} as never, OWNER, 'image', IMAGE, firstPage);
+    const q = pageQuery();
+    expect(q?.text).toContain('"needsReview" IS NULL THEN');
+    expect(q?.params).not.toContainEqual([...OWNER_HIDDEN_REVIEWS]);
+  });
+
   it('pages older accounts with userId < cursor, descending', async () => {
     await getReactors({} as never, OWNER, 'image', IMAGE, {
       reaction: 'Like',
       cursor: { dir: 'after', userId: 500 },
     });
     const q = pageQuery();
-    expect(q?.text).toContain('AND "userId" < $3 ORDER BY "userId" DESC LIMIT $4');
-    expect(q?.params).toEqual([IMAGE, 'Like', 500, REACTORS_PAGE_SIZE + 1]);
+    expect(q?.text).toContain('AND "userId" < $7 ORDER BY "userId" DESC LIMIT $8');
+    expect(q?.params).toEqual([
+      IMAGE,
+      'Like',
+      OWNER,
+      'hideFromReactionLists',
+      OWNER,
+      '2026-09-23 17:07:40',
+      500,
+      REACTORS_PAGE_SIZE + 1,
+    ]);
   });
 
   it('pages newer accounts with userId > cursor, ascending', async () => {
@@ -181,7 +202,7 @@ describe('getReactors page', () => {
       reaction: 'Like',
       cursor: { dir: 'before', userId: 500 },
     });
-    expect(pageQuery()?.text).toContain('AND "userId" > $3 ORDER BY "userId" ASC LIMIT $4');
+    expect(pageQuery()?.text).toContain('AND "userId" > $7 ORDER BY "userId" ASC LIMIT $8');
     expect(page?.reactors.map((r) => r.userId)).toEqual([502, 501]);
   });
 

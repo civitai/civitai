@@ -65,7 +65,7 @@ export const VAULT_UPLOAD_TIMEOUT_MS = 60 * 1000; // 60 seconds
 export const LEASE_STALENESS_MS = 45 * 60 * 1000; // 45 minutes (see worst-case math above)
 
 const logErrors = (data: MixedObject) => {
-  logToAxiom({ name: 'process-vault-items', type: 'error', ...data }, 'webhooks').catch();
+  logToAxiom({ name: 'process-vault-items', type: 'error', ...data }, 'webhooks');
 };
 
 // Eligible = Pending/Failed items that have not yet exhausted their retry budget.
@@ -116,10 +116,7 @@ export const getEligibleVaultItemsQuery = () => {
             // equals: Prisma.AnyNull` matches rows where the key is ABSENT inside
             // a non-null `meta` blob (SQL `jsonb #> path IS NULL`), so never-leased
             // items AND legacy items predating this field stay eligible — they are
-            // NOT stranded out of the backlog. This is the same pattern a prod
-            // billing job relies on: process-subscriptions-requiring-renewal.ts
-            // uses `metadata: { path: ['renewalEmailSent'], equals: Prisma.AnyNull }`
-            // to select rows whose renewal-email key is absent. Do NOT "simplify"
+            // NOT stranded out of the backlog. Do NOT "simplify"
             // this to an explicit-null-only check on a Prisma upgrade — that would
             // silently exclude every absent-key row and freeze the backlog.
             {

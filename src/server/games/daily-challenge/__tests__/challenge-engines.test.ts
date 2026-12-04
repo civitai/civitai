@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Store from '~/server/games/daily-challenge/challenge-pairwise-store';
 import type * as Pairwise from '~/server/games/daily-challenge/challenge-pairwise';
 import type * as ChallengeHelpers from '~/server/games/daily-challenge/challenge-helpers';
@@ -58,7 +58,7 @@ const { incrementOperationSpent } = vi.mocked(
 const { legacyAbsoluteEngine } = await import(
   '~/server/games/daily-challenge/challenge-engine-legacy'
 );
-const { pairwiseLadderEngine, PODIUM_SIZE } = await import(
+const { pairwiseLadderEngine, PODIUM_SIZE, ladderRankForSlot } = await import(
   '~/server/games/daily-challenge/challenge-engine-pairwise'
 );
 const { RERUN_TOP_K } = await import('~/server/games/daily-challenge/challenge-ladder');
@@ -719,5 +719,218 @@ describe('pairwise engine — picking the places', () => {
 
   it('defers to the caller when there is nothing to compare', async () => {
     await expect(pairwiseLadderEngine.selectWinners(ctx, [entry(1)], 3)).resolves.toBeNull();
+  });
+});
+
+const { imageMayLeaveSiteSql } = await import('~/server/common/image-visibility');
+const db = (await import('~/server/db/client')) as unknown as {
+  dbRead: { $queryRaw: unknown };
+};
+
+describe('pairwise engine — images that may not be sent', () => {
+  const replicaRead = db.dbRead.$queryRaw;
+
+  /**
+   * The image rows the engine asks for. Rows for `withheld` ids come back only when the query
+   * carries the shared rule, as Postgres would answer it; a replica read fails the case.
+   */
+  function imageRows(withheld: Set<number>) {
+    db.dbRead.$queryRaw = vi.fn(async () => {
+      throw new Error('comparison images read on the replica');
+    });
+    queryRaw.mockImplementation(async (_strings: unknown, ...values: unknown[]) => {
+      const gated = values.some(
+        (value) => (value as { text?: string })?.text === imageMayLeaveSiteSql().text
+      );
+      const ids = values.flatMap((value) => {
+        const inner = (value as { values?: unknown[] })?.values;
+        return Array.isArray(inner) && inner.every((v) => typeof v === 'number')
+          ? (inner as number[])
+          : [];
+      });
+      return ids
+        .filter((id) => !gated || !withheld.has(id))
+        .map((imageId) => ({ imageId, url: `uuid-${imageId}`, nsfwLevel: 1 }));
+    });
+  }
+
+  const sentIds = () =>
+    comparePair.mock.calls.flatMap(([{ challenger, opponent }]) => [
+      challenger.imageId,
+      opponent.imageId,
+    ]);
+
+  beforeEach(() => trueOrderComparisons());
+  afterEach(() => {
+    db.dbRead.$queryRaw = replicaRead;
+  });
+
+  it('places an arrival past a withheld incumbent, which is never sent', async () => {
+    imageRows(new Set([20]));
+    store.getStandings.mockResolvedValue(
+      [10, 20, 30, 40].map((imageId, i) => ({
+        imageId,
+        userId: imageId,
+        rank: i + 1,
+        comparisons: 0,
+      }))
+    );
+
+    await pairwiseLadderEngine.recordEntry(ctx, {
+      imageId: 25,
+      userId: 250,
+      username: 'u25',
+      url: 'uuid-25',
+      nsfwLevel: 1,
+    });
+
+    expect(sentIds()).not.toContain(20);
+    expect(sentIds()).toEqual(expect.arrayContaining([10, 30]));
+    // Below 20 and above 30 on the full ladder, where it would sit had 20 been compared too.
+    expect(store.insertStanding).toHaveBeenCalledWith(
+      expect.objectContaining({ imageId: 25, rank: 3 })
+    );
+  });
+
+  it('does not place an arrival that may not be sent', async () => {
+    imageRows(new Set([25]));
+    store.getStandings.mockResolvedValue([{ imageId: 10, userId: 10, rank: 1, comparisons: 0 }]);
+
+    await pairwiseLadderEngine.recordEntry(ctx, {
+      imageId: 25,
+      userId: 250,
+      username: 'u25',
+      url: 'uuid-25',
+      nsfwLevel: 1,
+    });
+
+    expect(comparePair).not.toHaveBeenCalled();
+    expect(store.insertStanding).not.toHaveBeenCalled();
+  });
+
+  it('ranks only the entries that may be sent, and ranks a cleared one again', async () => {
+    const field = [entry(1), entry(2), entry(3)];
+    store.getStandings.mockResolvedValue(
+      field.map((e, i) => ({ imageId: e.imageId, userId: e.userId, rank: i + 1, comparisons: 0 }))
+    );
+
+    imageRows(new Set([2]));
+    const held = await pairwiseLadderEngine.rankField(ctx, field);
+    expect(held.map((e) => e.imageId)).toEqual([1, 3]);
+    expect(sentIds()).not.toContain(2);
+
+    comparePair.mockClear();
+    imageRows(new Set());
+    const cleared = await pairwiseLadderEngine.rankField(ctx, field);
+    expect(cleared.map((e) => e.imageId)).toEqual([1, 2, 3]);
+    expect(sentIds()).toContain(2);
+  });
+
+  it('refuses to finalize when no entry of the field may be sent', async () => {
+    imageRows(new Set([1, 2, 3]));
+
+    await expect(
+      pairwiseLadderEngine.rankField(ctx, [entry(1), entry(2), entry(3)])
+    ).rejects.toThrow(/fewer than two entrants may be sent/);
+    expect(comparePair).not.toHaveBeenCalled();
+    expect(store.replaceStandings).not.toHaveBeenCalled();
+  });
+
+  it('refuses rather than let the one sendable entry win while others sat out', async () => {
+    imageRows(new Set([2, 3]));
+
+    await expect(
+      pairwiseLadderEngine.rankField(ctx, [entry(1), entry(2), entry(3)])
+    ).rejects.toThrow(/fewer than two entrants may be sent/);
+    expect(axiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        name: 'challenge-close-refused',
+        challengeId: 424,
+        payload: { fieldSize: 3, sendable: 1 },
+      })
+    );
+  });
+
+  it('hands back the ranking unplayed when fewer than two podium contenders may be sent', async () => {
+    // The caller's sendable filter then drops the withheld places and moves the next entrants up.
+    imageRows(new Set([2, 3, 4]));
+
+    const winners = await pairwiseLadderEngine.selectWinners(
+      ctx,
+      [entry(1), entry(2), entry(3), entry(4)],
+      3
+    );
+
+    expect(winners?.map((w) => w.imageId)).toEqual([1, 2, 3]);
+    expect(comparePair).not.toHaveBeenCalled();
+  });
+
+  it('refuses the podium when no contender may still be sent', async () => {
+    imageRows(new Set([1, 2, 3]));
+
+    await expect(
+      pairwiseLadderEngine.selectWinners(ctx, [entry(1), entry(2), entry(3)], 3)
+    ).rejects.toThrow(/no podium contender may be sent/);
+  });
+
+  it('refuses when the sendable entries all belong to one entrant', async () => {
+    imageRows(new Set([3]));
+    const sameEntrant = [entry(1), { ...entry(2), userId: entry(1).userId }, entry(3)];
+
+    await expect(pairwiseLadderEngine.rankField(ctx, sameEntrant)).rejects.toThrow(
+      /fewer than two entrants may be sent/
+    );
+  });
+
+  it('still ranks a sole entrant whose other entry is withheld: nobody else sat out', async () => {
+    imageRows(new Set([2]));
+    const soleEntrant = [entry(1), { ...entry(2), userId: entry(1).userId }];
+
+    expect((await pairwiseLadderEngine.rankField(ctx, soleEntrant)).map((e) => e.imageId)).toEqual([
+      1,
+    ]);
+  });
+
+  it('still ranks a truly sole entrant, with nothing withheld', async () => {
+    imageRows(new Set());
+
+    expect((await pairwiseLadderEngine.rankField(ctx, [entry(1)])).map((e) => e.imageId)).toEqual([
+      1,
+    ]);
+    expect(axiom).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'challenge-close-refused' })
+    );
+  });
+
+  it('leaves a withheld contender off the podium', async () => {
+    fakeComparisonStore();
+    imageRows(new Set([2]));
+    const ranked = [entry(1), entry(2), entry(3), entry(4)];
+
+    const winners = await pairwiseLadderEngine.selectWinners(ctx, ranked, 3);
+
+    expect(sentIds()).not.toContain(2);
+    expect(winners?.map((w) => w.imageId)).toEqual([1, 3, 4]);
+  });
+});
+
+describe('ladderRankForSlot', () => {
+  // Ladder 10, 20, 30, 40 with 20 sitting out: the search ran over 10, 30, 40.
+  const ladder = [10, 20, 30, 40];
+  const comparable = [10, 30, 40];
+
+  it('places a slot just above the comparable rung it was found above', () => {
+    expect(ladderRankForSlot(ladder, comparable, 0)).toBe(1);
+    expect(ladderRankForSlot(ladder, comparable, 1)).toBe(3);
+  });
+
+  it('places the end slot just below the last comparable rung', () => {
+    expect(ladderRankForSlot(ladder, comparable, 3)).toBe(5);
+    expect(ladderRankForSlot([10, 20, 30], [10, 20], 2)).toBe(3);
+  });
+
+  it('places the first rank when no rung could be compared', () => {
+    expect(ladderRankForSlot([10, 20], [], 0)).toBe(1);
   });
 });

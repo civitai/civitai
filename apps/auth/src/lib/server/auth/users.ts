@@ -1,7 +1,9 @@
 import { randomBytes, randomInt } from 'crypto';
-import type { SessionUser } from '@civitai/auth';
+import { isSystemAccountMeta, MODERATION_ACCOUNT_USERNAME, type SessionUser } from '@civitai/auth';
+import { resemblesReservedUsername } from '@civitai/shared/username-lookalike';
 import { db } from '../db/db';
 import { toSessionUser } from './session';
+import { logNewAccountMethodSwitch } from './last-method';
 import type { NormalizedProfile } from './providers';
 
 // Username assignment — mirrors the main app's NextAuth `events.createUser` / `setUserName`
@@ -30,6 +32,8 @@ async function assignUsername(
   for (const base of candidates) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const username = `${base}${randomInt(100, 1000)}`;
+      // Onboarding would force a rename, but until then the account would pass as the moderation one.
+      if (resemblesReservedUsername(username, MODERATION_ACCOUNT_USERNAME)) break;
       try {
         await db.updateTable('User').set({ username }).where('id', '=', userId).execute();
         return;
@@ -55,6 +59,29 @@ async function setAccountScope(
     .where('provider', '=', provider)
     .where('providerAccountId', '=', providerAccountId)
     .execute();
+}
+
+/** A sign-in resolved to a system account. Those are API-key only, so neither a magic link to their
+ *  inbox nor an OAuth identity on their address may open a session for them or link to them. */
+export class SystemAccountSignInError extends Error {
+  constructor() {
+    super('System accounts cannot sign in');
+    this.name = 'SystemAccountSignInError';
+  }
+}
+
+/** Does this user carry the system-account marker in `User.meta`? */
+export async function isSystemAccountUser(userId: number): Promise<boolean> {
+  const row = await db
+    .selectFrom('User')
+    .select('meta')
+    .where('id', '=', userId)
+    .executeTakeFirst();
+  return isSystemAccountMeta(row?.meta);
+}
+
+async function assertNotSystemAccount(userId: number): Promise<void> {
+  if (await isSystemAccountUser(userId)) throw new SystemAccountSignInError();
 }
 
 /** True if a user already exists for this exact email — used to allow EXISTING users with a `+`-alias email to
@@ -84,7 +111,8 @@ export async function isLinkedAccount(provider: string, providerAccountId: strin
 export async function findOrCreateUser(
   provider: string,
   profile: NormalizedProfile,
-  scope: string | null = null
+  scope: string | null = null,
+  { lastMethod }: { lastMethod?: string | null } = {}
 ): Promise<SessionUser> {
   // 1. Already-linked account.
   const linked = await db
@@ -93,6 +121,8 @@ export async function findOrCreateUser(
     .where('provider', '=', provider)
     .where('providerAccountId', '=', profile.providerAccountId)
     .executeTakeFirst();
+
+  if (linked) await assertNotSystemAccount(linked.userId);
 
   let userId = linked?.userId;
   // Returning user — record any newly-granted scope (e.g. a Discord re-login that just approved
@@ -108,10 +138,11 @@ export async function findOrCreateUser(
   if (!userId && profile.email && profile.emailVerified) {
     const existing = await db
       .selectFrom('User')
-      .select('id')
+      .select(['id', 'meta'])
       .where('email', '=', profile.email)
       .executeTakeFirst();
     if (existing) {
+      if (isSystemAccountMeta(existing.meta)) throw new SystemAccountSignInError();
       userId = existing.id;
       await db
         .insertInto('Account')
@@ -153,9 +184,16 @@ export async function findOrCreateUser(
     userId = created.id;
     await db
       .insertInto('Account')
-      .values({ userId, type: 'oauth', provider, providerAccountId: profile.providerAccountId, scope })
+      .values({
+        userId,
+        type: 'oauth',
+        provider,
+        providerAccountId: profile.providerAccountId,
+        scope,
+      })
       .execute();
     await assignUsername(userId, [profile.email, profile.name, profile.username]);
+    logNewAccountMethodSwitch(lastMethod, provider);
   }
 
   // Read back via db — read-your-writes (the user may have just been created on primary).
@@ -198,21 +236,40 @@ export async function linkAccountToUser(
 
   await db
     .insertInto('Account')
-    .values({ userId, type: 'oauth', provider, providerAccountId: profile.providerAccountId, scope })
+    .values({
+      userId,
+      type: 'oauth',
+      provider,
+      providerAccountId: profile.providerAccountId,
+      scope,
+    })
     .execute();
   return 'linked';
 }
 
+/** A magic link for an address that may only sign in to an account that already has it. */
+export class NoAccountForEmailError extends Error {
+  constructor() {
+    super('No account for this email address');
+    this.name = 'NoAccountForEmailError';
+  }
+}
+
 // Email magic-link sign-in: clicking the verified link proves email ownership, so the user is
-// created (or matched) with emailVerified set.
-export async function findOrCreateUserByEmail(email: string): Promise<SessionUser> {
+// created (or matched) with emailVerified set. `allowCreate: false` matches an existing user only.
+export async function findOrCreateUserByEmail(
+  email: string,
+  { allowCreate = true, lastMethod }: { allowCreate?: boolean; lastMethod?: string | null } = {}
+): Promise<SessionUser> {
   const existing = await db
     .selectFrom('User')
-    .select('id')
+    .select(['id', 'meta'])
     .where('email', '=', email)
     .executeTakeFirst();
+  if (existing && isSystemAccountMeta(existing.meta)) throw new SystemAccountSignInError();
 
   let userId = existing?.id;
+  if (!userId && !allowCreate) throw new NoAccountForEmailError();
   if (!userId) {
     const created = await db
       .insertInto('User')
@@ -221,6 +278,7 @@ export async function findOrCreateUserByEmail(email: string): Promise<SessionUse
       .executeTakeFirstOrThrow();
     userId = created.id;
     await assignUsername(userId, [email]);
+    logNewAccountMethodSwitch(lastMethod, 'email');
   } else {
     // Mark verified if it wasn't already.
     await db

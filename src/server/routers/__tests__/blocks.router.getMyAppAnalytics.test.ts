@@ -18,8 +18,9 @@ import { TRPCError } from '@trpc/server';
 const {
   mockIsAppBlocksEnabled,
   mockGetMyAppAnalytics,
-  mockGetRevenueForOwner,
-  mockGetRecentAttributionsForOwner,
+  mockGetAuthorFeeEarningsForOwner,
+  mockGetMyAppRoles,
+  mockGetGoodsSalesForOwner,
   mockVerifyBlockToken,
   mockParseSubjectUserId,
   mockGetUserById,
@@ -27,8 +28,9 @@ const {
 } = vi.hoisted(() => ({
   mockIsAppBlocksEnabled: vi.fn(),
   mockGetMyAppAnalytics: vi.fn(),
-  mockGetRevenueForOwner: vi.fn(),
-  mockGetRecentAttributionsForOwner: vi.fn(),
+  mockGetAuthorFeeEarningsForOwner: vi.fn(),
+  mockGetMyAppRoles: vi.fn(),
+  mockGetGoodsSalesForOwner: vi.fn(),
   mockVerifyBlockToken: vi.fn(),
   mockParseSubjectUserId: vi.fn(),
   mockGetUserById: vi.fn(),
@@ -57,23 +59,28 @@ vi.mock('~/server/services/blocks/app-analytics.service', () => ({
   }),
   resolveRange: () => ({ from: new Date(0), to: new Date(0), granularity: 'day' as const }),
 }));
-vi.mock('~/server/services/blocks/buzz-attribution.service', () => ({
-  getRevenueForOwner: (...a: unknown[]) => mockGetRevenueForOwner(...a),
-  getRecentAttributionsForOwner: (...a: unknown[]) => mockGetRecentAttributionsForOwner(...a),
-  // Mirrors the real `emptyRevenue()`, INCLUDING the `unavailable` discriminator that
-  // function bakes in. Without this key the flag-OFF test below cannot observe the
-  // contract at all, and the proc stays correct-by-inspection with no CI-visible guard.
-  emptyRevenue: () => ({
-    summary: {
-      pending: { count: 0, grossCents: 0, shareCents: 0 },
-      confirmed: { count: 0, grossCents: 0, shareCents: 0 },
-      paidOut: { count: 0, grossCents: 0, shareCents: 0 },
-      voided: { count: 0, grossCents: 0 },
-    },
-    topApps: [],
-    recentAttributions: [],
-    unavailable: 'notEntitled',
-  }),
+// 🔴 SPREAD + OVERRIDES, not a hand-listed factory. This suite DOES assert revenue, so it
+// needs the reads stubbed — but a factory that lists only those fails to LOAD the
+// moment `blocks.router` imports one more export from this module: in CI, in a file nobody
+// was looking at, with a green typecheck. It already had to be edited twice for exactly
+// that (`getGoodsSalesForOwner`, then `unreadableGoodsSales` + `isMissingGoodsTableError`).
+//
+// The spread also keeps the PURE helpers real, which is strictly better than copying them:
+// the unreadable-path test below then exercises the actual `unreadableGoodsSales()` shape
+// and the actual `isMissingGoodsTableError` predicate, so neither can drift from the copy
+// a hand-listed factory would have had to carry. `emptyRevenue()` is real for the same
+// reason — it is the function whose `unavailable` discriminator the flag-off test asserts.
+vi.mock('~/server/services/blocks/buzz-attribution.service', async (importOriginal) => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  getGoodsSalesForOwner: (...a: unknown[]) => mockGetGoodsSalesForOwner(...a),
+}));
+vi.mock('~/server/services/blocks/app-collaborator-earnings.service', async (importOriginal) => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  getMyAppRoles: (...a: unknown[]) => mockGetMyAppRoles(...a),
+}));
+vi.mock('~/server/services/blocks/author-fee-earnings.service', async (importOriginal) => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  getAuthorFeeEarningsForOwner: (...a: unknown[]) => mockGetAuthorFeeEarningsForOwner(...a),
 }));
 vi.mock('~/server/middleware/block-scope.middleware', () => ({
   verifyBlockToken: mockVerifyBlockToken,
@@ -123,11 +130,9 @@ import { blocksRouter } from '../blocks.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
 const mockDbRead = dbMock.dbRead;
 const mockRedis = redisMock.redis;
 const mockSysRedis = redisMock.sysRedis;
-const mockLogToAxiom = loggingMock.logToAxiom;
 
 function fakePerUserFlag(opts?: { user?: { isModerator?: boolean } }) {
   return Promise.resolve(!!opts?.user?.isModerator);
@@ -164,10 +169,48 @@ beforeEach(() => {
   mockIsAppBlocksEnabled.mockImplementation(fakePerUserFlag);
   mockGetMyAppAnalytics.mockReset();
   mockGetMyAppAnalytics.mockResolvedValue(SENTINEL);
-  mockGetRevenueForOwner.mockReset();
-  mockGetRevenueForOwner.mockResolvedValue({ summary: {}, topApps: [] });
-  mockGetRecentAttributionsForOwner.mockReset();
-  mockGetRecentAttributionsForOwner.mockResolvedValue([]);
+  mockGetAuthorFeeEarningsForOwner.mockReset();
+  mockGetAuthorFeeEarningsForOwner.mockResolvedValue({
+    accrued: { count: 0, feeBuzz: 0, byBuzzType: {} },
+    settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
+    byApp: [],
+    recent: [],
+  });
+  mockGetGoodsSalesForOwner.mockReset();
+  mockGetGoodsSalesForOwner.mockResolvedValue({
+    sales: {
+      count: 0,
+      grossBuzz: 0,
+      shareBuzz: 0,
+      shareUsdCents: 0,
+      grossUsdCents: 0,
+      blueGrossBuzz: 0,
+    },
+    refunded: { count: 0, grossBuzz: 0 },
+  });
+});
+
+describe('app-developer ranges', () => {
+  it.each(['getMyRevenue', 'getMyAppAnalytics', 'getMyAppCustomEvents'] as const)(
+    '%s reads a minute-precision range as :00',
+    (name) => {
+      const proc = blocksRouter._def.procedures[name] as unknown as {
+        _def: { inputs: Array<{ parse: (v: unknown) => { from?: string; to?: string } }> };
+      };
+      const parsed = proc._def.inputs.reduce<Record<string, unknown>>(
+        (acc, input) => ({
+          ...acc,
+          ...input.parse({
+            appBlockId: 'apb_1',
+            from: '2026-09-01T00:00Z',
+            to: '2026-09-30T00:00Z',
+          }),
+        }),
+        {}
+      );
+      expect(parsed).toMatchObject({ from: '2026-09-01T00:00:00Z', to: '2026-09-30T00:00:00Z' });
+    }
+  );
 });
 
 describe('getMyAppAnalytics — gate', () => {
@@ -291,29 +334,267 @@ describe('getMyAppAnalytics — input validation & delegation', () => {
   });
 });
 
+describe('getMyApps — the card-purchase share is not returned', () => {
+  it('rows carry the app and the caller’s role, but no lifetime share', async () => {
+    mockGetMyAppRoles.mockResolvedValue([
+      { appBlockId: 'apb_1', role: 'editor', lifetimeShareCents: 4321, lifetimeCount: 9 },
+    ]);
+    mockDbRead.appBlock.findMany.mockResolvedValue([
+      {
+        id: 'apb_1',
+        blockId: 'blk_1',
+        appId: 'app_1',
+        status: 'approved',
+        manifest: {},
+        app: { name: 'One' },
+      },
+    ]);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const rows = await caller.getMyApps();
+
+    expect(rows).toEqual([
+      {
+        id: 'apb_1',
+        blockId: 'blk_1',
+        appId: 'app_1',
+        status: 'approved',
+        appName: 'One',
+        manifest: {},
+        role: 'editor',
+      },
+    ]);
+  });
+});
+
+describe('getMyRevenue — an app token needs AppBlocksSubmit', () => {
+  const oauth = (tokenScope: bigint) => ({
+    ...fakeCtx(modUser),
+    apiKeyId: 999,
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'third-party-app' },
+    tokenScope,
+  });
+
+  it('refuses a Full OAuth token before reading any earnings', async () => {
+    mockGetAuthorFeeEarningsForOwner.mockClear();
+    const caller = blocksRouter.createCaller(oauth(TokenScope.Full) as never);
+    await expect(caller.getMyRevenue({ appBlockId: 'apb_1' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockGetAuthorFeeEarningsForOwner).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'a Full OAuth token with AppBlocksSubmit',
+      oauth(TokenScope.Full | TokenScope.AppBlocksSubmit),
+    ],
+    ['a session', fakeCtx(modUser)],
+  ])('passes %s', async (_label, ctx) => {
+    mockGetAuthorFeeEarningsForOwner.mockClear();
+    const caller = blocksRouter.createCaller(ctx as never);
+    await caller.getMyRevenue({ appBlockId: 'apb_1' });
+    expect(mockGetAuthorFeeEarningsForOwner).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('getMyRevenue — dark-flag short-circuit', () => {
-  it('flag ON (moderator): runs the revenue aggregate', async () => {
+  it('flag ON: returns the caller’s author fees, scoped, and no card-purchase share', async () => {
+    const authorFees = {
+      accrued: { count: 3, feeBuzz: 41, byBuzzType: { yellow: 41 } },
+      settled: { count: 5, feeBuzz: 97, byBuzzType: { yellow: 90, blue: 7 } },
+      byApp: [],
+      recent: [],
+    };
+    mockGetAuthorFeeEarningsForOwner.mockResolvedValue(authorFees);
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
-    expect(mockGetRevenueForOwner).toHaveBeenCalledTimes(1);
-    expect(result.recentAttributions).toEqual([]);
+
+    expect(mockGetAuthorFeeEarningsForOwner).toHaveBeenCalledWith({
+      ownerUserId: modUser.id,
+      appBlockId: 'apb_1',
+      from: undefined,
+      to: undefined,
+    });
+    expect(result.authorFees).toStrictEqual(authorFees);
+    expect(Object.keys(result).sort()).toEqual(['authorFees', 'goods']);
+  });
+
+  it('flag ON: the DIGITAL-GOODS bridge runs too, scoped and returned', async () => {
+    // 🔴 THE REGRESSION. Digital-goods sales record into `block_good_purchase` and
+    // write no attribution row, so before this call existed a settled sale showed as
+    // $0 on both revenue pages. This asserts the proc actually makes the second
+    // read — and makes it with the caller's own id and the requested app scope,
+    // since `appOwnerUserId` IS the authorization on that aggregate.
+    mockGetGoodsSalesForOwner.mockResolvedValue({
+      sales: {
+        count: 1,
+        grossBuzz: 10,
+        shareBuzz: 7,
+        shareUsdCents: 0,
+        grossUsdCents: 1,
+        blueGrossBuzz: 0,
+      },
+      refunded: { count: 0, grossBuzz: 0 },
+    });
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
+
+    expect(mockGetGoodsSalesForOwner).toHaveBeenCalledTimes(1);
+    expect(mockGetGoodsSalesForOwner).toHaveBeenCalledWith({
+      ownerUserId: modUser.id,
+      appBlockId: 'apb_1',
+      from: undefined,
+      to: undefined,
+    });
+    // Carried through to the payload rather than computed and dropped — a value the
+    // proc fetches and does not return is the invisible-revenue bug with extra steps.
+    expect(result.goods.sales).toStrictEqual({
+      count: 1,
+      grossBuzz: 10,
+      shareBuzz: 7,
+      shareUsdCents: 0,
+      grossUsdCents: 1,
+      blueGrossBuzz: 0,
+    });
+  });
+
+  it('flag ON: an explicit date range reaches BOTH date-filtered reads as Dates', async () => {
+    // The range is parsed once in the resolver and handed to both aggregates. A
+    // read that silently ignored `from`/`to` would report the lifetime total under
+    // a period heading.
+    //
+    // 🔴 BOTH, not just one: a read that drops `from`/`to` reports a lifetime total under a
+    // period heading.
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await caller.getMyRevenue({
+      from: '2026-09-01T00:00:00.000Z',
+      to: '2026-09-30T00:00:00.000Z',
+    });
+    const from = new Date('2026-09-01T00:00:00.000Z');
+    const to = new Date('2026-09-30T00:00:00.000Z');
+    const goodsArgs = mockGetGoodsSalesForOwner.mock.calls[0]?.[0] as { from?: Date; to?: Date };
+    expect(goodsArgs.from).toEqual(from);
+    expect(goodsArgs.to).toEqual(to);
+    const feeArgs = mockGetAuthorFeeEarningsForOwner.mock.calls[0]?.[0] as {
+      from?: Date;
+      to?: Date;
+    };
+    expect(feeArgs.from).toEqual(from);
+    expect(feeArgs.to).toEqual(to);
+  });
+
+  it('UNREADABLE goods table: the rail is flagged, the rest of the payload survives', async () => {
+    // 🔴 `block_good_purchase` is applied BY HAND per environment, so this proc can
+    // run against a database without it. Unguarded, the new branch took the whole
+    // of `getMyRevenue` down — including the other figures, which were
+    // readable — so both revenue pages failed outright.
+    // 🔴 THE CLASSIFICATION IS LOAD-BEARING, AND IT IS CODE **OR** MESSAGE. The
+    // router degrades only on `isMissingGoodsTableError`, which now delegates to the
+    // measured `isMissingTableError` in `app-access.service.ts`: Prisma's `P2021` /
+    // Postgres `42P01` by CODE, or a message that NAMES the missing relation or
+    // table. Both halves are needed — Prisma leaves the SQLSTATE in the message only
+    // on some driver paths, and the code-only version of this predicate rethrew
+    // there, 500ing both revenue pages. What it still refuses is a COLUMN error
+    // (a half-applied manual migration) and anything it cannot classify; the
+    // rethrow-everything-else cases below are what pin that.
+    // This fixture carries both signals, as the real Prisma error does.
+    mockGetGoodsSalesForOwner.mockRejectedValue(
+      Object.assign(new Error('The table `block_good_purchase` does not exist'), { code: 'P2021' })
+    );
+    // 🔴 NON-ZERO author-fee figures, deliberately: against the empty default, "the
+    // author-fee half survived" is unfalsifiable. These literals appear nowhere else.
+    const survivor = {
+      accrued: { count: 4, feeBuzz: 517, byBuzzType: { yellow: 517 } },
+      settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
+      byApp: [],
+      recent: [{ id: 'bafa_survivor' }],
+    };
+    mockGetAuthorFeeEarningsForOwner.mockResolvedValue(survivor);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+
+    const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
+
+    // 🔴 FLAGGED, NOT ZEROED. Returning bare zeros here would report "no sales" for
+    // a rail that was never read — the fabricated zero this surface is built to
+    // prevent, which is why the catch returns `unreadableGoodsSales()`.
+    expect(result.goods.unavailable).toBe('unreadable');
+    expect(result.goods.sales.count).toBe(0);
+    // ...and the author-fee half arrives untouched: one unreadable rail must degrade
+    // to a labelled gap, not take down figures that were readable.
+    expect(result.authorFees).toStrictEqual(survivor);
+    // The PAYLOAD-level discriminator must stay absent: the payload is a real
+    // measurement; it is one bucket inside it that could not be read.
+    expect(result.unavailable).toBeUndefined();
+  });
+
+  it('a NON-table goods failure RETHROWS — it is not laundered into "unreadable"', async () => {
+    // 🔴 THE CONTROL THAT MAKES THE DEGRADATION SAFE, and the reason the catch is
+    // narrow. A `.catch` that swallowed everything would report a column rename, a
+    // bad argument or a `TypeError` to the owner as "sales could not be loaded" —
+    // politely, in production, indefinitely. That is the invisible-revenue defect
+    // this whole change fixes, re-entering through the error path: a bug that hides
+    // itself behind a message the owner has no reason to question.
+    mockGetGoodsSalesForOwner.mockRejectedValue(
+      Object.assign(new Error('Unknown argument `bluePaidBuzz`'), {
+        code: 'P2009',
+      })
+    );
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+
+    await expect(caller.getMyRevenue({ appBlockId: 'apb_1' })).rejects.toThrow(/Unknown argument/);
+  });
+
+  it('...and so does an error carrying no code at all', async () => {
+    // A plain `TypeError` from inside the aggregate — no `code`, and a message that
+    // names no relation or table. `isMissingGoodsTableError` matches on either
+    // signal, so this is the shape that proves it fails CLOSED on BOTH: an error it
+    // cannot classify is rethrown, never treated as the table case. (The predicate
+    // no longer requires a `code` property — the message path is matched too — which
+    // is why the message here must be one that carries no missing-relation signal.)
+    mockGetGoodsSalesForOwner.mockRejectedValue(
+      new TypeError("Cannot read properties of undefined (reading '_sum')")
+    );
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+
+    // tRPC wraps a thrown error as `TRPCError{ code: INTERNAL_SERVER_ERROR, cause }`, so
+    // the assertion is on the OUTCOME — a loud 500 carrying the original message — not on
+    // the constructor. That outcome is the point: the request fails instead of the owner
+    // being told their sales could not be loaded.
+    await expect(caller.getMyRevenue({ appBlockId: 'apb_1' })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: expect.stringContaining("reading '_sum'"),
+    });
+  });
+
+  it('DISCRIMINATOR: a measured goods result carries NO unavailable flag', async () => {
+    // Byte-identical zero figures to the case above — only the discriminator
+    // differs. Without this, a change that flagged every goods read would satisfy
+    // the test above while telling every owner their sales could not be loaded.
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
+    expect(result.goods.sales.count).toBe(0);
+    expect(result.goods.unavailable).toBeUndefined();
   });
 
   it('flag OFF (even for a moderator): returns zeroed revenue + runs NO query', async () => {
     mockIsAppBlocksEnabled.mockResolvedValue(false);
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
-    expect(result.topApps).toEqual([]);
-    expect(result.recentAttributions).toEqual([]);
-    expect(result.summary.confirmed).toEqual({ count: 0, grossCents: 0, shareCents: 0 });
-    expect(mockGetRevenueForOwner).not.toHaveBeenCalled();
-    expect(mockGetRecentAttributionsForOwner).not.toHaveBeenCalled();
+    expect(result.authorFees.accrued.feeBuzz).toBe(0);
+    expect(result.authorFees.recent).toEqual([]);
+    expect(mockGetAuthorFeeEarningsForOwner).not.toHaveBeenCalled();
+    // The goods read is behind the SAME short-circuit. An aggregate added
+    // after the guard would leak live sales to a flag-off caller while every
+    // assertion above still passed.
+    expect(mockGetGoodsSalesForOwner).not.toHaveBeenCalled();
+    expect(result.goods.sales.count).toBe(0);
+    expect(result.goods.sales.shareBuzz).toBe(0);
     // 🔴 THE POINT OF THE CHANGE, and the only assertion in CI that sits at the proc
     // boundary this contract actually ships through. Without it, the zeroed buckets
     // above are byte-identical to a publisher who genuinely earned nothing — which is
-    // exactly the bug. The renderer guards live in the `component` project, which only
-    // the PR preview pipeline runs — report-only and not a required check — so do not
-    // delete this on the grounds that a panel test covers it.
+    // exactly the bug. The renderer guards live in the `component` project; this pins
+    // the router contract, so do not delete it on the grounds that a panel test covers it.
     expect(result.unavailable).toBe('notEntitled');
   });
 
@@ -325,7 +606,7 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
     expect(result.unavailable).toBeUndefined();
-    expect(mockGetRevenueForOwner).toHaveBeenCalledTimes(1);
+    expect(mockGetAuthorFeeEarningsForOwner).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -361,20 +642,25 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
  *     construction.
  * Do not read a block of green tests here as a block of tests OF THE FIX.
  */
-const FULL = 33554431; // TokenScope.Full — a Full personal API key
-const CLI = 1 | (1 << 25) | (1 << 26); // UserRead|AppBlocksSubmit|AppBlocksDevTunnel = 100663297
-const NO_SUBMIT = 1 | (1 << 26); // UserRead|AppBlocksDevTunnel = 67108865 — lacks AppBlocksSubmit
+const FULL = 33554431n; // TokenScope.Full — a Full personal API key
+const CLI = 1n | (1n << 25n) | (1n << 26n); // UserRead|AppBlocksSubmit|AppBlocksDevTunnel = 100663297
+const NO_SUBMIT = 1n | (1n << 26n); // UserRead|AppBlocksDevTunnel = 67108865 — lacks AppBlocksSubmit
 
 // A token-authenticated caller (apiKeyId set) carrying `scope`. The user stays a
 // moderator so the author/flag gates are satisfied and the ONLY variable is scope.
-function tokenCtx(scope: number) {
+function tokenCtx(scope: bigint) {
   return { ...fakeCtx(modUser), apiKeyId: 999, tokenScope: scope };
+}
+
+// A Full personal API key, as bearer-token resolves it.
+function fullKeyCtx() {
+  return { ...tokenCtx(FULL), apiKeyType: 'User', subject: { type: 'apiKey', id: 999 } };
 }
 
 describe('getMyAppAnalytics — OAuth scope gate', () => {
   it('the hard-coded bitmasks match the enum', () => {
     expect(TokenScope.Full).toBe(FULL);
-    expect(TokenScope.AppBlocksSubmit).toBe(1 << 25);
+    expect(TokenScope.AppBlocksSubmit).toBe(1n << 25n);
     expect(TokenScope.UserRead | TokenScope.AppBlocksSubmit | TokenScope.AppBlocksDevTunnel).toBe(
       CLI
     );
@@ -395,7 +681,7 @@ describe('getMyAppAnalytics — OAuth scope gate', () => {
   });
 
   it('Full personal API key still reaches the service (no regression)', async () => {
-    const caller = blocksRouter.createCaller(tokenCtx(FULL) as never);
+    const caller = blocksRouter.createCaller(fullKeyCtx() as never);
     await expect(caller.getMyAppAnalytics({ appBlockId: 'apb_1' })).resolves.toBe(SENTINEL);
     expect(mockGetMyAppAnalytics).toHaveBeenCalledTimes(1);
   });
@@ -456,38 +742,41 @@ describe('getMyAppAnalytics — OAuth scope gate', () => {
     );
 
     const SUPERSET = TokenScope.Full | TokenScope.AppBlocksDevTunnel;
-    expect(SUPERSET).toBe(100663295);
+    expect(SUPERSET).toBe(100663295n);
+    // The schemas take the scope as it arrives on the wire: a JSON number.
+    const SUPERSET_WIRE = Number(SUPERSET);
+    const FULL_WIRE = Number(TokenScope.Full);
     // Sanity: this really is the allow→deny case — it satisfies Full by hasFlag (so it
     // passed the un-annotated gate) yet does not carry bit 25.
     expect((SUPERSET & TokenScope.Full) === TokenScope.Full).toBe(true);
     expect((SUPERSET & TokenScope.AppBlocksSubmit) === TokenScope.AppBlocksSubmit).toBe(false);
 
     // A personal API key cannot be created with it...
-    expect(addApiKeyInputSchema.safeParse({ name: 'k', tokenScope: SUPERSET }).success).toBe(false);
+    expect(addApiKeyInputSchema.safeParse({ name: 'k', tokenScope: SUPERSET_WIRE }).success).toBe(
+      false
+    );
     // ...nor an OAuth client be granted it, on create or update.
     const clientBase = {
       name: 'c',
       redirectUris: ['https://example.com/cb'],
     };
     expect(
-      createOauthClientSchema.safeParse({ ...clientBase, allowedScopes: SUPERSET }).success
+      createOauthClientSchema.safeParse({ ...clientBase, allowedScopes: SUPERSET_WIRE }).success
     ).toBe(false);
-    expect(updateOauthClientSchema.safeParse({ id: 'c', allowedScopes: SUPERSET }).success).toBe(
-      false
-    );
+    expect(
+      updateOauthClientSchema.safeParse({ id: 'c', allowedScopes: SUPERSET_WIRE }).success
+    ).toBe(false);
     // Boundary controls: each cap must still ADMIT Full, or the rejections above prove
     // nothing (a fixture missing a required field would reject regardless of the scope,
     // and the test would still pass with the cap removed). One per assertion above —
     // the fixtures differ ONLY in the scope field, so a green here isolates the cap as
     // the cause.
-    expect(addApiKeyInputSchema.safeParse({ name: 'k', tokenScope: TokenScope.Full }).success).toBe(
+    expect(addApiKeyInputSchema.safeParse({ name: 'k', tokenScope: FULL_WIRE }).success).toBe(true);
+    expect(
+      createOauthClientSchema.safeParse({ ...clientBase, allowedScopes: FULL_WIRE }).success
+    ).toBe(true);
+    expect(updateOauthClientSchema.safeParse({ id: 'c', allowedScopes: FULL_WIRE }).success).toBe(
       true
     );
-    expect(
-      createOauthClientSchema.safeParse({ ...clientBase, allowedScopes: TokenScope.Full }).success
-    ).toBe(true);
-    expect(
-      updateOauthClientSchema.safeParse({ id: 'c', allowedScopes: TokenScope.Full }).success
-    ).toBe(true);
   });
 });

@@ -7,7 +7,7 @@ import type * as TrpcMod from '~/utils/trpc';
 import type { ListingCard } from '~/server/schema/blocks/app-listing-read.schema';
 
 /**
- * P2b AppListingsMarketplaceBody wiring tests (REPORT-ONLY). Network-free — the
+ * P2b AppListingsMarketplaceBody wiring tests (`Component tests` in CI). Network-free — the
  * P2a `appListings.listAvailable` infinite query + feature flags are mocked.
  * Covers the kind filter passing through to the query args, the sort/category
  * controls rendering, and the card grid rendering the returned listings.
@@ -29,6 +29,7 @@ function makeCard(id: string, name: string, kind: 'onsite' | 'offsite' = 'onsite
     recommend: { recommendedCount: 0, notRecommendedCount: 0, recommendPct: null },
     reviewCount: 0,
     openCount: kind === 'onsite' ? 0 : null,
+    restrictedAudience: null,
     kindData:
       kind === 'onsite'
         ? {
@@ -46,16 +47,11 @@ const mocks = vi.hoisted(() => ({
   lastArgs: null as null | Record<string, unknown>,
 }));
 
-// The grid renders AppListingCard, which calls useCurrentUser() (owner "Edit"
-// deep-link gate, added in #3392). Without a mock it hits the real
-// CivitaiSessionContext — absent in the provider stack — and throws "missing
-// CivitaiSessionContext", crashing every card render. Mock a signed-out viewer.
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-
 /**
  * This suite mounts ANONYMOUSLY (the mock above), and recents are ACCOUNT-scoped
  * (#4048) with `null` — signed out — as its own bucket, not a wildcard. Seeds
- * must therefore be written as `null`, or the body reads an empty rail.
+ * are therefore written as `null`, so the strip-absence test seeds a store the
+ * viewer could actually read.
  */
 const SESSION_OWNER_ID: number | null = null;
 
@@ -65,22 +61,35 @@ const SESSION_OWNER_ID: number | null = null;
 // fails to load with 0 tests collected and no failing assertion.
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
-  trpc: {
-    appListings: {
-      listAvailable: {
-        useInfiniteQuery: (input: Record<string, unknown>) => {
-          mocks.lastArgs = input;
-          return {
-            data: { pages: [{ items: mocks.items, nextCursor: undefined }] },
-            isLoading: false,
-            isFetchingNextPage: false,
-            fetchNextPage: vi.fn(),
-            hasNextPage: false,
-          };
-        },
+  trpc: (await import('../../../test/trpcProxyStub')).makeTrpcProxy({
+    'appListings.listAvailable': {
+      useInfiniteQuery: (input: Record<string, unknown>) => {
+        mocks.lastArgs = input;
+        return {
+          data: { pages: [{ items: mocks.items, nextCursor: undefined }] },
+          isLoading: false,
+          isFetchingNextPage: false,
+          fetchNextPage: vi.fn(),
+          hasNextPage: false,
+        };
       },
     },
-  },
+    // The `/apps/store` test at the end of this file mounts the real layout, whose own
+    // `useAppsNavSections` reads the viewer's nav summary from here.
+    'blocks.getNavSummary': {
+      useQuery: () => ({
+        data: {
+          hasInstalls: true,
+          hasActivity: true,
+          hasSubmissions: false,
+          hasApprovedApps: false,
+          isReviewer: false,
+          hasEditableApps: false,
+          hasPendingInvites: false,
+        },
+      }),
+    },
+  }),
 }));
 
 // 🔴 THE WHOLESALE FACTORY MUST NAME **BOTH** FLAG HOOKS.
@@ -97,9 +106,12 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 // gates exactly this rule for its own directory.
 // Both hooks must return the SAME flags: a component may call either, and which one
 // it calls is not something a test file can see.
+const flags = vi.hoisted(() => ({
+  value: { appBlocks: true, appBlocksPages: false } as Record<string, boolean>,
+}));
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
-  useFeatureFlags: () => ({ appBlocks: true, appBlocksPages: false }),
-  useOptionalFeatureFlags: () => ({ appBlocks: true, appBlocksPages: false }),
+  useFeatureFlags: () => flags.value,
+  useOptionalFeatureFlags: () => flags.value,
 }));
 
 // The filters now live in the shared `AdaptiveFiltersDropdown`, which pulls in two
@@ -112,7 +124,6 @@ vi.mock('~/providers/FeatureFlagsProvider', () => ({
 // below fails by burning its timeout. `isClient: true` = post-hydration (so the count
 // badge renders); `mobile: false` = the desktop popover path. The mobile drawer path
 // and the pre-hydration path get their own files.
-vi.mock('~/providers/IsClientProvider', () => ({ useIsClient: () => true }));
 // Spread the real module so newly added exports (e.g. useIsMobileDevice) keep resolving —
 // a hand-listed mock breaks COLLECTION the moment the app chrome imports a new name from it.
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
@@ -123,7 +134,19 @@ vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
 
 // Import AFTER mocks (vi.mock is hoisted, static imports are not).
 const { AppListingsMarketplaceBody } = await import('./AppListingsMarketplaceBody');
-const { clearRecentlyOpenedApps, recordRecentlyOpenedApp } = await import(
+const { AppsStoreFeedFilters } = await import('./AppsStoreFeedFilters');
+const { FiltersProvider } = await import('~/providers/FiltersProvider');
+
+/** Sort + Filters render in the site sub-nav in the app, so the store is mounted beside them. */
+function StoreWithControls() {
+  return (
+    <FiltersProvider>
+      <AppsStoreFeedFilters />
+      <AppListingsMarketplaceBody />
+    </FiltersProvider>
+  );
+}
+const { clearRecentlyOpenedApps, getRecentlyOpenedApps, recordRecentlyOpenedApp } = await import(
   './recentlyOpenedAppsStore'
 );
 
@@ -152,11 +175,13 @@ const { clearRecentlyOpenedApps, recordRecentlyOpenedApp } = await import(
 const router = useRouter();
 
 beforeEach(() => {
+  localStorage.removeItem('apps-store-filters');
   mocks.items = [makeCard('a', 'Alpha App'), makeCard('b', 'Bravo App', 'offsite')];
   mocks.lastArgs = null;
   // A FRESH object each test: `useZodRouteParams` memoises on the `query`
   // reference, so mutating the previous object in place would be invisible.
   router.query = {};
+  flags.value = { appBlocks: true, appBlocksPages: false };
   vi.mocked(router.replace).mockClear();
   clearRecentlyOpenedApps();
 });
@@ -234,7 +259,7 @@ async function openFilters() {
 
 describe('AppListingsMarketplaceBody', () => {
   test('renders the returned listings as cards + the inline search/sort controls', async () => {
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
     await expect.element(page.getByText('Bravo App')).toBeInTheDocument();
     // Search + sort stay INLINE (not behind the Filters button), and both still
@@ -243,12 +268,15 @@ describe('AppListingsMarketplaceBody', () => {
     // (Mantine's `Select` mirrors `aria-label` onto BOTH the input and its
     // listbox, hence `.first()`: the input is the control under test.)
     await expect.element(page.getByLabelText('Search')).toBeInTheDocument();
-    await expect.element(page.getByLabelText('Sort').first()).toHaveValue('Top rated');
-    // Kind filter is now inside the dropdown, defaulting to All.
+    await expect.element(page.getByRole('button', { name: 'Most popular' })).toBeInTheDocument();
+    // Kind filter is now inside the dropdown; nothing checked means all.
     await openFilters();
     await expect
-      .element(page.getByRole('button', { name: 'All apps' }))
-      .toHaveAttribute('aria-pressed', 'true');
+      .element(page.getByRole('checkbox', { name: 'Embedded', exact: true }))
+      .not.toBeChecked();
+    await expect
+      .element(page.getByRole('checkbox', { name: 'Standalone', exact: true }))
+      .not.toBeChecked();
     // Query fired with kind=all default. `limit: 48` (was 24) — the column ladder now
     // reaches FIVE columns on a 2560 container, where 24 is under five rows; the page
     // size and its relationship to the server's `max(50)` cap are pinned in the blocking
@@ -256,17 +284,20 @@ describe('AppListingsMarketplaceBody', () => {
     // ⚠️ This said "SIX columns … only four rows" until the card-width floor moved 383 →
     // 460 in this same PR and made six unreachable. Written true, falsified by a later
     // commit on the same branch.
-    expect(mocks.lastArgs).toMatchObject({ kind: 'all', sort: 'top-rated', limit: 48 });
+    expect(mocks.lastArgs).toMatchObject({ kind: 'all', sort: 'popular', limit: 48 });
   });
 
   test('clicking a kind toggle WRITES kind to the URL (shallow, no scroll)', async () => {
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     await openFilters();
-    await userEvent.click(page.getByRole('button', { name: 'Standalone' }));
+    // Staged: checking Embedded narrows to embedded apps, but nothing is written until Apply.
+    await userEvent.click(page.getByRole('checkbox', { name: 'Embedded', exact: true }));
+    expect(router.replace).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
 
     expect(router.replace).toHaveBeenCalled();
     const [url, , options] = vi.mocked(router.replace).mock.calls.at(-1)!;
-    expect(url).toMatchObject({ query: { kind: 'offsite' } });
+    expect(url).toMatchObject({ query: { kind: 'onsite' } });
     // Shallow so the filter change doesn't re-run getServerSideProps, and
     // scroll:false so it doesn't jump the viewport mid-browse.
     expect(options).toMatchObject({ shallow: true, scroll: false });
@@ -274,7 +305,7 @@ describe('AppListingsMarketplaceBody', () => {
 
   test('a param-seeded mount drives the tRPC query from the URL (the shareable-link path)', async () => {
     router.query = { kind: 'offsite', category: 'generation', sort: 'newest' };
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     await expect.element(page.getByLabelText('Search')).toBeInTheDocument();
     expect(mocks.lastArgs).toMatchObject({
       kind: 'offsite',
@@ -319,7 +350,7 @@ describe('AppListingsMarketplaceBody', () => {
      */
     useVirtualClock();
 
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     const search = page.getByLabelText('Search');
 
     // TWO fills, because two is what distinguishes the regression: a box wired
@@ -355,33 +386,61 @@ describe('AppListingsMarketplaceBody', () => {
 
   test('a `?query=` param seeds the search box and filters the grid', async () => {
     router.query = { query: 'Alpha' };
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     await expect.element(page.getByLabelText('Search')).toHaveValue('Alpha');
     await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
     // Bravo is filtered out client-side by the seeded query.
     expect(page.getByText('Bravo App').elements()).toHaveLength(0);
   });
 
+  test("with pageSearch the header bar is the store's search: no box of its own, the query still filters", async () => {
+    const pathname = router.pathname;
+    router.pathname = '/apps/store';
+    flags.value = { ...flags.value, pageSearch: true };
+    router.query = { query: 'Alpha' };
+    try {
+      renderWithProviders(<StoreWithControls />);
+      await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
+      expect(page.getByLabelText('Search').elements()).toHaveLength(0);
+      expect(page.getByText('Bravo App').elements()).toHaveLength(0);
+    } finally {
+      router.pathname = pathname;
+    }
+  });
+
+  test('a page sharing the store body that the header does not search keeps its box', async () => {
+    const pathname = router.pathname;
+    router.pathname = '/apps/store-preview';
+    flags.value = { ...flags.value, pageSearch: true };
+    try {
+      renderWithProviders(<StoreWithControls />);
+      await expect.element(page.getByLabelText('Search')).toBeInTheDocument();
+    } finally {
+      router.pathname = pathname;
+    }
+  });
+
   test('sorting writes the sort param', async () => {
-    renderWithProviders(<AppListingsMarketplaceBody />);
-    await userEvent.click(page.getByLabelText('Sort').first());
-    await userEvent.click(page.getByRole('option', { name: 'Newest' }));
+    renderWithProviders(<StoreWithControls />);
+    await userEvent.click(page.getByRole('button', { name: 'Most popular' }));
+    await userEvent.click(page.getByRole('menuitem', { name: 'Newest' }));
     expect(replacedQueries().at(-1)).toMatchObject({ sort: 'newest' });
   });
 
   test('a DEFAULT value is stripped from the URL rather than written as noise', async () => {
     router.query = { kind: 'offsite' };
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     await openFilters();
-    await userEvent.click(page.getByRole('button', { name: 'All apps' }));
+    await userEvent.click(page.getByRole('checkbox', { name: 'Embedded', exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
     // `?kind=all` is the default view — a nav that lands on
-    // `/apps?kind=all&sort=top-rated` looks like state you have to clear.
+    // `/apps?kind=all&sort=popular` looks like state you have to clear.
     expect(replacedQueries().at(-1)).not.toHaveProperty('kind');
   });
 
   test('empty result → "No apps yet"', async () => {
     mocks.items = [];
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     await expect.element(page.getByText('No apps yet')).toBeInTheDocument();
   });
 
@@ -402,7 +461,7 @@ describe('AppListingsMarketplaceBody', () => {
   // the structure those two both assume: one cell per card, each carrying the testid,
   // inside the grid, inside the query container.
   test('the grid renders one testid-carrying cell per card, nested inside the query container', async () => {
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    renderWithProviders(<StoreWithControls />);
     await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
 
     const cols = page.getByTestId('apps-listing-grid-col').elements();
@@ -420,21 +479,13 @@ describe('AppListingsMarketplaceBody', () => {
     expect(grid.parentElement).not.toBe(grid);
   });
 
-  // ── "Recently opened" rail ──────────────────────────────────────────────────
-  // Selection/target logic is pinned in the CI-run node unit suite
-  // (__tests__/recentAppsRail.test.ts). What these assert is the WIRING: the
-  // page really reads the store after mount, really renders the rail BELOW the
-  // search/filter controls but ABOVE the result grid, and really renders NOTHING
-  // for a viewer with no recents.
+  // ── No "Recently opened" strip ─────────────────────────────────────────────
+  // The store (`/apps/store`) is pure discovery: recents moved to the viewer's
+  // "My apps" home (`AppsHomeBody`). The card CTAs still WRITE recents.
 
-  test('a viewer with NO recents sees no rail at all (no heading, no reserved space)', async () => {
-    renderWithProviders(<AppListingsMarketplaceBody />);
-    await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
-    expect(page.getByTestId('apps-recent-rail').elements()).toHaveLength(0);
-    expect(page.getByText('Recently opened').elements()).toHaveLength(0);
-  });
-
-  test('🔴 a viewer WITH recents sees the rail BELOW the controls and ABOVE the grid (CLS)', async () => {
+  test('🔴 the store renders NO recents strip, even for a viewer WITH recents', async () => {
+    // The seed is real and readable for this (signed-out) owner bucket — the control
+    // below proves it, so the absence is the strip being gone, not an empty store.
     recordRecentlyOpenedApp(
       {
         id: 'ab_1',
@@ -446,38 +497,67 @@ describe('AppListingsMarketplaceBody', () => {
       },
       SESSION_OWNER_ID
     );
-    renderWithProviders(<AppListingsMarketplaceBody />);
+    expect(getRecentlyOpenedApps(SESSION_OWNER_ID).map((a) => a.slug)).toEqual(['gen-matrix']);
 
-    const rail = page.getByTestId('apps-recent-rail');
-    await expect.element(rail).toBeInTheDocument();
-    await expect.element(page.getByText('Gen Matrix')).toBeInTheDocument();
-
-    // Document order, asserted on BOTH sides — `compareDocumentPosition` is the
-    // direct encoding of position, where a visual-only check would pass with the
-    // rail appended at the bottom like the legacy body did.
-    const railEl = rail.element();
-    const search = page.getByLabelText('Search').element();
-    const firstCard = page.getByTestId('apps-listing-grid-col').elements()[0];
-
-    // 1. The rail comes AFTER the search input. The rail hydrates one frame late
-    //    (localStorage is client-only), so placing it above the primary controls
-    //    shifted them down by ~90px after paint — a CLS regression Faro RUM
-    //    reports for this page. Below the controls, the late insertion only moves
-    //    the grid.
-    expect(search.compareDocumentPosition(railEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // 2. …but still BEFORE the first result card, so "jump back in" outranks
-    //    browsing and stays above the fold.
-    expect(
-      railEl.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+    renderWithProviders(<StoreWithControls />);
+    await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
+    expect(page.getByTestId('apps-recent-rail').elements()).toHaveLength(0);
+    expect(page.getByText('Recently opened').elements()).toHaveLength(0);
+    expect(page.getByText('Gen Matrix').elements()).toHaveLength(0);
   });
+});
 
-  test('a LEGACY {id, blockId} recents entry still renders (resolved, not dropped)', async () => {
-    recordRecentlyOpenedApp({ id: 'ab_legacy', blockId: 'legacy-app' }, SESSION_OWNER_ID);
-    renderWithProviders(<AppListingsMarketplaceBody />);
-    const item = page.getByTestId('apps-recent-rail-item');
-    await expect.element(item).toBeInTheDocument();
-    // hasPage unknown for a legacy entry → the always-valid detail link.
-    await expect.element(item).toHaveAttribute('href', '/apps/store-preview/legacy-app');
+/**
+ * 🔴 `/apps/store` NAMES ITSELF ONCE ON A PHONE. The page passes "App Marketplace" as the layout's
+ * title, which is the section switcher ("App Marketplace ▾"), and the body carries no heading of
+ * its own, so no second label sits under it. Rendered as the page composes them (the layout with
+ * that title and the store's rail footer, around this body), under a signed-in session; the page
+ * module itself is not mounted (its server half does not load in a browser). Counted by what a
+ * viewer SEES: visible headings and visible switcher triggers that name the
+ * marketplace.
+ */
+describe('/apps/store at 390px', () => {
+  test('🔴 the marketplace label appears once, and it is the section switcher', async () => {
+    const { AppsPageLayout } = await import('~/components/Apps/AppsPageLayout');
+    const { AppsFeedbackNotice } = await import('~/components/Apps/AppsFeedbackNotice');
+    const { FixedSessionProvider } = await import(
+      '~/components/CivitaiWrapped/CivitaiSessionProvider'
+    );
+    const { IsClientProvider } = await import('~/providers/IsClientProvider');
+    await page.viewport(390, 844);
+    (useRouter() as unknown as { pathname: string }).pathname = '/apps/store';
+    renderWithProviders(
+      <FixedSessionProvider user={{ id: 7, username: 'viewer' }}>
+        <IsClientProvider>
+          <FiltersProvider>
+            <AppsPageLayout
+              title="App Marketplace"
+              railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+            >
+              <AppListingsMarketplaceBody />
+            </AppsPageLayout>
+          </FiltersProvider>
+        </IsClientProvider>
+      </FixedSessionProvider>
+    );
+    // The layout's real section hook gave this viewer a rail (so the title IS a switcher).
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-apps-chrome="rail"]')).not.toBeNull()
+    );
+    // Positive control: the store body rendered its cards.
+    await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
+    const visible = (el: Element) =>
+      (el as HTMLElement).offsetParent !== null && getComputedStyle(el).display !== 'none';
+    const labels = [
+      ...document.querySelectorAll('h1, h2, h3, [data-apps-chrome="sections-trigger"]'),
+    ].filter((el) => /Marketplace/.test(el.textContent ?? '') && visible(el));
+    // A heading wrapping its own trigger is one label, not two.
+    const distinct = labels.filter((el) => !labels.some((o) => o !== el && o.contains(el)));
+    expect(distinct.map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'App Marketplace – App sections',
+    ]);
+    await expect
+      .element(page.getByRole('button', { name: 'App Marketplace – App sections' }))
+      .toBeInTheDocument();
   });
 });

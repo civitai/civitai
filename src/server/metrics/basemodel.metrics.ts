@@ -1,8 +1,9 @@
 import { chunk } from 'lodash-es';
-import { templateHandler } from '~/server/db/db-helpers';
+import { dbKV, templateHandler } from '~/server/db/db-helpers';
 import type { MetricProcessorRunContext } from '~/server/metrics/base.metrics';
 import { createMetricProcessor } from '~/server/metrics/base.metrics';
 import { executeRefresh } from '~/server/metrics/metric-helpers';
+import { visibleReviewSql } from '~/server/services/resourceReview.visibility';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { createLogger } from '~/utils/logging';
 
@@ -10,12 +11,19 @@ const log = createLogger('metrics:basemodel');
 const BATCH_SIZE = 500;
 const AGGREGATION_CONCURRENCY = 5;
 
-const baseModelMetricKeys = ['thumbsUpCount', 'downloadCount', 'imageCount'] as const;
+const baseModelMetricKeys = [
+  'thumbsUpCount',
+  'downloadCount',
+  'imageCount',
+  'generationCount',
+  'uniqueGeneratorCount',
+] as const;
 type BaseModelMetricKey = (typeof baseModelMetricKeys)[number];
 
 type BaseModelMetricUpdate = {
   modelId: number;
   baseModel: string;
+  publishedAt?: Date | null;
 } & Partial<Record<BaseModelMetricKey, number>>;
 
 type BaseModelMetricContext = MetricProcessorRunContext & {
@@ -60,6 +68,7 @@ export const baseModelMetrics = createMetricProcessor({
 
     const aggExecStart = Date.now();
     await limitConcurrency(baseModelTasks, AGGREGATION_CONCURRENCY);
+    await addUniqueGeneratorCounts(ctx);
     const aggDuration = Date.now() - aggExecStart;
     log(
       `aggregation phase complete: ${
@@ -72,6 +81,8 @@ export const baseModelMetrics = createMetricProcessor({
     await bulkInsertBaseModelMetrics(ctx);
     const insertDuration = Date.now() - insertStart;
     log(`insert phase complete (${insertDuration}ms)`);
+
+    await sweepStaleBaseModelRows(ctx);
 
     const totalDuration = Date.now() - jobStart;
     log('========== baseModelMetrics update COMPLETE ==========');
@@ -135,6 +146,8 @@ async function getBaseModelAggregationTasks(ctx: BaseModelMetricContext) {
     ]);
     const queryDuration = Date.now() - queryStart;
 
+    await deleteStaleBaseModelRows(ctx, ids);
+
     // Merge results - version stats are the primary source (defines which baseModels exist)
     for (const vs of versionStats) {
       const key = `${vs.modelId}:${vs.baseModel}`;
@@ -143,6 +156,8 @@ async function getBaseModelAggregationTasks(ctx: BaseModelMetricContext) {
         baseModel: vs.baseModel,
         downloadCount: parseInt(vs.downloadCount) || 0,
         imageCount: parseInt(vs.imageCount) || 0,
+        generationCount: parseInt(vs.generationCount) || 0,
+        publishedAt: vs.publishedAt,
         thumbsUpCount: 0, // Will be filled by review stats
       };
     }
@@ -168,22 +183,154 @@ async function getBaseModelAggregationTasks(ctx: BaseModelMetricContext) {
   return tasks;
 }
 
+// Distinct generators per (model, base model). The only column here ClickHouse has to
+// supply, and the one the hot-score trigger gates on: while it is NULL the trigger mirrors
+// the whole-model score instead of ranking a slice on a partial formula (20261012120000).
+//
+// uniqMerge has to group by the (modelId, baseModel) pair, and transform() maps one integer
+// to one integer, so each pair gets an index and the versions map to that.
+async function addUniqueGeneratorCounts(ctx: BaseModelMetricContext) {
+  const keys = Object.keys(ctx.baseModelUpdates);
+  if (!keys.length) return;
+
+  const modelIds = [...new Set(keys.map((k) => Number(k.split(':')[0])))];
+  for (const ids of chunk(modelIds, BATCH_SIZE)) {
+    ctx.jobContext.checkIfCanceled();
+    const versions = await ctx.db.$queryRaw<{ id: number; modelId: number; baseModel: string }[]>`
+      SELECT id, "modelId", "baseModel"
+      FROM "ModelVersion"
+      WHERE "modelId" = ANY(${ids}::int[]) AND status = 'Published'
+    `;
+    if (!versions.length) continue;
+
+    const pairs: string[] = [];
+    const versionIds: number[] = [];
+    const pairIndexes: number[] = [];
+    for (const v of versions) {
+      const pair = `${v.modelId}:${v.baseModel}`;
+      let idx = pairs.indexOf(pair);
+      if (idx < 0) idx = pairs.push(pair) - 1;
+      versionIds.push(v.id);
+      pairIndexes.push(idx);
+    }
+
+    const rows = await ctx.ch.$query<{ grp: number; uniqueGenerators: number }>`
+      SELECT
+        transform(modelVersionId, [${versionIds}], [${pairIndexes}], -1) AS grp,
+        uniqMerge(users_state) AS uniqueGenerators
+      FROM daily_resource_generation_user_counts
+      WHERE modelVersionId IN (${versionIds})
+      GROUP BY grp
+    `;
+
+    // 0 first, for every slice this query COVERED. ClickHouse returns no row for a slice
+    // nobody has generated with, and that is a known zero, not an unknown — leaving it NULL
+    // pins the slice on the mirrored whole-model score for good. Most slices have no
+    // generations at all, so NULL-by-default left the majority of a filtered feed's top
+    // ranking on engagement earned in other ecosystems, which is the bug this was meant to
+    // fix. Only a slice we never asked about stays NULL.
+    for (const pair of pairs) {
+      const update = ctx.baseModelUpdates[pair];
+      if (update && update.uniqueGeneratorCount === undefined) update.uniqueGeneratorCount = 0;
+    }
+
+    for (const row of rows) {
+      const pair = pairs[row.grp];
+      // Only slices this run already aggregated: the ClickHouse rows cover every published
+      // version of these models, including base models not in this batch's updates.
+      if (pair === undefined || !ctx.baseModelUpdates[pair]) continue;
+      ctx.baseModelUpdates[pair].uniqueGeneratorCount = Number(row.uniqueGenerators);
+    }
+  }
+}
+
+/**
+ * Drops the rows of these models for a base model they no longer have a Published version of.
+ * The upsert only writes bases that still have one, so a relabel or unpublish would otherwise
+ * leave a frozen row that keeps the model listed, and ranked, under that base. Keyed on the
+ * versions themselves rather than this run's stats, which skip a version with no metric row yet.
+ */
+export async function deleteStaleBaseModelRows(
+  ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
+  ids: number[]
+) {
+  if (!ids.length) return;
+  await executeRefresh(ctx)`
+    -- delete base model metrics for bases a model no longer has
+    DELETE FROM "ModelBaseModelMetric" mbm
+    WHERE mbm."modelId" = ANY(${ids}::int[])
+      AND NOT EXISTS (
+        SELECT 1 FROM "ModelVersion" mv
+        WHERE mv."modelId" = mbm."modelId"
+          AND mv."baseModel" = mbm."baseModel"
+          AND mv."status" = 'Published'
+      )
+  `;
+}
+
+const STALE_SWEEP_SLICE = 10_000;
+const STALE_SWEEP_CURSOR_KEY = 'basemodel-metrics:stale-sweep-cursor';
+
+/**
+ * Runs `deleteStaleBaseModelRows` over the next slice of models in the table, so a model is cleaned
+ * even when nothing moves its metrics: versions are relabelled and unpublished on many write paths,
+ * raw SQL among them, and none of them queue this job. The cursor wraps to the start after the last
+ * slice; a missing cursor starts the pass over.
+ */
+export async function sweepStaleBaseModelRows(
+  ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
+  sliceSize = STALE_SWEEP_SLICE
+) {
+  const after = Number(await dbKV.get<number>(STALE_SWEEP_CURSOR_KEY, 0)) || 0;
+  const query = await ctx.pg.cancellableQuery<{ modelId: number }>(
+    `-- next slice of models for the stale base model sweep
+    SELECT DISTINCT "modelId" FROM "ModelBaseModelMetric"
+    WHERE "modelId" > $1
+    ORDER BY "modelId"
+    LIMIT $2`,
+    [after, sliceSize]
+  );
+  ctx.jobContext.on('cancel', query.cancel);
+  const ids = (await query.result()).map((r) => r.modelId);
+
+  await deleteStaleBaseModelRows(ctx, ids);
+  await dbKV.set(STALE_SWEEP_CURSOR_KEY, ids.length < sliceSize ? 0 : ids[ids.length - 1]);
+  log(`stale sweep: ${ids.length} models after ${after}`);
+}
+
 async function getVersionStatsForBatch(
   ctx: BaseModelMetricContext,
   ids: number[]
-): Promise<{ modelId: number; baseModel: string; downloadCount: string; imageCount: string }[]> {
+): Promise<
+  {
+    modelId: number;
+    baseModel: string;
+    downloadCount: string;
+    imageCount: string;
+    generationCount: string;
+    publishedAt: Date | null;
+  }[]
+> {
   const query = await ctx.pg.cancellableQuery<{
     modelId: number;
     baseModel: string;
     downloadCount: string;
     imageCount: string;
+    generationCount: string;
+    publishedAt: Date | null;
   }>(
-    `-- aggregate version metrics by base model (downloadCount, imageCount)
+    // MIN(publishedAt), not the model's own publish date and not the newest version: a
+    // model's first version in a new ecosystem should read as new in that ecosystem's feed,
+    // and a later version in the same one must not refresh it (it earns its own capped credit
+    // in the trigger instead). Migrations 20261012120000 and 20271117190000.
+    `-- aggregate version metrics by base model
     SELECT
       mv."modelId",
       mv."baseModel",
       SUM(mvm."downloadCount") as "downloadCount",
-      SUM(mvm."imageCount") as "imageCount"
+      SUM(mvm."imageCount") as "imageCount",
+      SUM(mvm."generationCount") as "generationCount",
+      MIN(mv."publishedAt") as "publishedAt"
     FROM "ModelVersionMetric" mvm
     JOIN "ModelVersion" mv ON mv.id = mvm."modelVersionId"
     WHERE mv."modelId" = ANY($1::int[])
@@ -217,6 +364,7 @@ async function getReviewStatsForBatch(
       AND mv."status" = 'Published'
       AND r.exclude = false
       AND r."tosViolation" = false
+      AND ${visibleReviewSql('r')}
     GROUP BY mv."modelId", mv."baseModel"`,
     [ids, ids[0], ids[ids.length - 1]]
   );
@@ -250,11 +398,15 @@ async function bulkInsertBaseModelMetrics(ctx: BaseModelMetricContext) {
           "baseModel" TEXT,
           "thumbsUpCount" INT,
           "downloadCount" INT,
-          "imageCount" INT
+          "imageCount" INT,
+          "generationCount" INT,
+          "uniqueGeneratorCount" INT,
+          "publishedAt" TIMESTAMP(3)
         )
       )
       INSERT INTO "ModelBaseModelMetric" (
-        "modelId", "baseModel", "thumbsUpCount", "downloadCount", "imageCount", "updatedAt",
+        "modelId", "baseModel", "thumbsUpCount", "downloadCount", "imageCount",
+        "generationCount", "uniqueGeneratorCount", "publishedAt", "updatedAt",
         "status", "availability", "mode", "nsfwLevel", "minor", "poi"
       )
       SELECT
@@ -263,6 +415,9 @@ async function bulkInsertBaseModelMetrics(ctx: BaseModelMetricContext) {
         COALESCE(d."thumbsUpCount", 0),
         COALESCE(d."downloadCount", 0),
         COALESCE(d."imageCount", 0),
+        COALESCE(d."generationCount", 0),
+        d."uniqueGeneratorCount",
+        d."publishedAt",
         NOW(),
         m."status",
         m."availability",
@@ -277,6 +432,14 @@ async function bulkInsertBaseModelMetrics(ctx: BaseModelMetricContext) {
           "thumbsUpCount" = EXCLUDED."thumbsUpCount",
           "downloadCount" = EXCLUDED."downloadCount",
           "imageCount" = EXCLUDED."imageCount",
+          "generationCount" = EXCLUDED."generationCount",
+          -- COALESCE, not a plain assignment: a run where ClickHouse returned nothing for a
+          -- slice must not blank a count it already has, which would drop the row back onto
+          -- the mirrored fallback and undo the per-base-model score.
+          "uniqueGeneratorCount" = COALESCE(
+            EXCLUDED."uniqueGeneratorCount", "ModelBaseModelMetric"."uniqueGeneratorCount"
+          ),
+          "publishedAt" = EXCLUDED."publishedAt",
           "updatedAt" = NOW()
     `;
 

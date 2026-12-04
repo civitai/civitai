@@ -1,4 +1,6 @@
 import { backend, browser } from '$lib/host';
+import { matureSpend, type Spend } from '$lib/mature-charge';
+import { buzzMode } from '$lib/buzz-mode.svelte';
 
 // The live header balance. Module-scope `$state`, but only ever WRITTEN in the browser (seed/refresh guard
 // on `browser`), so it never holds one user's balance during another user's SSR render — the same
@@ -31,17 +33,18 @@ export const buzzBalance = {
   },
 };
 
-/** How much of `price` would come out of the chosen yellow/green account, Blue spending first.
- *  Null = nothing beyond Blue. `uncertain` = the balance couldn't be read — fail SAFE and assume
- *  the whole price may be non-Blue rather than reverting to silent spending. One definition for
- *  every spend site, because two hand-written copies of a money answer is how they diverge. */
+/** `matureSpend` against the live Blue balance, for every spend site. `mature` = the dataset has
+ *  mature images (then the non-Blue part is Yellow, never Green). With Blue first off, Blue is not
+ *  charged, so the whole price is non-Blue. */
 export function nonBlueSpend(
   price: number | null | undefined,
-  mode: 'yellow' | 'green'
-): { amount: number; currency: 'yellow' | 'green'; uncertain: boolean } | null {
-  if (price == null || price <= 0) return null;
-  const blue = balances?.blue;
-  if (typeof blue !== 'number') return { amount: price, currency: mode, uncertain: true };
-  if (price <= blue) return null;
-  return { amount: price - Math.max(0, blue), currency: mode, uncertain: false };
+  mode: 'yellow' | 'green',
+  opts: { mature?: boolean } = {}
+): Spend | null {
+  return matureSpend({
+    price,
+    blue: buzzMode.blueFirst ? balances?.blue : 0,
+    mode,
+    mature: opts.mature ?? false,
+  });
 }

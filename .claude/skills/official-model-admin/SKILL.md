@@ -157,9 +157,64 @@ model.
 
 **The second copy costs no storage, and `attach-import` cannot make it.** `reuseStoredFile` keys on
 `repo` + `revision` + `filename`, so for a path already imported it returns the existing file instead
-of minting another. Create the row directly with `modelFile.create`, passing the **same `url`** (the
-controller derives backend and s3Path from it). Two `ModelFile` rows over one object is supported:
-`deleteModelFileObject` skips the S3 delete while any live row still references that URL.
+of minting another. Use `attach-url` instead (below).
+
+#### Reusing a file another version already stores
+
+`attach-url` gives a version a model file over an object another version's file already stores:
+an official copy of a community model, or a component published a second time. Nothing is re-uploaded.
+
+```bash
+node .claude/skills/official-model-admin/model.mjs attach-url --from-file <id> --from-version <id> --version <id>             # dry run
+node .claude/skills/official-model-admin/model.mjs attach-url --from-file <id> --from-version <id> --version <id> --writable
+```
+
+- It copies the source row's `url`, name, type, size and metadata, and creates the file with
+  `modelFile.create`. Scanning and hashing follow as for any new file.
+- **Both runs download the first 64 KB of the source** through the download route and stop if it
+  fails. The writable run then does the same for the new file and compares the two, ending
+  `VERIFIED`, or `NOT VERIFIED` (exit 1) with the `detach-url` command that removes the new file.
+- Re-running is safe: a version that already has the url gets no second file, only the check. Files
+  are read from the primary database, since the cached file list can miss a file created moments ago.
+- **It stops before any write when the source is served from B2 but its url names R2.** Downloads find
+  a file's storage location by file id, and a new file's location is taken from its url, so such a
+  copy would not resolve. That source needs its location registered for the new file, or a real copy.
+- **`--storage-registration-follows`** is for that case when the registration is arranged (ask an
+  infra owner). The file is created with the identical url, no download check runs, and the command
+  prints `PENDING REGISTRATION file <id> version <v> model <m> source <fromFile>`, one line per file,
+  for whoever registers it. A re-run creates nothing and prints the line again until the file downloads.
+- **`verify-url --file <id> --version <id> --from-file <id> --from-version <id>`** is read-only: it
+  repeats the same-bytes check and prints `VERIFIED` or `NOT VERIFIED` (exit 1). Run it after the
+  registration.
+- The key must be a moderator's: the API returns file urls only to moderators and the owner.
+- `--url` replaces the url with another url for the **same object key**, e.g. the same key on the
+  other storage backend. A url naming a different key is refused.
+
+Two `ModelFile` rows over one url is supported: `deleteModelFileObject` skips the storage delete while
+any other row still references that url, so the original uploader deleting their file, version or
+model leaves the copy working. That is also why `detach-url` only deletes a file whose url is
+byte-for-byte the source's: a different url string is not protected by that check.
+
+#### Community copies of the same weights: do nothing
+
+A mirrored model's weights are usually already on the site, uploaded by creators who mirrored the
+same upstream release — often before us. Attribution sorts itself out: `get_image_resources` and
+`prefersHashMatch` rank an **official** version above any other holding the same hash, so an image
+whose metadata carries those bytes credits our page whoever uploaded first. That depends on
+`isOfficial`, which `create-model` guarantees.
+
+Three things not to reach for:
+
+- **Archiving the community model does nothing.** `Archived` is `Model.mode`; the attribution
+  function only ever filters on `Model.status` being `Deleted`, `Unpublished` or
+  `UnpublishedViolation`. This looks like the obvious lever and moves no credit at all.
+- **`excludeFromAutoDetection` is the wrong tool now.** It is version-scoped, so on a finetune that
+  merely bundles one of our component files it strips credit for the creator's own weights too.
+- **Nothing needs doing per model.** Before the tie-break carried `isOfficial`, each mirror took hand
+  written SQL plus a reconcile pass; two rounds of that removed 331 attributions and reassigned none,
+  because the flag suppressed the slot instead of passing it on.
+
+What DOES need a decision is whether to publish the repo's shared components separately — see above.
 
 #### Uploaded by hand
 
@@ -190,8 +245,9 @@ A new version can't be generated until it has coverage. Add that with the `gener
 
 - **`create-model --name <n> --description-file <html> [--type Checkpoint]`** creates a `Draft` model owned by you, because `model.upsert` always makes the caller the owner. It then transfers it to CivitaiOfficial (`--owner-id` overrides the target). If the transfer fails, the model still exists under your account, and the script prints a `transfer` command to retry with.
   - It sets the **`base model` category tag** and, for a `Checkpoint`, **checkpoint type `Trained`**, which is what every CivitaiOfficial mirror carries. A mirror is someone else's trained weights, never a merge, so there is no flag to pick `Merge` here.
-- **`update-description --model-id <id> --description-file <html>`** sends the model's current `name`, `type`, `uploadType` and `status` together with the new description.
+  - It then checks **`isOfficial`** and sets it if the transfer didn't. The transfer sets it server-side (`transferModelOwnership`), but the flag gates the official-models cache, the picker's official ordering and the resource-attribution tie-break, and none of that is visible on the model page — so it is asserted rather than assumed. It was a manual `model.setOfficial` call until 2026-09-28 and was missed on 14 consecutive releases.
+- **`update-description --model-id <id> --description-file <html> [--name <n>]`** sends the model's current `name` (or `--name`, which renames it; the rename is shown in the dry run and covered by the approval hash), `type`, `uploadType` and `status` together with the new description.
   - On an update, `model.upsert` ignores `status` and leaves every optional field it isn't sent untouched, so tags, licensing and NSFW settings survive.
   - It reads the description back afterwards, and warns if the server's sanitizing or blurb expansion changed it.
-  - A description identical to the live one is a no-op.
+  - A description identical to the live one, with no `--name` rename, is a no-op.
 - **`transfer --model-id <id>`** transfers the model to CivitaiOfficial. It's the retry path for a failed `create-model`.

@@ -7,7 +7,6 @@ import {
   Drawer,
   Group,
   Loader,
-  Menu,
   Modal,
   Stack,
   Text,
@@ -15,6 +14,7 @@ import {
   ThemeIcon,
   UnstyledButton,
 } from '@mantine/core';
+import { Menu } from '~/components/MantineOverlays';
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -27,7 +27,7 @@ import {
   IconRepeat,
   IconTrash,
 } from '@tabler/icons-react';
-import { closeAllModals, openConfirmModal } from '@mantine/modals';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 import { showNotification } from '@mantine/notifications';
 import clsx from 'clsx';
 import type { MouseEvent } from 'react';
@@ -39,9 +39,10 @@ import { blurbPreview } from '~/components/RichTextEditor/blurb.util';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { MAX_BLURB_LENGTH } from '~/server/schema/blurb.schema';
 import { MAX_BLURBS_PER_USER } from '~/shared/constants/blurb.constants';
+import { getBlurbText } from '~/utils/html-sanitize-helpers';
 import { showErrorNotification } from '~/utils/notifications';
-import { removeTags } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 const COLLAPSED_ROW_COUNT = 8;
 
@@ -320,11 +321,10 @@ function BlurbForm({
   const [name, setName] = useState(blurb?.name ?? '');
   const [content, setContent] = useState(blurb?.content ?? '');
   const onDelete = useDeleteBlurb(blurb, onCancel);
-  // The counter promises characters of TEXT, which is what a creator is writing; the cap the
-  // server enforces is on the sanitized HTML, which is never shorter. Blocking on both keeps the
-  // counter honest without letting markup smuggle a body past the cap.
-  const textLength = removeTags(content).length;
-  const overLimit = textLength > MAX_BLURB_LENGTH || content.length > MAX_BLURB_LENGTH;
+  // Must measure the same way as the server cap in `blurbContentSchema`, or the counter lies.
+  const text = getBlurbText(content);
+  const textLength = text.length;
+  const overLimit = textLength > MAX_BLURB_LENGTH;
 
   const createMutation = trpc.blurb.create.useMutation({
     onSuccess: async () => {
@@ -353,7 +353,7 @@ function BlurbForm({
   });
 
   const pending = createMutation.isPending || updateMutation.isPending;
-  const canSubmit = !overLimit && !!removeTags(content) && (!!blurb || !!name.trim());
+  const canSubmit = !overLimit && !!text.trim() && (!!blurb || !!name.trim());
 
   const submit = () => {
     if (!canSubmit) return;
@@ -469,12 +469,14 @@ function BlurbForm({
 
 // The same confirm the other entities use (see the model page) rather than a bespoke modal, so
 // a destructive action reads the same way wherever a creator meets one.
+const DELETE_BLURB_DIALOG_ID = 'delete-blurb';
+
 function useDeleteBlurb(blurb: BlurbItem | undefined, onDeleted?: () => void) {
   const utils = trpc.useUtils();
   const deleteMutation = trpc.blurb.delete.useMutation({
     onSuccess: async () => {
       await utils.blurb.getMine.invalidate();
-      closeAllModals();
+      dialogStore.closeById(DELETE_BLURB_DIALOG_ID);
       onDeleted?.();
     },
     onError: (error) =>
@@ -483,10 +485,10 @@ function useDeleteBlurb(blurb: BlurbItem | undefined, onDeleted?: () => void) {
 
   return () =>
     blurb &&
-    openConfirmModal({
+    openConfirm({
+      id: DELETE_BLURB_DIALOG_ID,
       title: 'Delete Snippet',
-      children: `Are you sure you want to delete "${blurb.name}"? Anywhere it is used keeps the words exactly as they are — they just become ordinary text and stop updating. This cannot be reverted.`,
-      centered: true,
+      message: `Are you sure you want to delete "${blurb.name}"? Anywhere it is used keeps the words exactly as they are — they just become ordinary text and stop updating. This cannot be reverted.`,
       labels: { confirm: 'Delete Snippet', cancel: "No, don't delete it" },
       confirmProps: { color: 'red', disabled: deleteMutation.isPending },
       closeOnConfirm: false,

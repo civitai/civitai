@@ -8,9 +8,9 @@ import {
   Loader,
   RingProgress,
   Text,
-  Tooltip,
   Anchor,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import { useClipboard } from '@mantine/hooks';
 import dynamic from 'next/dynamic';
 import {
@@ -26,12 +26,17 @@ import {
   IconInfoHexagon,
   IconTrash,
   IconLink,
+  IconListDetails,
 } from '@tabler/icons-react';
-import { NextLink as Link, NextLink } from '~/components/NextLink/NextLink';
+import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useEffect, useState } from 'react';
 import { GeneratedOutput } from '~/components/ImageGeneration/GeneratedOutput';
-import { GenerationDetails } from '~/components/ImageGeneration/GenerationDetails';
+import { openGeneratedOutputLightbox } from '~/components/Dialog/triggers/generated-output-lightbox';
+import { GenerationDetailsTable } from '~/components/ImageGeneration/GenerationDetails';
+import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
+import { useMobileGenerator } from '~/hooks/useMobileGenerator';
 import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm/generation.utils';
+import { DurationIcon } from '~/components/ImageGeneration/DurationIcon';
 import { GenerationStatusBadge } from '~/components/ImageGeneration/GenerationStatusBadge';
 import {
   matchesMarkerTags,
@@ -39,14 +44,15 @@ import {
   useDeleteTextToImageRequest,
   useUpdateWorkflow,
 } from '~/components/ImageGeneration/utils/generationRequestHooks';
-import type { TransactionInfo, WorkflowStatus } from '@civitai/client';
+import type { TransactionInfo, WorkflowStatus } from '@civitai/orchestration-client';
 import { ButtonTooltip } from '~/components/CivitaiWrapped/ButtonTooltip';
 import { GenerationCostPopover } from '~/components/ImageGeneration/GenerationForm/GenerationCostPopover';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { PopConfirm } from '~/components/PopConfirm/PopConfirm';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import type { GenerationResource } from '~/shared/types/generation.types';
+import type { GenerationResourceValue } from '~/shared/types/generation.types';
+import { capsAsPrivateGeneration } from '~/shared/utils/resource.utils';
 import { type WorkflowData, type StepData } from '~/server/services/orchestrator';
 import {
   orchestratorCompletedStatuses,
@@ -62,23 +68,26 @@ import classes from './QueueItem.module.scss';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { LineClamp } from '~/components/LineClamp/LineClamp';
+import {
+  GenerationSummaryStrip,
+  OutputActions,
+  workflowDisplays,
+  type OutputAction,
+} from '~/components/ImageGeneration/workflow-display';
 import { imageGenerationDrawerZIndex } from '~/shared/constants/app-layout.constants';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { useBuzzTransaction } from '~/components/Buzz/buzz.utils';
+import { getRefundSummary } from '~/components/ImageGeneration/refund-summary';
 import { useServerDomains } from '~/providers/AppProvider';
 import { useSyncAccount } from '~/hooks/useSyncAccount';
+import type { AudioBlob, ImageBlob, VideoBlob } from '~/shared/orchestrator/workflow-data';
 import {
-  encodeGenerationHandoff,
-  GENERATION_HANDOFF_PARAM,
-} from '~/components/generation_v2/utils/generation-url-handoff';
-import { getGenerationSnapshotCache } from '~/components/generation_v2/utils/generation-snapshot-cache';
-import type {
-  AudioBlob,
-  BlobData,
-  ImageBlob,
-  VideoBlob,
+  blockedReasonMessage,
+  PRIVATE_GEN,
+  PRIVATE_GEN_MESSAGE,
 } from '~/shared/orchestrator/workflow-data';
+import { isFbxOnlyDelivered } from '~/shared/orchestrator/model3d-output';
 import { formatBytes, numberWithCommas } from '~/utils/number-helpers';
 import {
   DownloadBoostPanel,
@@ -93,7 +102,10 @@ import {
 } from '~/components/Model3D/Viewer/Model3DOutputActions';
 import Model3DLightbox from '~/components/ImageGeneration/Model3DLightbox';
 import { dialogStore } from '~/components/Dialog/dialogStore';
-import { workflowConfigs } from '~/shared/data-graph/generation/config/workflows';
+import { workflowConfigs } from '~/shared/generation/config/workflows';
+import { polygenVersionOptions } from '~/shared/form-graph/generation/model3d/polygen.graph';
+import { tripoVersionOptions } from '~/shared/form-graph/generation/model3d/tripo.graph';
+import { migrateModel3dParams } from '~/shared/form-graph/generation/model3d/model3d-params';
 
 const PENDING_PROCESSING_STATUSES: WorkflowStatus[] = [
   ...orchestratorPendingStatuses,
@@ -101,6 +113,10 @@ const PENDING_PROCESSING_STATUSES: WorkflowStatus[] = [
 ];
 
 /** 3D ecosystem key → user-facing model name shown on the queue card. */
+const POLYGEN_VERSION_LABELS = new Map<string, string>(
+  [...polygenVersionOptions, ...tripoVersionOptions].map((o) => [o.value, o.label])
+);
+
 const POLYGEN_ECOSYSTEM_MODEL_LABELS: Record<string, string> = {
   PolyGen: 'Meshy',
   Tripo: 'Tripo',
@@ -121,12 +137,12 @@ export function QueueItem({
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const [ref, inView] = useInViewDynamic({ id });
+  const compact = useMobileGenerator();
 
   const { unstableResources } = useGenerationConfig();
 
   const { copied, copy } = useClipboard();
 
-  const { status } = request;
   const params = request.params;
   const resources = request.resources;
   const sourceLineageStep = request.sourceLineageStep;
@@ -140,7 +156,16 @@ export function QueueItem({
   // on the detail page (workstream D + G).
   const isPolyGen = request.steps.some((s) => s.$type === 'polyGen');
 
-  const stepErrors = request.steps.flatMap((s) => s.errors ?? []);
+  // A succeeded FBX-only mesh (Tripo quad) is the whole result: its chained
+  // model3DPreview step can't render one, so the orchestrator cancels it (older
+  // workflows left it queued until it expired). Don't let that step make the
+  // card look failed or still running.
+  const fbxOnlyDelivered = isFbxOnlyDelivered(request.steps);
+  const status: WorkflowStatus = fbxOnlyDelivered ? 'succeeded' : request.status;
+
+  const stepErrors = request.steps
+    .filter((s) => !(fbxOnlyDelivered && s.$type === 'model3DPreview'))
+    .flatMap((s) => s.errors ?? []);
   const failureReason = stepErrors.length
     ? stepErrors.join(',\n')
     : allImages.find((x) => !x.available && x.blockedReason)?.blockedReason;
@@ -148,8 +173,9 @@ export function QueueItem({
   const processing = status === 'processing';
   const pending = orchestratorPendingStatuses.includes(status);
   const canceled = status === 'canceled';
+  const refund = getRefundSummary(status, request.transactions);
 
-  const cancellable = PENDING_PROCESSING_STATUSES.includes(status);
+  const cancellable = PENDING_PROCESSING_STATUSES.includes(request.status);
 
   const handleCopy = () => {
     copy(request.id);
@@ -165,7 +191,7 @@ export function QueueItem({
     // 3D Models: pin the ecosystem so the form's discriminator activates the
     // matching subgraph (auto-hiding the checkpoint picker via Controller's
     // null return) and lands the user on the 3D Models segment with all params
-    // pre-filled and the SAME model (Meshy/Tripo/Hunyuan3D) they generated
+    // pre-filled and the SAME model they generated
     // with. The ecosystem is carried in the params snapshot; fall back to
     // PolyGen (Meshy) for legacy items generated before the model selector.
     const isPolyGenReplay = request.steps.some((s) => s.$type === 'polyGen');
@@ -175,10 +201,8 @@ export function QueueItem({
           ecosystem: replayEcosystem,
           workflow:
             (replayParams?.workflow as string | undefined) ??
-            // Tripo/Hunyuan3D are image-to-3D only; only PolyGen (Meshy) has a
-            // text-to-3D branch, so consult its `process` for those items.
-            // `multiImageTo3D` is Meshy v7's multi-view operation — also
-            // image-driven, so it must not fall through to txt2model3d.
+            // `multiImageTo3D` is Meshy v7's multi-view operation, image-driven, so
+            // it must not fall through to txt2model3d.
             (replayEcosystem !== 'PolyGen' ||
             request.steps.some(
               (s) =>
@@ -210,7 +234,7 @@ export function QueueItem({
 
   const hasUnstableResources = resources.some((x) => unstableResources.includes(x.id));
   const overwriteStatusLabel = canceled
-    ? 'cancelled - This generation was cancelled. Any undelivered generations were refunded.'
+    ? 'canceled - This generation was canceled. Any undelivered generations were refunded.'
     : hasUnstableResources && status === 'failed'
     ? `${status} - Potentially caused by unstable resources`
     : status === 'failed'
@@ -234,6 +258,9 @@ export function QueueItem({
     !!sourceLineageStep;
 
   const workflowDefinition = workflowConfigs[params.workflow as keyof typeof workflowConfigs];
+  const hideDetails = !!workflowDefinition?.hideDetails;
+  const display = workflowDisplays[params.workflow as string];
+  const summary = inView ? display?.summary?.(request) : undefined;
 
   // PolyGen workflows don't always carry `params.workflow` consistently
   // (the orchestrator-side step is the source of truth), so derive the
@@ -253,11 +280,19 @@ export function QueueItem({
       ? '3D Model'
       : null;
 
-  // The model (Meshy/Tripo/Hunyuan3D) that generated the mesh. Derived from the
+  // The 3D model family that generated the mesh. Derived from the
   // ecosystem carried in the params snapshot; legacy items predate the model
   // selector, so any 3D item without an ecosystem is Meshy (PolyGen).
+  const polyGenModelVersion = isPolyGen
+    ? (migrateModel3dParams(params as Record<string, unknown>).version as string | undefined)
+    : undefined;
   const polyGenModelLabel = isPolyGen
-    ? POLYGEN_ECOSYSTEM_MODEL_LABELS[params.ecosystem as string] ?? 'Meshy'
+    ? [
+        POLYGEN_ECOSYSTEM_MODEL_LABELS[params.ecosystem as string] ?? 'Meshy',
+        POLYGEN_VERSION_LABELS.get(polyGenModelVersion ?? ''),
+      ]
+        .filter(Boolean)
+        .join(' ')
     : null;
 
   const engine = params.engine as string | undefined;
@@ -272,14 +307,14 @@ export function QueueItem({
   const stepDisplay = workflowDefinition?.stepDisplay ?? 'inline';
 
   return (
-    <Card ref={ref} withBorder px="xs" id={id}>
+    <Card ref={ref} withBorder padding="xs" pb={0} id={id}>
       {inView && (
         <Card.Section py={4} inheritPadding withBorder>
           <div className="flex justify-between">
             <div className="flex flex-wrap items-center gap-1">
               {!!allImages.length && (
                 <GenerationStatusBadge
-                  status={request.status}
+                  status={status}
                   complete={completedCount}
                   processing={processingCount}
                   quantity={allImages.length}
@@ -291,29 +326,34 @@ export function QueueItem({
               <Text size="xs" c="dimmed">
                 {formatDateMin(request.createdAt)}
               </Text>
-              {!!request.cost?.total && (
-                <GenerationCostPopover
-                  workflowCost={request.cost}
-                  transactions={request.transactions}
-                  readOnly
-                  variant="badge"
-                />
-              )}
-              {request.transactions.length > 0 && (
-                <TransactionsPopover data={request.transactions} />
-              )}
-              {!!request.duration && currentUser?.isModerator && (
-                <Badge color="yellow">Duration: {request.duration}</Badge>
-              )}
-              {workflowDefinition && (
-                <Badge
-                  radius="sm"
-                  color="violet"
-                  size="sm"
-                  classNames={{ label: 'overflow-hidden' }}
-                >
-                  {workflowDefinition.label}
-                </Badge>
+              {/* Cost and workflow wrap to the next line together. */}
+              <div className="flex min-w-0 flex-nowrap items-center gap-1 empty:hidden">
+                {(!!request.cost?.total || !!refund) && (
+                  <GenerationCostPopover
+                    workflowCost={request.cost}
+                    transactions={request.transactions}
+                    refund={refund}
+                    readOnly
+                    variant="badge"
+                  />
+                )}
+                {/* The cost badge lists them under Paid With; this is for a request with no cost. */}
+                {request.transactions.length > 0 && !request.cost?.total && !refund && (
+                  <TransactionsPopover data={request.transactions} />
+                )}
+                {workflowDefinition && (
+                  <Badge
+                    radius="sm"
+                    color="violet"
+                    size="sm"
+                    classNames={{ label: 'overflow-hidden' }}
+                  >
+                    {workflowDefinition.label}
+                  </Badge>
+                )}
+              </div>
+              {!!request.duration && currentUser?.isModerator && !compact && (
+                <DurationIcon seconds={request.duration} />
               )}
               {polyGenChipLabel && !workflowDefinition && (
                 <Badge
@@ -347,8 +387,9 @@ export function QueueItem({
               )}
             </div>
             <div className="flex gap-1">
-              <SubmitBlockedImagesForReviewButton request={request} />
-              {currentUser?.isModerator && (
+              <SubmitBlockedImagesForReviewButton request={request} hideDetails={hideDetails} />
+              {/* The dashboard link stays off the phone card. */}
+              {currentUser?.isModerator && !compact && (
                 <ButtonTooltip {...tooltipProps} label="Go to Workflow">
                   <LegacyActionIcon
                     size="md"
@@ -364,7 +405,13 @@ export function QueueItem({
                 </ButtonTooltip>
               )}
               <ButtonTooltip {...tooltipProps} label="Copy Workflow ID">
-                <LegacyActionIcon size="md" p={4} radius={0} onClick={handleCopy}>
+                <LegacyActionIcon
+                  size="md"
+                  p={4}
+                  radius={0}
+                  onClick={handleCopy}
+                  aria-label="Copy Workflow ID"
+                >
                   {copied ? <IconCheck /> : <IconInfoHexagon />}
                 </LegacyActionIcon>
               </ButtonTooltip>
@@ -375,6 +422,7 @@ export function QueueItem({
                   </LegacyActionIcon>
                 </ButtonTooltip>
               )}
+              {!hideDetails && <QueueItemDetails params={details} />}
               <CancelOrDeleteWorkflow workflowId={request.id} cancellable={cancellable} />
             </div>
           </div>
@@ -385,14 +433,20 @@ export function QueueItem({
         <div className="flex flex-col gap-3 py-3 @container">
           {prompt && <LineClamp lh={1.3}>{prompt}</LineClamp>}
           {failureReason && <Alert color="red">{failureReason}</Alert>}
-          <Model3DQueueCardOutputs request={request} pending={pending} processing={processing} />
+          <Model3DQueueCardOutputs
+            request={request}
+            status={status}
+            fbxOnly={fbxOnlyDelivered}
+            pending={pending}
+            processing={processing}
+          />
         </div>
       )}
 
       {inView && !isPolyGen && (
         <>
           <div className="flex flex-col gap-3 py-3 @container">
-            {prompt && <LineClamp lh={1.3}>{prompt}</LineClamp>}
+            {prompt && !hideDetails && <LineClamp lh={1.3}>{prompt}</LineClamp>}
 
             {resources.length > 0 && (
               <div className="flex flex-wrap gap-1">
@@ -405,6 +459,8 @@ export function QueueItem({
                 ))}
               </div>
             )}
+
+            {summary && <GenerationSummaryStrip summary={summary} />}
 
             {waitingOnDownloads && <DownloadBoostPanel request={request} downloads={downloads} />}
 
@@ -432,6 +488,7 @@ export function QueueItem({
                         queuePosition={queuePosition}
                         waitingOnDownloads={waitingOnDownloads}
                         markerTags={markerTags}
+                        outputActions={display?.outputActions}
                       />
                     </div>
                   );
@@ -446,23 +503,43 @@ export function QueueItem({
                 queuePosition={queuePosition}
                 waitingOnDownloads={waitingOnDownloads}
                 markerTags={markerTags}
+                outputActions={display?.outputActions}
               />
             )}
           </div>
         </>
       )}
-
-      {inView && (
-        <Card.Section withBorder className="-mx-2">
-          <GenerationDetails
-            label="Additional Details"
-            params={details}
-            labelWidth={150}
-            paperProps={{ radius: 0, style: { borderWidth: '1px 0 0 0' } }}
-          />
-        </Card.Section>
-      )}
     </Card>
+  );
+}
+
+/** The card's parameters: a popover on desktop, a sheet on a phone. */
+export function QueueItemDetails({ params }: { params: Record<string, unknown> }) {
+  const [opened, setOpened] = useState(false);
+
+  return (
+    <PopoverOrSheet
+      opened={opened}
+      onClose={() => setOpened(false)}
+      title="Details"
+      popoverProps={{ position: 'bottom-end', width: 380 }}
+      dropdownProps={{ className: 'max-h-[60vh] overflow-y-auto' }}
+      target={
+        <ButtonTooltip {...tooltipProps} label="Details" disabled={opened}>
+          <LegacyActionIcon
+            size="md"
+            p={4}
+            radius={0}
+            aria-label="Details"
+            onClick={() => setOpened((value) => !value)}
+          >
+            <IconListDetails />
+          </LegacyActionIcon>
+        </ButtonTooltip>
+      }
+    >
+      <GenerationDetailsTable params={params} labelWidth={150} />
+    </PopoverOrSheet>
   );
 }
 
@@ -470,7 +547,7 @@ function ResourceRow({
   resource,
   download,
 }: {
-  resource: GenerationResource;
+  resource: GenerationResourceValue;
   download?: DownloadRow;
 }) {
   const { unstableResources } = useGenerationConfig();
@@ -484,7 +561,7 @@ function ResourceRow({
   // name as a non-linking pill. Quick-add follows the same flags as the seeding
   // paths; without them the server rejects the quote and the button is a trap.
   if (isRawAirResource(resource)) {
-    const canQuickAdd = features.generationAirResources && features.formGraphGenerator;
+    const canQuickAdd = features.generationAirResources;
     return (
       <Button.Group className="max-w-full">
         <Button
@@ -590,6 +667,7 @@ function StepOutputs({
   queuePosition,
   waitingOnDownloads,
   markerTags,
+  outputActions,
 }: {
   step: StepData | null;
   request: WorkflowData;
@@ -600,6 +678,7 @@ function StepOutputs({
   /** The download panel stands in for the pending tile. */
   waitingOnDownloads?: boolean;
   markerTags?: string[];
+  outputActions?: readonly OutputAction[];
 }) {
   const images = step ? step.output : request.steps.flatMap((s) => s.output);
   const allDisplayImages = step ? step.displayOutput : request.displayOutput;
@@ -610,6 +689,9 @@ function StepOutputs({
     .filter((img): img is ImageBlob | VideoBlob | AudioBlob => img.type !== 'model3d')
     .filter((img) => matchesMarkerTags(img, markerTags));
   const blockedReasons = step ? step.blockedReasons : request.blockedReasons;
+  const pendingRating = (step ? step.pendingRatingOutput : request.pendingRatingOutput).filter(
+    (img) => matchesMarkerTags(img, markerTags)
+  );
 
   const stepFailure = step
     ? step.errors?.join(',\n') ||
@@ -628,15 +710,37 @@ function StepOutputs({
       >
         {displayImages.map((image) =>
           image.blockedReason === 'siteRestricted' ? (
-            <SiteRestrictedBlock key={image.id} image={image} />
+            <SiteRestrictedBlock key={image.id} />
+          ) : outputActions && image.type === 'image' && image.available && !image.blockedReason ? (
+            <div key={image.id} className="flex flex-col gap-1.5">
+              <GeneratedOutput image={image} onOpen={() => openGeneratedOutputLightbox(image)} />
+              <OutputActions output={image} actions={outputActions} />
+            </div>
           ) : (
-            <GeneratedOutput key={image.id} image={image} />
+            <GeneratedOutput
+              key={image.id}
+              image={image}
+              onOpen={() => openGeneratedOutputLightbox(image)}
+            />
           )
         )}
+        {pendingRating.map((image) => (
+          <TwCard
+            key={image.id}
+            className="items-center justify-center border"
+            style={{ aspectRatio: image.aspect ?? 1 }}
+          >
+            <Loader size={24} />
+            <Text c="dimmed" size="xs" align="center">
+              Rating
+            </Text>
+          </TwCard>
+        ))}
         <BlockedBlocks
           blockedReasons={blockedReasons.filter((r) => r !== 'siteRestricted')}
           workflowId={request.id}
           transactions={request.transactions}
+          resources={request.resources}
         />
         {(processing || (pending && !waitingOnDownloads)) && awaitingOutput && (
           <TwCard
@@ -689,7 +793,7 @@ function StepOutputs({
  */
 const workflowStatusAlertMap: Partial<Record<WorkflowStatus, { color: string; message: string }>> =
   {
-    canceled: { color: 'gray', message: 'This generation was cancelled.' },
+    canceled: { color: 'gray', message: 'This generation was canceled.' },
   };
 
 function WorkflowStatusAlert({
@@ -756,9 +860,18 @@ function CancelOrDeleteWorkflow({
   );
 }
 
-function SubmitBlockedImagesForReviewButton({ request }: { request: WorkflowData }) {
+function SubmitBlockedImagesForReviewButton({
+  request,
+  hideDetails,
+}: {
+  request: WorkflowData;
+  hideDetails: boolean;
+}) {
   const currentUser = useCurrentUser();
   if (!request.blockedCount || !currentUser?.username) return null;
+
+  const prompt = hideDetails ? '' : (request.params?.prompt as string) ?? '';
+  const negativePrompt = hideDetails ? '' : (request.params?.negativePrompt as string) ?? '';
 
   return (
     <ButtonTooltip {...tooltipProps} label="Submit blocked images for review">
@@ -771,10 +884,8 @@ function SubmitBlockedImagesForReviewButton({ request }: { request: WorkflowData
         color="orange"
         href={`https://forms.clickup.com/8459928/f/825mr-9671/KRFFR2BFKJCROV3B8Q?Civitai%20Username=${encodeURIComponent(
           currentUser.username
-        )}&Prompt=${encodeURIComponent(
-          (request.params?.prompt as string) ?? ''
-        )}&Negative%20Prompt=${encodeURIComponent(
-          (request.params?.negativePrompt as string) ?? ''
+        )}&Prompt=${encodeURIComponent(prompt)}&Negative%20Prompt=${encodeURIComponent(
+          negativePrompt
         )}&Workflow%20ID=${request.id}`}
       >
         <IconFlagQuestion size={20} />
@@ -783,20 +894,8 @@ function SubmitBlockedImagesForReviewButton({ request }: { request: WorkflowData
   );
 }
 
-const imageBlockedReasonMap: Record<string, string | React.ComponentType<any>> = {
-  ChildReference: 'An inappropriate child reference was detected.',
-  Bestiality: 'Bestiality detected.',
-  'Child Sexual - Anime': 'Inappropriate minor content detected.',
-  'Child Sexual - Realistic': 'Inappropriate minor content detected.',
-  NsfwLevel: 'Mature content restriction.',
-  NSFWLevel:
-    'One or more resources used in this generation cannot be used to generate mature content',
-  NSFWLevelSourceImageRestricted:
-    'If your input image lacks valid metadata, generation is restricted to PG or PG-13 outputs only.',
-  // the following keys are managed in generationRequestHooks.ts
-  privateGen: 'Private Generation is limited to PG and PG-13 content.',
-  siteRestricted: 'Images with mature ratings are unavailable on this site',
-  enableNsfw: EnableNsfwBlock,
+const blockedReasonBlocks: Record<string, React.ComponentType<any>> = {
+  [PRIVATE_GEN]: PrivateGenBlock,
   canUpgrade: CanUpgradeBlock,
 };
 
@@ -807,23 +906,10 @@ function countOccurrences(arr: string[]): Record<string, number> {
   }, {} as Record<string, number>);
 }
 
-/**
- * Per-image card shown on .com when NSFW output is blocked.
- * Displays a prompt/seed summary and a CTA to view on civitai.red.
- */
-function SiteRestrictedBlock({ image }: { image: BlobData }) {
+/** Per-image card shown on .com when a mature output is blocked. */
+function SiteRestrictedBlock() {
   const redDomain = useServerDomains().red;
   const syncAccount = useSyncAccount();
-
-  const buildRedUrl = () => {
-    const base = `//${redDomain}/generate`;
-    const cached = getGenerationSnapshotCache();
-    if (!cached) return syncAccount(base);
-    const handoff = encodeGenerationHandoff(cached.snapshot, {
-      computedKeys: cached.computedKeys,
-    });
-    return syncAccount(handoff ? `${base}?${GENERATION_HANDOFF_PARAM}=${handoff}` : base);
-  };
 
   return (
     <TwCard className="flex aspect-square size-full flex-col items-center justify-center gap-2 border p-3">
@@ -836,7 +922,7 @@ function SiteRestrictedBlock({ image }: { image: BlobData }) {
       {redDomain && (
         <Button
           component="a"
-          href={buildRedUrl()}
+          href={syncAccount(`//${redDomain}/generate`)}
           target="_blank"
           rel="noreferrer nofollow"
           color="red"
@@ -854,6 +940,7 @@ function BlockedBlocks(props: {
   blockedReasons: string[];
   workflowId: string;
   transactions: TransactionInfo[];
+  resources: GenerationResourceValue[];
 }) {
   const map = countOccurrences(props.blockedReasons);
   const items = Object.entries(map).map(([value, count]) => ({ value, count }));
@@ -861,7 +948,7 @@ function BlockedBlocks(props: {
   return (
     <>
       {items.map(({ value, count }) => {
-        const message = imageBlockedReasonMap[value] ?? value;
+        const message = blockedReasonBlocks[value] ?? blockedReasonMessage(value);
 
         return (
           <TwCard
@@ -875,6 +962,7 @@ function BlockedBlocks(props: {
               ? renderBlockedReason(message, {
                   workflowId: props.workflowId,
                   transactions: props.transactions,
+                  resources: props.resources,
                 })
               : null}
           </TwCard>
@@ -900,13 +988,16 @@ function renderBlockedReason(
   }
 }
 
-function EnableNsfwBlock() {
+function PrivateGenBlock({ resources }: { resources: GenerationResourceValue[] }) {
+  // Resources are read back at their current state, so a model published since names nothing.
+  const names = resources.filter(capsAsPrivateGeneration).map((r) => r.model.name);
   return (
     <Text align="center" size="sm">
-      To view this content, enable mature content in your{' '}
-      <Anchor component={NextLink} href="/user/account">
-        account settings
-      </Anchor>
+      {names.length
+        ? `${names.join(
+            ', '
+          )} can only generate PG and PG-13 content, so this mature result can't be shown.`
+        : PRIVATE_GEN_MESSAGE}
     </Text>
   );
 }
@@ -1048,10 +1139,16 @@ const Model3DVariantViewerDynamic = dynamic(
  */
 function Model3DQueueCardOutputs({
   request,
+  status,
+  fbxOnly,
   pending,
   processing,
 }: {
   request: WorkflowData;
+  /** Workflow status as the card should present it — see `fbxOnlyDelivered` in QueueItem. */
+  status: WorkflowStatus;
+  /** See `isFbxOnlyDelivered`: no GLB to view and no preview render to wait for. */
+  fbxOnly: boolean;
   pending: boolean;
   processing: boolean;
 }) {
@@ -1065,12 +1162,29 @@ function Model3DQueueCardOutputs({
     .flatMap((s) => s.output)
     .find((blob) => blob?.type === 'model3d');
   const blob = model3dBlob?.type === 'model3d' ? model3dBlob : null;
-  const modelUrl = blob?.url ?? null;
 
   // Same NSFW gates as the image grid — the mesh inherits its rating from the
   // preview render server-side, so a mature result must resolve its block
   // (yellow-Buzz unlock / enable NSFW / site restriction) before the
   // thumbnail, viewer, or downloads are exposed.
+  // An FBX-only mesh has no preview render, so it waits on its auto-thumbnail's rating.
+  if (blob?.pendingRating) {
+    return (
+      <div
+        className={clsx(classes.grid, {
+          [classes.asSidebar]: !features.largerGenerationImages,
+        })}
+      >
+        <TwCard className="flex aspect-square flex-col items-center justify-center gap-2 border p-3">
+          <Loader size={24} />
+          <Text c="dimmed" size="xs" align="center">
+            Checking your 3D model…
+          </Text>
+        </TwCard>
+      </div>
+    );
+  }
+
   if (blob?.blockedReason) {
     return (
       <div
@@ -1079,12 +1193,13 @@ function Model3DQueueCardOutputs({
         })}
       >
         {blob.blockedReason === 'siteRestricted' ? (
-          <SiteRestrictedBlock image={blob} />
+          <SiteRestrictedBlock />
         ) : (
           <BlockedBlocks
             blockedReasons={[blob.blockedReason]}
             workflowId={request.id}
             transactions={request.transactions}
+            resources={request.resources}
           />
         )}
       </div>
@@ -1104,6 +1219,7 @@ function Model3DQueueCardOutputs({
   // preview step is terminal (failed/expired/canceled/succeeded) or absent.
   const previewPending =
     !!previewStep &&
+    !fbxOnly &&
     (!previewStep.status || !orchestratorCompletedStatuses.includes(previewStep.status));
   const thumbnailUrl =
     previewImage?.previewUrl ??
@@ -1119,15 +1235,15 @@ function Model3DQueueCardOutputs({
   // Terminal failure states — workflow won't produce a thumbnail. The
   // orchestrator auto-refunds spent buzz on these, so surface that to the
   // user instead of the ambiguous "No preview available yet".
-  const isFailed =
-    request.status === 'failed' || request.status === 'expired' || request.status === 'canceled';
+  const isFailed = status === 'failed' || status === 'expired' || status === 'canceled';
   const failureLabel =
-    request.status === 'expired'
+    status === 'expired'
       ? 'Generation expired'
-      : request.status === 'canceled'
+      : status === 'canceled'
       ? 'Generation canceled'
       : 'Generation failed';
   const isComplete = !pending && !processing && !isFailed;
+  const refund = getRefundSummary(status, request.transactions);
 
   // Open the model full-screen. Local (non-routed) dialog, same pattern as
   // the image lightbox; the heavy three.js viewer lives inside the dialog
@@ -1203,7 +1319,7 @@ function Model3DQueueCardOutputs({
                 guarantees full coverage on any future non-square sources. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={thumbnailUrl} alt="3D model thumbnail" className="size-full object-cover" />
-              {modelUrl && (
+              {viewableVariants.length > 0 && (
                 <>
                   <Tooltip label="Expand to full screen" withinPortal position="left">
                     <LegacyActionIcon
@@ -1234,6 +1350,13 @@ function Model3DQueueCardOutputs({
                 </>
               )}
             </>
+          ) : fbxOnly && isComplete ? (
+            <div className="flex flex-col items-center gap-2 px-4 text-center">
+              <IconCube size={32} stroke={1.5} className="text-dimmed" />
+              <Text size="sm" fw={600}>
+                FBX model ready
+              </Text>
+            </div>
           ) : showSpinner ? (
             <div className="flex flex-col items-center gap-2">
               <Loader size={24} />
@@ -1247,9 +1370,11 @@ function Model3DQueueCardOutputs({
               <Text size="sm" fw={600} c="red.4">
                 {failureLabel}
               </Text>
-              <Text size="xs" c="dimmed">
-                Your Buzz has been refunded.
-              </Text>
+              {refund && (
+                <Text size="xs" c="dimmed">
+                  {refund.text}
+                </Text>
+              )}
             </div>
           ) : (
             <Text c="dimmed" size="xs" align="center">
@@ -1257,6 +1382,13 @@ function Model3DQueueCardOutputs({
             </Text>
           )}
         </TwCard>
+
+        {fbxOnly && isComplete && (
+          <Text size="xs" c="dimmed">
+            Quad meshes are delivered as FBX, which can&apos;t be previewed in the browser. Download
+            it to open in Blender, Maya or another 3D tool.
+          </Text>
+        )}
 
         <Model3DOutputActions blob={blob} workflowId={request.id} isComplete={isComplete} />
       </div>

@@ -1,3 +1,4 @@
+import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
 import { challengeEndedMessage } from '~/components/Challenge/challenge-messages';
 import {
   Accordion,
@@ -11,29 +12,24 @@ import {
   Indicator,
   Loader,
   type MantineSize,
-  Menu,
-  Paper,
-  type PaperProps,
   ScrollArea,
   Spoiler,
   Stack,
   Text,
-  Popover,
   Progress,
   ThemeIcon,
   Title,
-  Tooltip,
   useMantineTheme,
   useComputedColorScheme,
 } from '@mantine/core';
-import { closeAllModals, openConfirmModal } from '@mantine/modals';
+import { Menu, Popover, Tooltip } from '~/components/MantineOverlays';
 import type { InferGetServerSidePropsType } from 'next';
 import type { MouseEvent } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as z from 'zod';
 
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
-import { ToggleLockComments } from '~/components/CommentsV2/ToggleLockComments';
+import { ToggleLockComments } from '~/components/CommentsV3/ToggleLockComments';
 import { Page } from '~/components/AppLayout/Page';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Gated } from '~/components/Gated/Gated';
@@ -43,6 +39,8 @@ import { CreatorCardSimple } from '~/components/CreatorCard/CreatorCardSimple';
 import { ChallengeNotifyToggle } from '~/components/Challenge/ChallengeNotifyToggle';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
+import { useIsParticipationBanned } from '~/hooks/useIsParticipationBanned';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { formatDate } from '~/utils/date-helpers';
@@ -65,10 +63,10 @@ import {
   IconBulb,
   IconCheck,
   IconClockHour4,
-  IconCube,
   IconDotsVertical,
   IconFilter,
   IconFlag,
+  IconGavel,
   IconGift,
   IconPencil,
   IconPhoto,
@@ -96,7 +94,7 @@ import {
 } from '~/components/DescriptionTable/DescriptionTable';
 import { buildPassthroughQuery } from '~/utils/query-string-helpers';
 import { getCanonicalSlugDestination } from '~/utils/canonical-slug';
-import { getModelUrl, slugit } from '~/utils/string-helpers';
+import { slugit } from '~/utils/string-helpers';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { IconBadge } from '~/components/IconBadge/IconBadge';
@@ -105,12 +103,18 @@ import { ContainerGrid2 } from '~/components/ContainerGrid/ContainerGrid';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
+import { EligibleModelsList } from '~/components/EligibleModels/EligibleModelsList';
 import { NoContent } from '~/components/NoContent/NoContent';
+import {
+  SpotlightDivider,
+  SpotlightGlow,
+  SpotlightSurface,
+} from '~/components/SpotlightCard/SpotlightBorderCard';
 import type { ChallengeDetail } from '~/server/schema/challenge.schema';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { generationFormStore } from '~/store/generation-form.store';
 import { trpc } from '~/utils/trpc';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { showSuccessNotification, showErrorNotification } from '~/utils/notifications';
 import { ChallengeSubmitModal } from '~/components/Challenge/ChallengeSubmitModal';
@@ -136,9 +140,9 @@ import {
   getBackground,
   getShadow,
   PREVIEW_STATES,
+  SECTION_GLOWS,
 } from '~/components/Challenge/DynamicPrizeCard/constants';
 import { ProgressLegendDot } from '~/components/Challenge/DynamicPrizeCard/ProgressLegendDot';
-import { GlowDivider } from '~/components/Challenge/DynamicPrizeCard/GlowDivider';
 import { distributePrizes } from '~/server/games/daily-challenge/challenge-pool';
 
 function useInjectKeyframes() {
@@ -253,9 +257,12 @@ const DEEP_LINK_TARGETS: Record<string, string[]> = {
   winners: ['winners', 'entries'],
 };
 
+const DELETE_OWN_CHALLENGE_DIALOG_ID = 'delete-own-challenge';
+
 function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const { data: challenge, isLoading } = useQueryChallenge(id);
   const currentUser = useCurrentUser();
+  const isParticipationBanned = useIsParticipationBanned();
   const features = useFeatureFlags();
   const router = useRouter();
   const queryUtils = trpc.useUtils();
@@ -293,6 +300,17 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
     onError: handleMutationError,
   });
 
+  const rejudgeMutation = trpc.challenge.rejudge.useMutation({
+    onSuccess: ({ entries }) => {
+      showSuccessNotification({
+        message: entries
+          ? `${entries} entries queued for judging again.`
+          : 'No judged entries to re-judge.',
+      });
+    },
+    onError: handleMutationError,
+  });
+
   const deleteMutation = trpc.challenge.delete.useMutation({
     onSuccess: () => {
       showSuccessNotification({ message: 'Challenge deleted' });
@@ -303,97 +321,109 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
 
   const handleEndAndPickWinners = () => {
     if (!challenge) return;
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'End & Pick Winners',
-        message: (
-          <Stack gap="xs">
-            <Text>
-              Are you sure you want to end <strong>&ldquo;{challenge.title}&rdquo;</strong> and pick
-              winners now?
-            </Text>
-            <Text size="sm" c="dimmed">
-              This will close the collection, run the winner selection process, and award prizes.
-            </Text>
-          </Stack>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'End & Pick Winners' },
-        onConfirm: () => endAndPickWinnersMutation.mutateAsync({ id }),
-      },
+    openConfirm({
+      title: 'End & Pick Winners',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Are you sure you want to end <strong>&ldquo;{challenge.title}&rdquo;</strong> and pick
+            winners now?
+          </Text>
+          <Text size="sm" c="dimmed">
+            This will close the collection, run the winner selection process, and award prizes.
+          </Text>
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'End & Pick Winners' },
+      onConfirm: () => endAndPickWinnersMutation.mutateAsync({ id }),
     });
   };
 
   const handleVoidChallenge = () => {
     if (!challenge) return;
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Void Challenge',
-        message: (
-          <Stack gap="xs">
-            <Text>
-              Are you sure you want to void <strong>&ldquo;{challenge.title}&rdquo;</strong>?
-            </Text>
-            <Text size="sm" c="dimmed">
-              This will cancel the challenge without picking winners. Users will keep their entry
-              prizes (if any were awarded).
-            </Text>
-          </Stack>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'Void Challenge' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => voidChallengeMutation.mutateAsync({ id }),
-      },
+    openConfirm({
+      title: 'Void Challenge',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Are you sure you want to void <strong>&ldquo;{challenge.title}&rdquo;</strong>?
+          </Text>
+          <Text size="sm" c="dimmed">
+            This will cancel the challenge without picking winners. Users will keep their entry
+            prizes (if any were awarded).
+          </Text>
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Void Challenge' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => voidChallengeMutation.mutateAsync({ id }),
     });
   };
 
   const handleRescan = () => {
     if (!challenge) return;
     // Only a live green user challenge is cancelled outright on an NSFW verdict
-    // (computeNsfwEscalation); everything else is just raised to R in place.
+    // (computeNsfwEscalation); everything else just has its rating raised in place.
     const warnOnNsfw =
       challenge.status === ChallengeStatus.Active &&
       challenge.source === ChallengeSource.User &&
       challenge.buzzType === 'green';
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Rescan Content',
-        message: (
-          <Stack gap="xs">
-            <Text>
-              Re-run the content scan for <strong>&ldquo;{challenge.title}&rdquo;</strong>?
+    openConfirm({
+      title: 'Rescan Content',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Re-run the content scan for <strong>&ldquo;{challenge.title}&rdquo;</strong>?
+          </Text>
+          <Text size="sm" c="dimmed">
+            Resubmits the challenge text and re-queues the cover image, ignoring the previous
+            verdict. The challenge stays visible while the scan runs.
+          </Text>
+          {warnOnNsfw && (
+            <Text size="sm" c="yellow.6">
+              This challenge is live. If the rescan comes back NSFW, it will be cancelled and hidden
+              — entrants are refunded their prize-pool contribution and notified, and the
+              creator&apos;s escrowed prize is returned.
             </Text>
-            <Text size="sm" c="dimmed">
-              Resubmits the challenge text and re-queues the cover image, ignoring the previous
-              verdict. The challenge stays visible while the scan runs.
-            </Text>
-            {warnOnNsfw && (
-              <Text size="sm" c="yellow.6">
-                This challenge is live. If the rescan comes back NSFW, it will be cancelled and
-                hidden — entrants are refunded their prize-pool contribution and notified, and the
-                creator&apos;s escrowed prize is returned.
-              </Text>
-            )}
-          </Stack>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'Rescan' },
-        onConfirm: () => rescanMutation.mutateAsync({ id }),
-      },
+          )}
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Rescan' },
+      onConfirm: () => rescanMutation.mutateAsync({ id }),
+    });
+  };
+
+  const handleRejudge = () => {
+    if (!challenge) return;
+    openConfirm({
+      title: 'Re-judge Entries',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Have the judge review every judged entry in{' '}
+            <strong>&ldquo;{challenge.title}&rdquo;</strong> again?
+          </Text>
+          <Text size="sm" c="dimmed">
+            Deletes the judge&apos;s comments, reactions and scores on those entries and resets the
+            rankings. The review job then judges each entry again over its next runs (about one
+            judge call per entry, plus ranking comparisons), and entrants get new comments. An entry
+            whose review keeps failing is dropped after 3 attempts.
+          </Text>
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Re-judge' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => rejudgeMutation.mutateAsync({ id }),
     });
   };
 
   const handleDelete = () => {
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Delete Challenge',
-        message: <Text>Are you sure you want to delete this challenge?</Text>,
-        labels: { cancel: 'Cancel', confirm: 'Delete' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => deleteMutation.mutateAsync({ id }),
-      },
+    openConfirm({
+      title: 'Delete Challenge',
+      message: <Text>Are you sure you want to delete this challenge?</Text>,
+      labels: { cancel: 'Cancel', confirm: 'Delete' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => deleteMutation.mutateAsync({ id }),
     });
   };
 
@@ -420,7 +450,8 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
     const canSubmit =
       challenge.status === ChallengeStatus.Active &&
       !!challenge.collectionId &&
-      !currentUser?.muted;
+      !currentUser?.muted &&
+      !isParticipationBanned;
     if (wantsSubmit && canSubmit && challenge.collectionId)
       dialogStore.trigger({
         component: ChallengeSubmitModal,
@@ -428,7 +459,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
       });
 
     return abortScroll;
-  }, [challenge, router, currentUser?.muted]);
+  }, [challenge, router, currentUser?.muted, isParticipationBanned]);
 
   if (isLoading) return <PageLoader />;
   if (!challenge) return <NotFound />;
@@ -448,13 +479,13 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
     features.userChallenges && isOwner && !currentUser?.isModerator && (isScheduled || isCancelled);
 
   const handleOwnerDelete = () => {
-    openConfirmModal({
+    openConfirm({
+      id: DELETE_OWN_CHALLENGE_DIALOG_ID,
       title: 'Delete challenge',
       // A Cancelled challenge was already refunded by the void, so don't promise another refund.
-      children: isCancelled
+      message: isCancelled
         ? 'Delete this cancelled challenge? This cannot be undone.'
         : 'Delete this challenge? Your escrowed prize Buzz will be refunded. This cannot be undone.',
-      centered: true,
       closeOnConfirm: false,
       labels: { cancel: 'No, keep it', confirm: 'Delete challenge' },
       confirmProps: { color: 'red' },
@@ -463,7 +494,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
         deletingOwnRef.current = true;
         try {
           await deleteOwnChallenge(challenge.id);
-          closeAllModals();
+          dialogStore.closeById(DELETE_OWN_CHALLENGE_DIALOG_ID);
           await router.push('/challenges');
         } catch {
           // notification surfaced by the mutation
@@ -476,9 +507,8 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
 
   return (
     <Gated
-      // Gate on the challenge's allowed rating combined with the cover image's REAL level, so a
-      // challenge whose declared rating is SFW but whose cover scanned NSFW still shows the
-      // MatureContentRedirect on the green (SFW) site instead of leaking the cover.
+      // Gate on the challenge's allowed rating combined with the cover image's real level. On the
+      // green site the server already omits a cover above the site's ceiling.
       contentNsfwLevel={challenge.allowedNsfwLevel | (challenge.coverImage?.nsfwLevel ?? 0)}
       // Yellow user challenges live on civitai.red regardless of rating — the server returns
       // them on green so this renders the redirect card instead of a 404 (inert on red).
@@ -578,6 +608,19 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
                               onClick={handleEndAndPickWinners}
                             >
                               End & Pick Winners
+                            </Menu.Item>
+                            <Menu.Item
+                              leftSection={
+                                rejudgeMutation.isPending ? (
+                                  <Loader size={14} />
+                                ) : (
+                                  <IconGavel size={14} />
+                                )
+                              }
+                              onClick={handleRejudge}
+                              disabled={rejudgeMutation.isPending}
+                            >
+                              Re-judge Entries
                             </Menu.Item>
                             <Menu.Item
                               leftSection={<IconX size={14} />}
@@ -716,6 +759,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
               </>
             )}
           </Group>
+          <OwnerRatingControls entityType="Challenge" entityId={challenge.id} isOwner={isOwner} />
         </Stack>
 
         <ContainerGrid2 gutter={{ base: 16, md: 32, lg: 64 }}>
@@ -752,7 +796,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
               <article>
                 <Stack gap={4}>
                   {challenge.description ? (
-                    <RenderHtml html={challenge.description} />
+                    <RenderHtml html={challenge.description} withMentions />
                   ) : (
                     <Text c="dimmed">No description provided.</Text>
                   )}
@@ -783,86 +827,6 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
       {/* Entries Section */}
       <ChallengeEntries challenge={challenge} />
     </Gated>
-  );
-}
-
-/** Card with a mouse-tracking white spotlight glow on the border. */
-function SpotlightCard({
-  children,
-  borderColor,
-  bg,
-  ...rest
-}: {
-  children: React.ReactNode;
-  borderColor: string;
-  bg: string;
-} & Omit<PaperProps, 'children'>) {
-  const cardRef = useRef<HTMLDivElement>(null);
-  const [spotlight, setSpotlight] = useState({ x: 0, y: 0, opacity: 0 });
-
-  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    setSpotlight({ x: e.clientX - rect.left, y: e.clientY - rect.top, opacity: 1 });
-  }, []);
-
-  const handleMouseLeave = useCallback(() => {
-    setSpotlight((s) => ({ ...s, opacity: 0 }));
-  }, []);
-
-  return (
-    <div
-      ref={cardRef}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-      style={
-        {
-          position: 'relative',
-          borderRadius: 'var(--mantine-radius-md)',
-          '--spotlight-x': `${spotlight.x}px`,
-          '--spotlight-y': `${spotlight.y}px`,
-          '--spotlight-opacity': spotlight.opacity,
-        } as React.CSSProperties
-      }
-    >
-      {/* Border glow — wide, faint white bloom near cursor */}
-      <div
-        style={{
-          position: 'absolute',
-          inset: -1,
-          borderRadius: 'inherit',
-          background: `radial-gradient(400px circle at ${spotlight.x}px ${spotlight.y}px, rgba(255,255,255,0.04), transparent 70%)`,
-          opacity: spotlight.opacity,
-          transition: 'opacity 0.5s ease',
-          pointerEvents: 'none',
-          zIndex: 0,
-        }}
-      />
-      <Paper
-        p="md"
-        radius="md"
-        style={{
-          position: 'relative',
-          zIndex: 1,
-          background: bg,
-          border: `1px solid ${borderColor}`,
-        }}
-        {...rest}
-      >
-        {/* Wide ambient inner wash */}
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            borderRadius: 'inherit',
-            background: `radial-gradient(500px circle at ${spotlight.x}px ${spotlight.y}px, rgba(255,255,255,0.005), transparent 60%)`,
-            opacity: spotlight.opacity,
-            transition: 'opacity 0.5s ease',
-            pointerEvents: 'none',
-          }}
-        />
-        {children}
-      </Paper>
-    </div>
   );
 }
 
@@ -1052,12 +1016,8 @@ function ChallengeSidebar({ challenge }: { challenge: ChallengeDetail }) {
     <Stack gap="md">
       {/* Combined Dynamic Prize Pool + Entries Card */}
       {isDynamicPool && (
-        <SpotlightCard
-          borderColor="transparent"
-          bg="transparent"
-          p={0}
-          style={{ overflow: 'hidden' }}
-        >
+        <SpotlightSurface className="overflow-hidden rounded-md">
+          <SpotlightGlow color="rgba(255,255,255,0.04)" />
           {/* TODO: REMOVE — preview state toggle (mod only) */}
           {currentUser?.isModerator && (
             <Group
@@ -1189,7 +1149,7 @@ function ChallengeSidebar({ challenge }: { challenge: ChallengeDetail }) {
               boxShadow: getShadow(cs, 'large'),
             }}
           >
-            <GlowDivider variant="teal" />
+            <SpotlightDivider overlay color={SECTION_GLOWS.teal} size={200} />
             <Stack gap="sm" p="md">
               <Group justify="space-between" align="center">
                 <Text size="sm" fw={700}>
@@ -1321,7 +1281,11 @@ function ChallengeSidebar({ challenge }: { challenge: ChallengeDetail }) {
                 boxShadow: getShadow(cs, 'large'),
               }}
             >
-              <GlowDivider variant={hasUserEntries ? 'yellow' : 'gray'} />
+              <SpotlightDivider
+                overlay
+                color={SECTION_GLOWS[hasUserEntries ? 'yellow' : 'gray']}
+                size={200}
+              />
               <Group gap={8} wrap="nowrap">
                 <Button
                   onClick={() => openChallengeGenerator(challenge.modelVersionIds)}
@@ -1343,7 +1307,7 @@ function ChallengeSidebar({ challenge }: { challenge: ChallengeDetail }) {
               </Group>
             </div>
           )}
-        </SpotlightCard>
+        </SpotlightSurface>
       )}
 
       {/* Action buttons - shown when NOT dynamic pool; hidden on mobile */}
@@ -1445,6 +1409,11 @@ function ChallengeSidebar({ challenge }: { challenge: ChallengeDetail }) {
               <Group justify="space-between">Judging</Group>
             </Accordion.Control>
             <Accordion.Panel>
+              <Text size="xs" c="dimmed" px="xs" pb={4}>
+                Only entries the judge scores can place. The highest scores make a shortlist, and a
+                final review of that shortlist decides the places, so a higher score doesn&apos;t
+                guarantee a place.
+              </Text>
               <div className="flex flex-col bg-gray-0 dark:bg-[#1f2023]">
                 {challenge.judgingCategories.map((category) => (
                   <div
@@ -1473,74 +1442,17 @@ function ChallengeSidebar({ challenge }: { challenge: ChallengeDetail }) {
               <Group justify="space-between">Eligible Models</Group>
             </Accordion.Control>
             <Accordion.Panel>
-              <ScrollArea.Autosize mah={300}>
-                {challenge.models.map((m) => (
-                  <div
-                    key={m.versionId}
-                    className="flex items-center gap-3 px-3 py-2 hover:bg-gray-1 dark:hover:bg-dark-5"
-                  >
-                    <Link
-                      href={getModelUrl({
-                        modelId: m.id,
-                        modelName: m.name,
-                        modelVersionId: m.versionId,
-                      })}
-                      className="flex min-w-0 flex-1 items-center gap-3 no-underline"
-                      target="_blank"
-                    >
-                      {m.image ? (
-                        <ImageGuard2 image={m.image} explain={false}>
-                          {(safe) => (
-                            <div className="relative size-12 shrink-0 overflow-hidden rounded-lg bg-gray-2 dark:bg-dark-3">
-                              {safe ? (
-                                <EdgeMedia2
-                                  src={m.image!.url}
-                                  width={96}
-                                  type={m.image!.type}
-                                  className="size-full object-cover"
-                                />
-                              ) : (
-                                <MediaHash {...m.image!} />
-                              )}
-                            </div>
-                          )}
-                        </ImageGuard2>
-                      ) : (
-                        <div className="flex size-12 shrink-0 items-center justify-center rounded-lg bg-gray-2 dark:bg-dark-3">
-                          <IconCube size={20} className="text-dimmed" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <Text size="sm" fw={500} lineClamp={1}>
-                          {m.name}
-                        </Text>
-                        <Group gap={4} wrap="nowrap">
-                          <Badge size="xs" variant="light">
-                            {m.baseModel}
-                          </Badge>
-                          <Text size="xs" c="dimmed" lineClamp={1}>
-                            {m.versionName}
-                          </Text>
-                        </Group>
-                      </div>
-                    </Link>
-                    {isActive && (
-                      <ActionIcon
-                        variant="subtle"
-                        color="blue"
-                        size="md"
-                        onClick={() => {
-                          generationGraphPanel.open({ type: 'modelVersion', id: m.versionId });
-                          generationFormStore.setType('image');
-                        }}
-                        aria-label={`Generate with ${m.name}`}
-                      >
-                        <IconBrush size={16} />
-                      </ActionIcon>
-                    )}
-                  </div>
-                ))}
-              </ScrollArea.Autosize>
+              <EligibleModelsList
+                models={challenge.models}
+                onGenerate={
+                  isActive
+                    ? (m) => {
+                        generationGraphPanel.open({ type: 'modelVersion', id: m.versionId });
+                        generationFormStore.setType('image');
+                      }
+                    : undefined
+                }
+              />
             </Accordion.Panel>
           </Accordion.Item>
         )}
@@ -1943,6 +1855,7 @@ function ChallengeEntries({ challenge }: { challenge: ChallengeDetail }) {
                 disableStoreFilters
                 judgeInfo={judgeInfo}
                 judgingCategories={challenge.judgingCategories}
+                hideHatTurf
               />
             )}
           </Stack>
@@ -2005,12 +1918,14 @@ function SubmitEntryButton({
   size?: MantineSize;
   fullWidth?: boolean;
 }) {
+  const isParticipationBanned = useIsParticipationBanned();
+  const blocked = isOwner || isParticipationBanned;
   const button = (
     <Button
       // `data-disabled` instead of `disabled` so the tooltip still receives hover events.
-      data-disabled={isOwner || undefined}
-      aria-disabled={isOwner || undefined}
-      onClick={isOwner ? (e: MouseEvent) => e.preventDefault() : onClick}
+      data-disabled={blocked || undefined}
+      aria-disabled={blocked || undefined}
+      onClick={blocked ? (e: MouseEvent) => e.preventDefault() : onClick}
       leftSection={<IconPhoto size={16} />}
       variant="light"
       color="blue"
@@ -2021,9 +1936,14 @@ function SubmitEntryButton({
     </Button>
   );
 
-  if (isOwner)
+  if (blocked)
     return (
-      <Tooltip label="You can't submit entries to your own challenge" withArrow>
+      <Tooltip
+        label={
+          isOwner ? "You can't submit entries to your own challenge" : PARTICIPATION_BANNED_MESSAGE
+        }
+        withArrow
+      >
         {button}
       </Tooltip>
     );

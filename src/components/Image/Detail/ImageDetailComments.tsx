@@ -1,60 +1,29 @@
-import { Stack, Text, Loader, Center, Divider, Button } from '@mantine/core';
-import { Comment } from '~/components/CommentsV2/Comment/Comment';
-import { RootThreadProvider } from '~/components/CommentsV2/CommentsProvider';
-import { CreateComment } from '~/components/CommentsV2/Comment/CreateComment';
-import { ReturnToRootThread } from '../../CommentsV2/ReturnToRootThread';
-import classes from '~/components/CommentsV2/Comment/Comment.module.css';
+import { useBrowserRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
+import { CommentSection } from '~/components/CommentsV3/CommentSection';
+import { SongCommentsProvider } from '~/components/Music/TimedComments/SongCommentsContext';
+import type { SongImage } from '~/components/MusicPlayer/PostSong';
+import { parseNumericString } from '~/utils/query-string-helpers';
 
 type ImageDetailCommentsProps = {
   imageId: number;
   userId: number;
+  /** The image as a song, when the detail view shows it as one: its comments can carry a time. */
+  song?: SongImage;
 };
 
-export function ImageDetailComments({ imageId, userId }: ImageDetailCommentsProps) {
-  return (
-    <RootThreadProvider
+export function ImageDetailComments({ imageId, userId, song }: ImageDetailCommentsProps) {
+  // A routed dialog's `?highlight=` is in the browser router only; Next's still has the page's.
+  const { query } = useBrowserRouter();
+  const section = (
+    <CommentSection
       entityType="image"
       entityId={imageId}
-      badges={[{ userId, label: 'op', color: 'violet' }]}
-      limit={3}
-      key={imageId}
-    >
-      {({ data, created, isLoading, isFetching, showMore, toggleShowMore, activeComment }) =>
-        isLoading ? (
-          <Center>
-            <Loader type="bars" />
-          </Center>
-        ) : (
-          <Stack>
-            <ReturnToRootThread />
-            {activeComment && (
-              <Stack gap="xl">
-                <Divider />
-                <Text size="sm" c="dimmed">
-                  Viewing thread for
-                </Text>
-                <Comment comment={activeComment} viewOnly />
-              </Stack>
-            )}
-            <Stack className={activeComment ? classes.rootCommentReplyInset : undefined}>
-              <CreateComment key={activeComment?.id} borderless />
-              {data?.map((comment) => (
-                <Comment key={comment.id} comment={comment} resourceOwnerId={userId} borderless />
-              ))}
-              {showMore && (
-                <Center>
-                  <Button onClick={toggleShowMore} loading={isFetching} variant="subtle" size="md">
-                    Load More Comments
-                  </Button>
-                </Center>
-              )}
-              {created.map((comment) => (
-                <Comment key={comment.id} comment={comment} resourceOwnerId={userId} borderless />
-              ))}
-            </Stack>
-          </Stack>
-        )
-      }
-    </RootThreadProvider>
+      ownerId={userId}
+      title={null}
+      hideSort
+      borderless
+      highlight={parseNumericString(query.highlight)}
+    />
   );
+  return song ? <SongCommentsProvider song={song}>{section}</SongCommentsProvider> : section;
 }

@@ -6,7 +6,7 @@ import {
   generationStatusSchema,
 } from '~/server/schema/generation.schema';
 import type { GenerationStatusMode } from '~/server/schema/generation.schema';
-import type { GateRule } from '~/shared/data-graph/generation/gates';
+import type { GateRuleView } from '~/shared/generation/gates';
 import type { GeneratorMessage } from '~/shared/generation/messages';
 import type { CivitaiResource, ImageMetaProps } from '~/server/schema/image.schema';
 import type { NormalizedWorkflowMetadata } from '~/server/services/orchestrator';
@@ -15,12 +15,6 @@ import { parseAIR } from '~/utils/string-helpers';
 import { isRawAirResource } from '~/shared/utils/air';
 import { trpc } from '~/utils/trpc';
 import { isImageMetaOnSite } from '~/server/utils/image-onsite';
-import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
-import type { GenerationResource } from '~/shared/types/generation.types';
-import type {
-  ResourceSelectOptions,
-  ResourceSelectSource,
-} from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 
 // export const useGenerationFormStore = create<Partial<GenerateFormModel>>()(
 //   persist(() => ({}), { name: 'generation-form-2', version: 0 })
@@ -64,11 +58,14 @@ export const useGenerationStatus = () => {
   }, [data, currentUser, isLoading]);
 };
 
+const GENERATION_CONFIG_STALE_MS = 60_000;
+const GENERATION_CONFIG_REFETCH_MS = 5 * 60_000;
+
 const DEFAULT_GENERATION_CONFIG = {
   unstableResources: [] as number[],
   selfHostedDisabledEcosystems: [] as string[],
   selfHostedMode: 'enabled' as GenerationStatusMode,
-  gateRules: [] as GateRule[],
+  gateRules: [] as GateRuleView[],
   generatorMessages: [] as GeneratorMessage[],
 };
 
@@ -84,9 +81,12 @@ const DEFAULT_GENERATION_CONFIG = {
  * fields should call this hook so React Query dedupes the request.
  */
 export const useGenerationConfig = () => {
+  // Each poll is a per-user request; keep the interval long.
   const { data } = trpc.generation.getGenerationConfig.useQuery(undefined, {
     gcTime: Infinity,
-    staleTime: Infinity,
+    staleTime: GENERATION_CONFIG_STALE_MS,
+    refetchOnWindowFocus: true,
+    refetchInterval: GENERATION_CONFIG_REFETCH_MS,
     trpc: { context: { skipBatch: true } },
   });
 
@@ -122,12 +122,6 @@ export type AttentionEditResult = {
  * offsets. Returns the new text + selection range, or `null` when the
  * keystroke is a no-op (cursor in whitespace with no surrounding token,
  * malformed weight, etc.).
- *
- * Extracted from `keyupEditAttention` so the same algorithm can drive both
- * the textarea-based `InputPrompt` and the Tiptap-based `InputPromptSnippets`
- * — the latter has no `selectionStart`/`value` setters to mutate, so the
- * editor wrapper does its own char-offset ↔ ProseMirror-position mapping
- * around this function.
  */
 export function editPromptAttentionRange(
   text: string,
@@ -236,37 +230,6 @@ export function editPromptAttentionRange(
   return { text, selectionStart, selectionEnd };
 }
 
-/**
- * Textarea wrapper around `editPromptAttentionRange`. Reads the current
- * value + selection from the target, runs the algorithm, and writes the
- * result back including the new selection range. Returns the new text
- * (matching the legacy contract used by `InputPrompt`).
- */
-export function keyupEditAttention(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-  const target = event.target as HTMLTextAreaElement;
-  if (!(event.metaKey || event.ctrlKey)) return;
-
-  const isPlus = event.key == 'ArrowUp';
-  const isMinus = event.key == 'ArrowDown';
-  if (!isPlus && !isMinus) return;
-
-  const result = editPromptAttentionRange(
-    target.value,
-    target.selectionStart,
-    target.selectionEnd,
-    isPlus
-  );
-  if (!result) return;
-
-  event.preventDefault();
-  target.focus();
-  target.value = result.text;
-  target.selectionStart = result.selectionStart;
-  target.selectionEnd = result.selectionEnd;
-
-  return result.text;
-}
-
 // const workflowDefinitionKey = 'workflow-definition';
 // export function useSelectedWorkflowDefinition(value?: string) {
 //   const [selected, setSelected] = useState(value ?? getLocalValue());
@@ -326,71 +289,4 @@ export function getStepMeta(step?: {
     ...params,
     civitaiResources,
   });
-}
-
-export function ResourceSelectHandler(options?: ResourceSelectOptions) {
-  const types = [...(options?.resources ?? [])?.map((x) => x.type)];
-  const baseModels = [
-    ...new Set(
-      (options?.resources ?? [])?.flatMap((x) => [
-        ...(x.baseModels ?? []),
-        ...(x.partialSupport ?? []),
-      ])
-    ),
-  ];
-
-  async function select({
-    title,
-    selectSource = 'generation',
-    excludedIds = [],
-  }: {
-    title?: React.ReactNode;
-    selectSource?: ResourceSelectSource;
-    excludedIds?: number[];
-  }) {
-    return new Promise<GenerationResource | void>((res, rej) => {
-      openResourceSelectModal({
-        title,
-        options: { ...options, excludeIds: [...(options?.excludeIds ?? []), ...excludedIds] },
-        selectSource,
-        onClose: () => res(),
-        onSelect: (resource) => {
-          if (
-            selectSource === 'generation' &&
-            !resource.canGenerate &&
-            resource.substitute?.canGenerate
-          ) {
-            res({ ...resource, ...resource.substitute });
-          } else {
-            res(resource);
-          }
-        },
-      });
-    });
-  }
-
-  function hasMatch(data: GenerationResource) {
-    let match = true;
-    if (types.length && !types.includes(data.model.type)) match = false;
-    else if (baseModels.length && !baseModels.includes(data.baseModel)) match = false;
-    return match;
-  }
-
-  function getValues(data: GenerationResource[] | null) {
-    if (!data) return null;
-    return types ? data.filter(hasMatch) : data;
-  }
-
-  function getValue(data: GenerationResource | null) {
-    if (!data) return null;
-    return hasMatch(data) ? data : null;
-  }
-
-  return {
-    types,
-    baseModels,
-    select,
-    getValues,
-    getValue,
-  };
 }

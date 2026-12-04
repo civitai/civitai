@@ -1,6 +1,7 @@
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, loadEnv } from 'vite';
+import { kitElementResetExemption } from './kit-element-reset-exemption';
 
 export default defineConfig(({ mode }) => {
   // SvelteKit/Vite load .env into $env/dynamic/private, NOT into process.env — but the @civitai/*
@@ -11,20 +12,22 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [tailwindcss(), sveltekit()],
+    css: { postcss: { plugins: [kitElementResetExemption()] } },
 
     // Editors write-then-rename `foo.tmp.*` files; HMR picking up the transient file crashes the
     // dev server.
     server: { watch: { ignored: ['**/*.tmp.*'] } },
 
-    // The workspace @civitai/* packages ship raw TS (main: ./src/index.ts). @civitai/client is a
+    // The workspace @civitai/* packages ship raw TS (main: ./src/index.ts). @civitai/orchestration-client is a
     // built ESM package whose index.js bare-re-exports a directory (`export * from './generated'`)
     // with no `exports` map, which Node's SSR resolver rejects (ERR_UNSUPPORTED_DIR_IMPORT). Both
     // need Vite to bundle them rather than hand them to Node.
     ssr: {
       noExternal: [
         '@civitai/auth',
+        '@civitai/axiom',
         '@civitai/brand',
-        '@civitai/client',
+        '@civitai/orchestration-client',
         '@civitai/db',
         '@civitai/db-schema',
         '@civitai/redis',

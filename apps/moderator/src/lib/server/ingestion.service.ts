@@ -1,11 +1,20 @@
 import { sql } from '@civitai/db/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import { assertMediaPresentForPublish, MediaPresence, summarizeProbeError } from '@civitai/shared';
-import { STUCK_PENDING_MINUTES } from '@civitai/shared/image-ingestion';
+import { STUCK_PENDING_MINUTES, ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { dbRead, dbWrite } from './db';
+import { dropBlockedImageDeleteQueue } from './blocked-image-queue';
+import { takePage } from './keyset-page';
 import { bustCachedObject } from './cache';
+import { bustAfterWrite } from './bust-after-write';
+import { invalidateThumbnails, thumbnailParentId } from './thumbnail-cache';
+import { bustProfilePictures } from './profile-picture-cache';
 import { syncSearchIndex } from './search-index';
 import { recordModActivity } from './mod-activity';
+import { queueDocumentsForImageMinorChanges } from './image-models-reindex';
+import { listWithheldIds, withheldRefusal } from './retracted-media';
+import { holdsCsamReview } from './held-media';
+import { assertNotWithheld, notWithheldTarget } from './withheld-write';
 import { getMediaProbeStorage } from './storage';
 import type { MediaType } from '$lib/media/edge-url';
 
@@ -43,7 +52,7 @@ export async function getImagesPendingIngestion({
   limit: number;
   view: PendingIngestionView;
 }): Promise<{ items: PendingIngestionImage[]; nextCursor?: number }> {
-  const rows = await dbRead
+  const fetched = await dbRead
     .selectFrom('Image')
     .select(['id', 'name', 'url', 'type', 'createdAt', 'metadata'])
     .$if(view === 'stuck', (qb) => qb.where(stuckWhere()))
@@ -53,9 +62,7 @@ export async function getImagesPendingIngestion({
     .limit(limit + 1)
     .execute();
 
-  let nextCursor: number | undefined;
-  if (rows.length > limit) nextCursor = rows.pop()?.id;
-  return { items: rows, nextCursor };
+  return takePage(fetched, limit, (r) => r.id);
 }
 
 export async function countImagesPendingIngestion(): Promise<number> {
@@ -130,7 +137,9 @@ export async function getIngestionHealth(): Promise<IngestionHealth> {
 
 export const MAX_RESCAN_PER_REQUEST = 500;
 
-export type RescanResult = { ok: true; count: number } | { ok: false; error: string };
+export type RescanResult =
+  | { ok: true; count: number; skipped: number }
+  | { ok: false; error: string };
 
 /**
  * Hands stuck images to the ingest-images cron by moving them to `Rescan`: the ingestion trigger
@@ -140,14 +149,23 @@ export type RescanResult = { ok: true; count: number } | { ok: false; error: str
 export async function rescanStuckImages({
   imageIds,
   userId,
+  viewer,
 }: {
   imageIds?: number[];
   userId: number;
+  viewer: App.Locals['user'] | undefined;
 }): Promise<RescanResult> {
   let ids = imageIds ? [...new Set(imageIds)] : undefined;
   if (ids && !ids.length) return { ok: false, error: 'Select at least one image.' };
   if (ids && ids.length > MAX_RESCAN_PER_REQUEST)
     return { ok: false, error: `Select at most ${MAX_RESCAN_PER_REQUEST} images at a time.` };
+  if (ids) {
+    const withheld = await withheldRefusal(viewer, ids);
+    if (withheld) return { ok: false, error: withheld };
+  }
+
+  // "All" leaves out what is withheld from this moderator rather than refusing the whole run.
+  let skipped = 0;
 
   ids ??= (
     await dbWrite
@@ -159,7 +177,16 @@ export async function rescanStuckImages({
       .limit(MAX_RESCAN_PER_REQUEST)
       .execute()
   ).map((row) => row.id);
-  if (!ids.length) return { ok: true, count: 0 };
+  if (!imageIds && ids.length) {
+    const withheld = await listWithheldIds(
+      ids,
+      { csamReview: holdsCsamReview(viewer) },
+      'to-ingest'
+    );
+    skipped = withheld.size;
+    ids = ids.filter((id) => !withheld.has(id));
+  }
+  if (!ids.length) return { ok: true, count: 0, skipped };
 
   // Re-checked rather than trusted from the page: a verdict that landed since it rendered must not be
   // reset, and a moderator's locked rating must not be rescanned away.
@@ -169,8 +196,13 @@ export async function rescanStuckImages({
     .where('id', 'in', ids)
     .where(stuckWhere())
     .where('nsfwLevelLocked', '=', false)
+    .where(notWithheldTarget(holdsCsamReview(viewer)))
     .returning('id')
     .execute();
+  const left = ids.filter((id) => !rescanned.some((row) => row.id === id));
+  if (left.length)
+    skipped += (await listWithheldIds(left, { csamReview: holdsCsamReview(viewer) }, 'to-ingest'))
+      .size;
 
   // One row per image, as `bulkRemove` does: ModActivity keys on the content id.
   await Promise.all(
@@ -178,15 +210,17 @@ export async function rescanStuckImages({
       recordModActivity({ userId, entityType: 'image', entityId: id, activity: 'rescanStuck' })
     )
   );
-  return { ok: true, count: rescanned.length };
+  return { ok: true, count: rescanned.length, skipped };
 }
 
 /** Shared by the queue and its badge: a divergence here is a count that never reaches zero. */
+// "createdAt" is a timestamp without time zone holding UTC; a bare now() would compare in the session zone.
 const ingestionErrorWhere = sql`
-  i."createdAt" > now() - INTERVAL '2 days'
-  AND i."createdAt" < now() - INTERVAL '1 hour'
+  i."createdAt" > (now() AT TIME ZONE 'UTC') - INTERVAL '2 days'
+  AND i."createdAt" < (now() AT TIME ZONE 'UTC') - INTERVAL '1 hour'
   AND i.ingestion = 'Error'::"ImageIngestionStatus"
   AND i."nsfwLevel" = 0
+  AND i.type <> 'audio'
 `;
 
 export type IngestionErrorImage = {
@@ -212,15 +246,11 @@ export async function getIngestionErrorImages({
     FROM "Image" i
     WHERE ${ingestionErrorWhere}
       AND (${cursor != null ? sql`i.id < ${cursor}` : sql`TRUE`})
-    ORDER BY i."createdAt" DESC
+    ORDER BY i.id DESC
     LIMIT ${limit + 1}
   `.execute(dbRead);
 
-  const items = result.rows;
-  let nextCursor: number | undefined;
-  if (items.length > limit) nextCursor = items.pop()?.id;
-
-  return { items, nextCursor };
+  return takePage(result.rows, limit, (r) => r.id);
 }
 
 /** The badge for `/images/ingestion-errors` — same window and predicates as the queue, or the count
@@ -275,21 +305,56 @@ async function probeImageMediaPresence(key: string) {
   return exists ? MediaPresence.Present : MediaPresence.Absent;
 }
 
+const SONG_RESOLVE_REFUSAL =
+  'A song is published only by its own scan, which is retried automatically; it cannot be rated here.';
+
 export async function resolveIngestionError({
   id,
   nsfwLevel,
   userId,
+  csamReview,
 }: {
   id: number;
   nsfwLevel: number;
   userId: number;
+  /** The moderator's CSAM grant: an image withheld from them is left as it is. */
+  csamReview: boolean;
 }): Promise<void> {
   const image = await dbWrite
     .selectFrom('Image')
-    .select(['postId', 'metadata', 'url'])
+    .select((eb) => [
+      'postId',
+      'metadata',
+      'url',
+      'blockedFor',
+      'needsReview',
+      'type',
+      'nsfwLevel',
+      thumbnailParentId.as('parentId'),
+      eb
+        .selectFrom('User')
+        .select('bannedAt')
+        .whereRef('User.id', '=', 'Image.userId')
+        .as('ownerBannedAt'),
+      eb
+        .selectFrom('User')
+        .select('deletedAt')
+        .whereRef('User.id', '=', 'Image.userId')
+        .as('ownerDeletedAt'),
+    ])
     .where('id', '=', id)
     .executeTakeFirst();
   if (!image) throw new Error('Image not found');
+  // A song is published only by its own scan; the ingest cron retries it, so no rating here can.
+  if (image.type === 'audio') throw new Error(SONG_RESOLVE_REFUSAL);
+
+  const refusal = ingestionResolveRefusal({
+    blockedFor: image.blockedFor,
+    needsReview: image.needsReview,
+    ownerBannedAt: image.ownerBannedAt ?? null,
+    ownerDeletedAt: image.ownerDeletedAt ?? null,
+  });
+  if (refusal) throw new Error(refusal);
 
   /**
    * 🔴 REFUSE TO PUBLISH AN IMAGE WHOSE MEDIA IS GONE.
@@ -336,17 +401,49 @@ export async function resolveIngestionError({
     nsfwLevelReason: 'Moderator ingestion error review',
   };
 
-  await dbWrite
+  // Only an image still in Error: one re-scanned since the queue loaded may now be Blocked. Matched
+  // on the block and owner as read, so a block or ban landing in between is not lifted.
+  const result = await dbWrite
     .updateTable('Image')
     .set({
       nsfwLevel,
       nsfwLevelLocked: true,
       ingestion: 'Scanned',
-      scannedAt: new Date(),
+      blockedFor: null,
+      // Not now(): resolving must not move the image in feeds. firstVisibleAt does that, once.
+      scannedAt: sql`COALESCE("scannedAt", "createdAt")`,
       metadata: sql`${JSON.stringify(metadata)}::jsonb`,
     })
     .where('id', '=', id)
-    .execute();
+    .where('ingestion', '=', 'Error')
+    .where((eb) =>
+      image.blockedFor === null
+        ? eb('blockedFor', 'is', null)
+        : eb('blockedFor', '=', image.blockedFor)
+    )
+    .where((eb) =>
+      image.needsReview === null
+        ? eb('needsReview', 'is', null)
+        : eb('needsReview', '=', image.needsReview)
+    )
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom('User')
+          .select('User.id')
+          .whereRef('User.id', '=', 'Image.userId')
+          .where('User.bannedAt', 'is', null)
+          .where('User.deletedAt', 'is', null)
+      )
+    )
+    .where(notWithheldTarget(csamReview))
+    .executeTakeFirst();
+  if (Number(result?.numUpdatedRows ?? 0) === 0) {
+    await assertNotWithheld([id], csamReview);
+    throw new Error('This image changed since the queue loaded; reload the queue.');
+  }
+  if (image.blockedFor !== null) await dropBlockedImageDeleteQueue(id);
+  await invalidateThumbnails(id, [image.parentId]);
+  await bustProfilePictures({ imageIds: [id] });
 
   // Cast to int[] — Postgres infers a bare `ARRAY[$1]` param array as text[], which won't match the
   // function's int[] signature.
@@ -355,10 +452,19 @@ export async function resolveIngestionError({
 
   void syncSearchIndex({ entityType: 'image', entityId: id, action: 'update' });
 
-  await recordModActivity({ userId, entityType: 'image', entityId: id, activity: 'setNsfwLevel' });
+  await recordModActivity({
+    userId,
+    entityType: 'image',
+    entityId: id,
+    activity: 'setNsfwLevel',
+    details: { from: image.nsfwLevel, to: nsfwLevel },
+  });
 
-  await Promise.all([
-    bustCachedObject(REDIS_KEYS.CACHES.IMAGE_METADATA, id),
-    bustCachedObject(REDIS_KEYS.CACHES.TAG_IDS_FOR_IMAGES, id),
-  ]);
+  await bustAfterWrite('ingestion-error-cache-bust', () =>
+    Promise.all([
+      bustCachedObject(REDIS_KEYS.CACHES.IMAGE_METADATA, id),
+      bustCachedObject(REDIS_KEYS.CACHES.TAG_IDS_FOR_IMAGES, id),
+    ])
+  );
+  if (image.postId != null) await queueDocumentsForImageMinorChanges({ levelImageIds: [id] });
 }

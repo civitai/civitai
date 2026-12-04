@@ -180,3 +180,16 @@ describe('a parameter an endpoint declares but does not want recorded', () => {
     });
   });
 });
+
+describe('the image hold endpoint', () => {
+  // The moderator app's Scan Labels hold sweep calls it as a service actor, so the audit row is the
+  // only record of which moderator's vote asked for the hold.
+  it('records the Scan Labels voter id', async () => {
+    const { default: holdHandler } = await import('~/server/api-routes/mod/image/report-csam');
+    await call({ imageIds: [3], scanLabelVoterId: 11 }, holdHandler as unknown as typeof handler);
+
+    expect(mockAudit).toHaveBeenCalledTimes(1);
+    expect(mockAudit.mock.calls[0][0].action).toBe('image.reportCsam');
+    expect(mockAudit.mock.calls[0][0].payload).toEqual({ imageIds: [3], scanLabelVoterId: 11 });
+  });
+});

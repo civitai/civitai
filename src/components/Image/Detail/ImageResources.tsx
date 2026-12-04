@@ -12,9 +12,11 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import { useSessionStorage } from '@mantine/hooks';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { IconDownload, IconMessageCircle2, IconX } from '@tabler/icons-react';
+import { ModeratorLookupIcon } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
+import { moderatorModelVersionLookupPath } from '~/shared/constants/moderator-app';
 import { cloneElement, useMemo, useState } from 'react';
 
 import { IconBadge } from '~/components/IconBadge/IconBadge';
@@ -92,10 +94,9 @@ export function ImageResources({ imageId }: { imageId: number }) {
   const { mutate, isPending: removingResource } = trpc.image.removeResource.useMutation();
   const handleRemoveResource = (modelVersionId: number) => {
     setSelectedResource(modelVersionId);
-    openConfirmModal({
-      centered: true,
+    openConfirm({
       title: 'Remove Resource',
-      children:
+      message:
         'Are you sure you want to remove this resource from this image? This action is destructive and cannot be reverted.',
       labels: { confirm: 'Yes, remove it', cancel: 'Cancel' },
       confirmProps: { color: 'red' },
@@ -180,6 +181,12 @@ export function ImageResources({ imageId }: { imageId: number }) {
                             )}
                           </CopyButton>
                         )} */}
+                        {currentUser?.isModerator && !!resource.modelVersionId && (
+                          <ModeratorLookupIcon
+                            path={moderatorModelVersionLookupPath(resource.modelVersionId)}
+                            label="Lookup version"
+                          />
+                        )}
                         {currentUser?.isModerator && (
                           <LegacyActionIcon
                             size="xs"

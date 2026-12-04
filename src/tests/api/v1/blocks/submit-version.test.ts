@@ -1,4 +1,9 @@
+import {
+  AppDeveloperTermsNotAcceptedError,
+  appDeveloperTermsRefusalMessage,
+} from '~/shared/constants/app-developer-terms.constants';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 // Minimal NextApiRequest/Response stand-in (avoids node-mocks-http), mirroring
 // the moderator-endpoint test harness.
@@ -47,6 +52,7 @@ const {
   mockIsAppBlocksEnabled,
   mockIsAppBlocksAuthorEnabled,
   mockSubmitVersion,
+  mockIsFlipt,
   mockRedis,
   mockMultiIncr,
   mockWithSysReadDeadline,
@@ -58,19 +64,30 @@ const {
   // withSysReadDeadline must reject it within the deadline → fail closed (503).
   const mockMultiIncr = {
     value: 1,
+    // When set, the count for the counter key the MULTI touched (per-subject buckets).
+    valueForKey: null as ((key: string) => number) | null,
     malformedExec: null as unknown[] | null | false,
     hangExec: false,
   };
-  const multiFactory = () => ({
-    set: vi.fn().mockReturnThis(),
-    incr: vi.fn().mockReturnThis(),
-    exec: vi.fn().mockImplementation(async () => {
-      if (mockMultiIncr.hangExec) return new Promise(() => {}); // never settles
-      return mockMultiIncr.malformedExec !== false
-        ? mockMultiIncr.malformedExec
-        : ['OK', mockMultiIncr.value];
-    }),
-  });
+  const multiFactory = () => {
+    let key = '';
+    const chain = {
+      set: vi.fn((k: string) => {
+        key = k;
+        return chain;
+      }),
+      incr: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockImplementation(async () => {
+        if (mockMultiIncr.hangExec) return new Promise(() => {}); // never settles
+        if (mockMultiIncr.malformedExec !== false) return mockMultiIncr.malformedExec;
+        return [
+          'OK',
+          mockMultiIncr.valueForKey ? mockMultiIncr.valueForKey(key) : mockMultiIncr.value,
+        ];
+      }),
+    };
+    return chain;
+  };
   // Faithful stand-in for the real withSysReadDeadline (sys-read-deadline.ts): race
   // the wrapped promise against a rejecting timer; `<= 0` disables (no-op). A tiny
   // default ms keeps the never-settles tests fast without fake timers.
@@ -90,6 +107,7 @@ const {
     mockIsAppBlocksEnabled: vi.fn(),
     mockIsAppBlocksAuthorEnabled: vi.fn(),
     mockSubmitVersion: vi.fn(),
+    mockIsFlipt: vi.fn(),
     mockRedis: { multi: vi.fn(multiFactory), ttl: vi.fn().mockResolvedValue(60) },
     mockMultiIncr,
     mockWithSysReadDeadline,
@@ -122,10 +140,27 @@ vi.mock('~/env/server', () => ({
 vi.mock('~/server/services/blocks/publish-request.service', () => ({
   submitVersion: mockSubmitVersion,
 }));
+// The GitHub Actions OIDC verifier module is loaded by the route only when a token is sent; its
+// flag read and segment context are the two seams it needs here.
+const { mockFliptVariant } = vi.hoisted(() => ({
+  mockFliptVariant: vi.fn(),
+}));
+vi.mock('~/server/flipt/client', () => ({
+  FLIPT_FEATURE_FLAGS: {
+    APP_BLOCKS_OIDC_VERIFIED_SUBMIT: 'app-blocks-oidc-verified-submit',
+    BEARER_SCOPE_TIGHTEN: 'bearer-scope-tighten',
+  },
+  isFlipt: mockIsFlipt,
+  getFliptVariant: mockFliptVariant,
+}));
+vi.mock('~/server/services/feature-flags.service', () => ({
+  buildFliptContext: () => ({}),
+}));
 // The schema module is real (we want its actual validation), but it pulls only
 // zod — safe to load.
 
 import handler from '~/pages/api/v1/blocks/submit-version';
+import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // Personal-access (user-type) key: `getSessionFromBearerToken` sets
@@ -174,6 +209,7 @@ const goodBody = { bundleBase64: Buffer.from('zipbytes').toString('base64') };
 beforeEach(() => {
   vi.clearAllMocks();
   mockMultiIncr.value = 1;
+  mockMultiIncr.valueForKey = null;
   mockMultiIncr.malformedExec = false;
   mockMultiIncr.hangExec = false;
   sysDeadline.ms = 50;
@@ -242,6 +278,8 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(200);
     expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
+    // Not a moderator: the service's owner gate applies to them.
+    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
   });
 
   it('403 when the resolved user is banned even if isModerator', async () => {
@@ -333,6 +371,54 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(429);
     expect(res._getHeaders()['Retry-After']).toBeDefined();
+    // The fields this route always sent, plus the house envelope and the product meta: the
+    // window's count (this refused submit included) against its 10 a minute.
+    expect(res._getJSONData()).toEqual({
+      retryAfterSeconds: 60,
+      limit: 10,
+      windowSeconds: 60,
+      error: 'Rate limit exceeded',
+      message: 'Rate limit exceeded',
+      code: 'TOO_MANY_REQUESTS',
+      rateLimit: {
+        retryAfterSeconds: 60,
+        retryAt: expect.any(String),
+        id: 'apps.version-submits',
+        kind: 'product',
+        limit: 10,
+        used: 11,
+        remaining: 0,
+        windowSeconds: 60,
+        resetAt: expect.any(String),
+      },
+    });
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('F2: 429 when the per-USER limit is spent, even on a fresh key (no widening by minting keys)', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    // The user's bucket is over the limit; this API key's own bucket is fresh.
+    mockMultiIncr.valueForKey = (key) =>
+      key === `system:blocks:submit-rate-limit:user:${MOD_SESSION.user.id}` ? 11 : 1;
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(429);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('F2: the per-KEY limit still applies alongside the per-user one', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockMultiIncr.valueForKey = (key) =>
+      key === `system:blocks:submit-rate-limit:key:${MOD_SESSION.apiKeyId}` ? 11 : 1;
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(429);
     expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 
@@ -417,6 +503,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
     const callArg = mockSubmitVersion.mock.calls[0][0];
     expect(callArg.submittedByUserId).toBe(7);
+    expect(callArg.submitterIsModerator).toBe(true);
     expect(Buffer.isBuffer(callArg.bundleBuffer)).toBe(true);
     // Stable CLI response contract.
     expect(res._getJSONData()).toEqual({
@@ -424,7 +511,109 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
       slug: 'my-block',
       version: '1.2.3',
       status: 'pending',
+      listing: null,
+      storageMigrationWarnings: [],
+      advisories: [],
     });
+  });
+
+  it('🔴 the CLI contract carries the listing readiness, so `civitai app submit` can say what approval waits on', async () => {
+    const listing = {
+      approvalBlocked: true,
+      missing: ['icon', 'cover'],
+      nextStep:
+        "Add an icon and a cover on your listing's Media tab before a moderator can approve it.",
+      problems: [
+        {
+          code: 'missing-icon',
+          label: 'Missing icon (required before publishing)',
+          severity: 'blocking',
+        },
+        {
+          code: 'no-screenshots',
+          label: 'No screenshots (recommended, optional)',
+          severity: 'advisory',
+        },
+      ],
+    };
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockResolvedValueOnce({
+      publishRequestId: 'pubreq_abc',
+      slug: 'my-block',
+      version: '1.2.3',
+      bundleSha256: 'deadbeef',
+      fileSummary: {},
+      manifestDiffSummary: {},
+      listing,
+    });
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(res._getJSONData()).toEqual({
+      publishRequestId: 'pubreq_abc',
+      slug: 'my-block',
+      version: '1.2.3',
+      status: 'pending',
+      listing,
+      storageMigrationWarnings: [],
+      advisories: [],
+    });
+  });
+
+  it('the CLI contract carries the submit’s advisories (warn, never block): `civitai app submit` prints advisories[].message', async () => {
+    const advisories = [
+      {
+        code: 'default-theme',
+        message:
+          "This app uses Civitai's default theme. A distinct accent helps it stand out in the store: https://developer.civitai.com/apps/guide/theming#give-your-app-its-own-look",
+        docsUrl: 'https://developer.civitai.com/apps/guide/theming#give-your-app-its-own-look',
+      },
+    ];
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockResolvedValueOnce({
+      publishRequestId: 'pubreq_abc',
+      slug: 'my-block',
+      version: '1.2.3',
+      bundleSha256: 'deadbeef',
+      fileSummary: {},
+      manifestDiffSummary: {},
+      listing: null,
+      advisories,
+    });
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(res._getJSONData()).toEqual({
+      publishRequestId: 'pubreq_abc',
+      slug: 'my-block',
+      version: '1.2.3',
+      status: 'pending',
+      listing: null,
+      storageMigrationWarnings: [],
+      advisories,
+    });
+  });
+
+  it('403s an App Developer Terms refusal, with the terms URL and where to accept on the web', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(
+      new AppDeveloperTermsNotAcceptedError(appDeveloperTermsRefusalMessage('https://civitai.com'))
+    );
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    const { message } = res._getJSONData() as { message: string };
+    expect(message).toContain('https://civitai.com/content/app-developer-terms');
+    expect(message).toContain('https://civitai.com/apps/submit');
   });
 
   it('surfaces a service-thrown error as 400', async () => {
@@ -437,6 +626,113 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(400);
     expect((res._getJSONData() as { message: string }).message).toContain('50 MiB');
+  });
+
+  it('a deep manifest-validation refusal returns 400 with every validator error', async () => {
+    const { ManifestValidationRefusal } = await import(
+      '~/server/services/blocks/manifest-submit-validation'
+    );
+    const errors = ['iframe.sandbox must be a non-empty string', 'contentRating must be one of g'];
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(new ManifestValidationRefusal(errors));
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect((res._getJSONData() as { manifestErrors: string[] }).manifestErrors).toEqual(errors);
+  });
+
+  it('🔴 a permission-hook refusal also returns the structured storageHookErrors', async () => {
+    const { StorageHookRefusal } = await import('~/server/services/apps/storage-hooks');
+    const problems = [
+      {
+        collection: 'cards',
+        kind: 'write' as const,
+        file: 'hooks/cards.js',
+        reason: 'sha_mismatch' as const,
+        expected: 'a'.repeat(64),
+        actual: 'b'.repeat(64),
+      },
+    ];
+    const refusal = new StorageHookRefusal(problems);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({ message: refusal.message, storageHookErrors: problems });
+  });
+
+  it('🔴 a stored-manifest extension refusal returns the structured storageExtendsErrors', async () => {
+    const { StorageExtendsRefusal } = await import('~/server/services/apps/storage-extends');
+    const problems = [{ collection: 'notes', reason: 'extends_not_exportable' as const }];
+    const refusal = new StorageExtendsRefusal(problems, ['notes is not exportable']);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({
+      message: 'storage extends: notes is not exportable',
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_exportable' }],
+    });
+  });
+
+  it('🔴 an extension the manifest validator refused returns storageExtendsErrors beside manifestErrors', async () => {
+    const { ManifestValidationRefusal } = await import(
+      '~/server/services/blocks/manifest-submit-validation'
+    );
+    const refusal = new ManifestValidationRefusal(
+      ['storage.collections.notes.extends is not available yet'],
+      [{ collection: 'notes', reason: 'extends_not_available' }]
+    );
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({
+      message: 'Invalid manifest: storage.collections.notes.extends is not available yet',
+      manifestErrors: ['storage.collections.notes.extends is not available yet'],
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_available' }],
+    });
+  });
+
+  it('🔴 a module-graph refusal returns 400 with the structured moduleGraphErrors', async () => {
+    const { ModuleGraphRefusal } = await import('~/server/services/blocks/bundle-module-graph');
+    const problems = [
+      {
+        kind: 'non-js-extension' as const,
+        importer: 'main.js',
+        specifier: './x.ts',
+        resolved: 'x.ts',
+      },
+    ];
+    const refusal = new ModuleGraphRefusal(problems);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({
+      message:
+        'This bundle\'s JavaScript would not load in the browser: main.js imports "./x.ts" (x.ts), but the app server sends only .js and .mjs files as JavaScript, so the browser will not run it. Ship browser-ready .js or .mjs files, or have the platform build them: add a package.json with a build script, a committed lockfile, and output in dist/, build/ or the manifest\'s outputDir (the platform builds every bundle that has a package.json).',
+      moduleGraphErrors: problems,
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -459,6 +755,20 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     const callArg = mockSubmitVersion.mock.calls[0][0];
     expect(callArg.sourceCommit).toBe('4f3a9c2e17b06d85fa1c39e470b28d6ac519e0f3');
     expect(callArg.sourceDirty).toBe(true);
+  });
+
+  it('passes sdkFloorOverride through to the service verbatim', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const sdkFloorOverride = [{ package: '@civitai/sdk', installed: '0.29.4', minimum: '0.40.1' }];
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, sdkFloorOverride },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].sdkFloorOverride).toEqual([
+      { package: '@civitai/sdk', installed: '0.29.4', minimum: '0.40.1' },
+    ]);
   });
 
   it('passes sourceDirty:false through as FALSE, not as absent', async () => {
@@ -542,5 +852,209 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(400);
     expect(res._getJSONData()).toEqual({ message: 'Invalid bundle payload' });
+  });
+
+  // ---------------------------------------------------------------------------
+  // GitHub Actions OIDC token (flag app-blocks-oidc-verified-submit)
+  // ---------------------------------------------------------------------------
+  const OIDC_TOKEN = 'eyJhbGciOiJSUzI1NiJ9.eyJyZXBvIjoicm91dGUtdGVzdCJ9.c2lnLXJvdXRlLTkwMTI';
+
+  it('flag OFF: a sent token is dropped at the route, so the service verifies and writes nothing', async () => {
+    mockIsFlipt.mockResolvedValue(false);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockIsFlipt.mock.calls[0][0]).toBe('app-blocks-oidc-verified-submit');
+    expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
+    expect(mockSubmitVersion.mock.calls[0][0].githubOidcToken).toBeUndefined();
+    expect(res._getJSONData()).not.toHaveProperty('actionsRunSourceRecorded');
+  });
+
+  it('flag ON: the token reaches the service, and its recorded answer reaches the client', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockSubmitVersion.mockResolvedValueOnce({
+      publishRequestId: 'pubreq_oidc',
+      slug: 'my-block',
+      version: '1.2.3',
+      actionsRunSourceRecorded: true,
+    });
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].githubOidcToken).toBe(OIDC_TOKEN);
+    expect(res._getJSONData()).toMatchObject({ actionsRunSourceRecorded: true });
+  });
+
+  it('a token refusal answers with its own status, code and reason, never the token', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockSubmitVersion.mockRejectedValueOnce(
+      new GithubActionsOidcRefusal('repository-mismatch', 'expected acme/route-app', 409)
+    );
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(409);
+    expect(res._getJSONData()).toEqual({
+      message: 'GitHub Actions OIDC token rejected: expected acme/route-app',
+      code: 'github_oidc_token_rejected',
+      reason: 'repository-mismatch',
+    });
+    expect(JSON.stringify(res._getJSONData())).not.toContain(OIDC_TOKEN);
+  });
+});
+
+describe('/api/v1/blocks/submit-version under bearer-scope-tighten', () => {
+  beforeEach(() => {
+    mockFliptVariant.mockReset();
+  });
+
+  // A personal key narrower than Full.
+  const NARROW_KEY_SESSION = {
+    ...MOD_SESSION,
+    apiKeyType: 'User',
+    tokenScope: TokenScope.UserRead | TokenScope.ModelsRead,
+  };
+  const FULL_KEY_SESSION = { ...MOD_SESSION, apiKeyType: 'User' };
+
+  it('enforce: 403s a narrow personal key before any other work', async () => {
+    mockFliptVariant.mockResolvedValue('enforce');
+    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toContain('Full Access');
+    expect(mockIsAppBlocksEnabled).not.toHaveBeenCalled();
+    expect(mockFliptVariant).toHaveBeenCalledWith('bearer-scope-tighten');
+  });
+
+  it('log: lets a narrow personal key through and logs it', async () => {
+    mockFliptVariant.mockResolvedValue('log');
+    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion).toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'bearer-scope-refused',
+        payload: expect.objectContaining({
+          mode: 'log',
+          route: '/api/v1/blocks/submit-version',
+          credentialKind: 'apiKey',
+          apiKeyId: NARROW_KEY_SESSION.apiKeyId,
+        }),
+      })
+    );
+  });
+
+  it('off (any unknown variant): lets a narrow personal key through without logging', async () => {
+    mockFliptVariant.mockResolvedValue('bogus');
+    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'bearer-scope-refused' })
+    );
+  });
+
+  it('off when the flag read fails', async () => {
+    mockFliptVariant.mockRejectedValue(new Error('flipt down'));
+    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+  });
+
+  it('enforce: a Full Access personal key passes without reading the flag', async () => {
+    mockFliptVariant.mockResolvedValue('enforce');
+    mockGetSession.mockResolvedValueOnce(FULL_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockFliptVariant).not.toHaveBeenCalled();
+  });
+
+  it('enforce: an OAuth token carrying AppBlocksSubmit passes', async () => {
+    mockFliptVariant.mockResolvedValue('enforce');
+    mockGetSession.mockResolvedValueOnce(OAUTH_MOD_SCOPED_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+  });
+});
+
+describe('POST /api/v1/blocks/submit-version — staff platform updates', () => {
+  beforeEach(() => {
+    // The bearer-scope-tighten block above leaves its variant set; this one runs with it off.
+    mockFliptVariant.mockReset();
+  });
+
+  it('🔴 a bundle missing an unshipped update answers 409 platform_update_missing with the updates', async () => {
+    const { PlatformUpdateMissingRefusal } = await import(
+      '~/server/services/blocks/platform-update-bundle-check'
+    );
+    const missing = [
+      {
+        id: 'apu_1',
+        reason: 'Fix the deprecated SDK call',
+        by: 'mod-jane',
+        paths: ['src/a.ts'],
+        commitSha: 'c'.repeat(40),
+        baseCommitSha: 'a'.repeat(40),
+      },
+    ];
+    const refusal = new PlatformUpdateMissingRefusal(missing);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({ headers: { authorization: 'Bearer key' }, body: goodBody });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(409);
+    expect(res._getJSONData()).toEqual({
+      message: refusal.message,
+      code: 'platform_update_missing',
+      // The owner reads the official sender, never the staff member's username.
+      details: { updates: [{ ...missing[0], by: 'CivitaiOfficial (App Assistant)' }] },
+    });
+  });
+
+  it('passes the CLI’s allowUnmergedPlatformUpdate through to the service', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: { ...goodBody, allowUnmergedPlatformUpdate: true },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].allowUnmergedPlatformUpdate).toBe(true);
   });
 });

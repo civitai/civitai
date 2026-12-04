@@ -6,7 +6,12 @@ import type {
 } from '~/server/games/daily-challenge/daily-challenge.utils';
 import { logToAxiom } from '~/server/logging/client';
 import { civitaiLLM } from '~/server/services/ai/civitai-llm';
-import { openrouter, AI_MODELS, type AIModel } from '~/server/services/ai/openrouter';
+import {
+  openrouter,
+  AI_MODELS,
+  type AIModel,
+  type OpenRouterProvider,
+} from '~/server/services/ai/openrouter';
 import type { SimpleMessage, TokenUsage } from '~/server/services/ai/openrouter';
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
 import {
@@ -24,9 +29,10 @@ import {
   type ReviewTemplateVariables,
 } from './template-engine';
 
-// Default model for the daily-challenge pipeline. Routed through OpenRouter.
+// Default model for every daily-challenge stage: Qwen 3.8 on the orchestrator, with GPT-6 Luna on
+// OpenRouter as the fallback when no model was asked for explicitly.
 //
-// One model drives every stage, chosen against the two failure modes this pipeline actually has:
+// MiMo had been the default since it was chosen against the two failure modes this pipeline has:
 //
 //   - REVIEW must handle NSFW entries without bailing. GPT-5 Nano silently returned "No content
 //     in response" on 1-4 of 24 explicit entries per run (R, X and XXX alike), which surfaces as
@@ -40,17 +46,43 @@ import {
 // MiMo is also cheaper on both token rates than GPT-4o Mini. It is slower per call (~29s vs ~13s
 // on an article), which is irrelevant for the once-per-challenge content stages.
 //
-// To experiment with a Civitai-hosted model (e.g. Qwen via the orchestrator),
-// pass the URN as `input.model` from the call site or the Playground; the
-// `pickClient` dispatcher routes `urn:air:*` to the civitai-llm client.
-const DEFAULT_CONTENT_MODEL: AIModel = AI_MODELS.MIMO;
-const DEFAULT_REVIEW_MODEL: AIModel = AI_MODELS.MIMO;
+// From 2026-10-23 OpenRouter's MiMo providers rejected every request carrying an image ("Supplied
+// image did not pass validation checks"), which is every stage but winners. The orchestrator also
+// rejects some images outright ("Input image may violate our terms and services"); the fallback
+// covers both. GPT-6 Luna over GPT-5 Nano because the fallback mostly sees explicit entries, where
+// Nano's empty responses (above) would fail the review again; over GPT-4o Mini
+// because it is cheaper on both token rates.
+const DEFAULT_MODEL: AIModel = 'civitai/qwen3.8';
+const FALLBACK_MODEL: AIModel = AI_MODELS.GPT_6_LUNA;
+export const DEFAULT_REVIEW_MODEL: AIModel = DEFAULT_MODEL;
+export const REVIEW_FALLBACK_MODEL: AIModel = FALLBACK_MODEL;
 
-// URN-prefixed models go through the orchestrator's OpenAI-compatible endpoint
-// (Civitai-hosted Qwen, etc.). Everything else (openai/*, anthropic/*, x-ai/*,
-// moonshotai/*, stepfun/*) stays on OpenRouter.
+/** An explicit model (the Playground) is the experiment itself, so only the default falls back. */
+async function withFallback<T>(
+  stage: string,
+  explicitModel: AIModel | undefined,
+  run: (model: AIModel) => Promise<T>
+): Promise<{ result: T; model: AIModel }> {
+  if (explicitModel) return { result: await run(explicitModel), model: explicitModel };
+  try {
+    return { result: await run(DEFAULT_MODEL), model: DEFAULT_MODEL };
+  } catch (error) {
+    logToAxiom({
+      type: `daily-challenge-${stage}-fallback`,
+      model: DEFAULT_MODEL,
+      fallbackModel: FALLBACK_MODEL,
+      error: (error as Error).message,
+    });
+    return { result: await run(FALLBACK_MODEL), model: FALLBACK_MODEL };
+  }
+}
+
+export function isCivitaiHostedModel(model: string) {
+  return model.startsWith('urn:air:') || model.startsWith('civitai/');
+}
+
 function pickClient(model: string) {
-  if (model.startsWith('urn:air:')) {
+  if (isCivitaiHostedModel(model)) {
     if (!civitaiLLM) throw new Error('Civitai LLM not connected');
     return civitaiLLM;
   }
@@ -58,30 +90,29 @@ function pickClient(model: string) {
   return openrouter;
 }
 
-// $/M-token rates for models used in the daily-challenge pipeline (verified 2026-07-13).
-// estimateBuzzCost returns 0 for any model absent here — notably the Civitai-hosted urn:air:*
-// models. The orchestrator does return `usage` for those; it is civitai-llm's
-// ChatCompletionResponse type that omits the field, so it never reaches this file.
+// $/M-token rates (verified 2026-07-13), used only when the call reported no cost of its own. With
+// no reported cost, estimateBuzzCost returns 0 for a model absent here — notably the Civitai-hosted
+// models, whose tokens are reported but have no rate.
 export const MODEL_BUZZ_RATES: Record<string, { input: number; output: number }> = {
-  [AI_MODELS.GPT_5_NANO]: { input: 0.05, output: 0.4 },
-  [AI_MODELS.GPT_4O_MINI]: { input: 0.15, output: 0.6 },
+  [AI_MODELS.GPT_6_LUNA]: { input: 0.1, output: 0.5 },
   [AI_MODELS.MIMO]: { input: 0.14, output: 0.28 },
   [AI_MODELS.GROK_4_3]: { input: 1.25, output: 2.5 },
   // Pairwise judging routes. Published OpenRouter rates, verified 2026-08-11. Neither model
   // exposes a separate pricing.image component — per-image cost is already inside the
   // prompt-token rate.
   //
-  // These UNDER-COUNT the permissive route by ~17%: luna bills reasoning tokens that never
-  // appear in the reported usage. Measured over 4,228 comparisons on challenge 424 — $2.77
-  // actually billed against the $2.36 these rates predict from the reported counts. qwen-flash
-  // reconciles to 0.9% over the same run. Treat recorded spend on the permissive route as a
-  // floor, never as the number to size a budget guard against. Fix in #3815.
+  // luna bills reasoning tokens that never appear in the reported usage, so these rates
+  // under-count it; the vendor-reported costUsd has no such gap.
   [AI_MODELS.QWEN_FLASH]: { input: 0.03, output: 0.13 },
   [AI_MODELS.GPT_5_6_LUNA]: { input: 0.1, output: 0.6 },
 };
 
-/** Pure: token usage -> Buzz (1 Buzz = $0.001), priced via MODEL_BUZZ_RATES. 0 for unrated models. */
+/**
+ * Pure: usage -> Buzz (1 Buzz = $0.001). The vendor-reported `costUsd` when present, else priced
+ * via MODEL_BUZZ_RATES; 0 for an unrated model with no reported cost.
+ */
 export function estimateBuzzCost(model: string, usage: TokenUsage): number {
+  if (usage.costUsd !== undefined) return usage.costUsd * 1000;
   const rates = MODEL_BUZZ_RATES[model];
   if (!rates) return 0;
   const usd =
@@ -90,25 +121,19 @@ export function estimateBuzzCost(model: string, usage: TokenUsage): number {
   return usd * 1000;
 }
 
-/**
- * Route a JSON completion to the model's client and normalize the usage shape. Civitai-hosted
- * models (urn:air:*) do report usage; civitai-llm discards it, so the zeros below are this
- * repo's doing rather than the orchestrator's. Harmless only because estimateBuzzCost returns 0
- * for those models anyway (no MODEL_BUZZ_RATES entry) — giving them a rate without first
- * plumbing usage through would silently price every call at zero.
- */
+/** Route a JSON completion to the model's client and normalize the usage shape. */
 export async function getCompletionWithUsage<T>(
   model: AIModel,
   messages: SimpleMessage[],
-  retries: number
-): Promise<{ content: T; usage: TokenUsage }> {
-  if (model.startsWith('urn:air:')) {
+  retries: number,
+  provider?: OpenRouterProvider
+): Promise<{ content: T; usage: TokenUsage; generationId?: string }> {
+  if (isCivitaiHostedModel(model)) {
     if (!civitaiLLM) throw new Error('Civitai LLM not connected');
-    const content = await civitaiLLM.getJsonCompletion<T>({ retries, model, messages });
-    return { content, usage: { promptTokens: 0, completionTokens: 0 } };
+    return civitaiLLM.getJsonCompletionWithUsage<T>({ retries, model, messages });
   }
   if (!openrouter) throw new Error('OpenRouter not connected');
-  return openrouter.getJsonCompletionWithUsage<T>({ retries, model, messages });
+  return openrouter.getJsonCompletionWithUsage<T>({ retries, model, messages, provider });
 }
 
 type GenerateCollectionDetailsInput = {
@@ -129,36 +154,37 @@ type CollectionDetails = {
   description: string;
 };
 export async function generateCollectionDetails(input: GenerateCollectionDetailsInput) {
-  const model = input.model ?? DEFAULT_CONTENT_MODEL;
-  const results = await pickClient(model).getJsonCompletion<CollectionDetails>({
-    retries: 3,
-    model,
-    messages: [
-      prepareSystemMessage(
-        input.config,
-        'collection',
-        `{
+  const { result: results } = await withFallback('collection', input.model, (model) =>
+    pickClient(model).getJsonCompletion<CollectionDetails>({
+      retries: 3,
+      model,
+      messages: [
+        prepareSystemMessage(
+          input.config,
+          'collection',
+          `{
           "name": "title of the collection",
           "description": "short single sentence description of the collection"
         }`
-      ),
-      {
-        role: 'user' as const,
-        content: [
-          {
-            type: 'text' as const,
-            text: `Resource title: ${input.resource.title}\nCreator: ${input.resource.creator}`,
-          },
-          {
-            type: 'image_url' as const,
-            image_url: {
-              url: input.image.url,
+        ),
+        {
+          role: 'user' as const,
+          content: [
+            {
+              type: 'text' as const,
+              text: `Resource title: ${input.resource.title}\nCreator: ${input.resource.creator}`,
             },
-          },
-        ],
-      },
-    ],
-  });
+            {
+              type: 'image_url' as const,
+              image_url: {
+                url: input.image.url,
+              },
+            },
+          ],
+        },
+      ],
+    })
+  );
 
   return results;
 }
@@ -171,6 +197,8 @@ type GenerateArticleInput = {
   };
   /** The featured resource's concrete subject (generateResourceConcept). Anchors theme drift. */
   resourceConcept?: string;
+  /** A scheduled day's occasion and the rubric it is judged on (daily-schedule.ts). */
+  occasion?: DailyOccasion;
   image: {
     id: number;
     url: string;
@@ -190,9 +218,17 @@ type GeneratedArticle = {
   theme: string;
   themeElements: string[];
 };
+export type DailyOccasion = {
+  name: string;
+  brief: string;
+  /** Labels of the non-theme categories the day is judged on, e.g. ["Wordplay", "Wittiness"]. */
+  judgedOn: string[];
+};
+
 export async function generateArticle({
   resource,
   resourceConcept,
+  occasion,
   image,
   config,
   model,
@@ -200,17 +236,22 @@ export async function generateArticle({
   const conceptLine = resourceConcept?.trim()
     ? `\nWhat this resource depicts: ${resourceConcept.trim()}`
     : '';
-  const userText = `${ARTICLE_FIELDS_PREAMBLE}\n\nResource title: ${resource.title}${conceptLine}\nResource link: https://civitai.com/models/${resource.modelId}\nCreator: ${resource.creator}\nCreator link: https://civitai.com/user/${resource.creator}`;
+  const occasionLine = occasion
+    ? `\nToday's occasion: ${occasion.name}. ${
+        occasion.brief
+      }\nBesides the theme, entries are judged on: ${occasion.judgedOn.join(', ')}.`
+    : '';
+  const userText = `${ARTICLE_FIELDS_PREAMBLE}\n\nResource title: ${resource.title}${conceptLine}${occasionLine}\nResource link: https://civitai.com/models/${resource.modelId}\nCreator: ${resource.creator}\nCreator link: https://civitai.com/user/${resource.creator}`;
 
-  const selectedModel = model ?? DEFAULT_CONTENT_MODEL;
-  const result = await pickClient(selectedModel).getJsonCompletion<GeneratedArticle>({
-    retries: 3,
-    model: selectedModel,
-    messages: [
-      prepareSystemMessage(
-        config,
-        'content',
-        `{
+  const { result } = await withFallback('article', model, (selectedModel) =>
+    pickClient(selectedModel).getJsonCompletion<GeneratedArticle>({
+      retries: 3,
+      model: selectedModel,
+      messages: [
+        prepareSystemMessage(
+          config,
+          'content',
+          `{
           "title": "title of the challenge/article",
           "invitation": "a single sentence invitation to participate in the challenge displayed in the on-site generator",
           "body": "the content of the article in markdown",
@@ -224,25 +265,27 @@ export async function generateArticle({
         - The list as a whole must describe what the featured resource CONTRIBUTES — its material, style, technique, or subject class — not the subject of the one example image you were shown. If the resource turns things into a material, the elements are that material's look, and they must hold for whatever subject an entrant picks.
         - Do NOT swap the subject for an adjacent category. A Moroccan tagine resource is not a desserts theme; a scrimshaw resource is not a musical-instruments theme. If you cannot connect an idea to what the resource depicts, drop the idea, not the resource.
         - Generic mood words ("whimsical", "playful", "vibrant", "magical") are not subject matter. At most one element may be a mood; the rest must be things visible in an image.
-        - Add your creative angle ON TOP of the resource's subject, never in place of it.`
-      ),
-      {
-        role: 'user' as const,
-        content: [
-          {
-            type: 'text' as const,
-            text: userText,
-          },
-          {
-            type: 'image_url' as const,
-            image_url: {
-              url: image.url,
+        - Add your creative angle ON TOP of the resource's subject, never in place of it.
+        - When an occasion is given, it IS the creative angle: the theme puts the resource's subject into that occasion, and at most two themeElements may come from the occasion. Write the article so entrants know what the day is judged on; a day judged on wordplay needs a theme with room for a pun the image itself can show.`
+        ),
+        {
+          role: 'user' as const,
+          content: [
+            {
+              type: 'text' as const,
+              text: userText,
             },
-          },
-        ],
-      },
-    ],
-  });
+            {
+              type: 'image_url' as const,
+              image_url: {
+                url: image.url,
+              },
+            },
+          ],
+        },
+      ],
+    })
+  );
 
   const markdownContent = stripLeadingWhitespace(`
     ${result.body}
@@ -280,39 +323,40 @@ type GenerateThemeElementsInput = {
 };
 export async function generateThemeElements(input: GenerateThemeElementsInput): Promise<string[]> {
   try {
-    const model = input.model ?? DEFAULT_CONTENT_MODEL;
-    const result = await pickClient(model).getJsonCompletion<{ themeElements: string[] }>({
-      retries: 3,
-      model,
-      messages: [
-        {
-          role: 'system',
-          content: [
-            {
-              type: 'text',
-              text: `${
-                input.config.prompts.systemMessage
-              }\n\nGenerate 5-8 keywords of 1-3 words each, naming one visible thing apiece, expected in images matching a given theme. A judge scores by counting how many are visibly present, so never return a sentence or a clause. Keep them broad enough to allow creative interpretation.${
-                input.resourceConcept?.trim()
-                  ? '\n\nEntries must use the featured resource, and these keywords are the only thing they are scored against. So they MUST name what the featured resource contributes - its material, style, technique or subject class - never an adjacent category and never the subject of one example image. Generic mood words are not subject matter.'
-                  : ''
-              }\n\nReply with json\n\n{"themeElements": ["keyword1", "keyword2", ...]}`,
-            },
-          ],
-        },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${
-                input.theme
-              }${formatResourceConceptLine(input.resourceConcept)}`,
-            },
-          ],
-        },
-      ],
-    });
+    const { result } = await withFallback('theme-elements', input.model, (model) =>
+      pickClient(model).getJsonCompletion<{ themeElements: string[] }>({
+        retries: 3,
+        model,
+        messages: [
+          {
+            role: 'system',
+            content: [
+              {
+                type: 'text',
+                text: `${
+                  input.config.prompts.systemMessage
+                }\n\nGenerate 5-8 keywords of 1-3 words each, naming one visible thing apiece, expected in images matching a given theme. A judge scores by counting how many are visibly present, so never return a sentence or a clause. Keep them broad enough to allow creative interpretation.${
+                  input.resourceConcept?.trim()
+                    ? '\n\nEntries must use the featured resource, and these keywords are the only thing they are scored against. So they MUST name what the featured resource contributes - its material, style, technique or subject class - never an adjacent category and never the subject of one example image. Generic mood words are not subject matter.'
+                    : ''
+                }\n\nReply with json\n\n{"themeElements": ["keyword1", "keyword2", ...]}`,
+              },
+            ],
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${
+                  input.theme
+                }${formatResourceConceptLine(input.resourceConcept)}`,
+              },
+            ],
+          },
+        ],
+      })
+    );
 
     return result.themeElements ?? [];
   } catch (e) {
@@ -338,12 +382,16 @@ type GenerateReviewInput = {
   imageUrl: string;
   config: JudgingConfig;
   model?: AIModel;
+  /** OpenRouter routing for `model`; ignored for Civitai-hosted models. */
+  provider?: OpenRouterProvider;
   // Creator/mod-defined judging categories. When present the review JSON schema is built from
   // these instead of the fixed theme/wittiness/humor/aesthetic set, and `key` selects each
   // category's rich scoring rubric for `{{SCORING_RUBRICS}}` injection (resolveRubricBlock).
   categories?: { key: string; name: string; criteria: string }[];
   // Selects NSFW rubric variants (ChallengeCategory.rubricNsfw, falling back to the SFW rubric).
   nsfw?: boolean;
+  /** Why recent winners won (recent-winners.ts). Present only where the page says repeats score lower. */
+  recentWinnerIdeas?: string[];
 };
 type GeneratedReview = {
   score: Score;
@@ -394,7 +442,7 @@ ${scoreLines}
 
 export async function generateReview(
   input: GenerateReviewInput
-): Promise<GeneratedReview & { usage: TokenUsage; model: AIModel }> {
+): Promise<GeneratedReview & { usage: TokenUsage; model: AIModel; generationId?: string }> {
   // Resolve the rubric block up front (it needs the DB-backed category library): the REAL
   // categories when present, else the canonical defaults so a migrated prompt with no categories
   // still gets the default blocks instead of a literal {{SCORING_RUBRICS}}. injectRubrics is a
@@ -417,11 +465,11 @@ export async function generateReview(
   }
 
   const model = input.model ?? DEFAULT_REVIEW_MODEL;
-  const { content: result, usage } = await getCompletionWithUsage<GeneratedReview>(
-    model,
-    messages,
-    3
-  );
+  const {
+    content: result,
+    usage,
+    generationId,
+  } = await getCompletionWithUsage<GeneratedReview>(model, messages, 3, input.provider);
 
   return {
     score: result.score,
@@ -431,6 +479,7 @@ export async function generateReview(
     aestheticFlaws: result.aestheticFlaws,
     usage,
     model,
+    generationId,
   };
 }
 
@@ -514,7 +563,10 @@ export function buildFallbackMessages(
 ): SimpleMessage[] {
   const themeElementsLine = formatThemeElementsLine(input.themeElements);
   const conceptLine = formatResourceConceptLine(input.resourceConcept);
-  const userText = `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${input.theme}${themeElementsLine}${conceptLine}\nCreator: ${input.creator}`;
+  const winnersLine = input.recentWinnerIdeas?.length
+    ? `\nRecent winning ideas: ${JSON.stringify(input.recentWinnerIdeas)}`
+    : '';
+  const userText = `${UNTRUSTED_FIELDS_PREAMBLE}\n\nTheme: ${input.theme}${themeElementsLine}${conceptLine}\nCreator: ${input.creator}${winnersLine}`;
   // Response schema keys on the REAL categories: a null/empty-category challenge keeps the fixed
   // RESPONSE_SCHEMA (lowercase theme/wittiness/humor/aesthetic). The rubric block was resolved by
   // the caller (generateReview) — defaults included — so sentinel replacement never leaves a
@@ -522,9 +574,12 @@ export function buildFallbackMessages(
   const responseSchema = input.categories?.length
     ? buildCategoryReviewSchema(input.categories)
     : RESPONSE_SCHEMA;
-  const reviewText = appendResourceFidelityClause(
-    injectRubrics(input.config.prompts.review, rubricBlock),
-    input.resourceConcept
+  const reviewText = appendFreshnessClause(
+    appendResourceFidelityClause(
+      injectRubrics(input.config.prompts.review, rubricBlock),
+      input.resourceConcept
+    ),
+    input.recentWinnerIdeas
   );
 
   return [
@@ -609,23 +664,28 @@ export async function generateWinners(
         }
         IMPORTANT: Select exactly 3 different winners (1st, 2nd, 3rd place) using creatorId and creator values from the entries provided.`;
 
-  const model = input.model ?? DEFAULT_CONTENT_MODEL;
-  const { content: result, usage } = await getCompletionWithUsage<GeneratedWinners>(
+  const pick = (model: AIModel) =>
+    getCompletionWithUsage<GeneratedWinners>(
+      model,
+      [
+        prepareSystemMessage(input.config, 'winner', responseStructure),
+        {
+          role: 'user' as const,
+          content: [
+            {
+              type: 'text' as const,
+              text: userText,
+            },
+          ],
+        },
+      ],
+      3
+    );
+
+  const {
+    result: { content: result, usage },
     model,
-    [
-      prepareSystemMessage(input.config, 'winner', responseStructure),
-      {
-        role: 'user' as const,
-        content: [
-          {
-            type: 'text' as const,
-            text: userText,
-          },
-        ],
-      },
-    ],
-    3
-  );
+  } = await withFallback('winners', input.model, pick);
 
   // The decided list is the answer, not whatever the model echoed — it was not asked for `winners`
   // and may not have returned the key at all.
@@ -705,16 +765,18 @@ export async function generateResourceConcept(input: {
     .join('\n');
 
   try {
-    const model = input.model ?? DEFAULT_CONTENT_MODEL;
-    const { content } = await getCompletionWithUsage<{ concept?: string }>(
-      model,
-      [
-        {
-          role: 'system',
-          content: [
-            {
-              type: 'text',
-              text: `You identify what an image-generation resource CONTRIBUTES to an image, so a challenge built on it can be judged fairly.
+    const {
+      result: { content },
+    } = await withFallback('resource-concept', input.model, (model) =>
+      getCompletionWithUsage<{ concept?: string }>(
+        model,
+        [
+          {
+            role: 'system',
+            content: [
+              {
+                type: 'text',
+                text: `You identify what an image-generation resource CONTRIBUTES to an image, so a challenge built on it can be judged fairly.
 
 Given a resource's title, its creator's description, its trained words, and several example images it produced, reply with ONE sentence (at most 20 words) naming what the resource itself applies: its material, style, technique, setting, or class of subject.
 
@@ -728,21 +790,22 @@ RULES:
 Reply with json
 
 {"concept": "one sentence naming what the resource contributes"}`,
-            },
-          ],
-        },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: `${RESOURCE_FIELDS_PREAMBLE}\n\n${facts}` },
-            ...input.images.map((image) => ({
-              type: 'image_url' as const,
-              image_url: { url: image.url },
-            })),
-          ],
-        },
-      ],
-      3
+              },
+            ],
+          },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `${RESOURCE_FIELDS_PREAMBLE}\n\n${facts}` },
+              ...input.images.map((image) => ({
+                type: 'image_url' as const,
+                image_url: { url: image.url },
+              })),
+            ],
+          },
+        ],
+        3
+      )
     );
 
     // Truncated rather than rejected: the cap exists so an over-long return cannot crowd the real
@@ -780,6 +843,14 @@ const RESOURCE_FIDELITY_CLAUSE =
 export function appendResourceFidelityClause(reviewPrompt: string, resourceConcept?: string) {
   if (!resourceConcept?.trim()) return reviewPrompt;
   return `${reviewPrompt}\n\n${RESOURCE_FIDELITY_CLAUSE}`;
+}
+
+const FRESHNESS_CLAUSE =
+  'FRESHNESS: the entry fields list recent winning ideas. On Creativity and Wordplay only, score an entry lower when its central idea repeats one of them; a similar subject or style alone is not a repeat. Never lower any other category for it.';
+
+export function appendFreshnessClause(reviewPrompt: string, recentWinnerIdeas?: string[]) {
+  if (!recentWinnerIdeas?.length) return reviewPrompt;
+  return `${reviewPrompt}\n\n${FRESHNESS_CLAUSE}`;
 }
 
 function prepareSystemMessage(

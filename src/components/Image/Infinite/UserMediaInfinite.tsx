@@ -2,9 +2,13 @@ import type { SegmentedControlProps } from '@mantine/core';
 import { Box, Center, Chip, Group, Loader, SegmentedControl, Stack } from '@mantine/core';
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
-import React from 'react';
+import { useRouter } from 'next/router';
+import clsx from 'clsx';
+import React, { useState } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { SortFilter } from '~/components/Filters';
+import { resolveFeedSort } from '~/components/Filters/sort-availability';
+import { useSortAvailability } from '~/components/Filters/useSortAvailability';
 import { FeedContentToggle } from '~/components/FeedContentToggle/FeedContentToggle';
 import type { MediaFilterKey } from '~/components/Image/Filters/media-filter-keys';
 import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDropdown';
@@ -12,13 +16,22 @@ import type { ImageSections } from '~/components/Image/image.utils';
 import { useImageQueryParams } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
+import {
+  PROFILE_SONG_SIDE_PADDING,
+  profileSongColumnWidth,
+} from '~/components/Music/song-card.constants';
+import { songTextDimmed } from '~/components/Music/song-styles';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
+import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { constants } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
-import { postgresSlugify, titleCase } from '~/utils/string-helpers';
+import { isViewer } from '~/utils/is-viewer';
+import { titleCase } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
+import { jumpToEmptyMessage } from '~/shared/utils/jump-to-month';
 import classes from './UserMediaInfinite.module.css';
 
 const availableReactions = Object.keys(constants.availableReactions) as ReviewReactions[];
@@ -30,6 +43,8 @@ const availableReactions = Object.keys(constants.availableReactions) as ReviewRe
 // for the same reason.
 const PROFILE_EXCLUDED_FILTERS: MediaFilterKey[] = ['notPublished'];
 
+const MY_REACTIONS = 'My Reactions';
+
 export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType }) {
   const currentUser = useCurrentUser();
 
@@ -37,7 +52,7 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
     replace,
     query: {
       period = MetricTimeframe.AllTime,
-      sort = ImageSort.Newest,
+      sort: requestedSort = ImageSort.Newest,
       username = '',
       reactions,
       types = [type],
@@ -53,34 +68,69 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
       ...query
     },
   } = useImageQueryParams();
-
-  const { data: user, isLoading: userLoading } = trpc.userProfile.get.useQuery(
-    { username },
-    { enabled: username !== constants.system.user.username }
+  const availability = useSortAvailability();
+  // The same sort every other image feed runs on: one this viewer may not have is
+  // served as Most Reactions, and the menu label and the query both read it. The
+  // URL keeps what was asked for.
+  const sort = resolveFeedSort(
+    { type: type === MediaType.video ? 'videos' : 'images', value: requestedSort },
+    availability
   );
 
-  // currently not showing any content if the username is undefined
-  if (!username) return <NotFound />;
+  // By the name as stored, not the slugified `username` param: some older usernames hold
+  // characters the slug strips, and their slug names no account.
+  const profileUsername = (useRouter().query.username as string) ?? '';
+  const { data: user, isLoading: userLoading } = trpc.userProfile.get.useQuery(
+    { username: profileUsername },
+    { enabled: !!profileUsername && profileUsername !== constants.system.user.username }
+  );
 
-  const isSameUser =
-    !!currentUser && postgresSlugify(currentUser.username) === postgresSlugify(username);
+  const { data: overview } = trpc.userProfile.overview.useQuery(
+    { username: profileUsername },
+    { enabled: !!profileUsername && type === MediaType.audio }
+  );
+
+  const isAudio = type === MediaType.audio;
+  const [tabWidth, setTabWidth] = useState(0);
+  const tabRef = useResizeObserver<HTMLDivElement>((entry) => {
+    if (isAudio) setTabWidth(entry.contentRect.width);
+  });
+  // Before paint, so the first layout is not drawn at the minimum column width.
+  useIsomorphicLayoutEffect(() => {
+    if (isAudio) setTabWidth(tabRef.current?.clientWidth ?? 0);
+  }, [isAudio]);
+
+  // currently not showing any content if the username is undefined
+  if (!profileUsername) return <NotFound />;
+
+  const isSameUser = isViewer(currentUser, user?.id);
   const isModerator = currentUser?.isModerator ?? false;
   const section = isSameUser ? query.section ?? 'images' : 'images';
   const viewingReactions = section === 'reactions';
 
   const isVideo = type === 'video';
+  const jumpToEmpty = viewingReactions ? undefined : jumpToEmptyMessage(query.jumpTo, sort);
+  const columnWidth = isAudio
+    ? profileSongColumnWidth(tabWidth - 2 * PROFILE_SONG_SIDE_PADDING)
+    : constants.cardSizes.image;
 
   return (
-    <Box mt="md">
-      <MasonryProvider
-        columnWidth={constants.cardSizes.image}
-        maxColumnCount={7}
-        maxSingleColumnWidth={450}
-      >
-        <MasonryContainer p={0}>
+    <Box mt="md" ref={tabRef}>
+      <MasonryProvider columnWidth={columnWidth} maxColumnCount={7} maxSingleColumnWidth={450}>
+        <MasonryContainer
+          p={0}
+          {...(isAudio && { px: PROFILE_SONG_SIDE_PADDING })}
+          columnWidth={columnWidth}
+        >
           <Stack gap="xs">
             <Group gap={8} justify="space-between">
               <Group gap={8}>
+                {isAudio && overview && (
+                  // Pencil `nYcQM`.
+                  <span className={clsx('text-[13px]', songTextDimmed)}>
+                    {overview.audioCount} {overview.audioCount === 1 ? 'song' : 'songs'}
+                  </span>
+                )}
                 {isSameUser && (
                   <ContentToggle
                     size="xs"
@@ -171,6 +221,8 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
                   // feeds and model galleries, none of which have a toggle.
                   exclude={PROFILE_EXCLUDED_FILTERS}
                   isSameUser={isSameUser}
+                  // Reactions span other creators, and the jump is resolved within one.
+                  jumpToSort={viewingReactions ? undefined : sort}
                 />
               </Group>
             </Group>
@@ -183,6 +235,7 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
             ) : (
               <ImagesInfinite
                 filterType={isVideo ? 'videos' : 'images'}
+                landscapeSpan
                 // The store merge keeps any key these overrides don't mention, and
                 // every one of them ANDs against this tab's single user.
                 disableStoreFilters
@@ -198,6 +251,7 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
                   userId: viewingReactions ? undefined : user.id,
                   username: viewingReactions ? undefined : username,
                   notPublished: viewingReactions ? undefined : notPublished,
+                  jumpTo: viewingReactions ? undefined : query.jumpTo,
                   scheduled,
                   followed,
                   baseModels,
@@ -206,7 +260,18 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
                   requiringMeta,
                   // pending: true,
                 }}
-                showEmptyCta={isSameUser}
+                // Under a jump the feed is empty on one side of a month, not empty.
+                showEmptyCta={isSameUser && !jumpToEmpty}
+                emptyMessage={jumpToEmpty}
+                // Reactions span other creators; the header bar filters only the images tab.
+                searchable={!viewingReactions && !isVideo && !isAudio}
+                songListName={
+                  isAudio
+                    ? viewingReactions
+                      ? MY_REACTIONS
+                      : user.username ?? undefined
+                    : undefined
+                }
               />
             )}
           </Stack>
@@ -232,8 +297,11 @@ function ContentToggle({
       value={value}
       onChange={(v) => onChange(v as ImageSections)}
       data={[
-        { label: `My ${titleCase(type)}s`, value: 'images' }, // will need to fix for "Audios"
-        { label: 'My Reactions', value: 'reactions' },
+        {
+          label: type === MediaType.audio ? 'My Songs' : `My ${titleCase(type)}s`,
+          value: 'images',
+        },
+        { label: MY_REACTIONS, value: 'reactions' },
       ]}
       className="w-full sm:w-auto"
     />

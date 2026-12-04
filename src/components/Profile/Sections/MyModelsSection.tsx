@@ -14,7 +14,7 @@ import { ModelSort } from '~/server/common/enums';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { Button, Loader, Stack, Text } from '@mantine/core';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
-import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
+import { ShowcaseGrid, useShowcaseViewAll } from '~/components/Profile/Sections/ShowcaseGrid';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import clsx from 'clsx';
 
@@ -44,8 +44,9 @@ export const MyModelsSection = ({ user }: ProfileSectionProps) => {
   const models = useMemo(() => _models.slice(0, MAX_MODELS_DISPLAY), [_models]);
 
   const isNullState = !isLoading && !models.length;
+  const viewAll = useShowcaseViewAll({ rows: 2, itemCount: models.length });
 
-  if (isNullState) {
+  if (isNullState && inView) {
     return null;
   }
 
@@ -89,7 +90,7 @@ export const MyModelsSection = ({ user }: ProfileSectionProps) => {
           >
             <ShowcaseGrid
               itemCount={models.length}
-              rows={2}
+              {...viewAll.gridProps}
               className={clsx({
                 [classes.nullState]: !models.length,
                 [classes.loading]: isRefetching,
@@ -101,6 +102,7 @@ export const MyModelsSection = ({ user }: ProfileSectionProps) => {
               ))}
               {isRefetching && <Loader className={classes.loader} />}
             </ShowcaseGrid>
+            {viewAll.toggle}
           </ProfileSection>
         ))}
     </div>

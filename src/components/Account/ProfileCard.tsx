@@ -9,10 +9,9 @@ import {
   Title,
   Text,
   TextInput,
-  Popover,
   Modal,
-  Tooltip,
 } from '@mantine/core';
+import { Popover, Tooltip } from '~/components/MantineOverlays';
 import {
   IconPencilMinus,
   IconInfoSquareRounded,
@@ -27,7 +26,9 @@ import * as z from 'zod';
 
 import { useSession } from '~/providers/SessionProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { Form, InputText, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { usernameInputSchema } from '~/server/schema/user.schema';
 import { showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';

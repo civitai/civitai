@@ -14,10 +14,11 @@ import {
   Paper,
   Stack,
   Text,
-  Tooltip,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import { useClipboard, useDebouncedValue, useLocalStorage } from '@mantine/hooks';
-import { openConfirmModal } from '@mantine/modals';
+import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import {
   IconAlertCircle,
   IconExternalLink,
@@ -41,17 +42,15 @@ import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
-import {
-  Form,
-  InputCheckbox,
-  InputCreatableMultiSelect,
-  InputDatePicker,
-  InputMultiSelect,
-  InputRTE,
-  InputSelect,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputCreatableMultiSelect } from '~/libs/form/inputs/InputCreatableMultiSelect';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { TextInputWrapper } from '~/libs/form/components/TextInputWrapper';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
@@ -101,10 +100,9 @@ const ChangelogItem = ({
   const { mutate: deleteItem } = trpc.changelog.delete.useMutation();
 
   const handleDelete = (id: number) => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete changelog',
-      children: 'Are you sure you want to delete this changelog?',
-      centered: true,
+      message: 'Are you sure you want to delete this changelog?',
       labels: { confirm: 'Delete', cancel: "No, don't delete it" },
       confirmProps: { color: 'red' },
       onConfirm: () => {
@@ -147,6 +145,18 @@ const ChangelogItem = ({
     ? titleGradientTWStyles['blue']
     : titleGradientTWStyles[item.titleColor] ?? titleGradientTWStyles['blue'];
   const slug = `${item.id}`;
+  // Beside the type badge from sm up, beside the date below that, so a phone reader can copy it too.
+  const copyLinkButton = (
+    <ActionIcon
+      size="sm"
+      color="gray"
+      variant="transparent"
+      onClick={() => copy(`${window.location.href.split('?')[0].split('#')[0]}?id=${slug}`)}
+      title="Copy link to this update"
+    >
+      <IconLink size={16} />
+    </ActionIcon>
+  );
 
   return (
     <Card
@@ -195,17 +205,7 @@ const ChangelogItem = ({
             </span>
 
             <Group gap="xs" className="hidden sm:ml-4 sm:inline-flex">
-              <ActionIcon
-                size="sm"
-                color="gray"
-                variant="transparent"
-                onClick={() =>
-                  copy(`${window.location.href.split('?')[0].split('#')[0]}?id=${slug}`)
-                }
-                title="Copy link to this update"
-              >
-                <IconLink size={16} />
-              </ActionIcon>
+              {copyLinkButton}
               <Badge color={typeMapped.color} size="lg" variant="light">
                 {typeMapped.text}
               </Badge>
@@ -215,6 +215,7 @@ const ChangelogItem = ({
           <Group justify="space-between">
             <Group gap="xs">
               <Text size="md">{dayjs(item.effectiveAt).format('MMM DD, YYYY')}</Text>
+              <span className="sm:hidden">{copyLinkButton}</span>
               {dayjs(item.updatedAt) > dayjs(item.createdAt).add(1, 'hour') && (
                 <Text size="sm" c="dimmed">
                   Updated: {dayjs(item.updatedAt).format('MMM DD, YYYY h:mm a')}
@@ -520,7 +521,10 @@ export function Changelogs() {
     filters: state.changelogs,
     setFilters: state.setChangelogFilters,
   }));
-  const [searchTxt, setSearchTxt] = useState('');
+  const [ownSearchTxt, setSearchTxt] = useState('');
+  // With pageSearch, the header bar is the search (the page's ?query=), not the box below.
+  const pageSearchText = useFeedSearchQuery();
+  const searchTxt = features.pageSearch ? pageSearchText ?? '' : ownSearchTxt;
   const [createOpened, setCreateOpened] = useState(false);
   const [editingItem, setEditingItem] = useState<Changelog | undefined>();
   const [lastSeenChangelog, setLastSeenChangelog] = useLocalStorage<number>({
@@ -577,12 +581,14 @@ export function Changelogs() {
         </Text>
 
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:justify-end">
-          <TextInputWrapper
-            value={searchTxt}
-            onChange={(event) => setSearchTxt(event.currentTarget.value)}
-            placeholder="Search titles and content..."
-            className="w-full sm:mr-2 sm:w-[300px]"
-          />
+          {!features.pageSearch && (
+            <TextInputWrapper
+              value={ownSearchTxt}
+              onChange={(event) => setSearchTxt(event.currentTarget.value)}
+              placeholder="Search titles and content..."
+              className="w-full sm:mr-2 sm:w-[300px]"
+            />
+          )}
 
           <div className="flex w-full flex-row justify-end gap-2 sm:w-auto">
             <Button

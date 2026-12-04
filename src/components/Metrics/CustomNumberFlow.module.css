@@ -1,15 +1,32 @@
 .wrapper {
+  /* The digit row height, snapped to whole px: a fractional row (non-default root font size) makes
+     each digit round differently from plain text. Same as 1em at 12/14/16/20px. */
+  --cnf-row: 1em;
+  /* How far the digit window shows past its row, above and below: a glyph can paint a pixel or two
+     past its row (font metrics, rounding at a fractional position), and the window must not cut it. */
+  --cnf-bleed: 3px;
+  /* Space between stack rows: the bleed plus 4px, so a neighbour still has to land more than 4px
+     off before any of it shows in the window. */
+  --cnf-gap: calc(4px + var(--cnf-bleed));
   display: inline-flex;
   align-items: baseline;
   font-variant-numeric: tabular-nums;
   position: relative;
   white-space: nowrap;
-  /* Pin line-height: the digit stack rolls in 1em steps inside a
-     height:1em; overflow:hidden window, so any inherited line-height drift
+  /* Pin line-height: each stack row is one --cnf-row line inside a
+     height:--cnf-row; overflow:hidden window, so any inherited line-height drift
      (e.g. CurrencyBadge sets lineHeight:1.5) bleeds adjacent stack rows into
      the clip window — garbled half-glyphs / misaligned digits. Self-protect
-     here so every caller is safe without a per-call-site lh={1}. */
-  line-height: 1 !important;
+     here so every caller is safe without a per-call-site lh={1}. Set here and not
+     only on the stack because Mantine's `.mantine-Badge-label *` forces
+     `line-height: inherit`, which would hand the stack the unitless 1 and skip the rounding. */
+  line-height: var(--cnf-row) !important;
+}
+
+@supports (height: round(1em, 1px)) {
+  .wrapper {
+    --cnf-row: round(1em, 1px);
+  }
 }
 
 .srOnly {
@@ -26,19 +43,72 @@
 
 .digit {
   display: inline-block;
-  height: 1em;
-  line-height: 1em;
+  /* The window is the row plus the bleed on each side; the negative margin keeps its footprint at
+     one row, so the count's box, baseline and digit position match a window without bleed. */
+  height: calc(var(--cnf-row) + 2 * var(--cnf-bleed));
+  margin-block: calc(-1 * var(--cnf-bleed));
+  line-height: var(--cnf-row);
+  /* clip, not just hidden: hidden is still a scroll container, which focus and find-in-page scroll
+     and nothing scrolls back, leaving the digits shifted until a refresh. */
   overflow: hidden;
+  overflow: clip;
   vertical-align: baseline;
   font-variant-numeric: inherit;
 }
 
 .stack {
+  /* One row per digit, each laid out exactly as a single line of the count's text, with the gap
+     between rows. Widening the line-height instead moved some digits a pixel off plain text. */
+  display: flex;
+  flex-direction: column;
+  /* Each row carries the bleed as padding, so the space between row boxes is what is left. */
+  row-gap: calc(var(--cnf-gap) - 2 * var(--cnf-bleed));
+  line-height: var(--cnf-row);
+  /* Roll with a layout offset, not a transform. Firefox rounds a translated line to device pixels
+     separately from the same glyph laid out normally, so with a fractional device pixel ratio
+     (a 225% Windows display, DPR 2.25) digit columns painted 1 device pixel apart. Layout offsets
+     snap the same way for every digit, in Firefox and Chromium. */
+  position: relative;
+  top: calc(var(--cnf-n, 0) * -1 * (var(--cnf-row) + var(--cnf-gap)));
+  transition: top 400ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* On each stack row rather than the stack: one tile per row, whatever the gap between rows. */
+.gradient .row,
+.gradient .symbol {
+  background: var(--buzz-gradient);
+  background-size: 100% 1em;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.gradient .row {
+  /* no-repeat: a wrapped tile would paint the far end's colour along the top of a glyph that reaches
+     above its row; the bleed uses the gradient's first and last colour instead. The tile must be an
+     image (a lone colour makes every layer invalid), so UserBuzz sets --buzz-gradient-image. */
+  background-image:
+    linear-gradient(var(--buzz-gradient-top, transparent), var(--buzz-gradient-top, transparent)),
+    linear-gradient(
+      var(--buzz-gradient-bottom, transparent),
+      var(--buzz-gradient-bottom, transparent)
+    ),
+    var(--buzz-gradient-image, var(--buzz-gradient));
+  background-size:
+    100% var(--cnf-bleed),
+    100% var(--cnf-bleed),
+    100% var(--cnf-row);
+  background-position:
+    0 0,
+    0 100%,
+    0 var(--cnf-bleed);
+  background-repeat: no-repeat;
+}
+
+.row {
   display: block;
-  white-space: pre;
-  line-height: 1em;
-  transform: translateY(calc(var(--cnf-n, 0) * -1em));
-  transition: transform 400ms cubic-bezier(0.4, 0, 0.2, 1);
+  height: calc(var(--cnf-row) + 2 * var(--cnf-bleed));
+  padding-block: var(--cnf-bleed);
 }
 
 .symbol {

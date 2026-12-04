@@ -7,10 +7,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * every future continuation silently unshifted.
  */
 
-vi.mock('@civitai/client', () => ({ handleError: vi.fn() }));
+import type * as TrainingConstants from '~/shared/constants/training.constants';
+
+// The classic trainer's submit is date-gated; these cases cover a run it still accepts.
+vi.mock('~/shared/constants/training.constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof TrainingConstants>()),
+  isClassicTrainerRetired: () => false,
+}));
 vi.mock('~/server/services/orchestrator/workflows', () => ({ submitWorkflow: vi.fn() }));
 vi.mock('~/server/services/training.service', () => ({
   getTrainingServiceStatus: vi.fn(async () => ({ available: true, blockedModels: [] })),
+}));
+vi.mock('~/server/services/orchestrator/training/training-trigger-word-check', () => ({
+  assertTrainingTriggerWordAllowed: vi.fn(async () => undefined),
 }));
 vi.mock('~/utils/s3-utils', () => ({
   getGetUrl: vi.fn(async () => ({ url: 'https://example.com/data.zip' })),
@@ -18,8 +27,14 @@ vi.mock('~/utils/s3-utils', () => ({
   isB2Url: vi.fn(() => false),
 }));
 
+import { TRPCError } from '@trpc/server';
 import { createTrainingWorkflow } from '~/server/services/orchestrator/training/training.orch';
 import { submitWorkflow } from '~/server/services/orchestrator/workflows';
+import {
+  API_KEY_BUZZ_LIMIT_REACHED,
+  throwIfApiKeyBuzzLimitRefusal,
+} from '~/server/orchestrator/api-key-buzz-limit-refusal';
+import { getTrainingServiceStatus } from '~/server/services/training.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 
@@ -68,6 +83,8 @@ const givenTrainingRow = (trainingDetailsExtra: Record<string, unknown>, fileMet
       modelVersionMetadata: {},
     },
   ]);
+  // The dataset record read above is still there after the claim.
+  dbMock.dbWrite.modelFile.count.mockResolvedValue(1);
 };
 
 const submit = (domain: 'green' | 'blue' | 'red' = 'blue') =>
@@ -75,7 +92,7 @@ const submit = (domain: 'green' | 'blue' | 'red' = 'blue') =>
     modelVersionId: MODEL_VERSION_ID,
     token: 'tok',
     user: { id: USER_ID, isModerator: false } as never,
-    features: { trainingStepsPricing: true } as never,
+    features: { krea2Training: true, trainingStepsPricing: true } as never,
     domain,
   } as never);
 
@@ -95,6 +112,7 @@ describe('createTrainingWorkflow epoch offset', () => {
     } as never);
     dbMock.dbWrite.modelFile.update.mockResolvedValue({});
     dbMock.dbWrite.modelVersion.update.mockResolvedValue({});
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
   });
 
   it('stamps the source epoch when the run continues another', async () => {
@@ -141,9 +159,13 @@ describe('createTrainingWorkflow domain gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setEnv({ WEBHOOK_URL: 'https://webhook.test', WEBHOOK_TOKEN: 't' });
-    vi.mocked(submitWorkflow).mockResolvedValue({ id: 'wf-1', transactions: { list: [] } } as never);
+    vi.mocked(submitWorkflow).mockResolvedValue({
+      id: 'wf-1',
+      transactions: { list: [] },
+    } as never);
     dbMock.dbWrite.modelFile.update.mockResolvedValue({});
     dbMock.dbWrite.modelVersion.update.mockResolvedValue({});
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
   });
 
   it('refuses a red-prepared dataset paid for on green, without submitting', async () => {
@@ -151,6 +173,7 @@ describe('createTrainingWorkflow domain gate', () => {
 
     await expect(submit('green')).rejects.toThrow('must be submitted there');
     expect(submitWorkflow).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.modelVersion.updateMany).not.toHaveBeenCalled();
   });
 
   it('allows a red-prepared dataset to be submitted on red', async () => {
@@ -175,5 +198,119 @@ describe('createTrainingWorkflow domain gate', () => {
     await submit('green');
 
     expect(submitWorkflow).toHaveBeenCalledOnce();
+  });
+});
+
+describe('createTrainingWorkflow single submission per version', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setEnv({ WEBHOOK_URL: 'https://webhook.test', WEBHOOK_TOKEN: 't' });
+    vi.mocked(submitWorkflow).mockResolvedValue({
+      id: 'wf-1',
+      transactions: { list: [] },
+    } as never);
+    dbMock.dbWrite.modelFile.update.mockResolvedValue({});
+    dbMock.dbWrite.modelVersion.update.mockResolvedValue({});
+    givenTrainingRow({});
+  });
+
+  it('claims only a Pending or unset version before submitting', async () => {
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
+
+    await submit();
+
+    expect(dbMock.dbWrite.modelVersion.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: MODEL_VERSION_ID,
+        OR: [{ trainingStatus: null }, { trainingStatus: 'Pending' }],
+      },
+      data: { trainingStatus: 'Submitted' },
+    });
+    expect(submitWorkflow).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a version that is already claimed, without submitting', async () => {
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(submit()).rejects.toThrow('already submitted');
+    expect(submitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a version the submission is refused for', async () => {
+    vi.mocked(getTrainingServiceStatus).mockResolvedValueOnce({
+      available: true,
+      blockedModels: ['krea2'],
+    } as never);
+
+    await expect(submit()).rejects.toThrow('Krea 2 is temporarily unavailable for training');
+    expect(dbMock.dbWrite.modelVersion.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when the orchestrator rejects the submission', async () => {
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
+    vi.mocked(submitWorkflow).mockRejectedValue(
+      new TRPCError({ code: 'BAD_REQUEST', message: 'insufficient buzz' })
+    );
+
+    await expect(submit()).rejects.toThrow('insufficient buzz');
+    expect(dbMock.dbWrite.modelVersion.updateMany).toHaveBeenLastCalledWith({
+      where: { id: MODEL_VERSION_ID, trainingStatus: 'Submitted' },
+      data: { trainingStatus: 'Pending' },
+    });
+  });
+
+  it("releases the claim when the orchestrator refuses the caller's key as over its Buzz limit", async () => {
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
+    vi.mocked(submitWorkflow).mockImplementation(
+      async () =>
+        throwIfApiKeyBuzzLimitRefusal(
+          402,
+          { status: 402, detail: 'budgetExceeded' },
+          'key'
+        ) as never
+    );
+
+    await expect(submit()).rejects.toThrow(API_KEY_BUZZ_LIMIT_REACHED);
+    expect(dbMock.dbWrite.modelVersion.updateMany).toHaveBeenLastCalledWith({
+      where: { id: MODEL_VERSION_ID, trainingStatus: 'Submitted' },
+      data: { trainingStatus: 'Pending' },
+    });
+  });
+
+  it('keeps the claim when the orchestrator may have created the workflow', async () => {
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
+    vi.mocked(submitWorkflow).mockRejectedValue(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'orchestrator unavailable' })
+    );
+
+    await expect(submit()).rejects.toThrow('orchestrator unavailable');
+    expect(dbMock.dbWrite.modelVersion.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the claim when a step after a successful submit fails', async () => {
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
+    dbMock.dbWrite.modelFile.update.mockRejectedValue(new Error('db down'));
+
+    await expect(submit()).rejects.toThrow('db down');
+    expect(submitWorkflow).toHaveBeenCalledOnce();
+    expect(dbMock.dbWrite.modelVersion.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  // A new dataset upload replaces the training-data record with a new id and is refused once the
+  // version is claimed. One that landed between the read above and the claim would leave a paid run
+  // reporting to a record that no longer exists, so the submit checks before it pays.
+  it('refuses before paying, and releases the claim, when the dataset was replaced', async () => {
+    dbMock.dbWrite.modelVersion.updateMany.mockResolvedValue({ count: 1 });
+    dbMock.dbWrite.modelFile.count.mockResolvedValue(0);
+
+    await expect(submit()).rejects.toThrow('Your training data changed while submitting');
+    expect(dbMock.dbWrite.modelFile.count).toHaveBeenCalledWith({
+      where: { id: MODEL_FILE_ID, url: 'https://example.com/data.zip' },
+    });
+    expect(submitWorkflow).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.modelVersion.updateMany).toHaveBeenLastCalledWith({
+      where: { id: MODEL_VERSION_ID, trainingStatus: 'Submitted' },
+      data: { trainingStatus: 'Pending' },
+    });
   });
 });

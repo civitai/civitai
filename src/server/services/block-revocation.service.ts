@@ -113,6 +113,21 @@ export { subjectForUserId } from '~/server/services/block-token-subject';
  * This is a deliberately coarse-grained revocation primitive (per-instance,
  * not per-jti). A per-jti denylist is heavier infra and gains little for v1
  * volumes — the same outcome at lower cost.
+ *
+ * 🔴 THERE IS NOW A THIRD KEYSPACE THAT THIS CLASS CANNOT REACH, AND ITS ERROR POSTURE IS
+ * THE OPPOSITE OF THIS ONE'S. `ConsentRevocation`
+ * (`blocks/consent-revocation.service.ts`) marks PER-SCOPE consent revocation, keyed on
+ * `(userId, appBlockId)` rather than on a `blockInstanceId`, and the block-scope
+ * middleware checks it immediately after `isRevoked`.
+ *
+ * Every method here FAILS OPEN — a Redis incident must never be able to block an
+ * uninstall, a toggle-off or a ban, and the exposure those markers close is already
+ * bounded by the token lifetime. `ConsentRevocation` FAILS CLOSED, because its marker
+ * exists only because a USER asked for one permission to stop being granted, and "the
+ * cache was down so we kept granting it" is that promise not being kept rather than a
+ * degradation of it. Do NOT align the two — neither direction is a bug, and a shared
+ * `mGet` across the keyspaces is impossible for the same reason (one call, one `catch`,
+ * two opposite requirements). Read that module before changing either.
  */
 export class BlockRevocation {
   /**
@@ -168,15 +183,21 @@ export class BlockRevocation {
    */
   static async isRevoked(blockInstanceId: string, subject?: string): Promise<boolean> {
     try {
-      // `subject` is the token's own `sub`. FOUR production call sites pass it —
-      // `withBlockScope` (`block-scope.middleware.ts`), `authorizeBlockBridgeToken`
-      // (`blocks/block-bridge-auth.service.ts`), `resolveStorageContext`
-      // (`routers/apps.router.ts`) and `resolveSharedContext`
-      // (`routers/apps-shared.router.ts`). An earlier version of this sentence said "both
-      // guards", and two of the four were passing nothing: they read only the global keys
-      // while the ephemeral marker exists solely under the subject key. Latent, because
-      // both tRPC paths require an `approved` AppBlock row and an ephemeral app has none —
-      // but latent in the direction this work keeps moving (storage for unsubmitted apps).
+      // `subject` is the token's own `sub`. Callers: `withBlockScope`
+      // (`block-scope.middleware.ts`), `resolveBlockToken`
+      // (`blocks/block-bridge-auth.service.ts`, the one resolver behind
+      // `authorizeBlockBridgeToken`, `resolveStorageContext` (`apps/app-storage.service.ts`)
+      // and `resolveSharedContext` (`routers/apps-shared.router.ts`)), and the registry
+      // private feed (`liveInstanceRevoked` in `registry-adapter/private-feed.live.ts`, which
+      // rebuilds the subject from the token's user with `subjectForUserId`; one read per
+      // stream per poll).
+      //
+      // Those were four separate call sites until the three tRPC resolvers were
+      // consolidated, and before that two of the four were passing nothing: they read only
+      // the global keys while the ephemeral marker exists solely under the subject key.
+      // Latent, because both tRPC paths require an `approved` AppBlock row and an ephemeral
+      // app has none — but latent in the direction this work keeps moving (storage for
+      // unsubmitted apps).
       //
       // Omitting it only NARROWS the check — the scoped keyspace is not consulted — so a
       // caller without a subject degrades to the pre-existing behaviour rather than to a

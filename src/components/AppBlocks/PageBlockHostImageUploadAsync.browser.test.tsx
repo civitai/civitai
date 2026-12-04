@@ -25,10 +25,6 @@ import { onReadyAttributeWrite } from '../../../test/commitWindow';
 
 const h = vi.hoisted(() => ({ gateMutateAsync: vi.fn() }));
 
-// AppBlockChrome (rendered by the host) calls useCurrentUser; stub it so the
-// provider-less test render doesn't crash with "missing CivitaiSessionContext".
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-
 vi.mock('~/utils/trpc', () => ({
   setTrpcBatchingEnabled: vi.fn(),
   trpc: {
@@ -39,7 +35,10 @@ vi.mock('~/utils/trpc', () => ({
       follow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       unfollow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
-    generation: { resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
+    generation: {
+      resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      resolveResourceFile: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+    },
     blockImageUpload: {
       persist: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       // The host-mounted poller's gate mutation — programmable per test.
@@ -65,6 +64,7 @@ vi.mock('~/utils/trpc', () => ({
       previewPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       createPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getImagesByIds: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      getWorkflowMedia: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     apps: {
       shared: {

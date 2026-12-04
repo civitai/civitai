@@ -17,9 +17,15 @@
 
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
-import { Flags } from '~/shared/utils/flags';
-import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import { maybeRecordOauthScopeUsage } from '~/server/services/oauth/oauth-scope-audit';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+  mayAuthorAppBlocks,
+  type BearerCredential,
+} from '~/server/auth/full-user-credential';
+import type { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 /**
  * Map a settled procedure outcome to an HTTP-ish status for the audit row.
@@ -42,6 +48,44 @@ export function auditStatusFromError(error: unknown): number {
   return 500;
 }
 
+export { credentialViews, isSessionOrFullUserKey };
+
+/** Throws FORBIDDEN unless `isSessionOrFullUserKey`. */
+export function assertSessionOrFullUserKey(
+  ctx: BearerCredential & { apiKeyId?: number | null }
+): void {
+  if (!isSessionOrFullUserKey(ctx)) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This action requires a signed-in session or a full-access personal API key.',
+    });
+  }
+}
+
+/**
+ * Throws FORBIDDEN unless `mayAuthorAppBlocks`: an app's token, Full or not, needs
+ * `AppBlocksSubmit` to act as an App Blocks author.
+ */
+export function assertMayAuthorAppBlocks(
+  ctx: BearerCredential & { apiKeyId?: number | null }
+): void {
+  if (!mayAuthorAppBlocks(ctx)) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This app needs the Apps submit permission to manage your apps.',
+    });
+  }
+}
+
+/**
+ * The first scope in `anyOf` that `tokenScope` carries, or `undefined` when it carries none. An
+ * empty `anyOf` matches nothing, so a route that lists no scopes refuses every scoped token.
+ * The one "has any of these scopes" rule: tRPC `anyOfScopes` and REST handlers both call it.
+ */
+export function matchedScope(tokenScope: bigint, anyOf: readonly bigint[]): bigint | undefined {
+  return anyOf.find((scope) => scope !== 0n && hasScope(tokenScope, scope));
+}
+
 /**
  * The `enforceTokenScope` middleware body. Generic over `next()`'s return so it
  * stays transparent to tRPC's MiddlewareResult typing (same shape as
@@ -50,12 +94,20 @@ export function auditStatusFromError(error: unknown): number {
  */
 export function runEnforceTokenScope<T>(opts: {
   ctx: {
-    tokenScope: number;
+    tokenScope: bigint;
     apiKeyId?: number | null;
+    apiKeyType?: ApiKeyType | null;
     subject?: { type: 'apiKey'; id: number } | { type: 'oauth'; id: string };
     user?: { id: number } | null;
   };
-  meta: { requiredScope?: number; blockApiKeys?: boolean } | undefined;
+  meta:
+    | {
+        requiredScope?: bigint;
+        anyOfScopes?: readonly bigint[];
+        blockApiKeys?: boolean;
+        requireFullUserCredential?: boolean;
+      }
+    | undefined;
   path: string;
   next: () => Promise<T>;
 }): Promise<T> {
@@ -71,16 +123,28 @@ export function runEnforceTokenScope<T>(opts: {
     });
   }
 
-  // The scope this call exercises — the declared requiredScope, or Full for an
-  // unannotated endpoint (which implicitly requires Full). Also the value the
-  // external-OAuth scope-usage audit records below.
-  const requiredScope = meta?.requiredScope ?? TokenScope.Full;
+  if (meta?.requireFullUserCredential) assertSessionOrFullUserKey(ctx);
 
-  // Session auth (cookies) and full-access API keys pass through the scope check;
-  // a scoped token must carry the required bit. A scope-denied call throws HERE,
-  // before the emit block → it records nothing.
-  if (ctx.tokenScope !== TokenScope.Full) {
-    if (!Flags.hasFlag(ctx.tokenScope, requiredScope)) {
+  // A merged meta can carry both; neither reading is safe, so refuse rather than pick one.
+  if (meta?.anyOfScopes && meta.requiredScope !== undefined) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: `${path} declares both requiredScope and anyOfScopes`,
+    });
+  }
+
+  // The scope this call exercises — the declared requiredScope, the first anyOfScopes bit the
+  // token carries, or Full for an unannotated endpoint (which implicitly requires Full).
+  // `undefined` when no anyOfScopes bit matched, which the check below refuses.
+  const requiredScope = meta?.anyOfScopes
+    ? matchedScope(ctx.tokenScope, meta.anyOfScopes)
+    : meta?.requiredScope ?? TokenScope.Full;
+
+  // A session (Full in createContext) and a full-scope personal key skip the scope check. Every
+  // other credential, a Full OAuth token or system key included, must carry the bit: Full holds
+  // no opt-in bit. A scope-denied call throws HERE, before the emit block → it records nothing.
+  if (ctx.tokenScope !== TokenScope.Full || !isSessionOrFullUserKey(ctx)) {
+    if (requiredScope === undefined || !hasScope(ctx.tokenScope, requiredScope)) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Your API key does not have the required scope for this action',
@@ -99,6 +163,9 @@ export function runEnforceTokenScope<T>(opts: {
   if (ctx.subject?.type !== 'oauth' || ctx.user?.id == null) {
     return next();
   }
+  // An OAuth token that got here matched a scope, so `requiredScope` is set; the fallback only
+  // narrows the type.
+  const auditScope = requiredScope ?? TokenScope.Full;
   const subject = ctx.subject;
   const userId = ctx.user.id;
   return next().then(
@@ -110,7 +177,7 @@ export function runEnforceTokenScope<T>(opts: {
       maybeRecordOauthScopeUsage({
         subject,
         userId,
-        scopeBit: requiredScope,
+        scopeBit: auditScope,
         endpoint: path,
         statusCode,
       });
@@ -122,7 +189,7 @@ export function runEnforceTokenScope<T>(opts: {
       maybeRecordOauthScopeUsage({
         subject,
         userId,
-        scopeBit: requiredScope,
+        scopeBit: auditScope,
         endpoint: path,
         statusCode: auditStatusFromError(err),
       });

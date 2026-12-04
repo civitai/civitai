@@ -1,8 +1,6 @@
-import dynamic from 'next/dynamic';
-import { createDialogTrigger } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
+import type { UserProfileEditModalProps } from '~/components/Modals/UserProfileEditModal';
 
-const UserProfileEditModal = dynamic(() => import('~/components/Modals/UserProfileEditModal'), {
-  ssr: false,
-});
-
-export const openUserProfileEditModal = createDialogTrigger(UserProfileEditModal);
+export function openUserProfileEditModal(props?: UserProfileEditModalProps) {
+  openDialog(() => import('~/components/Modals/UserProfileEditModal'), props);
+}

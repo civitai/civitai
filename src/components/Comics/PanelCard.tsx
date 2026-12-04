@@ -1,4 +1,5 @@
-import { ActionIcon, Badge, Button, Loader, Menu, Text, Tooltip } from '@mantine/core';
+import { ActionIcon, Badge, Loader, Text } from '@mantine/core';
+import { Menu, Tooltip } from '~/components/MantineOverlays';
 import {
   IconAlertTriangle,
   IconCopy,
@@ -22,17 +23,19 @@ import { ImageMetaModal } from '~/components/Post/EditV2/ImageMetaModal';
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { BlockedReason, NsfwLevel, SignalMessages } from '~/server/common/enums';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
-import { ComicPanelStatus } from '~/shared/utils/prisma/enums';
+import type { ComicPanelStatus } from '~/shared/utils/prisma/enums';
 import { browsingLevelLabels } from '~/shared/constants/browsingLevel.constants';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useServerDomains } from '~/providers/AppProvider';
-import { useSyncAccount } from '~/hooks/useSyncAccount';
+import { useRedHref } from '~/hooks/useRedHref';
 import { hasSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { trpc } from '~/utils/trpc';
 import { showErrorNotification } from '~/utils/notifications';
-import { CandidateImageModal } from '~/components/Comics/CandidateImageModal';
-import { IconEyeOff, IconExternalLink } from '@tabler/icons-react';
+import { CandidateImageModal, isUnlockableSlot } from '~/components/Comics/CandidateImageModal';
+import { PanelUnlockActions } from '~/components/Comics/PanelUnlockActions';
+import { IconEyeOff } from '@tabler/icons-react';
 import styles from '~/pages/comics/project/[id]/ProjectWorkspace.module.scss';
+import { candidateSlotsFromMetadata } from '~/components/Comics/panel-source';
 
 const nsfwBadgeColors: Record<number, string> = {
   [NsfwLevel.PG]: 'green',
@@ -148,10 +151,10 @@ export function PanelCard({
   //    true and the result is downloaded into S3 inline.
   const requiresUnlock = status === 'RequireUnlock';
   const redDomain = useServerDomains().red;
-  const syncAccount = useSyncAccount();
+  const redHref = useRedHref();
   const unlockHref =
     features.isGreen && redDomain
-      ? syncAccount(`//${redDomain}/comics/project/${projectId}/chapter/${chapterPosition}`)
+      ? redHref(`/comics/project/${projectId}/chapter/${chapterPosition}`)
       : null;
 
   // Build the per-candidate slot list from persisted metadata. Each slot is
@@ -170,33 +173,15 @@ export function PanelCard({
         nsfwLevel?: number | null;
       };
 
-  const metaCandidates = panel.metadata?.candidateImages as
-    | Array<{
-        key?: string;
-        requiresUnlock?: boolean;
-        blockedReason?: string;
-        nsfwLevel?: number | null;
-      }>
-    | undefined;
-  const initialSlots: CandidateSlot[] | null = Array.isArray(metaCandidates)
-    ? metaCandidates.map((c) =>
-        c?.requiresUnlock
-          ? {
-              requiresUnlock: true as const,
-              blockedReason: c.blockedReason ?? 'canUpgrade',
-              nsfwLevel: c.nsfwLevel ?? null,
-            }
-          : {
-              key: typeof c === 'string' ? (c as unknown as string) : c?.key ?? '',
-              nsfwLevel: typeof c === 'string' ? null : c?.nsfwLevel ?? null,
-            }
-      )
-    : null;
+  const initialSlots: CandidateSlot[] | null = candidateSlotsFromMetadata(
+    panel.metadata?.candidateImages
+  );
   const [candidateSlots, setCandidateSlots] = useState<CandidateSlot[] | null>(
     initialSlots && initialSlots.length > 0 ? initialSlots : null
   );
   const [candidateModalOpen, setCandidateModalOpen] = useState(false);
   const hasLockedCandidate = !!candidateSlots?.some((s) => s.requiresUnlock);
+  const hasUnlockableCandidate = !!candidateSlots?.some(isUnlockableSlot);
 
   // Polling continues for `RequireUnlock` (single-image blocked) AND for
   // `AwaitingSelection` panels that still have at least one locked candidate
@@ -250,6 +235,9 @@ export function PanelCard({
   // through panel.imageUrl or any other persisted field. On page refresh the
   // initial-fetch effect below pulls a fresh URL from the orchestrator.
   const [blurredPreviewUrl, setBlurredPreviewUrl] = useState<string | null>(null);
+  const [blockedReason, setBlockedReason] = useState<string | undefined>(
+    panel.metadata?.blockedReason
+  );
 
   // Poll server to check orchestrator status and download image when ready
   const isPollingRef = useRef(false);
@@ -286,6 +274,7 @@ export function PanelCard({
       if (typeof result.blurredPreviewUrl === 'string') {
         setBlurredPreviewUrl(result.blurredPreviewUrl);
       }
+      if (typeof result.blockedReason === 'string') setBlockedReason(result.blockedReason);
       if (
         result.status === 'Ready' ||
         result.status === 'Failed' ||
@@ -557,6 +546,7 @@ export function PanelCard({
                             openSetBrowsingLevelModal({
                               imageId: panel.imageId,
                               nsfwLevel: panel.image.nsfwLevel as NsfwLevel,
+                              isOwner: true,
                               onSubmit: () => onRatingChange?.(),
                             });
                           }
@@ -709,7 +699,7 @@ export function PanelCard({
                   {candidateSlots.length} images ready
                 </Text>
                 <Text size="xs" c="dimmed" ta="center">
-                  {hasLockedCandidate ? 'Some need unlock — click to view' : 'Click to choose'}
+                  {hasUnlockableCandidate ? 'Some need unlock — click to view' : 'Click to choose'}
                 </Text>
               </div>
               <div className="absolute top-2 left-2">
@@ -752,52 +742,13 @@ export function PanelCard({
                     <Text size="xs" c="yellow" fw={700} ta="center">
                       Mature Content
                     </Text>
-                    {features.isGreen ? (
-                      <>
-                        <Text size="xs" c="dimmed" ta="center" px="xs">
-                          This generation can only be viewed on civitai.red.
-                        </Text>
-                        {unlockHref ? (
-                          <Button
-                            component="a"
-                            href={unlockHref}
-                            target="_blank"
-                            rel="noreferrer nofollow"
-                            size="compact-xs"
-                            color="red"
-                            variant="light"
-                            radius="xl"
-                            leftSection={<IconExternalLink size={12} />}
-                            onClick={(e: React.MouseEvent) => e.stopPropagation()}
-                          >
-                            Unlock on civitai.red
-                          </Button>
-                        ) : null}
-                      </>
-                    ) : (
-                      <>
-                        <Text size="xs" c="dimmed" ta="center" px="xs">
-                          Unlock this content with{' '}
-                          <Text component="span" c="yellow" inherit>
-                            yellow
-                          </Text>{' '}
-                          Buzz!
-                        </Text>
-                        <Button
-                          size="compact-xs"
-                          color="yellow"
-                          variant="light"
-                          radius="xl"
-                          loading={unlockMutation.isPending}
-                          onClick={(e: React.MouseEvent) => {
-                            e.stopPropagation();
-                            unlockMutation.mutate({ panelId: panel.id });
-                          }}
-                        >
-                          Unlock
-                        </Button>
-                      </>
-                    )}
+                    <PanelUnlockActions
+                      blockedReason={blockedReason}
+                      isGreen={!!features.isGreen}
+                      unlockHref={unlockHref}
+                      isUnlocking={unlockMutation.isPending}
+                      onUnlock={() => unlockMutation.mutate({ panelId: panel.id })}
+                    />
                     <button
                       className="mt-1 px-3 py-1 rounded text-xs bg-dark-6 hover:bg-dark-5 text-gray-300 flex items-center gap-1"
                       onClick={(e) => {
@@ -908,16 +859,13 @@ export function PanelCard({
           // forwarded for clean-but-mature tiles on green so the per-tile
           // redirect button can render even when no slot is `requiresUnlock`.
           onUnlock={
-            hasLockedCandidate && !features.isGreen
+            hasUnlockableCandidate && !features.isGreen
               ? () => unlockMutation.mutate({ panelId: panel.id })
               : undefined
           }
           isUnlocking={unlockMutation.isPending}
           unlockHref={features.isGreen ? unlockHref : null}
-          // Only blur clean-but-mature candidates on green. On red the user
-          // has consented to NSFW already; blurring is unnecessary friction
-          // and previously left the tile with no Show button (we only
-          // surfaced one when locked candidates were also present).
+          // Green only: on red mature output is expected, so it is shown unblurred.
           blurMatureCandidates={features.isGreen}
           isSelecting={selectPanelImageMutation.isPending}
         />

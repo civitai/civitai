@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
+import { asJsonbObject } from '~/server/utils/jsonb-object';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import {
@@ -7,15 +9,24 @@ import {
   MODEL_MODERATION_SCAN_LABELS,
   resolveBackfillCursor,
 } from '~/server/services/model-moderation.adapter';
+import { constants } from '~/server/common/constants';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as FliptClient from '~/server/flipt/client';
+import type * as ModeModule from '~/server/services/text-scan/mode';
 
 const { entityChangesMock, outcomeMock } = vi.hoisted(() => ({
   entityChangesMock: vi.fn(),
   outcomeMock: vi.fn(),
 }));
 
+// Pinned off so this suite stays about the XGuard path, not about what Flipt answers here.
+vi.mock('~/server/services/text-scan/mode', async (importOriginal) => ({
+  ...(await importOriginal<typeof ModeModule>()),
+  getTextScanMode: vi.fn(async () => 'off'),
+}));
+// Hand-listed, as in challenge-moderation-adapter.test.ts: the text-scan notify path imports it.
+vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 vi.mock('~/server/prom/model-moderation.metrics', () => ({
   recordModelTextModerationOutcome: outcomeMock,
 }));
@@ -25,9 +36,7 @@ vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: 
 // Hand-listed rather than spread from the original: `model-version.service` builds Redis
 // clients and prom collectors at load, and pulling that graph in here is what turns a suite
 // into a zero-collection pass. Same reasoning as the two above.
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/clickhouse/tracker', () => ({
   // A class, not `vi.fn(() => ({...}))`: the adapter constructs this with `new`, and a plain
   // arrow mock is not constructible.
@@ -49,11 +58,11 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
 
 const { modelModerationAdapter } = await import('~/server/services/model-moderation.adapter');
 const { updateModelNsfwLevels } = await import('~/server/services/nsfwLevels.service');
-const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
 const { isFlipt } = await import('~/server/flipt/client');
 const { submitTextModeration } = await import('~/server/services/text-moderation.service');
 const { getDbWithoutLag } = await import('~/server/db/db-lag-helpers');
 const { getModerationAdapter } = await import('~/server/services/moderation-adapters');
+const { TEXT_SCAN_ENTITY_NOT_PUBLIC } = await import('~/server/services/text-scan/route');
 
 const SUBMIT_FLAG = 'model-text-moderation-xguard';
 const APPLY_FLAG = 'model-text-moderation-xguard-apply';
@@ -86,14 +95,15 @@ const applyArgs = (triggeredLabels: string[], blocked = false) => ({
   output: okOutput(triggeredLabels, blocked),
 });
 
-// `$executeRaw` is a tagged template, so a call arrives as (strings, ...boundValues). Splitting
+// `$executeRaw` is a tagged template, so a call arrives as (strings, ...values); Prisma.sql inlines
+// the nested fragments among the values, leaving the bound ones, as Prisma does. Splitting
 // the two raw statements on their SQL keeps the assertions readable and makes a revert that
 // drops one of them fail by name rather than by index.
 const rawCalls = () =>
-  dbMock.dbWrite.$executeRaw.mock.calls.map((call: unknown[]) => ({
-    sql: (call[0] as unknown as readonly string[]).join('?'),
-    values: call.slice(1),
-  }));
+  dbMock.dbWrite.$executeRaw.mock.calls.map((call: unknown[]) => {
+    const query = Prisma.sql(call[0] as readonly string[], ...call.slice(1));
+    return { sql: query.sql, values: query.values };
+  });
 const flipCall = () => rawCalls().find((c) => c.sql.includes('SET nsfw = TRUE'));
 const forensicsCall = () => rawCalls().find((c) => c.sql.includes("'textModeration'"));
 
@@ -117,23 +127,23 @@ describe('modelModerationAdapter.applyResult', () => {
     dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
   });
 
-  it('flips nsfw and locks the property when a level label triggers', async () => {
+  it('flips nsfw and locks it, with its marker, when a level label triggers', async () => {
     await modelModerationAdapter.applyResult?.(applyArgs(['Suggestive']));
 
     const flip = flipCall();
     expect(flip).toBeDefined();
-    expect(flip?.sql).toContain('array_append');
-    expect(flip?.values).toEqual([1]);
+    expect(flip?.sql).toContain(
+      `array_append(COALESCE(m."lockedProperties", ARRAY[]::text[]), 'nsfw')`
+    );
+    expect(flip?.sql).toMatch(/'systemNsfwLock',\s*jsonb_build_object\('source'/);
+    // source, the system actor on the applied record, source again, then the model id.
+    expect(flip?.values).toEqual([
+      'xguard-text-moderation',
+      constants.system.user.id,
+      'xguard-text-moderation',
+      1,
+    ]);
     expect(updateModelNsfwLevels).toHaveBeenCalledWith([1]);
-  });
-
-  // The flip happens outside upsertModel, which is the only other thing that busts this cache.
-  // Without it GET /api/v1/models/[id] keeps serving the pre-flip body for the whole TTL,
-  // including on the SFW-only key used for region-restricted requests.
-  it('busts the public model response cache after flipping', async () => {
-    await modelModerationAdapter.applyResult?.(applyArgs(['Suggestive']));
-
-    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(1);
   });
 
   // This write has no actor, so nothing else can attribute it. Without these rows a model
@@ -178,6 +188,17 @@ describe('modelModerationAdapter.applyResult', () => {
     await modelModerationAdapter.applyResult?.(applyArgs(['Scat'], true));
 
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  // As on main: the xguard check locks a model the owner already rated mature.
+  it('locks an unlocked model already nsfw', async () => {
+    dbMock.dbRead.model.findUnique.mockResolvedValue(modelRow({ nsfw: true, nsfwLevel: 60 }));
+
+    await modelModerationAdapter.applyResult?.(applyArgs(['Explicit']));
+
+    expect(flipCall()?.sql).toContain(
+      `array_append(COALESCE(m."lockedProperties", ARRAY[]::text[]), 'nsfw')`
+    );
   });
 
   describe('when a moderator has locked nsfw', () => {
@@ -246,20 +267,44 @@ describe('modelModerationAdapter.applyResult', () => {
   // The lock check and the flip are two statements. A moderator ruling that lands between them
   // must lose to the guard in the WHERE, not silently be overwritten.
   it('treats a lock that appears between read and write as a decline', async () => {
-    dbMock.dbWrite.$executeRaw.mockImplementation(async (strings: readonly string[]) =>
-      strings.join('?').includes('SET nsfw = TRUE') ? 0 : 1
+    // The lock fails the flip's guard and the restricted-verdict hold's alike; only forensics write.
+    dbMock.dbWrite.$executeRaw.mockImplementation(
+      async (strings: readonly string[], ...values: unknown[]) =>
+        /SET nsfw = TRUE|'restriction', CASE WHEN m\.minor/.test(
+          [strings.join('?'), ...values.map((v) => (v as { sql?: string } | null)?.sql)].join(' ')
+        )
+          ? 0
+          : 1
     );
 
     await modelModerationAdapter.applyResult?.(applyArgs(['Explicit']));
 
     expect(updateModelNsfwLevels).not.toHaveBeenCalled();
-    expect(bustPublicModelResponseCache).not.toHaveBeenCalled();
     expect(entityChangesMock).not.toHaveBeenCalled();
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: 'nsfw lock appeared between read and write; flag not applied',
-      })
+  });
+
+  describe('on a model its owner restricted', () => {
+    it.each(['minor', 'poi'] as const)(
+      'never flips a %s model: holds the verdict and still records the forensics',
+      async (flag) => {
+        dbMock.dbRead.model.findUnique.mockResolvedValue(modelRow({ [flag]: true }));
+
+        await modelModerationAdapter.applyResult?.(applyArgs(['Explicit']));
+
+        expect(flipCall()).toBeUndefined();
+        expect(forensicsCall()).toBeDefined();
+        expect(updateModelNsfwLevels).not.toHaveBeenCalled();
+        expect(outcomeMock).toHaveBeenCalledWith('held_restricted');
+      }
     );
+
+    it('rates an SFW-only model instead of holding it', async () => {
+      dbMock.dbRead.model.findUnique.mockResolvedValue(modelRow({ sfwOnly: true }));
+
+      await modelModerationAdapter.applyResult?.(applyArgs(['Explicit']));
+
+      expect(outcomeMock).toHaveBeenCalledWith('applied');
+    });
   });
 
   describe('the apply flag', () => {
@@ -325,7 +370,7 @@ describe('modelModerationAdapter.applyResult', () => {
     it('merges into meta in SQL rather than overwriting the object', async () => {
       await modelModerationAdapter.applyResult?.(applyArgs(['Suggestive']));
 
-      expect(forensicsCall()?.sql).toContain("COALESCE(m.meta, '{}'::jsonb) ||");
+      expect(forensicsCall()?.sql).toContain(`${asJsonbObject('m.meta')} ||`);
       expect(dbMock.dbWrite.model.update).not.toHaveBeenCalled();
     });
 
@@ -488,7 +533,10 @@ describe('modelModerationAdapter.applyResult', () => {
 });
 
 describe('modelModerationAdapter.submit', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbMock.dbWrite.model.findFirst.mockResolvedValue({ id: 5 });
+  });
 
   it('submits the full label list at low priority, recorded for review, when the flag is on', async () => {
     flags({ [SUBMIT_FLAG]: true });
@@ -517,6 +565,16 @@ describe('modelModerationAdapter.submit', () => {
 
     expect(submitTextModeration).not.toHaveBeenCalled();
     expect(result).toBeUndefined();
+  });
+
+  it('returns the not-public marker instead of submitting a model that is not public', async () => {
+    flags({ [SUBMIT_FLAG]: true });
+    dbMock.dbWrite.model.findFirst.mockResolvedValue(null);
+
+    const result = await modelModerationAdapter.submit({ entityId: 5, content: 'some text' });
+
+    expect(submitTextModeration).not.toHaveBeenCalled();
+    expect(result).toBe(TEXT_SCAN_ENTITY_NOT_PUBLIC);
   });
 
   // The cron asks this BEFORE it spends a retry. A declined submit is indistinguishable from a
@@ -554,6 +612,15 @@ describe('modelModerationAdapter.resolveContent', () => {
     dbMock.dbRead.model.findMany.mockResolvedValue([]);
 
     expect((await modelModerationAdapter.resolveContent([1, 2])).size).toBe(0);
+  });
+
+  // Only a deleted model is gone; a not-public one keeps its row and verdict, and submit parks it.
+  it('omits only deleted models', async () => {
+    await modelModerationAdapter.resolveContent([1]);
+
+    expect(dbMock.dbRead.model.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: [1] }, deletedAt: null } })
+    );
   });
 });
 
@@ -795,8 +862,14 @@ describe('apply-stage outcome metric', () => {
   });
 
   it('counts a lock that landed between the read and the write', async () => {
-    dbMock.dbWrite.$executeRaw.mockImplementation(async (strings: readonly string[]) =>
-      strings.join('?').includes('SET nsfw = TRUE') ? 0 : 1
+    // The lock fails the flip's guard and the restricted-verdict hold's alike; only forensics write.
+    dbMock.dbWrite.$executeRaw.mockImplementation(
+      async (strings: readonly string[], ...values: unknown[]) =>
+        /SET nsfw = TRUE|'restriction', CASE WHEN m\.minor/.test(
+          [strings.join('?'), ...values.map((v) => (v as { sql?: string } | null)?.sql)].join(' ')
+        )
+          ? 0
+          : 1
     );
     await modelModerationAdapter.applyResult?.(applyArgs(['Suggestive']));
     expect(outcomeMock).toHaveBeenCalledWith('declined_race');

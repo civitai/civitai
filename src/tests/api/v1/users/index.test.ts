@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 
 // 1. Hoisted mocks. The handler builds a tRPC caller via publicApiContext2 and
 // calls `apiCaller.user.getAll(...)`. We mock publicApiContext2 to return a
@@ -257,5 +258,94 @@ describe('/api/v1/users transient-upstream 503 reclassification', () => {
 
     expect(res._getStatusCode()).not.toBe(503);
     expect(res._getHeader('Retry-After')).toBeUndefined();
+  });
+});
+
+describe('/api/v1/users system-request token', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPublicApiContext2.mockResolvedValue({ user: { getAll: mockGetAll } });
+    mockGetAll.mockResolvedValue([]);
+  });
+
+  const includeSentFor = async (query: Record<string, string>) => {
+    const { req, res } = createMocks({ query: { ...query, include: 'status' } });
+    await handler(req, res);
+    return mockGetAll.mock.calls.at(-1)?.[0]?.include;
+  };
+
+  it.each([
+    ['an empty token against an empty secret', '', { token: '' }],
+    ['whitespace against a whitespace secret', '  ', { token: '  ' }],
+    ['no token against an unset secret', undefined, {}],
+  ])('does not treat %s as a system request', async (_label, secret, query) => {
+    setEnv({ WEBHOOK_TOKEN: secret });
+
+    expect(await includeSentFor(query)).toEqual([]);
+  });
+
+  it('POSITIVE CONTROL: the configured secret is a system request', async () => {
+    setEnv({ WEBHOOK_TOKEN: 'a-real-secret' });
+
+    expect(await includeSentFor({ token: 'a-real-secret' })).toEqual(['status']);
+  });
+
+  it('treats WEBHOOK_TOKEN_PREVIOUS as a system request while it is set, and not once it is unset', async () => {
+    setEnv({ WEBHOOK_TOKEN: 'a-real-secret', WEBHOOK_TOKEN_PREVIOUS: 'the-old-secret' });
+    expect(await includeSentFor({ token: 'the-old-secret' })).toEqual(['status']);
+
+    setEnv({ WEBHOOK_TOKEN_PREVIOUS: undefined });
+    expect(await includeSentFor({ token: 'the-old-secret' })).toEqual([]);
+  });
+});
+
+describe('/api/v1/users avatar', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPublicApiContext2.mockResolvedValue({ user: { getAll: mockGetAll } });
+  });
+
+  async function avatarFor(avatarNsfw: unknown) {
+    mockGetAll.mockResolvedValue([{ id: 1, username: 'a', avatarUrl: 'avatar.png', avatarNsfw }]);
+    const { req, res } = createMocks({ query: { query: 'a' } });
+    await handler(req, res);
+    return res._getJSONData().items[0].avatarUrl;
+  }
+
+  it('serves no avatar when it is unrated', async () => {
+    expect(await avatarFor(0)).toBeNull();
+  });
+
+  it('serves no avatar above PG', async () => {
+    expect(await avatarFor(2)).toBeNull();
+  });
+
+  it('serves a PG avatar (control)', async () => {
+    expect(await avatarFor(1)).toBe('avatar.png');
+  });
+
+  describe('getUsers rows (deprecated avatarNsfw beside the numeric level)', () => {
+    async function rowAvatar(avatarNsfwLevel: number) {
+      mockGetAll.mockResolvedValue([
+        { id: 1, username: 'a', avatarUrl: 'avatar.png', avatarNsfw: 'None', avatarNsfwLevel },
+      ]);
+      const { req, res } = createMocks({ query: { query: 'a' } });
+      await handler(req, res);
+      return res._getJSONData().items[0];
+    }
+
+    it('serves a PG avatar, and keeps the numeric level off the response', async () => {
+      const user = await rowAvatar(1);
+      expect(user.avatarUrl).toBe('avatar.png');
+      expect(user).not.toHaveProperty('avatarNsfwLevel');
+    });
+
+    it('serves no unrated avatar', async () => {
+      expect((await rowAvatar(0)).avatarUrl).toBeNull();
+    });
+
+    it('serves no avatar above PG', async () => {
+      expect((await rowAvatar(4)).avatarUrl).toBeNull();
+    });
   });
 });

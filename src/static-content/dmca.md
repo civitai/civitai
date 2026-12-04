@@ -11,6 +11,9 @@ Misrepresentations of infringement can result in liability for monetary damages.
 ```
 Copyright Agent
 Civit AI, Inc.
+447 Sutter St, Ste 405 PMB1283
+San Francisco, CA 94108
+Phone: (415) 409-8147
 dmca@civitai.com
 ```
 

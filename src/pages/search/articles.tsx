@@ -9,14 +9,17 @@ import {
 } from '~/components/Search/CustomSearchComponents';
 import { SearchHeader } from '~/components/Search/SearchHeader';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
+import { useSearchEventDecorations } from '~/components/Decorations/useSearchEventDecorations';
 import { IconCloudOff } from '@tabler/icons-react';
 import { TimeoutLoader } from '~/components/Search/TimeoutLoader';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { SearchLayout } from '~/components/Search/SearchLayout';
 import { ARTICLES_SEARCH_INDEX } from '~/server/common/constants';
+import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { articleFeedUrlFromLegacySearch } from '~/components/Article/Infinite/article-feed-search';
 import { ArticlesSearchIndexSortBy } from '~/components/Search/parsers/article.parser';
 import { InViewLoader } from '~/components/InView/InViewLoader';
-import { useInfiniteHitsTransformed } from '~/components/Search/search.utils2';
+import { useInfiniteHitsTransformed, useSearchFeedHits } from '~/components/Search/search.utils2';
 import { MasonryGridVirtual } from '~/components/MasonryColumns/MasonryGridVirtual';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
@@ -67,12 +70,14 @@ const RenderFilters = () => {
 
 export function ArticlesHitList() {
   const { hits, showMore, isLastPage } = useInfiniteHitsTransformed<'articles'>();
+  useSearchFeedHits(ARTICLES_SEARCH_INDEX, 'Article', hits);
   const { status } = useInstantSearch();
 
   const { loadingPreferences, items, hiddenCount } = useApplyHiddenPreferences({
     type: 'articles',
     data: hits,
   });
+  const decorated = useSearchEventDecorations(hits, items, { entity: 'Article' });
 
   if (hits.length === 0) {
     const NotFound = (
@@ -141,7 +146,7 @@ export function ArticlesHitList() {
         <Text c="dimmed">{hiddenCount} articles have been hidden due to your settings.</Text>
       )}{' '}
       <MasonryGridVirtual
-        data={items}
+        data={decorated}
         render={ArticleCard}
         itemId={(x) => x.id}
         empty={<NoContent />}
@@ -175,3 +180,13 @@ ArticlesSearch.getLayout = function getLayout(page: React.ReactNode) {
     </SearchLayout>
   );
 };
+
+export const getServerSideProps = createServerSideProps({
+  useSession: true,
+  resolver: async ({ features, ctx }) => {
+    if (features?.articleFeedSearch)
+      return {
+        redirect: { destination: articleFeedUrlFromLegacySearch(ctx.query), permanent: false },
+      };
+  },
+});

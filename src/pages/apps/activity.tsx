@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   Anchor,
+  Avatar,
   Badge,
   Button,
   Card,
@@ -13,10 +14,12 @@ import {
   Stack,
   Tabs,
   Text,
-  Tooltip,
+  UnstyledButton,
 } from '@mantine/core';
-import { openConfirmModal } from '@mantine/modals';
+import { Tooltip } from '~/components/MantineOverlays';
+import { useDisclosure } from '@mantine/hooks';
 import {
+  IconChevronDown,
   IconEyeOff,
   IconHistory,
   IconPlugConnected,
@@ -31,6 +34,7 @@ import { NotFound } from '~/components/AppLayout/NotFound';
 import { openAppSettingsModal } from '~/components/Apps/AppSettingsModal';
 import { Meta } from '~/components/Meta/Meta';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
+import { AppConfirmWithinLimitControl } from '~/components/Apps/AppConfirmWithinLimitControl';
 import { AppsCardGrid } from '~/components/Apps/appsWideLayout';
 import { groupSubscriptionsByApp } from '~/components/Apps/groupSubscriptionsByApp';
 import type { GroupedApp } from '~/components/Apps/groupSubscriptionsByApp';
@@ -40,7 +44,7 @@ import type {
   AvailableBlock,
   SubscriptionRecord,
 } from '~/server/schema/blocks/subscription.schema';
-import { BlockScopeList } from '~/components/Apps/BlockScopeList';
+import { ScopeConsentList } from '~/components/Apps/ScopeConsentList';
 import { AppActivityPanel } from '~/components/Apps/AppActivityPanel';
 import {
   ACTIVITY_TAB_LABELS,
@@ -64,12 +68,16 @@ import {
   BLOCK_CONSENT_BUDGET_LOW_WARNING_BODY,
   BLOCK_CONSENT_BUDGET_MAX_PER_DAY,
   BLOCK_CONSENT_BUDGET_MIN_PER_DAY,
+  BLOCK_SPEND_SCOPE,
 } from '~/shared/constants/block-scope.constants';
+import { APPS_STORE_HREF } from '~/shared/constants/apps-routes.constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { formatDate } from '~/utils/date-helpers';
 import { getLoginLink } from '~/utils/login-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import type { RouterOutput } from '~/types/router';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 /** 🔴 The gate is the SHARED `resolveActivityPageAccess`, never an inline flag read —
  *  and it is `appBlocks || appBlocksPages`. See `canAccessAppsActivity`. */
@@ -142,9 +150,9 @@ function PinnedInstallRow({ sub }: PinnedInstallRowProps) {
 
   const onConfirmUninstall = () => {
     const targetName = pinnedTo[0]?.name ?? 'this model';
-    openConfirmModal({
+    openConfirm({
       title: `Uninstall ${manifest.name ?? sub.blockId}?`,
-      children: (
+      message: (
         <Stack gap="xs">
           <Text size="sm">
             This removes the install row entirely. The app will stop appearing on{' '}
@@ -350,7 +358,12 @@ function EmptyState({ label }: { label: string }) {
           {label}
         </Text>
         {canSeeStore && (
-          <Anchor component={Link} href="/apps" size="sm" data-testid="apps-empty-marketplace-link">
+          <Anchor
+            component={Link}
+            href={APPS_STORE_HREF}
+            size="sm"
+            data-testid="apps-empty-marketplace-link"
+          >
             Browse the marketplace
           </Anchor>
         )}
@@ -359,8 +372,19 @@ function EmptyState({ label }: { label: string }) {
   );
 }
 
-/** The ONE scope in the vocabulary that can spend the viewer's Buzz. */
-const SPEND_SCOPE = 'ai:write:budgeted';
+/* The ONE scope in the vocabulary that can spend the viewer's Buzz is `BLOCK_SPEND_SCOPE`, imported
+   above from `~/shared/constants/block-scope.constants` and not re-declared here. Three surfaces
+   must agree about it — this budget editor decides what to SEND, `BlockConsentModal` decides whether
+   to OFFER the field, and the revoke dialog says that withdrawing it CLEARS the stored limit — and a
+   local const per surface is exactly the shape that lets them disagree.
+
+   ⚠️ THIS COMMENT SAID THE LITERAL "now lives in `src/components/Apps/scopeRevoke.tsx`" AND THAT WAS
+   THE INVERSE OF WHAT HAPPENED. Round 1 did move it there; round 2 moved it on to shared constants
+   and deleted the alias, precisely so the budget editor would stop taking its spend-scope identity
+   from the revoke feature — and this sentence, sixty lines above the call site, kept pointing at the
+   file whose own docblock now says no such declaration exists. A reader following it landed on the
+   file that tells them the pointer is wrong. The doc-rot gate cannot catch this: the path it named
+   is real. Found by the round-3 correctness lane. */
 
 /**
  * The per-app daily Buzz limit, rendered and EDITABLE.
@@ -373,7 +397,7 @@ const SPEND_SCOPE = 'ai:write:budgeted';
  * was refused with no recoverable path through the product. The server raise/clear
  * path already existed (`blocks.grantScopes`); nothing was wired to it.
  *
- * 🔴 THE `scopes` PAYLOAD IS DELIBERATELY `[SPEND_SCOPE]` AND MUST STAY THAT WAY.
+ * 🔴 THE `scopes` PAYLOAD IS DELIBERATELY `[BLOCK_SPEND_SCOPE]` AND MUST STAY THAT WAY.
  * `grantScopes` is ADDITIVE over the scope set, so sending the app's manifest scopes
  * here would GRANT every scope the app declares — a silent widening performed by a
  * control that says "limit". Re-sending the one scope the user has already granted
@@ -429,7 +453,7 @@ function AppBudgetControl({
     parsed <= BLOCK_CONSENT_BUDGET_MAX_PER_DAY;
 
   const save = (next: number | null) =>
-    mutation.mutate({ appBlockId, scopes: [SPEND_SCOPE], buzzBudgetPerDay: next });
+    mutation.mutate({ appBlockId, scopes: [BLOCK_SPEND_SCOPE], buzzBudgetPerDay: next });
 
   if (!editing) {
     return (
@@ -529,7 +553,15 @@ function AppBudgetControl({
   );
 }
 
-function ScopeGrantsPanel() {
+/**
+ * EXPORTED FOR THE SEAM TEST, and for the same reason `InstalledAppCard` in this file already is:
+ * `src/components/Apps/ScopeRevoke.browser.test.tsx` mounts the REAL page panel beside the REAL
+ * run-frame drawer from ONE fixture and compares the consent DOM they produce. A test-local
+ * re-implementation of this panel would be a third rendering of the permissions list, i.e. exactly
+ * the drift the shared `ScopeConsentList` exists to make impossible — and it would stay green
+ * while the page diverged.
+ */
+export function ScopeGrantsPanel({ defaultOpened = false }: { defaultOpened?: boolean }) {
   const { data: grants, isLoading } = trpc.blocks.listMyScopeGrants.useQuery();
 
   if (isLoading) {
@@ -581,69 +613,119 @@ function ScopeGrantsPanel() {
   return (
     <AppsCardGrid testId="apps-installed-grants-grid">
       {grants.map((grant) => (
-        <Card key={grant.appBlockId} withBorder padding="sm" radius="md">
-          <Stack gap="xs">
-            <Group justify="space-between" wrap="nowrap">
+        <GrantCard key={grant.appBlockId} grant={grant} defaultOpened={defaultOpened} />
+      ))}
+    </AppsCardGrid>
+  );
+}
+
+type ActivityGrant = RouterOutput['blocks']['listMyScopeGrants'][number];
+
+function GrantCard({ grant, defaultOpened }: { grant: ActivityGrant; defaultOpened: boolean }) {
+  const [opened, { toggle }] = useDisclosure(defaultOpened);
+  const panelId = `grant-permissions-${grant.appBlockId}`;
+  const revoked = new Set(grant.revokedScopes ?? []);
+  const active = grant.scopes.filter((scope) => !revoked.has(scope)).length;
+  const countLabel = grant.grantWithheldAt
+    ? 'On hold'
+    : [
+        active === 0 && revoked.size === 0
+          ? 'No permissions listed'
+          : active === 1
+          ? '1 permission'
+          : `${active} permissions`,
+        revoked.size > 0 ? `${revoked.size} removed` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+  return (
+    <Card withBorder padding="sm" radius="md" data-testid="apps-grant-card">
+      <Stack gap="xs">
+        <UnstyledButton
+          onClick={toggle}
+          aria-expanded={opened}
+          aria-controls={panelId}
+          w="100%"
+          data-testid="apps-grant-toggle"
+        >
+          <Group justify="space-between" wrap="nowrap" gap="sm">
+            <Group gap="sm" wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+              <Avatar src={grant.iconUrl} alt="" radius="md" size={40} style={{ flexShrink: 0 }}>
+                {grant.name.charAt(0).toUpperCase()}
+              </Avatar>
               <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
-                <Group gap="xs">
-                  <Text fw={600} className="truncate">
-                    {grant.name}
-                  </Text>
-                  <Badge size="xs" variant="outline">
-                    {grant.slug}
-                  </Badge>
-                </Group>
+                <Text fw={600} className="truncate">
+                  {grant.name}
+                </Text>
                 <Text size="xs" c="dimmed" data-testid="apps-grant-surface-line">
                   {buildScopeGrantSurfaceLine({ origin: grant.origin, ...grant.surfaces })}
                 </Text>
               </Stack>
             </Group>
+            <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
+              <Text size="xs" c="dimmed" data-testid="apps-grant-count">
+                {countLabel}
+              </Text>
+              <IconChevronDown
+                size={16}
+                style={{
+                  transform: opened ? 'rotate(180deg)' : undefined,
+                  transition: 'transform 150ms',
+                }}
+              />
+            </Group>
+          </Group>
+        </UnstyledButton>
+        <div id={panelId} hidden={!opened}>
+          <Stack gap="xs">
             <Divider />
-            {/* 🔴 AN EXPLICIT `emptyLabel`, PER ROW CLASS. This was a bare
-                `<BlockScopeList scopes={grant.scopes} />`, which fell through to the component's
-                own default — "This app doesn't request any permissions — it only consumes data
-                from the host-bridge postMessage protocol." That was filed as an UNREACHABLE nit
-                while every row came from an install or a consent; the activity-only row makes it
-                REACHABLE AND WRONG BY CONSTRUCTION, since such a row carries `scopes: []` and
-                exists precisely because the app made scope-gated API calls. Telling that viewer
-                the app has no access is the one direction a permissions page must never be wrong
-                in. `scopeGrantEmptyScopeLabel` owns both labels so the two consumers of this
-                component cannot drift. */}
-            <BlockScopeList
-              scopes={grant.scopes}
-              emptyLabel={scopeGrantEmptyScopeLabel(grant.origin)}
-            />
+            {/* Explicit emptyLabel: an activity-only row has `scopes: []` yet the app made scope-gated
+                calls, so the list's default 'no permissions' text would be wrong.
+                `scopeGrantEmptyScopeLabel` owns both labels. */}
+            {/* 🔴 `ScopeConsentList`, NOT A BARE PERMISSION LIST — and it is the SAME mount
+                `src/components/AppBlocks/AppPermissionsActivityDrawer.tsx` uses, handed the same
+                single `grant` object. It renders the permission rows and adds the per-scope revoke
+                control, the app-level "you last removed a permission on <date>" line, and the
+                inline failure notice. The shared component is the anti-drift mechanism: this page
+                and that drawer have already needed three separate one-sided corrections, and a
+                revoke control present on one surface and absent on the other would be a much
+                worse divergence than any of them. `emptyLabel` is still passed per caller — see
+                `scopeGrantEmptyScopeLabel`, which owns the difference. */}
+            <ScopeConsentList grant={grant} emptyLabel={scopeGrantEmptyScopeLabel(grant.origin)} />
             {/* ⚠️ NO SECOND RECENT-ACTIVITY POINTER HERE. An earlier revision rendered an
                 `<Anchor>` reading "See what it did under Recent activity" directly beneath
-                `<BlockScopeList>` — whose `emptyLabel` for this row class already ENDS with
+                the permission list — whose `emptyLabel` for this row class already ENDS with
                 "…is under Recent activity". Two adjacent DOM nodes saying the same thing, the
                 second of them adding a `useRouter()` call to this component for its href alone.
                 It was also inaccurate in its own right: `activityTabQuery('activity', …)` lands
                 on the UNFILTERED feed, so a link promising "what IT did" delivered what every
                 app did. The prose half is kept — the drawer shares that label and has no tab to
                 link to — and the link is deleted rather than narrowed. */}
-            {/* Only for an app the viewer has actually GRANTED the spend scope to —
-                `spendScopeGranted` is the viewer's GRANT ROW, not the app-side set rendered by
-                `BlockScopeList` just above (which is `manifest.scopes ∩ approved_scopes`, what
-                the app may be granted). ⚠️ This sentence used to contrast the grant with "the
-                manifest"; that named the wrong set once the displayed list became the
-                intersection. The identical sentence in `AppPermissionsActivityDrawer` was
-                corrected and this sibling was missed. A budget on an app that cannot spend bounds
-                nothing, and the server would ignore the write. */}
-            {grant.spendScopeGranted ? (
-              <>
-                <Divider />
-                <AppBudgetControl
-                  appBlockId={grant.appBlockId}
-                  appName={grant.name}
-                  budget={grant.buzzBudgetPerDay}
-                />
-              </>
-            ) : null}
           </Stack>
-        </Card>
-      ))}
-    </AppsCardGrid>
+        </div>
+        {/* Only for an app the viewer has actually GRANTED the spend scope to —
+            `spendScopeGranted` is the viewer's GRANT ROW, not the app-side set rendered by
+            `ScopeConsentList` just above (which is `manifest.scopes ∩ approved_scopes`, what
+            the app may be granted). ⚠️ This sentence used to contrast the grant with "the
+            manifest"; that named the wrong set once the displayed list became the
+            intersection. The identical sentence in `AppPermissionsActivityDrawer` was
+            corrected and this sibling was missed. A budget on an app that cannot spend bounds
+            nothing, and the server would ignore the write. */}
+        {grant.spendScopeGranted ? (
+          <>
+            <Divider />
+            <AppBudgetControl
+              appBlockId={grant.appBlockId}
+              appName={grant.name}
+              budget={grant.buzzBudgetPerDay}
+            />
+            {grant.buzzBudgetPerDay != null && (
+              <AppConfirmWithinLimitControl appBlockId={grant.appBlockId} />
+            )}
+          </>
+        ) : null}
+      </Stack>
+    </Card>
   );
 }
 
@@ -751,7 +833,7 @@ export default function AppActivityPage() {
   // 🔴 THE BAR IS DERIVED, NOT HAND-SPELLED. This used to be four `canSee… &&` guards
   // inline in the JSX below — four sites the node-env `unit` project could not see, so
   // deleting one of them (rendering a tab whose panel stayed gated) left that whole
-  // suite green and only the report-only `component` tier caught it. Mapping the
+  // suite green and only the `component` tier caught it. Mapping the
   // ledger's own output means the unit-tier guard on `SLOT_GATED_ACTIVITY_TABS` now
   // governs what actually renders.
   const visibleTabs = visibleActivityTabs(visibility);
@@ -871,20 +953,44 @@ export default function AppActivityPage() {
               empty state to every such viewer, always. Gating it displays nothing that was
               ever displayed.
 
-              🔴 THE COPY BELOW USED TO INSTRUCT AN ACTION THAT DOES NOT DO WHAT THE SENTENCE
+              🔴 THE COPY BELOW ONCE INSTRUCTED AN ACTION THAT DOES NOT DO WHAT THE SENTENCE
               SAID: "to revoke access, remove the install or subscription on the Installs
-              tab". Neither uninstall path touches the consent row.
+              tab". THAT HALF IS STILL TRUE AND IS WHY THE SENTENCE STILL DISTINGUISHES THE TWO
+              OPERATIONS. Neither uninstall path touches the consent row.
               `BlockRegistry.deleteSubscription` deletes the `block_user_subscriptions` row
               and nothing else; `uninstallFromModel` additionally revokes the block INSTANCE
               token, which kills tokens already minted but leaves the grant standing. The
-              grant lives in `app_user_scope_grants`, and the only writes to it anywhere in
-              the repo are in `~/server/services/blocks/scope-grant.service.ts`, both of
-              which set `revokedAt: null` — nothing writes a non-null `revoked_at` and
-              nothing deletes a row. So `getGrantedScopes` keeps returning the same scopes
-              afterwards and the next mint carries them with no fresh prompt. Withdrawing
-              consent is genuinely not implemented; the copy says so rather than pointing at
-              a control that does not do it. Do not soften this back into an instruction
-              until a real revoke path exists. */}
+              grant lives in `app_user_scope_grants`, so an uninstall leaves `getGrantedScopes`
+              returning the same scopes and the next mint carries them with no fresh prompt.
+              Removing an install and withdrawing a permission remain DIFFERENT OPERATIONS on
+              different rows, and the copy must keep saying so.
+
+              ⚠️ WHAT IS RETRACTED — the conclusion that followed, not the paragraph above it.
+              This comment used to end: *"the only writes to it anywhere in the repo are in
+              `~/server/services/blocks/scope-grant.service.ts`, both of which set
+              `revokedAt: null` — nothing writes a non-null `revoked_at` and nothing deletes a
+              row. … Withdrawing consent is genuinely not implemented; the copy says so rather
+              than pointing at a control that does not do it. Do not soften this back into an
+              instruction until a real revoke path exists."* That path NOW EXISTS and every
+              clause of the retracted text is false: `revokeScopes` in that same service is a
+              THIRD writer, it sets a non-null `revoked_at` whenever a revoke empties the
+              granted set, and `granted_scopes` is pruned rather than only unioned.
+
+              🔴 THE MECHANISM THE COPY NOW DESCRIBES, so the next reader can check the sentence
+              against it rather than re-deriving it. `blocks.revokeScopes` writes the suppression
+              to `app_user_scope_grants.revoked_scopes` (the authority over every FUTURE mint,
+              because `getGrantedScopes` subtracts it and `partitionByConsent` then puts the scope
+              in `missing`), AND publishes a fail-closed marker to Redis that
+              `block-scope.middleware` honours on tokens ALREADY minted. That second half is why
+              the copy can say access ends immediately rather than "at the next token refresh".
+              Re-consent clears the suppression deliberately — a revoked scope becomes an explicit
+              PROMPT, not a silent re-grant — so "the app may ask again" is the honest wording and
+              is not a hole. The control itself is `ScopeConsentList`, rendered below and shared
+              with the run-frame drawer.
+
+              🔴 STILL DO NOT write copy pointing at the Installs tab as a way to withdraw a
+              permission. The original defect this comment records is untouched by phase 3: an
+              uninstall still does not revoke, and the revoke control is on THIS tab. */}
           {isActivityTabVisible('permissions', visibility) && (
             <Tabs.Panel value="permissions" pt="md">
               <Stack gap="sm">
@@ -894,13 +1000,20 @@ export default function AppActivityPage() {
                     things the panel could render and is why the gap was invisible: an app that
                     acted on you with none of them was outside what the heading even claimed to
                     cover. */}
+                {/* 🔴 "WITHDRAWING ONE IS NOT POSSIBLE YET" IS GONE BECAUSE IT IS NOW FALSE, and
+                    what replaced it is deliberately narrower than "you can remove anything": some
+                    permissions are granted by platform policy and each of those rows says so
+                    itself (see `fixedScopeNote`). The two-operations distinction is PRESERVED
+                    verbatim in substance — it is the part of the old sentence that is still
+                    true. */}
                 <Text size="sm" c="dimmed">
                   The apps you&apos;ve installed, subscribed to or granted permissions to, plus any
                   app that has acted on your account without either — what each one may use, and
-                  where you have it. Removing an install on the Installs tab takes the app off that
-                  surface, but it does not withdraw a permission you have already granted —
-                  withdrawing one is not possible yet. Recent activity is the full record of what
-                  apps have actually done on your account.
+                  where you have it. Where a permission is yours to give, you can remove it here;
+                  the app stops being able to use it straight away, and may ask you for it again
+                  next time you open it. Removing an install on the Installs tab is a different
+                  thing and does not withdraw a permission. Recent activity is the full record of
+                  what apps have actually done on your account.
                 </Text>
                 <ScopeGrantsPanel />
               </Stack>

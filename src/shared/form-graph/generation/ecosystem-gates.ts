@@ -10,25 +10,25 @@ import {
   getEcosystemsForWorkflow,
   isWorkflowAvailable,
   workflowGroups,
-} from '~/shared/data-graph/generation/config';
+} from '~/shared/generation/config';
 import {
   pickStrongerGate,
   rulesToStates,
   type GateItemState,
   type GateResolution,
   type GateState,
-} from '~/shared/data-graph/generation/gates';
-import type { GenerationCtx } from '~/shared/data-graph/generation/context';
+} from '~/shared/generation/gates';
+import type { GenerationCtx } from '~/shared/generation/context';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 
-/**
- * Copied from `ecosystem-graph.ts` (which dies with the data-graph engine at
- * the end of the migration — the port must not import from it). The
- * differential suite pins the copy against the original while both live.
- */
+/** Ecosystems that stay hidden unless their feature flag is on for the user. */
+const ECOSYSTEM_FEATURE_FLAGS: Record<string, keyof FeatureAccess> = {
+  SeedAudio: 'seedAudioGenerator',
+};
 
 type EcosystemGateExt = Pick<
   GenerationCtx,
-  'selfHostedDisabledEcosystems' | 'selfHostedMode' | 'gateRules'
+  'selfHostedDisabledEcosystems' | 'selfHostedMode' | 'gateRules' | 'flags'
 >;
 
 /**
@@ -51,6 +51,8 @@ export function getEcosystemStates(
     states.set(key, pickStrongerGate(states.get(key), { state: selfHostedState }));
   for (const [key, res] of rulesToStates(ext.gateRules ?? []).ecosystems)
     states.set(key, pickStrongerGate(states.get(key), res));
+  for (const [key, flag] of Object.entries(ECOSYSTEM_FEATURE_FLAGS))
+    if (ext.flags?.[flag] !== true) states.set(key, { state: 'hidden' });
 
   const hiddenEcosystems = [...states].filter(([, r]) => r.state === 'hidden').map(([key]) => key);
   const hiddenSet = new Set(hiddenEcosystems);
@@ -66,14 +68,18 @@ export function getEcosystemStates(
 }
 
 /**
- * v1's workflow→ecosystem sync effect as a pure function: an ecosystem that
- * doesn't support the workflow REDIRECTS to the workflow's configured default
- * (txt2img + WanVideo30 parses as SD1 in the oracle — probed 2026-09-01).
- * Returns the value unchanged when it's fine, when it's unknown (v1's effect
+ * The workflow→ecosystem sync, as a pure function: an ecosystem that doesn't
+ * support the workflow REDIRECTS to the workflow's configured default (txt2img +
+ * WanVideo30 resolves to SD1).
+ * Returns the value unchanged when it's fine, when it's unknown (the sync
  * bails on unknown keys), or when a workflow-group override lets the family
  * handle the switch internally (wan's T2V↔I2V variants).
  */
-export function resolveCompatibleEcosystem(workflow: string, value: string): string {
+export function resolveCompatibleEcosystem(
+  workflow: string,
+  value: string,
+  usable?: readonly string[]
+): string {
   const ecosystem = ecosystemByKey.get(value);
   if (!ecosystem) return value;
   if (isWorkflowAvailable(workflow, ecosystem.id)) return value;
@@ -84,12 +90,16 @@ export function resolveCompatibleEcosystem(workflow: string, value: string): str
     if (override?.workflows.includes(workflow)) return value;
   }
 
+  // `usable` is compatible-minus-gated. Without it the fallback can land on a
+  // disabled ecosystem, which the output schema then refuses — turning a
+  // correctable value into an error naming one the user never picked.
   const defaultEcoId = getDefaultEcosystemForWorkflow(workflow);
   if (defaultEcoId) {
     const eco = ecosystemById.get(defaultEcoId);
-    if (eco) return eco.key;
+    if (eco && (!usable || usable.includes(eco.key))) return eco.key;
   }
-  return 'SDXL'; // v1's ultimate fallback
+  if (usable?.length) return usable[0];
+  return 'SDXL'; // the ultimate fallback
 }
 
 /** Whether the ecosystem/model pair surfaces the `enhancedCompatibility` toggle. */

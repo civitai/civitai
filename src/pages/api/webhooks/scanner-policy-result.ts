@@ -22,7 +22,7 @@
  * the counter again, which would otherwise corrupt the finalize trigger. We
  * guard against that by no-op-ing if the field is already present.
  */
-import type { WorkflowEvent } from '@civitai/client';
+import type { WorkflowEvent } from '@civitai/orchestration-client';
 import { logToAxiom } from '~/server/logging/client';
 import { sysRedis, REDIS_SYS_KEYS, type RedisKeyTemplateSys } from '~/server/redis/client';
 import { handleResultCallback } from '~/server/services/scanner-policies-test.service';
@@ -72,7 +72,7 @@ export default WebhookEndpoint(async (req, res) => {
     return res.status(200).json({ ok: true });
   } catch (e: unknown) {
     const error = e as Error;
-    await logToAxiom({
+    logToAxiom({
       name: 'scanner-policy-result',
       type: 'error',
       message: error.message,
@@ -80,7 +80,7 @@ export default WebhookEndpoint(async (req, res) => {
       runId,
       rowIdx,
       candidateId,
-    }).catch(() => undefined);
+    });
     return res.status(500).json({ error: error.message });
   }
 });

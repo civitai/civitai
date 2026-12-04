@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MISSING_MEDIA_PUBLISH_MESSAGE } from '@civitai/shared';
 import type * as S3Utils from '~/utils/s3-utils';
 import type * as Shared from '@civitai/shared';
@@ -21,6 +22,13 @@ const { headObject, getB2ImageS3Client, getImageUploadBackend, assertSpy } = vi.
 
 // Narrow overrides on a spread of the real module — s3-utils exports a great many things this
 // service uses, and a one-key factory would take the whole file out at collection.
+// The resolving UPDATE runs on PGlite.
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+
 vi.mock('~/utils/s3-utils', async (importOriginal) => ({
   ...(await importOriginal<typeof S3Utils>()),
   headObject,
@@ -47,6 +55,8 @@ vi.mock('@civitai/shared', async (importOriginal) => {
 });
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
 // The CANONICAL logging mock, registered globally in setup.ts. A local `vi.mock` of that module
 // would shadow it — and is flagged by the `no-direct-shared-module-mock` lint rule for a reason:
 // under `isolate: false` a per-file spy accumulates calls across every file sharing the worker.
@@ -68,7 +78,19 @@ const IMAGE_KEY = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const PROBE_BUCKET = 'resolved-upload-backend-bucket';
 const PROBE_S3_CLIENT = { __sentinel: 'resolved-upload-backend-client' } as never;
 
-const resolve = () => resolveIngestionError({ id: 4242, nsfwLevel: 1, userId: 7 });
+const resolve = () =>
+  resolveIngestionError({ csamReview: true, id: 4242, nsfwLevel: 1, userId: 7 });
+
+/** The image's ingestion after the case: `Scanned` once the resolve published it. */
+const ingestion = async () =>
+  (await holder.db.query<{ ingestion: string }>(`SELECT ingestion FROM "Image" WHERE id = 4242`))
+    .rows[0]?.ingestion;
+
+beforeAll(async () => {
+  holder.db = new PGlite();
+  await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
+  await holder.db.exec(`INSERT INTO "User" (id) VALUES (99)`);
+}, 60_000);
 
 /**
  * Every mock this FILE owns. Reset as a set rather than one at a time, so adding a collaborator
@@ -76,7 +98,9 @@ const resolve = () => resolveIngestionError({ id: 4242, nsfwLevel: 1, userId: 7 
  */
 const ownMocks = [headObject, getB2ImageS3Client, getImageUploadBackend, assertSpy];
 
-beforeEach(() => {
+beforeEach(async () => {
+  await holder.db.exec(`DELETE FROM "Image";
+    INSERT INTO "Image" (id, url, ingestion, "userId") VALUES (4242, 'img', 'Error', 99);`);
   /**
    * 🔴 `clearAllMocks` clears CALLS, not IMPLEMENTATIONS — so a `mockResolvedValue` from an earlier
    * case leaks into every later one, and a case that forgets to arm the store then passes for the
@@ -105,6 +129,7 @@ beforeEach(() => {
     userId: 99,
     metadata: {},
     url: IMAGE_KEY,
+    user: { bannedAt: null, deletedAt: null },
   } as never);
 });
 
@@ -115,7 +140,7 @@ describe('main-app resolveIngestionError — missing-media guard', () => {
     await expect(resolve()).rejects.toThrow(MISSING_MEDIA_PUBLISH_MESSAGE);
 
     // The write is the harm. Before this guard it ran unconditionally.
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect(await ingestion()).toBe('Error');
   });
 
   it('surfaces the refusal as a BAD_REQUEST, so a moderator sees the message not a 500', async () => {
@@ -163,18 +188,11 @@ describe('main-app resolveIngestionError — missing-media guard', () => {
 
     await resolve();
 
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
-    const arg = dbMock.dbWrite.image.update.mock.calls[0][0] as {
-      where: { id: number };
-      data: Record<string, unknown>;
-    };
-    expect(arg.where).toEqual({ id: 4242 });
     // Literal expectations rather than a re-read of the implementation.
-    expect(arg.data).toMatchObject({
-      nsfwLevel: 1,
-      nsfwLevelLocked: true,
-      ingestion: 'Scanned',
-    });
+    const { rows } = await holder.db.query(
+      `SELECT "nsfwLevel", "nsfwLevelLocked", ingestion FROM "Image" WHERE id = 4242`
+    );
+    expect(rows[0]).toEqual({ nsfwLevel: 1, nsfwLevelLocked: true, ingestion: 'Scanned' });
   });
 
   it('publishes when the bucket could not be consulted (probe returned unknown)', async () => {
@@ -182,7 +200,7 @@ describe('main-app resolveIngestionError — missing-media guard', () => {
 
     await resolve();
 
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect(await ingestion()).toBe('Scanned');
   });
 
   it('publishes when the storage CLIENT cannot even be built', async () => {
@@ -197,7 +215,7 @@ describe('main-app resolveIngestionError — missing-media guard', () => {
     await resolve();
 
     expect(headObject).not.toHaveBeenCalled();
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect(await ingestion()).toBe('Scanned');
   });
 
   it('decides through the SHARED module, not a second local copy of the rule', async () => {
@@ -240,6 +258,7 @@ describe('a non-key Image.url is never treated as a missing object', () => {
       userId: 99,
       metadata: {},
       url,
+      user: { bannedAt: null, deletedAt: null },
     } as never);
     // Armed to answer `absent` — so if the probe DID run, the publish would be refused.
     headObject.mockResolvedValue({ status: 'absent' });
@@ -247,7 +266,7 @@ describe('a non-key Image.url is never treated as a missing object', () => {
     await resolve();
 
     expect(headObject).not.toHaveBeenCalled();
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect(await ingestion()).toBe('Scanned');
   });
 });
 
@@ -337,6 +356,7 @@ describe('the guard reports what it did, in both directions', () => {
       userId: 99,
       metadata: {},
       url: 'https://cdn.discordapp.com/avatars/123/abc.png',
+      user: { bannedAt: null, deletedAt: null },
     } as never);
     headObject.mockResolvedValue({ status: 'absent' });
 
@@ -372,12 +392,13 @@ describe('the guard reports what it did, in both directions', () => {
       userId: 99,
       metadata: {},
       url: 'https://cdn.discordapp.com/avatars/123/abc.png',
+      user: { bannedAt: null, deletedAt: null },
     } as never);
     headObject.mockResolvedValue({ status: 'absent' });
 
     await resolve();
 
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect(await ingestion()).toBe('Scanned');
     expect(eventsNamed('resolveIngestionError:media-probe-unknown')).toHaveLength(0);
     expect(eventsNamed('resolveIngestionError:media-absent-refused')).toHaveLength(0);
   });

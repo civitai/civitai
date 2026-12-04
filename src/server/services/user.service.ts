@@ -1,10 +1,59 @@
+import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { PROFILE_CLEAR_FIELDS } from '~/server/schema/moderator/user';
+import { markUserDealUploadsRemovedSql } from '~/server/services/creator-service-deal-file-retention';
+import {
+  assertCollectionItemsVisibleToViewer,
+  type CollectionItemKey,
+} from '~/server/services/collection-item-visibility';
+import {
+  FEEDBACK_CAPTURE_OWNER_REFUSAL,
+  isFeedbackCaptureOwner,
+} from '@civitai/shared/feedback-capture';
+import {
+  fallbackUserImageColumn,
+  servableProfilePictureSql,
+} from '~/server/services/profile-picture.sql';
+import { clearHeldUserImages, getPictureUserIds } from '~/server/services/held-image-keys';
+import { alertRefreshStepFailure } from '~/server/services/profile-picture-refresh-alert';
+import {
+  getModerationAccountId,
+  isReservedModerationUsername,
+  resemblesReservedModerationUsername,
+} from '~/server/auth/moderation-account';
 import { Prisma } from '@prisma/client';
-import { clearedMuteFields } from '~/server/services/mute-provenance';
+import {
+  afterCommentsV3Deleted,
+  deleteCommentsV3,
+  setUserCommentsV3Tos,
+} from '~/server/services/commentv3/moderation.service';
+
+import {
+  recordCurrentModelOwnersSql,
+  recordModelOwnershipSql,
+} from '~/server/services/model-ownership.sql';
+import { PURGE_ARCHIVE_REFUSAL } from '@civitai/shared/account-action-texts';
+import {
+  bountyUnpaidAwardTableExists,
+  openUnpaidBountyAwardSql,
+  payoutPendingSql,
+} from '~/server/services/bounty-payout-lock';
 import { TRPCError } from '@trpc/server';
-import { uniq } from 'lodash-es';
+import { isEqual, uniq } from 'lodash-es';
+import { trackModActivity } from '~/server/services/moderator.service';
+import {
+  assertCanUseMusicCollections,
+  imageCollectionType,
+} from '~/server/services/collection.service';
+import { assertNotMemorialized, metaWithoutMemorialSql } from '~/server/services/memorial.service';
+import { notifyModAlert } from '~/server/common/mod-alert';
+import {
+  disableOauthForBannedUser,
+  revokeAppAccessForBannedUser,
+} from '~/server/services/ban-access-cleanup.service';
 import dayjs from '~/shared/utils/dayjs';
 import {
   banReasonDetails,
+  banReasonsAlwaysRemovingMedia,
   CacheTTL,
   constants,
   USERS_SEARCH_INDEX,
@@ -13,27 +62,60 @@ import { moderationActionEmail } from '~/server/email/templates';
 import {
   BanReasonCode,
   BlockedReason,
-  BlocklistType,
   NotificationCategory,
   NsfwLevel,
   SearchIndexUpdateQueueAction,
 } from '~/server/common/enums';
 import { clickhouse } from '~/server/clickhouse/client';
+import { clickhouseDownloads } from '~/server/clickhouse/downloads-client';
+import { readsDedicatedDownloadsClickhouse } from '~/server/services/downloads-clickhouse';
 import { listModelEngagements } from '@civitai/db-queries/model';
+import {
+  deletePostRows,
+  splitLifted,
+  type DeleteActor,
+  type LiftedRow,
+} from '@civitai/db-queries/content-deletion';
+import { kyselyOver } from '~/server/db/prisma-kysely';
+import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
+import {
+  participationBannedAtSql,
+  participationBannedSql,
+} from '~/server/services/participation-ban';
+import {
+  onModelReviewsChanged,
+  onStorySparkPostsHidden,
+  onStorySparkPostsRestored,
+} from '~/server/events/points/hooks';
+import { syncEventRosterMember } from '~/server/events/points/roster-sync';
+import { syncOwnerEventHats } from '~/server/events/points/sync';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { readModelVersionEngagementsViaKysely } from '~/server/services/hot-reads-6.reads';
+import {
+  readUserCosmeticsViaKysely,
+  readUserCosmeticsViaPrisma,
+} from '~/server/services/hot-reads-8.reads';
 
-import { preventReplicationLag } from '~/server/db/db-lag-helpers';
-import { withSpan } from '~/server/utils/otel-helpers';
-import { logToAxiom } from '~/server/logging/client';
+import { preventReplicationLag, preventReplicationLagBatch } from '~/server/db/db-lag-helpers';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { isTransientMeiliError, searchClient, withMeili } from '~/server/meilisearch/client';
 import { dbReadFallbackCounter, userUpdateCounter } from '~/server/prom/client';
-import { articleMetrics, modelMetrics, postMetrics, userMetrics } from '~/server/metrics';
+import {
+  articleMetrics,
+  modelCollectionMetrics,
+  modelMetrics,
+  postMetrics,
+  userMetrics,
+} from '~/server/metrics';
 import type { NotifDetailsFollowedBy } from '~/server/notifications/follow.notifications';
 import type { DetailsCanceledBid } from '~/server/notifications/auction.notifications';
 import { updatePaddleCustomerEmail } from '~/server/paddle/client';
 import {
   cosmeticCache,
+  dataForModelsCache,
   profilePictureCache,
   userBasicCache,
   userCosmeticCache,
@@ -41,7 +123,7 @@ import {
   userDownloadsCache,
   userFollowsCache,
 } from '~/server/redis/caches';
-import { redis, REDIS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import type {
   DeleteUserInput,
@@ -62,26 +144,54 @@ import {
   bountiesSearchIndex,
   collectionsSearchIndex,
   imagesMetricsSearchIndex,
-  imagesSearchIndex,
   modelsSearchIndex,
   usersSearchIndex,
 } from '~/server/search-index';
+import { queueOwnedContentUpdate } from '~/server/search-index/user-content-reindex';
+import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
 import { purchasableRewardDetails } from '~/server/selectors/purchasableReward.selector';
+import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { simpleUserSelect, userWithCosmeticsSelect } from '~/server/selectors/user.selector';
-import { deleteBidsForModel } from '~/server/services/auction.service';
+import { refundBidsForVersions } from '~/server/services/auction.service';
 import { bustUserMetricPrivacyDefaultsCache } from '~/server/services/creator-membership.service';
-import { isCosmeticAvailable } from '~/server/services/cosmetic.service';
+import {
+  isCosmeticAvailable,
+  refuseIfWithheldAfterEquip,
+} from '~/server/services/cosmetic.service';
+import {
+  WITHHELD_COSMETIC_ERROR,
+  getWithheldCosmeticIds,
+} from '~/server/services/creator-shop-withheld';
+import { bustModelSaleCacheForModels } from '~/server/services/paid-access.service';
 import {
   countPendingAccountDeletionImageRestores,
   disarmAccountDeletionImagePurge,
+  lockAccountDeletionPendingDeletes,
+  releaseAccountDeletionPendingDeletes,
   recordPendingImageRestore,
 } from '~/server/services/account-deletion-images';
 import { clearAccountDeletionImageMarkers } from '~/server/services/account-deletion-image-markers';
-import { deleteImageById } from '~/server/services/image.service';
-import { refreshOwnedStickerCache, userModelCountCache } from '~/server/redis/caches';
+import {
+  afterCsamImageBlock,
+  CSAM_IMAGE_BLOCK,
+  deleteImages,
+  refreshLiftedKeptHides,
+} from '~/server/services/image.service';
+import {
+  refreshHasReceivedReviews,
+  refreshOwnedStickerCache,
+  userContentOverviewCache,
+  userModelCountCache,
+} from '~/server/redis/caches';
 import { createNotification } from '~/server/services/notification.service';
 import { createBuzzTransactionMany } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import {
+  EVENT_POINTS_EXCLUDED_FROM_META_KEY,
+  UserFlag,
+} from '~/shared/constants/user-flags.constants';
+import { isEventDecorationData } from '~/shared/constants/event-decoration.constants';
+import { chunkIds } from '~/utils/array-helpers';
 import { formatDate } from '~/utils/date-helpers';
 import {
   cancelAllPaddleSubscriptions,
@@ -94,20 +204,26 @@ import {
   HiddenUsers,
 } from '~/server/services/user-preferences.service';
 import { clearUserEngagement } from '~/server/services/user-engagement';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import { createCachedObject, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { bustRatingTotalsCache } from '~/server/services/resourceReview.cache';
-import { getResourceReviewsByUserId } from '~/server/services/resourceReview.service';
+import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
+import { revokeRunnerAuthorizations } from '@civitai/db-queries/recipe-runner';
 import {
   handleLogError,
   isPrismaUniqueViolation,
   throwBadRequestError,
   throwConflictError,
+  throwInternalServerError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
+import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
+import { revokeUserTokens } from '~/server/services/user-token-revocation.service';
+import { forgetGenerationToken } from '~/server/services/api-key.service';
 import { getNsfwLevelDeprecatedReverseMapping } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import type { BountyEngagementType, ModelEngagementType } from '~/shared/utils/prisma/enums';
@@ -120,11 +236,9 @@ import {
   ModelStatus,
   UserEngagementType,
 } from '~/shared/utils/prisma/enums';
-import blockedUsernames from '~/utils/blocklist-username.json';
-import { assertEmailAllowed, getBlocklistData } from '~/server/services/blocklist.service';
+import { assertEmailAllowed } from '~/server/services/blocklist.service';
 import { removeEmpty } from '~/utils/object-helpers';
 import { isDefined } from '~/utils/type-guards';
-import { simpleCosmeticSelect } from '../selectors/cosmetic.selector';
 import { profileImageSelect } from '../selectors/image.selector';
 import type {
   ToggleUserArticleEngagementsInput,
@@ -137,6 +251,28 @@ import {
   clearBlockInstancesForPublisher,
   revokeBlockInstancesForPublisher,
 } from '~/server/services/blocks/publisher-ban-revocation.service';
+import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
+import { releaseUserMute, type MuteReleaseActivity } from '~/server/services/mute-release.service';
+import {
+  closeGenerationRestrictionsOfDeletedAccount,
+  reopenGenerationRestrictionsOfRestoredAccount,
+} from '~/server/services/user-restriction.service';
+import {
+  bustUserCreator,
+  bustUserCreatorCache,
+  fetchUserCreator,
+  getCachedUserCreator,
+} from '~/server/services/user-creator.service';
+import {
+  getShowcaseHatForUser,
+  getShowcaseHatsForUsers,
+  type ShowcaseHat,
+} from '~/server/events/showcase-hat';
+import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
+import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
+import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
+import { imageForViewer } from '~/shared/utils/image-blocked';
+
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
     where: { id: { in: userIds } },
@@ -171,90 +307,16 @@ export const getUserCreator = async ({
   leaderboardId?: string;
   isModerator?: boolean;
 }) => {
-  const user = await withSpan('user:getCreator:findUser', () =>
-    dbRead.user.findFirst({
-      where: {
-        ...where,
-        deletedAt: null,
-        AND: [
-          { id: { not: constants.system.user.id } },
-          { username: { not: constants.system.user.username } },
-        ],
-      },
-      select: {
-        id: true,
-        image: true,
-        username: true,
-        muted: true,
-        bannedAt: true,
-        deletedAt: true,
-        createdAt: true,
-        publicSettings: true,
-        settings: true,
-        excludeFromLeaderboards: true,
-        links: {
-          select: {
-            url: true,
-            type: true,
-          },
-        },
-        stats: {
-          select: {
-            downloadCountAllTime: true,
-            thumbsUpCountAllTime: true,
-            followerCountAllTime: true,
-            reactionCountAllTime: true,
-            uploadCountAllTime: true,
-            generationCountAllTime: true,
-          },
-        },
-        rank: {
-          select: {
-            leaderboardRank: true,
-            leaderboardId: true,
-            leaderboardTitle: true,
-            leaderboardCosmetic: true,
-          },
-        },
-        cosmetics: {
-          where: { equippedAt: { not: null } },
-          select: {
-            data: true,
-            cosmetic: {
-              select: simpleCosmeticSelect,
-            },
-          },
-        },
-        profilePicture: {
-          select: profileImageSelect,
-        },
-      },
-    })
-  );
-  if (!user) return null;
-
-  /**
-   * TODO: seems to be deprecated, we are getting model count from the stats
-   * though it might be bugged since we are not updating stats if user deletes/unpublishes models
-   */
-  const modelCount = await withSpan('user:getCreator:countModels', () =>
-    dbRead.model.count({
-      where: {
-        userId: user?.id,
-        status: 'Published',
-      },
-    })
-  );
-
-  // Expose only whether the shop is public — never leak the raw settings blob.
-  const { settings, ...rest } = user;
-  const creatorShopEnabled =
-    (settings as { creatorShop?: { enabled?: boolean } } | null)?.creatorShop?.enabled === true;
-  return {
-    ...rest,
-    creatorShopEnabled,
-    _count: { models: modelCount },
-  };
+  // An id on its own is the hot shape (creator card, header) and is served from a short-TTL
+  // per-user cache; what invalidates it is documented on `userCreatorCache`. A username lookup
+  // reads the database as before.
+  const creator =
+    where.id !== undefined && where.username === undefined
+      ? await getCachedUserCreator(where.id)
+      : await fetchUserCreator(where);
+  if (!creator) return creator;
+  // Read beside the cached card, not inside it, so the card's own invalidation stays as it is.
+  return { ...creator, showcaseHat: await getShowcaseHatForUser(creator.id) };
 };
 
 type UserSearchResult = {
@@ -288,7 +350,7 @@ export async function getUsersWithSearch({
       searchClient!.index(USERS_SEARCH_INDEX).search<UserSearchResult>(query, {
         limit: Math.round(limit * 1.5),
         filter: filters.join(' AND '),
-        attributesToRetrieve: ['id', 'username', 'deletedAt', 'profilePicture', 'image'],
+        attributesToRetrieve: ['id', 'username', 'deletedAt', 'profilePicture'],
       })
     );
   } catch (err) {
@@ -321,10 +383,10 @@ export async function getUsersWithSearch({
 
   return results.hits
     .filter((x) => !x.deletedAt)
-    .map(({ deletedAt, profilePicture, image, ...user }) => ({
+    .map(({ deletedAt, profilePicture, image: _legacyImage, ...user }) => ({
       ...user,
-      avatarUrl: profilePicture?.url ?? image,
-      avatarNsfw: profilePicture?.nsfwLevel ?? NsfwLevel.PG,
+      avatarUrl: profilePicture?.url,
+      avatarNsfw: profilePicture?.nsfwLevel ?? 0,
       meta: null,
     }))
     .slice(0, limit);
@@ -360,12 +422,13 @@ export const getUsers = async ({
       END AS status`);
   if (include?.includes('avatar'))
     select.push(
-      'COALESCE(i.url, u.image) AS "avatarUrl"',
-      `COALESCE(i.nsfwLevel, 'None') AS "avatarNsfwLevel"`
+      `COALESCE(i.url, ${fallbackUserImageColumn}) AS "avatarUrl"`,
+      'COALESCE(i."nsfwLevel", 0) AS "avatarNsfwLevel"'
     );
 
   if (contestBanned) {
-    select.push(`u."meta"`);
+    // The memorial record is for `user.memorialize` holders, not every moderator.
+    select.push(`${metaWithoutMemorialSql('u."meta"')} AS "meta"`);
   }
 
   // The contest-ban list is a WINDOW over a set larger than itself, so without an order it showed an
@@ -374,10 +437,10 @@ export const getUsers = async ({
   // `bannedAt` is an ISO-8601 UTC string, so the text sort is chronological; every row carries one
   // (checked against production).
   const orderBy = contestBanned
-    ? `ORDER BY u."meta" #>> '{contestBanDetails,bannedAt}' DESC`
+    ? Prisma.sql`ORDER BY ${participationBannedAtSql} DESC`
     : query
-    ? 'ORDER BY LENGTH(username) ASC'
-    : '';
+    ? Prisma.sql`ORDER BY LENGTH(username) ASC`
+    : Prisma.empty;
 
   // ORDER BY goes after every predicate. It used to share a line with `u."id" != -1`, above the
   // `contestBanned` clause, so a caller passing both emitted `... ORDER BY ... AND ...` and Postgres
@@ -386,9 +449,11 @@ export const getUsers = async ({
   const result = await dbRead.$queryRaw<GetUsersRow[]>`
     SELECT ${Prisma.raw(select.join(','))}
     FROM "User" u
-      ${Prisma.raw(
-        include?.includes('avatar') ? 'LEFT JOIN "Image" i ON i.id = u."profilePictureId"' : ''
-      )}
+      ${
+        include?.includes('avatar')
+          ? Prisma.sql`LEFT JOIN "Image" i ON i.id = u."profilePictureId" AND ${servableProfilePictureSql}`
+          : Prisma.empty
+      }
     WHERE ${ids && ids.length > 0 ? Prisma.sql`u.id IN (${Prisma.join(ids)})` : Prisma.sql`TRUE`}
       AND ${query ? Prisma.sql`u.username LIKE ${query + '%'}` : Prisma.sql`TRUE`}
       AND ${email ? Prisma.sql`u.email ILIKE ${email + '%'}` : Prisma.sql`TRUE`}
@@ -399,24 +464,23 @@ export const getUsers = async ({
       }
       AND u."deletedAt" IS NULL
       AND u."id" != -1
-      AND ${
-        contestBanned ? Prisma.sql`u."meta"->>'contestBanDetails' IS NOT NULL` : Prisma.sql`TRUE`
-      }
-      ${Prisma.raw(orderBy)}
+      AND ${contestBanned ? participationBannedSql() : Prisma.sql`TRUE`}
+      ${orderBy}
       ${Prisma.raw(limit ? 'LIMIT ' + limit : '')}
   `;
 
-  return result.map(({ avatarNsfwLevel, ...user }) => ({
+  return result.map((user) => ({
     ...user,
-    avatarNsfw: getNsfwLevelDeprecatedReverseMapping(avatarNsfwLevel),
+    avatarNsfw: getNsfwLevelDeprecatedReverseMapping(user.avatarNsfwLevel),
   }));
 };
 
 export const getUserById = <TSelect extends Prisma.UserSelect = Prisma.UserSelect>({
   id,
   select,
-}: GetByIdInput & { select: TSelect }) => {
-  return dbRead.user.findUnique({
+  db = dbRead,
+}: GetByIdInput & { select: TSelect; db?: typeof dbRead }) => {
+  return db.user.findUnique({
     where: { id },
     select,
   });
@@ -432,39 +496,141 @@ export const getUserByUsername = <TSelect extends Prisma.UserSelect = Prisma.Use
   });
 };
 
-export const isUsernamePermitted = async (username: string): Promise<boolean> => {
-  const lower = username.toLowerCase();
-
-  // Static JSON baseline (always enforced, can't be removed via UI)
-  const staticBlocked =
-    blockedUsernames.partial.some((x) => lower.includes(x)) ||
-    blockedUsernames.exact.some((x) => lower === x);
-  if (staticBlocked) return false;
-
-  // Dynamic blocklist from DB/Redis/in-memory cache
-  const [dynamicExact, dynamicPartial] = await Promise.all([
-    getBlocklistData(BlocklistType.UsernameExact),
-    getBlocklistData(BlocklistType.UsernamePartial),
-  ]);
-
-  return !(dynamicExact.some((x) => lower === x) || dynamicPartial.some((x) => lower.includes(x)));
-};
+export { isUsernamePermitted } from '~/server/services/username-permitted';
 
 /**
- * Mod-driven: clear public profile fields (location/bio/message) on UserProfile.
- * No-op if no UserProfile row exists yet.
+ * Before a moderator clears, edits or bans away another user's profile text or links: when the user
+ * is named on a CSAM report, or `alwaysArchive` is set, `archive` stores
+ * the current text and links, and this throws if it rejects so the change does not happen. If they
+ * change during an upload they are archived again, up to three uploads, after which this refuses. Returns what the last `archive` call resolved to, or
+ * undefined when nothing was archived.
+ */
+export async function archiveProfileBeforeModeratorChange<TStored = unknown>({
+  userId,
+  actorId,
+  fields,
+  archive,
+  alwaysArchive = false,
+}: {
+  userId: number;
+  actorId: ProfileClearSnapshot['actorId'];
+  fields: ProfileClearSnapshot['clearedFields'];
+  archive: (snapshot: ProfileClearSnapshot) => Promise<TStored>;
+  alwaysArchive?: boolean;
+}): Promise<TStored | undefined> {
+  const idText = String(userId);
+  const mustArchive =
+    alwaysArchive ||
+    // primary: a report made a moment ago must not let this change skip the archive.
+    // Anything but an explicit false (no row, a NULL) counts as named.
+    (
+      await dbWrite.$queryRaw<{ named: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM "CsamReport" r
+          WHERE r."userId" = ${userId}
+            OR r.details ->> 'secondaryUserId' = ${idText}
+        ) AS named
+      `
+    )[0]?.named !== false;
+  let stored: TStored | undefined;
+  if (mustArchive) {
+    let archived: Pick<ProfileClearSnapshot, 'profile' | 'links'> | null = null;
+    for (let attempt = 0; ; attempt++) {
+      const [profile, links] = await Promise.all([
+        // primary: the archived text must be the text this call changes.
+        dbWrite.userProfile.findUnique({
+          where: { userId },
+          select: PROFILE_CLEAR_SNAPSHOT_SELECT,
+        }),
+        // primary: as above, for the user's social and sponsorship links.
+        dbWrite.userLink.findMany({
+          where: { userId },
+          select: { id: true, url: true, type: true },
+          orderBy: { id: 'asc' },
+        }),
+      ]);
+      const current = { profile, links };
+      if ((!profile && !links.length) || (archived && isEqual(current, archived))) break;
+      if (attempt === 3) throw new Error(`profile ${userId} kept changing while it was archived`);
+      stored = await archive({ userId, actorId, clearedFields: fields, ...current });
+      archived = current;
+    }
+  }
+  return stored;
+}
+
+/** A content wipe refused because its profile archive failed; nothing was deleted. */
+export class ProfileArchiveRefusedError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super(PURGE_ARCHIVE_REFUSAL, options);
+    this.name = 'ProfileArchiveRefusedError';
+  }
+}
+
+/** A user's profile text and links as stored just before a moderator clear, edit or ban changes them. */
+export type ProfileClearSnapshot = {
+  userId: number;
+  /** null: a content wipe ordered through the secret-authed webhook, which names no user. */
+  actorId: number | null;
+  clearedFields: (ProfileClearField | 'links')[];
+  /** Social and sponsorship links: offsite contact and payment details. */
+  links: { id: number; url: string; type: string }[];
+  profile: null | {
+    bio: string | null;
+    message: string | null;
+    messageAddedAt: Date | null;
+    sfwBio: string | null;
+    sfwMessage: string | null;
+    location: string | null;
+    showcaseSections: Prisma.JsonValue;
+    showcaseItems: Prisma.JsonValue;
+    folderRows: Prisma.JsonValue;
+    about: string | null;
+  };
+};
+export type ProfileClearField = (typeof PROFILE_CLEAR_FIELDS)[number];
+const PROFILE_CLEAR_SNAPSHOT_SELECT = {
+  bio: true,
+  message: true,
+  messageAddedAt: true,
+  sfwBio: true,
+  sfwMessage: true,
+  location: true,
+  showcaseSections: true,
+  showcaseItems: true,
+  folderRows: true,
+  about: true,
+} as const;
+
+/**
+ * Mod-driven: clear the named public profile fields (location/bio/message/showcaseSections/folderRows/about) on
+ * UserProfile. Throws on an empty list. No-op if no UserProfile row exists yet.
  *
  * Clearing bio/message also clears its SFW (civitai.com) override — otherwise the
  * copy a moderator just removed keeps rendering on the green domain.
+ *
+ * For a user `archiveProfileBeforeModeratorChange` holds, or when `alwaysArchive` is set, `archive`
+ * stores the text first and the clear does not happen if it rejects. A clear that changed a row
+ * records who ran it in `ModActivity` in the same transaction, so a clear whose record fails is
+ * rolled back and throws.
  */
 export async function clearUserProfileFields({
   userId,
-  fields = ['location', 'bio', 'message'],
+  fields,
+  actorId,
+  archive,
+  alwaysArchive = false,
 }: {
   userId: number;
-  fields?: Array<'location' | 'bio' | 'message'>;
+  fields: ProfileClearField[];
+  actorId: number;
+  archive: (snapshot: ProfileClearSnapshot) => Promise<unknown>;
+  alwaysArchive?: boolean;
 }) {
-  if (fields.length === 0) return { updated: false };
+  if (!fields?.length) throw new Error('clearUserProfileFields needs at least one field');
+
+  await archiveProfileBeforeModeratorChange({ userId, actorId, fields, archive, alwaysArchive });
+
   const data: Prisma.UserProfileUpdateInput = {};
   if (fields.includes('location')) data.location = null;
   if (fields.includes('bio')) {
@@ -476,13 +642,61 @@ export async function clearUserProfileFields({
     data.sfwMessage = null;
     data.sfwMessageAddedAt = null;
   }
-  const result = await dbWrite.userProfile.updateMany({ where: { userId }, data });
-  return { updated: result.count > 0 };
+  if (fields.includes('showcaseSections')) data.showcaseSections = [];
+  if (fields.includes('about')) data.about = null;
+  const updated = await dbWrite.$transaction(async (tx) => {
+    if (fields.includes('folderRows')) {
+      // Row names are the text; which folders the owner hid is not, so a clear keeps it.
+      const stored = await tx.userProfile.findUnique({
+        where: { userId },
+        select: { folderRows: true },
+      });
+      data.folderRows = folderRowsWithoutNames(stored?.folderRows);
+    }
+    const { count } = await tx.userProfile.updateMany({ where: { userId }, data });
+    if (count > 0)
+      await trackModActivity(
+        actorId,
+        { entityType: 'user', activity: 'clearProfile', entityId: userId },
+        tx
+      );
+    return count > 0;
+  });
+  return { updated };
 }
 
 /**
- * Mod-driven: explicit mute/unmute (vs. legacy toggle).
+ * Mod-driven: removes one of a user's social or sponsorship links. Archived first, refused if the
+ * archive fails, and recorded in the same transaction, as `clearUserProfileFields` is.
  */
+export async function removeUserLinkAsModerator({
+  userId,
+  linkId,
+  actorId,
+  archive,
+}: {
+  userId: number;
+  linkId: number;
+  actorId: number;
+  archive: (snapshot: ProfileClearSnapshot) => Promise<unknown>;
+}) {
+  await archiveProfileBeforeModeratorChange({ userId, actorId, fields: ['links'], archive });
+  // Scoped by owner too: an id alone could take another account's link.
+  // One transaction with its record: a removal whose record fails is rolled back and throws.
+  const removed = await dbWrite.$transaction(async (tx) => {
+    const { count } = await tx.userLink.deleteMany({ where: { id: linkId, userId } });
+    if (count > 0)
+      await trackModActivity(
+        actorId,
+        { entityType: 'user', activity: 'removeLink', entityId: userId },
+        tx
+      );
+    return count > 0;
+  });
+  if (removed) await bustUserCreator(userId).catch(handleLogError);
+  return { removed };
+}
+
 /**
  * A moderator's mute, timed or not.
  *
@@ -491,46 +705,49 @@ export async function clearUserProfileFields({
  * a mute that has it. `processTimedUnmutes` still lifts an expiry on time — that is the point of a timed
  * mute — and clears `mutedAt` with it.
  *
- * This used to need a `meta.manualMute` flag. It did not: `mutedAt` already carried exactly this
- * meaning for `confirm-mutes`, `entity-moderation` and `prepare-leaderboard`, and the flag was written
- * by two apps and read by none.
+ * The unmute half is `releaseUserMute`, which needs the acting moderator.
  */
-export async function setUserMuted({
-  userId,
-  muted,
-  expiresAt,
-}: {
-  userId: number;
-  muted: boolean;
-  expiresAt?: Date | null;
-}) {
-  const date = new Date();
-
-  // The unmute half clears the provenance too; the mute half only sets an expiry when the caller asked
-  // for one, so an ordinary mute keeps today's indefinite behaviour.
-  let data: Prisma.UserUpdateInput;
-  if (muted) {
-    data = {
-      muted: true,
-      mutedAt: date,
-      ...(expiresAt !== undefined ? { muteExpiresAt: expiresAt } : {}),
-    };
-  } else {
-    const existing = await dbRead.user.findUnique({
-      where: { id: userId },
-      select: { meta: true },
+export async function setUserMuted(
+  args:
+    | { userId: number; muted: true; expiresAt?: Date | null }
+    | { userId: number; muted: false; actorId: number; activity?: MuteReleaseActivity }
+) {
+  if (!args.muted) {
+    const result = await releaseUserMute({
+      userId: args.userId,
+      actorId: args.actorId,
+      activity: args.activity,
+      updateSource: 'retool:unmute',
     });
-    data = clearedMuteFields(existing?.meta as UserMeta | null);
+    if (!result.released) throw new Error(`No user with id ${args.userId}`);
+    return { ...result.user, sessionInvalidated: true };
   }
+  if (isFeedbackCaptureOwner(args.userId))
+    throw throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
 
-  const user = await updateUserById({
-    id: userId,
-    data,
-    updateSource: muted ? 'retool:mute' : 'retool:unmute',
+  // A repeated mute (the REST route's retry) keeps the moderator's original `mutedAt`.
+  const current = await dbWrite.user.findUnique({
+    where: { id: args.userId },
+    select: { muted: true, mutedAt: true },
   });
-  const { invalidateSession } = await import('~/server/auth/session-invalidation');
-  await invalidateSession(userId, 'moderation');
-  return user;
+  const user = await updateUserById({
+    id: args.userId,
+    data: {
+      muted: true,
+      mutedAt: (current?.muted && current.mutedAt) || new Date(),
+      ...(args.expiresAt !== undefined ? { muteExpiresAt: args.expiresAt } : {}),
+    },
+    updateSource: 'retool:mute',
+  });
+  const { afterAccountStandingChanged } = await import(
+    '~/server/services/account-standing.service'
+  );
+  // Never throws from here: the mute has committed, and a caller that retries a toggle would undo it.
+  const sessionInvalidated = await afterAccountStandingChanged(args.userId, {
+    kind: 'invalidate',
+    caller: 'moderation',
+  });
+  return { ...user, sessionInvalidated };
 }
 
 /**
@@ -589,9 +806,19 @@ export async function forceUpdateUserIdentity({
   if (name !== undefined) data.name = name;
   if (Object.keys(data).length === 0) return { updated: false };
 
+  const previousUsername =
+    username !== undefined
+      ? (await dbWrite.user.findUnique({ where: { id: userId }, select: { username: true } }))
+          ?.username
+      : undefined;
+
   let user;
   try {
-    user = await dbWrite.user.update({ where: { id: userId }, data });
+    user = await dbWrite.user.update({
+      where: { id: userId },
+      data,
+      omit: { subscriptionId: true },
+    });
   } catch (error) {
     // Translate Prisma unique-constraint violations into a 4xx for callers.
     if (
@@ -631,6 +858,8 @@ export async function forceUpdateUserIdentity({
         })
       );
   }
+  // Not awaited: it reads every owned id, and it never throws.
+  if (username !== undefined && username !== previousUsername) void queueOwnedContentUpdate(userId);
 
   const { invalidateSession } = await import('~/server/auth/session-invalidation');
   await invalidateSession(userId, 'moderation');
@@ -663,16 +892,28 @@ export const updateUserById = async ({
     data.browsingLevel = Flags.removeFlag(data.browsingLevel, NsfwLevel.Blocked);
   }
 
-  const user = await dbWrite.user.update({ where: { id }, data });
+  // The account form sends the username on every save; only a real rename is worth a scan.
+  const previousUsername =
+    typeof data.username === 'string'
+      ? (await dbWrite.user.findUnique({ where: { id }, select: { username: true } }))?.username
+      : undefined;
+
+  // The row goes back to clients (profile save, ban); the legacy billing pointer stays server-side.
+  const user = await dbWrite.user.update({ where: { id }, data, omit: { subscriptionId: true } });
 
   // Track user update with optional source context
   let location = 'user.service:updateUserById';
   if (updateSource) location += `:${updateSource}`;
   userUpdateCounter?.inc({ location });
+  const renamed = typeof data.username === 'string' && data.username !== previousUsername;
+  if (renamed) queueScamScan({ entityType: 'User', entityId: id });
 
   if (data.username !== undefined || data.deletedAt !== undefined || data.image !== undefined) {
     await deleteBasicDataForUser(id);
   }
+
+  // Not awaited: it reads every owned id, and it never throws.
+  if (renamed) void queueOwnedContentUpdate(id);
 
   if (
     data.showNsfw !== undefined ||
@@ -715,7 +956,10 @@ export const getUserEngagedModelsByIds = async ({
 }) => {
   const [engagements, recommendedReviews] = await Promise.all([
     listModelEngagements(kyselyRead, { userId: id, modelIds }),
-    getResourceReviewsByUserId({ userId: id, recommended: true, modelIds }),
+    // Lazy, but not a cycle cut: the cycle guards count dynamic imports (docs/dev/import-cycles.md).
+    import('~/server/services/resourceReview.service').then(({ getResourceReviewsByUserId }) =>
+      getResourceReviewsByUserId({ userId: id, recommended: true, modelIds })
+    ),
   ]);
 
   const engagedModels = engagements.reduce<Record<EngagedModelType, number[]>>((acc, model) => {
@@ -738,9 +982,9 @@ export async function getUserEngagedModelVersions({
 }) {
   const versionIds = Array.isArray(modelVersionIds) ? modelVersionIds : [modelVersionIds];
 
-  return dbRead.modelVersionEngagement.findMany({
-    where: { userId, modelVersionId: { in: versionIds } },
-    select: { modelVersionId: true, type: true },
+  return readModelVersionEngagementsViaKysely(kyselyRead, {
+    userId,
+    modelVersionIds: versionIds,
   });
 }
 
@@ -779,7 +1023,19 @@ export async function getUserDownloadedModelVersions({
   return downloads.map((d) => ({ modelVersionId: d.modelVersionId }));
 }
 
+// With `user-downloads-dedicated-clickhouse` on, a bust holds the user back for this many seconds,
+// including a user with no cache entry yet (`markAbsent`). It must outlast the replica's write lag;
+// every bust restarts the window. Flag off: the cache's own bust, as before.
+const USER_DOWNLOADS_DEDICATED_BUST_WINDOW_SECONDS = 180;
+
 export async function bustUserDownloadsCache(userId: number) {
+  if (readsDedicatedDownloadsClickhouse('user-downloads', clickhouseDownloads !== undefined)) {
+    await userDownloadsCache.bust([userId], {
+      debounceTime: USER_DOWNLOADS_DEDICATED_BUST_WINDOW_SECONDS,
+      markAbsent: true,
+    });
+    return;
+  }
   await userDownloadsCache.bust([userId]);
 }
 
@@ -956,6 +1212,25 @@ export const toggleFollowUser = async ({
     select: { type: true },
   });
 
+  // The block lives on the reverse pair, so the row read above never shows it.
+  // Only the branches that can establish a follow are gated; unfollowing stays allowed.
+  if (!engagement || engagement.type === 'Hide') {
+    const blocked = await amIBlockedByUser({ userId, targetUserId, confirmOnPrimary: true });
+    if (blocked) throw throwBadRequestError('You cannot follow a user that has blocked you');
+  }
+  // A block committing between that check and our write clears the reverse Follow
+  // before ours exists, so check again once it does: each side writes, then reads.
+  const lostToBlock = async () => {
+    const block = await dbWrite.userEngagement.findFirst({
+      where: { userId: targetUserId, targetUserId: userId, type: UserEngagementType.Block },
+      select: { userId: true },
+    });
+    if (!block) return false;
+    await clearUserEngagement({ userId, targetUserId, type: UserEngagementType.Follow });
+    await setUserFollowCached({ userId, targetUserId, following: false });
+    return true;
+  };
+
   // Every write below is scoped by `type`. The row read a moment ago may already
   // be a different type — a block applied from another tab, say — and an
   // unqualified `delete`/`update` on the PK would take that block with it while
@@ -975,8 +1250,9 @@ export const toggleFollowUser = async ({
       // second concurrent toggle that won this same `updateMany`. Asserting `false`
       // there writes a WRONG entry that stands for the rest of the day-long TTL,
       // where the refetch merely costs.
-      if (count) await setUserFollowCached({ userId, targetUserId, following: true });
-      else await userFollowsCache.refresh(userId);
+      const followed = count > 0 && !(await lostToBlock());
+      if (followed) await setUserFollowCached({ userId, targetUserId, following: true });
+      else if (!count) await userFollowsCache.refresh(userId);
       // This branch REMOVES a Hide, and `HiddenUsers` is keyed on `type = 'Hide'`.
       // Without this the target stays hidden from the feed of the user who just
       // followed them, until the hash TTL expires.
@@ -984,7 +1260,7 @@ export const toggleFollowUser = async ({
       // Zero rows means the Hide is gone — replaced by a Block, most likely — so
       // no follow was established and saying otherwise would be a lie the caller
       // acts on (reward, notification, tracking event).
-      return count > 0;
+      return followed;
     }
 
     return false;
@@ -1017,6 +1293,7 @@ export const toggleFollowUser = async ({
     return followed;
   }
 
+  if (await lostToBlock()) return false;
   await setUserFollowCached({ userId, targetUserId, following: true });
 
   {
@@ -1108,66 +1385,205 @@ export const getUserList = async ({ username, type, limit, page }: GetUserListSc
   }
 };
 
-export const deleteUser = async ({ id, username, removeModels, removeImages }: DeleteUserInput) => {
+type DeletedVersionRow = { id: number };
+
+/** Busts the caches of the versions `deleteUser` deleted. Chunked: an account can have thousands. */
+async function dropDeletedVersionCaches(versionIds: number[]) {
+  // Imported here, but not a cycle cut: the cycle guards count dynamic imports (docs/dev/import-cycles.md).
+  const { bustMvCache } = await import('~/server/services/model-version.service');
+  for (const ids of chunkIds(versionIds, DELETED_MODEL_CACHE_CHUNK)) {
+    await preventReplicationLagBatch('modelVersion', ids);
+    // No owner: the orchestrator's copy is dropped for every caller, not one user.
+    await bustMvCache(ids);
+  }
+}
+
+async function dropDeletedModelCaches(userId: number) {
+  const models = await dbWrite.model.findMany({ where: { userId }, select: { id: true } });
+  await dropDeletedModelIdCaches(models.map((m) => m.id));
+}
+
+/** The caches and search entries of models already set to Deleted. */
+export async function dropDeletedModelIdCaches(modelIds: number[]) {
+  for (const ids of chunkIds(modelIds, DELETED_MODEL_CACHE_CHUNK)) {
+    await preventReplicationLagBatch('model', ids);
+    await dataForModelsCache.refresh(ids);
+    await modelsSearchIndex.queueUpdate(
+      ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Delete }))
+    );
+  }
+}
+const DELETED_MODEL_CACHE_CHUNK = 500;
+
+export const MEMORIALIZED_SCRUB_REFUSAL = 'account scrub refused: memorialized';
+
+/** Fails the account scrub's transaction when the account is memorialized; locks its row first. */
+export function memorialScrubGuardSql(userId: number): Prisma.Sql {
+  if (!Number.isSafeInteger(userId) || userId <= 0)
+    throw new Error(`Refusing to build an account scrub guard for user id ${String(userId)}`);
+  return Prisma.raw(`DO $guard$
+BEGIN
+  PERFORM 1 FROM "User" WHERE id = ${userId} FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM "User" WHERE id = ${userId} AND (flags & ${UserFlag.Memorialized}) <> 0) THEN
+    RAISE EXCEPTION '${MEMORIALIZED_SCRUB_REFUSAL}';
+  END IF;
+END
+$guard$`);
+}
+
+/** `deleteUser`'s sleeping-app step; imported lazily so the account path loads no S3 client. */
+async function deleteSleepingAppsOfDeletedAccount(userId: number) {
+  const [{ deleteSleepingAppsForAccount }, { hibernationRepo }, { isMissingTableError }, s3] =
+    await Promise.all([
+      import('~/server/services/app-hibernation/app-hibernation.service'),
+      import('~/server/services/app-hibernation/hibernation.repo'),
+      import('~/server/services/blocks/app-access.service'),
+      import('~/utils/app-archive-s3'),
+    ]);
+  const config = s3.archiveStoreConfig();
+  return deleteSleepingAppsForAccount(userId, {
+    repo: hibernationRepo,
+    store: config ? s3.createArchiveStore(config) : null,
+    isMissingTable: isMissingTableError,
+  });
+}
+
+export const deleteUser = async ({
+  id,
+  username,
+  removeModels,
+  removeImages,
+  removeAppData,
+  actorId,
+  archive = async (snapshot) =>
+    (await import('~/server/services/csam.service-new')).archiveUserProfile(snapshot),
+}: DeleteUserInput & {
+  /** Who is deleting: a moderator, or the account itself (`id`) for a self-delete. */
+  actorId: number;
+  /** Server-only: stores the profile and links before they are deleted. */
+  archive?: (snapshot: ProfileClearSnapshot) => Promise<unknown>;
+}) => {
+  if (isFeedbackCaptureOwner(id)) throw throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
+  // The placeholder owner (-1) and other system accounts are never deleted.
+  if (!Number.isSafeInteger(id) || id <= 0) throw throwBadRequestError('Invalid user id');
   const user = await dbWrite.user.findFirst({
     where: { username, id },
-    select: { id: true, meta: true },
+    select: { id: true, meta: true, flags: true },
   });
   if (!user) throw throwNotFoundError('Could not find user');
+  assertNotMemorialized(user);
+  // Archived first for a user a report names; a failed archive deletes nothing.
+  await archiveProfileBeforeModeratorChange({
+    userId: user.id,
+    actorId,
+    fields: [...PROFILE_CLEAR_FIELDS, 'links'],
+    archive,
+  });
+  // Deal uploads go only when the rest of their content does, and only with retention on.
+  const removeDealUploads =
+    imageRemovalMode(removeImages) === 'immediate' &&
+    (await isFlipt(FLIPT_FEATURE_FLAGS.SERVICE_DEAL_FILE_RETENTION));
 
   const modelData: Prisma.ModelUpdateManyArgs['data'] = removeModels
     ? { deletedAt: new Date(), status: 'Deleted' }
     : { userId: -1 };
 
-  const meta = { ...((user.meta ?? {}) as UserMeta), imageRemoval: imageRemovalMode(removeImages) };
+  const meta = {
+    ...((user.meta ?? {}) as UserMeta),
+    imageRemoval: imageRemovalMode(removeImages),
+    // Committed with the deletion below and acted on by the `remove-deleted-account-app-data`
+    // job, never inline: a wipe walks every app the account has data in. Rewritten on every
+    // deletion, so a re-deletion without the box does not inherit an earlier request.
+    appDataRemoval: removeAppData ? ('requested' as const) : undefined,
+    tokenRevocation: undefined,
+  };
 
-  const result = await dbWrite.$transaction([
-    dbWrite.model.updateMany({ where: { userId: user.id }, data: modelData }),
-    dbWrite.account.deleteMany({ where: { userId: user.id } }),
-    dbWrite.session.deleteMany({ where: { userId: user.id } }),
-    // Two OR elements, not one carrying two fields — that is a single ANDed
-    // predicate (`userId = X AND targetUserId = X`), which matches only a
-    // self-engagement row and so deleted nothing. `deleteUser` soft-deletes the User
-    // row, so no FK cascade covers for it: every follow and hide of a deleted account
-    // survived and kept being counted by `getUserList`.
-    //
-    // Blocks are EXEMPT, in both directions. This delete is reversible — `restoreUser`
-    // brings the account back and restores nothing here — so clearing a Block would
-    // silently switch off a safety control that someone else set, with no event
-    // telling them. A Follow or a Hide is list noise; a Block is not.
-    dbWrite.userEngagement.deleteMany({
-      where: {
-        OR: [{ userId: user.id }, { targetUserId: user.id }],
-        type: { not: UserEngagementType.Block },
-      },
-    }),
-    // deleteMany, not delete: most accounts have no row here, and `delete` throws on a
-    // miss. The FK cascade never fires for either of these because this is a SOFT delete.
-    dbWrite.userProfile.deleteMany({ where: { userId: user.id } }),
-    dbWrite.userLink.deleteMany({ where: { userId: user.id } }),
-    dbWrite.user.update({
-      where: { id: user.id },
-      data: {
-        deletedAt: new Date(),
-        email: null,
-        username: null,
-        name: null,
-        // customerId is deliberately absent: see the webhook test in
-        // __tests__/delete-user-pii-scrub.test.ts before adding it.
-        paddleCustomerId: null,
-        image: null,
-        profilePictureId: null,
-        meta,
-      },
-    }),
-    // Raw because the column is absent from the Prisma User model — no delegate reaches it.
-    // It is a second pointer to the billing record, so it outlives paddleCustomerId above:
-    // subscription -> customer -> charges, whose receipt_email and billing_details.name
-    // still identify the person.
-    dbWrite.$executeRaw`UPDATE "User" SET "subscriptionId" = NULL WHERE id = ${user.id}`,
-  ]);
+  const result = await dbWrite
+    .$transaction([
+      // Locks the row and refuses an account memorialized after the check above.
+      dbWrite.$executeRaw(memorialScrubGuardSql(user.id)),
+      ...(removeDealUploads ? [dbWrite.$executeRaw(markUserDealUploadsRemovedSql(user.id))] : []),
+      ...(removeModels
+        ? []
+        : [
+            dbWrite.$executeRaw(recordCurrentModelOwnersSql(Prisma.sql`m."userId" = ${user.id}`)),
+            dbWrite.$executeRaw(
+              recordModelOwnershipSql({
+                where: Prisma.sql`m."userId" = ${user.id}`,
+                userId: -1,
+                reason: 'account-delete',
+              })
+            ),
+          ]),
+      dbWrite.model.updateMany({ where: { userId: user.id }, data: modelData }),
+      dbWrite.account.deleteMany({ where: { userId: user.id } }),
+      dbWrite.session.deleteMany({ where: { userId: user.id } }),
+      // Two OR elements, not one carrying two fields — that is a single ANDed
+      // predicate (`userId = X AND targetUserId = X`), which matches only a
+      // self-engagement row and so deleted nothing. `deleteUser` soft-deletes the User
+      // row, so no FK cascade covers for it: every follow and hide of a deleted account
+      // survived and kept being counted by `getUserList`.
+      //
+      // Blocks are EXEMPT, in both directions. This delete is reversible — `restoreUser`
+      // brings the account back and restores nothing here — so clearing a Block would
+      // silently switch off a safety control that someone else set, with no event
+      // telling them. A Follow or a Hide is list noise; a Block is not.
+      dbWrite.userEngagement.deleteMany({
+        where: {
+          OR: [{ userId: user.id }, { targetUserId: user.id }],
+          type: { not: UserEngagementType.Block },
+        },
+      }),
+      // deleteMany, not delete: most accounts have no row here, and `delete` throws on a
+      // miss. The FK cascade never fires for either of these because this is a SOFT delete.
+      dbWrite.userProfile.deleteMany({ where: { userId: user.id } }),
+      dbWrite.userLink.deleteMany({ where: { userId: user.id } }),
+      // "subscriptionId" is a second pointer to the billing record (subscription -> customer ->
+      // charges) that outlives paddleCustomerId. The Stripe customer id is deliberately kept: see
+      // the webhook test in delete-user-pii-scrub.test.ts.
+      dbWrite.user.update({
+        where: { id: user.id },
+        data: {
+          deletedAt: new Date(),
+          email: null,
+          username: null,
+          name: null,
+          paddleCustomerId: null,
+          image: null,
+          profilePictureId: null,
+          subscriptionId: null,
+          meta,
+        },
+      }),
+      // Last, so it can be taken off the result below. The status `deleteModelById` writes on the
+      // versions of a model it deletes; the version rows and their files stay.
+      ...(removeModels
+        ? [
+            dbWrite.$queryRaw<DeletedVersionRow[]>`
+              UPDATE "ModelVersion" mv
+              SET status = 'Deleted'::"ModelStatus", "updatedAt" = now()
+              FROM "Model" m
+              WHERE m.id = mv."modelId"
+                AND m."userId" = ${user.id}
+                AND mv.status IN ('Published'::"ModelStatus", 'Scheduled'::"ModelStatus")
+              RETURNING mv.id
+            `,
+          ]
+        : []),
+    ])
+    .catch(async (e) => {
+      if (!(e instanceof Error) || !e.message.includes(MEMORIALIZED_SCRUB_REFUSAL)) throw e;
+      const [now] = await dbWrite.$queryRaw<{ flags: number }[]>`
+        SELECT flags FROM "User" WHERE id = ${user.id}
+      `;
+      if (now) assertNotMemorialized(now);
+      throw e;
+    });
+  const deletedVersions = removeModels ? (result.pop() as DeletedVersionRow[]) : [];
 
   userUpdateCounter?.inc({ location: 'user.service:deleteUser' });
+  void syncOwnerEventHats(user.id);
+  void syncEventRosterMember(user.id);
 
   // The account is deleted from here on. A failing step must not skip a later one (a skipped
   // cancel keeps billing a user who can no longer log in to stop it), and must not surface as
@@ -1176,17 +1592,23 @@ export const deleteUser = async ({ id, username, removeModels, removeImages }: D
     try {
       await fn();
     } catch (error) {
-      await logToAxiom({
+      logToAxiom({
         name: step,
         type: 'error',
         source: 'deleteUser',
         userId: user.id,
         message: (error as Error)?.message,
-      }).catch(() => null);
+      });
     }
   };
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
+  await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
+  // A restored account must not get its run authorizations back (restoreUser revokes them again).
+  await runStep('revoke-runner-authorizations', () =>
+    revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
+  );
+  await runStep('story-spark-points', () => onStorySparkPostsHidden({ authorId: user.id }));
   await runStep('cancel-stripe-subscription', () =>
     cancelSubscription({ userId: user.id, removeRecord: true })
   );
@@ -1200,6 +1622,41 @@ export const deleteUser = async ({ id, username, removeModels, removeImages }: D
     usersSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Delete }])
   );
   await runStep('delete-basic-data', () => deleteBasicDataForUser(id));
+  await runStep('delete-sleeping-apps', () => deleteSleepingAppsOfDeletedAccount(user.id));
+  // App Assistant's chat ↔ app links go with the account (the FK cascade never fires on this soft
+  // delete).
+  await runStep('delete-app-assistant-links', async () => {
+    const [{ deleteSessionLinksOfAccount }, { isMissingTableError }] = await Promise.all([
+      import('~/server/services/app-assistant/session-tracing.service'),
+      import('~/server/services/blocks/app-access.service'),
+    ]);
+    await deleteSessionLinksOfAccount(user.id, {
+      db: dbWrite,
+      isMissingTable: isMissingTableError,
+    });
+  });
+  // App Assistant session traces (frozen chat transcripts, then trace rows) go with the account, on
+  // their own: the link rows above never wait on this. What this cannot finish, the hourly
+  // `sweep-app-assistant-traces` job retries.
+  await runStep('delete-app-assistant-traces', async () => {
+    const [{ deleteAssistantTracesOfAccount, liveTraceDeletionDeps }, { isMissingTableError }] =
+      await Promise.all([
+        import('~/server/services/app-assistant/submission-trace.service'),
+        import('~/server/services/blocks/app-access.service'),
+      ]);
+    await deleteAssistantTracesOfAccount(user.id, await liveTraceDeletionDeps(isMissingTableError));
+  });
+  await runStep('refresh-profile-picture', () => refreshProfilePicturesForUsers([user.id]));
+  await runStep('close-pending-restrictions', () =>
+    closeGenerationRestrictionsOfDeletedAccount(user.id)
+  );
+
+  if (removeModels) {
+    await runStep('deleted-version-caches', () =>
+      dropDeletedVersionCaches(deletedVersions.map((v) => v.id))
+    );
+    await runStep('deleted-model-caches', () => dropDeletedModelCaches(user.id));
+  }
 
   // Last: when a Paddle subscription row exists this calls Paddle, whose client has no timeout.
   await runStep('cancel-paddle-subscription', () => cancelSubscriptionPlan({ userId: user.id }));
@@ -1214,6 +1671,27 @@ export async function setLeaderboardEligibility({ id, setTo }: { id: number; set
     WHERE id = ${id}
   `);
   userUpdateCounter?.inc({ location: 'user.service:setLeaderboardEligibility' });
+}
+
+// Sets or clears the one bit in place, so a concurrent write to another flag is never lost. Lifting it
+// also drops the exclusion start, so a later exclusion is whole-season unless a start is set again.
+export async function setEventPointsExclusion({ id, setTo }: { id: number; setTo: boolean }) {
+  const bit = UserFlag.ExcludeFromEventPoints;
+  await dbWrite.$executeRaw`
+    UPDATE "User"
+    SET flags = CASE WHEN ${setTo} THEN flags | ${bit}::int ELSE flags & ~${bit}::int END,
+      meta = CASE
+        -- A moderator's own exclusion on a memorialized account: reversing the memorial must keep it.
+        WHEN ${setTo} AND jsonb_typeof(meta) = 'object' AND meta ? 'memorial'
+          THEN jsonb_set(meta, '{memorial,setEventExclusion}', 'false'::jsonb)
+        WHEN ${setTo} THEN meta
+        ELSE meta - ${EVENT_POINTS_EXCLUDED_FROM_META_KEY}::text
+      END
+    WHERE id = ${id}
+  `;
+  userUpdateCounter?.inc({ location: 'user.service:setEventPointsExclusion' });
+  void syncOwnerEventHats(id);
+  void syncEventRosterMember(id);
 }
 
 /**
@@ -1248,10 +1726,46 @@ export async function setLeaderboardEligibility({ id, setTo }: { id: number; set
 export const restoreUser = async ({ id, username, email, restoreModels }: RestoreUserInput) => {
   const user = await dbWrite.user.findFirst({
     where: { id },
-    select: { id: true, deletedAt: true, meta: true },
+    select: { id: true, deletedAt: true, bannedAt: true, meta: true },
   });
   if (!user) throw throwNotFoundError(`No user with id ${id}`);
   if (!user.deletedAt) throw throwBadRequestError(`User ${id} is not deleted; nothing to restore`);
+  // Restoring re-shows the account's images; a banned account's must stay hidden.
+  if (user.bannedAt)
+    throw throwBadRequestError(`User ${id} is banned; unban the account before restoring it`);
+  const isShared = id === getModerationAccountId();
+  if (!isShared && resemblesReservedModerationUsername(username))
+    throw throwBadRequestError('This username is reserved.');
+  if (isShared && !isReservedModerationUsername(username))
+    throw throwBadRequestError('The shared moderation account keeps its reserved username.');
+
+  // A ban, a second restore or a new deletion since the read above: the guarded write matches no row.
+  const refuseIfBannedMeanwhile = (error: unknown): never => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+      throw throwBadRequestError(
+        `User ${id} was banned, restored or deleted again meanwhile; reload it before restoring`
+      );
+    throw error;
+  };
+
+  // Run authorizations stay revoked across a restore. Deletion revokes them, but only best-effort, so
+  // revoke again here and refuse the restore if that fails (it is re-runnable). An environment without
+  // the runner tables has none to revoke.
+  const { isMissingTableError } = await import('~/server/services/blocks/missing-table-error');
+  try {
+    await revokeRunnerAuthorizations(kyselyWrite, {
+      userId: id,
+      clientId: null,
+      reason: 'deleted',
+    });
+  } catch (error) {
+    if (!isMissingTableError(error))
+      throwInternalServerError(
+        new Error(
+          `Could not revoke the recipe runner authorizations of user ${id}; retry the restore`
+        )
+      );
+  }
 
   // Make sure the username and email aren't claimed by some other user since the closure.
   const conflict = await dbWrite.user.findFirst({
@@ -1264,68 +1778,124 @@ export const restoreUser = async ({ id, username, email, restoreModels }: Restor
     );
   }
 
-  // Look up the audited model ownership up front (ClickHouse lives outside Postgres).
-  let auditIds: number[] = [];
+  // The models the account created, for those with no recorded owner but the placeholder (ClickHouse
+  // lives outside Postgres, so read up front). A Create event's actor is the model's creator; every
+  // other event's actor may be a moderator. A model transferred since was not this account's when it
+  // went to the placeholder, and the event does not say to whom it went, so it is left out.
+  let createdIds: number[] = [];
   if (restoreModels) {
-    // `modelEvents.userId` is the actor of each event; for a model that's the original owner.
-    // The deletion path (removeModels:false) sets Model.userId = -1 without touching
-    // status/deletedAt, so we reclaim only those orphans. Models deleted via removeModels:true
-    // keep their userId and get status='Deleted' instead — they are intentionally NOT restored
-    // here, and a model with no tracked event won't appear, so reclaim is best-effort.
-    const auditRows =
+    const createdRows =
       (await clickhouse?.$query<{ modelId: number }>(`
         SELECT DISTINCT modelId
         FROM modelEvents
-        WHERE userId = ${id}
+        WHERE userId = ${id} AND type = 'Create'
       `)) ?? [];
-    auditIds = auditRows.map((r) => r.modelId);
+    const created = createdRows.map((r) => Number(r.modelId)).filter(Number.isInteger);
+    const transferred = new Set<number>();
+    for (const ids of chunkIds(created, 5000)) {
+      const rows =
+        (await clickhouse?.$query<{ modelId: number }>(`
+          SELECT DISTINCT modelId
+          FROM modelEvents
+          WHERE type = 'Transfer' AND modelId IN (${ids.join(',')})
+        `)) ?? [];
+      for (const r of rows) transferred.add(Number(r.modelId));
+    }
+    createdIds = created.filter((modelId) => !transferred.has(modelId));
   }
 
-  // Reclaim orphaned models BEFORE flipping deletedAt. We deliberately avoid wrapping the user and
-  // model writes in one transaction: a user can own thousands of models, and an interactive
-  // transaction would hold a connection + row locks open across the whole set (and risk Prisma's
-  // 5s timeout). The model reclaim is a single atomic UPDATE, so it doesn't need one. Doing it
-  // first also keeps the operation re-runnable — if it fails, deletedAt is still set, so a retry
-  // passes the guard above instead of being locked out.
-  let modelsRestored = 0;
+  // The orphaned models to reclaim. The reclaim itself commits with the restore below, in one batch
+  // (each a single statement, so no interactive transaction holds locks across the set): a ban or a
+  // second restore landing in between refuses both, and a failure leaves the account deleted and
+  // the restore re-runnable.
+  //
+  // The deletion path (removeModels:false) sets Model.userId = -1 without touching status/deletedAt,
+  // so only those orphans are reclaimed, and only those whose last recorded owner before the
+  // placeholder is this account. Models deleted via removeModels:true keep their userId and get
+  // status='Deleted' instead — they are intentionally NOT restored here.
   let restoredModelIds: number[] = [];
-  if (restoreModels && auditIds.length > 0) {
-    // Capture the exact orphaned rows we're about to reclaim so the returned ids reflect what
-    // actually changed (rather than every audited model, some of which may not be orphaned).
-    const orphans = await dbWrite.model.findMany({
-      where: { id: { in: auditIds }, userId: -1 },
-      select: { id: true },
-    });
+  if (restoreModels) {
+    const orphans = await dbWrite.$queryRaw<{ id: number }[]>`
+      SELECT m.id
+      FROM "Model" m
+      WHERE m."userId" = -1
+        AND m.id IN (
+          SELECT o."modelId" FROM "ModelOwnership" o WHERE o."userId" = ${id}
+          UNION
+          SELECT unnest(${createdIds}::int[])
+        )
+        AND COALESCE(
+          (
+            SELECT o."userId" FROM "ModelOwnership" o
+            WHERE o."modelId" = m.id AND o."userId" <> -1
+            ORDER BY o.id DESC
+            LIMIT 1
+          ),
+          CASE WHEN m.id = ANY(${createdIds}::int[]) THEN ${id}::int END
+        ) = ${id}
+      ORDER BY m.id
+    `;
     restoredModelIds = orphans.map((m) => m.id);
-
-    if (restoredModelIds.length > 0) {
-      const updated = await dbWrite.model.updateMany({
-        where: { id: { in: restoredModelIds }, userId: -1 },
-        data: { userId: id },
-      });
-      modelsRestored = updated.count;
-    }
   }
 
   // The scrub's retry state goes with the deletion it belonged to. Left behind, a re-deleted
   // account would inherit its old attempt count, so its first failure would already be backed off
   // for hours and it would alert as stuck long before it is.
+  // An app-data removal the job has not reached yet is withdrawn with the deletion it belonged to.
   const {
     imageRemoval: _removalChoice,
     gdprStripeScrub: _scrubState,
+    appDataRemoval: _appDataRemoval,
     ...meta
   } = (user.meta ?? {}) as UserMeta;
 
   // Deliberately NOT domain-guarded, same exempt class as `forceUpdateUserIdentity`: this is a
   // moderator putting back the address a closed account already had, and re-judging it against a
   // list that moved since would make some accounts unrestorable.
-  await dbWrite.$transaction([
-    dbWrite.user.update({
-      where: { id },
-      data: { deletedAt: null, username, email, meta },
-    }),
-    disarmAccountDeletionImagePurge(id),
-  ]);
+  // The write re-checks the account as read above, the same deletion and still unbanned, and locks
+  // it first: a ban or another restore landing since rolls back all of it, models and purge disarm
+  // included.
+  const reclaim = restoredModelIds.length
+    ? [
+        dbWrite.model.updateMany({
+          where: { id: { in: restoredModelIds }, userId: -1 },
+          data: { userId: id },
+        }),
+        dbWrite.$executeRaw(
+          recordModelOwnershipSql({
+            where: Prisma.sql`m.id = ANY(${restoredModelIds}::int[]) AND m."userId" = ${id}`,
+            userId: id,
+            reason: 'restore',
+          })
+        ),
+      ]
+    : [];
+  const [, , , lifted, reclaimed] = await dbWrite
+    .$transaction([
+      dbWrite.user.update({
+        where: { id, deletedAt: user.deletedAt, bannedAt: null },
+        data: { deletedAt: null, username, email, meta },
+      }),
+      disarmAccountDeletionImagePurge(id),
+      lockAccountDeletionPendingDeletes(id),
+      releaseAccountDeletionPendingDeletes(id),
+      ...reclaim,
+    ])
+    .catch(refuseIfBannedMeanwhile);
+  const modelsRestored = (reclaimed as Prisma.BatchPayload | undefined)?.count ?? 0;
+  await refreshLiftedKeptHides(splitLifted(lifted as LiftedRow[]));
+  await forgetGenerationToken(id);
+
+  // The account is restored at this point: a throw would read as a failed restore, and a retry is refused.
+  await reopenGenerationRestrictionsOfRestoredAccount(id).catch((error) =>
+    logToAxiom({
+      name: 'reopen-pending-restrictions',
+      type: 'error',
+      source: 'restoreUser',
+      userId: id,
+      message: (error as Error)?.message,
+    })
+  );
 
   // Queued after the clear: `restore-user-images` acts only on an account whose `deletedAt`
   // already reads NULL, and the drain job's gates can no longer re-hide what it unblocks.
@@ -1333,11 +1903,27 @@ export const restoreUser = async ({ id, username, email, restoreModels }: Restor
   if (imagesPendingRestore > 0) await recordPendingImageRestore(id);
 
   userUpdateCounter?.inc({ location: 'user.service:restoreUser' });
+  void syncOwnerEventHats(id);
+  void syncEventRosterMember(id);
   await usersSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Update }]);
   // deleteUser refreshes userBasicCache (username/deletedAt/image, 1-day TTL) after scrubbing the
   // row; mirror that here so the restored identity is visible immediately instead of serving the
   // stale "deleted" values until the cache expires.
   await deleteBasicDataForUser(id);
+  // The sale badge only counts a sale whose owner owns the model, so while these models sat at
+  // userId -1 the cache recorded "no sale" for them, and that marker outlives a short TTL. Best-effort:
+  // the restore has committed, so a failed bust is logged rather than failing it.
+  try {
+    await bustModelSaleCacheForModels(restoredModelIds);
+  } catch (error) {
+    logToAxiom({
+      name: 'restore-user-model-sale-cache',
+      type: 'error',
+      source: 'restoreUser',
+      userId: id,
+      message: (error as Error)?.message,
+    });
+  }
 
   return {
     id,
@@ -1348,6 +1934,16 @@ export const restoreUser = async ({ id, username, email, restoreModels }: Restor
     imagesPendingRestore,
   };
 };
+
+/** `softDeleteUser`'s media block: every image of the user, as CSAM. */
+export async function blockUserImagesAsCsam(userId: number) {
+  await dbWrite.image.updateMany({ where: { userId }, data: CSAM_IMAGE_BLOCK });
+  // Account-wide: the UPDATE above carries no `ingestion` predicate, so it blocked EVERY image this
+  // user owns, and the clear and the after-block steps take the block's scope. The clear is part of
+  // the block and throws: a grace breadcrumb left on would let an account restore un-block it.
+  await clearAccountDeletionImageMarkers({ userId });
+  await afterCsamImageBlock({ userId });
+}
 
 /** Soft delete will ban the user, unsubscribe the user, and restrict access to the user's models/images  */
 export async function softDeleteUser({ id, userId }: { id: number; userId: number }) {
@@ -1366,26 +1962,14 @@ export async function softDeleteUser({ id, userId }: { id: number; userId: numbe
     force: true,
     // Skip toggleBan's Moderated media block; softDeleteUser applies its own
     // CSAM block below. Avoids a redundant double-write and a Moderated->CSAM
-    // flip. Models still unpublish (removeModels defaults on).
-    removeMedia: false,
+    // flip. Not `removeMedia: false`, which a minor-safety ban ignores.
+    // Models still unpublish (removeModels defaults on).
+    mediaBlockedByCaller: true,
   });
 
-  await dbWrite.image.updateMany({
-    where: { userId: id },
-    data: {
-      ingestion: 'Blocked',
-      nsfwLevel: NsfwLevel.Blocked,
-      blockedFor: BlockedReason.CSAM,
-    },
-  });
-  // A CSAM block outranks an account-deletion grace block. If this account had already
-  // self-deleted with the grace option, every image carries the restore breadcrumbs; left on, a
-  // later restore would un-block CSAM-blocked content.
-  //
-  // Account-wide here, unlike the ban branch in `toggleBan`: the UPDATE above carries no
-  // `ingestion` predicate, so it blocked EVERY image this user owns. The clear's scope and the
-  // block's scope are the same set, which is what makes the wide form correct in this one place.
-  await clearAccountDeletionImageMarkers({ userId: id });
+  await blockUserImagesAsCsam(id);
+  await refreshProfilePicturesForUsers([id]);
+  await refreshOwnModelShowcases(id);
 
   await usersSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Delete }]);
 
@@ -1419,6 +2003,103 @@ export const updateAccountScope = async ({
   }
 };
 
+/** The listed ids whose row no longer exists, read on the primary. */
+async function goneIds(table: 'Model' | 'Article' | 'Collection' | 'Bounty', ids: number[]) {
+  if (!ids.length) return [];
+  const left = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT id FROM ${Prisma.raw(`"${table}"`)} WHERE id = ANY(${ids}::int[])`;
+  const kept = new Set(left.map((r) => r.id));
+  return ids.filter((i) => !kept.has(i));
+}
+
+/** The listed bounties a wipe kept and hid, read on the primary. */
+async function hiddenKeptBounties(ids: number[]) {
+  if (!ids.length) return [];
+  return dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Bounty" WHERE id = ANY(${ids}::int[]) AND meta ->> 'removedWithOwner' = 'true'`;
+}
+
+// With `modelIds` when it could not be read which models went: its versions are only candidates
+// to check, never `versionIds` to refund.
+type BidRefundFailure =
+  | { versionIds: number[]; transactionIds?: string[]; error?: string }
+  | { modelIds: number[]; candidateVersionIds: number[]; error: string };
+
+/**
+ * Refunds the bids on the models the wipe deleted. Versions are passed by id because a deleted
+ * model's row is gone. Never throws: a re-run of the wipe finds no deleted models to refund, so
+ * each failure is logged as its own `bid-refund-failed` line (alerted on) with the ids a manual
+ * refund needs, or the candidates to check when it could not tell which models went, and returned.
+ */
+async function refundBidsForRemovedModels(
+  models: { id: number; name: string; modelVersions: { id: number }[] }[],
+  wipe: { userId: number; actorUserId: number | null }
+): Promise<BidRefundFailure[]> {
+  return alertBidRefundFailures(await refundEachRemovedModel(models), wipe);
+}
+
+/** Logs each failed bid refund of a wipe as its own `bid-refund-failed` line, and returns them. */
+function alertBidRefundFailures(
+  failures: BidRefundFailure[],
+  wipe: { userId: number; actorUserId: number | null }
+): BidRefundFailure[] {
+  for (const failure of failures)
+    logToAxiom({
+      name: 'bid-refund-failed',
+      type: 'error',
+      message:
+        'modelIds' in failure
+          ? 'A content wipe could not tell which models it removed; refund only the candidates whose model is gone'
+          : 'A content wipe could not refund bids; refund them by hand',
+      source: 'remove-all-content',
+      userId: wipe.userId,
+      moderatorId: wipe.actorUserId,
+      ...failure,
+    });
+  return failures;
+}
+
+async function refundEachRemovedModel(
+  models: { id: number; name: string; modelVersions: { id: number }[] }[]
+): Promise<BidRefundFailure[]> {
+  const versionIdsOf = (m: (typeof models)[number]) => m.modelVersions.map((v) => v.id);
+  let removed: Set<number>;
+  try {
+    removed = new Set(
+      await goneIds(
+        'Model',
+        models.map((m) => m.id)
+      )
+    );
+  } catch (e) {
+    return [
+      {
+        modelIds: models.map((m) => m.id),
+        candidateVersionIds: models.flatMap(versionIdsOf),
+        error: (e as Error).message,
+      },
+    ];
+  }
+  const failures: BidRefundFailure[] = [];
+  for (const m of models) {
+    if (!removed.has(m.id)) continue;
+    const versionIds = versionIdsOf(m);
+    try {
+      const { refundFailed } = await refundBidsForVersions({
+        versionIds,
+        name: m.name,
+        notificationKey: m.id,
+      });
+      if (refundFailed.length) failures.push({ versionIds, transactionIds: refundFailed });
+    } catch (e) {
+      failures.push({ versionIds, error: (e as Error).message });
+    }
+  }
+  return failures;
+}
+
+const REMOVE_V3_COMMENTS_BATCH = 500;
+
 /**
  * Moderator hard-wipe of a user's content. IRREVERSIBLE — unlike `deleteUser`
  * above, which soft-deletes and has a live inverse in `restoreUser`.
@@ -1432,21 +2113,49 @@ export const updateAccountScope = async ({
 export const removeAllContent = async ({
   id,
   actorUserId = null,
+  claimedModeratorId = null,
+  archive = async (snapshot) =>
+    (await import('~/server/services/csam.service-new')).archiveUserProfile(snapshot),
 }: {
   id: number;
   actorUserId?: number | null;
+  /** The webhook caller's unverified say-so; named on alerts only, never written as an actor. */
+  claimedModeratorId?: number | null;
+  /** Server-only: stores the profile and links before they are deleted. */
+  archive?: (snapshot: ProfileClearSnapshot) => Promise<unknown>;
 }) => {
-  const models = await dbRead.model.findMany({ where: { userId: id }, select: { id: true } });
-  const images = await dbRead.image.findMany({
+  if (isFeedbackCaptureOwner(id)) throw throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
+  const alertedBy = { userId: id, actorUserId: actorUserId ?? claimedModeratorId };
+  // Before any delete: a failed archive must delete nothing. The profile and links go straight after
+  // it, which narrows (not closes) the window for an owner edit to be deleted unarchived.
+  await archiveProfileBeforeModeratorChange({
+    userId: id,
+    actorId: actorUserId,
+    fields: [...PROFILE_CLEAR_FIELDS, 'links'],
+    archive,
+  }).catch((error: unknown) => {
+    logToAxiom({
+      type: 'error',
+      name: 'remove-all-content-archive-failed',
+      userId: id,
+      message: (error as Error)?.message,
+    });
+    throw new ProfileArchiveRefusedError({ cause: error });
+  });
+  await dbWrite.userLink.deleteMany({ where: { userId: id } });
+  await dbWrite.userProfile.deleteMany({ where: { userId: id } });
+
+  // The primary, as the deletes below: a row the replica has not seen yet is still deleted.
+  const models = await dbWrite.model.findMany({
+    where: { userId: id },
+    select: { id: true, name: true, modelVersions: { select: { id: true } } },
+  });
+  const images = await dbWrite.image.findMany({
     where: { userId: id },
     select: { id: true, url: true },
   });
-  const articles = await dbRead.article.findMany({ where: { userId: id }, select: { id: true } });
-  const collections = await dbRead.collection.findMany({
-    where: { userId: id },
-    select: { id: true },
-  });
-  const bounties = await dbRead.collection.findMany({
+  const articles = await dbWrite.article.findMany({ where: { userId: id }, select: { id: true } });
+  const collections = await dbWrite.collection.findMany({
     where: { userId: id },
     select: { id: true },
   });
@@ -1454,103 +2163,199 @@ export const removeAllContent = async ({
   // sort deletes by least impactful to most impactful
   await dbWrite.imageReaction.deleteMany({ where: { userId: id } });
   await dbWrite.articleReaction.deleteMany({ where: { userId: id } });
-  await dbWrite.commentReaction.deleteMany({ where: { userId: id } });
-  await dbWrite.commentV2Reaction.deleteMany({ where: { userId: id } });
-  await dbWrite.bountyEntry.deleteMany({
-    where: { userId: id, benefactors: { none: {} } },
-  });
-  await dbWrite.bounty.deleteMany({ where: { userId: id } });
-  await dbWrite.answer.deleteMany({ where: { userId: id } });
-  await dbWrite.question.deleteMany({ where: { userId: id } });
-  await dbWrite.userLink.deleteMany({ where: { userId: id } });
-  await dbWrite.userProfile.deleteMany({ where: { userId: id } });
-  await dbWrite.resourceReview.deleteMany({ where: { userId: id } });
-  await dbWrite.commentV2.deleteMany({ where: { userId: id } });
-  await dbWrite.comment.deleteMany({ where: { userId: id } });
-  await dbWrite.collection.deleteMany({ where: { userId: id } });
-  await dbWrite.article.deleteMany({ where: { userId: id } });
-  await dbWrite.post.deleteMany({ where: { userId: id } });
-  await dbWrite.model.deleteMany({ where: { userId: id } });
-  await dbWrite.chatMessage.deleteMany({ where: { userId: id } });
-  await dbWrite.chatMember.deleteMany({ where: { userId: id } });
-
-  // remove images from s3 buckets before deleting them
-  try {
-    for (const image of images) {
-      await deleteImageById({ id: image.id });
+  await dbWrite.$executeRaw`DELETE FROM "CommentV3Reaction" WHERE "userId" = ${id}`;
+  // Deleting a bounty cascades the supporter rows an unsettled award or refund is paid from, so an
+  // unsettled payout is settled first and an open bounty's supporters are refunded.
+  const owing = await dbWrite.$queryRaw<{ id: number; pending: boolean; open: boolean }[]>`
+    SELECT b.id, ${payoutPendingSql} AS pending,
+      (NOT b.complete AND NOT b.refunded) AS open
+    FROM "Bounty" b
+    WHERE b."userId" = ${id}
+      AND (${payoutPendingSql} OR (NOT b.complete AND NOT b.refunded
+        AND EXISTS (SELECT 1 FROM "BountyBenefactor" bb WHERE bb."bountyId" = b.id)))`;
+  const keptBountyIds: number[] = [];
+  if (owing.length) {
+    const { claimBountyRefundForDelete, settleBountyPayout, refundUnpayableBountyAward } =
+      await import('~/server/services/bounty.service');
+    const settle = async (bountyId: number, firstAttempt = false) =>
+      (await settleBountyPayout(bountyId, {
+        firstAttempt,
+        refundDescription: 'Refund reason: owner content removed',
+      })) || (await refundUnpayableBountyAward(bountyId));
+    for (const { id: bountyId, pending, open } of owing) {
+      let settled = false;
+      try {
+        // A pending award is paid before the claim turns the bounty into a refund.
+        settled = !pending || (await settle(bountyId));
+        if (settled && open) {
+          const claim = await claimBountyRefundForDelete(bountyId);
+          if (claim?.owed) settled = await settle(bountyId, claim.firstAttempt);
+        }
+      } catch (e) {
+        settled = false;
+        logToAxiom({
+          name: 'remove-all-content',
+          type: 'error',
+          message: `Bounty payout failed - ${(e as Error).message}`,
+          userId: id,
+          bountyId,
+        });
+      }
+      if (!settled) keptBountyIds.push(bountyId);
     }
-  } catch (e) {}
-  await dbWrite.image.deleteMany({ where: { userId: id } });
-
-  await modelsSearchIndex.queueUpdate(
-    models.map((m) => ({ id: m.id, action: SearchIndexUpdateQueueAction.Delete }))
-  );
-  await imagesSearchIndex.queueUpdate(
-    images.map((i) => ({ id: i.id, action: SearchIndexUpdateQueueAction.Delete }))
-  );
-  await imagesMetricsSearchIndex.queueUpdate(
-    images.map((i) => ({ id: i.id, action: SearchIndexUpdateQueueAction.Delete }))
-  );
-  await articlesSearchIndex.queueUpdate(
-    articles.map((a) => ({ id: a.id, action: SearchIndexUpdateQueueAction.Delete }))
-  );
-  await collectionsSearchIndex.queueUpdate(
-    collections.map((c) => ({ id: c.id, action: SearchIndexUpdateQueueAction.Delete }))
-  );
-  await bountiesSearchIndex.queueUpdate(
-    bounties.map((c) => ({ id: c.id, action: SearchIndexUpdateQueueAction.Delete }))
-  );
-  await usersSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Delete }]);
-
-  await userMetrics.queueUpdate(id);
-  await articleMetrics.queueUpdate(articles.map((a) => a.id));
-
-  for (const m of models) {
-    await deleteBidsForModel({ modelId: m.id });
+    if (keptBountyIds.length)
+      logToAxiom({
+        name: 'remove-all-content',
+        type: 'error',
+        message: 'Kept bounties whose payout is not settled, hidden until it settles',
+        userId: id,
+        bountyIds: keptBountyIds,
+      });
   }
+  // Read on the primary with the delete's own filter, so the index loses exactly what is deleted.
+  const bounties = await dbWrite.bounty.findMany({
+    where: { userId: id, id: { notIn: keptBountyIds } },
+    select: { id: true },
+  });
+  await dbWrite.collection.deleteMany({ where: { userId: id } });
 
-  // ── App Blocks per-user storage (W4) ────────────────────────────────────────
-  // Everything above lives in the MAIN db (plus S3 + the search indexes). A
-  // user's App Storage rows do not: they sit in per-app `app_<slug>` schemas in
-  // the SEPARATE apps database, reached through a different pool, and nothing in
-  // this function could see them. Before this, a moderator hard-wipe left them
-  // behind in full — `user-storage-purge.service.ts` names that as the second of
-  // the two gaps it exists to close, and closing it needs a caller.
+  const doomedEntries = Prisma.sql`SELECT be.id FROM "BountyEntry" be
+    WHERE be."userId" = ${id}
+      AND NOT EXISTS (SELECT 1 FROM "BountyBenefactor" bb WHERE bb."awardedToId" = be.id)`;
+  await dbWrite.$executeRaw`DELETE FROM "BountyEntry" WHERE id IN (${doomedEntries})`;
+  // An award recorded for manual resolution keeps the bounty hidden.
+  const awardTable = await bountyUnpaidAwardTableExists(dbWrite);
+  const keepsBounty = openUnpaidBountyAwardSql(Prisma.raw('b.id'), awardTable);
+  const doomedBounties = Prisma.sql`SELECT b.id FROM "Bounty" b
+    WHERE b."userId" = ${id} AND b.id <> ALL(${keptBountyIds}::int[]) AND NOT ${keepsBounty}`;
+  // Keep the first record: a second wipe must not overwrite availabilityBeforeRemoval with Private.
+  await dbWrite.$executeRaw`
+    WITH gone AS (DELETE FROM "Bounty" WHERE id IN (${doomedBounties}) RETURNING id),
+    hidden AS (
+      UPDATE "Bounty" b
+      SET availability = 'Private'::"Availability",
+          meta = ${asJsonbObjectSql('b.meta')} || jsonb_build_object(
+            'removedWithOwner', true,
+            'availabilityBeforeRemoval', b.availability
+          )
+      WHERE b."userId" = ${id} AND (b.id = ANY(${keptBountyIds}::int[]) OR ${keepsBounty})
+        AND b.id NOT IN (SELECT id FROM gone)
+        AND (b.meta ->> 'removedWithOwner') IS DISTINCT FROM 'true'
+    )
+    SELECT 1`;
+  await dbWrite.$executeRaw`DELETE FROM "ResourceReview" WHERE "userId" = ${id}`;
+  // Batched so no transaction outlives its timeout; one with replies stays as a placeholder.
+  const v3Ids = (
+    await dbWrite.$queryRaw<{ id: number }[]>`
+      SELECT id FROM "CommentV3"
+      WHERE "userId" = ${id} AND "deletedAt" IS NULL`
+  ).map((r) => r.id);
+  for (let i = 0; i < v3Ids.length; i += REMOVE_V3_COMMENTS_BATCH) {
+    const batch = v3Ids.slice(i, i + REMOVE_V3_COMMENTS_BATCH);
+    afterCommentsV3Deleted(await dbWrite.$transaction((tx) => deleteCommentsV3(tx, batch)));
+  }
+  await dbWrite.$executeRaw`DELETE FROM "Article" WHERE "userId" = ${id}`;
+  const content = kyselyOver(dbWrite);
+  const actor: DeleteActor = actorUserId
+    ? { id: actorUserId, isModerator: true }
+    : { system: 'remove-all-content' };
+  const postIds = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Post" WHERE "userId" = ${id}`;
+  await deletePostRows(content, {
+    ids: postIds.map((p) => p.id),
+    actor,
+    where: fromPrismaSql(
+      Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
+    ),
+  });
+  await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
+  await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
+  await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;
+  // Rows, storage objects and caches; then any image uploaded since the list was read.
+  await deleteImages(
+    images.map((i) => i.id),
+    { actor, moderatorDelete: true }
+  );
+  const lateImageIds = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Image" WHERE "userId" = ${id}`;
+  await deleteImages(
+    lateImageIds.map((i) => i.id),
+    { actor, onlyWhere: Prisma.sql`"userId" = ${id}`, moderatorDelete: true }
+  );
+  await refreshProfilePicturesForUsers([id]);
+
+  // The main-database wipe is done. A step that throws is logged and named in `incomplete`, and the
+  // next step still runs.
+  const incomplete: string[] = [];
+  const failed = (step: string, message: string, details?: Record<string, unknown>) => {
+    incomplete.push(step);
+    logToAxiom({
+      name: 'remove-all-content',
+      type: 'error',
+      message: `Step failed after the wipe: ${message}`,
+      step,
+      userId: id,
+      ...details,
+    });
+  };
+  const runStep = async (step: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (error) {
+      failed(step, (error as Error)?.message);
+    }
+  };
+  const unindex = (step: string, index: typeof modelsSearchIndex, rows: { id: number }[]) =>
+    runStep(step, () =>
+      index.queueUpdate(
+        rows.map((r) => ({ id: r.id, action: SearchIndexUpdateQueueAction.Delete }))
+      )
+    );
+
+  await unindex('index-models', modelsSearchIndex, models);
+  await runStep('content-counts', () => userContentOverviewCache.refresh(id));
+  await unindex('index-image-metrics', imagesMetricsSearchIndex, images);
+  await unindex('index-articles', articlesSearchIndex, articles);
+  await unindex('index-collections', collectionsSearchIndex, collections);
+  await unindex('index-bounties', bountiesSearchIndex, bounties);
+  await runStep('index-kept-bounties', async () => {
+    const hidden = await hiddenKeptBounties([...keptBountyIds, ...bounties.map((b) => b.id)]);
+    if (hidden.length)
+      await bountiesSearchIndex.queueUpdate(
+        hidden.map(({ id }) => ({ id, action: SearchIndexUpdateQueueAction.Delete }))
+      );
+  });
+  await unindex('index-user', usersSearchIndex, [{ id }]);
+
+  await runStep('user-metrics', () => userMetrics.queueUpdate(id));
+  await runStep('article-metrics', () => articleMetrics.queueUpdate(articles.map((a) => a.id)));
+
+  const refundFailures = await refundBidsForRemovedModels(models, alertedBy);
+  if (refundFailures.length) failed('bid-refunds', 'some bids were not refunded');
+
+  // ── App Blocks per-user storage ─────────────────────────────────────────────
+  // A user's App Storage rows live in per-app `app_<slug>` schemas in the separate
+  // apps database, so nothing above this point reaches them.
   //
-  // 🔴 LAST, AND LOG-AND-CONTINUE. Same posture as the (3c) storage-provision
-  // block in `publish-request.service.ts`, for the same reason. The wipe is
-  // already complete by the time we get here, there is no transaction spanning
-  // the two databases, and a purge failure must NEVER abort or appear to undo it:
-  // a moderator's content wipe failing because an apps-DB schema was briefly
-  // unreachable would be a regression, not a safety feature. On ANY error we warn
-  // and return normally; the storage is recoverable via
-  // `apps.mod.userStorage.purgeAccount`, which is exactly this call by hand.
+  // 🔴 LAST, AND LOG-AND-CONTINUE: the main-database wipe is already complete and
+  // no transaction spans the two databases, so a failure here is logged and named
+  // in `incomplete`, never thrown. Recover by hand with
+  // `apps.mod.userStorage.purgeAccount`.
   //
-  // Dynamic import, again mirroring (3c): this module is already enormous and the
-  // purge service pulls in the apps-db pool, which nothing else on this path
-  // needs.
+  // Dynamic import: this module is already enormous and the purge service pulls in
+  // the apps-db pool, which nothing else on this path needs.
   //
-  // AUDIT SURVIVES THE FAILURE MODE, NOT JUST THE HAPPY PATH: the purge writes
-  // its `AppListingModerationEvent` row BEFORE it deletes anything, so a crash
-  // between the two leaves a record of what was about to go, never a silent
-  // destruction. That ordering is the purge's own safety argument and calling it
-  // from here does not weaken it.
+  // The purge writes its audit row before deleting anything; keep it that way.
   //
-  // 🔴 READ THE RESULT, DO NOT ONLY CATCH. The sweep is log-and-continue BY
-  // DESIGN: it catches each app's failure into `failures[]` and RESOLVES. So a
-  // bare try/catch here sees a clean resolve and says nothing, no matter how
-  // much failed — the outer catch only ever fires for an enumeration-stage
-  // fault. That is not hypothetical: until the `action` CHECK widen is applied,
-  // EVERY app's audit write is rejected with 23514, every app lands in
-  // `failures[]`, nothing is purged, and the operator would have seen a silent
-  // success. A warning that cannot fire for the most likely failure is worse
-  // than no warning, because it reads as coverage.
+  // 🔴 READ THE RESULT, DO NOT ONLY CATCH. The sweep resolves even when apps fail
+  // (they land in `failures[]`), so a bare try/catch sees a clean resolve.
   try {
     const { purgeUserAppStorageForAccountWipe } = await import(
       '~/server/services/apps/user-storage-purge.service'
     );
     const result = await purgeUserAppStorageForAccountWipe({ targetUserId: id, actorUserId });
     if (result.failures.length > 0) {
+      failed('app-storage', `${result.failures.length} app(s) failed`);
       // eslint-disable-next-line no-console
       console.warn(
         `[removeAllContent] App Blocks per-user storage purge INCOMPLETE (userId=${id}): ` +
@@ -1574,6 +2379,7 @@ export const removeAllContent = async ({
       // deterministically, forever. (Re-running genuinely does help for
       // `failures[]`, which is transient, and the `unmappedSchemas` warning
       // correctly asks for a human; this one needed its own remedy.)
+      failed('app-storage-truncated', 'schema sweep hit its candidate cap');
       // eslint-disable-next-line no-console
       console.warn(
         `[removeAllContent] App Blocks per-user storage: the schema sweep for userId=${id} ` +
@@ -1590,6 +2396,7 @@ export const removeAllContent = async ({
       // Reported separately because it is a different condition with a different
       // remedy: these schemas hold the user's rows but map to no single AppBlock,
       // so the sweep deliberately skipped them and they need a human.
+      failed('app-storage-unmapped', `${result.unmappedSchemas.length} unmapped schema(s)`);
       // eslint-disable-next-line no-console
       console.warn(
         `[removeAllContent] App Blocks per-user storage: ${result.unmappedSchemas.length} ` +
@@ -1599,6 +2406,7 @@ export const removeAllContent = async ({
     }
   } catch (err) {
     // The enumeration-stage faults only — a dead apps DB, a bad pool checkout.
+    failed('app-storage', err instanceof Error ? err.message : String(err));
     // eslint-disable-next-line no-console
     console.warn(
       `[removeAllContent] App Blocks per-user storage purge failed (userId=${id}); ` +
@@ -1607,41 +2415,69 @@ export const removeAllContent = async ({
         }`
     );
   }
+
+  const docStoreError = await wipeAccountFromDocStore(id);
+  if (docStoreError) failed('doc-store', docStoreError);
+
+  return { incomplete };
 };
 
-export const getUserCosmetics = ({
+/**
+ * The App Blocks DOCUMENT STORE half of an account wipe (`purgeViewerDocuments`, the store's one
+ * account-erasure entry point in `doc-store-purge.ts`, over `DocStoreMaintenance.wipeAccount`):
+ * private documents, authored shared documents and marks deleted, usage released, in
+ * every app. Same posture as the per-user storage purge above, for the same reasons: it runs
+ * LAST, in a separate database with no transaction spanning the two, and NEVER throws into the
+ * wipe: a failure is logged and returned for `incomplete`.
+ *
+ * RETRY: nothing retries it automatically. A wiped account leaves no state in the main database
+ * that a sweep could find it by (the user row stays, with no flag), so the review-storage sweep's
+ * pattern does not transfer. The wipe is idempotent, so the retry is re-running the content wipe
+ * (`user.removeAllContent`, or the webhook) for that user: every step of it, this one included,
+ * only removes what is still there. A namespace that failed rolled back in full.
+ */
+async function wipeAccountFromDocStore(userId: number): Promise<string | null> {
+  try {
+    const { purgeViewerDocuments } = await import('~/server/services/apps/doc-store-purge');
+    const result = await purgeViewerDocuments(userId);
+    if (result.failures.length > 0) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[removeAllContent] App Blocks document store wipe INCOMPLETE (userId=${userId}): ` +
+          `${result.failures.length} namespace(s) failed and were left unchanged, ` +
+          `${result.namespaces.length} wiped. The content wipe COMPLETED and is unaffected — ` +
+          `re-run user.removeAllContent for this user to retry. Failures: ` +
+          result.failures.map((f) => `${f.appId}/${f.ns}: ${f.error}`).join('; ')
+      );
+      return `${result.failures.length} namespace(s) failed`;
+    }
+    return null;
+  } catch (err) {
+    const { isDocStoreError } = await import('~/server/services/apps/doc-store.types');
+    // No store connection, or one the store refuses: nothing can be removed through it. Not
+    // logged, because that is every wipe in an environment without the store. Rows CAN survive
+    // here if the store was configured, written to, and then disabled or pointed at a role it
+    // refuses (logged once, by the store instance); re-running the wipe once the store is back
+    // removes them.
+    if (isDocStoreError(err, 'storage_disabled')) return null;
+    const message = err instanceof Error ? err.message : String(err);
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[removeAllContent] App Blocks document store wipe failed (userId=${userId}); ` +
+        `the content wipe COMPLETED and is unaffected — re-run user.removeAllContent for this ` +
+        `user to retry: ${message}`
+    );
+    return message;
+  }
+}
+
+export const getUserCosmetics = async ({
   userId,
   equipped,
-}: GetUserCosmeticsSchema & { userId: number }) => {
-  return dbRead.user.findUnique({
-    where: { id: userId },
-    select: {
-      cosmetics: {
-        where: equipped ? { equippedAt: { not: null } } : undefined,
-        select: {
-          obtainedAt: true,
-          equippedToId: true,
-          equippedToType: true,
-          forId: true,
-          forType: true,
-          claimKey: true,
-          data: true,
-          cosmetic: {
-            // Spread rather than hand-listed, so a field added to the shared
-            // selector reaches this read too — it is the one the whole cosmetics
-            // UI runs on, and a divergence here surfaces as one surface missing a
-            // field nobody thinks to check.
-            //
-            // `createdById` is extra: a scalar on the row already being selected,
-            // so no join and no extra round trip, and it is what lets the sticker
-            // tray filter to your own without asking a second procedure.
-            select: { ...simpleCosmeticSelect, createdById: true },
-          },
-        },
-      },
-    },
-  });
-};
+}: GetUserCosmeticsSchema & { userId: number }) =>
+  (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_8))
+    ? readUserCosmeticsViaKysely(kyselyRead, { userId, equipped })
+    : readUserCosmeticsViaPrisma(dbRead, { userId, equipped });
 
 export async function getBasicDataForUsers(userIds: number[]) {
   return await userBasicCache.fetch(userIds);
@@ -1651,6 +2487,10 @@ export async function deleteBasicDataForUser(userId: number) {
   await userBasicCache.refresh(userId);
 }
 
+/**
+ * The cosmetics each user wears, for every surface that draws a user beside content (feeds, cards,
+ * search). A `SidebarBackground` is left out: only the profile page draws it, from its own read.
+ */
 export async function getCosmeticsForUsers(userIds: number[]) {
   const userCosmetics = await userCosmeticCache.fetch(userIds);
   const cosmeticIds = [
@@ -1660,24 +2500,156 @@ export async function getCosmeticsForUsers(userIds: number[]) {
   return Object.fromEntries(
     Object.values(userCosmetics).map((x) => [
       x.userId,
-      x.cosmetics.map((y) => ({
-        ...y,
-        cosmetic: cosmetics[y.cosmeticId],
-      })),
+      x.cosmetics
+        .map((y) => ({
+          ...y,
+          cosmetic: cosmetics[y.cosmeticId],
+        }))
+        .filter((y) => y.cosmetic?.type !== CosmeticType.SidebarBackground),
     ])
   );
 }
 
 export async function deleteUserCosmeticCache(userId: number) {
   await userCosmeticCache.refresh(userId);
+  // The creator card carries the worn cosmetics too.
+  await bustUserCreatorCache(userId);
 }
 
 export async function getProfilePicturesForUsers(userIds: number[]) {
   return await profilePictureCache.fetch(userIds);
 }
 
+export type CachedUserCosmeticsAndProfilePicture = Pick<
+  UserWithCosmetics,
+  'profilePicture' | 'cosmetics'
+> & { showcaseHat?: ShowcaseHat | null };
+
+/**
+ * The `profilePicture` and `cosmetics` that `userWithCosmeticsSelect` nests, in that shape, from the
+ * user caches — one batch per cache for every id. Returns a lookup; a user with neither gets
+ * `{ profilePicture: null, cosmetics: [] }`, as the nested select gives.
+ */
+export async function getCosmeticsAndProfilePicturesForUsers(
+  userIds: number[],
+  // Only for surfaces that draw it (UserAvatar `withShowcaseHat`): it is one more cache read.
+  { showcaseHat = false }: { showcaseHat?: boolean } = {}
+): Promise<(userId: number) => CachedUserCosmeticsAndProfilePicture> {
+  const ids = [...new Set(userIds)];
+  if (!ids.length)
+    return () => ({
+      profilePicture: null,
+      ...(showcaseHat && { showcaseHat: null }),
+      cosmetics: [],
+    });
+
+  const [profilePictures, cosmetics, showcaseHats] = await Promise.all([
+    getProfilePicturesForUsers(ids),
+    getCosmeticsForUsers(ids),
+    showcaseHat ? getShowcaseHatsForUsers(ids) : undefined,
+  ]);
+
+  return (userId) => ({
+    profilePicture: profilePictures[userId] ?? null,
+    ...(showcaseHats && { showcaseHat: showcaseHats[userId] ?? null }),
+    cosmetics: (cosmetics[userId] ?? []).flatMap(({ data, cosmetic }) =>
+      cosmetic
+        ? [
+            {
+              data,
+              cosmetic: {
+                id: cosmetic.id,
+                data: cosmetic.data,
+                type: cosmetic.type,
+                source: cosmetic.source,
+                name: cosmetic.name,
+              },
+            },
+          ]
+        : []
+    ),
+  });
+}
+
 export async function deleteUserProfilePictureCache(userId: number) {
   await profilePictureCache.refresh(userId);
+}
+
+/** `getPictureUserIds` on the primary. */
+export async function getProfilePictureUserIds(imageIds: number[]) {
+  return getPictureUserIds(dbWrite, imageIds);
+}
+
+export const PROFILE_PICTURE_SESSION_REFRESH_CONCURRENCY = 10;
+
+function logProfilePictureRefreshError(error: unknown, meta: Record<string, unknown>) {
+  logToAxiom({
+    type: 'error',
+    name: 'profile-picture-cache-refresh',
+    message: (error as Error)?.message,
+    ...meta,
+  });
+}
+
+/**
+ * Re-reads these users' cached profile pictures after a write changed or removed one, and refreshes
+ * their sessions, whose shape carries the picture's url. For a user whose picture is under an
+ * owner-hidden hold or carries a block marker, a `User.image` naming it is cleared first
+ * (`clearHeldUserImages`), and their basic-user cache entry and search document are refreshed too.
+ * Never throws: the write it follows has committed.
+ */
+export async function refreshProfilePicturesForUsers(userIds: number[]) {
+  const ids = [...new Set(userIds)];
+  if (!ids.length) return;
+  const step = async (name: string, run: () => Promise<unknown>) => {
+    try {
+      await run();
+    } catch (error) {
+      logProfilePictureRefreshError(error, { userIds: ids.join(','), step: name });
+      alertRefreshStepFailure(name);
+    }
+  };
+  let heldIds: number[] = [];
+  await step('clear-image', async () => {
+    heldIds = await clearHeldUserImages(dbWrite, ids);
+  });
+  await step('picture-cache', () => profilePictureCache.refresh(ids));
+  if (heldIds.length) {
+    await step('basic-cache', () => userBasicCache.refresh(heldIds));
+    await step('search-index', () =>
+      usersSearchIndex.queueUpdate(
+        heldIds.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
+      )
+    );
+  }
+  // Bulk moderation (an adjust-tag-level batch, a bulk block) can pass many users.
+  await limitConcurrency(
+    ids.map((id) => async () => {
+      try {
+        await refreshSession(id, { sendSignal: false, caller: 'profile' });
+      } catch (error) {
+        logProfilePictureRefreshError(error, { userIds: String(id) });
+        alertRefreshStepFailure('session');
+      }
+    }),
+    PROFILE_PICTURE_SESSION_REFRESH_CONCURRENCY
+  );
+}
+
+/**
+ * For a write that changed images' rating or ingestion: refreshes the cached profile picture of
+ * every user whose picture is one of them, so the avatar gate applies the new rating now rather
+ * than at the cache TTL. Never throws, for the same reason as `refreshProfilePicturesForUsers`.
+ */
+export async function refreshProfilePicturesForImages(imageIds: number[]) {
+  let userIds: number[];
+  try {
+    userIds = await getProfilePictureUserIds(imageIds);
+  } catch (error) {
+    logProfilePictureRefreshError(error, { imageIds: imageIds.join(',') });
+    return;
+  }
+  await refreshProfilePicturesForUsers(userIds);
 }
 
 // #region [article engagement]
@@ -1693,22 +2665,10 @@ export const getUserArticleEngagements = async ({ userId }: { userId: number }) 
 };
 
 export const getUserBookmarkedArticles = async ({ userId }: { userId: number }) => {
-  let collection = await dbRead.collection.findFirst({
-    where: { userId, type: CollectionType.Article, mode: CollectionMode.Bookmark },
-  });
-
-  if (!collection) {
-    // Create the collection if it doesn't exist
-    collection = await dbWrite.collection.create({
-      data: {
-        userId,
-        type: CollectionType.Article,
-        mode: CollectionMode.Bookmark,
-        name: 'Bookmarked Articles',
-        description: 'Your bookmarked articles will appear in this collection.',
-      },
-    });
-  }
+  const collection =
+    (await dbRead.collection.findFirst({
+      where: { userId, type: CollectionType.Article, mode: CollectionMode.Bookmark },
+    })) ?? (await ensureBookmarkCollection({ userId, type: CollectionType.Article }));
 
   const bookmarked = await dbRead.collectionItem.findMany({
     where: { collectionId: collection.id },
@@ -1740,12 +2700,38 @@ const leaderboardRankInsert = ({
   leaderboardFilter,
   userFilter,
   onConflict = Prisma.empty,
+  carriedBoardIds = [],
 }: {
   leaderboardFilter: Prisma.Sql;
   userFilter: Prisma.Sql;
   onConflict?: Prisma.Sql;
-}) => Prisma.sql`
-  WITH user_positions AS (
+  /**
+   * Boards not populated for today: read their latest day in the last week so their badges carry
+   * over. Older than that they drop out, so a long-dead board can't bring back stale ranks.
+   */
+  carriedBoardIds?: string[];
+}) => {
+  // Bound only when a board is carried: the plain rebuild binds nothing, which
+  // leaderboard-rank-showcase.test.ts relies on to catch a board list hiding in a parameter.
+  const carried = carriedBoardIds.length;
+  // One index-backed max per carried board, not per row: a board can miss more than one night.
+  const carriedDays = carried
+    ? Prisma.sql`carried_day AS (
+        SELECT c.id, (
+          SELECT max(r.date) FROM "LeaderboardResult" r
+          WHERE r."leaderboardId" = c.id AND r.date < current_date AND r.date >= current_date - 7
+        ) AS day
+        FROM unnest(${carriedBoardIds}::text[]) AS c(id)
+      ),`
+    : Prisma.empty;
+  const dayFilter = carried
+    ? Prisma.sql`(
+        (lr.date = current_date AND lr."leaderboardId" <> ALL(${carriedBoardIds}::text[]))
+        OR (lr."leaderboardId", lr.date) IN (SELECT id, day FROM carried_day)
+      )`
+    : Prisma.sql`lr.date = current_date`;
+  return Prisma.sql`
+  WITH ${carriedDays} user_positions AS (
     SELECT
       lr."userId",
       lr."leaderboardId",
@@ -1765,7 +2751,7 @@ const leaderboardRankInsert = ({
     FROM "User" u
     JOIN "LeaderboardResult" lr ON lr."userId" = u.id
     JOIN "Leaderboard" l ON l.id = lr."leaderboardId" AND l.public
-    WHERE lr.date = current_date
+    WHERE ${dayFilter}
       AND lr.position <= 100
       ${leaderboardFilter}
       ${userFilter}
@@ -1795,11 +2781,17 @@ const leaderboardRankInsert = ({
   FROM lowest_position
   ${onConflict};
 `;
+};
 
 export const updateLeaderboardRank = async ({
   leaderboardIds,
+  carriedBoardIds,
+  builtMarkerKey,
 }: {
   leaderboardIds?: string | string[];
+  carriedBoardIds?: string[];
+  /** KeyValue key set to Postgres `current_date` in the same transaction as the rebuild. */
+  builtMarkerKey?: string;
 } = {}) => {
   if (leaderboardIds && !Array.isArray(leaderboardIds)) leaderboardIds = [leaderboardIds];
 
@@ -1811,7 +2803,17 @@ export const updateLeaderboardRank = async ({
     // Truncate the table - much faster than DELETE and we're rebuilding anyway
     dbWrite.$executeRaw`TRUNCATE TABLE "UserRank";`,
     // Only insert users with top 100 ranks (position <= 100)
-    dbWrite.$executeRaw(leaderboardRankInsert({ leaderboardFilter, userFilter: Prisma.empty })),
+    dbWrite.$executeRaw(
+      leaderboardRankInsert({ leaderboardFilter, userFilter: Prisma.empty, carriedBoardIds })
+    ),
+    // current_date is fixed at transaction start, so the marker names the day the insert read.
+    ...(builtMarkerKey
+      ? [
+          dbWrite.$executeRaw`
+            INSERT INTO "KeyValue" (key, value) VALUES (${builtMarkerKey}, to_jsonb(current_date::text))
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        ]
+      : []),
   ]);
 };
 
@@ -1894,6 +2896,7 @@ async function bulkUnpublishModelsForBannedUser({
   const modelIds = modelsToUnpublish.map((m) => m.id);
   const versionIds = modelsToUnpublish.flatMap((m) => m.modelVersions.map((v) => v.id));
 
+  let unpublishedPostIds: number[] = [];
   // Bulk update models and versions in a transaction
   await dbWrite.$transaction(
     async (tx) => {
@@ -1902,7 +2905,9 @@ async function bulkUnpublishModelsForBannedUser({
         UPDATE "Model"
         SET
           status = ${ModelStatus.UnpublishedViolation}::"ModelStatus",
-          meta = COALESCE(meta, '{}'::jsonb) || ${unpublishedMeta}::jsonb
+          meta = ${asJsonbObjectSql('meta')} || ${unpublishedMeta}::jsonb,
+          -- Raw SQL skips @updatedAt; the creator score re-scores owners from it.
+          "updatedAt" = now()
         WHERE id IN (${Prisma.join(modelIds)})
       `;
 
@@ -1912,12 +2917,12 @@ async function bulkUnpublishModelsForBannedUser({
           UPDATE "ModelVersion"
           SET
             status = ${ModelStatus.Unpublished}::"ModelStatus",
-            meta = COALESCE(meta, '{}'::jsonb) || ${unpublishedMeta}::jsonb
+            meta = ${asJsonbObjectSql('meta')} || ${unpublishedMeta}::jsonb
           WHERE id IN (${Prisma.join(versionIds)})
         `;
 
         // Update posts to unpublish them
-        await tx.$executeRaw`
+        const unpublishedPosts = await tx.$queryRaw<{ id: number }[]>`
           UPDATE "Post"
           SET
             metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
@@ -1930,11 +2935,18 @@ async function bulkUnpublishModelsForBannedUser({
             "publishedAt" IS NOT NULL
             AND "userId" = ${odRef}
             AND "modelVersionId" IN (${Prisma.join(versionIds)})
+          RETURNING id
         `;
+        unpublishedPostIds = unpublishedPosts.map((post) => post.id);
       }
     },
     { timeout: 60000 }
   );
+  syncReviewsOfMovedPosts({
+    change: 'unpublish',
+    postIds: unpublishedPostIds,
+    onReviews: (reviews) => refreshHasReceivedReviews(reviews),
+  });
 
   // Bust user model count cache
   await userModelCountCache.refresh(odRef);
@@ -2052,6 +3064,101 @@ async function bulkUnpublishModelsForBannedUser({
   };
 }
 
+export class AlreadyBannedError extends Error {
+  constructor(id: number) {
+    super(`User ${id} is already banned`);
+  }
+}
+
+/**
+ * The ban's media block: every image of the user not already Blocked, as 'moderated' unless it holds
+ * a CSAM reason. The block outlives an account restore: the grace-block breadcrumbs come off every
+ * image of the user in the same write, including one already grace-blocked, which keeps its state.
+ */
+export async function blockBannedUserImages(userId: number) {
+  await dbWrite.$executeRaw`
+    UPDATE "Image"
+    SET
+      ingestion = 'Blocked'::"ImageIngestionStatus",
+      "nsfwLevel" = CASE WHEN ingestion = 'Blocked'::"ImageIngestionStatus" THEN "nsfwLevel"
+        ELSE ${NsfwLevel.Blocked} END,
+      "blockedFor" = CASE
+        WHEN ingestion = 'Blocked'::"ImageIngestionStatus" OR ${csamBlockedSql()}
+        THEN "blockedFor" ELSE ${BlockedReason.Moderated} END,
+      "metadata" = ${withoutGraceMarkersSql()},
+      "updatedAt" = NOW()
+    WHERE "userId" = ${userId}
+      AND (ingestion <> 'Blocked'::"ImageIngestionStatus"
+        OR ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NOT NULL)
+  `;
+  await evictHomeBlocksForImages({ userId });
+  await refreshOwnModelShowcases(userId);
+}
+
+/** Never throws: the block has committed. Call-site import: post.service imports this module. */
+async function refreshOwnModelShowcases(userId: number) {
+  await import('~/server/services/post.service')
+    .then(({ refreshShowcasesForUserModels }) => refreshShowcasesForUserModels(userId))
+    .catch(handleLogError);
+}
+
+/**
+ * A ban deletes the user's links. For a user named on a CSAM report, or with `alwaysArchive`, the
+ * profile and links are archived first; if that fails the links are kept and the ban still stands.
+ */
+async function deleteBannedUserLinks({
+  userId,
+  actorId,
+  archive = async (snapshot) =>
+    (await import('~/server/services/csam.service-new')).archiveUserProfile(snapshot),
+  alwaysArchive,
+}: {
+  userId: number;
+  actorId: number;
+  archive?: (snapshot: ProfileClearSnapshot) => Promise<unknown>;
+  alwaysArchive?: boolean;
+}) {
+  try {
+    await archiveProfileBeforeModeratorChange({
+      userId,
+      actorId,
+      fields: ['links'],
+      archive,
+      alwaysArchive,
+    });
+  } catch (error) {
+    // The links stay as evidence; public link reads already skip a banned user's.
+    logToAxiom({
+      type: 'error',
+      name: 'ban-user-archive-profile',
+      userId,
+      message: (error as Error).message,
+      error,
+    });
+    await notifyModAlert(
+      'Ban kept profile links: archive failed',
+      `User ${userId} is banned, but archiving their profile failed, so their links were kept (hidden from public pages). Archive and remove them once the archive works again.`
+    ).catch(handleLogError);
+    return;
+  }
+  await dbWrite.userLink.deleteMany({ where: { userId } }).catch((error) =>
+    logToAxiom({
+      type: 'error',
+      name: 'ban-user-delete-user-links',
+      message: (error as Error).message,
+    })
+  );
+}
+
+async function unchangedUser(id: number) {
+  // primary: the caller decided "no change" from the primary, so the returned row must too.
+  const current = await dbWrite.user.findUniqueOrThrow({
+    where: { id },
+    omit: { subscriptionId: true },
+  });
+  return { ...current, changed: false as const };
+}
+
 export const toggleBan = async ({
   id,
   reasonCode,
@@ -2063,40 +3170,102 @@ export const toggleBan = async ({
   removeMedia,
   removeModels,
   removeComments,
-}: ToggleBanUser & { userId: number; isModerator?: boolean; force?: boolean }) => {
+  mediaBlockedByCaller,
+  keepProfileLinks,
+  archiveProfile,
+  alwaysArchiveProfile,
+  onlyBan,
+  banActivity,
+  setTo,
+}: ToggleBanUser & {
+  userId: number;
+  isModerator?: boolean;
+  force?: boolean;
+  /** Server-only, never in the input schema: the caller blocks the media itself, more strictly. */
+  mediaBlockedByCaller?: boolean;
+  /** Server-only: a ban an unban may need to undo leaves the profile links, which no unban restores. */
+  keepProfileLinks?: boolean;
+  /** Server-only: stores the profile and links before they are deleted; defaults to `archiveUserProfile`. */
+  archiveProfile?: (snapshot: ProfileClearSnapshot) => Promise<unknown>;
+  /** Server-only: archive the profile and links even when the user is not named on a CSAM report. */
+  alwaysArchiveProfile?: boolean;
+  /**
+   * Server-only: never lifts a ban. Throws on an account that is already banned rather than
+   * unbanning it, or replacing a ban that lands before the write.
+   */
+  onlyBan?: boolean;
+  /** Server-only, with `onlyBan`: a `user` ModActivity written in the same transaction as the ban. */
+  banActivity?: string;
+}) => {
   // Get user with username for search index deletion
-  const user = await getUserById({
-    id,
-    select: { bannedAt: true, meta: true, username: true, email: true },
-  });
+  const select = { bannedAt: true, username: true, email: true } as const;
+  // The primary decides the direction: a replica behind the last ban or unban would reverse it, or
+  // ban twice and run the ban's side effects again.
+  const user = await dbWrite.user.findUnique({ where: { id }, select });
   if (!user) throw throwNotFoundError(`No user with id ${id}`);
+  if (onlyBan && user.bannedAt) throw new AlreadyBannedError(id);
+  if (setTo === !!user.bannedAt) return unchangedUser(id);
 
-  const userMeta = (user.meta ?? {}) as UserMeta;
   const bannedAt = force ? null : user.bannedAt;
+  // Never banned; an unban stays open so a ban from before this guard can still be lifted.
+  if (!bannedAt && isFeedbackCaptureOwner(id))
+    throw throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
 
-  const updatedMeta = bannedAt
-    ? {
-        ...(userMeta ?? {}),
-        banDetails: undefined,
-      }
-    : {
-        ...(userMeta ?? {}),
-        banDetails: {
-          reasonCode,
-          detailsInternal,
-          detailsExternal,
-        },
-      };
+  const updatedUser = await dbWrite.$transaction(async (tx) => {
+    // Only the meta comes from under the lock; the direction is the read above.
+    await lockUserRow(tx, id);
+    const locked = await tx.user.findUnique({ where: { id }, select: { meta: true } });
+    if (!locked) throw throwNotFoundError(`No user with id ${id}`);
+    const userMeta = (locked.meta ?? {}) as UserMeta;
+    const meta = bannedAt
+      ? { ...userMeta, banDetails: undefined }
+      : {
+          ...userMeta,
+          banDetails: { reasonCode, detailsInternal, detailsExternal },
+          tokenRevocation: undefined,
+        };
+    const data = { bannedAt: bannedAt ? null : new Date(), meta };
+    if (!onlyBan) return tx.user.update({ where: { id }, data, omit: { subscriptionId: true } });
 
-  const updatedUser = await updateUserById({
-    id,
-    data: { bannedAt: bannedAt ? null : new Date(), meta: updatedMeta },
-    updateSource: 'toggleBan',
+    const { count } = await tx.user.updateMany({ where: { id, bannedAt: null }, data });
+    if (!count) throw new AlreadyBannedError(id);
+    if (banActivity) {
+      await tx.modActivity.create({
+        data: { userId, entityType: 'user', entityId: id, activity: banActivity },
+      });
+    }
+    return tx.user.findUniqueOrThrow({ where: { id }, omit: { subscriptionId: true } });
   });
+  if (!onlyBan) userUpdateCounter?.inc({ location: 'user.service:updateUserById:toggleBan' });
+  void syncOwnerEventHats(id);
+  void syncEventRosterMember(id);
+  void (bannedAt ? onStorySparkPostsRestored : onStorySparkPostsHidden)({ authorId: id });
+  const { afterAccountBanChanged } = await import('~/server/services/account-standing.service');
+  await afterAccountBanChanged(id);
+  const { bustVersionShowcasesForUser } = await import(
+    '~/server/services/version-showcase.service'
+  );
+  await bustVersionShowcasesForUser(id).catch(() => null);
+  // The creator card carries the links, which public reads drop for a banned user.
+  await bustUserCreator(id, { usernames: user.username ? [user.username] : [] }).catch(
+    handleLogError
+  );
 
-  await invalidateSession(id, 'ban');
+  // The ban has committed: a throw here would skip every step below and fail an action that took.
+  await invalidateSession(id, 'ban').catch((error) =>
+    logToAxiom({
+      type: 'error',
+      name: 'ban-user-invalidate-session',
+      userId: id,
+      message: (error as Error).message,
+      error,
+    })
+  );
 
   if (!bannedAt) {
+    // Ahead of the slow cleanup below: until this lands, their API keys still generate.
+    await revokeUserTokens(id);
+
     // Run cleanup operations in parallel groups
     // Group A: DB-heavy operations (run together)
     // Group B: External API operations (run together)
@@ -2119,13 +3288,14 @@ export const toggleBan = async ({
 
       // Wipe public-profile UserLink rows so banned users' off-site links
       // disappear immediately (replaces a manual Retool DELETE step).
-      dbWrite.userLink.deleteMany({ where: { userId: id } }).catch((error) =>
-        logToAxiom({
-          type: 'error',
-          name: 'ban-user-delete-user-links',
-          message: (error as Error).message,
-        })
-      ),
+      keepProfileLinks
+        ? Promise.resolve()
+        : deleteBannedUserLinks({
+            userId: id,
+            actorId: userId,
+            archive: archiveProfile,
+            alwaysArchive: alwaysArchiveProfile,
+          }),
 
       // Revoke every live App Block instance of every block this user PUBLISHES.
       // `invalidateSession` above ends their own browser sessions; it does not touch
@@ -2155,6 +3325,57 @@ export const toggleBan = async ({
           })
         ),
 
+      // Take away their git access to App Blocks SOURCE repos (`civitai-apps-src/<slug>`): the
+      // collaborator rows of every repo they own or hold a seat on. Credential hand-outs already
+      // refuse a banned account; this removes the rows a token they already hold would use.
+      // Isolated like every other leg: it must never fail the ban.
+      import('~/server/services/blocks/app-source-repo.service')
+        .then(({ revokeSourceRepoAccessForUser }) => revokeSourceRepoAccessForUser(id))
+        .catch((error) =>
+          logToAxiom({
+            type: 'error',
+            name: 'ban-user-revoke-source-repos',
+            message: (error as Error).message,
+          })
+        ),
+
+      // The source views they published (`app-source-publish.service`) come down, and their
+      // listings' Source links are cleared. Isolated like every other leg.
+      import('~/server/services/blocks/app-source-publish.service')
+        .then(({ unpublishSourcesForUser }) => unpublishSourcesForUser(id))
+        .catch((error) =>
+          logToAxiom({
+            type: 'error',
+            name: 'ban-user-unpublish-sources',
+            message: (error as Error).message,
+          })
+        ),
+
+      // Their OAuth apps and app access: see ban-access-cleanup.service.ts.
+      disableOauthForBannedUser(id)
+        .then(({ disabled, flagged, consents }) =>
+          logToAxiom({
+            type: 'info',
+            name: 'ban-user-disable-oauth',
+            message: `disabled ${disabled.length} self-only oauth client(s), flagged ${flagged.length} for review and deleted ${consents} consent(s) for banned user ${id}`,
+          })
+        )
+        .catch((error) =>
+          logToAxiom({
+            type: 'error',
+            name: 'ban-user-disable-oauth',
+            message: (error as Error).message,
+          })
+        ),
+
+      revokeAppAccessForBannedUser({ userId: id, actorId: userId }).catch((error) =>
+        logToAxiom({
+          type: 'error',
+          name: 'ban-user-revoke-app-access',
+          message: (error as Error).message,
+        })
+      ),
+
       // Group B: External operations (subscription + search indexes)
       Promise.all([
         // Stop the recurring membership from auto-renewing while banned. Cancel
@@ -2183,67 +3404,18 @@ export const toggleBan = async ({
     ]);
 
     // Opt-in "remove all images & videos": block (not delete) the banned user's
-    // media, defaulting ON for SexualMinor bans. Blocking (Moderated) preserves
-    // the 7-day appeal window — the remove-blocked-images job hard-deletes them
-    // after that. CSAM semantics stay reserved for the softDeleteUser path.
+    // media. Minor-safety bans always remove it, whatever `removeMedia` says.
+    // Blocking (Moderated) preserves the 7-day appeal window — the
+    // remove-blocked-images job hard-deletes them after that. CSAM semantics
+    // stay reserved for the softDeleteUser path.
     const shouldRemoveMedia =
-      removeMedia === true || (reasonCode === BanReasonCode.SexualMinor && removeMedia !== false);
+      !mediaBlockedByCaller &&
+      (removeMedia === true ||
+        (reasonCode !== undefined && banReasonsAlwaysRemovingMedia.includes(reasonCode)));
     if (shouldRemoveMedia) {
       try {
-        // The rows this ban is about to block that still carry account-deletion grace
-        // breadcrumbs. Read BEFORE the UPDATE: afterwards they are indistinguishable from the
-        // rows the grace pass itself blocked, because both end up `ingestion = 'Blocked'` with
-        // `blockedFor = 'moderated'`.
-        //
-        // 🔴 NOT `clearAccountDeletionImageMarkers({ userId: id })`, and do not "simplify" it back
-        // to that. Both of `remove-deleted-user-images`'s statements write the breadcrumb only on
-        // a row they leave `ingestion = 'Blocked'` — one sets it in the same UPDATE, the other
-        // requires it — and the UPDATE below only touches rows that are NOT Blocked. So for every
-        // row the grace pass marked, an account-wide clear here strips a breadcrumb off a row
-        // this ban provably did not touch. Lift the ban, restore the
-        // account, and `countPendingAccountDeletionImageRestores` (which keys on the breadcrumb)
-        // reads 0: `restoreUser` never queues the account, `restore-user-images` never runs, and
-        // the library stays Blocked with the recorded prior `ingestion` values gone — silent in
-        // the row and silent in the `imagesPendingRestore` the moderator is shown.
-        //
-        // This set is normally EMPTY. It is non-empty only for a row that was breadcrumbed and
-        // then un-blocked during the grace period — `handleUnblockImages` sets
-        // `ingestion = 'Scanned'` without stripping the breadcrumb — which is exactly the row a
-        // later account restore would otherwise un-block back out of this ban.
-        // Its own catch: this read is new, and the media block is the part of a ban that must not
-        // be able to fail because of it. Falling back to an empty set degrades the clear to what
-        // shipped before the breadcrumbs existed, which is the recoverable direction; letting it
-        // escape into the outer catch would skip the block and leave a banned account's media up.
-        let graceMarked: { id: number }[] = [];
-        try {
-          graceMarked = await dbWrite.$queryRaw<{ id: number }[]>`
-            SELECT id FROM "Image"
-            WHERE "userId" = ${id}
-              AND ingestion <> 'Blocked'::"ImageIngestionStatus"
-              AND ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NOT NULL
-          `;
-        } catch (error) {
-          logToAxiom({
-            type: 'error',
-            name: 'ban-user-grace-marker-scan',
-            message: (error as Error).message,
-            error,
-          });
-        }
-
-        await dbWrite.image.updateMany({
-          where: { userId: id, ingestion: { not: 'Blocked' } },
-          data: {
-            ingestion: 'Blocked',
-            nsfwLevel: NsfwLevel.Blocked,
-            blockedFor: BlockedReason.Moderated,
-          },
-        });
-
-        // Same reasoning as the CSAM block in `softDeleteUser`, but scoped to what this statement
-        // actually blocked rather than to the account: a ban outranks a grace block, so the
-        // restore breadcrumbs come off the rows it hid.
-        await clearAccountDeletionImageMarkers({ ids: graceMarked.map((x) => x.id) });
+        await blockBannedUserImages(id);
+        await refreshProfilePicturesForUsers([id]);
       } catch (error) {
         logToAxiom({
           type: 'error',
@@ -2255,27 +3427,16 @@ export const toggleBan = async ({
     }
 
     // Flagged, not deleted, and the ToS flag rather than `hidden` — `hidden` is a fold any viewer can
-    // reopen. See `bulkSetCommentV2TosViolation`.
+    // reopen.
     if (removeComments) {
-      try {
-        await Promise.all([
-          dbWrite.comment.updateMany({
-            where: { userId: id, tosViolation: false },
-            data: { tosViolation: true },
-          }),
-          dbWrite.commentV2.updateMany({
-            where: { userId: id, tosViolation: false },
-            data: { tosViolation: true },
-          }),
-        ]);
-      } catch (error) {
+      await setUserCommentsV3Tos(id).catch((error: Error) =>
         logToAxiom({
           type: 'error',
           name: 'ban-user-remove-comments',
-          message: (error as Error).message,
+          message: error.message,
           error,
-        });
-      }
+        })
+      );
     }
 
     // The LAST thing the ban branch does. `bannedAt` is written before any of the fan-out above, so a
@@ -2297,6 +3458,9 @@ export const toggleBan = async ({
     await reinstateSubscription({ userId: id }).catch((error) =>
       logToAxiom({ name: 'reinstate-stripe-subscription', type: 'error', message: error.message })
     );
+
+    // A mint in flight when the ban landed can cache its token after the ban dropped it.
+    await forgetGenerationToken(id);
 
     // 🔴 GIVE THE PUBLISHER'S BLOCKS BACK. Without this a lifted ban left every one of
     // their block instances 403ing for up to MAX_BLOCK_TOKEN_LIFETIME_SECONDS — 4h where a
@@ -2389,7 +3553,7 @@ export const toggleBan = async ({
     }
   }
 
-  return updatedUser;
+  return { ...updatedUser, changed: true };
 };
 
 export const getBanContentPreview = async ({ userId }: { userId: number }) => {
@@ -2405,40 +3569,6 @@ export const getBanContentPreview = async ({ userId }: { userId: number }) => {
     }),
   ]);
   return { imageCount, modelCount };
-};
-
-export const toggleContestBan = async ({
-  id,
-  detailsInternal,
-}: ToggleBanUser & { userId: number; isModerator?: boolean; force?: boolean }) => {
-  const user = await getUserById({ id, select: { meta: true } });
-  if (!user) throw throwNotFoundError(`No user with id ${id}`);
-
-  const userMeta = (user.meta ?? {}) as UserMeta;
-  const bannedAt = userMeta.contestBanDetails?.bannedAt;
-
-  const updatedMeta = bannedAt
-    ? {
-        ...(userMeta ?? {}),
-        contestBanDetails: undefined,
-      }
-    : {
-        ...(userMeta ?? {}),
-        contestBanDetails: {
-          bannedAt: new Date(),
-          detailsInternal,
-        },
-      };
-
-  const updatedUser = await updateUserById({
-    id,
-    data: { meta: updatedMeta },
-    updateSource: 'toggleContestBan',
-  });
-
-  await refreshSession(id, { caller: 'ban' });
-
-  return updatedUser;
 };
 
 export const toggleUserArticleEngagement = async ({
@@ -2495,70 +3625,171 @@ export const toggleUserArticleEngagement = async ({
 export const toggleBookmarkedArticle = async ({
   articleId,
   userId,
+  isModerator,
 }: {
   articleId: number;
   userId: number;
-}) => toggleBookmarked({ entityId: articleId, type: CollectionType.Article, userId });
+  isModerator?: boolean;
+}) => toggleBookmarked({ entityId: articleId, type: CollectionType.Article, userId, isModerator });
+
+export const toggleBookmarkedSong = ({
+  songId,
+  setTo,
+  userId,
+  isModerator,
+  canUseMusic,
+  ownerView,
+}: {
+  songId: number;
+  setTo?: boolean;
+  userId: number;
+  isModerator?: boolean;
+  canUseMusic?: boolean;
+  ownerView: boolean;
+}) =>
+  toggleBookmarked({
+    entityId: songId,
+    type: CollectionType.Music,
+    userId,
+    isModerator,
+    setTo,
+    canUseMusic,
+    ownerView,
+  });
+
+const BOOKMARKED_SONGS_LIMIT = 2000;
+/** The newest saved song ids, for the save toggle's state. Never creates the collection. */
+export const getUserBookmarkedSongs = async ({
+  userId,
+  isModerator,
+  canUseMusic,
+}: {
+  userId: number;
+  isModerator?: boolean;
+  canUseMusic?: boolean;
+}) => {
+  assertCanUseMusicCollections(canUseMusic, isModerator);
+  const collection = await dbRead.collection.findFirst({
+    where: { userId, type: CollectionType.Music, mode: CollectionMode.Bookmark },
+    select: { id: true },
+  });
+  if (!collection) return [];
+
+  const items = await dbRead.collectionItem.findMany({
+    where: { collectionId: collection.id },
+    select: { imageId: true },
+    orderBy: { id: 'desc' },
+    take: BOOKMARKED_SONGS_LIMIT,
+  });
+  return items.map(({ imageId }) => imageId).filter(isDefined);
+};
 
 // TODO(model3d-workstream-E): wire CollectionType.Model3D through bookmark + metrics flow
 //   once model3dMetrics exists. For now Model3D bookmarks short-circuit before reaching
 //   these maps (see toggleBookmarked below).
+const likedModelsCollection = {
+  name: 'Liked Models',
+  description: 'Your liked models will appear in this collection.',
+};
+const likedSongsCollection = {
+  name: 'Liked Songs',
+  description: 'Your liked songs will appear in this collection.',
+};
+const bookmarkCollectionText = (type: CollectionType) => {
+  switch (type) {
+    case CollectionType.Article:
+      return {
+        name: 'Bookmarked Articles',
+        description: 'Your bookmarked articles will appear in this collection.',
+      };
+    case CollectionType.Model:
+      return likedModelsCollection;
+    case CollectionType.Music:
+      return likedSongsCollection;
+    default:
+      return {
+        name: `Bookmarked ${type}`,
+        description: `Your bookmarked ${type.toLowerCase()} will appear in this collection.`,
+      };
+  }
+};
 const collectionEntityProps: Partial<Record<CollectionType, string>> = {
   [CollectionType.Article]: 'articleId',
   [CollectionType.Model]: 'modelId',
   [CollectionType.Image]: 'imageId',
   [CollectionType.Post]: 'postId',
+  [CollectionType.Music]: 'imageId',
 };
 // Image intentionally absent: its metrics are ClickHouse-owned (the legacy PG
 // ImageMetric processor was retired), so image bookmarks skip the PG queueUpdate.
-const collectionEntityMetrics: Partial<Record<CollectionType, typeof articleMetrics>> = {
-  [CollectionType.Article]: articleMetrics,
-  [CollectionType.Model]: modelMetrics,
-  [CollectionType.Post]: postMetrics,
+// A function, not a module-level map: ~/server/metrics reaches this file again through the
+// image.service import cycle, so at load time it can still be half-initialised. A process that
+// imports image.service or post.service first crashed here.
+const collectionEntityMetrics = (type: CollectionType): typeof articleMetrics | undefined =>
+  ((
+    {
+      [CollectionType.Article]: articleMetrics,
+      // Model collectedCount is its own job; modelMetrics' queue never reached it.
+      [CollectionType.Model]: modelCollectionMetrics,
+      [CollectionType.Post]: postMetrics,
+    } as Partial<Record<CollectionType, typeof articleMetrics>>
+  )[type]);
+/** The user's bookmark collection of `type`, created if missing. Reads and writes the primary. */
+export const ensureBookmarkCollection = async ({
+  userId,
+  type,
+}: {
+  userId: number;
+  type: CollectionType;
+}) => {
+  const where = { userId, type, mode: CollectionMode.Bookmark };
+  const existing = await dbWrite.collection.findFirst({ where });
+  if (existing) return existing;
+  // Race #1: the bookmark collection is guarded by a prod-only partial unique index
+  // `User_bookmark_collection UNIQUE (userId, type, mode) WHERE mode='Bookmark'` (NOT in the
+  // Prisma schema). Two concurrent creates can both see null → loser hits P2002.
+  // Prisma `upsert` can't target a partial WHERE index, so create-then-refetch on the conflict.
+  const collection =
+    (await dbWrite.collection
+      .create({
+        data: { userId, type, mode: CollectionMode.Bookmark, ...bookmarkCollectionText(type) },
+      })
+      .catch((e) => {
+        if (!isPrismaUniqueViolation(e)) throw e;
+        return null; // lost the create race — fall through to re-fetch
+      })) ?? (await dbWrite.collection.findFirst({ where }));
+  if (!collection)
+    throw new Error('ensureBookmarkCollection: bookmark collection missing after create race');
+  return collection;
 };
+
 export const toggleBookmarked = async ({
   entityId,
   type,
   userId,
+  isModerator,
   setTo,
+  ownerView = false,
+  canUseMusic,
 }: {
   entityId: number;
   type: CollectionType;
   userId: number;
+  isModerator?: boolean;
   setTo?: boolean;
+  /** `credentialViews(ctx).asOwner`, for `assertCollectionItemsVisibleToViewer`. */
+  ownerView?: boolean;
+  canUseMusic?: boolean;
 }) => {
-  let collection = await dbWrite.collection.findFirst({
-    where: { userId, type, mode: CollectionMode.Bookmark },
-  });
-  if (!collection) {
-    // Race #1: the bookmark collection is guarded by a prod-only partial unique index
-    // `User_bookmark_collection UNIQUE (userId, type, mode) WHERE mode='Bookmark'` (NOT in the
-    // Prisma schema). Two concurrent toggles can both see null and both create → loser hits P2002.
-    // Prisma `upsert` can't target a partial WHERE index, so create-then-refetch on the conflict.
-    collection =
-      (await dbWrite.collection
-        .create({
-          data: {
-            userId,
-            type,
-            mode: CollectionMode.Bookmark,
-            name: `Bookmarked ${type}`,
-            description: `Your bookmarked ${type.toLowerCase()} will appear in this collection.`,
-          },
-        })
-        .catch((e) => {
-          if (!isPrismaUniqueViolation(e)) throw e;
-          return null; // lost the create race — fall through to re-fetch
-        })) ??
-      (await dbWrite.collection.findFirst({
-        where: { userId, type, mode: CollectionMode.Bookmark },
-      }));
-    if (!collection)
-      throw new Error('toggleBookmarked: bookmark collection missing after create race');
+  if (type === CollectionType.Music) {
+    assertCanUseMusicCollections(canUseMusic, isModerator);
+    if ((await imageCollectionType(entityId)) !== CollectionType.Music)
+      throw throwBadRequestError('Only songs can be saved to Liked Songs');
   }
+  const collection = await ensureBookmarkCollection({ userId, type });
 
   const entityProp = collectionEntityProps[type];
-  const metricsEngine = collectionEntityMetrics[type];
+  const metricsEngine = collectionEntityMetrics(type);
   if (!entityProp) {
     // TODO(model3d-workstream-E): Model3D bookmarks land here until model3dMetrics ships.
     throw new Error(`toggleBookmarked: no bookmark route for CollectionType.${type}`);
@@ -2584,6 +3815,13 @@ export const toggleBookmarked = async ({
     });
     metricsEngine?.queueUpdate(entityId);
   } else if (!exists && setTo !== false) {
+    await assertCollectionItemsVisibleToViewer({
+      itemKey: entityProp as CollectionItemKey,
+      ids: [entityId],
+      userId,
+      isModerator,
+      ownerView,
+    });
     // Race #2: the collection item is guarded by prod-only partial unique indexes
     // (`CollectionItem_model UNIQUE (collectionId, modelId) WHERE modelId IS NOT NULL`, and the
     // analogous image/post/article indexes — NOT in the Prisma schema). Concurrent bookmarks both
@@ -2591,7 +3829,9 @@ export const toggleBookmarked = async ({
     // ON CONFLICT DO NOTHING, so the race resolves at the DB with no throw. The return value isn't
     // used (the function returns `!exists`).
     await dbWrite.collectionItem.createMany({
-      data: [{ collectionId: collection.id, [entityProp]: entityId }],
+      // addedById is what the CDC handler attributes the collectedCount event to; without it the
+      // event is dropped and the bookmark never counts.
+      data: [{ collectionId: collection.id, [entityProp]: entityId, addedById: userId }],
       skipDuplicates: true,
     });
   }
@@ -2619,7 +3859,14 @@ export async function toggleReview({
   setTo ??= review ? false : true;
 
   if (setTo === false) {
-    await dbWrite.resourceReview.deleteMany({ where: { modelId, modelVersionId, userId } });
+    const doomed = Prisma.sql`SELECT r.id FROM "ResourceReview" r
+      WHERE r."modelId" = ${modelId} AND r."userId" = ${userId}
+      ${
+        modelVersionId !== undefined
+          ? Prisma.sql`AND r."modelVersionId" = ${modelVersionId}`
+          : Prisma.empty
+      }`;
+    await dbWrite.$executeRaw`DELETE FROM "ResourceReview" WHERE id IN (${doomed})`;
     modelMetrics.queueUpdate(modelId);
     // Use the actual modelVersionId from the existing review row when input was
     // undefined. If the user had reviews on multiple versions (rare — typically
@@ -2666,6 +3913,7 @@ export async function toggleReview({
   }
 
   await preventReplicationLag('resourceReview', userId);
+  void onModelReviewsChanged([{ modelId, userId }]);
 
   return setTo;
 }
@@ -2835,29 +4083,50 @@ export const createUserReferral = async ({
   }
 };
 
+const cosmeticGrantSelect = {
+  id: true,
+  availableStart: true,
+  availableEnd: true,
+  source: true,
+} satisfies Prisma.CosmeticSelect;
+
 export const claimCosmetic = async ({ id, userId }: { id: number; userId: number }) => {
   const cosmetic = await dbRead.cosmetic.findUnique({
-    where: { id, source: { in: [CosmeticSource.Claim, CosmeticSource.Trophy] } },
-    select: { id: true, availableStart: true, availableEnd: true, source: true },
+    where: { id, source: CosmeticSource.Claim },
+    select: cosmeticGrantSelect,
   });
   if (!cosmetic) return null;
-  if (cosmetic.source === CosmeticSource.Claim && !(await isCosmeticAvailable(cosmetic.id, userId)))
-    return null;
+  if (!(await isCosmeticAvailable(cosmetic.id, userId))) return null;
 
+  await grantCosmetic({ cosmeticId: cosmetic.id, userId });
+  return cosmetic;
+};
+
+// Server-side award paths only; never expose through a router.
+export const awardTrophyCosmetic = async ({ id, userId }: { id: number; userId: number }) => {
+  const cosmetic = await dbRead.cosmetic.findUnique({
+    where: { id, source: CosmeticSource.Trophy },
+    select: cosmeticGrantSelect,
+  });
+  if (!cosmetic) return null;
+
+  await grantCosmetic({ cosmeticId: cosmetic.id, userId });
+  return cosmetic;
+};
+
+async function grantCosmetic({ cosmeticId, userId }: { cosmeticId: number; userId: number }) {
   const userCosmetic = await dbRead.userCosmetic.findFirst({
-    where: { userId, cosmeticId: cosmetic.id },
+    where: { userId, cosmeticId },
   });
   if (userCosmetic) throw throwConflictError('You already have this cosmetic');
 
   await dbWrite.userCosmetic.create({
-    data: { userId, cosmeticId: cosmetic.id },
+    data: { userId, cosmeticId },
   });
   await refreshOwnedStickerCache([userId]);
 
   await usersSearchIndex.queueUpdate([{ id: userId, action: SearchIndexUpdateQueueAction.Update }]);
-
-  return cosmetic;
-};
+}
 
 export async function cosmeticStatus({ id, userId }: { id: number; userId: number }) {
   let available = true;
@@ -2877,27 +4146,45 @@ export async function cosmeticStatus({ id, userId }: { id: number; userId: numbe
   };
 }
 
+/** The user may not equip this cosmetic, and asking again will not change that. */
+export class CosmeticEquipRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CosmeticEquipRefusedError';
+  }
+}
+
 export async function equipCosmetic({
   cosmeticId,
   userId,
+  readOwnershipFromPrimary = false,
 }: {
   cosmeticId: number | number[];
   userId: number;
+  /** For a caller that equips right after granting: the replica may not have the grant yet. */
+  readOwnershipFromPrimary?: boolean;
 }) {
   if (!Array.isArray(cosmeticId)) cosmeticId = [cosmeticId];
   if (!cosmeticId.length) return;
 
-  const userCosmetics = await dbRead.userCosmetic.findMany({
+  const userCosmetics = await (readOwnershipFromPrimary ? dbWrite : dbRead).userCosmetic.findMany({
     where: { userId, cosmeticId: { in: cosmeticId } },
-    select: { obtainedAt: true, cosmetic: { select: { type: true } } },
+    select: { obtainedAt: true, cosmetic: { select: { type: true, data: true } } },
   });
-  if (!userCosmetics.length) throw new Error("You don't have that cosmetic");
+  if (!userCosmetics.length) throw new CosmeticEquipRefusedError("You don't have that cosmetic");
+  // An event decoration is placed on content, never worn by the user: equipped here it would show
+  // on every user-level read, none of which applies the event's preview gate.
+  if (userCosmetics.some((x) => isEventDecorationData(x.cosmetic.data)))
+    throw new CosmeticEquipRefusedError('Event decorations are placed on content, not equipped');
 
   const types = [...new Set(userCosmetics.map((x) => x.cosmetic.type))];
   // Stickers are owned, not equipped — everything you own is already in the
   // picker, so equipping has nothing to mean. Guarded here and not only in the
   // UI so an equipped sticker can't exist for the buckets to have to explain.
-  if (types.includes(CosmeticType.Sticker)) throw new Error('Stickers cannot be equipped');
+  if (types.includes(CosmeticType.Sticker))
+    throw new CosmeticEquipRefusedError('Stickers cannot be equipped');
+  if ((await getWithheldCosmeticIds(cosmeticId, dbWrite)).size)
+    throw throwBadRequestError(WITHHELD_COSMETIC_ERROR);
 
   await dbWrite.$transaction([
     dbWrite.userCosmetic.updateMany({
@@ -2909,9 +4196,11 @@ export async function equipCosmetic({
       data: { equippedAt: new Date() },
     }),
   ]);
+  await refuseIfWithheldAfterEquip(cosmeticId);
 
   // Clear cache
   await deleteUserCosmeticCache(userId);
+  await queueWornCosmeticsUpdate([userId]);
 }
 
 export async function unequipCosmeticByType({
@@ -2926,48 +4215,43 @@ export async function unequipCosmeticByType({
     data: { equippedAt: null },
   });
   await deleteUserCosmeticCache(userId);
+  await queueWornCosmeticsUpdate([userId]);
 }
 
-export const getUserBookmarkCollections = async ({ userId }: { userId: number }) => {
+export const getUserBookmarkCollections = async ({
+  userId,
+  canUseMusic = false,
+}: {
+  userId: number;
+  canUseMusic?: boolean;
+}) => {
   const collections = await dbRead.collection.findMany({
     where: { userId, mode: CollectionMode.Bookmark },
   });
+  const missing = (type: CollectionType) => !collections.some((x) => x.type === type);
 
-  if (!collections.find((x) => x.type === CollectionType.Article)) {
-    // Create the collection if it doesn't exist
-    const articles = await dbWrite.collection.create({
-      data: {
+  for (const type of [CollectionType.Article, CollectionType.Model])
+    if (missing(type)) collections.push(await ensureBookmarkCollection({ userId, type }));
+
+  if (canUseMusic && missing(CollectionType.Music)) {
+    try {
+      collections.push(await ensureBookmarkCollection({ userId, type: CollectionType.Music }));
+    } catch (e) {
+      logToAxiom({
+        name: 'liked-songs',
+        type: 'error',
+        message: 'Failed to create Liked Songs',
         userId,
-        type: CollectionType.Article,
-        mode: CollectionMode.Bookmark,
-        name: 'Bookmarked Articles',
-        description: 'Your bookmarked articles will appear in this collection.',
-      },
-    });
-
-    collections.push(articles);
-  }
-
-  if (!collections.find((x) => x.type === CollectionType.Model)) {
-    // Create the collection if it doesn't exist
-    const models = await dbWrite.collection.create({
-      data: {
-        userId,
-        type: CollectionType.Model,
-        mode: CollectionMode.Bookmark,
-        name: 'Liked Models',
-        description: 'Your liked models will appear in this collection.',
-      },
-    });
-
-    collections.push(models);
+        error: safeError(e),
+      });
+    }
   }
 
   return collections;
 };
 
 export const getUserPurchasedRewards = async ({ userId }: { userId: number }) => {
-  return dbRead.userPurchasedRewards.findMany({
+  const purchases = await dbRead.userPurchasedRewards.findMany({
     where: { userId },
     select: {
       code: true,
@@ -2977,35 +4261,49 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
       },
     },
   });
+  return purchases.map(({ purchasableReward: reward, ...purchase }) => ({
+    ...purchase,
+    purchasableReward: reward && {
+      ...reward,
+      coverImage: reward.coverImage && imageForViewer(reward.coverImage, false),
+    },
+  }));
 };
 
 export async function amIBlockedByUser({
   userId,
   targetUserId,
-  targetUsername,
+  confirmOnPrimary = false,
 }: {
   userId: number;
   targetUserId?: number;
-  targetUsername?: string;
+  /**
+   * Write gates (comment and reaction via throwIfBlockedByOwners, tip, challenge entry, and
+   * the prompt-provenance mint) pass true: when the cache says "not blocked", confirm
+   * against the primary. A cache entry can miss a block that just
+   * landed (see the comment below), and a write path must not let a blocked user
+   * through for that window. Page views leave it off and stay cache-only.
+   */
+  confirmOnPrimary?: boolean;
 }) {
-  if (!(targetUserId || targetUsername)) return false;
-  if (!targetUserId && targetUsername)
-    targetUserId = (await dbRead.user.findFirst({ where: { username: targetUsername } }))?.id;
-
-  const cachedBlockedBy = await BlockedByUsers.getCached({ userId });
-  if (cachedBlockedBy.some((user) => user.id === targetUserId)) return true;
-
   if (!targetUserId) return false;
   if (targetUserId === userId) return false;
 
-  const engagement = await dbRead.userEngagement.findFirst({
-    where: {
-      userId: targetUserId,
-      targetUserId: userId,
-      type: 'Block',
-    },
-  });
+  // For page views the cache is the answer. `BlockedByUsers` is invalidated for the blocked
+  // user by the only writer that creates a Block (`toggleBlockUser`), refills from the
+  // primary, and its hash carries a TTL as a backstop. There used to be a per-request
+  // `userEngagement` lookup here on every cache miss; it ran on every logged-in detail view
+  // and only caught a missed invalidation, which on a page view now persists until the
+  // hash TTL instead. The remaining window: a refill that read before the block committed
+  // and wrote after the invalidation.
+  const cachedBlockedBy = await BlockedByUsers.getCached({ userId });
+  if (cachedBlockedBy.some((user) => user.id === targetUserId)) return true;
+  if (!confirmOnPrimary) return false;
 
+  const engagement = await dbWrite.userEngagement.findFirst({
+    where: { userId: targetUserId, targetUserId: userId, type: 'Block' },
+    select: { userId: true },
+  });
   return !!engagement;
 }
 
@@ -3084,6 +4382,11 @@ type CachedUserSettings = UserSettingsSchema & {
   autoplayGifs: boolean | null;
 };
 
+/** A stored `settings` value that is a JSON object (not null, not an array, not a scalar). */
+function isPlainSettingsObject(value: unknown): value is UserSettingsSchema {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 // Built on first USE, not on import. A module-scope createCachedObject() runs during module
 // evaluation, so any suite that wholesale-mocks `~/server/utils/cache-helpers` or
 // `~/server/redis/client` and merely reaches this service transitively fails at COLLECTION —
@@ -3094,6 +4397,9 @@ function createUserSettingsCache() {
     idKey: 'userId',
     ttl: CacheTTL.hour * 4,
     staleWhileRevalidate: false,
+    // The bust window keeps a replica read from being re-cached; this lookup reads the primary, so
+    // a longer window would only add uncached primary reads. 1 is the minimum (it is the marker's EX).
+    debounceTime: 1,
     lookupFn: async (ids) => {
       const rows = await dbWrite.$queryRaw<
         {
@@ -3113,7 +4419,10 @@ function createUserSettingsCache() {
           x.id,
           {
             userId: x.id,
-            ...((x.settings ?? {}) as UserSettingsSchema),
+            // Spread only a plain object. Nothing enforces a shape on the JSON column, and
+            // spreading an array yields `"0"`, `"1"`, … keys — fed back into a write, that
+            // nests each copy of the blob inside the next.
+            ...(isPlainSettingsObject(x.settings) ? x.settings : {}),
             showNsfw: x.showNsfw,
             blurNsfw: x.blurNsfw,
             autoplayGifs: x.autoplayGifs,
@@ -3190,10 +4499,12 @@ export async function getUserContentSettings(id: number): Promise<UserContentSet
  *                      two `tourSettings.welcome` writes), because it replaces
  *                      `tourSettings.welcome` wholesale; this composes the two
  *                      writers' fields instead. Only `tourSettings` uses this today.
+ *  - `removeFrom`    — delete these SUB-keys from a top-level object key (e.g. one
+ *                      slug from `hiddenApps`), leaving its other sub-keys alone.
  *  - `remove`        — delete these top-level keys.
  *
  * 🔴 `set` and `mergeInto` do NOT compose on the SAME top-level key, and neither
- * does `deepMergeInto` with either of them. All three read `settings->key` — the
+ * does `deepMergeInto` or `removeFrom` with any of them. All of them read `settings->key` — the
  * STORED column — not the partially-built expression, so combining ops on one key
  * makes the later op win over the earlier op's in-progress result rather than
  * compose with it. No caller does this today; if one ever needs to, make the ops
@@ -3212,6 +4523,8 @@ export type UserSettingsPatch = {
   mergeInto?: Record<string, Record<string, unknown>>;
   /** One level deeper than `mergeInto`: top-level key -> sub-key -> patch. */
   deepMergeInto?: Record<string, Record<string, Record<string, unknown>>>;
+  /** Top-level object key -> the sub-keys to delete from it. */
+  removeFrom?: Record<string, string[]>;
   remove?: string[];
   /** `userUpdateCounter` label, so consolidating the writers does not collapse the
    *  per-call-site attribution the metric already carried. */
@@ -3219,6 +4532,25 @@ export type UserSettingsPatch = {
 };
 
 type RawClient = Pick<typeof dbWrite, '$queryRawUnsafe'>;
+
+/**
+ * The stored `settings` column as a jsonb OBJECT: the stored value when it is one, `{}`
+ * otherwise. Every writer of `User.settings` starts from this, never from the bare column.
+ *
+ * 🔴 `COALESCE(settings, '{}')` is NOT this. It replaces only SQL NULL, so a stored JSON
+ * `null` or an array passes straight through, and the two operations the writers build on
+ * both go wrong on it: `jsonb || jsonb` CONCATENATES instead of merging
+ * (`'null' || '{"a":1}'` is `[null, {"a": 1}]`, and every later write appends another
+ * element — unbounded growth, with every key permanently unreadable), and `jsonb_set`
+ * RAISES (`path element at position 1 is not an integer` on an array, `cannot set path in
+ * scalar` on a scalar), so the write fails outright for that user. Treating a non-object as
+ * `{}` makes the next write repair the row — the same self-healing property the nested-key
+ * guards in `patchUserSettings` restore one level down.
+ *
+ * The top level and every nested key share one builder, `asJsonbObject`, so a change to
+ * the guard cannot reach one level and miss the other.
+ */
+const SETTINGS_AS_OBJECT = asJsonbObject('settings');
 
 export async function patchUserSettings(
   userId: number,
@@ -3238,6 +4570,9 @@ export async function patchUserSettings(
         ] as const
     )
     .filter(([, subEntries]) => subEntries.length);
+  const removeFrom = Object.entries(patch.removeFrom ?? {}).filter(
+    ([, subKeys]) => subKeys && subKeys.length
+  );
   const remove = patch.remove?.length ? patch.remove : undefined;
 
   const client = tx ?? dbWrite;
@@ -3251,20 +4586,24 @@ export async function patchUserSettings(
   // the repo's `no-io-in-transaction` lint rule is a call-name denylist that cannot
   // see it. Reading the row also keeps the return value consistent with the write
   // path below, which returns `RETURNING settings` rather than a cached blob.
-  if (!set && !mergeInto.length && !deepMergeInto.length && !remove) {
+  if (!set && !mergeInto.length && !deepMergeInto.length && !removeFrom.length && !remove) {
     const current = await client.$queryRawUnsafe<{ settings: UserSettingsSchema | null }[]>(
       `SELECT settings FROM "User" WHERE id = $1`,
       userId
     );
     if (!current.length) throw throwNotFoundError(`No user with id ${userId}`);
-    return current[0]?.settings ?? {};
+    // Same shape rule as the write path, which can only ever RETURN an object.
+    const stored: unknown = current[0]?.settings;
+    return isPlainSettingsObject(stored) ? stored : {};
   }
 
   const values: unknown[] = [];
   // Returns the `$N` placeholder for a newly bound value.
   const bind = (value: unknown) => `$${values.push(value)}`;
 
-  let expr = `COALESCE(settings, '{}'::jsonb)`;
+  // The base is the guarded column, not `COALESCE(settings, …)`: the top level carries the
+  // same concatenate-instead-of-merge hazard as the nested keys below (see SETTINGS_AS_OBJECT).
+  let expr = SETTINGS_AS_OBJECT;
   if (set) expr = `(${expr} || ${bind(JSON.stringify(set))}::jsonb)`;
   for (const [key, value] of mergeInto) {
     // `settings->$key` reads the CURRENT column inside the same statement — that is
@@ -3288,8 +4627,7 @@ export async function patchUserSettings(
     const k = bind(key);
     expr =
       `(${expr} || jsonb_build_object(${k}::text, ` +
-      `CASE WHEN jsonb_typeof(settings->${k}::text) = 'object' ` +
-      `THEN settings->${k}::text ELSE '{}'::jsonb END ` +
+      `${asJsonbObject(`settings->${k}::text`)} ` +
       `|| ${bind(JSON.stringify(value))}::jsonb))`;
   }
   for (const [key, subEntries] of deepMergeInto) {
@@ -3298,18 +4636,24 @@ export async function patchUserSettings(
     // malformed `tourSettings.welcome` doesn't either). Both reads are of the STORED
     // column, same reasoning as the `set`/`mergeInto` non-composition note above.
     const k = bind(key);
-    let sub =
-      `(CASE WHEN jsonb_typeof(settings->${k}::text) = 'object' ` +
-      `THEN settings->${k}::text ELSE '{}'::jsonb END)`;
+    let sub = asJsonbObject(`settings->${k}::text`);
     for (const [subKey, value] of subEntries) {
       const sk = bind(subKey);
       sub =
         `(${sub} || jsonb_build_object(${sk}::text, ` +
-        `CASE WHEN jsonb_typeof(settings->${k}::text->${sk}::text) = 'object' ` +
-        `THEN settings->${k}::text->${sk}::text ELSE '{}'::jsonb END ` +
+        `${asJsonbObject(`settings->${k}::text->${sk}::text`)} ` +
         `|| ${bind(JSON.stringify(value))}::jsonb))`;
     }
     expr = `(${expr} || jsonb_build_object(${k}::text, ${sub}))`;
+  }
+  for (const [key, subKeys] of removeFrom) {
+    // Same stored-column read and the same non-object guard as `mergeInto`: a malformed
+    // value under `key` becomes `{}` (self-healing) rather than raising on `jsonb - text[]`
+    // over a scalar. `jsonb - text[]` drops every listed sub-key in one go.
+    const k = bind(key);
+    expr =
+      `(${expr} || jsonb_build_object(${k}::text, ` +
+      `${asJsonbObject(`settings->${k}::text`)} - ${bind(subKeys)}::text[]))`;
   }
   // `jsonb - text[]` drops every listed key in one go, so the names bind as one array.
   if (remove) expr = `(${expr} - ${bind(remove)}::text[])`;
@@ -3402,7 +4746,8 @@ export async function setAlertDismissed(userId: number, alertId: string, dismiss
   // shape on a JSON column, and `jsonb_array_elements` raises on a non-array, which
   // would turn one malformed row into a permanent 500 on every dismissal for that user.
   // Treating a non-array as empty self-heals it on the next write, which is what the
-  // whole-array rewrite used to do implicitly.
+  // whole-array rewrite used to do implicitly. The same holds one level up: `jsonb_set`
+  // raises on a non-object `settings`, hence SETTINGS_AS_OBJECT rather than a COALESCE.
   const current = `CASE WHEN jsonb_typeof(settings->'dismissedAlerts') = 'array'
                         THEN settings->'dismissedAlerts' ELSE '[]'::jsonb END`;
   const next = dismissed
@@ -3416,7 +4761,7 @@ export async function setAlertDismissed(userId: number, alertId: string, dismiss
 
   const rows = await dbWrite.$queryRawUnsafe<{ settings: UserSettingsSchema | null }[]>(
     `UPDATE "User"
-     SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{dismissedAlerts}', ${next})
+     SET settings = jsonb_set(${SETTINGS_AS_OBJECT}, '{dismissedAlerts}', ${next})
      WHERE id = $2
      RETURNING settings`,
     alertId,

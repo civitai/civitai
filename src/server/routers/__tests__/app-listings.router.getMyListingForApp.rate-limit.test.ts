@@ -27,17 +27,19 @@ import type * as EnvOther from '~/env/other';
  *     tester cohort, with `getFeatureFlags().appBlocksAuthor` mocked true for them.
  *
  * The matrix pins BOTH numbers rather than just "it can throw":
- *   - 61 attempts spread across the last 59s → TOO_MANY_REQUESTS  (kills limit > 60,
+ *   - 60 attempts spread across the last 59s → TOO_MANY_REQUESTS  (kills limit > 60,
  *     and kills a SHORTER period, which would age most of that spread out)
- *   - 60 attempts across the same window     → resolves           (kills limit < 60)
+ *   - 59 attempts across the same window     → resolves           (kills limit < 60)
  *   - 200 attempts, all 90–120s old          → resolves           (kills a LONGER
  *     period, e.g. the 3600 the write procs use, which would count every one)
  *
- * The window arithmetic is `attempts > limit` in the middleware (strictly greater), so
- * 60 recorded attempts is the last passing state and 61 is the first refusal.
+ * A limit of N admits exactly N calls, so 59 recorded attempts is the last passing state
+ * and 60 is the first refusal.
  */
 
 const AUTHOR_IDS = new Set([2]); // non-mod app-dev-tester cohort
+// The `appReviewReplies` flag for the review-thread cases at the end (off by default).
+const reviewReplies = vi.hoisted(() => ({ on: false }));
 
 const { mockGetMyListingForApp, mockHSetWithTTL, mockIsAppBlocksAuthorEnabled } = vi.hoisted(
   () => ({
@@ -66,6 +68,7 @@ vi.mock('~/server/services/feature-flags.service', async () => {
     ...actual,
     getFeatureFlags: (ctx: { user?: { id?: number; isModerator?: boolean } }) => ({
       appBlocksAuthor: !!ctx.user && (!!ctx.user.isModerator || AUTHOR_IDS.has(ctx.user.id ?? -1)),
+      appReviewReplies: reviewReplies.on,
     }),
   };
 });
@@ -79,12 +82,16 @@ vi.mock('~/env/other', async () => ({
 // The quota WRITE. Stubbed so the sliding-window read is the only thing under test
 // (and so a fail-open log line can't be mistaken for the limiter working).
 vi.mock('~/server/redis/atomic', () => ({ hSetWithTTL: mockHSetWithTTL }));
-vi.mock('~/server/utils/server-domain', () => ({ isHostForColor: () => false }));
+vi.mock('~/server/utils/server-domain', () => ({
+  isHostForColor: () => false,
+  isRedCapableHost: () => false,
+}));
 
 import { TRPCError } from '@trpc/server';
 import { appListingsRouter } from '../app-listings.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const mockHGet = redisMock.redis.packed.hGet;
 
@@ -118,14 +125,15 @@ function call() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  reviewReplies.on = false;
   mockGetMyListingForApp.mockResolvedValue({ appListingId: 'apl_1', status: 'draft' });
   mockIsAppBlocksAuthorEnabled.mockResolvedValue(true);
   mockHGet.mockResolvedValue([]);
 });
 
 describe('getMyListingForApp — the rate limit is ENFORCED (civitai#4003)', () => {
-  it('refuses with TOO_MANY_REQUESTS once the window holds more than 60 attempts', async () => {
-    mockHGet.mockResolvedValue(attemptsSpanning(61, 59_000));
+  it('refuses with TOO_MANY_REQUESTS once the window holds 60 attempts', async () => {
+    mockHGet.mockResolvedValue(attemptsSpanning(60, 59_000));
 
     const err = await call().then(
       () => null,
@@ -140,7 +148,7 @@ describe('getMyListingForApp — the rate limit is ENFORCED (civitai#4003)', () 
   });
 
   it('still serves the 60th attempt in the window (the limit is 60, not lower)', async () => {
-    mockHGet.mockResolvedValue(attemptsSpanning(60, 59_000));
+    mockHGet.mockResolvedValue(attemptsSpanning(59, 59_000));
 
     await expect(call()).resolves.toEqual({ appListingId: 'apl_1', status: 'draft' });
     expect(mockGetMyListingForApp).toHaveBeenCalledTimes(1);
@@ -166,10 +174,82 @@ describe('getMyListingForApp — the rate limit is ENFORCED (civitai#4003)', () 
   });
 
   it('does not record an attempt for a refused call beyond recording nothing new', async () => {
-    mockHGet.mockResolvedValue(attemptsSpanning(61, 59_000));
+    mockHGet.mockResolvedValue(attemptsSpanning(60, 59_000));
 
     await expect(call()).rejects.toThrow();
 
-    expect(mockHSetWithTTL).not.toHaveBeenCalled();
+    // A refusal may write only the active-limit marker, never the attempt bucket.
+    const writtenKeys = mockHSetWithTTL.mock.calls.map((c: unknown[]) => String(c[1]));
+    expect(writtenKeys.filter((key) => !key.includes('trpc:limit:active:'))).toEqual([]);
+  });
+});
+
+/**
+ * `appListings.postReviewMessage` through the same REAL middleware chain: the
+ * `appReviewReplies` flag first, then the `apps.review-replies` limit (20 an hour), then the
+ * service. No request row exists in the fake db, so a call that reaches the service answers
+ * NOT_FOUND after reading the request, and the read is what says the service ran.
+ */
+describe('postReviewMessage — the flag and the apps.review-replies limit', () => {
+  const moderatorUser = {
+    id: 9,
+    isModerator: true,
+    tier: 'free',
+    username: 'mod',
+    onboarding: 0x1f,
+  };
+  const postAs = (user: typeof author | typeof moderatorUser) =>
+    appListingsRouter
+      .createCaller({ ...authorCtx(), user: user as never } as never)
+      .postReviewMessage({ subjectId: 'pubreq_Thread01', body: 'Fixed, please re-review.' });
+  const requestRead = dbMock.dbRead.appBlockPublishRequest.findUnique;
+  const codeOf = (p: Promise<unknown>) =>
+    p.then(
+      () => null,
+      (e: unknown) => (e instanceof TRPCError ? e.code : String(e))
+    );
+
+  it('with the flag off the router refuses, before the limit or the service', async () => {
+    expect(await codeOf(postAs(author))).toBe('FORBIDDEN');
+    expect(await codeOf(postAs(moderatorUser))).toBe('FORBIDDEN');
+    expect(requestRead).not.toHaveBeenCalled();
+    expect(mockHGet).not.toHaveBeenCalled();
+  });
+
+  it('a developer at 20 replies in the hour is refused before the service', async () => {
+    reviewReplies.on = true;
+    mockHGet.mockResolvedValue(attemptsSpanning(20, 50 * 60_000));
+
+    const err = await postAs(author).then(
+      () => null,
+      (e: unknown) => e as TRPCError
+    );
+    expect(err?.code).toBe('TOO_MANY_REQUESTS');
+    expect(err?.message).toBe('Too many replies — slow down.');
+    expect(requestRead).not.toHaveBeenCalled();
+  });
+
+  it('the 20th reply in the hour still reaches the service (the limit is 20)', async () => {
+    reviewReplies.on = true;
+    mockHGet.mockResolvedValue(attemptsSpanning(19, 50 * 60_000));
+
+    expect(await codeOf(postAs(author))).toBe('NOT_FOUND');
+    expect(requestRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('replies older than an hour do not count (the period is an hour)', async () => {
+    reviewReplies.on = true;
+    mockHGet.mockResolvedValue(attemptsSpanning(100, 30 * 60_000, 65 * 60_000));
+
+    expect(await codeOf(postAs(author))).toBe('NOT_FOUND');
+    expect(requestRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('a moderator is not metered by it', async () => {
+    reviewReplies.on = true;
+    mockHGet.mockResolvedValue(attemptsSpanning(200, 50 * 60_000));
+
+    expect(await codeOf(postAs(moderatorUser))).toBe('NOT_FOUND');
+    expect(requestRead).toHaveBeenCalledTimes(1);
   });
 });

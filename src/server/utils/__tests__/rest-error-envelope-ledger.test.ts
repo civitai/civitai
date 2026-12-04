@@ -24,6 +24,13 @@ import { GENERIC_CLIENT_ERROR_BY_STATUS } from '~/server/utils/rest-error-envelo
 // ── Ledger 1: no hand-rolled error envelope anywhere under src/pages/api ──────
 
 const API_ROOT = path.resolve(__dirname, '../../../pages/api');
+// The routes the /api/<key>/[...path] catch-alls serve, keyed as `<key>/<route>.ts`.
+const SERVED_API_ROOT = path.resolve(__dirname, '../../api-routes');
+const apiRel = (f: string) =>
+  path
+    .relative(f.startsWith(SERVED_API_ROOT) ? SERVED_API_ROOT : API_ROOT, f)
+    .split(path.sep)
+    .join('/');
 
 /**
  * Drop whole-line `//` comments before matching.
@@ -262,8 +269,9 @@ function bodyLeaks(body: string): boolean {
  * it is an OVER-REPORT, not a leak — see that block.
  *
  * 🟡 TIER 2 — session-authed: a logged-in user can trigger it, the public cannot.
- * `blocks/submit-version.ts` is `ModEndpoint` and so belongs in TIER 3, where it
- * now is. Its `v1/` namesake is NOT — see the note on that entry.
+ * `blocks/submit-version.ts` was `ModEndpoint` (TIER 3) until App Assistant's Submit for
+ * review: it now takes the same authoring capability as its `v1/` namesake, so it is TIER 2
+ * with it — see the note on that entry.
  * TIER 2 includes `orchestrator/refreshBlobs.ts`: `OrchestratorEndpoint` is
  * `AuthedEndpoint` + a per-user token (`endpoint-helpers.ts`), with NO moderator
  * check — an earlier draft filed it under TIER 3, which would have dispositioned a
@@ -293,6 +301,12 @@ const KNOWN_UNFIXED_SAME_CLASS: string[] = [
   'download/attachments/[fileId].ts',
   'download/models/[modelVersionId].ts',
   'download/vault/[vaultItemId].ts',
+  // `{ error: COVER_LISTING_UNREADABLE }`: a shared constant from `@civitai/app-assistant`, text
+  // WE wrote, behind the runner's secret + a run grant; a caught error's own text never reaches
+  // the body — asserted in `src/server/__tests__/assistant-runner-cover-endpoints.test.ts` (503).
+  'internal/app-assistant/cover/listing.ts',
+  // `{ error: BANNED_ACCOUNT_MESSAGE }` and the hub client's error strings; no caught error object.
+  'auth/impersonate.ts',
   // ── TIER 2 — session-authed ─────────────────────────────────────────────────
   'download/user-transactions.ts',
   'media/ingest/[mediaId].ts',
@@ -313,6 +327,9 @@ const KNOWN_UNFIXED_SAME_CLASS: string[] = [
   // a non-operator-reachable disclosure as "arguably the point". Mod-only in
   // practice today only because of the static mod floor.
   'v1/blocks/submit-version.ts',
+  // Its session-cookie twin: the same `submitVersion` errors, behind the same
+  // `isAppBlocksAuthorEnabled` capability (App Assistant's Submit for review button).
+  'blocks/submit-version.ts',
   'v1/blocks/withdraw.ts',
   'v1/creator-program/join.ts',
   'v1/image-upload/multipart/index.ts',
@@ -335,27 +352,25 @@ const KNOWN_UNFIXED_SAME_CLASS: string[] = [
   // ("passes Hugging Face's own refusal back as a 400"), so it cannot drift
   // silently just because this ledger stops looking at it.
   'admin/huggingface-import.ts',
-  'admin/temp/backfill-b2-file-locations.ts',
-  'admin/temp/backfill-metric-agg.ts',
-  'admin/temp/backfill-user-downloads.ts',
   'admin/temp/clamp-publishedat-bumps.ts',
-  'admin/temp/dedupe-official-files.ts',
   'admin/temp/migrate-article-images.ts',
-  'admin/temp/remove-deprecated-base-models.ts',
   'admin/test.ts',
   'admin/update-freshdesk-customer.ts',
-  'blocks/submit-version.ts', // ModEndpoint
-  'mod/clavata-image-process.ts',
   'mod/csam-upload.ts',
+  // `{ error: FEEDBACK_CAPTURE_OWNER_REFUSAL }`, a string constant we wrote; no caught error object.
+  'mod/delete-user-images.ts',
+  'mod/knights/shop/cosmetics.ts',
+  'mod/knights/shop/membership.ts',
   'mod/mute-user-pending-review.ts',
   'mod/overturn-user-mute.ts',
   'mod/queue-model-metric-update.ts',
   'mod/reconcile-nowpayments.ts',
+  // `{ error: FEEDBACK_CAPTURE_OWNER_REFUSAL }`, a string constant we wrote; no caught error object.
+  'mod/remove-images.ts',
   'mod/reprocess-buzz-purchases.ts',
   'mod/reprocess-order.ts',
   'mod/resource-training-v2.ts',
   'mod/scanner-policies/export-dataset.ts',
-  'mod/unblock-images.ts',
   'mod/withdraw-from-bank.ts',
   'testing/blocks.ts',
   'testing/blue-buzz-paid-access.ts',
@@ -399,7 +414,7 @@ const FIXED_BY_THIS_CHANGE = [
 ];
 
 describe('LEDGER: no REST route serializes an error object or its text (civitai#3845/4)', () => {
-  const files = walk(API_ROOT);
+  const files = [...walk(API_ROOT), ...walk(SERVED_API_ROOT)];
 
   it('finds the API tree (positive control — an empty sweep must not read as clean)', () => {
     // 🔴 A zero from a file walk is indistinguishable from a walk wired to
@@ -409,6 +424,7 @@ describe('LEDGER: no REST route serializes an error object or its text (civitai#
       'the src/pages/api walk returned nothing — the guard is inert'
     ).toBeGreaterThan(200);
     expect(files.some((f) => f.endsWith(path.join('v1', 'creators.ts')))).toBe(true);
+    expect(files.some((f) => f.startsWith(SERVED_API_ROOT))).toBe(true);
   });
 
   it('extracts json bodies at all (positive control on the extractor itself)', () => {
@@ -462,7 +478,7 @@ describe('LEDGER: no REST route serializes an error object or its text (civitai#
   it('the offender set is EXACTLY the recorded baseline — a new one fails here', () => {
     const offenders = files
       .filter((f) => jsonBodies(stripLineComments(readFileSync(f, 'utf8'))).some(bodyLeaks))
-      .map((f) => path.relative(API_ROOT, f).split(path.sep).join('/'))
+      .map(apiRel)
       .sort();
 
     expect(

@@ -1,16 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { BlockedReason } from '~/server/common/enums';
-import { PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
+import { PRIOR_INGESTION_KEY, PRIOR_NEEDS_REVIEW_KEY } from '~/server/utils/image-removal-mode';
+
+vi.mock('~/server/db/kyselyDb', async () =>
+  (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
+);
 
 /**
- * 🔴 REACHABILITY GUARD for a cross-account destructive capability.
+ * 🔴 REACHABILITY GUARD for blob retraction.
  *
- * `remove-blocked-images` is the one flow allowed to pass `retractPublicBlobs`, which asks the
- * image-cache service to destroy the SHARED, content-addressed stored object behind an image —
- * removing the full-resolution original for every byte-identical image of every OTHER owner,
- * irreversibly, with no way to enumerate or notify them.
+ * `remove-blocked-images` passes `retractPublicBlobs`, which asks the image-cache service to
+ * delete an image's public copies and purge them from the CDN. Only a moderator's takedown of that
+ * image may turn it on.
  *
  * The job reads a QUEUE that a database trigger fills on any write landing
  * `ingestion = 'Blocked'` with a `blockedFor` other than 'AiNotVerified'. So the population that
@@ -102,12 +107,27 @@ function fireQueueTrigger(row: ImageRow) {
   store.queue.push({ entityId: row.id, createdAt: tick() });
 }
 
-const { mockDeleteImages } = vi.hoisted(() => ({
+const { mockDeleteImages, mockPersistDeletedTakedowns } = vi.hoisted(() => ({
   mockDeleteImages: vi.fn(async (ids: number[]) => ids.map((id) => ({ id }))),
+  mockPersistDeletedTakedowns: vi.fn(async () => ({ sent: 0, queued: 0, skipped: 0 })),
 }));
 
 // `isProd` alone is overridden; the rest of the module is spread so nothing else in the graph
 // loses an export it imports. The job short-circuits before deleting anything when it is false.
+// The re-removal hold reads through Kysely, which this file does not route to PGlite; no image here
+// has an approved appeal, so the hold lets everything through (covered by its own tests).
+vi.mock('~/server/notifications/client', () => ({
+  notifications: { createNotification: vi.fn(async () => undefined) },
+}));
+
+vi.mock('~/server/services/image-removal-hold.service', () => ({
+  canConfirmReRemoval: async () => false,
+  holdRemovals: async (requests: { imageId: number }[]) => ({
+    held: [],
+    proceed: requests.map((r) => r.imageId),
+  }),
+  heldRemovalSummary: () => [],
+}));
 vi.mock('~/env/other', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   isProd: true,
@@ -139,6 +159,10 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   deleteImages: mockDeleteImages,
 }));
+vi.mock('~/server/services/cdn-access.service', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  persistDeletedTakedowns: mockPersistDeletedTakedowns,
+}));
 
 const { createImage, handleBlockImages } = await import('~/server/services/image.service');
 const { trackModActivity } = await import('~/server/services/moderator.service');
@@ -162,8 +186,40 @@ const ctx = {} as Parameters<typeof removeBlockedImages.run>[0];
 function retractionFor(id: number) {
   const call = mockDeleteImages.mock.calls.find((c) => (c[0] as number[]).includes(id));
   if (!call) return undefined;
-  return Boolean((call[2] as { retractPublicBlobs?: boolean } | undefined)?.retractPublicBlobs);
+  return Boolean((call[1] as { retractPublicBlobs?: boolean } | undefined)?.retractPublicBlobs);
 }
+
+/** The images persisted after their delete. */
+const persisted = () =>
+  new Set(
+    (mockPersistDeletedTakedowns.mock.calls as unknown as [{ id: number }[]][]).flatMap(([rows]) =>
+      rows.map((r) => r.id)
+    )
+  );
+function persistFor(id: number) {
+  if (retractionFor(id) === undefined) return undefined;
+  return persisted().has(id);
+}
+
+/**
+ * 🔴 Persist follows retraction and nothing else: every case below that does not retract is also a
+ * case that must not persist, and a persist must come after the delete it follows.
+ */
+afterEach(() => {
+  for (const call of mockDeleteImages.mock.calls) {
+    const ids = call[0] as number[];
+    const retracts = Boolean(
+      (call[1] as { retractPublicBlobs?: boolean } | undefined)?.retractPublicBlobs
+    );
+    for (const id of ids)
+      expect(persisted().has(id), `persist differs from retraction for image ${id}`).toBe(retracts);
+  }
+  if (mockPersistDeletedTakedowns.mock.calls.length)
+    expect(
+      Math.min(...mockPersistDeletedTakedowns.mock.invocationCallOrder),
+      'persist ran before the storage delete'
+    ).toBeGreaterThan(Math.min(...mockDeleteImages.mock.invocationCallOrder));
+});
 
 function image(id: number, userId: number, over: Partial<ImageRow> = {}): ImageRow {
   return {
@@ -216,22 +272,65 @@ function presenceTest(sql: string, key: string) {
     doubleArrow ? metadata[key] !== null && metadata[key] !== undefined : key in metadata;
 }
 
+/** `metadata - keyA - keyB`: a NULL stays NULL. */
+function stripKeys(metadata: Record<string, unknown> | null, keys: string[]) {
+  if (!metadata) return metadata;
+  const next = { ...metadata };
+  for (const k of keys) delete next[k];
+  return next;
+}
+
+/** `writeModeratorBlock`, returning the rows it blocked. */
+function moderatorBlock(values: unknown[]) {
+  // The second value is the CSAM test, `csamBlockedSql()`.
+  const [nsfwLevel, , reason, ids] = values as [number, unknown, string, number[]];
+  const blocked: { id: number; held: boolean }[] = [];
+  for (const row of store.images) {
+    if (!ids.includes(row.id)) continue;
+    row.ingestion = 'Blocked';
+    row.nsfwLevel = nsfwLevel;
+    const held = blockedForNamesCsam(row.blockedFor);
+    if (!held) row.blockedFor = reason;
+    fireQueueTrigger(row);
+    blocked.push({ id: row.id, held });
+  }
+  return blocked;
+}
+
 function readQuery(strings: TemplateStringsArray, ...values: unknown[]) {
-  const sql = strings.join('?');
+  // Some reads arrive as one `Prisma.sql` value rather than a template.
+  const sql = Array.isArray(strings)
+    ? strings.join('?')
+    : (strings as unknown as { sql: string }).sql;
+
+  // `writeModeratorBlock`'s state read, after its UPDATE (which goes through `writeExec`).
+  if (sql.includes(' AS held')) {
+    const ids = (values.findLast(Array.isArray) as number[] | undefined) ?? [];
+    return store.images
+      .filter((i) => ids.includes(i.id))
+      .map((i) => ({
+        id: i.id,
+        held: i.blockedFor === BlockedReason.CSAM,
+        removedForCsam: i.blockedFor === BlockedReason.CSAM,
+        underReview: i.needsReview === 'csam',
+      }));
+  }
 
   if (sql.includes('FROM "CsamReport"')) return [];
 
-  // `toggleBan`'s pre-block read: the rows its remove-all-media UPDATE is about to block that
-  // still carry a grace breadcrumb. Narrowly scoped on purpose — see the note at that call site.
-  if (sql.includes('SELECT id FROM "Image"') && sql.includes('ingestion <> ')) {
-    const [userId, keyA] = values as [number, string];
-    const present = presenceTest(sql, keyA);
-    return store.images
-      .filter(
-        (i) =>
-          i.userId === userId && i.ingestion !== 'Blocked' && !!i.metadata && present(i.metadata)
-      )
-      .map((i) => ({ id: i.id }));
+  // remove-blocked-images: its two queue reads, each passed as one `Prisma.sql` value.
+  if (sql.includes('FROM "JobQueue" j')) {
+    const bound = Array.isArray(strings)
+      ? values
+      : (strings as unknown as { values: unknown[] }).values;
+    const ids = (bound.find(Array.isArray) as number[] | undefined) ?? [];
+    if (sql.includes('AND EXISTS (SELECT 1 FROM unnest(')) {
+      const cutoff = bound.find((v) => v instanceof Date) as Date;
+      return store.queue.filter((q) => ids.includes(q.entityId) && q.createdAt <= cutoff);
+    }
+    return store.queue
+      .filter((q) => !ids.includes(q.entityId))
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   }
 
   // `countPendingAccountDeletionImageRestores` — the read `restoreUser` gates the whole gallery
@@ -280,8 +379,70 @@ function readQuery(strings: TemplateStringsArray, ...values: unknown[]) {
   return [];
 }
 
-function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
+function writeExec(strings: TemplateStringsArray, ...values: unknown[]): number {
   const sql = strings.join('?');
+
+  // The marker strip binds its keys as one fragment; read it flattened, as Postgres receives it.
+  if (sql.includes('UPDATE "Image"') && sql.includes('SET "metadata" = "metadata"?')) {
+    const flat = Prisma.sql(strings, ...(values as never[]));
+    return writeExec(flat.strings as unknown as TemplateStringsArray, ...flat.values);
+  }
+
+  // `blockImageFromRating`, the orchestrator content-rating block.
+  if (sql.includes('"blockedFor" = CASE WHEN ? OR ?')) {
+    // `strip` is the `withoutGraceMarkersSql()` fragment, bound as one value carrying its two keys.
+    const [, ingestion, nsfwLevel, , keepAny, reason, strip, id] = values as [
+      unknown,
+      string,
+      number,
+      unknown,
+      boolean,
+      string | null,
+      { values: string[] },
+      number
+    ];
+    const row = store.images.find((i) => i.id === id);
+    if (!row) return 0;
+    row.ingestion = ingestion;
+    row.nsfwLevel = nsfwLevel;
+    if (!keepAny && !blockedForNamesCsam(row.blockedFor)) row.blockedFor = reason;
+    row.metadata = stripKeys(row.metadata, strip.values);
+    fireQueueTrigger(row);
+    return 1;
+  }
+
+  // `blockBannedUserImages`, the ban's whole-library block: blocks what is not Blocked, and strips
+  // the grace breadcrumbs off every row it matches, including one already Blocked.
+  if (sql.includes('UPDATE "Image"') && sql.includes('AND (ingestion <>')) {
+    const [nsfwLevel, , reason, strip, userId, presenceKey] = values as [
+      number,
+      unknown,
+      string,
+      { values: string[] },
+      number,
+      string
+    ];
+    const present = presenceTest(sql, presenceKey);
+    let count = 0;
+    for (const row of store.images) {
+      if (row.userId !== userId) continue;
+      const wasBlocked = row.ingestion === 'Blocked';
+      if (wasBlocked && !(row.metadata && present(row.metadata))) continue;
+      if (!wasBlocked) {
+        row.ingestion = 'Blocked';
+        row.nsfwLevel = nsfwLevel;
+        if (!blockedForNamesCsam(row.blockedFor)) row.blockedFor = reason;
+        fireQueueTrigger(row);
+      }
+      row.metadata = stripKeys(row.metadata, strip.values);
+      count++;
+    }
+    return count;
+  }
+
+  // The moderator block, not the scan verdict's CSAM CASE, which this fixture does not model.
+  if (sql.includes(`"blockedFor" = CASE WHEN ? THEN "blockedFor" ELSE ? END`))
+    return moderatorBlock(values).length;
 
   if (sql.includes('INSERT INTO "ModActivity"')) {
     const [userId, entityType, activity] = values as [number, string, string];
@@ -293,9 +454,12 @@ function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
 
   // The account-deletion marker strip the moderation block sites now issue.
   if (sql.includes('UPDATE "Image"') && sql.includes('- ?::text')) {
-    // Bindings, in order: the two key names, then the scope (an id array or a userId), then the
-    // first key again for the presence test.
-    const [keyA, keyB, scope] = values as [string, string, number[] | number];
+    // Bindings, in order: the key names (one per `- ?::text` in the SET), then the scope (an id
+    // array or a userId), then the first key again for the presence test.
+    const keyCount = (sql.slice(0, sql.indexOf('WHERE')).match(/- \?::text/g) ?? []).length;
+    const keys = values.slice(0, keyCount) as string[];
+    const [keyA] = keys;
+    const scope = values[keyCount] as number[] | number;
     // 🔴 Which arrow the presence test uses is read out of the STATEMENT, never assumed. The
     // strip's own docstring calls the difference load-bearing, so a fixture that hardcodes one of
     // the two cannot see the other being introduced.
@@ -305,7 +469,6 @@ function writeExec(strings: TemplateStringsArray, ...values: unknown[]) {
       const scoped = Array.isArray(scope) ? scope.includes(row.id) : row.userId === scope;
       if (!scoped) continue;
       if (!row.metadata || !present(row.metadata)) continue;
-      const keys = [keyA, keyB];
       const next = { ...row.metadata };
       for (const k of keys) delete next[k];
       row.metadata = next;
@@ -352,9 +515,13 @@ beforeEach(async () => {
     store.images.filter((i) => matches(i, where))
   );
   dbMock.dbWrite.image.create.mockImplementation(async ({ data }: any) => {
-    const row = image(data.id, data.userId, {
+    // `createImage` never writes an `id`; the store assigns it from the `key-<id>/` url.
+    if (data.id !== undefined) throw new Error('createImage wrote a caller-supplied id');
+    const key = /^key-(\d+)\//.exec(data.url ?? '');
+    if (!key) throw new Error(`fixture url must be key-<id>/…, got ${data.url}`);
+    const row = image(Number(key[1]), data.userId, {
       metadata: data.metadata ?? null,
-      url: data.url ?? `key-${data.id}/original.jpeg`,
+      url: data.url,
       ingestion: data.ingestion ?? 'Pending',
     });
     store.images.push(row);
@@ -379,11 +546,6 @@ beforeEach(async () => {
   dbMock.dbWrite.image.updateMany.mockImplementation(applyUpdate as never);
   dbMock.dbWrite.image.update.mockImplementation((async (args: any) =>
     applyUpdate({ where: args.where, data: args.data })) as never);
-
-  dbMock.dbRead.jobQueue.findMany.mockImplementation(async ({ where }: any) => {
-    const excluded = where?.entityId?.notIn ?? [];
-    return store.queue.filter((q) => !excluded.includes(q.entityId));
-  });
 
   // The shared db mock only defaults the READ verbs; `toggleBan` fires several fire-and-forget
   // writes whose result it immediately `.catch()`es, and an undefined return throws before the
@@ -458,6 +620,7 @@ describe('who can reach blob retraction, driven through the real block writers',
     await removeBlockedImages.run(ctx).result;
 
     expect(retractionFor(1), 'a moderator takedown stopped asking for retraction').toBe(true);
+    expect(persistFor(1), 'a moderator takedown stopped asking for persist').toBe(true);
   });
 
   // The main app's own single-image TOS takedown. It is `moderatorProcedure`-gated and per-image,
@@ -493,6 +656,7 @@ describe('who can reach blob retraction, driven through the real block writers',
       retractionFor(11),
       'the main-app TOS takedown stopped asking for retraction — check it still records ModActivity'
     ).toBe(true);
+    expect(persistFor(11), 'the main-app TOS takedown stopped asking for persist').toBe(true);
   });
 
   // 🔴 F1. The uploader owns `Image.metadata`, so anything the retraction decision reads out of it
@@ -505,7 +669,6 @@ describe('who can reach blob retraction, driven through the real block writers',
   ] as const) {
     it(`ignores a forged marker (${label}) carried through the real upload path`, async () => {
       await createImage({
-        id: 2,
         userId: TAKEDOWN_USER,
         url: 'key-2/original.jpeg',
         type: 'image',
@@ -515,13 +678,10 @@ describe('who can reach blob retraction, driven through the real block writers',
         skipIngestion: true,
       } as never);
 
-      const created = store.images.find((i) => i.id === 2);
-      // Positive control on the forgery itself. If `createImage` ever starts stripping the key,
-      // this test would go on passing while proving nothing about the job.
-      expect(
-        created?.metadata && PRIOR_INGESTION_KEY in created.metadata,
-        'the upload path no longer stores the forged key — this test can no longer see the attack'
-      ).toBe(true);
+      const created = store.images.find((i) => i.id === 2)!;
+      // The upload strips the key; the job must also ignore one on the stored row, however it got there.
+      expect(created.metadata && PRIOR_INGESTION_KEY in created.metadata).toBeFalsy();
+      created.metadata = { ...(created.metadata ?? {}), [PRIOR_INGESTION_KEY]: forged };
 
       await handleBlockImages({ ids: [2], moderatorId: MOD_ID });
       ageQueuePastRetention();
@@ -535,17 +695,18 @@ describe('who can reach blob retraction, driven through the real block writers',
   }
 
   // The other direction of the same forgery, and the more dangerous one under a POSITIVE
-  // discriminator: a marker that turns retraction ON would let an uploader destroy the shared
-  // object behind any byte-identical image simply by getting their own copy blocked.
+  // discriminator: a marker that turns retraction ON would let an uploader make an automated
+  // block read as a moderator takedown.
   it('a forged marker cannot make an automated block retract', async () => {
     await createImage({
-      id: 3,
       userId: SCANNED_USER,
       url: 'key-3/original.jpeg',
       type: 'image',
-      metadata: { [PRIOR_INGESTION_KEY]: 'Scanned', moderatorReviewed: true, review: true },
+      metadata: { moderatorReviewed: true, review: true },
       skipIngestion: true,
     } as never);
+    const created = store.images.find((i) => i.id === 3)!;
+    created.metadata = { ...(created.metadata ?? {}), [PRIOR_INGESTION_KEY]: 'Scanned' };
 
     await blockByScanner(3);
     ageQueuePastRetention();
@@ -614,8 +775,8 @@ describe('who can reach blob retraction, driven through the real block writers',
       expect(retractionFor(id), `image ${id} was not deleted at all`).not.toBeUndefined();
       expect(
         retractionFor(id),
-        'a whole-library ban block reached the retracting call: banning an account must not ' +
-          'destroy other owners’ stored bytes'
+        'a whole-library ban block reached the retracting call: banning an account is not a ' +
+          'per-image takedown'
       ).toBe(false);
     }
   });
@@ -672,10 +833,7 @@ describe('who can reach blob retraction, driven through the real block writers',
     await removeBlockedImages.run(ctx).result;
 
     expect(retractionFor(10), 'the image was not deleted at all').not.toBeUndefined();
-    expect(
-      retractionFor(10),
-      'a rating change was read as a decision to destroy the shared stored object'
-    ).toBe(false);
+    expect(retractionFor(10), 'a rating change was read as a takedown decision').toBe(false);
   });
 
   // Not a retraction claim. `unblockAccountDeletionImages` restores an image on the presence of
@@ -690,13 +848,17 @@ describe('who can reach blob retraction, driven through the real block writers',
     it(`clears the account-deletion breadcrumb (${label}) when a moderator blocks`, async () => {
       store.images.push(
         image(12, TAKEDOWN_USER, {
-          metadata: { [PRIOR_INGESTION_KEY]: marker, keepMe: 1 },
+          metadata: { [PRIOR_INGESTION_KEY]: marker, [PRIOR_NEEDS_REVIEW_KEY]: 'minor', keepMe: 1 },
         })
       );
 
       await handleBlockImages({ ids: [12], moderatorId: MOD_ID });
 
       const meta = store.images.find((i) => i.id === 12)!.metadata;
+      expect(
+        meta && PRIOR_NEEDS_REVIEW_KEY in meta,
+        'the review breadcrumb outlived the block'
+      ).toBe(false);
       expect(
         meta && PRIOR_INGESTION_KEY in meta,
         'a later account restore would read this breadcrumb and un-block moderated content'
@@ -741,14 +903,9 @@ describe('who can reach blob retraction, driven through the real block writers',
     ).toEqual({ keepMe: 5 });
   });
 
-  // 🔴 F1. The ban's media block is `where: { userId, ingestion: { not: 'Blocked' } }`, and both
-  // of `remove-deleted-user-images`'s statements write the breadcrumb only on a row they leave
-  // `ingestion = 'Blocked'` — the first sets it in the same UPDATE, the second requires it. So
-  // for every row the grace pass marked, the ban's UPDATE matches nothing, and an account-wide
-  // clear there strips the restore record off rows it provably did not block. The loss is silent
-  // twice over: the row no longer remembers its prior `ingestion`, and the count `restoreUser`
-  // gates the whole gallery restore on reads 0.
-  it('leaves the grace breadcrumbs on the rows a ban did not block', async () => {
+  // A ban during the grace period makes the grace block permanent: the ban takes the breadcrumbs
+  // off rows the grace pass already blocked, so a later restore leaves the library blocked.
+  it('takes the grace breadcrumbs off a grace-blocked library when a ban removes its media', async () => {
     // The library as the grace pass leaves it: Blocked, Moderated, breadcrumbed.
     store.images.push(
       image(20, BANNED_USER, {
@@ -780,37 +937,25 @@ describe('who can reach blob retraction, driven through the real block writers',
     } as never);
 
     for (const id of [20, 21]) {
-      const meta = store.images.find((i) => i.id === id)!.metadata;
+      const row = store.images.find((i) => i.id === id)!;
+      expect(row.ingestion, `image ${id} is no longer blocked`).toBe('Blocked');
+      expect(row.blockedFor).toBe(BlockedReason.Moderated);
       expect(
-        meta && PRIOR_INGESTION_KEY in meta,
-        `the ban stripped the restore breadcrumb off image ${id}, a row its own UPDATE cannot ` +
-          'have blocked — the recorded prior ingestion is gone and the library is unrecoverable ' +
-          'from the row'
-      ).toBe(true);
+        row.metadata && PRIOR_INGESTION_KEY in row.metadata,
+        `a later account restore would un-block image ${id} while the ban stands`
+      ).toBe(false);
     }
-    // Nothing else about the row moved either.
-    expect(store.images.find((i) => i.id === 21)!.metadata).toEqual({
-      [PRIOR_INGESTION_KEY]: 'Pending',
-      keepMe: 2,
-    });
-
-    // The half the row cannot show. `restoreUser` calls this and skips `recordPendingImageRestore`
-    // — so `restore-user-images` never runs — when it returns 0, and reports the same number to
-    // the moderator as `imagesPendingRestore`.
+    // The strip names two keys, not the object.
+    expect(store.images.find((i) => i.id === 21)!.metadata).toEqual({ keepMe: 2 });
     expect(
       await countPendingAccountDeletionImageRestores(BANNED_USER),
-      'the restore path was told this library has nothing to bring back'
-    ).toBe(2);
+      'the restore path still sees images to bring back from a banned library'
+    ).toBe(0);
   });
 
-  // The other side of that scope, and the reason the call is narrowed rather than deleted: a row
-  // the ban DOES block still has to lose its breadcrumb. This is the one shape that gets there —
-  // breadcrumbed by the grace pass, then un-blocked by a moderator (`handleUnblockImages` sets
-  // `ingestion = 'Scanned'` and does not strip it), so the ban's UPDATE is what hides it.
-  //
-  // Both breadcrumb shapes, because TWO statements have to agree on the `->` reading for this to
-  // work: the pre-block read that collects the ids, and the strip itself. Narrowing either one to
-  // `->>` loses the JSON-null case alone, so a single-shape fixture cannot see it.
+  // A row breadcrumbed by the grace pass, then un-blocked by a moderator (`handleUnblockImages`
+  // does not strip it), is one the ban blocks itself; it loses its breadcrumb too. Both breadcrumb
+  // shapes, because the strip has to read the `->` arrow to see the JSON-null one.
   for (const [label, marker] of [
     ['a plausible value', 'Scanned'],
     ['JSON null', null],
@@ -846,47 +991,17 @@ describe('who can reach blob retraction, driven through the real block writers',
         store.images.find((i) => i.id === 22)!.metadata,
         'the ban blocked this row and left the breadcrumb that un-does the block'
       ).toEqual({ keepMe: 3 });
-      // …and its neighbour, which the ban did not block, still has its own.
+      // …and its grace-blocked neighbour loses its own, staying blocked.
       expect(
         store.images.find((i) => i.id === 23)!.metadata,
-        'the ban stripped a breadcrumb off a row it did not block'
-      ).toEqual({ [PRIOR_INGESTION_KEY]: marker });
+        'the ban left the breadcrumb that un-does a grace block on a banned library'
+      ).toEqual({});
+      expect(store.images.find((i) => i.id === 23)!.ingestion).toBe('Blocked');
     });
   }
 
-  // The read that collects those ids is new, and it sits in front of the statement that hides a
-  // banned account's media. It must not be able to stop it.
-  it('still blocks the library when the pre-block breadcrumb scan fails', async () => {
-    store.images.push(image(27, BANNED_USER), image(28, BANNED_USER));
-    dbMock.dbWrite.$queryRaw.mockImplementation(((
-      strings: TemplateStringsArray,
-      ...values: unknown[]
-    ) => {
-      if (strings.join('?').includes('SELECT id FROM "Image"'))
-        return Promise.reject(new Error('scan failed'));
-      return Promise.resolve(readQuery(strings, ...values));
-    }) as never);
-
-    await toggleBan({
-      id: BANNED_USER,
-      reasonCode: 'SexualMinor',
-      userId: MOD_ID,
-      isModerator: true,
-      force: true,
-      removeMedia: true,
-    } as never);
-
-    for (const id of [27, 28]) {
-      expect(
-        store.images.find((i) => i.id === id)!.ingestion,
-        `image ${id} stayed up because the breadcrumb scan threw`
-      ).toBe('Blocked');
-    }
-  });
-
-  // `softDeleteUser`'s CSAM block carries NO `ingestion` predicate, so it hides every image the
-  // account owns — which is what makes an account-wide clear the correct scope there and the
-  // wrong one in `toggleBan`. Nothing in the repo named this site before.
+  // `softDeleteUser`'s CSAM block carries NO `ingestion` predicate: it hides every image the
+  // account owns, so the account-wide clear there strips exactly the rows it blocked.
   it('clears the breadcrumbs account-wide when softDeleteUser blocks the library', async () => {
     store.images.push(
       image(24, CSAM_USER, {
@@ -925,6 +1040,8 @@ describe('who can reach blob retraction, driven through the real block writers',
 
     expect(retractionFor(7)).toBe(true);
     expect(retractionFor(8)).toBe(false);
+    expect(persistFor(7)).toBe(true);
+    expect(persistFor(8)).toBe(false);
     // The purge itself is unchanged: both are still hard-deleted on schedule.
     expect(store.queue, 'the queue was not drained').toEqual([]);
   });
@@ -932,7 +1049,7 @@ describe('who can reach blob retraction, driven through the real block writers',
 
 /**
  * The orchestrator content-rating block, driven through the exported webhook entry point rather
- * than the module-private `blockImageFromRating`. The scan continues past the block into tag
+ * than `blockImageFromRating` itself. The scan continues past the block into tag
  * processing, which this fixture does not model; the throw is swallowed because the block write
  * has already happened by then and is what the assertions read.
  */

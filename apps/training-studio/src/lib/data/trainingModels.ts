@@ -1,7 +1,19 @@
+import { aiToolkitOptionSupport, type AiToolkitOptions } from '@civitai/shared/training-options';
+import type {
+  Fibo2AiToolkitTrainingInput,
+  MingAiToolkitTrainingInput,
+  MiniMaxH3ImageAiToolkitTrainingInput,
+  MossImageBaseAiToolkitTrainingInput,
+  MossImageSftAiToolkitTrainingInput,
+  Qwen21AiToolkitTrainingInput,
+  YuE2AiToolkitTrainingInput,
+} from '@civitai/orchestration-client';
+import { isTextEncoderLockedBase } from '@civitai/shared/training-text-encoder';
+import { trainingStepDefault } from '@civitai/shared/training-step-default';
 /**
  * Trainable base-model catalog — a VENDORED SNAPSHOT of the in-app trainer's
  * `trainingModelInfo` at `src/utils/training.ts` in this monorepo (mirrored
- * 2026-08-27). That module lives in the main Next.js app's `src/`, which an
+ * 2026-11-18). That module lives in the main Next.js app's `src/`, which an
  * `apps/*` package can't import, so it's mirrored here; when the trainer adds or
  * changes a base model, re-mirror it by hand — keep the same version `key`,
  * `air`, `baseModel`, ecosystem and `modelVariant`. (If `trainingModelInfo` ever
@@ -29,11 +41,26 @@
  * the mirror date. `sd3_medium/large` (commented out) and `wan_2_1_i2v_14b_720p`
  * (`disabled: true`) are intentionally omitted; the Flux.2 Edit entry is
  * commented out upstream. AIRs for AI-Toolkit-only ecosystems that upstream
- * flags as placeholders (boogu, ideogram4, ltx25, minimaxh3) are copied as-is.
+ * flags as placeholders (boogu, ideogram4, ltx25, minimaxh3, minimaxh3image) are copied as-is.
+ * `flux3klein` (2026-10-15), `mossimage` (2026-10-16) and `noobai` (2026-11-30) train in
+ * the Training Studio only: their source entries are `disabled: true`, there so the main
+ * app can publish their runs, so a re-mirror must keep them here.
  */
 
 export type LabelType = 'tag' | 'caption';
 export type Media = 'image' | 'video' | 'audio';
+
+const MEDIA_ITEM_NOUN: Record<Media, [singular: string, plural: string]> = {
+  image: ['image', 'images'],
+  video: ['video', 'videos'],
+  audio: ['audio clip', 'audio clips'],
+};
+
+/** "58 videos", "1 audio clip". */
+export function mediaCount(count: number, media: Media): string {
+  const [one, many] = MEDIA_ITEM_NOUN[media];
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
 
 /** One selectable base-model version (a flat `trainingModelInfo` entry). */
 export interface ModelVersionInfo {
@@ -53,7 +80,20 @@ export interface ModelVersionInfo {
    * `latest` both resolve to the currently-unresolvable `2512` resource, so we pin `2509` (verified). */
   version?: string;
   isNew?: boolean;
+  /** Flipt gate for this version alone. Same semantics as `ModelCard.flagKey`. */
+  flagKey?: string;
+  /** Which of the card's selectable engines (AI Toolkit, Kohya) this version may use, when not all of
+   *  them. Unlike `engine`, it picks no training path: it only narrows the engine toggle. A version limited
+   *  to Kohya is offered only under Kohya and only to a viewer with `KOHYA_FLAG_KEY`; a run naming it trains
+   *  on Kohya by default, and a submit on any other engine is refused. */
+  engines?: TrainingEngine[];
+  /** The checkpoint is v-prediction with zero terminal SNR: a Kohya run defaults both settings on. */
+  vPrediction?: true;
+  /** CFG for the Kohya sample previews, where the checkpoint wants other than the orchestrator's default. */
+  sampleCfgScale?: number;
 }
+
+export type TrainingEngine = 'ai-toolkit' | 'kohya';
 
 /** One base-model card (a family group). */
 export interface ModelCard {
@@ -72,16 +112,32 @@ export interface ModelCard {
    *  Independent of `TYPES[].recommended`, which picks the default selection rather than labelling it. */
   flag?: string;
   /** Flipt gate key. Absent → the card is shown to everyone (the default for established models). Present
-   *  → the card is offered only to users the server evaluated the flag `true` for (a new model ships dark,
+   *  → the card is offered only to users the host evaluated the flag `true` for (a new model ships dark,
    *  moderators-only, until its flag opens — mirrors the main-app trainer's `<name>Training` flag). The
-   *  server resolves this per user in `/new`'s load; the client filters on the resolved set. Card resolution
+   *  host resolves this per user — the shell in `/new`'s load, the main-app embed through
+   *  `studioModelFlagFeatures` (`src/utils/training.ts`), which must list every key used here; the client
+   *  filters on the resolved set. Card resolution
    *  by id/AIR (`cardByType`, `findByAir`) is NOT gated — only the offer surfaces are. */
   flagKey?: string;
   /** Public release of the NEWEST selectable version, `YYYY-MM-DD` or `YYYY-MM` where only the month
    *  could be established. Hand-researched — re-check it when a card gains a version. */
   released?: string;
+  /** Why the card is no longer offered. A retired card stays in the catalog so past runs still resolve
+   *  (`cardByType`, `findByAir`), but no offer surface lists it and a submit naming its base is refused. */
+  retired?: string;
+  /** The dataset is before/after PAIRS with one edit instruction each (an edit LoRA), not a flat set of
+   *  labeled images: the flow swaps in the pair-based Data step and submits blob items placed by
+   *  `control_1/`/`main/` path, with `isEditTraining`. Only ecosystems in `PAIR_TRAINING_ECOSYSTEMS`
+   *  can carry it. */
+  pairs?: true;
   /** Newest / preferred first — `versions[0]` is the default selection. */
   versions: ModelVersionInfo[];
+}
+
+/** Flux.2 engines train through the `imageResourceTraining` step; everything else uses ai-toolkit
+ *  `training`. The whatif quote and the real submit MUST agree on this branch, so it lives in one place. */
+export function isFlux2(engine?: string): boolean {
+  return engine === 'flux2-dev' || engine === 'flux2-dev-edit';
 }
 
 export const MODEL_CARDS: ModelCard[] = [
@@ -129,6 +185,7 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'flux2klein',
+    flagKey: 'flux2-klein-training',
     name: 'Flux.2 Klein',
     code: 'FK',
     media: 'image',
@@ -153,6 +210,94 @@ export const MODEL_CARDS: ModelCard[] = [
         baseModel: 'Flux.2 Klein 4B-base',
         ecosystem: 'flux2klein',
         modelVariant: '4b',
+      },
+    ],
+  },
+  {
+    type: 'flux2klein-edit',
+    name: 'Flux.2 Klein Edit',
+    code: 'KE',
+    media: 'image',
+    label: 'caption',
+    description: 'Teach an edit from before and after image pairs.',
+    released: '2026-01-15',
+    flag: 'new',
+    flagKey: 'flux2-klein-edit-training',
+    pairs: true,
+    // Same checkpoints as the Flux.2 Klein card: run rows tell them apart by `meta.cardType`.
+    versions: [
+      {
+        key: 'flux2klein_9b_edit',
+        label: '9B Base',
+        note: 'higher quality',
+        air: 'urn:air:flux2klein:checkpoint:civitai:2322332@2612548',
+        baseModel: 'Flux.2 Klein 9B-base',
+        ecosystem: 'flux2klein',
+        modelVariant: '9b',
+      },
+      {
+        key: 'flux2klein_4b_edit',
+        label: '4B Base',
+        note: 'efficient',
+        air: 'urn:air:flux2klein:checkpoint:civitai:2322332@2612552',
+        baseModel: 'Flux.2 Klein 4B-base',
+        ecosystem: 'flux2klein',
+        modelVariant: '4b',
+      },
+    ],
+  },
+  {
+    type: 'mossimage',
+    name: 'MOSS Image',
+    code: 'MO',
+    media: 'image',
+    label: 'caption',
+    description: 'Image styles and subjects with OpenMOSS MOSS Image.',
+    released: '2026-10-11',
+    flag: 'new',
+    flagKey: 'moss-image-training',
+    // Base first: OpenMOSS recommends Base for training and SFT for generating.
+    versions: [
+      {
+        key: 'mossimage_base',
+        label: 'Base',
+        air: 'urn:air:mossimage:checkpoint:civitai:3005406@3409868',
+        baseModel: 'MOSS Image',
+        ecosystem: 'mossImage' satisfies MossImageBaseAiToolkitTrainingInput['ecosystem'],
+        modelVariant: 'base' satisfies MossImageBaseAiToolkitTrainingInput['modelVariant'],
+        isNew: true,
+      },
+      {
+        key: 'mossimage_sft',
+        label: 'SFT',
+        air: 'urn:air:mossimage:checkpoint:civitai:3005406@3409867',
+        baseModel: 'MOSS Image',
+        ecosystem: 'mossImage' satisfies MossImageSftAiToolkitTrainingInput['ecosystem'],
+        modelVariant: 'sft' satisfies MossImageSftAiToolkitTrainingInput['modelVariant'],
+        isNew: true,
+      },
+    ],
+  },
+  {
+    type: 'flux3klein',
+    name: 'Flux.3 Klein',
+    code: 'F3',
+    media: 'image',
+    label: 'caption',
+    description: 'Image styles and subjects with Flux.3 Klein.',
+    released: '2026-10-13',
+    flag: 'new',
+    flagKey: 'flux3-klein-training',
+    versions: [
+      {
+        key: 'flux3klein',
+        label: 'Base',
+        // Studio-only: the in-app trainer has no Flux.3 entry. `@civitai/orchestration-client` ships no
+        // Flux3Klein training input yet, so the ecosystem literal is unchecked.
+        air: 'urn:air:flux3klein:checkpoint:civitai:3003556@3407485',
+        baseModel: 'Flux.3 Klein-base',
+        ecosystem: 'flux3klein',
+        isNew: true,
       },
     ],
   },
@@ -205,6 +350,7 @@ export const MODEL_CARDS: ModelCard[] = [
     versions: [
       {
         key: 'zimageturbo',
+        flagKey: 'zimage-turbo-training',
         label: 'Turbo',
         note: 'fast',
         air: 'urn:air:zimageturbo:checkpoint:civitai:2168935@2442439',
@@ -222,6 +368,7 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'hidream-o1',
+    flagKey: 'hidream-o1-training',
     name: 'HiDream O1',
     code: 'HD',
     media: 'image',
@@ -241,6 +388,7 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'ernie',
+    flagKey: 'ernie-training',
     name: 'Ernie',
     code: 'ER',
     media: 'image',
@@ -259,6 +407,7 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'anima',
+    flagKey: 'anima-training',
     name: 'Anima',
     code: 'AN',
     media: 'image',
@@ -280,6 +429,7 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'boogu',
+    flagKey: 'boogu-training',
     name: 'Boogu',
     code: 'BO',
     media: 'image',
@@ -299,10 +449,12 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'krea2',
+    flagKey: 'krea2-training',
     name: 'Krea 2',
     code: 'K2',
     media: 'image',
     label: 'caption',
+    bothLabels: true,
     description: 'The realism pick — skin, hair and light from real photos.',
     released: '2026-06-22',
     flag: 'latest',
@@ -319,6 +471,7 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'mageflow',
+    flagKey: 'mageflow-training',
     name: 'Mage-Flow',
     code: 'MF',
     media: 'image',
@@ -344,6 +497,7 @@ export const MODEL_CARDS: ModelCard[] = [
     label: 'caption',
     description: 'Design work: logos, signage, layered typography.',
     released: '2026-06-03',
+    retired: 'Not licensed for on-site training.',
     versions: [
       {
         key: 'ideogram4',
@@ -351,6 +505,26 @@ export const MODEL_CARDS: ModelCard[] = [
         air: 'urn:air:ideogram4:repository:huggingface:ideogram-ai/ideogram-4-nf4@main.tar',
         baseModel: 'Ideogram 4.0',
         ecosystem: 'ideogram4',
+        isNew: true,
+      },
+    ],
+  },
+  {
+    type: 'minimaxh3image',
+    flagKey: 'minimaxh3-image-training',
+    name: 'MiniMax H3 Image',
+    code: 'H3I',
+    media: 'image',
+    label: 'caption',
+    description: 'Open-weights image model from the MiniMax H3 family.',
+    released: '2026-11',
+    versions: [
+      {
+        key: 'minimaxh3image',
+        label: 'Base',
+        air: 'urn:air:minimaxh3image:repository:huggingface:Comfy-Org/MiniMax-H3-Image@892de7cb61df49753bf15145a711154803a355cb.tar',
+        baseModel: 'MiniMax H3 Image',
+        ecosystem: 'minimaxh3image' satisfies MiniMaxH3ImageAiToolkitTrainingInput['ecosystem'],
         isNew: true,
       },
     ],
@@ -392,6 +566,36 @@ export const MODEL_CARDS: ModelCard[] = [
         air: 'urn:air:sdxl:checkpoint:civitai:795765@889818',
         baseModel: 'Illustrious',
         ecosystem: 'sdxl',
+      },
+    ],
+  },
+  {
+    type: 'noobai',
+    name: 'NoobAI',
+    code: 'NB',
+    media: 'image',
+    label: 'tag',
+    description: 'Booru-tag anime on Illustrious, with a v-prediction checkpoint.',
+    flagKey: 'noobai-training',
+    versions: [
+      {
+        key: 'noobai_eps',
+        label: 'Eps 1.1',
+        air: 'urn:air:sdxl:checkpoint:civitai:833294@1116447',
+        baseModel: 'NoobAI',
+        ecosystem: 'sdxl',
+        sampleCfgScale: 4.5,
+      },
+      {
+        key: 'noobai_vpred',
+        label: 'V-Pred 1.0',
+        note: 'Kohya only',
+        air: 'urn:air:sdxl:checkpoint:civitai:833294@1190596',
+        baseModel: 'NoobAI',
+        ecosystem: 'sdxl',
+        engines: ['kohya'],
+        vPrediction: true,
+        sampleCfgScale: 4.5,
       },
     ],
   },
@@ -492,6 +696,8 @@ export const MODEL_CARDS: ModelCard[] = [
     label: 'caption',
     description: 'Cinematic video, quick to train.',
     released: '2025-11-21',
+    retired:
+      'The orchestrator has no Hunyuan training path: a `wan` 2.1 run trains its own fixed Wan 2.1 base and drops this model, so the card produced Wan 2.1 LoRAs.',
     versions: [
       {
         key: 'hy_720_fp8',
@@ -515,6 +721,7 @@ export const MODEL_CARDS: ModelCard[] = [
     versions: [
       {
         key: 'ltx25',
+        flagKey: 'ltx25-training',
         label: '2.5',
         note: 'latest',
         air: 'urn:air:ltxv25:repository:huggingface:Lightricks/LTX-Video@main.tar',
@@ -524,6 +731,7 @@ export const MODEL_CARDS: ModelCard[] = [
       },
       {
         key: 'ltx23',
+        flagKey: 'ltx23-training',
         label: '2.3',
         air: 'urn:air:ltxv23:checkpoint:civitai:2445735@2749908',
         baseModel: 'LTXV 2.3',
@@ -540,6 +748,7 @@ export const MODEL_CARDS: ModelCard[] = [
   },
   {
     type: 'minimaxh3',
+    flagKey: 'minimaxh3-training',
     name: 'MiniMax H3',
     code: 'H3',
     media: 'video',
@@ -558,6 +767,82 @@ export const MODEL_CARDS: ModelCard[] = [
       },
     ],
   },
+  {
+    type: 'ming',
+    name: 'Ming Image',
+    code: 'MI',
+    media: 'image',
+    label: 'caption',
+    description: 'Image styles and subjects with Ming Image Design.',
+    flagKey: 'ming-training',
+    versions: [
+      {
+        key: 'ming',
+        label: 'Base',
+        air: 'urn:air:ming:checkpoint:civitai:2961930@3355635',
+        baseModel: 'Ming Image Design 0.1',
+        ecosystem: 'ming' satisfies MingAiToolkitTrainingInput['ecosystem'],
+        isNew: true,
+      },
+    ],
+  },
+  {
+    type: 'qwen21',
+    name: 'Qwen Image 2.1',
+    code: 'Q2',
+    media: 'image',
+    label: 'caption',
+    description: 'Image styles and subjects with Qwen Image 2.1.',
+    flagKey: 'qwen21-training',
+    versions: [
+      {
+        key: 'qwen21',
+        label: 'Base',
+        air: 'urn:air:qwen21:checkpoint:civitai:2954443@3352534',
+        baseModel: 'Qwen 2.1',
+        ecosystem: 'qwen21' satisfies Qwen21AiToolkitTrainingInput['ecosystem'],
+        isNew: true,
+      },
+    ],
+  },
+  {
+    type: 'fibo2',
+    name: 'Fibo 2.0',
+    code: 'FB',
+    media: 'image',
+    label: 'caption',
+    description: 'Image styles and subjects with Bria Fibo 2.0 Dev.',
+    flagKey: 'fibo2-training',
+    versions: [
+      {
+        key: 'fibo2',
+        label: 'Dev',
+        air: 'urn:air:fibo2:diffusionmodel:civitai:3050642@3469179',
+        baseModel: 'Fibo 2.0',
+        ecosystem: 'fibo2' satisfies Fibo2AiToolkitTrainingInput['ecosystem'],
+        isNew: true,
+      },
+    ],
+  },
+  {
+    type: 'yue2',
+    name: 'YuE2',
+    code: 'YE',
+    media: 'audio',
+    label: 'caption',
+    description: 'Music styles learned from audio captions and lyrics.',
+    flagKey: 'yue2-training',
+    versions: [
+      {
+        key: 'yue2',
+        label: 'Base',
+        air: 'urn:air:yue2:checkpoint:civitai:2944296@3337846',
+        baseModel: 'YuE2',
+        ecosystem: 'yue2' satisfies YuE2AiToolkitTrainingInput['ecosystem'],
+        isNew: true,
+      },
+    ],
+  },
   // ---- Audio · captions ----
   {
     type: 'acestep',
@@ -568,19 +853,22 @@ export const MODEL_CARDS: ModelCard[] = [
     description: "Teach it a genre or an artist's sound from a few tracks.",
     released: '2026-04-30',
     flag: 'recommended',
+    // Studio-only key, NOT the old trainer's `audio-training`: ACE-Step is tested here and not there,
+    // so the two trainers' audio rollouts must be switchable independently.
+    flagKey: 'training-studio-audio-training',
     versions: [
       {
         key: 'acestep_15',
         label: '1.5 (3.5B)',
         air: 'urn:air:ace:checkpoint:civitai:2549270@2864864',
-        baseModel: 'ACE-Step',
+        baseModel: 'ACE Audio',
         ecosystem: 'ace_step_15',
       },
       {
         key: 'acestep_15_xl_base',
         label: 'XL Base (4B)',
         air: 'urn:air:ace:checkpoint:civitai:2549270@2864892',
-        baseModel: 'ACE-Step',
+        baseModel: 'ACE Audio',
         ecosystem: 'ace_step_15_xl',
         modelVariant: 'base',
       },
@@ -588,7 +876,7 @@ export const MODEL_CARDS: ModelCard[] = [
         key: 'acestep_15_xl_sft',
         label: 'XL SFT (4B)',
         air: 'urn:air:ace:checkpoint:civitai:2549270@2864917',
-        baseModel: 'ACE-Step',
+        baseModel: 'ACE Audio',
         ecosystem: 'ace_step_15_xl',
         modelVariant: 'sft',
       },
@@ -602,6 +890,9 @@ export const MEDIA_OPTIONS: { id: Media; name: string; icon: string }[] = [
   { id: 'video', name: 'Video', icon: '🎬' },
   { id: 'audio', name: 'Audio', icon: '🎵' },
 ];
+
+export const isMedia = (value: unknown): value is Media =>
+  MEDIA_OPTIONS.some((m) => m.id === value);
 
 /** LoRA "type" (Character/Style/Concept/Effect) → per-media recommended card + step tuning. */
 export interface LoraType {
@@ -650,6 +941,17 @@ export const LORA_TYPES: LoraType[] = [
     seen: { image: 50, video: 150, audio: 150 },
     minImg: 15,
   },
+  // The "Image edit" section's only type. Listed for no media, so the Character/Style/Concept rows
+  // never offer it; the Select step sets it when that section is picked.
+  {
+    id: 'edit',
+    name: 'Edit',
+    icon: '🪄',
+    medias: [],
+    recommended: { image: 'flux2klein-edit' },
+    seen: { image: 35 },
+    minImg: 15,
+  },
   {
     id: 'effect',
     name: 'Effect',
@@ -679,21 +981,123 @@ export const seenFor = (loraTypeId: string, media: Media): number => {
 export const cardByType = (type: string): ModelCard | undefined =>
   MODEL_CARDS.find((c) => c.type === type);
 
-/** A gated card is visible only when its `flagKey` is in the viewer's enabled set; an ungated card always
- *  is. Pass the set the server resolved for this user. */
-export const isCardVisible = (card: ModelCard, enabledFlags: ReadonlySet<string>): boolean =>
-  !card.flagKey || enabledFlags.has(card.flagKey);
+const isGateOpen = (flagKey: string | undefined, enabledFlags: ReadonlySet<string>): boolean =>
+  !flagKey || enabledFlags.has(flagKey);
 
-/** The distinct Flipt gate keys used across the catalog — the set the server evaluates per user in the
- *  `/new` load. Empty when no card is gated. */
+/** Whether a version trains on an engine. */
+export const versionTrainsOn = (v: ModelVersionInfo, engine: string): boolean =>
+  !v.engines || v.engines.includes(engine as TrainingEngine);
+
+/** A Kohya-only version is gated by the Kohya engine's flag. */
+const isKohyaOnly = (v: ModelVersionInfo): boolean => !versionTrainsOn(v, 'ai-toolkit');
+
+const isVersionGated = (v: ModelVersionInfo): boolean => !!v.flagKey || isKohyaOnly(v);
+
+/** The card's versions the viewer can see, in catalog order. `enabledFlags` omitted → all of them. */
+export const visibleVersions = (
+  card: ModelCard,
+  enabledFlags?: ReadonlySet<string>
+): ModelVersionInfo[] =>
+  enabledFlags
+    ? card.versions.filter(
+        (v) =>
+          isGateOpen(v.flagKey, enabledFlags) &&
+          isGateOpen(isKohyaOnly(v) ? KOHYA_FLAG_KEY : undefined, enabledFlags)
+      )
+    : card.versions;
+
+/** The card's versions that are some viewer's first visible pick: the first, and each later one whose
+ *  predecessors are all gated. Exactly the versions `visibleVersions(...)[0]` can return. */
+export const firstPickVersions = (card: ModelCard): ModelVersionInfo[] =>
+  card.versions.filter((_, i) => card.versions.slice(0, i).every(isVersionGated));
+
+/** A card is visible when its own `flagKey` (if any) is enabled for the viewer and at least one of its
+ *  versions is. */
+export const isCardVisible = (card: ModelCard, enabledFlags: ReadonlySet<string>): boolean =>
+  isGateOpen(card.flagKey, enabledFlags) && visibleVersions(card, enabledFlags).length > 0;
+
+/** The distinct gate keys used across the catalog, card and version level. */
 export const catalogFlagKeys = (): string[] => [
-  ...new Set(MODEL_CARDS.map((c) => c.flagKey).filter((k): k is string => !!k)),
+  ...new Set(
+    MODEL_CARDS.flatMap((c) => [c.flagKey, ...c.versions.map((v) => v.flagKey)]).filter(
+      (k): k is string => !!k
+    )
+  ),
 ];
 
+/** The Kohya engine's gate. Same fail-closed semantics as a catalog gate: moderators only until the
+ *  Flipt flag exists, then its segments decide. */
+export const KOHYA_FLAG_KEY = 'training-studio-kohya';
+
+/** Gates the Manage tags find-and-replace row. Same fail-closed semantics: moderators only until the
+ *  Flipt flag exists, then its segments decide. */
+export const TAG_FIND_REPLACE_FLAG_KEY = 'training-studio-tag-find-replace';
+
+/** Gates the Civitai Elements redesign of the flow (fail-closed, as KOHYA_FLAG_KEY). */
+export const ELEMENTS_UI_FLAG_KEY = 'training-studio-elements-ui';
+
+/** Every gate a host evaluates for the flow. */
+export const hostFlagKeys = (): string[] => [
+  ...catalogFlagKeys(),
+  KOHYA_FLAG_KEY,
+  TAG_FIND_REPLACE_FLAG_KEY,
+  ELEMENTS_UI_FLAG_KEY,
+];
+
+/** The gates of the cards that train pairs — the edit helpers are offered only to a viewer who can see
+ *  one. Null when a pair card is ungated, so nothing gates them. */
+export const pairCardFlagKeys = (): string[] | null => {
+  const cards = MODEL_CARDS.filter((c) => c.pairs && !c.retired);
+  return cards.every((c) => c.flagKey) ? cards.map((c) => c.flagKey!) : null;
+};
+
 /** Cards for a media, minus any gated card the viewer can't see. `enabledFlags` omitted → no gating applied
- *  (server-rendered surfaces always pass the resolved set; leaving it off would leak a gated card). */
+ *  (server-rendered surfaces always pass the resolved set; leaving it off would leak a gated card). Edit
+ *  (pair) cards are never among them: they are their own section (`editCards`), not image models. */
 export const cardsForMedia = (media: Media, enabledFlags?: ReadonlySet<string>): ModelCard[] =>
-  MODEL_CARDS.filter((c) => c.media === media && (!enabledFlags || isCardVisible(c, enabledFlags)));
+  MODEL_CARDS.filter(
+    (c) =>
+      c.media === media &&
+      !c.pairs &&
+      !c.retired &&
+      (!enabledFlags || isCardVisible(c, enabledFlags))
+  );
+
+/** The edit (pair) cards the viewer can see — the Select step's "Image edit" section. */
+export const editCards = (enabledFlags?: ReadonlySet<string>): ModelCard[] =>
+  MODEL_CARDS.filter(
+    (c) => c.pairs && !c.retired && (!enabledFlags || isCardVisible(c, enabledFlags))
+  );
+
+/** The catalog version an AI-Toolkit run names no base for trains on: the ecosystem's default base,
+ *  taken as the first catalog version on its ecosystem, variant and version selector (the catalog lists
+ *  each shared ecosystem's default card first: SDXL 1.0 before Illustrious and Pony). */
+export const ecosystemDefaultVersion = (run: {
+  ecosystem: string;
+  modelVariant?: string;
+  version?: string;
+}): { card: ModelCard; version: ModelVersionInfo } | undefined => {
+  for (const card of MODEL_CARDS) {
+    const version = card.versions.find(
+      (v) =>
+        v.ecosystem === run.ecosystem &&
+        (v.modelVariant || undefined) === (run.modelVariant || undefined) &&
+        (!run.version || !v.version || v.version === run.version)
+    );
+    if (version) return { card, version };
+  }
+  return undefined;
+};
+
+/** True when this AIR is the base of a retired card. */
+export const isRetiredBaseAir = (air: string): boolean => !!findByAir(air)?.card.retired;
+
+/** True when every card training on this ecosystem is retired. A run that names no model trains on the
+ *  ecosystem's default base, so a retired-only ecosystem must be refused by ecosystem, not by AIR. */
+export const isRetiredEcosystem = (ecosystem: string): boolean => {
+  const cards = MODEL_CARDS.filter((c) => c.versions.some((v) => v.ecosystem === ecosystem));
+  return cards.length > 0 && cards.every((c) => c.retired);
+};
 
 /**
  * The version label to show beside a card's name, blank when it only repeats it. A single-version card
@@ -751,6 +1155,18 @@ export const findByAir = (
 export const cardByEcosystem = (ecosystem: string): ModelCard | undefined =>
   MODEL_CARDS.find((c) => c.versions.some((v) => v.ecosystem === ecosystem));
 
+const airEcosystem = (air: string): string | undefined => /^urn:air:([^:]+):/.exec(air)?.[1];
+
+/** First card whose catalog AIRs share this AIR's ecosystem segment (`urn:air:<eco>:…`). For runs whose
+ *  step carries no `ecosystem` field and trained on an AIR outside the catalog — the main app's legacy
+ *  `imageResourceTraining` runs (e.g. a `wanvideo` checkpoint the studio doesn't list). */
+export const cardByAirEcosystem = (air: string): ModelCard | undefined => {
+  const eco = airEcosystem(air);
+  return eco
+    ? MODEL_CARDS.find((c) => c.versions.some((v) => airEcosystem(v.air) === eco))
+    : undefined;
+};
+
 // ---- Advanced training parameters (AI-Toolkit) ----
 // VENDORED from the main app's `trainingSettings` (src/components/Training/Form/TrainingParams.tsx),
 // resolved for engine `ai-toolkit` the way the trainer does in getDefaultTrainingParams
@@ -774,6 +1190,8 @@ export interface RunParamDefaults {
   batchSize: number;
   lrScheduler: string;
   optimizer: string;
+  /** 0 turns it off. The main trainer's base is 0.1, zeroed per model by its `overrides`. */
+  noiseOffset: number;
 }
 
 // Modern caption models cluster on the same values; SD-family and a few others deviate. Every field below
@@ -789,6 +1207,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 512,
     batchSize: 4,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'Adafactor',
   },
@@ -800,6 +1219,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 512,
     batchSize: 4,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -811,6 +1231,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 512,
     batchSize: 2,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -822,6 +1243,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 512,
     batchSize: 4,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -834,6 +1256,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 4,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'Adafactor',
   },
@@ -845,6 +1268,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 4,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'Adafactor',
   },
@@ -856,6 +1280,19 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 4,
+    noiseOffset: 0.1,
+    lrScheduler: 'cosine',
+    optimizer: 'Adafactor',
+  },
+  noobai_eps: {
+    epochs: 10,
+    unetLr: 5e-4,
+    textEncoderLr: 5e-5,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 4,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'Adafactor',
   },
@@ -868,6 +1305,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 16,
     resolution: 512,
     batchSize: 1,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -879,6 +1317,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 16,
     resolution: 512,
     batchSize: 1,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -890,6 +1329,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 16,
     resolution: 512,
     batchSize: 1,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -901,6 +1341,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 2,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -912,6 +1353,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 2,
+    noiseOffset: 0,
     lrScheduler: 'cosine',
     optimizer: 'Automagic',
   },
@@ -923,6 +1365,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 2,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -934,6 +1377,70 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 2,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  // Batch 1 for both variants: each sample is a before/after pair.
+  flux2klein_9b_edit: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  flux2klein_4b_edit: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  // Flux.2 Klein's defaults; the orchestrator fixes batch at 1 for mossImage.
+  mossimage_sft: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  mossimage_base: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  // Flux.2 Klein's defaults; the orchestrator fixes batch at 1 for flux3klein.
+  flux3klein: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -945,10 +1452,25 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
+  // Not the main app's 32/32, which Anima LoRA creators report as too large: 16/16 here, 8/8 for
+  // characters (`NETWORK_SIZE_BY_LORA_TYPE`).
   anima: {
+    epochs: 5,
+    unetLr: 3e-4,
+    textEncoderLr: 0,
+    networkDim: 16,
+    networkAlpha: 16,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  ming: {
     epochs: 5,
     unetLr: 1e-4,
     textEncoderLr: 0,
@@ -956,6 +1478,43 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  qwen21: {
+    epochs: 5,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  fibo2: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  yue2: {
+    epochs: 5,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 512,
+    batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -967,6 +1526,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -978,6 +1538,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -989,6 +1550,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1000,6 +1562,19 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 1024,
     batchSize: 1,
+    noiseOffset: 0,
+    lrScheduler: 'constant',
+    optimizer: 'AdamW8Bit',
+  },
+  minimaxh3image: {
+    epochs: 10,
+    unetLr: 1e-4,
+    textEncoderLr: 0,
+    networkDim: 16,
+    networkAlpha: 16,
+    resolution: 1024,
+    batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1012,6 +1587,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 16,
     resolution: 512,
     batchSize: 2,
+    noiseOffset: 0.1,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -1024,6 +1600,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 1,
     resolution: 960,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1035,6 +1612,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 1,
     resolution: 960,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1046,6 +1624,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 1,
     resolution: 960,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1057,6 +1636,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 960,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -1068,6 +1648,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 960,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'cosine',
     optimizer: 'AdamW8Bit',
   },
@@ -1079,6 +1660,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 1,
     resolution: 960,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1090,6 +1672,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 960,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1102,6 +1685,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 512,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1113,6 +1697,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 512,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1124,6 +1709,7 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     networkAlpha: 32,
     resolution: 512,
     batchSize: 1,
+    noiseOffset: 0,
     lrScheduler: 'constant',
     optimizer: 'AdamW8Bit',
   },
@@ -1140,10 +1726,11 @@ const PARAM_FALLBACK: RunParamDefaults = {
   batchSize: 1,
   lrScheduler: 'constant',
   optimizer: 'AdamW8Bit',
+  noiseOffset: 0,
 };
 
 /** SDXL-family cards (tags) allow bigger nets and higher resolution than the base ai-toolkit bounds. */
-const SDXL_FAMILY = new Set(['sdxl', 'pony', 'illustrious']);
+const SDXL_FAMILY = new Set(['sdxl', 'pony', 'illustrious', 'noobai']);
 
 /** AI-Toolkit batch-size ceiling per card family (TrainingParams.tsx `aiToolkitBatchMax`). */
 function batchMaxForCard(cardType: string): number {
@@ -1152,23 +1739,31 @@ function batchMaxForCard(cardType: string): number {
   return 1;
 }
 
+/** Network dim/alpha per LoRA type, by version key, over that version's `PARAM_DEFAULTS`. */
+const NETWORK_SIZE_BY_LORA_TYPE: Record<
+  string,
+  Partial<Record<string, Pick<RunParamDefaults, 'networkDim' | 'networkAlpha'>>>
+> = {
+  anima: { character: { networkDim: 8, networkAlpha: 8 } },
+};
+
 /** The advanced-param defaults for a chosen version (falls back to the card's primary version, then the
- *  modern-caption base — so a "Custom…" pick still gets sensible per-family values). */
-export function paramsForVersion(card: ModelCard, versionKey: string): RunParamDefaults {
-  return PARAM_DEFAULTS[versionKey] ?? PARAM_DEFAULTS[card.versions[0]!.key] ?? PARAM_FALLBACK;
+ *  modern-caption base — so a "Custom…" pick still gets sensible per-family values), sized for the
+ *  LoRA type where that version's network size depends on it. */
+export function paramsForVersion(
+  card: ModelCard,
+  versionKey: string,
+  loraType = ''
+): RunParamDefaults {
+  const key = PARAM_DEFAULTS[versionKey] ? versionKey : card.versions[0]!.key;
+  const defaults = PARAM_DEFAULTS[key] ?? PARAM_FALLBACK;
+  return { ...defaults, ...NETWORK_SIZE_BY_LORA_TYPE[key]?.[loraType] };
 }
 
-/**
- * Default step budget per version — VENDORED mirror of the main app's `aiToolkitStepDefault`
- * (src/utils/training.ts). Fixed per base model, NOT scaled by dataset size (repeats absorb that);
- * the source keys on the version's `TrainingBaseModelType`, and the catalog's version keys for the
- * deviating bases coincide with those type names. Re-mirror by hand when the trainer's defaults
- * change. Callers resolve a "Custom…" run to a catalog version before asking, so the only unknown
- * keys are future unmirrored ones — those take the source's `otherwise` arm (2000).
- */
-const STEP_DEFAULT_3000 = new Set(['ltx2', 'ltx23', 'ltx25', 'boogu', 'minimaxh3']);
+/** Default step budget per version. The deviating bases' version keys coincide with the trainer's
+ *  base types, so the shared table keys on them directly. */
 export function versionStepDefault(versionKey: string): number {
-  return STEP_DEFAULT_3000.has(versionKey) ? 3000 : versionKey === 'anima' ? 1500 : 2000;
+  return trainingStepDefault(versionKey);
 }
 
 export interface ParamBound {
@@ -1177,16 +1772,82 @@ export interface ParamBound {
   step: number;
 }
 
-/**
- * Version keys whose backend cannot train the text encoder: AI-Toolkit fails a Krea 2 run with
- * `ValueError: Cannot unload text encoder if training text encoder` after ~20-30 min of looping,
- * with no way to abort (tester-confirmed). The Review step locks the TE learning-rate at 0 for
- * these instead of letting the run burn Buzz and hang. Anima's TE training works — don't add it.
- */
-export const TE_TRAINING_UNSUPPORTED = new Set(['krea2']);
+/** Steps bounds — VENDORED from the main app's `targetSteps` field (`min: 1, max: 10000`) in
+ *  src/components/Training/Form/TrainingParams.tsx. Re-mirror by hand when the trainer's cap changes. */
+export const TARGET_STEPS = { min: 1, max: 10000, step: 1 } as const satisfies ParamBound;
 
-/** Per-field input bounds for a card — mirrors the ai-toolkit constraints: SDXL-family gets 256-dim nets and
- *  1024–2048 resolution; batch is capped per family; epochs are 1–20; LR is 0–1. */
+/** Ecosystems the orchestrator trains on a pasted custom base for. Every other ecosystem ignores a
+ *  custom model and trains (and charges) on its official base, so Custom is offered and accepted
+ *  only for these. */
+const CUSTOM_BASE_ECOSYSTEMS: ReadonlySet<string> = new Set(['anima', 'sd1', 'sdxl']);
+
+export const ecosystemAllowsCustomBase = (ecosystem: string): boolean =>
+  CUSTOM_BASE_ECOSYSTEMS.has(ecosystem);
+
+/** A Custom run resolves to the card's primary version (`runVersion`), so that version's ecosystem
+ *  decides: the same ecosystem the submit check sees. */
+export const allowsCustomBase = (card: ModelCard): boolean =>
+  ecosystemAllowsCustomBase(card.versions[0]!.ecosystem);
+
+/** Ecosystems whose training samples can be rendered from an input image (`samples.sourceImages`).
+ *  Add one only after a real run shows its samples follow the input — otherwise uploads are ignored. */
+const SAMPLE_SOURCE_IMAGE_ECOSYSTEMS: ReadonlySet<string> = new Set(['flux2klein']);
+
+/** Ecosystems whose ai-toolkit input takes `isEditTraining` with a path-placed pair dataset. */
+const PAIR_TRAINING_ECOSYSTEMS: ReadonlySet<string> = new Set(['flux2klein']);
+
+export const ecosystemTrainsPairs = (ecosystem: string): boolean =>
+  PAIR_TRAINING_ECOSYSTEMS.has(ecosystem);
+
+export const ecosystemTakesSampleImages = (ecosystem: string): boolean =>
+  SAMPLE_SOURCE_IMAGE_ECOSYSTEMS.has(ecosystem);
+
+// Mirrors the orchestrator's training schema: lr >= 0.1 is refused unless the optimizer is a Prodigy,
+// which finds its own step size and expects lr 1.
+const PRODIGY_OPTIMIZERS = ['prodigy', 'prodigy8bit'];
+export const MAX_NON_PRODIGY_LR = 0.1;
+export const isProdigy = (optimizer: string): boolean =>
+  PRODIGY_OPTIMIZERS.includes(optimizer.toLowerCase());
+
+/**
+ * Ecosystems whose trainer cannot train the text encoder. One lock list serves both trainers
+ * (`@civitai/shared/training-text-encoder`, keyed by version key): an ecosystem is locked when any of
+ * its versions is, which also locks the Flux.2 Klein edit cards (same checkpoints, Studio-only keys).
+ * A version whose default TE rate is merely 0 (MOSS Image, Flux.3 Klein) stays editable.
+ */
+export const TE_LOCKED_ECOSYSTEMS: ReadonlySet<string> = new Set(
+  MODEL_CARDS.flatMap((card) => card.versions)
+    .filter((v) => isTextEncoderLockedBase(v.key))
+    .map((v) => v.ecosystem)
+);
+
+/**
+ * Reasons more specific than the generic one.
+ * - Krea 2: AI-Toolkit fails the run with `Cannot unload text encoder if training text encoder`
+ *   after ~20-30 min of looping, with no way to abort (tester-confirmed).
+ * - Anima: AI-Toolkit's Anima trainer (v1.0.62) freezes the TE and reports no TE grad, so a
+ *   nonzero rate did nothing and the LoRA shipped without TE layers.
+ */
+const TE_LOCK_REASONS: Readonly<Record<string, string>> = {
+  krea2:
+    "Text encoder training isn't supported for Krea 2: a run that tries hangs without finishing.",
+  anima: "Text encoder training isn't supported for Anima.",
+};
+
+/** Why `ecosystem` can't train the text encoder, or undefined when it can. `modelName` names the
+ *  model in the generic reason. */
+export const teTrainingUnsupportedReason = (
+  ecosystem: string,
+  modelName = 'this model'
+): string | undefined => {
+  if (!TE_LOCKED_ECOSYSTEMS.has(ecosystem)) return undefined;
+  return Object.hasOwn(TE_LOCK_REASONS, ecosystem)
+    ? TE_LOCK_REASONS[ecosystem]
+    : `Text encoder training isn't supported for ${modelName}.`;
+};
+
+/** Per-field input bounds for a card — mirrors the ai-toolkit constraints: SDXL-family gets 256-dim nets;
+ *  batch is capped per family; epochs are 1–20; LR is 0–1. Resolution mirrors the in-app trainer only. */
 export function paramBounds(card: ModelCard): Record<string, ParamBound> {
   const sdxl = SDXL_FAMILY.has(card.type);
   const video = card.media === 'video';
@@ -1198,7 +1859,8 @@ export function paramBounds(card: ModelCard): Record<string, ParamBound> {
     textEncoderLr: { min: 0, max: 1, step: 1e-5 },
     networkDim: { min: 1, max: netMax, step: 1 },
     networkAlpha: { min: 1, max: netMax, step: 1 },
-    // Video/audio resolution is fixed upstream; images range per family.
+    // The orchestrator's AI-Toolkit input declares no `resolution` and drops what we send, so no value
+    // here (SDXL's 2048 included) reaches the trainer. Widening these bounds would add nothing.
     resolution: video
       ? { min: 960, max: 960, step: 1 }
       : audio
@@ -1214,3 +1876,140 @@ export function paramBounds(card: ModelCard): Record<string, ParamBound> {
  * `$lib/server/pricing`). PARTIAL: a model the orchestrator can't price is simply absent — there is no
  * static fallback, so callers must handle a missing entry (show "—", not a guessed number). */
 export type FromPrices = Record<string, number>;
+
+/** The `FromPrices` key for a later version of a card in `firstPickVersions`, so a viewer who can't see a
+ *  card's first version is priced by the first one they can pick. */
+export const versionPriceKey = (cardType: string, versionKey: string): string =>
+  `${cardType}/${versionKey}`;
+
+/** The AI-Toolkit parameters beyond the core set, gated per model + dataset by
+ *  `extraParamCapabilities`: a field that does nothing for a model (tag shuffling on a caption
+ *  dataset) is hidden with its reason, and `minSnrGamma` is declared only on the SD-family inputs.
+ *  Mirrors the per-model `overrides` in `src/components/Training/Form/TrainingParams.tsx`. */
+export type ExtraParamField =
+  | keyof AiToolkitOptions
+  | 'shuffleTokens'
+  | 'keepTokens'
+  | 'minSnrGamma'
+  | 'noiseOffset'
+  | 'flipAugmentation';
+
+export const EXTRA_PARAM_FIELDS: ExtraParamField[] = [
+  'lrWarmupSteps',
+  'captionDropoutRate',
+  'rankDropout',
+  'trainConv',
+  'shuffleTokens',
+  'keepTokens',
+  'minSnrGamma',
+  'noiseOffset',
+  'flipAugmentation',
+];
+
+export interface ExtraParamCapability {
+  supported: boolean;
+  /** Shown to the user in place of the field. */
+  reason?: string;
+  bound?: ParamBound;
+}
+
+export interface ExtraParamDefaults {
+  shuffleTokens: boolean;
+  keepTokens: number;
+  minSnrGamma: number;
+  noiseOffset: number;
+  flipAugmentation: boolean;
+}
+
+/** Ecosystems whose ai-toolkit trainer takes Min SNR gamma — the main app only sends it for these two
+ *  (training.orch.ts), so it is never offered elsewhere. */
+const SD_FAMILY_ECOSYSTEMS = new Set(['sd1', 'sdxl']);
+
+/** The recommended values for the extra fields — the Review seed and the "Reset" target. Independent
+ *  of the dataset's label mode: an unsupported field keeps its default and is zeroed at submit. With a
+ *  trigger word the trigger leads every caption, so shuffling the rest while keeping the first tag is
+ *  recommended, as the in-app trainer does. */
+export function extraParamDefaults(
+  card: ModelCard,
+  versionKey: string,
+  hasTrigger = false
+): ExtraParamDefaults {
+  return {
+    shuffleTokens: hasTrigger,
+    keepTokens: hasTrigger ? 1 : 0,
+    minSnrGamma: 5,
+    noiseOffset: paramsForVersion(card, versionKey).noiseOffset,
+    flipAugmentation: false,
+  };
+}
+
+export function extraParamCapabilities(
+  card: ModelCard,
+  version: ModelVersionInfo,
+  labelMode: LabelType,
+  {
+    engine = version.engine ?? 'ai-toolkit',
+    lrScheduler = '',
+    steps = 0,
+  }: { engine?: string; lrScheduler?: string; steps?: number } = {}
+): Record<ExtraParamField, ExtraParamCapability> {
+  const support = aiToolkitOptionSupport({
+    engine,
+    ecosystem: version.ecosystem,
+    lrScheduler,
+    steps,
+  });
+  const image = card.media === 'image';
+  const tagOnly = {
+    supported: labelMode === 'tag',
+    reason: 'Only applies to tag datasets — this dataset uses captions.',
+  };
+  const imageOnly = { supported: image, reason: `Not used when training on ${card.media}.` };
+  return {
+    lrWarmupSteps: {
+      supported: support.lrWarmupSteps,
+      reason: 'Warmup is available with constant learning rate only.',
+      bound: { min: 0, max: Math.min(10000, steps), step: 1 },
+    },
+    captionDropoutRate: {
+      supported: support.captionDropoutRate,
+      reason: 'Caption dropout is unavailable for this model.',
+      bound: { min: 0, max: 1, step: 0.01 },
+    },
+    rankDropout: {
+      supported: support.rankDropout,
+      reason: 'Requires AI Toolkit.',
+      bound: { min: 0, max: 0.99, step: 0.01 },
+    },
+    trainConv: {
+      supported: support.trainConv,
+      reason: 'Convolution training is available for SD 1.5 and SDXL-family AI Toolkit runs only.',
+    },
+    shuffleTokens: tagOnly,
+    keepTokens: { ...tagOnly, bound: { min: 0, max: 3, step: 1 } },
+    minSnrGamma: {
+      supported: SD_FAMILY_ECOSYSTEMS.has(version.ecosystem),
+      reason: 'Only SD 1.5 and SDXL-family training uses Min SNR gamma.',
+      bound: { min: 0, max: 20, step: 1 },
+    },
+    noiseOffset: { ...imageOnly, bound: { min: 0, max: 1, step: 0.01 } },
+    flipAugmentation: imageOnly,
+  };
+}
+
+export function trainingLearningRates(
+  ecosystem: string,
+  optimizer = '',
+  lr?: number,
+  textEncoderLr?: number
+) {
+  const prodigy = isProdigy(optimizer);
+  return {
+    lr: prodigy && lr !== undefined ? 1 : lr,
+    textEncoderLr: teTrainingUnsupportedReason(ecosystem)
+      ? 0
+      : prodigy && textEncoderLr !== undefined && textEncoderLr > 0
+      ? 1
+      : textEncoderLr,
+  };
+}

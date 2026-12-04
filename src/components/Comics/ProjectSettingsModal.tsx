@@ -12,7 +12,7 @@ import {
   TextInput,
 } from '@mantine/core';
 import { Dropzone, IMAGE_MIME_TYPE } from '@mantine/dropzone';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { IconPhoto, IconPhotoUp, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
 import type { ComicProjectMeta } from '~/server/schema/comics.schema';
 import dynamic from 'next/dynamic';
@@ -219,8 +219,6 @@ export function ProjectSettingsModal({
             { value: 'Flux2', label: 'Flux.2' },
             { value: 'Seedream', label: 'Seedream v4.5' },
             { value: 'SeedreamLite', label: 'Seedream 5 Lite' },
-            { value: 'OpenAI', label: 'OpenAI GPT-Image' },
-            { value: 'OpenAI2', label: 'OpenAI GPT-Image 2' },
             { value: 'OpenAI25Flare', label: 'OpenAI GPT-Image 2.5 Flare' },
             { value: 'OpenAI25Sunburst', label: 'OpenAI GPT-Image 2.5 Sunburst' },
             { value: 'Qwen', label: 'Qwen' },
@@ -386,9 +384,9 @@ export function ProjectSettingsModal({
             leftSection={<IconTrash size={14} />}
             onClick={() => {
               onClose();
-              openConfirmModal({
+              openConfirm({
                 title: 'Delete Project',
-                children:
+                message:
                   'Are you sure you want to delete this comic project? This action cannot be undone.',
                 labels: { confirm: 'Delete', cancel: 'Cancel' },
                 confirmProps: { color: 'red' },

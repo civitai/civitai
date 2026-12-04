@@ -1,5 +1,11 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import {
+  isNavigationRequest,
+  spokeReauthResponse,
+  spokeUnavailableResponse,
+  withSetCookies,
+} from '@civitai/auth';
 import { registerEnumArrayTypeParsers } from '@civitai/db/kysely';
 import { guard } from '$lib/server/auth';
 import { dbPool } from '$lib/server/db';
@@ -24,8 +30,13 @@ export const init: ServerInit = async () => {
   }
 };
 
-// Prerendered at build (no cookie), so it must resolve before the gate.
-const PUBLIC_PATHS = new Set(['/favicon.svg']);
+// Prerendered at build (no cookie), or the sign-in routes themselves, so they must resolve before the gate.
+const PUBLIC_PATHS = new Set([
+  '/favicon.svg',
+  '/logout',
+  '/api/auth/authorize',
+  '/api/auth/callback',
+]);
 // Public landing: no forced login redirect, but still attach the user if there is one (so it can bounce
 // signed-in visitors to the dashboard).
 const OPTIONAL_AUTH_PATHS = new Set(['/']);
@@ -40,18 +51,22 @@ export const handle: Handle = async ({ event, resolve }) => {
   const { pathname } = event.url;
   if (PUBLIC_PATHS.has(pathname)) return resolve(event, withVersion);
 
-  const result = await guard.check(event.request.headers.get('cookie') ?? '', event.url.href);
+  const result = await guard.check(event.request.headers.get('cookie') ?? '', event.url.href, {
+    navigation: isNavigationRequest(event.request),
+  });
 
-  if (result.status === 'login' || result.status === 'forbidden') {
+  if (result.status !== 'ok') {
+    if (result.status === 'unavailable') return spokeUnavailableResponse();
     if (OPTIONAL_AUTH_PATHS.has(pathname)) return resolve(event, withVersion);
     if (result.status === 'login') {
       return new Response(null, { status: 302, headers: { location: result.redirect } });
     }
+    if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
     return new Response(null, { status: 303, headers: { location: FALLBACK_REDIRECT } });
   }
 
   event.locals.user = result.user;
-  return resolve(event, withVersion);
+  return withSetCookies(await resolve(event, withVersion), result.setCookies);
 };
 
 // Unexpected server errors (thrown loads/actions) — log to Axiom; SvelteKit already returns the 500.
@@ -61,7 +76,7 @@ export const handleError: HandleServerError = async ({ error, event, status, mes
   if (status === 404) return { message };
 
   const logger = getLogger();
-  await logger.logToAxiom({
+  logger.logToAxiom({
     name: 'creator-studio-server-error',
     status,
     route: event.route.id,

@@ -3,7 +3,7 @@ import {
   getAspectRatioOptions,
   type GenerationAspectRatio,
 } from '~/shared/constants/generation.constants';
-import { isWorkflowOrVariant } from '~/shared/data-graph/generation/config/workflows';
+import { isWorkflowOrVariant } from '~/shared/generation/config/workflows';
 import { checkpointDef } from '../checkpoint';
 import {
   SEED,
@@ -17,18 +17,17 @@ import {
 import { familyScope, makeTextBlock, perModelScope, type FamilyExt } from '../shared';
 
 /**
- * Seedance (ByteDance), ported from `seedance-graph.ts`. No resources, no
+ * Seedance (ByteDance). No resources, no
  * negative prompt; resolution and duration ceilings depend on the model
  * version. The selection IS the backend — no emit needed.
  */
-
-// ---- copied from seedance-graph.ts, which dies with the data-graph engine ---
 
 export const seedanceVersionIds = {
   v2: 2864671,
   'v2-fast': 2868300,
   'v2-mini': 3069790,
   'v2.5': 3207504,
+  'v2.5-flash': 3480344,
 } as const;
 
 const seedanceVersionOptions = [
@@ -36,6 +35,12 @@ const seedanceVersionOptions = [
   { label: 'v2 fast', value: seedanceVersionIds['v2-fast'] },
   { label: 'v2 mini', value: seedanceVersionIds['v2-mini'] },
   { label: 'v2.5', value: seedanceVersionIds['v2.5'] },
+  { label: 'v2.5 flash', value: seedanceVersionIds['v2.5-flash'] },
+];
+
+const thirtySecondVersionIds: number[] = [
+  seedanceVersionIds['v2.5'],
+  seedanceVersionIds['v2.5-flash'],
 ];
 
 const seedanceAspectRatioList: GenerationAspectRatio[] = [
@@ -54,8 +59,6 @@ const seedanceResolutions = [
 
 // v2 is the only model that supports 1080p
 const seedanceResolutionsV2 = [...seedanceResolutions, { label: '1080p', value: '1080p' }];
-
-// ---- end of seedance-graph.ts copies ----------------------------------------
 
 export const seedance = defineGraph<FamilyExt>({ scope: familyScope })
   .field(
@@ -94,7 +97,11 @@ export const seedance = defineGraph<FamilyExt>({ scope: familyScope })
     })
   )
   .field('duration', ({ model }) => ({
-    ...sliderDef({ min: 4, max: model?.id === seedanceVersionIds['v2.5'] ? 30 : 15, default: 5 }),
+    ...sliderDef({
+      min: 4,
+      max: model && thirtySecondVersionIds.includes(model.id) ? 30 : 15,
+      default: 5,
+    }),
     scope: perModelScope({ model }),
   }))
   .field('generateAudio', boolDef(false))

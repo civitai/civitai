@@ -1,10 +1,11 @@
 // Example of a restricted endpoint that only authenticated users can access.
 
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { getApiAuthSession } from '~/server/auth/api-auth-session';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 const restricted = async (req: NextApiRequest, res: NextApiResponse) => {
-  const session = await getServerAuthSession({ req, res });
+  const session = await getApiAuthSession({ req, res }, { whenBanned: 'anonymous' });
 
   if (session) {
     res.send({
@@ -17,4 +18,4 @@ const restricted = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 };
 
-export default restricted;
+export default withPreviewApiGate(restricted);

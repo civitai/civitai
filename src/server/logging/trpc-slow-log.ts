@@ -95,7 +95,7 @@ function envDisabled(name: string): boolean {
 let rlWindowStartMs = 0;
 let rlCountThisWindow = 0;
 let rlDroppedSinceEmit = 0;
-let rlSeenPaths = new Set<string>();
+const rlSeenPaths = new Set<string>();
 
 /**
  * Per-window, path-aware gate. Returns the number of lines suppressed-by-ceiling
@@ -152,6 +152,11 @@ export interface TrpcSlowLogInput {
   userId?: number;
 }
 
+/** The slow threshold, ms, for a procedure that logs its own breakdown beside this line. */
+export function trpcSlowLogThresholdMs(): number {
+  return envNumber('TRPC_SLOW_LOG_MS', DEFAULT_SLOW_MS, 1);
+}
+
 /**
  * Threshold check + best-effort emit. Call on EVERY procedure completion (success
  * AND error). Any failure here is swallowed so instrumentation can never throw or
@@ -202,7 +207,7 @@ function emitSlowLog(input: TrpcSlowLogInput, slowMs: number, droppedSinceLast: 
       if (droppedSinceLast > 0) payload.droppedSinceLastLog = droppedSinceLast;
 
       const { logToAxiom } = await import('~/server/logging/client');
-      await logToAxiom(payload);
+      logToAxiom(payload);
     } catch {
       // Logging failure must never surface.
     }

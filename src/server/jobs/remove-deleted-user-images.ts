@@ -1,6 +1,10 @@
+import { deletePostRows } from '@civitai/db-queries/content-deletion';
+import { kyselyOver } from '~/server/db/prisma-kysely';
+import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { Prisma } from '@prisma/client';
 import { chunk, uniq } from 'lodash-es';
 import { BlockedReason, NsfwLevel, SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import { csamBlockedSql } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
@@ -9,9 +13,20 @@ import {
   invalidateManyImageExistence,
   queueImageSearchIndexUpdate,
 } from '~/server/services/image.service';
+import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
+import { ACCOUNT_DELETION_DRAIN } from '~/server/services/account-deletion-images';
 import { bustCachesForPosts } from '~/server/services/post.service';
-import { PRIOR_BLOCKED_FOR_KEY, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
+import { refreshProfilePicturesForUsersLazy } from '~/server/services/refresh-profile-pictures-lazy';
+import {
+  PRIOR_BLOCKED_FOR_KEY,
+  PRIOR_INGESTION_KEY,
+  PRIOR_NEEDS_REVIEW_KEY,
+  PRIOR_NSFW_LEVEL_KEY,
+  PRIOR_NSFW_LOCKED_KEY,
+} from '~/server/utils/image-removal-mode';
+import { immediateRemovalSql } from '~/server/utils/image-removal-mode';
 import { createJob, getJobDate } from './job';
+import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 
 /**
  * Ceiling on users reached per run, and the second of the two limits on throughput — raising the
@@ -30,7 +45,7 @@ export const DEFAULT_IMAGES_PER_RUN = 0;
 
 /**
  * Two cursors because the populations move in opposite directions and one cursor cannot serve
- * both: a fresh self-deletion has to be purged within a tick or two, while the 74,828-account
+ * both: a fresh self-deletion has to be purged within a tick or two, while the account
  * backlog takes months. FRESH is an ascending high-water mark over accounts deleted after the
  * mark; BACKLOG is a descending cursor over everything below it. Collapsing them back into a
  * single cursor strands every new deletion behind the whole backlog — in *either* direction,
@@ -89,11 +104,28 @@ async function isStillMarkedForDeletion(userId: number) {
       SELECT 1 FROM "User" u
       WHERE u.id = ${userId}
         AND u."deletedAt" IS NOT NULL
-        AND (u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate')
+        AND ${immediateRemovalSql(Prisma.raw('u'))}
     ) AS "stillDeleted"
   `;
   return row.stillDeleted;
 }
+
+/**
+ * Not already queued as a delete its child-safety case keeps: `pending-deletes` carries that one
+ * out, so the drain skips it and does not count it as one the account still has. A cleanup alone
+ * does not count, since it goes only while the image is unused.
+ */
+const notPendingSql = (entityType: 'Image' | 'Post', id: Prisma.Sql) => Prisma.sql`NOT EXISTS (
+  SELECT 1 FROM "JobQueue" q
+  WHERE q.type = 'PendingDelete' AND q."entityType" = ${entityType}::"EntityType" AND q."entityId" = ${id}
+    AND q.data ?| array['ownerId', 'deletedBy']
+)`;
+
+/** The worklist's mode: an absent or 'immediate' choice deletes, anything else blocks. */
+const worklistModeSql = Prisma.sql`CASE
+  WHEN ${immediateRemovalSql(Prisma.raw('u'))} THEN 'immediate'
+  ELSE 'grace'
+END`;
 
 async function drainUser(
   userId: number,
@@ -111,13 +143,9 @@ async function drainUser(
       FROM "Image" i
       JOIN "User" u ON u.id = i."userId"
         AND u."deletedAt" IS NOT NULL
-        AND (u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate')
+        AND ${immediateRemovalSql(Prisma.raw('u'))}
       WHERE i."userId" = ${userId}
-        AND NOT EXISTS (
-          SELECT 1 FROM "CsamReport" c
-          WHERE c."userId" = ${userId}
-            AND (c."reportSentAt" IS NULL OR c."archivedAt" IS NULL)
-        )
+        AND ${notPendingSql('Image', Prisma.raw('i.id'))}
       LIMIT ${budget}
     `;
 
@@ -132,7 +160,7 @@ async function drainUser(
       if (!(await isStillMarkedForDeletion(userId)))
         return { deletedImages, blockedImages: 0, budgetUsed, drained: false, canceled: false };
 
-      const deleted = await deleteImages(batch);
+      const deleted = await deleteImages(batch, { actor: { system: ACCOUNT_DELETION_DRAIN } });
       deletedImages += deleted.length;
       budgetUsed += batch.length;
     }
@@ -140,13 +168,17 @@ async function drainUser(
     const [state] = await dbWrite.$queryRaw<{ stillDeleted: boolean; hasImages: boolean }[]>`
       SELECT
         EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${userId} AND u."deletedAt" IS NOT NULL) AS "stillDeleted",
-        EXISTS (SELECT 1 FROM "Image" i WHERE i."userId" = ${userId}) AS "hasImages"
+        EXISTS (
+          SELECT 1 FROM "Image" i
+          WHERE i."userId" = ${userId} AND ${notPendingSql('Image', Prisma.raw('i.id'))}
+        ) AS "hasImages"
     `;
     if (!state.stillDeleted || state.hasImages)
       return { deletedImages, blockedImages: 0, budgetUsed, drained: false, canceled: false };
 
     const posts = await dbWrite.$queryRaw<{ id: number }[]>`
-      SELECT id FROM "Post" WHERE "userId" = ${userId}
+      SELECT id FROM "Post" p
+      WHERE p."userId" = ${userId} AND ${notPendingSql('Post', Prisma.raw('p.id'))}
     `;
     let deletedPosts = 0;
     for (const batch of chunk(
@@ -155,22 +187,20 @@ async function drainUser(
     )) {
       if (isCanceled())
         return { deletedImages, blockedImages: 0, budgetUsed, drained: false, canceled: true };
-      deletedPosts += await dbWrite.$executeRaw`
-        DELETE FROM "Post"
-        WHERE id IN (${Prisma.join(batch)})
-          AND "userId" = ${userId}
+      const { deleted } = await deletePostRows(kyselyOver(dbWrite), {
+        ids: batch,
+        actor: { system: ACCOUNT_DELETION_DRAIN },
+        where: fromPrismaSql(Prisma.sql`
+          "userId" = ${userId}
           AND EXISTS (
             SELECT 1 FROM "User" u
             WHERE u.id = ${userId}
               AND u."deletedAt" IS NOT NULL
-              AND (u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate')
+              AND ${immediateRemovalSql(Prisma.raw('u'))}
           )
-          AND NOT EXISTS (
-            SELECT 1 FROM "CsamReport" c
-            WHERE c."userId" = ${userId}
-              AND (c."reportSentAt" IS NULL OR c."archivedAt" IS NULL)
-          )
-      `;
+          AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`),
+      });
+      deletedPosts += deleted.length;
     }
 
     // The gated DELETE affecting fewer rows than it targeted means the account came back mid-run.
@@ -196,6 +226,8 @@ async function propagateBlock(touched: TouchedImage[]) {
   const ids = touched.map((x) => x.id);
   const postIds = uniq(touched.map((x) => x.postId).filter((id): id is number => id != null));
 
+  // First: it never throws, and the steps after it can.
+  await evictHomeBlocksForImages({ imageIds: ids });
   await Promise.all([
     queueImageSearchIndexUpdate({ ids, action: SearchIndexUpdateQueueAction.Delete }),
     invalidateManyImageExistence(ids),
@@ -223,8 +255,8 @@ async function queueBlockedImagesForDelete(userId: number) {
 }
 
 /**
- * No statement-level CSAM gate here, unlike `drainUser`: blocking never touches S3, and the NCMEC
- * archive re-fetches from the CDN, which still serves a blocked image.
+ * The block keeps the moderator-only review flag: `remove-blocked-images` holds a blocked image on
+ * it, so clearing it here would queue the image for purge.
  */
 async function blockUserImages(
   userId: number,
@@ -260,6 +292,7 @@ async function blockUserImages(
       const touched: TouchedImage[] = [];
 
       if (hide.length) {
+        // An existing CSAM reason is kept, and the reason is recorded so a restore puts it back.
         // `@updatedAt` is stamped by the Prisma client, so raw SQL has to set it. The
         // `ingestion <> 'Blocked'` guard is what preserves the real prior ingestion in metadata —
         // re-running over an already-blocked row would record 'Blocked' as its own predecessor.
@@ -268,9 +301,11 @@ async function blockUserImages(
             UPDATE "Image"
             SET ingestion = 'Blocked'::"ImageIngestionStatus",
                 "nsfwLevel" = ${NsfwLevel.Blocked},
-                "blockedFor" = ${BlockedReason.Moderated},
-                "needsReview" = NULL,
-                "metadata" = "metadata" || jsonb_build_object(${PRIOR_INGESTION_KEY}::text, ingestion::text),
+                "blockedFor" = CASE WHEN ${csamBlockedSql()} THEN "blockedFor" ELSE ${
+            BlockedReason.Moderated
+          } END,
+                "needsReview" = CASE WHEN "needsReview" = 'csam' THEN 'csam' END,
+                "metadata" = "metadata" || jsonb_build_object(${PRIOR_INGESTION_KEY}::text, ingestion::text, ${PRIOR_BLOCKED_FOR_KEY}::text, "blockedFor", ${PRIOR_NEEDS_REVIEW_KEY}::text, "needsReview", ${PRIOR_NSFW_LEVEL_KEY}::text, "nsfwLevel", ${PRIOR_NSFW_LOCKED_KEY}::text, "nsfwLevelLocked"),
                 "updatedAt" = now()
             WHERE id IN (${Prisma.join(hide)})
               AND "userId" = ${userId}
@@ -288,7 +323,7 @@ async function blockUserImages(
           ...(await dbWrite.$queryRaw<TouchedImage[]>`
             UPDATE "Image"
             SET "blockedFor" = ${BlockedReason.Moderated},
-                "metadata" = "metadata" || jsonb_build_object(${PRIOR_INGESTION_KEY}::text, ingestion::text, ${PRIOR_BLOCKED_FOR_KEY}::text, "blockedFor"),
+                "metadata" = "metadata" || jsonb_build_object(${PRIOR_INGESTION_KEY}::text, ingestion::text, ${PRIOR_BLOCKED_FOR_KEY}::text, "blockedFor", ${PRIOR_NEEDS_REVIEW_KEY}::text, "needsReview", ${PRIOR_NSFW_LEVEL_KEY}::text, "nsfwLevel", ${PRIOR_NSFW_LOCKED_KEY}::text, "nsfwLevelLocked"),
                 "updatedAt" = now()
             WHERE id IN (${Prisma.join(repoint)})
               AND "userId" = ${userId}
@@ -327,6 +362,9 @@ async function blockUserImages(
     };
   } catch (error) {
     return { deletedImages: 0, blockedImages, budgetUsed, drained: false, canceled: false, error };
+  } finally {
+    // Every exit: a later run skips the rows this one already blocked.
+    if (blockedImages) await refreshProfilePicturesForUsersLazy([userId]);
   }
 }
 
@@ -372,13 +410,13 @@ async function drainPage(
     canceled = result.canceled;
 
     if (result.error)
-      await logToAxiom({
+      logToAxiom({
         type: 'error',
         name: 'remove-deleted-user-images',
         message: (result.error as Error).message,
         error: safeError(result.error),
         userId: user.id,
-      }).catch(() => undefined);
+      });
 
     if (result.drained) {
       deletedUsers += 1;
@@ -423,26 +461,12 @@ export const removeDeletedUserImages = createJob(
     // while they own an image the purge pipeline would not take — their posts leave at day 7 with
     // CleanIfEmpty — while an immediate user still matches on any image, or an account left
     // holding only blocked ones would drop out of the worklist with nothing else to sweep it.
-
-    // An account with an unfinished CSAM report is left out entirely: archive-csam-reports runs
-    // five minutes after this job and rebuilds the NCMEC evidence by re-fetching each image from
-    // the CDN, silently skipping — and then stamping the report archived — for anything gone.
     const fresh = await dbRead.$queryRaw<Candidate[]>`
       SELECT u.id, u."deletedAt", m.mode
       FROM "User" u
-      CROSS JOIN LATERAL (
-        SELECT CASE
-          WHEN u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate'
-          THEN 'immediate' ELSE 'grace'
-        END AS mode
-      ) m
+      CROSS JOIN LATERAL (SELECT ${worklistModeSql} AS mode) m
       WHERE u."deletedAt" IS NOT NULL
         AND u."deletedAt" >= ${freshMark}
-        AND NOT EXISTS (
-          SELECT 1 FROM "CsamReport" c
-          WHERE c."userId" = u.id
-            AND (c."reportSentAt" IS NULL OR c."archivedAt" IS NULL)
-        )
         AND (
           EXISTS (
             SELECT 1 FROM "Image" i
@@ -475,21 +499,11 @@ export const removeDeletedUserImages = createJob(
       const backlog = await dbRead.$queryRaw<Candidate[]>`
         SELECT u.id, u."deletedAt", m.mode
         FROM "User" u
-        CROSS JOIN LATERAL (
-          SELECT CASE
-            WHEN u.meta->>'imageRemoval' IS NULL OR u.meta->>'imageRemoval' = 'immediate'
-            THEN 'immediate' ELSE 'grace'
-          END AS mode
-        ) m
+        CROSS JOIN LATERAL (SELECT ${worklistModeSql} AS mode) m
         WHERE u."deletedAt" IS NOT NULL
           AND u."deletedAt" <= ${backlogCursor}
           AND u."deletedAt" < ${freshMark}
-          AND NOT EXISTS (
-            SELECT 1 FROM "CsamReport" c
-            WHERE c."userId" = u.id
-              AND (c."reportSentAt" IS NULL OR c."archivedAt" IS NULL)
-          )
-          AND (
+            AND (
             EXISTS (
               SELECT 1 FROM "Image" i
               WHERE i."userId" = u.id
@@ -518,7 +532,7 @@ export const removeDeletedUserImages = createJob(
       }
     }
 
-    await logToAxiom({
+    logToAxiom({
       type: 'info',
       name: 'remove-deleted-user-images',
       deletedImages,
@@ -528,7 +542,7 @@ export const removeDeletedUserImages = createJob(
       freshDeletedUsers: freshRun.deletedUsers,
       candidates,
       budget,
-    }).catch(() => undefined);
+    });
 
     return { deletedImages, blockedImages, deletedUsers, wrapped };
   },

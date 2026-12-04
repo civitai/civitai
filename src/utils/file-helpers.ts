@@ -89,7 +89,8 @@ export async function inferSafetensorsPrecision(file: File): Promise<ModelFileFp
  * contradict one. Deliberately NOT every precision `SAFETENSORS_DTYPE_TO_FP` can emit: that map
  * also emits `int8` and `mxfp8`, which a dtype states only sometimes — MXFP8 scales are usually
  * written as U8 rather than F8_E8M0, and GPTQ int8 packs into the unmapped I32 — so a name may
- * supply those, and `resolveUploadPrecision` still keeps either when the header did observe it.
+ * supply those. `resolveUploadPrecision` keeps a header `mxfp8` over any name, but lets a name
+ * override a header `int8`.
  * Adding a row to that map does not update this set; keep the two in step by hand.
  */
 const DTYPE_STATEABLE_FP = new Set(['fp32', 'fp16', 'bf16', 'fp8']);
@@ -170,11 +171,12 @@ export function inferPrecisionFromFileName(
 }
 
 /**
- * Combine the two signals for an upload. A header answer outside `DTYPE_STATEABLE_FP` was
- * observed directly and wins outright (F8_E8M0 scales are MXFP8 whatever the name says). One
- * inside it loses to any name that claims a candidate precision — deliberately, since that is
- * how a U8-packed NVFP4 body stops being read as the fp32 of its leftover tensors, and the
- * uploader can still edit the field.
+ * Combine the two signals for an upload. `mxfp8` from the header was observed directly and wins
+ * outright (F8_E8M0 scales are MXFP8 whatever the name says). Any other header answer loses to a
+ * name that claims a candidate precision — deliberately, since that is how a U8-packed NVFP4 body
+ * stops being read as the fp32 of its leftover tensors, and the uploader can still edit the field.
+ * `int8` is in that group because int4 packs two weights to a byte in I8 storage, so an I8 header
+ * cannot tell `_int4` from int8.
  */
 export function resolveUploadPrecision({
   fileName,
@@ -185,7 +187,7 @@ export function resolveUploadPrecision({
   headerFp: ModelFileFp | null;
   precisions: readonly string[];
 }): ModelFileFp | null {
-  if (headerFp && !DTYPE_STATEABLE_FP.has(headerFp)) return headerFp;
+  if (headerFp && !DTYPE_STATEABLE_FP.has(headerFp) && headerFp !== 'int8') return headerFp;
   return inferPrecisionFromFileName(fileName, precisions) ?? headerFp;
 }
 
@@ -352,7 +354,7 @@ export async function inferGgufQuantType(file: File): Promise<ModelFileQuantType
   return null;
 }
 
-const unscannedFile = {
+export const unscannedFile = {
   scannedAt: null,
   scanRequestedAt: null,
   rawScanResult: null,

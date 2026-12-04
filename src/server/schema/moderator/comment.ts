@@ -1,27 +1,35 @@
 import * as z from 'zod';
-import { throwBadRequestError } from '~/server/utils/errorHandling';
-
-// Both comment actions span two tables (`Comment` and `CommentV2`) and take the same pair of id lists,
-// so the schema and the "at least one" rule live here rather than being written twice and drifting.
 
 const idList = z.array(z.coerce.number().int().positive()).max(500);
 
 export const commentIdSchema = z.object({
-  commentIds: idList.optional().describe('Ids from the legacy `Comment` table (model threads).'),
-  commentV2Ids: idList
-    .optional()
-    .describe('Ids from `CommentV2` (image, article, post, bounty threads).'),
+  commentIds: idList.min(1).describe('Comment ids.'),
 });
 
-/** Enforced in the handler, not the schema: `.refine()` returns a ZodEffects, and `specToDoc` needs a
- *  ZodObject to project the params for the docs page. */
-export function ensureAtLeastOneList(input: { commentIds?: number[]; commentV2Ids?: number[] }) {
-  if ((input.commentIds?.length ?? 0) + (input.commentV2Ids?.length ?? 0) === 0) {
-    throw throwBadRequestError('At least one of commentIds or commentV2Ids must be non-empty');
-  }
-}
-
-export const commentAffected = (input: { commentIds?: number[]; commentV2Ids?: number[] }) => ({
-  commentIds: input.commentIds ?? [],
-  commentV2Ids: input.commentV2Ids ?? [],
+export const commentAffected = (input: { commentIds: number[] }) => ({
+  commentIds: input.commentIds,
 });
+
+/** A moderator's hide or unhide of one Feature Pages comment, bound to what they saw. */
+export const fpVisibilitySchema = z.discriminatedUnion('hidden', [
+  z.object({
+    commentId: z.number().int().positive().describe('A Feature Pages comment id.'),
+    hidden: z.literal(true),
+    seenVersion: z.number().int().positive().describe('The text version the moderator saw.'),
+  }),
+  z.object({
+    commentId: z.number().int().positive(),
+    hidden: z.literal(false),
+    seenVersion: z.number().int().positive(),
+    seenHiddenAt: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2})?$/)
+      .describe('The hide the moderator saw: `hiddenAt::text`.'),
+    exceptReportId: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('The open report the moderator is ruling on, which does not hold the unhide.'),
+  }),
+]);

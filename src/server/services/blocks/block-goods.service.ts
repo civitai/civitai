@@ -12,10 +12,11 @@ import { withRetries } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import type { BuzzAccountType } from '~/shared/constants/buzz.constants';
 import {
-  BLOCK_GOOD_MAX_PRICE_BUZZ,
+  BLOCK_GOOD_PURCHASE_STATUS,
   blueLegOfPayout,
   computeBlockGoodSplit,
   findManifestGood,
+  maxPriceBuzzForKind,
 } from '~/shared/constants/block-goods.constants';
 import type { BlockGoodDeclaration } from '~/shared/constants/block-goods.constants';
 import { newBlockGoodEntitlementId, newBlockGoodPurchaseId } from '~/server/utils/app-block-ids';
@@ -52,10 +53,17 @@ export const BLOCK_GOODS_LOG_NAME = 'block-goods';
 // for a future non-HTTP caller (a mod tool, a job) that does not pass through the
 // middleware; it must never be the reason a purchase is allowed.
 const APP_BLOCK_APPROVED_STATUS = 'approved';
+/**
+ * Local names for the SHARED status domain, kept so the eleven call sites below
+ * read unchanged. The values are no longer declared here: the owner-earnings
+ * read in `buzz-attribution.service.ts` filters on the same three strings, and
+ * two independent spellings of a money status is how one of them ends up wrong.
+ * See `BLOCK_GOOD_PURCHASE_STATUS` for what each value means.
+ */
 /** Claimed, charge outcome not yet settled. See `purchaseBlockGood`. */
-const PURCHASE_STATUS_PENDING = 'pending';
-const PURCHASE_STATUS_PAID = 'paid';
-const PURCHASE_STATUS_REFUNDED = 'refunded';
+const PURCHASE_STATUS_PENDING = BLOCK_GOOD_PURCHASE_STATUS.pending;
+const PURCHASE_STATUS_PAID = BLOCK_GOOD_PURCHASE_STATUS.paid;
+const PURCHASE_STATUS_REFUNDED = BLOCK_GOOD_PURCHASE_STATUS.refunded;
 
 /** What was actually paid to one recipient, in one colour. */
 export type BlockGoodPayout = {
@@ -258,12 +266,68 @@ function blockGoodLedgerStem(args: BlockGoodLedgerKeyArgs): string {
  * 🔴 EVERY ID BUILT HERE IS PREFIX-FREE AGAINST EVERY OTHER, AND THAT IS A
  * CORRECTNESS REQUIREMENT, NOT TIDINESS. `externalTransactionIdPrefix` — what
  * `rollbackCharge` and `refundBlockGoodPurchase` pass to
- * `refundMultiAccountTransaction` — is a genuine STRING prefix match, the same
- * hazard `challenge-funding.ts` records for `challenge-entry-fee-5-` vs
- * challenge 50. An unterminated trailing buyer id made buyer 5's key a prefix
- * of buyers 51's and 500's, so rolling back one attempt reversed OTHER buyers'
+ * `refundMultiAccountTransaction` — selects a whole FAMILY of ledger rows, the
+ * same hazard `challenge-funding.ts` records for `challenge-entry-fee-5-` vs
+ * challenge 50. An unterminated trailing buyer id made buyer 5's key cover
+ * buyers 51's and 500's, so rolling back one attempt reversed OTHER buyers'
  * settled purchases: they kept their entitlements, got their Buzz back, the
  * owner kept the 70%, and nothing raised.
+ *
+ * ⚠ CORRECTED: IT IS NOT A `StartsWith`, AND THE LEDGER DOES NOT STORE THE ID
+ * WE SEND. This comment said "a genuine STRING prefix match" through four audit
+ * rounds; the Buzz service (`civitai-buzz`, `src/Civitai.Buzz.Api/Program.cs`)
+ * actually does:
+ *   - on `POST /multi-transactions`, it STORES
+ *     `$"{ExternalTransactionIdPrefix}-{accountType}"` — appending a suffix
+ *     AFTER our terminator. The single-transaction endpoint the payout legs use
+ *     matches `ExternalTransactionId` exactly and appends nothing, so a BUY leg
+ *     is stored suffixed and a SELL leg verbatim.
+ *     ⚠ THE SUFFIX IS A C# ENUM NAME, NOT OUR LOWERCASE WIRE VALUE, AND FOR
+ *     THIS RAIL IT IS DETERMINATE: `-Generation` and `-User`.
+ *     `AccountType` (`Civitai.Buzz.Infrastructure/Entities/AccountType.cs`)
+ *     declares `User = 0` / `Yellow = 0` and `Generation = 3` / `Blue = 3` as
+ *     duplicate-valued ALIASES; `ToString()` on a duplicate value renders the
+ *     FIRST-DECLARED name, so 0 renders `User` and 3 renders `Generation`. We
+ *     send `payWith: ['blue', 'yellow']` and the client passes the PLURAL
+ *     `fromAccountTypes` through unmapped (`toApiTransaction` maps only the
+ *     singular from/to types), so Buzz's `JsonStringEnumConverter` resolves
+ *     them to 3 and 0 — hence exactly those two suffixes.
+ *     🔴 TWO EARLIER DRAFTS OF THIS SENTENCE WERE WRONG AND ARE RECORDED SO
+ *     NOBODY DERIVES A THIRD: (1) `-blue` / `-yellow`, i.e. our lowercase wire
+ *     values, which the enum never renders; (2) "whichever name the runtime
+ *     resolves … the live ledger carries `-Yellow`, `-Blue`, `-User` AND
+ *     `-Generation`. We do not control which." That second one rested on a
+ *     ledger-wide substring count, which mixes producers: the `-Yellow` /
+ *     `-Blue` rows are built by `src/server/jobs/deliver-creator-compensation.ts`
+ *     from PascalCase ClickHouse account types, not by this endpoint. An
+ *     ungrouped aggregate over a table with more than one writer is not
+ *     evidence about one writer.
+ *     What the safety argument needs is only that every suffix begins `-`.
+ *   - on `POST /multi-transactions/refund`, it selects the half-open range
+ *     `id >= prefix AND id < prefix + "ZZZZZZZZZZZZZ"` (a 13-`Z` sentinel),
+ *     excluding rows already of type Refund.
+ * Prefix-freedom is SUFFICIENT for that range to behave — the range is a prefix
+ * match minus continuations that sort at or above the sentinel — so the argument
+ * below still holds and nothing here changes. It is simply not a model of the
+ * matcher, which is why it was worth writing down.
+ *
+ * 🔴 TWO RESIDUALS, NEITHER PINNED BY ANY GUARD IN THIS REPO, AND AN EARLIER
+ * DRAFT CLAIMED ONE OF THEM WAS. The property that matters is that a stored
+ * continuation sorts BELOW the sentinel; every one observed does, because they
+ * all begin `-`. But NOTHING IN THIS REPO DETERMINES THAT CHARACTER — the
+ * separator and the enum rendering are both chosen inside the Buzz service — so
+ * no test here can fail from any change made here, and a guard asserting it was
+ * deleted for being vacuous rather than kept for looking reassuring. (It was
+ * worse than vacuous: it built its input as `prefix + '-' + c` and then sliced
+ * `prefix` back off, so it re-derived its own expectation and passed for a
+ * totally rewritten key shape.) The second residual: the comparison runs under
+ * the Buzz database's own collation, and `>=`/`<` being ASCII-ordinal is an
+ * assumption about that collation this repo cannot see. Both are questions for
+ * the Buzz service owner, not properties this codebase can assert.
+ *
+ * What IS pinned here, and was already, is prefix-freedom over the ids we
+ * BUILD: see the `prefixPairs` guards and the on-the-wire payout-separation
+ * case in `block-goods.service.test.ts`.
  *
  * THE ARGUMENT, so a later edit can be checked against it rather than guessed
  * at. Every id is a `:`-separated token list:
@@ -489,7 +553,23 @@ export async function purchaseBlockGood(
 
   // Re-checked here and not only at manifest validation: a manifest approved
   // before the ceiling moved would otherwise keep charging the old price.
-  if (priceBuzz > BLOCK_GOOD_MAX_PRICE_BUZZ) {
+  //
+  // 🔴 PER-KIND, via `maxPriceBuzzForKind` — NOT the general ceiling. This used to
+  // read `BLOCK_GOOD_MAX_PRICE_BUZZ`, which made it a SECOND, DISAGREEING copy of a
+  // bound the manifest parser had already narrowed: an `app_unlock` is capped at
+  // 5,000 there and this guard admitted it to 50,000, i.e. 10x its real ceiling.
+  // Worse, the guard's own stated purpose — "a manifest approved before the ceiling
+  // moved" — is EXACTLY the app_unlock case, since every manifest approved to date
+  // predates that cap, so the one kind it most needed to catch was the one it could
+  // not see.
+  //
+  // Not reachable through the HTTP endpoint today (`resolveBlockGoodForPurchase`
+  // goes through `findManifestGood`, which refuses a catalog with ANY error), and
+  // that is precisely why it had to be fixed now rather than noticed later:
+  // `purchaseBlockGood` takes `resolved` as a CALLER-SUPPLIED input by design, and
+  // the pinned-version resolution path this file's own docs promise is a new
+  // producer that will not re-parse. When that lands, this line is the only bound.
+  if (priceBuzz > maxPriceBuzzForKind(good.kind)) {
     return {
       ok: false,
       status: 400,
@@ -605,7 +685,7 @@ export async function purchaseBlockGood(
           error: messageOf(error),
         },
         'civitai-prod'
-      ).catch(() => undefined);
+      );
       // The claim never landed, so NOTHING was charged and the key is still
       // free — an identical retry is the right thing for the caller to allow.
       return {
@@ -679,6 +759,56 @@ export async function purchaseBlockGood(
     //   409 the external id is already occupied, reversed ones included.
     //   404 the ledger could not resolve the request at all. Not a funds
     //       verdict, so it must not borrow one.
+    //
+    // 🔴 WHY THE `else` ARM MAY CLAIM THE FUNDS VERDICT AT ALL — the ternary
+    // looks like it hands every unlisted status "you do not have enough Buzz",
+    // and it does not. `refusal` has exactly ONE consumer, the return inside
+    // `if (knownPreMoney)` below, and `knownPreMoney` is `400 || 409 || 404` —
+    // so the only status that can reach the `else` is 400. 402, 422, every 5xx
+    // and an unreadable status never get here: they fall to the
+    // `charge_unknown` path, which is the fail-safe answer for an attempt whose
+    // ledger effect is not established.
+    //
+    // ⚠ THAT SAFETY IS A COUPLING, NOT A PROPERTY OF THIS TERNARY: it holds
+    // only while `knownPreMoney` and these arms list the same statuses. Widen
+    // `knownPreMoney` by one — a 402, say — and that status silently acquires
+    // the funds answer, which on a status whose ledger effect is unknown is the
+    // one instruction that could double-charge. The test
+    // "only a 400 can reach the insufficient_funds arm" pins the pair so the
+    // widening is a red test rather than a wrong message. (An audit round read
+    // this ternary in isolation and reported the wide hole as already live; it
+    // is not, and the reachability above is why.)
+    //
+    // 🔴 THIS 409 ARM IS UNREACHABLE — BUT `ledger_conflict` AS A REASON IS
+    // LIVE, AND CONFLATING THE TWO IS A MISREADING WORTH HEADING OFF. The
+    // occupied-id case is the one the service DOES produce: 200 with the leg
+    // marked `duplicate: true`, handled further down this function, which
+    // returns `ledger_conflict` with `charge: 'unknown'`. So deleting this arm
+    // would delete a branch, not a reason, and the occupied-id outcome would be
+    // unchanged. The arm is RETAINED DELIBERATELY.
+    // `POST /multi-transactions` cannot return 409: measured against
+    // `civitai-buzz` `src/Civitai.Buzz.Api/Program.cs` at `origin/master`
+    // 4148403, that handler's only exits are 4x BadRequest, one Ok and one
+    // Problem — with a positive control, because a negative grep is worthless
+    // otherwise: `Results.Conflict` DOES occur three times in that same file
+    // (the single-transaction and refund endpoints), so the pattern can match
+    // and its absence in this handler is real. On an occupied external id the
+    // handler instead returns 200 with the leg marked `duplicate: true`, which
+    // is why reading that flag is load-bearing rather than defensive.
+    //
+    // Kept rather than deleted because the Buzz service is a SEPARATELY
+    // DEPLOYED binary this repo does not gate. If it ever starts answering 409
+    // here, deleting this arm sends the viewer down the `insufficient_funds`
+    // path — telling someone with plenty of Buzz that they are broke, about a
+    // key topping up can never get them past, which is the exact defect the
+    // paragraph above exists to prevent. An unreachable arm costs a branch; a
+    // missing one costs the wrong answer at the worst moment.
+    //
+    // ⚠ Its SIBLING IS LIVE, and the distinction matters: the REFUND endpoint
+    // (`POST /multi-transactions/refund`) does return 409 —
+    // "One or more refund transactions already exist" — so 409 handling on the
+    // refund path is a real case, not a dead one. Do not generalise this note
+    // to "the Buzz service never 409s".
     const refusal: Pick<PurchaseBlockGoodRefusal, 'status' | 'reason' | 'error'> =
       buzzStatus === 409
         ? {
@@ -710,7 +840,7 @@ export async function purchaseBlockGood(
         detail: messageOf(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
 
     if (knownPreMoney) {
       // The claim is DELETED rather than tombstoned, because THIS attempt put
@@ -794,7 +924,7 @@ export async function purchaseBlockGood(
         totalLegs: transaction.transactionIds.length,
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return {
       ok: false,
       status: 409,
@@ -828,7 +958,7 @@ export async function purchaseBlockGood(
         legsWithoutDuplicateFlag,
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     // Safe to reverse the whole prefix: this attempt is the exclusive holder of
     // the key, so no other attempt's money can be under it. A reversal whose
     // own outcome is not established leaves the row `pending` and reports
@@ -903,7 +1033,7 @@ export async function purchaseBlockGood(
         error: messageOf(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     // The charge landed and the grant did not. Reverse the charge — unambiguous,
     // because this attempt holds the key exclusively — and RETIRE the key, so
     // the retry is keyed to a new generation instead of colliding with the
@@ -974,7 +1104,7 @@ async function rollbackCharge(transactionId: string, title: string): Promise<boo
         error: messageOf(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return false;
   }
 }
@@ -1031,7 +1161,7 @@ async function releaseUnsettledClaim(purchaseId: string): Promise<void> {
           error: messageOf(error),
         },
         'civitai-prod'
-      ).catch(() => undefined);
+      );
     });
 }
 
@@ -1080,18 +1210,21 @@ async function voidReversedClaim(purchaseId: string, reason: string): Promise<vo
           error: messageOf(error),
         },
         'civitai-prod'
-      ).catch(() => undefined);
+      );
     });
 }
 
 /**
- * 🔴 GOODS REVENUE IS INVISIBLE TO THE EXISTING APP-EARNINGS SURFACES, and that
- * is a known gap. `getRevenueForOwner` / `getAppEarnings` / `blocks.getMyApps`
- * all aggregate `BlockBuzzAttribution`; this rail records into
- * `block_good_purchase.payouts` and writes no attribution row.
- * `recordSpendAttribution` is workflow-anchored so it is not a drop-in. Until
- * something bridges them, an owner's earnings page shows generation revenue and
- * not sales.
+ * Goods revenue reaches the app-earnings surfaces by READ, never by back-filling attribution:
+ *
+ * - `blocks.getMyRevenue` (`/apps/revenue`, `/apps/[appBlockId]/revenue`) and
+ *   `appCollaborators.getAppEarnings` (the listing editor's Earnings tab) both call
+ *   `getGoodsSalesForOwner` (`src/server/services/blocks/buzz-attribution.service.ts`), an
+ *   aggregate over `block_good_purchase` scoped by `app_owner_user_id`. This rail writes NO
+ *   attribution row, so it commits to nothing about whether a sale "is an attribution".
+ *
+ * `recordSpendAttribution` is workflow-anchored, so it was never a drop-in and
+ * still is not.
  *
  * Credit the app owner and RECORD what was actually paid, per colour, with each
  * leg's ledger transaction id. The record is what makes a refund a true
@@ -1178,24 +1311,12 @@ async function payBlockGoodOwner(args: {
     // Buzz blip would otherwise leave `payouts: []` and an unpaid obligation
     // with no re-runner.
     //
-    // 🔴 EACH LEG IS SKIPPED ONCE IT HAS LANDED, AND THAT IS WHAT MAKES THE
-    // RETRY CONVERGE. The comment here used to say a re-run was "deduped by the
-    // ledger rather than double-paying", which is not a property this call has.
-    // `createBuzzTransaction`'s response type — `CreateTransactionResponse` in
-    // `packages/civitai-buzz/src/responses.ts` — carries only `transactionId`
-    // and `remainingBalance`. It has NO conflict field, unlike its siblings:
-    // the multi-account response marks each leg `duplicate`, and the bulk one
-    // returns a `conflicts` array. A duplicate on THIS endpoint therefore
-    // cannot be reported in band, so it arrives as a non-2xx, and the client
-    // throws on any non-2xx. `challenge-funding.ts`'s header records the same
-    // ledger behaviour from the other side: a re-charge of an already-paid leg
-    // "conflicts".
-    //
-    // So on a mixed-colour payout whose blue leg landed and whose yellow leg
-    // blipped, every retry re-sent blue, collided with itself, and failed the
-    // whole closure — four attempts, no progress, `payouts` left `[]`, and a
-    // later refund therefore clawed back NOTHING while refunding the buyer in
-    // full. Dedupe is ours to do, here.
+    // Each leg is skipped once it has landed, so a retry sends only the legs
+    // still owed. A re-sent leg would not pay twice either: `POST /transaction`
+    // answers a duplicate external id with 200 and the existing transaction id,
+    // moving nothing, so it reads as a success here. The service does not send
+    // a 409 for a duplicate on this endpoint; the arm below is the fail-safe
+    // reading of one if it ever does.
     await withRetries(async () => {
       for (const leg of legs) {
         if (landed.has(leg.color)) continue;
@@ -1251,7 +1372,7 @@ async function payBlockGoodOwner(args: {
         error: messageOf(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
 
     // Persist whatever DID land even though the payout as a whole failed: a
     // recorded leg is what a refund reverses, and an unrecorded one is Buzz the
@@ -1277,7 +1398,7 @@ async function payBlockGoodOwner(args: {
             error: messageOf(writeError),
           },
           'civitai-prod'
-        ).catch(() => undefined);
+        );
       });
   }
 }
@@ -1399,7 +1520,7 @@ export async function refundBlockGoodPurchase(args: {
         error: messageOf(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return { refunded: false, reason: 'buyer_refund_failed' };
   }
 
@@ -1449,7 +1570,7 @@ export async function refundBlockGoodPurchase(args: {
         failures,
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
   }
 
   return { refunded: true, buyerRefundedBuzz, clawedBackBuzz, failures };

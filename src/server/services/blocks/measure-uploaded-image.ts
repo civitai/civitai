@@ -11,6 +11,12 @@ export type MeasuredUploadedImage = {
   mimeType: (typeof LISTING_ASSET_ALLOWED_MIME)[number];
   sizeBytes: number;
   /**
+   * More than one frame (animated WebP, or an APNG — which still measures as
+   * `image/png`). Reported, not refused: whether motion is acceptable is the
+   * caller's rule.
+   */
+  animated: boolean;
+  /**
    * The store's entity tag for the object these values were measured from — the
    * evidence that lets a later consumer tell "still those bytes" from "was those
    * bytes once". `null` when the backend returned none; see
@@ -47,15 +53,27 @@ export type MeasuredUploadedImage = {
  */
 export async function measureUploadedImage(
   key: string,
-  { maxBytes, subject }: { maxBytes: number; subject: string }
+  opts: { maxBytes: number; subject: string }
 ): Promise<MeasuredUploadedImage> {
-  const { probeStoredImage, StoredImageProbeError } = await import(
+  return (await measureUploadedImageWithBytes(key, opts)).measured;
+}
+
+/**
+ * {@link measureUploadedImage}, also returning the stored bytes the values were measured from,
+ * so a caller can read embedded data out of the same object rather than re-reading the key.
+ */
+export async function measureUploadedImageWithBytes(
+  key: string,
+  { maxBytes, subject }: { maxBytes: number; subject: string }
+): Promise<{ measured: MeasuredUploadedImage; bytes: Buffer }> {
+  const { probeStoredImageWithBytes, StoredImageProbeError } = await import(
     '~/server/utils/stored-image-probe'
   );
 
   let probe;
+  let bytes: Buffer;
   try {
-    probe = await probeStoredImage(key, { maxBytes });
+    ({ probe, bytes } = await probeStoredImageWithBytes(key, { maxBytes }));
   } catch (err) {
     if (!(err instanceof StoredImageProbeError)) throw err;
     if (err.reason === 'store-unavailable') {
@@ -83,10 +101,14 @@ export async function measureUploadedImage(
     });
   }
   return {
-    width: probe.width,
-    height: probe.height,
-    mimeType,
-    sizeBytes: probe.sizeBytes,
-    etag: probe.etag,
+    measured: {
+      width: probe.width,
+      height: probe.height,
+      mimeType,
+      sizeBytes: probe.sizeBytes,
+      animated: probe.animated,
+      etag: probe.etag,
+    },
+    bytes,
   };
 }

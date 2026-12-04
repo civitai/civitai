@@ -1,0 +1,27 @@
+import { applyGrants } from '../access';
+import { dbWrite } from '../db';
+import { loadPageAccessGrants } from '../page-access';
+
+/** The moderator a trusted caller acts for by id, with the roles a session would carry (the auth hub
+ *  reads them from `UserRole`). A token-authenticated request has no session and loads no page grants,
+ *  so both are read here; the roles from the primary, so a role just revoked no longer counts.
+ *
+ *  An id that is not a moderator now, or is banned, is refused here even though the main app checked
+ *  it too: an action must not rest on one app's check alone. */
+export async function moderatorById(userId: number) {
+  applyGrants(await loadPageAccessGrants());
+  const [user, rows] = await Promise.all([
+    dbWrite
+      .selectFrom('User')
+      .select(['isModerator', 'bannedAt'])
+      .where('id', '=', userId)
+      .executeTakeFirst(),
+    dbWrite.selectFrom('UserRole').select('role').where('userId', '=', userId).execute(),
+  ]);
+  if (user?.isModerator !== true || user.bannedAt)
+    throw Object.assign(new Error('This account is not an active moderator.'), {
+      status: 403,
+      public: true,
+    });
+  return { id: userId, roles: rows.map((r) => r.role) };
+}

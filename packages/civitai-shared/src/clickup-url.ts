@@ -24,9 +24,19 @@ export const clickupTaskIdFromUrl = (url?: string | null): string | null => {
 
 /** Hosts a ClickUp task link is actually served from. */
 const CLICKUP_HOSTS = new Set(['app.clickup.com', 'clickup.com', 'www.clickup.com']);
+/** HQ replaced ClickUp and kept its task ids, so `https://hq.civitai.com/t/<id>` matches the same way. */
+const HQ_HOST = 'hq.civitai.com';
+/** The one HQ origin: the task links stored on feedback rows, and the data API the sync reads. */
+export const HQ_ORIGIN = `https://${HQ_HOST}`;
+/**
+ * The shape of an HQ task id as HQ issues them: lower-case letters, digits, `_` and `-`
+ * (`abc_def_9xyz`). Not every reader of a task link uses it; some keep their own, looser
+ * pattern, so grep for this constant rather than trusting a list here.
+ */
+export const HQ_TASK_ID_PATTERN = /^[a-z0-9_-]{1,100}$/;
 
 /**
- * Whether a string is a ClickUp task URL that may be STORED as a new link.
+ * Whether a string is a ClickUp or HQ task URL that may be STORED as a new link.
  *
  * 🔴 DELIBERATELY STRICTER THAN THE MATCHER ABOVE, AND THE ASYMMETRY IS THE DESIGN.
  * `clickupTaskIdFromUrl` READS values that already exist — including rows written years ago by
@@ -40,10 +50,9 @@ const CLICKUP_HOSTS = new Set(['app.clickup.com', 'clickup.com', 'www.clickup.co
  * one it is modelled on — and this is the first path that can write this column from the
  * moderator queue.
  *
- * ⚠️ WHAT THIS CANNOT CHECK, stated so the caller does not over-claim on it: the completion
- * webhook is subscribed to ONE ClickUp list, so a well-formed task URL from any other list stores
- * fine and still never auto-closes. That is a scope fact the app cannot verify without a ClickUp
- * API token, which it does not have. Say it in the copy; do not imply this function covers it.
+ * ⚠️ WHAT THIS CANNOT CHECK, stated so the caller does not over-claim on it: a private HQ task
+ * does not announce its completion, so its link stores fine and never auto-closes. Say it in the
+ * copy; do not imply this function covers it.
  */
 export const isClickupTaskUrl = (url?: string | null): boolean => {
   if (!url) return false;
@@ -54,7 +63,20 @@ export const isClickupTaskUrl = (url?: string | null): boolean => {
     return false;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-  if (!CLICKUP_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host === HQ_HOST) {
+    // HQ serves a task at `/t/<id>` only, so there is no team segment or sub-tab to disambiguate.
+    // `pathname` is normalised (dot segments, `\`, tabs) but the matcher reads the raw string, so
+    // the two must agree on the id or the link stores and never matches.
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    return (
+      segments.length === 2 &&
+      segments[0] === 't' &&
+      HQ_TASK_ID_PATTERN.test(segments[1]) &&
+      clickupTaskIdFromUrl(url) === segments[1]
+    );
+  }
+  if (!CLICKUP_HOSTS.has(host)) return false;
 
   /**
    * 🔴 POSITIONAL, NOT "CONTAINS A `t` SOMEWHERE". An `includes('t')` test plus "the last segment
@@ -115,4 +137,21 @@ export const isClickupTaskUrl = (url?: string | null): boolean => {
    * support-agent repo.
    */
   return /^[a-z0-9]+$/i.test(taskId);
+};
+
+/**
+ * The only HQ task link shape stored as a feedback row's `context.hq` or accepted by the triage API:
+ * `https://hq.civitai.com/t/<id>`, matched on the EXACT TEXT. A parsed URL normalises dot segments,
+ * percent-escapes, host case and a default port, so a link that parses to the task could still
+ * render, or be matched by id, as something else; refusing everything but the canonical text leaves
+ * nothing for the two readings to disagree on.
+ *
+ * Ids are `HQ_TASK_ID_PATTERN`, the same rule `isClickupTaskUrl`'s HQ branch applies.
+ */
+export const HQ_TASK_URL_PREFIX = `${HQ_ORIGIN}/t/`;
+
+export const hqTaskFromUrl = (url?: string | null): { id: string; url: string } | null => {
+  if (!url || !url.startsWith(HQ_TASK_URL_PREFIX)) return null;
+  const id = url.slice(HQ_TASK_URL_PREFIX.length);
+  return HQ_TASK_ID_PATTERN.test(id) ? { id, url: `${HQ_TASK_URL_PREFIX}${id}` } : null;
 };

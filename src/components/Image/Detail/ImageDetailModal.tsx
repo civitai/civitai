@@ -9,8 +9,10 @@ import { imagesQueryParamSchema, parseImageQueryParams } from '~/components/Imag
 import type { PostTailDescriptor } from '~/components/Image/AsPosts/usePostImagesWithTail';
 import { usePostImagesWithTail } from '~/components/Image/AsPosts/usePostImagesWithTail';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
+import { StorylineModeProvider } from '~/components/Storyline/StorylineModeProvider';
 import { removeEmpty } from '../../../utils/object-helpers';
 import type { ImageGetInfinite } from '~/types/router';
+import type { DetailText } from '~/components/Image/Detail/detail-items';
 
 export default function ImageDetailModal({
   imageId,
@@ -20,16 +22,22 @@ export default function ImageDetailModal({
   hideReactions,
   filters,
   collectionId,
-  withoutPost,
+  texts,
 }: {
   imageId: number;
+  /** The post's storyline text items, from a post page that has them. */
+  texts?: DetailText[];
   filters?: Record<string, unknown>;
   images?: ImageGetInfinite;
   postTail?: PostTailDescriptor;
   hideReactionCount?: boolean;
   hideReactions?: boolean;
   collectionId?: number;
-  withoutPost?: boolean;
+  /** Consumed by the route, which puts them in the URL; storyline mode reads them from there. */
+  storylineChapterId?: number;
+  storylineVia?: number[] | string;
+  /** The comment to highlight, as a comment notification's `?highlight=` does. */
+  highlight?: number;
 }) {
   const dialog = useDialogContext();
   const { query } = useBrowserRouter();
@@ -78,17 +86,23 @@ export default function ImageDetailModal({
       padding={0}
       fullScreen
     >
-      <ImageDetailProvider
-        imageId={imageId}
-        filters={queryFilters}
-        images={images ? seededImages : undefined}
-        hideReactionCount={hideReactionCount}
-        hideReactions={hideReactions}
-        collectionId={collectionId}
-        withoutPost={withoutPost}
-      >
-        <ImageDetail2 />
-      </ImageDetailProvider>
+      <StorylineModeProvider>
+        {(storylineImages, modeKey, storylineTexts) => (
+          <ImageDetailProvider
+            key={modeKey}
+            imageId={imageId}
+            filters={queryFilters}
+            texts={storylineTexts?.texts ?? texts}
+            postOrder={storylineTexts?.postOrder}
+            images={storylineImages ?? (images ? seededImages : undefined)}
+            hideReactionCount={hideReactionCount}
+            hideReactions={hideReactions}
+            collectionId={collectionId}
+          >
+            <ImageDetail2 />
+          </ImageDetailProvider>
+        )}
+      </StorylineModeProvider>
     </PageModal>
   );
 }

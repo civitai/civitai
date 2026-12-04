@@ -1,3 +1,4 @@
+import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import {
   Box,
   Button,
@@ -52,6 +53,7 @@ import { useAspectRatioFit } from '~/hooks/useAspectRatioFit';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { CollectionType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
+import { useImageStatsFillIn } from '~/components/Image/hooks/useImageStatsFillIn';
 import { Notifications } from '@mantine/notifications';
 import classes from './ImageDetailByProps.module.scss';
 import clsx from 'clsx';
@@ -64,6 +66,7 @@ type ImageDetailStats = Pick<
   | 'heartCountAllTime'
   | 'laughCountAllTime'
   | 'cryCountAllTime'
+  | 'tippedAmountCountAllTime'
   | 'statsUnknown'
 >;
 
@@ -85,11 +88,12 @@ export function ImageDetailByProps({
   image?: ImageProps | null;
 } & Partial<ImageGuardConnect>) {
   const { data = null, isLoading } = trpc.image.get.useQuery(
-    { id: imageId, withoutPost: true },
+    { id: imageId },
     { enabled: !!imageId }
   );
 
-  const image = data || defaultImageItem || null;
+  // `url` is null when this viewer may not receive the media; keep what the caller passed in.
+  const image = data?.url ? { ...data, url: data.url } : defaultImageItem || null;
   const reactions = data?.reactions ?? [];
   const stats: ImageDetailStats | null = data?.stats ?? null;
 
@@ -278,6 +282,7 @@ export function ImageDetailByProps({
                           reactions={reactions}
                           stats={stats}
                           userId={user?.id}
+                          poi={!!(data?.poi || image.poi)}
                         />
                         {user?.id && <ImageDetailComments imageId={image.id} userId={user.id} />}
                       </Stack>
@@ -438,23 +443,20 @@ function ImageDetailByPropsReactions({
   reactions,
   stats,
   userId,
+  poi,
 }: {
   imageId: number;
   reactions: { userId: number; reaction: any }[];
   stats: ImageDetailStats | null;
   userId?: number;
+  poi: boolean;
 }) {
+  const filledStats = useImageStatsFillIn(imageId, stats);
   return (
     <Metrics
       entityType="Image"
       entityId={imageId}
-      initial={{
-        likeCount: stats?.likeCountAllTime ?? 0,
-        dislikeCount: stats?.dislikeCountAllTime ?? 0,
-        heartCount: stats?.heartCountAllTime ?? 0,
-        laughCount: stats?.laughCountAllTime ?? 0,
-        cryCount: stats?.cryCountAllTime ?? 0,
-      }}
+      initial={imageStatsToReactionMetrics(filledStats)}
     >
       {(metrics) => (
         <Reactions
@@ -462,8 +464,9 @@ function ImageDetailByPropsReactions({
           entityType="image"
           reactions={reactions}
           metrics={metrics}
-          metricsUnknown={stats?.statsUnknown}
+          metricsUnknown={filledStats?.statsUnknown}
           targetUserId={userId}
+          disableBuzzTip={poi}
         />
       )}
     </Metrics>

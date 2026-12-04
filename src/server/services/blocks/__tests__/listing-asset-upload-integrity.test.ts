@@ -54,6 +54,8 @@ const { mockRead, mockWrite, mockCreateImage, mockS3Send, mockLogToAxiom } = vi.
       findUnique: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
       findMany: vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []),
     },
+    // The deal-file copy check: no deal file points at these images.
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []),
     $transaction: vi.fn(async (arg: unknown) => {
       if (typeof arg === 'function') return (arg as (tx: unknown) => unknown)(db);
       return Promise.all(arg as Promise<unknown>[]);
@@ -101,8 +103,15 @@ import {
   setListingCover,
   setListingIcon,
 } from '../app-listing-assets.service';
+import { persistBlockUploadImage } from '../block-image-upload.service';
 import { persistListingAssetImage } from '../offsite-listing.service';
-import { readRecordedEtag } from '../stored-object-integrity';
+import { ANIMATED, STILLS } from './animated-image.fixtures';
+import { MiB, mp4Head, videoOfSize, webmHead } from './cover-video.fixtures';
+import {
+  readRecordedEtag,
+  withStoredObjectReading,
+  type StoredObjectReading,
+} from '../stored-object-integrity';
 
 // ---------------------------------------------------------------------------
 // A minimal object store the real probe + the real head both talk to.
@@ -192,7 +201,12 @@ async function persistAndCaptureMetadata() {
     userId: OWNER,
   } as never);
   expect(mockCreateImage).toHaveBeenCalledTimes(1);
-  return (mockCreateImage.mock.calls[0][0] as { metadata: Record<string, unknown> }).metadata;
+  // What createImage writes: its metadata plus the server-owned reading.
+  const arg = mockCreateImage.mock.calls[0][0] as {
+    metadata: Record<string, unknown>;
+    storedObjectReading?: StoredObjectReading | null;
+  };
+  return withStoredObjectReading(arg.metadata, arg.storedObjectReading) as Record<string, unknown>;
 }
 
 /** The row the attach gate loads, carrying persist's own metadata verbatim. */
@@ -413,7 +427,12 @@ describe('listing media — the re-check fails CLOSED only on disagreement', () 
     mockS3Send.mockClear();
 
     await expect(attachAsIcon()).resolves.toMatchObject({ status: 'attached' });
-    expect(mockS3Send).not.toHaveBeenCalled();
+    // No HEAD: there is no tag to compare. (The row records no animation reading either,
+    // so the attach gate does READ its bytes once to measure them — a different request,
+    // pinned in listing-asset-animated-refusal.test.ts.)
+    expect(
+      mockS3Send.mock.calls.filter(([command]) => command instanceof HeadObjectCommand)
+    ).toHaveLength(0);
   });
 });
 
@@ -629,5 +648,200 @@ describe('listing media — the pre-existing attach rules are unchanged', () => 
 
     await expect(attachAsIcon()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mockS3Send).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Animated listing images (the persist's ACCEPTED rows, and the block-upload seam). The
+// refusals, the OG import and the attach gate's own measurement are pinned in
+// listing-asset-animated-refusal.test.ts, which needs no createImage.
+// ---------------------------------------------------------------------------
+
+/** Pinned literally, not imported: the wording is the contract under test. */
+const ANIMATED_REFUSAL =
+  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP, or an MP4 or WebM video for an animated cover";
+
+/** The `Image.metadata` createImage would write for its last call: metadata + the server-owned reading. */
+function writtenMetadata() {
+  const arg = mockCreateImage.mock.calls[0][0] as {
+    metadata: Record<string, unknown>;
+    storedObjectReading?: StoredObjectReading | null;
+  };
+  return withStoredObjectReading(arg.metadata, arg.storedObjectReading) as Record<string, unknown>;
+}
+
+describe('persistListingAssetImage accepts a still and records the reading', () => {
+  for (const [name, make] of Object.entries(STILLS)) {
+    it(`accepts a still ${name}, recording storedAnimated: false`, async () => {
+      putObject(KEY, await make());
+      mockCreateImage.mockClear();
+      await expect(
+        persistListingAssetImage({
+          input: { url: KEY, name: 'cover.png', width: 1, height: 1, mimeType: 'image/png' },
+          userId: OWNER,
+        } as never)
+      ).resolves.toEqual({ imageId: 777 });
+      expect(mockCreateImage).toHaveBeenCalledTimes(1);
+      expect(writtenMetadata().storedAnimated).toBe(false);
+    });
+  }
+});
+
+/**
+ * SEAM: a block upload keeps animated bytes (a block may show motion), and a row from
+ * there is attachable as listing media. The block persist RECORDS the reading, the
+ * listing attach READS it — so the pair is run end to end: the real block persist
+ * writes the metadata, that exact blob goes on the row the real `setListingCover` loads.
+ */
+describe('a block-uploaded animated image cannot be attached as a listing cover', () => {
+  const LISTING = {
+    id: 'apl_1',
+    kind: 'onsite',
+    slug: 's',
+    name: 'n',
+    category: null,
+    contentRating: null,
+    userId: OWNER,
+    iconId: null,
+    coverId: null,
+  };
+
+  async function blockPersistThenAttachAsCover(bytes: Buffer) {
+    mockCreateImage.mockClear();
+    putObject(KEY, bytes);
+    await persistBlockUploadImage({ input: { url: KEY } as never, userId: OWNER });
+    const metadata = writtenMetadata();
+    mockRead.appListing.findUnique.mockResolvedValue(LISTING);
+    mockRead.image.findUnique.mockResolvedValue({
+      id: 500,
+      userId: OWNER,
+      url: KEY,
+      type: 'image',
+      width: 1280,
+      height: 720,
+      mimeType: 'image/webp',
+      metadata,
+      ingestion: 'Scanned',
+      nsfwLevel: 1,
+    });
+    return {
+      metadata,
+      attach: () =>
+        setListingCover({ listingId: 'apl_1', imageId: 500 }, {
+          id: OWNER,
+          isModerator: false,
+        } as never),
+    };
+  }
+
+  for (const [name, make] of Object.entries(ANIMATED)) {
+    it(`${name}: the block upload is kept, the cover attach is refused`, async () => {
+      const { metadata, attach } = await blockPersistThenAttachAsCover(await make());
+      expect(metadata.storedAnimated).toBe(true);
+      await expect(attach()).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: ANIMATED_REFUSAL,
+      });
+      expect(mockWrite.appListing.update).not.toHaveBeenCalled();
+    });
+  }
+
+  it('control: a still block upload attaches as the cover', async () => {
+    const { metadata, attach } = await blockPersistThenAttachAsCover(await STILLS.webp());
+    expect(metadata.storedAnimated).toBe(false);
+    await expect(attach()).resolves.toMatchObject({ status: 'attached', coverId: 500 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cover VIDEOS: the accepted persists, and the persist→attach seam. The refusals are pinned in
+// listing-cover-video.test.ts. The site's video probe is passed in.
+// ---------------------------------------------------------------------------
+
+describe('a declared cover video is stored as a VIDEO row, every value measured server-side', () => {
+  const probeVideo = vi.fn();
+
+  async function persistVideo(
+    bytes: Buffer,
+    dims: { width: number; height: number; duration?: number }
+  ) {
+    putObject(KEY, bytes);
+    probeVideo.mockReset().mockResolvedValue(dims);
+    mockCreateImage.mockClear();
+    return persistListingAssetImage({
+      input: { url: KEY, name: 'cover.mp4', mimeType: 'video/mp4', width: 1, height: 1 },
+      userId: OWNER,
+      probeVideo,
+    } as never);
+  }
+
+  it('stores a short MP4 with its measured size, running time and reading', async () => {
+    const bytes = videoOfSize(mp4Head(), Math.round(3.5 * MiB));
+    await expect(
+      persistVideo(bytes, { width: 1280, height: 720, duration: 6.25 })
+    ).resolves.toEqual({
+      imageId: 777,
+    });
+    expect(probeVideo).toHaveBeenCalledWith(KEY);
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg).toMatchObject({
+      url: KEY,
+      type: 'video',
+      width: 1280,
+      height: 720,
+      mimeType: 'video/mp4',
+      userId: OWNER,
+    });
+    expect(arg.metadata).toEqual({ size: 3670016, duration: 6.25 });
+    // Server-owned, through createImage's own argument: never `metadata`.
+    expect(arg.storedObjectReading).toEqual({ etag: etagOf(bytes), animated: true });
+  });
+
+  it('identifies a WebM from its bytes even when the client called it an MP4', async () => {
+    await persistVideo(videoOfSize(webmHead(), 2 * MiB), { width: 1600, height: 900, duration: 4 });
+    expect(mockCreateImage.mock.calls[0][0]).toMatchObject({
+      type: 'video',
+      mimeType: 'video/webm',
+    });
+  });
+
+  it('accepts one of exactly 8 MiB (the cap is not off by a unit)', async () => {
+    await expect(
+      persistVideo(videoOfSize(mp4Head(), 8 * MiB), { width: 1280, height: 720, duration: 3 })
+    ).resolves.toEqual({ imageId: 777 });
+  });
+
+  /**
+   * SEAM: the row the persist writes is the row the attach gate loads. The recorded reading
+   * (`storedAnimated: true`) is what keeps attach from measuring these bytes as an IMAGE — without
+   * it the attach-time probe would decode the MP4 with sharp, fail, and refuse the cover.
+   */
+  it('the persisted row attaches as the cover, without its bytes being decoded as an image', async () => {
+    await persistVideo(videoOfSize(mp4Head(), 3 * MiB), { width: 1280, height: 720, duration: 5 });
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    mockRead.appListing.findUnique.mockResolvedValue(LISTING);
+    mockRead.image.findUnique.mockResolvedValue({
+      id: 600,
+      userId: OWNER,
+      url: KEY,
+      type: arg.type,
+      width: arg.width,
+      height: arg.height,
+      mimeType: arg.mimeType,
+      metadata: writtenMetadata(),
+      ingestion: 'Scanned',
+      nsfwLevel: 1,
+    });
+    mockS3Send.mockClear();
+    await expect(
+      setListingCover({ listingId: 'apl_1', imageId: 600 }, owner)
+    ).resolves.toMatchObject({
+      status: 'attached',
+      coverId: 600,
+    });
+    // Only the entity-tag HEAD: no ranged GET, i.e. no attach-time decode of the video.
+    expect(
+      mockS3Send.mock.calls.filter(([command]) => command instanceof GetObjectCommand)
+    ).toHaveLength(0);
   });
 });

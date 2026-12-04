@@ -1,12 +1,26 @@
+import { sql, type RawBuilder } from '@civitai/db/kysely';
+import {
+  APPS_PLATFORM_FEEDBACK_AREA,
+  FEEDBACK_SYNC_HOLD_KEY,
+} from '@civitai/shared/feedback.constants';
+import { feedbackCaptureView, type FeedbackCaptureView } from '@civitai/shared/feedback-capture';
 import { dbRead, dbWrite } from './db';
 import { recordModActivity, recordModActivityBatch } from './mod-activity';
-import { FEEDBACK_PAGE_SIZE, type FeedbackStatus } from '$lib/feedback';
+// Relative, not `$lib`: imported by the main app's moderator-seam test.
 import {
-  isFeedbackSortState,
-  type FeedbackSort,
-  type FeedbackSortColumn,
-} from '$lib/feedback-sort';
+  FEEDBACK_AREAS_EXCLUDED_BY_DEFAULT,
+  FEEDBACK_PAGE_SIZE,
+  splitContext,
+  type FeedbackStatus,
+} from '../feedback';
+import { isFeedbackSortState, type FeedbackSort, type FeedbackSortColumn } from '../feedback-sort';
 import { MAX_INT4 } from './users.service';
+import {
+  platformResolutionContext,
+  stampPlatformChange,
+  type PlatformResolutionWrite,
+} from './feedback-platform-resolution';
+import type { PermissionSet } from '$lib/permissions';
 
 /**
  * The `Feedback` table, read and triaged.
@@ -67,7 +81,21 @@ export type FeedbackRow = {
   bugId: number | null;
   bugTitle: string | null;
   bugStatus: string | null;
+  /** `context.server.reporters` on an `apps-platform` row; null on every other area, and when unreadable. */
+  reporters: number | null;
 };
+
+/**
+ * 🔴 GUARDED, NEVER A BARE `::int`. `context` is JSONB with no schema at rest, and a cast that throws
+ * on one row (a string, a fraction, a number past int4) fails the whole queue page. Anything that is
+ * not a plain run of digits reads as null.
+ */
+const REPORTERS = sql<number | null>`CASE
+  WHEN f."area" = ${APPS_PLATFORM_FEEDBACK_AREA}
+   AND jsonb_typeof(f."context"->'server'->'reporters') = 'number'
+   AND (f."context"->'server'->>'reporters') ~ '^[0-9]{1,9}$'
+  THEN (f."context"->'server'->>'reporters')::int
+END`;
 
 /**
  * Every sortable column, as the SQL reference it orders by and the `FeedbackRow` field that carries
@@ -203,8 +231,87 @@ const coerceSortValue = (
   return n >= -MAX_INT4 - 1 && n <= MAX_INT4 ? n : undefined;
 };
 
+/**
+ * Which areas the queue shows: the one picked, or every area but `FEEDBACK_AREAS_EXCLUDED_BY_DEFAULT`.
+ * The badges count through this too, so a badge and the view it links to cannot disagree.
+ */
+const inQueueArea = (area: string | null | undefined) =>
+  area
+    ? sql<boolean>`f."area" = ${area}`
+    : sql<boolean>`f."area" NOT IN (${sql.join([...FEEDBACK_AREAS_EXCLUDED_BY_DEFAULT])})`;
+
+/**
+ * Every column a `FeedbackRow` carries, joined the way it is carried, in ONE place.
+ *
+ * 🔴 THE QUEUE AND THE SINGLE-REPORT PAGE RENDER THE SAME PANEL, so a column added for one is a
+ * column the other must carry — open-coding the projection twice is how a panel ends up showing
+ * `undefined` on exactly one of the two routes, with nothing failing.
+ *
+ * 🔴 THE PRIMARY, NOT THE REPLICA — DO NOT MOVE THIS BACK TO `dbRead`. Every write on the panel
+ * reloads the page and re-reads the row through here, so on the replica a save inside the lag window
+ * comes back looking unapplied — the panel renders the pre-save row — and the operator's next click
+ * posts the stale `expectedStatus` and is refused as someone else's triage over their own write.
+ * Pinned by `feedback-read-your-writes.pglite.test.ts`, whose replica is a separate database.
+ */
+const feedbackRowQuery = () =>
+  dbWrite
+    .selectFrom('Feedback as f')
+    .leftJoin('User as u', 'u.id', 'f.userId')
+    .leftJoin('User as h', 'h.id', 'f.handledById')
+    .leftJoin('Bug as b', 'b.id', 'f.bugId')
+    .select([
+      'f.id',
+      'f.area',
+      'f.userId',
+      'u.username',
+      'f.message',
+      'f.context',
+      'f.status',
+      'f.createdAt',
+      'f.triageNote',
+      'f.handledById',
+      'h.username as handledByUsername',
+      'f.handledAt',
+      'f.bugId',
+      'b.title as bugTitle',
+      'b.status as bugStatus',
+      REPORTERS.as('reporters'),
+    ]);
+
+/**
+ * 🔴 TYPED FROM THE QUERY, AND WITHOUT A CAST, BECAUSE THE RETURN ANNOTATION IS THE ONLY THING THAT
+ * COMPARES THE PROJECTION AGAINST `FeedbackRow`. An `as FeedbackRow` here would make the whole point
+ * of `feedbackRowQuery` — one projection, two routes — unenforced: adding a field to `FeedbackRow`
+ * and forgetting it in the `.select([...])` above would typecheck, and both routes would render
+ * `undefined` with nothing failing.
+ */
+type FeedbackRowQueryResult = Awaited<
+  ReturnType<ReturnType<typeof feedbackRowQuery>['execute']>
+>[number];
+
+const toFeedbackRow = (r: FeedbackRowQueryResult): FeedbackRow => ({
+  ...r,
+  createdAt: new Date(r.createdAt),
+  handledAt: r.handledAt ? new Date(r.handledAt) : null,
+});
+
+/**
+ * One report, by id, with no reference to the queue's filters, sort or cursor.
+ *
+ * 🔴 THIS IS WHAT `/feedback/<id>` EXISTS FOR, and the difference from `getFeedbackList` is the
+ * whole point: `?open=` on the queue resolves against the rows the current view happens to hold, so
+ * a link to a report outside the active filters or past the first keyset page dead-ends. A link
+ * handed to someone outside this queue — in a ticket, in a message — has to resolve whatever view
+ * the reader lands with.
+ */
+export async function getFeedbackRow(id: number): Promise<FeedbackRow | null> {
+  const row = await feedbackRowQuery().where('f.id', '=', id).executeTakeFirst();
+  return row ? toFeedbackRow(row) : null;
+}
+
 export async function getFeedbackList(input: {
   statuses: readonly FeedbackStatus[];
+  /** Absent means every area except `FEEDBACK_AREAS_EXCLUDED_BY_DEFAULT`, not every area. */
   area?: string | null;
   cursor?: number | null;
   /**
@@ -249,44 +356,7 @@ export async function getFeedbackList(input: {
    */
   const ascending = sort?.direction === 'asc';
 
-  /**
-   * ⚠️ THE REPLICA, DELIBERATELY, AND IT HAS A COST — read this before "fixing" it. Every write
-   * here reloads the page, so under replica lag an operator can see their own triage come back
-   * unapplied, and their next click then posts the STALE `expectedStatus` and is refused with
-   * "someone else already triaged this" over their own write.
-   *
-   * Left on the replica anyway: it fails CLOSED (a refusal, never a silent overwrite), it is the
-   * convention every other queue in this app follows, and a triage queue read by a handful of
-   * people is the shape where lag is least likely to be observed. `linkFeedbackToBug`'s Bug lookup
-   * goes to the primary instead, and that is not an inconsistency — there the stale answer is a
-   * flat "no issue with that number" for an issue the operator is looking at, which reads as a
-   * defect rather than as a conflict.
-   *
-   * Revisit if a moderator reports a conflict they cannot explain; the fix is this one word.
-   */
-  let query = dbRead
-    .selectFrom('Feedback as f')
-    .leftJoin('User as u', 'u.id', 'f.userId')
-    .leftJoin('User as h', 'h.id', 'f.handledById')
-    .leftJoin('Bug as b', 'b.id', 'f.bugId')
-    .select([
-      'f.id',
-      'f.area',
-      'f.userId',
-      'u.username',
-      'f.message',
-      'f.context',
-      'f.status',
-      'f.createdAt',
-      'f.triageNote',
-      'f.handledById',
-      'h.username as handledByUsername',
-      'f.handledAt',
-      'f.bugId',
-      'b.title as bugTitle',
-      'b.status as bugStatus',
-    ])
-    .limit(limit + 1);
+  let query = feedbackRowQuery().limit(limit + 1);
 
   /**
    * 🔴 `id DESC`, not `createdAt DESC`, and the keyset below compares the same column.
@@ -330,7 +400,7 @@ export async function getFeedbackList(input: {
 
   // An empty selection is every status, said by the caller rather than implied here.
   if (input.statuses.length) query = query.where('f.status', 'in', [...input.statuses]);
-  if (input.area) query = query.where('f.area', '=', input.area);
+  query = query.where(inQueueArea(input.area));
 
   if (input.cursor) {
     if (!sort) {
@@ -381,13 +451,7 @@ export async function getFeedbackList(input: {
 
   const rows = await query.execute();
   const hasMore = rows.length > limit;
-  const items = (hasMore ? rows.slice(0, limit) : rows).map(
-    (r): FeedbackRow => ({
-      ...r,
-      createdAt: new Date(r.createdAt),
-      handledAt: r.handledAt ? new Date(r.handledAt) : null,
-    })
-  );
+  const items = (hasMore ? rows.slice(0, limit) : rows).map(toFeedbackRow);
 
   const boundaryRow = hasMore && items.length ? items[items.length - 1] : null;
   return {
@@ -401,17 +465,22 @@ export async function getFeedbackList(input: {
 }
 
 /**
- * The sidebar badge.
+ * A sidebar badge: `new` rows in what the queue shows for the same `area` — with no area, the default
+ * view, so it leaves out the same areas; with one, that area alone (the `apps-platform` badge).
  *
- * Cheap enough to sit in `sidebar-counts.service.ts`' single `Promise.all` without `bounded()`:
- * `Feedback_status_createdAt_idx` serves it as an index-only scan, the producer is rate-limited to
- * five submissions per user per hour, and the whole map is behind a 60-second cache.
+ * Cheap enough to sit in `sidebar-counts.service.ts`' single `Promise.all` without `bounded()`: the
+ * table is small, every producer is rate-limited, and the whole map is behind a 60-second cache. The plan depends on table size and vacuum state, so no plan shape
+ * is claimed here: at tens of rows the planner seq-scans; on PGlite at 5,000+ rows it chose a
+ * bitmap heap scan before VACUUM and an index-only scan on `Feedback_area_status_createdAt_idx`
+ * after `VACUUM ANALYZE`. The no-`bounded()` decision rests on the size and cache above, not on
+ * any particular plan.
  */
-export async function countNewFeedback(): Promise<number> {
+export async function countNewFeedback(area?: string): Promise<number> {
   const row = await dbRead
-    .selectFrom('Feedback')
+    .selectFrom('Feedback as f')
     .select((eb) => eb.fn.countAll<number>().as('count'))
-    .where('status', '=', 'new')
+    .where('f.status', '=', 'new')
+    .where(inQueueArea(area))
     .executeTakeFirst();
   return Number(row?.count ?? 0);
 }
@@ -459,7 +528,29 @@ export async function getSiblingFeedback(input: {
 export type TriageResult =
   | { ok: true; changed: true }
   | { ok: true; changed: false }
-  | { ok: false; reason: 'gone' };
+  /** A resolution-only save of exactly what is stored: nothing written, nothing logged. */
+  | { ok: true; changed: false; unchanged: true }
+  | { ok: false; reason: 'gone' | 'not-platform' | 'no-server-state' | 'resolution-changed' };
+
+/**
+ * `context` with the HQ sync HOLD set or removed (`FEEDBACK_SYNC_HOLD_KEY`). A moderator moving a
+ * row BACK to `new` clears its handler, which made it look never triaged, so the HQ sync's next run
+ * moved it straight back to `reviewed`. The hold is what tells the two apart: the sync skips a held
+ * row (`feedback-hq-sync.service.ts`). It is set by a move back to `new` and removed by a move to
+ * any other status, so the next human verdict hands the row back to the sync. The sync itself only
+ * ever moves rows forward and never writes a held one, so it can neither set nor clear it.
+ */
+export function withSyncHold(
+  context: RawBuilder<unknown>,
+  hold: { set: true; by: number; at: Date } | { set: false }
+): RawBuilder<unknown> {
+  return hold.set
+    ? sql`jsonb_set(${context}, ${`{${FEEDBACK_SYNC_HOLD_KEY}}`}::text[], ${JSON.stringify({
+        at: hold.at.toISOString(),
+        by: hold.by,
+      })}::jsonb, true)`
+    : sql`((${context}) - ${FEEDBACK_SYNC_HOLD_KEY}::text)`;
+}
 
 /**
  * Set a row's status and triage note in one statement.
@@ -475,17 +566,99 @@ export async function triageFeedback(input: {
   id: number;
   status: FeedbackStatus;
   expectedStatus: FeedbackStatus;
-  note: string | null;
+  /**
+   * 🔴 `undefined` MEANS "LEAVE THE COLUMN ALONE"; `null` MEANS "CLEAR IT". They are opposite
+   * instructions and collapsing them DESTROYS DATA, which is why this is not simply `string | null`.
+   *
+   * The status buttons post no note at all — the panel has no note box — so every status click would
+   * otherwise write `null` over whatever was stored, on a column nothing else in this app can
+   * restore. The distinction lives in the TYPE rather than in a caller's discipline because there is
+   * no failure to notice: the UPDATE succeeds, the status moves, and the note is gone.
+   */
+  note?: string | null;
+  /**
+   * `apps-platform` only, written in the same statement as the status change; `undefined` leaves
+   * `context` alone. With `status === expectedStatus` it saves the resolution only. 🔴 `handledAt`
+   * anchors the platform service's reopen count, so re-stamping it for a note would restart that count.
+   */
+  resolution?: PlatformResolutionWrite;
+  /**
+   * Text added BELOW the stored note, in the same statement — the triage API's note, which must never
+   * replace what a moderator wrote. Mutually exclusive with `note`.
+   */
+  noteAppend?: string;
+  /** The HQ task tracking this report, recorded as `context.hq` (the shape the panel links). */
+  hqTask?: { id: string; url: string };
+  /**
+   * Scope the write on the handler too, not just the status: `null` matches only an unhandled row,
+   * `undefined` does not check. For an automated caller that decided from a handler it read — a
+   * moderator's same-status save re-stamps `handledById` without moving the status.
+   */
+  expectedHandledById?: number | null;
+  /** `true`: write only while the row carries no HQ sync hold (see `withSyncHold`). */
+  expectedUnheld?: boolean;
   moderatorId: number;
 }): Promise<TriageResult> {
+  if (input.note !== undefined && input.noteAppend !== undefined)
+    throw new Error('triageFeedback: pass note or noteAppend, not both');
   const handled = input.status !== 'new';
-  const result = await dbWrite
+  const resolutionOnly = input.resolution !== undefined && input.status === input.expectedStatus;
+  /**
+   * 🔴 SAME STATUS = ANNOTATE, NOT RE-DECIDE. A call that keeps the status and only adds a resolution,
+   * an appended note or the HQ link leaves `handledById`/`handledAt` alone: they say who reached the
+   * verdict and when, and `handledAt` anchors the platform service's reopen count. `note` alone is
+   * deliberately not in this list — the queue's own same-status note save behaves as it always has.
+   */
+  const annotateOnly =
+    input.status === input.expectedStatus &&
+    (input.resolution !== undefined ||
+      input.noteAppend !== undefined ||
+      input.hqTask !== undefined);
+  const now = new Date();
+  const resolutionContext =
+    input.resolution === undefined
+      ? undefined
+      : platformResolutionContext(input.resolution, { moderatorId: input.moderatorId, at: now });
+  const nextContext = input.hqTask
+    ? sql`jsonb_set(${resolutionContext ?? sql`${sql.ref('context')}`}, '{hq}', ${JSON.stringify({
+        id: input.hqTask.id,
+        url: input.hqTask.url,
+      })}::jsonb, true)`
+    : resolutionContext;
+  // The sync hold moves with the status: set by a move BACK to `new`, removed by any other move.
+  const holdContext = annotateOnly
+    ? nextContext
+    : input.status === 'new' && input.expectedStatus !== 'new'
+    ? withSyncHold(nextContext ?? sql`${sql.ref('context')}`, {
+        set: true,
+        by: input.moderatorId,
+        at: now,
+      })
+    : handled
+    ? withSyncHold(nextContext ?? sql`${sql.ref('context')}`, { set: false })
+    : nextContext;
+  const triageNote = sql.ref('triageNote');
+  let update = dbWrite
     .updateTable('Feedback')
     .set({
-      status: input.status,
-      triageNote: input.note,
-      handledById: handled ? input.moderatorId : null,
-      handledAt: handled ? new Date() : null,
+      ...(annotateOnly
+        ? {}
+        : {
+            status: input.status,
+            handledById: handled ? input.moderatorId : null,
+            handledAt: handled ? now : null,
+          }),
+      ...(input.note !== undefined
+        ? { triageNote: input.note }
+        : input.noteAppend !== undefined
+        ? {
+            triageNote: sql<string>`CASE WHEN COALESCE(${triageNote}, '') = '' THEN ${
+              input.noteAppend
+            }::text ELSE ${triageNote} || ${'\n\n'}::text || ${input.noteAppend}::text END`,
+          }
+        : {}),
+      // `server.changedAt`, for the moderator change feed: see `stampPlatformChange`.
+      context: stampPlatformChange(now, holdContext),
       // 🔴 `bugId` IS DELIBERATELY NOT TOUCHED HERE — not on any status, reopening included.
       //
       // Clearing it on the way back to `new` was tried and reverted. It reads as symmetric with
@@ -502,8 +675,55 @@ export async function triageFeedback(input: {
       // causes it nor is a sensible back door to it. This PR does not add one.
     })
     .where('id', '=', input.id)
-    .where('status', '=', input.expectedStatus)
-    .executeTakeFirst();
+    .where('status', '=', input.expectedStatus);
+  if (input.expectedHandledById !== undefined)
+    update =
+      input.expectedHandledById === null
+        ? update.where('handledById', 'is', null)
+        : update.where('handledById', '=', input.expectedHandledById);
+  if (input.expectedUnheld === true)
+    // A hold counts only at `new`, as the sync reads it: one left on a moved row is stale.
+    update = update.where(
+      sql<boolean>`NOT (${sql.ref('status')} = 'new' AND ${sql.ref(
+        'context'
+      )} ? ${FEEDBACK_SYNC_HOLD_KEY})`
+    );
+  /**
+   * 🔴 Area, `server` and the resolution being edited are checked in the same statement, never taken
+   * from the form: a resolution on another area is a stray key nothing reads, `jsonb_set` under a
+   * missing `server` is a silent no-op that would still report "saved", and a resolution someone else
+   * changed meanwhile would be silently replaced.
+   */
+  const resolution = input.resolution;
+  // A non-string `at` reads as none, as the panel reads it — else such a row could never be cleared.
+  const atMatches =
+    resolution &&
+    sql<boolean>`(CASE WHEN jsonb_typeof("context"->'server'->'resolution'->'at') = 'string' THEN "context"->'server'->'resolution'->>'at' END) IS NOT DISTINCT FROM ${resolution.expectedAt}`;
+  /**
+   * Re-saving what is stored would move `at` — the `updatedAt` agents poll — and log a triage that
+   * changed nothing, so a resolution-only save of the stored values writes nothing — unless it also
+   * carries a triage note, which must still land.
+   */
+  const sameAsStored =
+    resolutionOnly &&
+    resolution?.kind === 'set' &&
+    input.note === undefined &&
+    input.noteAppend === undefined &&
+    input.hqTask === undefined
+      ? sql<boolean>`(("context"->'server'->'resolution'->'fixedIn') IS NOT DISTINCT FROM ${
+          resolution.fixedIn ? JSON.stringify(resolution.fixedIn) : null
+        }::jsonb AND ("context"->'server'->'resolution'->>'publicNote') IS NOT DISTINCT FROM ${
+          resolution.publicNote
+        })`
+      : null;
+  if (resolution && atMatches) {
+    update = update
+      .where('area', '=', APPS_PLATFORM_FEEDBACK_AREA)
+      .where(sql<string>`jsonb_typeof("context"->'server')`, '=', 'object')
+      .where(atMatches);
+    if (sameAsStored) update = update.where(sql<boolean>`NOT ${sameAsStored}`);
+  }
+  const result = await update.executeTakeFirst();
 
   if (Number(result.numUpdatedRows) > 0) {
     await recordModActivity({
@@ -515,11 +735,31 @@ export async function triageFeedback(input: {
     return { ok: true, changed: true };
   }
 
-  // Zero rows has two causes and they need different words on screen. One extra read, only on the
-  // path that already failed.
-  return (await feedbackExists(dbWrite, input.id))
-    ? { ok: true, changed: false }
-    : { ok: false, reason: 'gone' };
+  // Zero rows has several causes and they need different words on screen. One extra read, only on
+  // the path that already failed.
+  if (!resolution || !atMatches)
+    return (await feedbackExists(dbWrite, input.id))
+      ? { ok: true, changed: false }
+      : { ok: false, reason: 'gone' };
+
+  const row = await dbWrite
+    .selectFrom('Feedback')
+    .select([
+      'area',
+      'status',
+      sql<string | null>`jsonb_typeof("context"->'server')`.as('serverType'),
+      atMatches.as('atMatches'),
+      (sameAsStored ?? sql<boolean>`false`).as('sameAsStored'),
+    ])
+    .where('id', '=', input.id)
+    .executeTakeFirst();
+  if (!row) return { ok: false, reason: 'gone' };
+  if (row.area !== APPS_PLATFORM_FEEDBACK_AREA) return { ok: false, reason: 'not-platform' };
+  if (row.serverType !== 'object') return { ok: false, reason: 'no-server-state' };
+  if (row.status !== input.expectedStatus) return { ok: true, changed: false };
+  if (!row.atMatches) return { ok: false, reason: 'resolution-changed' };
+  if (row.sameAsStored) return { ok: true, changed: false, unchanged: true };
+  return { ok: false, reason: 'resolution-changed' };
 }
 
 /**
@@ -552,6 +792,7 @@ export async function bulkTriageFeedback(input: {
   moderatorId: number;
 }): Promise<{ changed: number[]; actionable: number }> {
   const handled = input.status !== 'new';
+  const now = new Date();
   const byExpected = new Map<FeedbackStatus, number[]>();
   for (const row of input.rows) {
     const ids = byExpected.get(row.expectedStatus);
@@ -605,7 +846,16 @@ export async function bulkTriageFeedback(input: {
           // something about ONE report, and writing one across a selection would overwrite whatever
           // each row already had. The single-row form is where a note belongs.
           handledById: handled ? input.moderatorId : null,
-          handledAt: handled ? new Date() : null,
+          handledAt: handled ? now : null,
+          // `server.changedAt`, for the moderator change feed: see `stampPlatformChange`.
+          // Plus the sync hold, which moves with the status (see `withSyncHold`).
+          context: stampPlatformChange(
+            now,
+            withSyncHold(
+              sql`${sql.ref('context')}`,
+              handled ? { set: false } : { set: true, by: input.moderatorId, at: now }
+            )
+          ),
           // 🔴 `bugId` UNTOUCHED, for the reason `triageFeedback` records at length — the link says
           // THIS REPORT IS ABOUT THAT ISSUE, which a status change does not make false.
         })
@@ -671,14 +921,80 @@ export async function getKnownIssues(limit = 200): Promise<KnownIssueOption[]> {
 }
 
 /**
+ * Everything `FeedbackDetail` needs beyond the row itself, for ONE report.
+ *
+ * 🔴 THE READ HALF OF THE SEAM `feedback-actions.ts` CLOSED FOR WRITES. Both routes render that
+ * panel, so both have to satisfy its prerequisites — and open-coding them twice is a divergence
+ * TYPECHECK CANNOT SEE: a missing prop fails at the call site, a diverged CONDITION does not. Widen
+ * when the picker may be shown (a re-attach flow, an area filter) and whichever copy is missed
+ * renders an empty control on one route with nothing failing anywhere.
+ *
+ * 🔴 BOTH READS ARE CONDITIONAL, AND THE CONDITIONS ARE THE POINT, not an optimisation. The issue
+ * picker exists only for an UNLINKED row held by someone with the promote grant, so loading its
+ * options otherwise is a `Bug` query per page view for a control nobody can see. `siblings` is the
+ * mirror image: only a LINKED row has any.
+ */
+export async function feedbackPanelExtras(
+  row: Pick<FeedbackRow, 'id' | 'bugId' | 'context'>,
+  /**
+   * 🔴 `PermissionSet`, NOT A LOOSE STRING RECORD — this is the ONE site that gates the issue picker
+   * on both routes, so a widened key type retires the invariant `apps/moderator/CLAUDE.md` states in
+   * its own words: "a mistyped id does not compile". Measured with `svelte-check`: a typo here under
+   * the loose type produced 0 errors, and the same typo against `locals.grants` produced 1 naming
+   * the valid union. A typo that compiles renders the picker's "No issues to pick from yet" branch,
+   * which reads as an empty `Bug` table rather than a defect — on both routes at once.
+   */
+  grants: PermissionSet
+): Promise<{
+  siblings: FeedbackSibling[];
+  knownIssues: KnownIssueOption[];
+  captureView: FeedbackCaptureView;
+}> {
+  const siblings =
+    row.bugId != null ? await getSiblingFeedback({ bugId: row.bugId, excludeId: row.id }) : [];
+  const knownIssues =
+    row.bugId === null && grants['feedback.bug.promote'] ? await getKnownIssues() : [];
+  const captureView = await getFeedbackCaptureView(row.context);
+  return { siblings, knownIssues, captureView };
+}
+
+/** How the panel shows the report's page capture, from its `Image` row (read on the primary). */
+export async function getFeedbackCaptureView(context: unknown): Promise<FeedbackCaptureView> {
+  const { screenshotId, screenshotImageId, screenshotCheck } = splitContext(context);
+  const image =
+    screenshotId && screenshotImageId != null
+      ? await dbWrite
+          .selectFrom('Image')
+          .select([
+            'userId',
+            'ingestion',
+            'nsfwLevel',
+            'needsReview',
+            'blockedFor',
+            'poi',
+            'minor',
+            'tosViolation',
+          ])
+          .where('id', '=', screenshotImageId)
+          .executeTakeFirst()
+      : undefined;
+  return feedbackCaptureView({
+    screenshotId,
+    screenshotImageId,
+    screenshotCheck,
+    image: image ?? null,
+  });
+}
+
+/**
  * 🔴 Takes the client rather than closing over `dbRead`. This decides WHICH REFUSAL the operator
  * reads, so it has to see the same snapshot as the write that just failed: on the replica a row
  * deleted a moment ago is still present, and the answer flips from "that report is gone" to
  * "someone else already triaged it" — the exact confusion the split exists to remove. Callers pass
  * the primary, or the open transaction.
  *
- * ⚠️ NOT COVERED BY A TEST. The PGlite tier binds `dbRead` and `dbWrite` to one client, so a change
- * passing the replica here is invisible to it. Verified by reading the call sites only.
+ * ⚠️ NOT COVERED BY A TEST. The PGlite suites that reach this bind `dbRead` and `dbWrite` to one
+ * client, so a change passing the replica here is invisible to them. Verified by reading the call sites only.
  */
 async function feedbackExists(
   db: Pick<typeof dbWrite, 'selectFrom'>,
@@ -828,6 +1144,8 @@ async function linkInTransaction(
       status: 'actioned',
       handledById: input.moderatorId,
       handledAt: new Date(),
+      // A move forward removes the HQ sync hold, as the triage writes do (see `withSyncHold`).
+      context: withSyncHold(sql`${sql.ref('context')}`, { set: false }),
     })
     .where('id', '=', input.id)
     .where('bugId', 'is', null)

@@ -1,3 +1,4 @@
+import { aiToolkitOptionSchema } from '@civitai/shared/training-options';
 import type { SessionUser } from '~/types/session';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -9,6 +10,7 @@ import {
   trainingDetailsParamsUnion,
 } from '~/server/schema/model-version.schema';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
+import { aiToolkitLrSchedulerTypes, aiToolkitOptimizerTypes } from '~/utils/training';
 
 const imageTrainingBaseSchema = z.object({
   model: z.string(),
@@ -22,6 +24,7 @@ const aiToolkitMaxEpochs = 50;
 const prodigyOptimizers = ['prodigy', 'prodigy8bit'];
 const maxLrForNonProdigy = 0.1;
 const aiToolkitBaseParams = z.object({
+  ...aiToolkitOptionSchema.shape,
   engine: z.literal(OrchEngineTypes.AiToolkit),
   // Steps-based pricing: `steps` is the primary length knob; `epochs` is the saved
   // checkpoint count. Both optional — `epochs`-only keeps legacy flat pricing.
@@ -35,19 +38,8 @@ const aiToolkitBaseParams = z.object({
   lr: z.number(),
   textEncoderLr: z.number().nullable(),
   trainTextEncoder: z.boolean(),
-  lrScheduler: z.enum(['constant', 'constant_with_warmup', 'cosine', 'linear', 'step']),
-  optimizerType: z.enum([
-    'adamw',
-    'adamw8bit',
-    'adam8bit',
-    'lion',
-    'lion8bit',
-    'adafactor',
-    'adagrad',
-    'prodigy',
-    'prodigy8bit',
-    'automagic',
-  ]),
+  lrScheduler: z.enum(aiToolkitLrSchedulerTypes),
+  optimizerType: z.enum(aiToolkitOptimizerTypes),
   networkDim: z.number().nullable(),
   networkAlpha: z.number().nullable(),
   noiseOffset: z.number().nullable(),
@@ -58,8 +50,12 @@ const aiToolkitBaseParams = z.object({
   numRepeats: z.number().optional(),
 });
 
-// Use discriminated union to enforce modelVariant requirements per ecosystem
-const aiToolkitTrainingParams = z
+// Use discriminated union to enforce modelVariant requirements per ecosystem.
+//
+// Exported (as `aiToolkitTrainingParamsSchema`) for the App Blocks `kind:'training'`
+// wire body, which validates an app-supplied param set against THIS schema rather
+// than a second copy that could drift from what the training form accepts.
+export const aiToolkitTrainingParamsSchema = z
   .discriminatedUnion('ecosystem', [
     // SD1, SDXL, Chroma, Qwen, and ZImageTurbo don't need modelVariant
     aiToolkitBaseParams.extend({
@@ -143,6 +139,26 @@ const aiToolkitTrainingParams = z
       ecosystem: z.literal('flux2klein'),
       modelVariant: z.enum(['4b', '9b']),
     }),
+    aiToolkitBaseParams.extend({
+      ecosystem: z.literal('qwen21'),
+      modelVariant: z.undefined().optional(),
+      batchSize: z.literal(1).optional(),
+    }),
+    aiToolkitBaseParams.extend({
+      ecosystem: z.literal('ming'),
+      modelVariant: z.undefined().optional(),
+      batchSize: z.literal(1).optional(),
+    }),
+    aiToolkitBaseParams.extend({
+      ecosystem: z.literal('minimaxh3image'),
+      modelVariant: z.undefined().optional(),
+      batchSize: z.literal(1).optional(),
+    }),
+    aiToolkitBaseParams.extend({
+      ecosystem: z.literal('yue2'),
+      modelVariant: z.undefined().optional(),
+      batchSize: z.literal(1).optional(),
+    }),
     // ACE-Step audio
     aiToolkitBaseParams.extend({
       ecosystem: z.literal('ace_step_15'),
@@ -164,7 +180,7 @@ const aiToolkitTrainingParams = z
     }
   );
 
-export type AiToolkitTrainingParams = z.infer<typeof aiToolkitTrainingParams>;
+export type AiToolkitTrainingParams = z.infer<typeof aiToolkitTrainingParamsSchema>;
 
 const whatIfTrainingDetailsParams = trainingDetailsParams.pick({
   resolution: true,
@@ -197,6 +213,7 @@ const whatIfKohyaParams = z.object({
 });
 
 const whatIfAiToolkitParams = z.object({
+  ...aiToolkitOptionSchema.shape,
   model: z.string(),
   priority: z.enum(OrchPriorityTypes),
   engine: z.literal(OrchEngineTypes.AiToolkit),
@@ -213,20 +230,8 @@ const whatIfAiToolkitParams = z.object({
   lr: z.number(),
   textEncoderLr: z.number().nullable(),
   trainTextEncoder: z.boolean(),
-  lrScheduler: z.enum(['constant', 'constant_with_warmup', 'cosine', 'linear', 'step']),
-  optimizerType: z.enum([
-    'adam',
-    'adamw',
-    'adamw8bit',
-    'adam8bit',
-    'lion',
-    'lion8bit',
-    'adafactor',
-    'adagrad',
-    'prodigy',
-    'prodigy8bit',
-    'automagic',
-  ]),
+  lrScheduler: z.enum(aiToolkitLrSchedulerTypes),
+  optimizerType: z.enum(aiToolkitOptimizerTypes),
   networkDim: z.number().nullable(),
   networkAlpha: z.number().nullable(),
   noiseOffset: z.number().nullable(),
@@ -240,6 +245,7 @@ const whatIfAiToolkitParams = z.object({
   // fees attach to; without them the whatif estimate omits the fee that the
   // real submission incurs. Optional so pre-update clients still validate.
   samplePrompts: z.array(z.string()).optional(),
+  samplesOverrides: z.array(audioSampleOverrideSchema).optional(),
 });
 
 export const imageTrainingRouterWhatIfSchema = z

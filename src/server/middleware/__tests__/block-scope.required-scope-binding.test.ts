@@ -207,7 +207,10 @@ describe('#5063 COUNTER-TESTS — every check that must still fire', () => {
 
     expect(res.statusCode).toBe(403);
     // Name the scope: a bare 403 would pass while some other gate fired.
-    expect(res.body).toEqual({ error: `${SHARED_WRITE} requires authenticated subject` });
+    expect(res.body).toEqual({
+      error: `${SHARED_WRITE} requires authenticated subject`,
+      code: 'context_binding',
+    });
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -219,7 +222,15 @@ describe('#5063 COUNTER-TESTS — every check that must still fire', () => {
     await wrapped(makeReq(token) as never, res as never);
 
     expect(res.statusCode).toBe(403);
-    expect(res.body).toEqual({ error: `missing required scope: ${USER_READ}` });
+    // `code` is new and additive. Kept as a whole-object `toEqual`: the 403 body is an
+    // app-facing contract, so adding a field should require editing a test rather than
+    // sliding past a `toMatchObject`. `insufficient_scope` (RFC 6750's spelling) means the
+    // token never carried the scope — distinct from `consent_revoked`, which means the viewer
+    // withdrew it.
+    expect(res.body).toEqual({
+      error: `missing required scope: ${USER_READ}`,
+      code: 'insufficient_scope',
+    });
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -236,7 +247,10 @@ describe('#5063 COUNTER-TESTS — every check that must still fire', () => {
     const badRes = makeRes();
     await bad.wrapped(makeReq(token, { id: String(OTHER_MODEL_ID) }) as never, badRes as never);
     expect(badRes.statusCode).toBe(403);
-    expect(badRes.body).toEqual({ error: 'models:read:self bound to different modelId' });
+    expect(badRes.body).toEqual({
+      error: 'models:read:self bound to different modelId',
+      code: 'context_binding',
+    });
     expect(bad.handler).not.toHaveBeenCalled();
 
     const good = route(MODELS_READ);
@@ -340,4 +354,57 @@ describe('#5063 STRUCTURAL — what the narrowing shifted onto a static gate', (
   // it stops the next person looking. Deleted rather than patched: the safety
   // above is structural, and a correct version of the walk would be a
   // meaningfully larger piece of machinery than the seam warrants.
+});
+
+describe('a recipe-runner token is refused on block REST routes', () => {
+  async function signRunner(extra: Record<string, unknown>): Promise<string> {
+    const { decodeProtectedHeader, importPKCS8, SignJWT } = await import('jose');
+    const { env } = await import('~/env/server');
+    const kid = decodeProtectedHeader(await mintToken({ userId: 42, scopes: [BUZZ_READ] })).kid;
+    const now = Math.floor(Date.now() / 1000);
+    return new SignJWT({
+      blockId: 'blk_5063',
+      appId: 'app_5063',
+      appBlockId: 'apb_5063',
+      blockInstanceId: 'bki_5063',
+      scopes: [BUZZ_READ],
+      ctx: {},
+      maxBrowsingLevel: 3,
+      ...extra,
+    })
+      .setProtectedHeader({ alg: 'RS256', typ: 'JWT', kid: kid as string })
+      .setIssuer('civitai')
+      .setAudience('civitai-app-block')
+      .setSubject('user:42')
+      .setJti('jti-runner-rest')
+      .setIssuedAt(now)
+      .setExpirationTime(now + 180)
+      .sign(await importPKCS8(env.BLOCK_TOKEN_PRIVATE_KEY as string, 'RS256'));
+  }
+
+  it('answers 401 and never runs the handler', async () => {
+    const { handler, wrapped } = route(BUZZ_READ);
+    const res = makeRes();
+    await wrapped(
+      makeReq(
+        await signRunner({
+          mintOrigin: 'runner',
+          runId: 'run_x',
+          authorizationId: 'rra_x',
+          runKey: 'run_x',
+        })
+      ) as never,
+      res as never
+    );
+    expect(res.statusCode).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('CONTROL: the same token without the marker reaches the handler', async () => {
+    const { handler, wrapped } = route(BUZZ_READ);
+    const res = makeRes();
+    await wrapped(makeReq(await signRunner({})) as never, res as never);
+    expect(res.statusCode).toBe(200);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
 });

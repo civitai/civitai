@@ -22,6 +22,7 @@ const {
   mockInstallOnModel,
   mockUpdateSettings,
   mockToggleEnabled,
+  mockUninstallFromModel,
   mockIsAppBlocksEnabled,
   mockGetUserBuzzAccounts,
 } = vi.hoisted(() => ({
@@ -32,6 +33,7 @@ const {
   mockInstallOnModel: vi.fn(),
   mockUpdateSettings: vi.fn(async () => undefined),
   mockToggleEnabled: vi.fn(async () => undefined),
+  mockUninstallFromModel: vi.fn(async () => undefined),
   mockIsAppBlocksEnabled: vi.fn(async () => true),
   mockGetUserBuzzAccounts: vi.fn(async () => ({ yellow: 0, blue: 0, green: 0 })),
 }));
@@ -42,7 +44,7 @@ vi.mock('~/server/services/block-registry.service', () => ({
     installOnModel: mockInstallOnModel,
     updateSettings: mockUpdateSettings,
     toggleEnabled: mockToggleEnabled,
-    uninstallFromModel: vi.fn(),
+    uninstallFromModel: mockUninstallFromModel,
     listUserSubscriptions: mockListUserSubscriptions,
     listAvailable: mockListAvailable,
     upsertSubscription: mockUpsertSubscription,
@@ -216,19 +218,18 @@ describe('blocks.listAvailable (public)', () => {
     );
   });
 
-  it('passes launchOnly=true to the service for a NON-MOD caller (public sees page apps only)', async () => {
-    mockListAvailable.mockResolvedValue({ items: [], nextCursor: undefined });
-    // Force the flag ON for a non-mod (models the post-launch segment-widen) so
-    // the call reaches the service and we can assert the launchOnly arg.
+  it('🔴 returns empty for a NON-MOD caller even with the flag ON (post-#263 widen)', async () => {
+    // The service applies no per-listing visibility, so the procedure is moderator-only
+    // regardless of `app-blocks-enabled`; a widened flag must not reach the service.
+    mockListAvailable.mockResolvedValue({
+      items: [{ id: 'ab_testers' }, { id: 'ab_private' }],
+      nextCursor: undefined,
+    });
     mockIsAppBlocksEnabled.mockImplementation(async () => true);
     const caller = blocksRouter.createCaller(authedCtx(42, false) as never);
-    await caller.listAvailable({ limit: 20 });
-    expect(mockListAvailable).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 20 }),
-      true,
-      // 3rd arg = redCapable (no host → false).
-      false
-    );
+    const out = await caller.listAvailable({ limit: 20 });
+    expect(out).toEqual({ items: [], nextCursor: undefined });
+    expect(mockListAvailable).not.toHaveBeenCalled();
   });
 
   it('returns empty for a non-mod caller (Phase 2 internal-only gate)', async () => {
@@ -499,6 +500,23 @@ describe('Layer 1 — install procs widened to protectedProcedure (owner-scoped,
       );
     });
 
+    // `{"s":"…"}` is 8 bytes of framing; each 日 is 3 UTF-8 bytes.
+    it('caps install settings at 4096 UTF-8 bytes', async () => {
+      mockDbWriteModelFindUnique.mockResolvedValue({ userId: OWNER_ID });
+      mockInstallOnModel.mockResolvedValue({ id: 'install_1' });
+      const caller = blocksRouter.createCaller(authedCtx(OWNER_ID, true) as never);
+      const settings = (extra: string) => ({ s: '日'.repeat(1_362) + extra });
+      await caller.installOnModel({ ...input, settings: settings('ab') });
+      expect(mockInstallOnModel).toHaveBeenCalledTimes(1);
+      await expect(
+        caller.installOnModel({ ...input, settings: settings('abc') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('settings exceeds 4KB'),
+      });
+      expect(mockInstallOnModel).toHaveBeenCalledTimes(1);
+    });
+
     it('(b) non-mod NON-owner + flag ON → UNAUTHORIZED, never installs', async () => {
       mockDbWriteModelFindUnique.mockResolvedValue({ userId: OWNER_ID });
       const caller = blocksRouter.createCaller(authedCtx(OTHER_ID, false) as never);
@@ -630,22 +648,16 @@ describe('Layer 1 — install procs widened to protectedProcedure (owner-scoped,
     });
 
     /**
-     * 🔴 CHARACTERISATION TEST — pins what the gate ACTUALLY does, which is not
-     * what its comment used to claim. `assertLaunchAppForCaller` reduces to
-     * `if (declaresPage) return`, because `app.page` is in `LAUNCH_SLOT_IDS` and
-     * so `isLaunchSlot(PAGE_SLOT_ID)` is a constant `true`. Every approved app
-     * in production declares `page.path`, so a non-mod is ADMITTED for all of
-     * them — and `BlockRegistry.upsertSubscription` applies no slot check of its
-     * own, so a `block_user_subscriptions` row is written against an app that is
-     * STATELESS by decision and has no UI for managing one.
-     *
-     * This is currently unreachable in production only because
-     * `enforceAppBlocksFlag` is mod-only. Widening `app-blocks-enabled` past
-     * moderators would make it reachable. The behaviour is deliberately left
-     * ALONE here; this test exists so a later change to it is a visible,
-     * intentional edit rather than a silent one.
+     * CHARACTERISATION TEST — pins what the ROUTER gate does.
+     * `assertLaunchAppForCaller` reduces to `if (declaresPage) return`, because
+     * `app.page` is in `LAUNCH_SLOT_IDS` and so `isLaunchSlot(PAGE_SLOT_ID)` is a
+     * constant `true`. So a non-mod is admitted through to the service for a
+     * page app. The service is mocked here; the refusal that keeps a
+     * `block_user_subscriptions` row from being written against a page-only
+     * (stateless, no install slot) app lives in `BlockRegistry.upsertSubscription`
+     * and is pinned in `block-registry.subscriptions.write.test.ts`.
      */
-    it('(a-page) non-mod + flag ON + PAGE app → ADMITTED and UPSERTS (the latent write hole)', async () => {
+    it('(a-page) non-mod + flag ON + PAGE app → router ADMITS and forwards to the service', async () => {
       mockDbReadAppBlockFindUnique.mockResolvedValue({
         blockId: 'g',
         status: 'approved',
@@ -736,5 +748,146 @@ describe('Layer 1 — install procs widened to protectedProcedure (owner-scoped,
       });
       expect(mockDeleteSubscription).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('install and subscription writes while impersonating', () => {
+  // A non-moderator owner reaches the install's model lookup; a moderator is waved past it.
+  const as = (impersonatedBy?: number, isModerator = false) =>
+    blocksRouter.createCaller({ ...authedCtx(100, isModerator), impersonatedBy } as never);
+
+  it.each([
+    {
+      name: 'installOnModel',
+      call: (c: ReturnType<typeof as>) =>
+        c.installOnModel({ modelId: 7, appBlockId: 'ab_x', slotId: 'model.sidebar_top' }),
+      firstRead: () => mockDbWriteModelFindUnique,
+      isModerator: false,
+    },
+    {
+      name: 'upsertSubscription',
+      call: (c: ReturnType<typeof as>) =>
+        c.upsertSubscription({
+          appBlockId: 'ab_x',
+          scope: 'publisher_all_my_models',
+          targetModelTypes: ['LORA'],
+          targetBaseModels: null,
+          settings: {},
+        }),
+      firstRead: () => mockDbReadAppBlockFindUnique,
+      isModerator: true,
+    },
+  ])(
+    '$name refuses before it reads anything; the own session reads',
+    async ({ call, firstRead, isModerator }) => {
+      await expect(call(as(5, isModerator))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "App permissions can't be changed while impersonating",
+      });
+      expect(firstRead()).not.toHaveBeenCalled();
+      expect(mockInstallOnModel).not.toHaveBeenCalled();
+      expect(mockUpsertSubscription).not.toHaveBeenCalled();
+
+      await call(as(undefined, isModerator)).catch(() => undefined);
+      expect(firstRead()).toHaveBeenCalled();
+    }
+  );
+});
+
+describe('install settings writes while impersonating', () => {
+  const as = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({ ...authedCtx(100), impersonatedBy } as never);
+  const pinnedInstall = { appBlockId: 'ab_x', slotId: 'model.sidebar_top', targetModelIds: [7] };
+  const mockDbReadSubscriptionFindUnique = dbMock.dbRead.blockUserSubscription.findUnique;
+  const mockDbWriteSubscriptionUpdate = dbMock.dbWrite.blockUserSubscription.update;
+  const mockDbWriteQueryRaw = dbMock.dbWrite.$queryRaw;
+
+  beforeEach(() => {
+    mockDbWriteSubscriptionFindUnique.mockReset();
+    mockDbWriteSubscriptionFindUnique.mockResolvedValue(pinnedInstall as never);
+    mockDbReadSubscriptionFindUnique.mockReset();
+    mockDbReadSubscriptionFindUnique.mockResolvedValue({
+      id: 'sub_1',
+      appBlockId: 'ab_x',
+      userId: 100,
+    } as never);
+    mockDbWriteSubscriptionUpdate.mockReset();
+    mockUninstallFromModel.mockReset();
+    mockDbWriteQueryRaw.mockReset();
+    mockDbWriteQueryRaw.mockResolvedValue([] as never);
+  });
+
+  it.each([
+    {
+      name: 'updateSettings',
+      call: (c: ReturnType<typeof as>) =>
+        c.updateSettings({ blockInstanceId: 'bi_1', settings: { theme: 'dark' } }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockUpdateSettings,
+    },
+    {
+      name: 'toggleEnabled',
+      call: (c: ReturnType<typeof as>) =>
+        c.toggleEnabled({ blockInstanceId: 'bi_1', enabled: true }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockToggleEnabled,
+    },
+    {
+      name: 'setSubscriptionPinnedVersion',
+      call: (c: ReturnType<typeof as>) =>
+        c.setSubscriptionPinnedVersion({ subscriptionId: 'sub_1', version: null }),
+      firstRead: () => mockDbReadSubscriptionFindUnique,
+      write: () => mockDbWriteSubscriptionUpdate,
+    },
+    {
+      name: 'uninstallFromModel',
+      call: (c: ReturnType<typeof as>) => c.uninstallFromModel({ blockInstanceId: 'bi_1' }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockUninstallFromModel,
+    },
+    {
+      name: 'deleteSubscription',
+      call: (c: ReturnType<typeof as>) => c.deleteSubscription({ subscriptionId: 'sub_1' }),
+      firstRead: () => mockDeleteSubscription,
+      write: () => mockDeleteSubscription,
+    },
+    {
+      name: 'revokeStorageImport',
+      call: (c: ReturnType<typeof as>) =>
+        c.revokeStorageImport({ appBlockId: 'ab_x', sourceAppBlockId: 'ab_src' }),
+      firstRead: () => mockDbWriteQueryRaw,
+      write: () => mockDbWriteQueryRaw,
+    },
+  ])(
+    '$name refuses before it reads anything; the own session writes',
+    async ({ call, firstRead, write }) => {
+      await expect(call(as(5))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "App settings can't be changed while impersonating",
+      });
+      expect(firstRead()).not.toHaveBeenCalled();
+      expect(write()).not.toHaveBeenCalled();
+
+      await call(as(undefined));
+      expect(write()).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  // The cases above use a moderator caller, who skips the owner check; this pins a plain owner.
+  it('a plain owner is refused while impersonated and updates their own install otherwise', async () => {
+    mockDbWriteModelFindUnique.mockReset();
+    mockDbWriteModelFindUnique.mockResolvedValue({ userId: 100 } as never);
+    const owner = (impersonatedBy?: number) =>
+      blocksRouter.createCaller({ ...authedCtx(100, false), impersonatedBy } as never);
+    const update = (c: ReturnType<typeof owner>) =>
+      c.updateSettings({ blockInstanceId: 'bi_1', settings: { theme: 'dark' } });
+
+    await expect(update(owner(5))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockDbWriteModelFindUnique).not.toHaveBeenCalled();
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+
+    await expect(update(owner())).resolves.toEqual({ ok: true });
+    expect(mockDbWriteModelFindUnique).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
   });
 });

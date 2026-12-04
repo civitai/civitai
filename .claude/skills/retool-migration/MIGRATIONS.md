@@ -13,10 +13,10 @@ left worth porting) · `dropped` (agreed not to port)
 | User Lookup v2 | `868kn6x1b` | 170 | 433 | `/retool/user-lookup` | **partial** — everything unblocked is built (unverified in a browser); what is left is blocked, not pending: see below |
 | Moderation Status | `868kn5zg1` | 77 | 197 | `/retool/image-help` (group A) | **in progress** — [audit rewritten](../../../docs/moderator-app/retool-exports/moderation-status-audit.md) 2026-08-10 and now trustworthy; the three help-request producers are built. A fidelity review (2026-08-10) walked all 77: **8 present, 4 partial/divergent, 4 correctly omitted, 61 absent**. 6 of 77 are built. The old audit's two load-bearing claims are both false: group E is **not** cron (there is not one `Timer` in the export — all 35 are button-triggered), and the export **does** carry layout and option sets, so "three of four tabs unported" was invisible. Two rank-1 count bugs found and fixed. **Group A is now complete** — `GetMinors`/`GetPoI`/`GetReported` → `Store*` are built as a `file` action, so the queue no longer dies at cutover. Remaining work is in the audit's build order. |
 | Bulk Image Manager | `868kn76au` | 40 | 60 | `/retool/bulk-image-manager` | **ported, not verified** — 40/40 classified ([audit](../../../docs/moderator-app/retool-exports/bulk-image-manager-audit.md)). Reviewed by all three agents; findings fixed. **Not run against a live page, and needs granting on `/admin`.** Deliberate divergences: batches cap at 200 with a truncation warning (Retool's `UserQuery` was uncapped, `UserQuery5000` capped at 5000), and POI/minor flags can be CLEARED as well as set — Retool hardcoded `value=true`, so **the clear path has no Retool behaviour to compare against and is the first thing to exercise**. A fourth, **export-vs-build fidelity** review then found four real gaps the three code reviews structurally could not: `UserQuery5000` (the already-removed view) absorbed into a row about `resolveUserId`; the pasted-id-list entry point classified by endpoint rather than entry; prompt/POI/minor fetched but never rendered; `nukeUser` mis-mapped to the broader `remove-all-content`. All fixed or recorded as open gaps in the audit. Re-extracted 2026-08-10; raw export committed under retool-exports/raw/. |
-| User Reports | `868kn78hc` | 34 | 57 | `/retool/user-reports` | **ported, not verified** — 34/34 classified ([audit](../../../docs/moderator-app/retool-exports/user-reports-audit.md)): 4 ported, 14 already shipped elsewhere, 16 Retool glue. Reviewed by all three agents; findings fixed. **Not run against a live page, and needs granting on `/admin`.** Re-extracted 2026-08-10 with the current extractor (layout + widget options); the raw export is committed at docs/moderator-app/retool-exports/raw/. |
+| User Reports | `868kn78hc` | 34 | 57 | `/reports/user`, one account at `/reports/user/<id>/<tab>` (was `/retool/user-reports?user=&tab=`, moved 2026-10-14; the old path redirects to the new one) | **ported, not verified** — 34/34 classified ([audit](../../../docs/moderator-app/retool-exports/user-reports-audit.md)): 4 ported, 14 already shipped elsewhere, 16 Retool glue. Reviewed by all three agents; findings fixed. **Not run against a live page, and needs granting on `/admin`.** Re-extracted 2026-08-10 with the current extractor (layout + widget options); the raw export is committed at docs/moderator-app/retool-exports/raw/. |
 | Chat Audit | `868kn7m9r` | 20 | 50 | `/retool/chat-audit` | **built** — all 20 queries ported and reviewed, unverified in a browser, Retool still live |
 | Front Page Audit | `868kn82bf` | 16 | 19 | `/retool/front-page-audit` | **ported, not verified** — 16/16 classified ([audit](../../../docs/moderator-app/retool-exports/front-page-audit-audit.md)): 7 port, 4 already shipped, 2 superseded, 3 plumbing. A proactive sweep (pick a rating + ordering + media, re-rate what is wrong), distinct from `/images/ratings` which is reactive. Re-rating reuses `updateImageNsfwLevel`. **Which of its three Retool writes exist is recorded in one place — [Front Page Audit: port state](../../../docs/moderator-app/retool-exports/parity-findings.md#front-page-audit-port-state-canonical). Do not restate it here; this row said something false twice on 2026-08-20 by doing exactly that.** Two schema findings: Retool selects `i."aiNsfwLevel"`, which exists in production but not in `schema.full.prisma`, and `ImageRank` is an unmodelled view — both read through raw `sql`. Retool's `ByReactions` filtered on the deprecated `i.nsfw` enum while its newest views used the `nsfwLevel` bitmask; the port uses the bitmask for both so the orderings agree. |
-| Image Lookup | `868kn7q2v` | 10 | 21 | `/retool/image-lookup` | **built** — all 10 queries ported, unverified in a browser, Retool still live |
+| Image Lookup | `868kn7q2v` | 10 | 21 | `/retool/image-lookup` | **built** — all 10 queries ported, plus three panels Retool never had (see Image Lookup below); Retool still live |
 | Article Lookup | `868kn7t8d` | 3 | 9 | `/retool/article-lookup` | **ported, not verified** — 3/3 queries classified ([audit](../../../docs/moderator-app/retool-exports/article-lookup-audit.md)): 2 ported, 1 plumbing (`query1` is an `information_schema` scratch query with a literal `'your_table'` placeholder). Reviewed; findings fixed. **Not run against a live page, and needs granting on `/admin`.** Re-extracted 2026-08-10; the raw export is committed under retool-exports/raw/. |
 | Bulk Ban | `868kn87qj` | 15 | 12 | `/retool/bulk-ban` | **ported, not verified** — 15/15 classified ([audit](../../../docs/moderator-app/retool-exports/bulk-ban-audit.md)): 9 port, 2 already shipped, 3 ad-hoc scratch, 1 whose input query is absent from the export (`deleteComments`, which wrote Prod directly) — **covered 2026-08-24** by the ban's opt-in `removeComments`: it flags `tosViolation` on `Comment` and `CommentV2` through `/api/mod/ban-user`, never a delete. The ninth app, missed because the tracker listed 9 of the parent ticket's 13 subtasks. Ban loop keeps Retool's 5-consecutive-failure abort, plus a confirmation checkpoint every 25 bans (the endpoint answers 200 before doing the work, so a wedged one otherwise reports every account banned); the ban-evasion half (registration IPs, email-domain histogram, accounts-per-IP) is ported as shapes with inputs rather than Retool's hardcoded case data. Gated on `isSenior`. **Fidelity review 2026-08-10** found three defects and two absent capabilities, all now fixed: the ban confirmation promised a content purge that only happened for `SexualMinor` (`removeMedia` was never passed — checkbox added); `parseIdList` truncated silently at 1001 so a 2,000-id list reported 1,001 banned (`parseIdListStrict` refuses instead); the reason picker preselected `Other`; **`query15` domain expansion** and **`GetUsers` tip-farm finder** were both absent and are now built. Its audit was wrong in three rows — `query15` is not covered by the domain histogram (that one is scoped to ids already pasted, so it counts a ring but cannot grow one), `GetUsers` is a workflow not plumbing, and `query13` was filed unported when it is covered. The `textArea2` copy-out is now a details block. **15/15 accounted for; nothing left unported.** One deliberate divergence: the 5-failure abort counts **ids** where Retool counted **attempts**, so a single permanently-failing id no longer halts the run. |
 | Workflows (2) | `868kn80u9` | 2 SQL | — | alerting, not a page | **done — deliberately not ported.** Decision and evidence: [`retool-workflows-decision.md`](../../../docs/moderator-app/retool-workflows-decision.md). Both are alerting wrappers, and the Retool implementation is inert four ways over: `crontab` is `null`, `isEnabled` is `false`, the only trigger is a webhook, and the **Discord block is orphaned** — it has no inbound edge of either kind, so only the PagerDuty leg was ever reachable. They also name `daily-challenge-pick-winners`, a job that no longer exists here (it is `challenge-completion`), and carry a stale *"If the leaderboard isn't populated"* comment showing they were cloned from a leaderboard alert. The **condition** was worth keeping: `createJob` reports *thrown* failures to Axiom + `jobErrorsCounter`, but the challenge pipeline fails by silent no-op (three unlogged early returns in `createUpcomingChallenge`, `result.failed` swallowed in `challenge-auto-queue`, both no-op when `CHALLENGE_PLATFORM_ENABLED` is off) — so nothing alerted on it. Reimplemented as `src/server/jobs/challenge-health-check.ts` (`0 */6 * * *`), both predicates in one query, alerting to Axiom + the existing `DISCORD_WEBHOOK_MOD_ALERTS` webhook. **No PagerDuty** — the repo has no integration and adding one is an infra decision. Raw exports committed under retool-exports/raw/, **sanitized before their only commit** — re-verified 2026-08-11: the Discord webhook, the PagerDuty routing key, the `run-jobs` token and the job-scheduler host are all placeholders in every version in history, so **nothing here needs rotating**. Re-sanitize the same four if the exports are ever refreshed. |
@@ -57,7 +57,9 @@ Every other app is either fully ported or blocked. These two are genuinely unbui
       Contents are not enumerated by the layout section, so **it cannot be scoped from the committed
       inventory** — needs the raw export or a screenshot first. Blocked on information, not on effort.
 - [ ] **Model-side surfaces** — `ModelReview`, `TrainingCount`, `UnpublishingReasons` (Moderation Status).
-      There is no models route in the spoke at all, so this is a new page, not an addition to one.
+      All three are dashboard COUNTS, so they want a queue surface, not a lookup. The spoke now has a
+      `Models` nav group (`/models/minor-hash-matches`) and a `/retool/model-lookup` page for one model
+      at a time — neither is where a count belongs, so this is still a new page.
       `/moderator/models` is also an open item on the *main-app* migration checklist — **check whether
       these belong on that page before building a Retool-namespace one.**
 
@@ -118,8 +120,8 @@ export-vs-build pass. Two findings worth knowing here because they change other 
   fixed. Copying Retool (any message author) would have been worse: it always includes the reporter, so
   every harassment report would also mark the victim. The answer is the participant who is **not** a
   reporter, in a two-party chat — `chatReportSubject` in `report-entities.ts`, used by both the count and
-  the rows. 99.0% of human-filed reports resolve to exactly one account; group chats match nobody. The
-  old version also counted `Automated` reports the rows list hides, over-counting 11,056 accounts.
+  the rows. Nearly every human-filed report resolves to exactly one account; group chats match nobody.
+  The old version also counted `Automated` reports the rows list hides, over-counting many accounts.
 
 - [x] ~~Front Page Audit has no section~~ — covered by the 2026-08-20 pass.
 - [x] ~~**`UserRestriction` is read nowhere** (User Lookup)~~ — **fixed in `e40e93106e`**, before this
@@ -243,7 +245,7 @@ A queue/stat board rather than a lookup tool.
 
 **Confirmed genuinely covered** (predicate-by-predicate): `UrgentReports`, `ActionReport`,
 `ErrorRatingQueue`, `ArticleReview`, `ReviewGrouped` (its seven buckets are split across
-`getImageReviewCounts` + `appeals` + `reported`, and all three arms match).
+`getImageReviewCounts` + `appeals` + `reported`, and all three arms matched until 2026-10-15. The `reported` arm was then dropped: its badge is now `report:image`, which counts Pending non-Automated reports rather than distinct images with a Pending report, so that one bucket no longer matches Retool's).
 
 **Confirmed dead in Retool too**, so not gaps: `HolidayPostsBulbs`, `LookUpTags`, `RatingTaggers`,
 `TaggerRatio`, `MuteStats` — no widget binds them. Note this corrects the row above: `RRatingStats`
@@ -259,14 +261,17 @@ A queue/stat board rather than a lookup tool.
 - [x] **Queue-lag indicators + the `Mods_TaskTimers` protocol** — built on the dashboard, with the acknowledge ("Mark swept") write so the mark actually advances.
 - [x] **Who is working a queue** — `RecentReports`/`RecentRating`/`RecentTagger` gave each dashboard row
       "last touched by `<mod>`, N minutes ago", coloured against a per-type threshold table that exists in
-      no query. The board here is count-only.
+      no query. The dashboard now shows it: *Recently worked*, *Working now* and per-queue last-actioned
+      ages.
 - [x] **The `Graphs` tab** — built as `/retool/queue-stats`, its own route because Retool put it behind a "Load Graphs" button. Inline SVG rather than a charting dependency. `RRatingStats` is bounded to 30 days (Retool was unbounded over ModActivity) and the window is stated on the page.
 - [ ] **The `Who is who?` tab** — contents not enumerated by the layout; needs the raw export or a
       screenshot before it can be scoped.
 - [ ] **Model-side surfaces with no page at all** — `ModelReview`, `TrainingCount`,
-      `UnpublishingReasons`. There is no models route in the app.
+      `UnpublishingReasons`. Counts, so neither the `Models` nav group's queue nor
+      `/retool/model-lookup` (one model at a time) is where they go. See section A.
 - [x] **`ActionAllPostReports`** — sweeps pending post-reports where every image is already blocked.
-      `/reports/[slug]` actions one at a time; the batch *selector* is what is missing, not the verb.
+      Built as `actionResolvedPosts`, on `/reports/post`'s queue column (it sat on the `/reports/[slug]`
+      post table until that queue moved, 2026-10-15).
 - [x] **`GetSplitQueue`/`SplitCurrent`/`SplitCatchup`** — built on `/retool/queue-stats`; both tables written in one transaction, and button69`s tooltip rule is on the page. This also recovers the FrontPageTimers column list the Front Page Audit slice recorded as unknown. Original note: forks the front-page sweep into current and
       catch-up streams when it falls behind. Tooltip: "Only do this if it's 4 or more hours behind".
 - [x] **`BlockedImagesTask`** (images blocked for an *unusual* `blockedFor`) and **`CivitModelsData`**
@@ -374,10 +379,13 @@ landed, and every pass paid the cost of re-reading the same service. Ship a page
       a colour failing renders `—` beside a yellow figure that is still true.
       Not ported: `SubTierStatus` (a site-wide roll-up, not per-user), `CreatorClub`/`CreatorClubBuzz`
       (Stripe-Connect payouts — a different domain from moderation).
-- [x] **Reviews / comments** — `ReviewList`, `ComboComments` as read-only lists in
-      `/api/user-account/[userId]`, with ToS/excluded/nsfw flags and links to the model.
+- [x] **Reviews / comments** — `ComboComments` as a keyset-paged list on its own endpoint,
+      `/api/user-comments/[userId]` (50 a page plus the account total). `ReviewList`
+      moved to its own paged endpoint (2026-10-26), `/api/user-reviews/[userId]`: Written / Received
+      tabs, 50 rows a page, filters (owner, rating, flags, text) applied in the query, with
+      ToS/excluded/nsfw flags and links to the model.
       **Bulk delete and ToS actions are built** (2026-08-20; `bulkCommentAction`) — the "side effects
-      the spoke does not own" premise was wrong, see §D.
+      the spoke does not own" premise was wrong, see §D. Bulk review actions batch at 500 ids.
 - [x] **Cosmetics** — owned cosmetics with type and equipped state. `RemoveCosmetics` not ported for
       the same reason (destructive; the main app also refreshes entity caches and search indexes).
 - [x] **Support context** — `GetFreshdesk`. Contact lookup by email in `freshdesk.service.ts`, shown in
@@ -559,6 +567,10 @@ app as lowest-risk with no verification item.
       path that renders the log alone. Gated on the log actually having events: an id is just digits,
       and a transposed one would otherwise be reported as a confirmed ToS removal. Reaction clustering
       is skipped there — no `createdAt` means no bound.
+- [x] **Beyond the export** — a "Why it's in review" note (`reviewReasonText`, plus the stored
+      `ruleReason` for `modRule`), flagged prompt terms beside the stored prompt
+      (`reviewHighlightCategories`, shared with the image queues), and flagged remix attempts: rows of
+      `default.prohibitedRequests` naming the image as `remixOfId`, bounded below by its `createdAt`.
 
 Not ported: `Reactions` listed every row (capped at 100 with the cap disclosed).
 
@@ -573,7 +585,9 @@ on /admin — keep that deliberate.
       **Every branch orders before it limits.** `SELECT DISTINCT chatId ... LIMIT 50` with no ORDER BY
       is satisfied by a sort/unique, so it returned the 50 LOWEST ids — the OLDEST chats — which the
       summary step then re-sorted by recency, so the list READ as newest-first. `discord.gg` matches
-      4,620 chats.
+      4,620 chats. Now paged rather than capped: 25 chats a page (`spage`), ordered by each chat's
+      newest matching message, with each chat's match count; message-text search has no total, since
+      counting would scan again. The search box sits on the Search tab (route `chats`) only.
       **All-digit terms above int4 are usernames, not chat ids.** `Chat.id` is `integer`, so a larger
       value ERRORS the query and 500s the page; 978 users with a 10+ digit numeric username have chat
       messages. `@` forces username mode, and an all-digit term that is also a real username surfaces
@@ -586,8 +600,14 @@ on /admin — keep that deliberate.
       citext[], and the driver returns the raw literal as a STRING that the panel's `.join()` throws on.
       `coalesce` keeps purged accounts visible: 8,589 users with a NULL username hold 34,147 membership
       rows, and dropping them made the list and the member panel disagree about who was in a chat.
-- [x] **Transcript + members** — `FindChatById`, `FindChatMembers`. Newest 300, reversed for reading
-      order, cap disclosed. System rows excluded: 274,106 are `Embed` type whose content is raw JSON,
+- [x] **Transcript + members** — `FindChatById`, `FindChatMembers`. Pages of 300 in reading order,
+      opening on the newest; `msgBefore` / `msgAfter` in the URL (`chat-transcript-cursor.ts`) walk
+      older and newer, so no message is unreachable, and `msgAround` opens the page centred on one
+      message, which is where a search result opens. The open chat (`?chat=`) is the right-hand pane on
+      every tab, with a "Messages X–Y of N" line, and marks the search that found it: the searched
+      account's messages outlined, or the term highlighted. Ordered by `(createdAt, id)`, not `id`: by id the
+      planner walks the primary key backwards (2.2s against ~40ms for the oldest page of a 17k-message
+      chat). System rows excluded: 274,106 are `Embed` type whose content is raw JSON,
       rendered verbatim attributed to "civitai".
 - [x] **Chat reports** — `ChatReport`, served by the SHARED `reports.service.ts` rather than a third
       hand-written join. That also settles a policy split: this page and `/reports` previously

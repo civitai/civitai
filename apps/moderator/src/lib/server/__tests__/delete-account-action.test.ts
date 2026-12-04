@@ -27,7 +27,7 @@ vi.mock('$lib/server/db', async () => {
   // A row, not an empty result: `purgeAllContent` — the control in "the audit row belongs to the
   // endpoint" — stops at its own existence check without one, and would then report "not logged"
   // for the wrong reason.
-  const rows = [{ id: 8675309 }];
+  const rows = [{ id: 990100034 }];
   return { dbRead: capturingDb([], rows), dbWrite: capturingDb([], rows) };
 });
 vi.mock('../mod-activity', () => ({ recordModActivity, recordModActivityBatch }));
@@ -45,7 +45,7 @@ vi.mock('$app/server', () => ({
 
 const { deleteAccount, purgeAllContent } = await import('../user-actions.service');
 
-const TARGET = 8675309;
+const TARGET = 990100034;
 const MAY_HAVE_COMPLETED =
   'Account deletion could not be confirmed. It may already have completed — re-check the account before retrying.';
 
@@ -143,6 +143,17 @@ describe('deleteAccount — what it sends', () => {
   });
 });
 
+describe('deleteAccount — a refusal', () => {
+  it('shows a 403 as the endpoint wrote it', async () => {
+    respond = () => new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 });
+
+    expect(await deleteAccount({ userId: TARGET })).toEqual({
+      ok: false,
+      error: 'Account deletion: Forbidden',
+    });
+  });
+});
+
 describe('deleteAccount — the audit row belongs to the endpoint', () => {
   // 🔴 If you are here because you added `logAction` for consistency with `purgeAllContent`, read
   // the file header. The endpoint already wrote this row against the same moderator.
@@ -159,6 +170,11 @@ describe('deleteAccount — the audit row belongs to the endpoint', () => {
   // The control. `recordModActivity` is mocked and observable, so the assertion above is capable of
   // failing — a neighbouring action that DOES log proves the spy is wired to the real call site.
   it('while its neighbour purgeAllContent still does', async () => {
+    respond = () =>
+      new Response(JSON.stringify({ userId: TARGET }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     await purgeAllContent({ userId: TARGET, moderatorId: 990000007 });
 
     expect(recordModActivity).toHaveBeenCalledWith({

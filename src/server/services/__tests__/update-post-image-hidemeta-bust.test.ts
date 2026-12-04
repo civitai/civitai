@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as HiddenMetaInvalidation from '~/server/services/hidden-meta-invalidation.service';
+import type * as ImageUtils from '~/utils/image-utils';
 
 /**
  * Wiring test for the image-delivery metadata cache bust in `updatePostImage`.
@@ -24,8 +26,16 @@ const IMAGE_ID = 9001;
 const IMAGE_URL = 'abc123/def456.jpeg';
 const USER_ID = 5;
 
-const { mockBustImageDeliveryMetadataCache } = vi.hoisted(() => ({
+const {
+  mockBustImageDeliveryMetadataCache,
+  mockInvalidateHiddenImageMetadata,
+  mockRequeueUnverifiedImages,
+  mockEnqueueImageIngestion,
+} = vi.hoisted(() => ({
   mockBustImageDeliveryMetadataCache: vi.fn(),
+  mockInvalidateHiddenImageMetadata: vi.fn(),
+  mockRequeueUnverifiedImages: vi.fn(),
+  mockEnqueueImageIngestion: vi.fn(),
 }));
 
 // --- infra scaffold (mirrors contest-entry-resource-gate.test.ts) ---------------------
@@ -33,6 +43,10 @@ const { mockBustImageDeliveryMetadataCache } = vi.hoisted(() => ({
 // which supplies redis/sysRedis plus the REAL key tables. The local stub this replaces returned a
 // self-vivifying proxy for every REDIS_*_KEYS lookup, so any key the code composed came back as the
 // same placeholder — nothing here asserts a key, so the swap changes no assertion.
+vi.mock('~/server/events/points/hooks', () => ({
+  onStorySparkLost: vi.fn(),
+  onStorySparkPostsHidden: vi.fn(),
+}));
 vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: vi.fn() }));
 vi.mock('@civitai/db', () => ({
   createLagTracker: vi.fn(() => ({})),
@@ -75,6 +89,8 @@ const { mockPurgeResizeCache } = vi.hoisted(() => ({
 const mockFindUniqueOrThrow = dbMock.dbWrite.image.findUniqueOrThrow;
 const mockImageUpdate = dbMock.dbWrite.image.update;
 
+vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
+
 // The heavy image.service graph — replaced wholesale with the named exports post.service
 // imports. `purgeResizeCache` is spied so we can assert the hide-only path independently.
 vi.mock('~/server/services/image.service', () => ({
@@ -84,9 +100,9 @@ vi.mock('~/server/services/image.service', () => ({
   deleteImagesForModelVersionCache: vi.fn(),
   getImagesForPosts: vi.fn(),
   imagesForModelVersionsCache: { refresh: vi.fn() },
-  enqueueImageIngestion: vi.fn(),
+  enqueueImageIngestion: mockEnqueueImageIngestion,
+  requeueUnverifiedImages: mockRequeueUnverifiedImages,
   invalidateManyImageExistence: vi.fn(),
-  purgeImageGenerationDataCache: vi.fn(),
   purgeResizeCache: mockPurgeResizeCache,
   queueImageSearchIndexUpdate: vi.fn(),
 }));
@@ -94,6 +110,11 @@ vi.mock('~/server/services/image.service', () => ({
 // The unit under scrutiny: spy the bust so we can assert exactly when/whether it fires.
 vi.mock('~/server/services/image-delivery.service', () => ({
   bustImageDeliveryMetadataCache: mockBustImageDeliveryMetadataCache.mockResolvedValue(undefined),
+}));
+
+vi.mock('~/server/services/hidden-meta-invalidation.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof HiddenMetaInvalidation>()),
+  invalidateHiddenImageMetadata: mockInvalidateHiddenImageMetadata,
 }));
 
 // Other sibling services post.service imports — mocked so their graphs aren't evaluated.
@@ -108,7 +129,7 @@ vi.mock('~/server/services/tag.service', () => ({
   findOrCreateTagsByName: vi.fn(),
   getVotableImageTags: vi.fn(),
 }));
-vi.mock('~/server/services/technique.service', () => ({ getTechniqueByName: vi.fn() }));
+vi.mock('~/server/services/technique.service', () => ({ getTechniqueForWorkflow: vi.fn() }));
 vi.mock('~/server/services/tool.service', () => ({
   getToolByAlias: vi.fn(),
   getToolByDomain: vi.fn(),
@@ -122,7 +143,7 @@ vi.mock('~/server/services/blocklist.service', () => ({
 // isValidAIGeneration is called before shouldIngest; keep it deterministic. shouldIngest is
 // forced false via currentImage.blockedFor below, so its value doesn't affect the bust path.
 vi.mock('~/utils/image-utils', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/utils/image-utils')>();
+  const actual = await importOriginal<typeof ImageUtils>();
   return { ...actual, isValidAIGeneration: vi.fn(() => true) };
 });
 
@@ -158,24 +179,21 @@ function updateData() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockBustImageDeliveryMetadataCache.mockResolvedValue(undefined);
+  mockInvalidateHiddenImageMetadata.mockResolvedValue(undefined);
 });
 
 describe('updatePostImage — image-delivery metadata cache bust wiring', () => {
-  it('busts on a false -> true hideMeta flip (privacy-sensitive direction)', async () => {
+  it('routes a false -> true flip through the ordered hidden-meta invalidation', async () => {
     wireCurrentImage(false); // stored hideMeta = false
 
     await updatePostImage({ id: IMAGE_ID, hideMeta: true } as any); // flip to true
 
-    expect(mockBustImageDeliveryMetadataCache).toHaveBeenCalledTimes(1);
-    expect(mockBustImageDeliveryMetadataCache).toHaveBeenCalledWith(KEY_URL);
-
-    // 🔴 SCOPED, and the scope is the whole point. This image stays LIVE — the flip re-keys it, so
-    // only the variants derived BEFORE the flip are stale. Passing the default ('all') here would
-    // also drop the variants the page is serving right now. Nothing else pins this argument, so
-    // without this assertion the caller could silently regress to a full purge of a live image.
-    expect(mockPurgeResizeCache).toHaveBeenCalledWith(
-      expect.objectContaining({ scope: 'hidden-meta-orphans' })
+    expect(mockInvalidateHiddenImageMetadata).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateHiddenImageMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({ id: IMAGE_ID, url: KEY_URL })
     );
+    // The invalidation does its own bust, first; a second, unordered one here would race it.
+    expect(mockBustImageDeliveryMetadataCache).not.toHaveBeenCalled();
   });
 
   it('ALSO busts on a true -> false hideMeta flip (both-direction guarantee)', async () => {
@@ -300,5 +318,98 @@ describe('updatePostImage — Image.meta write semantics', () => {
 
     const meta = updateData().meta as { extra: Record<string, unknown> };
     expect(meta.extra).not.toHaveProperty('sourceImageIds');
+  });
+});
+
+describe('updatePostImage — another scan', () => {
+  const wire = (blockedFor: string | null) => {
+    mockFindUniqueOrThrow.mockResolvedValue({
+      hideMeta: false,
+      ingestion: 'Blocked',
+      blockedFor,
+      metadata: {},
+      nsfwLevel: 1,
+      meta: null,
+    });
+    mockImageUpdate.mockResolvedValue({ id: IMAGE_ID, url: IMAGE_URL, userId: USER_ID });
+  };
+
+  it('case 1', async () => {
+    wire('AiNotVerified');
+    const moved = [{ id: IMAGE_ID, url: IMAGE_URL, type: 'image' }];
+    mockRequeueUnverifiedImages.mockResolvedValue(moved);
+
+    await updatePostImage({ id: IMAGE_ID, meta: { prompt: 'p' } } as any);
+
+    const data = updateData();
+    expect('ingestion' in data && data.ingestion !== undefined).toBe(false);
+    expect('blockedFor' in data && data.blockedFor !== undefined).toBe(false);
+    expect(mockRequeueUnverifiedImages).toHaveBeenCalledWith([IMAGE_ID]);
+    expect(mockEnqueueImageIngestion).toHaveBeenCalledWith(
+      expect.objectContaining({ images: moved })
+    );
+  });
+
+  it('case 2', async () => {
+    wire('AiNotVerified');
+    mockRequeueUnverifiedImages.mockResolvedValue([]);
+
+    await updatePostImage({ id: IMAGE_ID, meta: { prompt: 'p' } } as any);
+
+    expect(mockEnqueueImageIngestion).toHaveBeenCalledWith(expect.objectContaining({ images: [] }));
+  });
+
+  it('case 3', async () => {
+    wire('moderated');
+
+    // A moderator: the owner is refused a meta edit under this block (below).
+    await updatePostImage({ id: IMAGE_ID, meta: { prompt: 'p' } } as any, { asModerator: true });
+
+    expect(mockRequeueUnverifiedImages).not.toHaveBeenCalled();
+    expect(updateData()).toBeDefined();
+  });
+});
+
+// The post editor gives the owner of an image whose block refuses them the media its meta with the
+// media references stripped; a meta save from there would overwrite what moderation reviews.
+describe('updatePostImage — a meta edit on an image under a moderation block', () => {
+  const STORED_META = { prompt: 'p', comfy: '{"nodes":[]}', images: [{ url: 'src-key' }] };
+  const wireBlocked = (blockedFor: string) => {
+    mockFindUniqueOrThrow.mockResolvedValue({
+      hideMeta: false,
+      ingestion: 'Blocked',
+      blockedFor,
+      metadata: {},
+      nsfwLevel: 1,
+      meta: STORED_META,
+    });
+    mockImageUpdate.mockResolvedValue({ id: IMAGE_ID, url: IMAGE_URL, userId: USER_ID });
+  };
+
+  it.each(['tos', 'moderated'])('refuses the owner, writing nothing (%s)', async (blockedFor) => {
+    wireBlocked(blockedFor);
+
+    await expect(
+      updatePostImage({ id: IMAGE_ID, meta: { prompt: 'edited' } } as any)
+    ).rejects.toThrow('under moderation');
+    expect(mockImageUpdate).not.toHaveBeenCalled();
+  });
+
+  it('still takes a hide/show-prompt toggle, which leaves meta alone', async () => {
+    wireBlocked('tos');
+
+    await updatePostImage({ id: IMAGE_ID, hideMeta: true } as any);
+
+    expect(updateData().meta).toBeUndefined();
+  });
+
+  it("takes a moderator's meta edit, whose editor carried the full meta", async () => {
+    wireBlocked('tos');
+
+    await updatePostImage({ id: IMAGE_ID, meta: { prompt: 'edited' } } as any, {
+      asModerator: true,
+    });
+
+    expect(updateData().meta).toMatchObject({ prompt: 'edited' });
   });
 });

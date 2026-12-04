@@ -1,76 +1,6 @@
 import { ComicGenre } from '~/shared/utils/prisma/enums';
 import { formatGenreLabel } from '~/utils/comic-helpers';
-
-export const COMIC_MODEL_SIZES: Record<string, { label: string; width: number; height: number }[]> =
-  {
-    NanoBanana2: [
-      { label: '16:9', width: 2560, height: 1440 },
-      { label: '4:3', width: 2304, height: 1728 },
-      { label: '1:1', width: 2048, height: 2048 },
-      { label: '3:4', width: 1728, height: 2304 },
-      { label: '9:16', width: 1440, height: 2560 },
-    ],
-    NanoBanana: [
-      { label: '16:9', width: 2560, height: 1440 },
-      { label: '4:3', width: 2304, height: 1728 },
-      { label: '1:1', width: 2048, height: 2048 },
-      { label: '3:4', width: 1728, height: 2304 },
-      { label: '9:16', width: 1440, height: 2560 },
-    ],
-    Flux2: [
-      { label: 'Square', width: 1024, height: 1024 },
-      { label: 'Landscape', width: 1216, height: 832 },
-      { label: 'Portrait', width: 832, height: 1216 },
-    ],
-    Seedream: [
-      { label: '16:9', width: 2560, height: 1440 },
-      { label: '4:3', width: 2304, height: 1728 },
-      { label: '1:1', width: 2048, height: 2048 },
-      { label: '3:4', width: 1728, height: 2304 },
-      { label: '9:16', width: 1440, height: 2560 },
-    ],
-    SeedreamLite: [
-      { label: '16:9', width: 2560, height: 1440 },
-      { label: '4:3', width: 2304, height: 1728 },
-      { label: '1:1', width: 2048, height: 2048 },
-      { label: '3:4', width: 1728, height: 2304 },
-      { label: '9:16', width: 1440, height: 2560 },
-    ],
-    OpenAI: [
-      { label: '1:1', width: 1024, height: 1024 },
-      { label: '3:2', width: 1536, height: 1024 },
-      { label: '2:3', width: 1024, height: 1536 },
-    ],
-    OpenAI2: [
-      { label: '1:1', width: 1024, height: 1024 },
-      { label: '3:2', width: 1536, height: 1024 },
-      { label: '2:3', width: 1024, height: 1536 },
-    ],
-    OpenAI25Flare: [
-      { label: '1:1', width: 1024, height: 1024 },
-      { label: '3:2', width: 1536, height: 1024 },
-      { label: '2:3', width: 1024, height: 1536 },
-    ],
-    OpenAI25Sunburst: [
-      { label: '1:1', width: 1024, height: 1024 },
-      { label: '3:2', width: 1536, height: 1024 },
-      { label: '2:3', width: 1024, height: 1536 },
-    ],
-    Qwen: [
-      { label: '16:9', width: 1664, height: 928 },
-      { label: '4:3', width: 1472, height: 1104 },
-      { label: '1:1', width: 1328, height: 1328 },
-      { label: '3:4', width: 1104, height: 1472 },
-      { label: '9:16', width: 928, height: 1664 },
-    ],
-    Grok: [
-      { label: '16:9', width: 1824, height: 1024 },
-      { label: '4:3', width: 1184, height: 888 },
-      { label: '1:1', width: 1024, height: 1024 },
-      { label: '3:4', width: 888, height: 1184 },
-      { label: '9:16', width: 1024, height: 1824 },
-    ],
-  };
+import { showWarningNotification } from '~/utils/notifications';
 
 export const COMIC_MODEL_MAX_IMAGES: Record<string, number> = {
   NanoBanana2: 7,
@@ -78,8 +8,6 @@ export const COMIC_MODEL_MAX_IMAGES: Record<string, number> = {
   Flux2: 4,
   Seedream: 7,
   SeedreamLite: 7,
-  OpenAI: 7,
-  OpenAI2: 7,
   OpenAI25Flare: 7,
   OpenAI25Sunburst: 7,
   Qwen: 3,
@@ -94,8 +22,6 @@ export const COMIC_MODEL_OPTIONS = [
   { value: 'Flux2', label: 'Flux.2' },
   { value: 'Seedream', label: 'Seedream v4.5' },
   { value: 'SeedreamLite', label: 'Seedream 5 Lite' },
-  { value: 'OpenAI', label: 'OpenAI GPT-Image' },
-  { value: 'OpenAI2', label: 'OpenAI GPT-Image 2' },
   { value: 'OpenAI25Flare', label: 'OpenAI GPT-Image 2.5 Flare' },
   { value: 'OpenAI25Sunburst', label: 'OpenAI GPT-Image 2.5 Sunburst' },
   { value: 'Qwen', label: 'Qwen' },
@@ -124,3 +50,9 @@ export type BulkPanelItem = {
   // so the underlying Image carries proper resource attribution.
   meta?: Record<string, unknown>;
 };
+
+/** A generation ran without an @mentioned reference none of whose images could be used. No reason is given. */
+export function notifyIfReferenceImagesSkipped(result: { referenceImagesSkipped?: boolean }) {
+  if (result.referenceImagesSkipped)
+    showWarningNotification({ message: 'Some reference images were not used.' });
+}

@@ -47,6 +47,12 @@ export type CapDefinition = {
   hidden?: boolean;
 };
 export const PEAK_EARNING_WINDOW = 12;
+
+/**
+ * Must be the start of a UTC month: this month's deposits are read from the bank account, so a
+ * mid-month cutover would subtract pre-cutover deposits the snapshot already reflects.
+ */
+export const BANKABLE_CUTOVER = new Date('2026-11-01T00:00:00Z');
 export const MIN_CAP = 100000;
 export const CAP_DEFINITIONS: CapDefinition[] = [
   { tier: 'founder', limit: MIN_CAP, hidden: true },
@@ -56,8 +62,10 @@ export const CAP_DEFINITIONS: CapDefinition[] = [
 ];
 
 export const MIN_BANK_AMOUNT = 10000;
-export const MIN_WITHDRAWAL_AMOUNT = 5000;
-export const MIN_CREATOR_SCORE = 40000;
+export {
+  CREATOR_PROGRAM_MIN_CREATOR_SCORE as MIN_CREATOR_SCORE,
+  CREATOR_PROGRAM_MIN_WITHDRAWAL_AMOUNT as MIN_WITHDRAWAL_AMOUNT,
+} from '@civitai/buzz/creator-program';
 
 type WithdrawalFee = {
   type: 'fixed' | 'percent';
@@ -86,3 +94,6 @@ export const CAPPED_BUZZ_VALUE = (1 / 1000) * 100; // $0.001 per Buzz (*100 to c
 
 // Order matters, the first one is the default color we'll show.
 export const SUPPORTED_BUZZ = buzzBankTypes;
+
+/** ModActivity prefix for a refunded payment on the payer's account history. */
+export const PAYMENT_REFUND_ACTIVITY_PREFIX = 'payment-refund:';

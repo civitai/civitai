@@ -1,4 +1,10 @@
 import { env } from '$env/dynamic/private';
+import { Air } from '@civitai/orchestration-client';
+import { MODERATOR_WORKFLOW_FILTER_MAX } from '@civitai/shared/moderator-paths';
+import { logToAxiom } from './axiom';
+import { mapBounded } from './bounded';
+import { orchestratorBase, orchestratorFetch } from './orchestrator';
+import { parseWorkflowId } from './workflow-id';
 
 /**
  * One account's generation history, read straight from the orchestrator.
@@ -16,21 +22,42 @@ import { env } from '$env/dynamic/private';
 
 /**
  * Which submitter's workflows to read. The orchestrator holds everything an account touched under one
- * id — on-site generations, Comfy Cloud sessions, training runs, prompt-enhancement and scan workflows
- * — and only the tag separates them, so an unfiltered query answers no question at all.
+ * id, and only the tag separates the sources. `comfy` makes Comfy Cloud investigable: it submits under
+ * the user's own id and never appears in the `gen` feed.
  *
- * `comfy` is what makes Comfy Cloud investigable: it submits under the user's own id, so its work never
- * reaches the site and does not appear in the `gen` feed.
+ * `all` sends no tag at all. Work submitted straight to the orchestrator can carry no tags, so every
+ * tagged view misses it — one account ran ~10k such jobs a day while the `gen` view showed two — and
+ * the tag filter is also what made that account's query take a minute (84 ms unfiltered). Each row
+ * says where it came from instead (see `workflowOrigin`).
  */
 export const WORKFLOW_SOURCE_TAGS = {
   onsite: 'gen',
   comfy: 'civitai-comfy-nodes',
 } as const;
 
-export type WorkflowSource = keyof typeof WORKFLOW_SOURCE_TAGS;
+export const WORKFLOW_SOURCES = ['all', 'onsite', 'comfy'] as const;
+export type WorkflowSource = (typeof WORKFLOW_SOURCES)[number];
 
 export const isWorkflowSource = (v: string | null | undefined): v is WorkflowSource =>
-  !!v && Object.prototype.hasOwnProperty.call(WORKFLOW_SOURCE_TAGS, v);
+  (WORKFLOW_SOURCES as readonly string[]).includes(v ?? '');
+
+export type WorkflowOrigin = 'appblock' | 'onsite' | 'comfy' | 'untagged' | 'other';
+
+/** Where a row came from, read from its own tags. App blocks also tag `gen`, so they are checked first:
+ *  their trainings and step workflows keep no generation params. */
+export function workflowOrigin(tags: string[]): WorkflowOrigin {
+  if (tags.includes('app-block')) return 'appblock';
+  if (tags.includes(WORKFLOW_SOURCE_TAGS.onsite)) return 'onsite';
+  if (tags.includes(WORKFLOW_SOURCE_TAGS.comfy)) return 'comfy';
+  return tags.length === 0 ? 'untagged' : 'other';
+}
+
+// Tags every submitter adds; they name nothing about what the workflow was.
+const GENERIC_TAGS = new Set(['civitai']);
+
+/** For an `other` row, the tag that says what it was (`training`, `prompt-enhancement`, …). */
+export const otherSourceTag = (tags: string[]): string | null =>
+  tags.find((t) => !GENERIC_TAGS.has(t) && !t.includes(':')) ?? null;
 
 export type GeneratedMedia = {
   id: string;
@@ -43,6 +70,8 @@ export type GeneratedMedia = {
 
 export type GeneratedWorkflow = {
   id: string;
+  /** The workflow in the orchestrator dashboard; null where this deploy names no dashboard. */
+  dashboardUrl: string | null;
   createdAt: string | null;
   status: string | null;
   prompt: string | null;
@@ -50,10 +79,36 @@ export type GeneratedWorkflow = {
   /** The generation form that produced it (`txt2img`, `img2vid:ref2vid`, …), and its model family. */
   workflow: string | null;
   ecosystem: string | null;
+  origin: WorkflowOrigin;
+  /** Set for `other` rows only. */
+  sourceTag: string | null;
+  /** A generation that recorded none of prompt, form or model family. Not said of Comfy Cloud, which
+   *  never sends them, nor of `other` workflows, whose params live elsewhere. */
+  paramsMissing: boolean;
   media: GeneratedMedia[];
-  /** Outputs the orchestrator will not serve — expired, or withheld. Counted so an empty grid is not
-   *  read as "they generated nothing". */
-  unavailable: number;
+  /** Outputs the orchestrator will not serve — expired, or withheld. Kept so an empty grid is not read
+   *  as "they generated nothing". */
+  withheld: WithheldOutput[];
+  resources: WorkflowResource[];
+};
+
+/** An output with no servable bytes. Deliberately carries no url: the panel must never link to one. */
+export type WithheldOutput = {
+  id: string | null;
+  /** The orchestrator's `blockedReason`; null when it gave none (expiry, or no reason recorded). */
+  reason: string | null;
+};
+
+/** A resource the workflow ran with, as its metadata recorded it. `model` is filled from the database
+ *  after the read; it stays null for a version that no longer exists or a resource with no civitai
+ *  version (a training epoch, a non-civitai AIR). */
+export type WorkflowResource = {
+  versionId: number | null;
+  air: string | null;
+  /** The name stored on the workflow itself, which only raw-AIR resources carry. */
+  name: string | null;
+  strength: number | null;
+  model: { id: number; name: string | null; versionName: string | null; url: string } | null;
 };
 
 export type GeneratedWorkflowPage = {
@@ -68,6 +123,7 @@ type Blobish = {
   width?: unknown;
   height?: unknown;
   nsfwLevel?: unknown;
+  blockedReason?: unknown;
 };
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
@@ -88,12 +144,16 @@ function mediaTypeFromName(name: string): 'image' | 'video' {
 function readBlob(
   raw: unknown,
   type: 'image' | 'video' | 'byName'
-): GeneratedMedia | 'unavailable' | null {
+): GeneratedMedia | WithheldOutput | null {
   if (!raw || typeof raw !== 'object') return null;
   const b = raw as Blobish;
   const url = str(b.url);
-  // `available: false` still carries a URL, and it 404s. Counted, not rendered.
-  if (!url || b.available === false) return 'unavailable';
+  // `available: false` still carries a URL, and it 404s.
+  if (!url || b.available === false) {
+    const reason = str(b.blockedReason);
+    // `none` is the orchestrator's own "not blocked".
+    return { id: str(b.id), reason: reason === 'none' ? null : reason };
+  }
   const id = str(b.id) ?? url;
   return {
     id,
@@ -105,11 +165,11 @@ function readBlob(
   };
 }
 
-function readStepMedia(step: unknown): { media: GeneratedMedia[]; unavailable: number } {
+function readStepMedia(step: unknown): { media: GeneratedMedia[]; withheld: WithheldOutput[] } {
   const media: GeneratedMedia[] = [];
-  let unavailable = 0;
+  const withheld: WithheldOutput[] = [];
   const output = (step as { output?: unknown } | null)?.output;
-  if (!output || typeof output !== 'object') return { media, unavailable };
+  if (!output || typeof output !== 'object') return { media, withheld };
 
   const o = output as { images?: unknown; video?: unknown; blob?: unknown; blobs?: unknown };
   const candidates: [unknown, 'image' | 'video' | 'byName'][] = [
@@ -123,10 +183,69 @@ function readStepMedia(step: unknown): { media: GeneratedMedia[]; unavailable: n
 
   for (const [raw, type] of candidates) {
     const read = readBlob(raw, type);
-    if (read === 'unavailable') unavailable += 1;
-    else if (read) media.push(read);
+    if (!read) continue;
+    if ('url' in read) media.push(read);
+    else withheld.push(read);
   }
-  return { media, unavailable };
+  return { media, withheld };
+}
+
+const positiveInt = (v: unknown): number | null => {
+  const n = int(v);
+  return n !== null && Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+
+/** Only a civitai AIR names a model version; another source's version segment is not one of ours. */
+function versionFromAir(air: string): number | null {
+  const parsed = Air.parseSafe(air);
+  return parsed?.source === 'civitai' ? positiveInt(Number(parsed.version)) : null;
+}
+
+/**
+ * The resources a metadata block lists. Generator workflows store `resources: [{ id, strength }]`
+ * keyed by version id, enhancement steps key it `modelVersionId`, and video workflows put
+ * `{ air, strength }` under `params.resources`. Training epochs carry a negative id with an `air`.
+ */
+function readResources(metadata: unknown): WorkflowResource[] {
+  if (!metadata || typeof metadata !== 'object') return [];
+  const m = metadata as { resources?: unknown; params?: { resources?: unknown } };
+  const lists = [m.resources, m.params?.resources].filter(Array.isArray) as unknown[][];
+  const out: WorkflowResource[] = [];
+  for (const raw of lists.flat()) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as {
+      id?: unknown;
+      modelVersionId?: unknown;
+      air?: unknown;
+      name?: unknown;
+      strength?: unknown;
+    };
+    const air = str(r.air);
+    const versionId =
+      positiveInt(r.id) ?? positiveInt(r.modelVersionId) ?? (air ? versionFromAir(air) : null);
+    if (versionId === null && air === null) continue;
+    out.push({ versionId, air, name: str(r.name), strength: int(r.strength), model: null });
+  }
+  return out;
+}
+
+// A workflow lists a handful; this bounds what one malformed row can make the page name and render.
+export const MAX_RESOURCES_PER_WORKFLOW = 50;
+
+/** One entry per resource across the workflow and its steps, the first mention winning. */
+function dedupeResources(resources: WorkflowResource[]): WorkflowResource[] {
+  const seen = new Set<string>();
+  return resources.filter((r) => {
+    const key = r.versionId !== null ? `v${r.versionId}` : `a${r.air}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function dashboardUrl(workflowId: string): string | null {
+  const base = env.ORCHESTRATOR_DASHBOARD_URL?.replace(/\/+$/, '');
+  return base ? `${base}/job-search?workflow=${encodeURIComponent(workflowId)}` : null;
 }
 
 function readWorkflow(raw: unknown): GeneratedWorkflow | null {
@@ -135,8 +254,9 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     id?: unknown;
     createdAt?: unknown;
     status?: unknown;
-    metadata?: { params?: Record<string, unknown> };
+    metadata?: { params?: Record<string, unknown>; resources?: unknown };
     steps?: unknown;
+    tags?: unknown;
   };
   const id = str(w.id);
   if (!id) return null;
@@ -144,55 +264,192 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
   // Comfy Cloud sends `metadata: {}`, so every field read from it is null for those rows — the prompt
   // exists only inside the raw node graph at `steps[].input.workflow`. The media carries them instead.
   const params = w.metadata?.params ?? {};
+  const tags = Array.isArray(w.tags)
+    ? w.tags.filter((t): t is string => typeof t === 'string')
+    : [];
+  const origin = workflowOrigin(tags);
   const steps = Array.isArray(w.steps) ? w.steps : [];
   const media: GeneratedMedia[] = [];
-  let unavailable = 0;
+  const withheld: WithheldOutput[] = [];
+  const resources = readResources(w.metadata);
   for (const step of steps) {
     const read = readStepMedia(step);
     media.push(...read.media);
-    unavailable += read.unavailable;
+    withheld.push(...read.withheld);
+    resources.push(...readResources((step as { metadata?: unknown } | null)?.metadata));
   }
 
   return {
     id,
+    dashboardUrl: dashboardUrl(id),
     createdAt: str(w.createdAt),
     status: str(w.status),
     prompt: str(params.prompt),
     negativePrompt: str(params.negativePrompt),
     workflow: str(params.workflow),
     ecosystem: str(params.ecosystem),
+    origin,
+    sourceTag: origin === 'other' ? otherSourceTag(tags) : null,
+    paramsMissing:
+      (origin === 'onsite' || origin === 'untagged') &&
+      !params.prompt &&
+      !params.workflow &&
+      !params.ecosystem,
     media,
-    unavailable,
+    withheld,
+    resources: dedupeResources(resources).slice(0, MAX_RESOURCES_PER_WORKFLOW),
   };
+}
+
+// Cloudflare cuts a request at 100 s, so this cannot go much higher. One heavy account measured 63-70 s
+// for this call (2026-10-27); the slow-call log below shows whether others are close.
+export const ORCHESTRATOR_TIMEOUT_MS = 90_000;
+const SLOW_CALL_MS = 30_000;
+
+function managerBase(): string {
+  const base = orchestratorBase();
+  if (!base) throw new Error('Orchestrator is not configured.');
+  return base;
+}
+
+async function queryManagerWorkflows(
+  query: URLSearchParams,
+  timeoutMs: number
+): Promise<{ items: unknown[] | null; next: string | null }> {
+  const res = await orchestratorFetch(`${managerBase()}/v1/manager/workflows?${query}`, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`The orchestrator refused the query (${res.status}).`);
+  const body = (await res.json()) as { items?: unknown; next?: unknown };
+  return { items: Array.isArray(body.items) ? body.items : null, next: str(body.next) };
 }
 
 export async function getUserGeneratedWorkflows(
   userId: number,
   options: { take?: number; cursor?: string | null; source?: WorkflowSource } = {}
 ): Promise<GeneratedWorkflowPage> {
-  const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!endpoint || !token) throw new Error('Orchestrator is not configured.');
-
-  const base = endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint;
+  managerBase();
   const query = new URLSearchParams({
     UserId: String(userId),
     Take: String(Math.min(Math.max(options.take ?? 20, 1), 100)),
-    Tags: WORKFLOW_SOURCE_TAGS[options.source ?? 'onsite'],
     ExcludeFailed: 'true',
   });
+  const source = options.source ?? 'all';
+  if (source !== 'all') query.set('Tags', WORKFLOW_SOURCE_TAGS[source]);
   if (options.cursor) query.set('Cursor', options.cursor);
 
-  const res = await fetch(`${base}/v1/manager/workflows?${query}`, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!res.ok) throw new Error(`The orchestrator refused the query (${res.status}).`);
-
-  const body = (await res.json()) as { items?: unknown; next?: unknown };
-  const items = Array.isArray(body.items) ? body.items : [];
+  const started = Date.now();
+  let outcome = 'error';
+  let body: { items: unknown[] | null; next: string | null };
+  try {
+    body = await queryManagerWorkflows(query, ORCHESTRATOR_TIMEOUT_MS);
+    outcome = 'ok';
+  } catch (e) {
+    if (e instanceof Error && e.name === 'TimeoutError') outcome = 'timeout';
+    throw e;
+  } finally {
+    const ms = Date.now() - started;
+    if (ms > SLOW_CALL_MS) {
+      void logToAxiom({
+        name: 'user-workflows-slow',
+        type: 'info',
+        userId,
+        source,
+        ms,
+        outcome,
+      });
+    }
+  }
   return {
-    items: items.map(readWorkflow).filter((w): w is GeneratedWorkflow => w !== null),
-    nextCursor: str(body.next),
+    items: (body.items ?? []).map(readWorkflow).filter((w): w is GeneratedWorkflow => w !== null),
+    nextCursor: body.next,
   };
+}
+
+export const MAX_WORKFLOW_FILTER_IDS = MODERATOR_WORKFLOW_FILTER_MAX;
+const BY_ID_CONCURRENCY = 8;
+const BY_ID_CALL_TIMEOUT_MS = 20_000;
+// Under Cloudflare's 100 s cut, with room for the slowest in-flight call to land.
+const BY_ID_BUDGET_MS = 60_000;
+
+export type WorkflowsByIdResult = {
+  /** In the order they were asked for. */
+  items: GeneratedWorkflow[];
+  /** Not this account's, deleted, or past the orchestrator's retention. */
+  notFound: string[];
+  /** The orchestrator did not answer for these, so whether they exist is unknown. */
+  unchecked: string[];
+  /** Entries that are not workflow ids at all. */
+  invalid: number;
+  /** Valid ids past `cap`, not looked up. */
+  overCap: number;
+  cap: number;
+};
+
+/** Splits a `workflows=` value into distinct candidate ids, dropping empty entries. */
+export const splitWorkflowIds = (raw: string): string[] => [
+  ...new Set(
+    raw
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+  ),
+];
+
+/**
+ * Exactly the listed workflows of one account, read through the same per-user listing the panel pages
+ * — never the by-id GET, which reaches any workflow by id alone.
+ *
+ * The listing walks the account's ids newest-first starting AT `Cursor`, so `Take=1` from a workflow's
+ * own id answers with that workflow. 🔴 A cursor the orchestrator does not accept as this user's is
+ * ignored rather than refused, and the walk starts from the account's NEWEST workflow instead — so the
+ * returned id must equal the requested one, or a missing id would show some other generation.
+ */
+export async function getUserWorkflowsByIds(
+  userId: number,
+  rawIds: string
+): Promise<WorkflowsByIdResult> {
+  managerBase();
+  let invalid = 0;
+  const valid: string[] = [];
+  for (const id of splitWorkflowIds(rawIds)) {
+    if (parseWorkflowId(id)) valid.push(id);
+    else invalid += 1;
+  }
+  const wanted = valid.slice(0, MAX_WORKFLOW_FILTER_IDS);
+  const overCap = valid.length - wanted.length;
+  const own = wanted.filter((id) => parseWorkflowId(id)!.ownerId === userId);
+
+  const answers = await mapBounded(
+    own,
+    async (id) => {
+      const { items } = await queryManagerWorkflows(
+        new URLSearchParams({ UserId: String(userId), Take: '1', Cursor: id }),
+        BY_ID_CALL_TIMEOUT_MS
+      );
+      // A 2xx without a list is not an answer about the id, so it must not read as "not found".
+      if (!items) throw new Error('The orchestrator answered without a workflow list.');
+      const match = items.map(readWorkflow).find((w) => w?.id === id);
+      return match ?? null;
+    },
+    { concurrency: BY_ID_CONCURRENCY, budgetMs: BY_ID_BUDGET_MS }
+  );
+  const byId = new Map(own.map((id, i) => [id, answers[i]]));
+
+  const result: WorkflowsByIdResult = {
+    items: [],
+    notFound: [],
+    unchecked: [],
+    invalid,
+    overCap,
+    cap: MAX_WORKFLOW_FILTER_IDS,
+  };
+  for (const id of wanted) {
+    const answer = byId.get(id);
+    if (answer) result.items.push(answer);
+    else if (answer === undefined && byId.has(id)) result.unchecked.push(id);
+    else result.notFound.push(id);
+  }
+  return result;
 }

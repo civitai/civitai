@@ -10,11 +10,9 @@
  *   node .claude/skills/meilisearch-admin/query.mjs tasks [--status enqueued|processing|succeeded|failed]
  *   node .claude/skills/meilisearch-admin/query.mjs task <taskId>
  *   node .claude/skills/meilisearch-admin/query.mjs indexes
- *   node .claude/skills/meilisearch-admin/query.mjs index <indexName> [settings|filterable|sortable|searchable]
- *   node .claude/skills/meilisearch-admin/query.mjs --feed <command>  (use feed/metrics search instead of main)
+ *   node .claude/skills/meilisearch-admin/query.mjs index <indexName> [settings|filterable|sortable|searchable|displayed]
  *
  * Options:
- *   --feed        Use METRICS_SEARCH_HOST instead of SEARCH_HOST
  *   --json        Output raw JSON
  *   --limit <n>   Limit results (default: 20)
  */
@@ -64,7 +62,6 @@ loadEnv();
 
 // Parse arguments
 const args = process.argv.slice(2);
-let useFeed = false;
 let jsonOutput = false;
 let limit = 20;
 let status = null;
@@ -72,9 +69,7 @@ const positionalArgs = [];
 
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
-  if (arg === '--feed') {
-    useFeed = true;
-  } else if (arg === '--json') {
+  if (arg === '--json') {
     jsonOutput = true;
   } else if (arg === '--limit') {
     limit = parseInt(args[++i], 10);
@@ -104,11 +99,11 @@ Commands:
   index <name> filterable    Get filterable attributes
   index <name> sortable      Get sortable attributes
   index <name> searchable    Get searchable attributes
+  index <name> displayed     Get displayed attributes (which fields a search hit returns)
   document <index> <id>      Fetch a specific document by id
   search <index> [filter]    Run a search with optional filter (q is empty)
 
 Options:
-  --feed         Use feed/metrics search (METRICS_SEARCH_HOST)
   --status <s>   Filter tasks by status (enqueued|processing|succeeded|failed)
   --limit <n>    Limit results (default: 20)
   --json         Output raw JSON
@@ -116,17 +111,16 @@ Options:
 Examples:
   node query.mjs health
   node query.mjs tasks --status failed
-  node query.mjs index models_v9 settings
-  node query.mjs --feed stats`);
+  node query.mjs index models_v9 settings`);
   process.exit(1);
 }
 
 // Select host and API key
-const host = useFeed ? process.env.METRICS_SEARCH_HOST : process.env.SEARCH_HOST;
-const apiKey = useFeed ? process.env.METRICS_SEARCH_API_KEY : process.env.SEARCH_API_KEY;
+const host = process.env.SEARCH_HOST;
+const apiKey = process.env.SEARCH_API_KEY;
 
 if (!host || !apiKey) {
-  console.error(`Error: ${useFeed ? 'METRICS_SEARCH_HOST/METRICS_SEARCH_API_KEY' : 'SEARCH_HOST/SEARCH_API_KEY'} not configured`);
+  console.error('Error: SEARCH_HOST/SEARCH_API_KEY not configured');
   process.exit(1);
 }
 
@@ -164,7 +158,7 @@ function formatDuration(ms) {
 }
 
 async function main() {
-  console.error(`Using: ${useFeed ? 'Feed/Metrics' : 'Main'} Search (${host})\n`);
+  console.error(`Using: Main Search (${host})\n`);
 
   try {
     switch (command) {
@@ -339,9 +333,31 @@ async function main() {
               console.log(`  - ${attr}`);
             }
           }
+        } else if (subCommand === 'displayed') {
+          // `["*"]` is Meili's display-everything default — every stored attribute is
+          // returned, sort-only and filter-only fields included. That is easy to miss because
+          // it looks like a configured value, so call it out rather than printing `*` as
+          // though it were an ordinary attribute.
+          const data = await request(`/indexes/${commandArg}/settings/displayed-attributes`);
+          if (jsonOutput) {
+            console.log(JSON.stringify(data, null, 2));
+          } else {
+            console.log(`Displayed attributes for ${commandArg}:\n`);
+            for (const attr of data) {
+              console.log(`  - ${attr}`);
+            }
+            if (data.includes('*')) {
+              console.log(
+                `\n  ⚠ "*" means EVERY stored attribute is returned, including sort-only and` +
+                  `\n    filter-only fields. It is Meili's DEFAULT, so it can mean "never narrowed"` +
+                  `\n    rather than "narrowed to everything" — the two look identical here.` +
+                  `\n    See src/server/search-index/displayed-attributes.ts.`
+              );
+            }
+          }
         } else {
           console.error(`Unknown subcommand: ${subCommand}`);
-          console.error('Valid subcommands: settings, filterable, sortable, searchable');
+          console.error('Valid subcommands: settings, filterable, sortable, searchable, displayed');
           process.exit(1);
         }
         break;

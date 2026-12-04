@@ -14,7 +14,7 @@ browser with the injected user token. Minting stays server-side in whichever hos
 ## Why this shape
 
 - The current app's 13 `/api/*` routes are almost all thin wrappers: verify session → mint/read
-  the user's orchestrator token → one `@civitai/client` SDK call. Moving those calls into the
+  the user's orchestrator token → one `@civitai/orchestration-client` SDK call. Moving those calls into the
   browser removes the wrapper tier entirely; nothing of substance is lost.
 - Signals already works exactly this way today (server mints a token at `/api/signals-token`,
   the browser connects to the signals host directly), so the pattern is proven in this app.
@@ -34,6 +34,20 @@ interface TrainingStudioHost {
 
   /** SignalR access token for live workflow updates. Null => component falls back to polling. */
   getSignalsToken(): Promise<string | null>;
+
+  /** The Studio's own server routes, reached through the host's server as this user: `path` is
+   *  the route's path and query (`/api/train`, `/api/continue-training?…`, `/api/dataset-rating`,
+   *  `/api/edit-image`, `/api/suggest-instruction`, `/api/epoch-archive?…`). Every paid call goes
+   *  here (starting a run or a continuation, generating an edit or a suggestion, building an epoch
+   *  archive), plus pricing a continuation and Review's mature count; the Studio server counts the
+   *  dataset's mature images and runs the trigger word and edit prompt checks. Without it the
+   *  component refuses those calls. On civitai.com: `/api/training-studio/studio/*`. */
+  studioServer?(path: string, init?: RequestInit): Promise<Response>;
+
+  /** Unused: the Studio server checks an edit's prompt when it submits the edit. Still accepted so
+   *  existing hosts keep type-checking. */
+  checkTrainingText?(input: { editPrompt: string; inputImages?: string[] }):
+    Promise<{ ok: true } | { ok: false; error: string }>;
 
   /** Spendable balances for the header/pricing UI. The buzz service is internal-only (no
    *  browser CORS), so this stays a host call. Null => balances hidden, flow still works. */
@@ -56,10 +70,23 @@ interface TrainingStudioHost {
      *  `pricingUrl`) instead of silently doing nothing. Omit when the host has no membership
      *  knowledge (e.g. the standalone shell) — the affordance then behaves as before. */
     canGenerateUnpublished?: boolean;
-    /** The host's membership-plans page, linked from that explanation. Same URL semantics as
+    /** Whether this user holds a paid membership (tier other than `free`). Without one, Blue Buzz
+     *  can't pay for a mature dataset, and Review warns the run will be charged in full. Omit when
+     *  the host doesn't know. */
+    isPaidMember?: boolean;
+    /** The host's membership-plans page, linked from the `canGenerateUnpublished` explanation. Same URL semantics as
      *  `generateUrl` (relative = same-tab, absolute = new tab). Omit to render the explanation
      *  without a link. */
     pricingUrl?: string;
+    /** The per-model catalog gates (`ModelCard.flagKey`) this user may see, plus
+     *  `training-studio-kohya` when they may train with Kohya. The standalone shell
+     *  evaluates them server-side in `/new`'s load; the element has no server, so the host must
+     *  evaluate them and pass the enabled keys (the main app maps them in
+     *  `studioModelFlagFeatures`, `src/utils/training.ts`). Omit and every gated model, and Kohya, is hidden. */
+    enabledModelFlags?: string[];
+    /** The signed-in user's id. Keys the New training flow's autosave (IndexedDB on the host
+     *  page's origin), so a reload or remount offers the dataset back. Omit and nothing is autosaved. */
+    userId?: number;
   };
 
   /** The host owns the URL space. Flow code describes destinations in studio terms; the host maps
@@ -80,19 +107,48 @@ interface TrainingStudioHost {
    *  new-tab for an absolute one. */
   generateUrl?(req: { air: string; workflowId: string; name: string }): string;
 
-  /** URL for the main app's publish entry (`/models/train/from-orchestrator?workflowId=…&epoch=…`),
+  /** URL for the main app's publish entry
+   *  (`/models/train/from-orchestrator?workflowId=…&epoch=…&ownRights=0|1&shareDataset=0|1`),
    *  which builds a Draft model from the run's checkpoint and drops the user into the model wizard.
    *  Ownership is enforced there by re-fetching the workflow with the caller's own orchestrator
-   *  token. Optional — omit to hide the Publish affordance. Same URL semantics as `generateUrl`:
-   *  relative navigates same-tab, absolute opens a new tab. */
-  publishUrl?(req: { workflowId: string; epoch: number }): string;
+   *  token. The dataset-sharing pair can only lower the stored choice on its own; a share the owner
+   *  has not yet confirmed shows a confirm step on the main app first. Build the query with
+   *  `publishSearchParams` (`src/lib/publish-url-core.ts`). Optional — omit to hide the Publish
+   *  affordance. Same URL semantics as `generateUrl`: relative navigates same-tab, absolute opens a
+   *  new tab. */
+  publishUrl?(req: {
+    workflowId: string;
+    epoch: number;
+    ownRights?: boolean;
+    shareDataset?: boolean;
+  }): string;
+
+  /** The same entry with `&target=existing` (`publishSearchParams({ ...req, asVersion: true })`):
+   *  the main app asks which of the owner's LoRA models to add the run to as a new draft version,
+   *  then drops the user into that version's wizard. Optional — omit to show only Publish. */
+  publishVersionUrl?(req: {
+    workflowId: string;
+    epoch: number;
+    ownRights?: boolean;
+    shareDataset?: boolean;
+  }): string;
 
   /** URL for the run's model page, draft or published. The main app stamps
    *  `{ modelId, modelVersionId }` into the workflow's metadata when the publish entry creates the
    *  draft, and adds `published: true` when the model actually publishes; runs carrying a modelId
-   *  render a "View draft" / "View your model page" link through this. Optional — omit to hide
-   *  the affordance. Same URL semantics as `generateUrl`. */
-  modelPageUrl?(req: { modelId: number }): string;
+   *  render a "View draft" / "View your model page" link through this. `modelVersionId` is the
+   *  run's own version (on a model the run was added to, not the first); for a draft made before
+   *  versions carried the link, it can be another version of that model. Optional — omit to
+   *  hide the affordance. Same URL semantics as `generateUrl`. */
+  modelPageUrl?(req: { modelId: number; modelVersionId?: number }): string;
+
+  /** Whether that model still counts for this user (`GET /api/training-studio/model-status`): false
+   *  once the owner deleted it, since the stamped modelId outlives the delete. The run page asks
+   *  once per modelId; false drops the link (an unpublished run then offers Publish, which makes a
+   *  fresh draft), while pending or a rejection keeps it. A moderator's delete still counts, so
+   *  Publish can't route around it. Should time out on its own. Optional — omit and the link is
+   *  unchecked. */
+  modelLive?(modelId: number): Promise<boolean>;
 
   /** Open the host's own model picker for the Custom training base (the main app's
    *  resource-select modal). The component passes the run's orchestrator ecosystem so a host
@@ -117,10 +173,9 @@ the same SDK call; in the component it becomes a browser call.
 
 | Operation | SDK / endpoint | Today's route |
 | --- | --- | --- |
-| Submit training (+ whatif price) | `submitWorkflow` | `POST /api/train` |
+| Training price (whatif) | `submitWorkflow` (whatif) | `POST /api/quote` |
 | List my trainings | `queryWorkflows` (tag-filtered) | `GET /api/trainings` |
 | Run detail / dataset | `getWorkflow` | `GET /api/run-dataset` |
-| Train further (quote + submit) | `getWorkflow` + `submitWorkflow` | `/api/continue-training` |
 | Rename a run | `updateWorkflow` | `POST /api/rename` |
 | Import from generations | `queryWorkflows` | `GET /api/generations` |
 | Blob upload URL | `getConsumerBlobUploadUrl` | `GET /api/upload-url` |
@@ -128,12 +183,30 @@ the same SDK call; in the component it becomes a browser call.
 | Dataset blob fetch | consumer blobs GET, `Authorization: Bearer` | `GET /api/dataset-blob` |
 | Live trace tail | streaming-blobs GET (no auth today) | direct in prod already |
 
+Runs on the Studio server, reached through the host's `studioServer`:
+
+- **Submit training** — `POST /api/train`.
+- **Train further (quote + submit)** — `/api/continue-training`.
+- **Review's mature count** — `POST /api/dataset-rating`.
+- **Generate an edit** — `POST /api/edit-image` (its quote and poll stay browser calls).
+- **Suggest an instruction** — `POST /api/suggest-instruction` (its quote and poll stay browser calls).
+- **Epoch archive** — `POST /api/epoch-archive?id=…&kind=weights|samples`.
+
+The main app forwards these with the user's session cookies only, after its own Training Studio
+gates. The Studio serves them to a user outside its closed beta when the main app's
+`GET /api/training-studio/access` allows that user the embed.
+
 Stays host-side (not orchestrator-backed or not user-token-backed):
 
 - **Orchestrator token minting** — `@civitai/db` ApiKey row + redis cache (standalone shell) /
   `getOrchestratorToken` (main app).
 - **Signals token minting** — internal signals endpoint.
 - **Buzz balances** — internal buzz service (`BUZZ_ENDPOINT`), no browser CORS.
+- **Trigger word check** — the main app's `POST /api/training-studio/check-text`, called by the
+  Studio server with the user's session cookie (for the embed too, since its submits run there).
+  The edit prompt check runs the same way, on the Studio server's `POST /api/edit-image`.
+- **Model status** — the main app's `GET /api/training-studio/model-status`; the standalone shell's
+  server calls it with the user's session cookie, the embed through `modelLive`.
 
 ## CORS requirement
 
@@ -153,10 +226,11 @@ allowlist before the component works there.
 - **Component**: the four-step flow, My trainings, run detail (live progress, epochs, train
   further, remix), label editor — everything under `src/routes/*.svelte` + `[id]/` today.
 - **Shell (standalone host)**: hooks auth gate, closed-beta page, header chrome (avatar,
-  logout), favicon, and the three host callbacks above backed by the existing
-  `lib/server/{orchestrator-token,signals,buzz}.ts`.
+  logout), favicon, the per-model catalog gates (`allowedModelFlags` in `/new`'s load), and the
+  three host callbacks above backed by the existing `lib/server/{orchestrator-token,signals,buzz}.ts`.
 - **Main app (embedded host)**: implements the same three callbacks with its existing
-  orchestrator/buzz infra; mounts the element on a page/route it owns.
+  orchestrator/buzz infra, evaluates the per-model catalog gates into `config.enabledModelFlags`,
+  and mounts the element on a page/route it owns.
 
 ## Packaging notes
 
@@ -186,3 +260,10 @@ needs a security sign-off before the embed ships.
 
 Stage 1–2 are refactors of this app with no behavior change; stage 3 is where the main-app work
 and the CORS verification land.
+
+
+## PR previews
+
+The main-app Docker image builds the Studio element from the same commit and serves it at
+`/training-studio/element/`. When `IS_PREVIEW=true`, the embedded page loads these local assets.
+Production uses `NEXT_PUBLIC_TRAINING_STUDIO_URL`; local development uses the Studio dev server.

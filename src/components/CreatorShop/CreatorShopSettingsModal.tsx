@@ -19,12 +19,14 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { CreatorShopFeaturePickerModal } from '~/components/CreatorShop/CreatorShopFeaturePickerModal';
 import { CREATOR_SHOP_BORDER } from '~/components/CreatorShop/creator-shop.constants';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { isSectionAvailable, withMissingSections } from '~/components/CreatorShop/section-meta';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import {
   useMutateCreatorShop,
   useQueryCreatorShopSettings,
 } from '~/components/CreatorShop/creator-shop.util';
 import { useSeededState } from '~/components/CreatorShop/useSeededState';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
   CREATOR_SHOP_MAX_FEATURED,
   creatorShopSectionKeys,
@@ -40,7 +42,9 @@ const sectionLabels: Record<CreatorShopSectionKey, string> = {
   featured: 'Featured',
   cosmetics: 'Cosmetics',
   resold: 'From other creators',
+  services: 'Services',
   merch: 'Merch (coming soon)',
+  mysteryPacks: 'Mystery packs',
   models: 'Models',
 };
 
@@ -50,16 +54,7 @@ type SeedableSettings = {
 };
 
 function seedSections(settings?: SeedableSettings | null): SectionState[] {
-  const saved = settings?.sections;
-  let ordered: SectionState[];
-  if (saved?.length) {
-    ordered = saved.map((s) => ({ key: s.key, visible: s.visible }));
-    for (const key of creatorShopSectionKeys) {
-      if (!ordered.some((s) => s.key === key)) ordered.push({ key, visible: true });
-    }
-  } else {
-    ordered = creatorShopSectionKeys.map((key) => ({ key, visible: true }));
-  }
+  const ordered = withMissingSections(settings?.sections);
   // Models visibility is mirrored by the legacy `showModels` flag.
   return ordered.map((s) =>
     s.key === 'models' ? { ...s, visible: settings?.showModels ?? s.visible } : s
@@ -67,7 +62,7 @@ function seedSections(settings?: SeedableSettings | null): SectionState[] {
 }
 
 // forwardRef + prop spread so SortableItem's cloneElement can attach the drag
-// ref/listeners onto the Paper (a plain function component would drop them).
+// ref and transform onto the Paper (a plain function component would drop them).
 const SectionRow = forwardRef<
   HTMLDivElement,
   { section: SectionState; onToggle: () => void } & ComponentPropsWithoutRef<'div'>
@@ -77,19 +72,16 @@ const SectionRow = forwardRef<
     <Paper ref={ref} withBorder radius="md" p="sm" {...dragProps}>
       <Group justify="space-between" wrap="nowrap">
         <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
-          <IconArrowsMoveVertical
-            size={18}
-            className="shrink-0 cursor-grab text-gray-6 dark:text-dark-2"
-          />
+          <SortableItemHandle label={`Reorder ${label} section`} className="-m-1 p-1">
+            <IconArrowsMoveVertical size={18} className="text-gray-6 dark:text-dark-2" />
+          </SortableItemHandle>
           <Text size="sm" fw={500} c={section.visible ? undefined : 'dimmed'} lineClamp={1}>
             {label}
           </Text>
         </Group>
-        {/* Stop the drag sensor from swallowing the switch toggle. */}
         <Switch
           checked={section.visible}
           onChange={onToggle}
-          onPointerDown={(e) => e.stopPropagation()}
           aria-label={`Show ${label} section`}
         />
       </Group>
@@ -103,7 +95,10 @@ export function CreatorShopSettingsModal({ targetUserId }: { targetUserId?: numb
   const { settings, isLoading } = useQueryCreatorShopSettings(true, targetUserId);
   const { updateSettings } = useMutateCreatorShop();
 
+  const features = useFeatureFlags();
   const [sections, setSections] = useSeededState(settings, seedSections);
+  // A section behind an off flag is left out of the list but kept in what is saved.
+  const listed = sections.filter((s) => isSectionAvailable(s.key, features));
   const [description, setDescription] = useSeededState(settings, (s) => s?.description ?? '');
   const [enabled, setEnabled] = useSeededState(settings, (s) => s?.enabled ?? false);
   const featuredCount = settings?.featuredItemIds?.length ?? 0;
@@ -225,12 +220,12 @@ export function CreatorShopSettingsModal({ targetUserId }: { targetUserId?: numb
               modifiers={[restrictToVerticalAxis]}
             >
               <SortableContext
-                items={sections.map((s) => s.key)}
+                items={listed.map((s) => s.key)}
                 strategy={verticalListSortingStrategy}
               >
                 <Stack gap={8}>
-                  {sections.map((section) => (
-                    <SortableItem key={section.key} id={section.key}>
+                  {listed.map((section) => (
+                    <SortableItem key={section.key} id={section.key} withHandle>
                       <SectionRow section={section} onToggle={() => toggleVisible(section.key)} />
                     </SortableItem>
                   ))}

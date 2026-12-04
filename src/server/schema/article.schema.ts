@@ -1,7 +1,8 @@
 import { ArticleStatus, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import * as z from 'zod';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
-import { CacheTTL, constants } from '~/server/common/constants';
+import { constants } from '~/server/common/constants';
 import { ArticleSort, NsfwLevel } from '~/server/common/enums';
 import {
   baseQuerySchema,
@@ -12,9 +13,7 @@ import { baseFileSchema } from '~/server/schema/file.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import { commaDelimitedNumberArray } from '~/utils/zod-helpers';
-import { imageSchema } from '~/server/schema/image.schema';
-import type { RateLimit } from '~/server/middleware.trpc';
-import { isBetweenToday } from '~/utils/date-helpers';
+import { imageReferenceInputSchema } from '~/server/schema/image.schema';
 import type { ArticleUnpublishReason } from '~/server/common/moderation-helpers';
 import { articleUnpublishReasons } from '~/server/common/moderation-helpers';
 import { browsingLevels } from '~/shared/constants/browsingLevel.constants';
@@ -24,34 +23,7 @@ const UnpublishReasons = Object.keys(articleUnpublishReasons) as [
   ...ArticleUnpublishReason[]
 ];
 
-export const articleRateLimits: RateLimit[] = [
-  {
-    limit: 0,
-    period: CacheTTL.hour,
-    // Users can't create articles if they were created less than 24hrs ago
-    userReq: (user) => !!user.createdAt && isBetweenToday(user.createdAt),
-    errorMessage: 'You need to wait 24 hours after creating your account to create articles.',
-  },
-  {
-    limit: 3,
-    period: CacheTTL.day,
-  },
-  {
-    limit: 5,
-    period: CacheTTL.day,
-    userReq: (user) => (user.meta?.scores?.articles ?? 0) >= 1000,
-  },
-  {
-    limit: 10,
-    period: CacheTTL.day,
-    userReq: (user) => (user.meta?.scores?.articles ?? 0) >= 5000,
-  },
-  {
-    limit: 20,
-    period: CacheTTL.day,
-    userReq: (user) => (user.meta?.scores?.articles ?? 0) >= 10000,
-  },
-];
+export const articleRateLimits = usageLimits('articles.first-day', 'articles.daily');
 
 export const userPreferencesForArticlesSchema = z.object({
   excludedIds: z.array(z.number()).optional(),
@@ -63,10 +35,6 @@ export type ArticleQueryInput = z.input<typeof articleWhereSchema>;
 export const articleWhereSchema = baseQuerySchema.extend({
   query: z.string().optional(),
   tags: z.array(z.number()).optional(),
-  // `true` narrows to Civitai-published articles. `false` is NOT the inverse — it is
-  // absent, the same as not filtering — so a stale `?isOfficial=false` in a url cannot
-  // silently hide every official article from a feed.
-  isOfficial: z.boolean().optional(),
   favorites: z.boolean().optional(),
   hidden: z.boolean().optional(),
   username: z.string().optional(),
@@ -98,18 +66,30 @@ export const getInfiniteArticlesSchema = infiniteQuerySchema
   .merge(userPreferencesForArticlesSchema)
   .merge(articleWhereSchema);
 
+/** An article body, sanitized on the way in. */
+export const articleContentSchema = getSanitizedStringSchema({
+  allowBlurbs: true,
+  allowTables: true,
+}).refine((data) => data && data.length > 0 && data !== '<p></p>', 'Cannot be empty');
+
 export type UpsertArticleInput = z.infer<typeof upsertArticleInput>;
 export const upsertArticleInput = z.object({
   id: z.number().optional(),
   title: z.string().min(1).max(100),
-  content: getSanitizedStringSchema({ allowBlurbs: true }).refine((data) => {
-    return data && data.length > 0 && data !== '<p></p>';
-  }, 'Cannot be empty'),
-  coverImage: imageSchema.nullish(),
+  // Omitted on an update keeps the stored body (the article page's Publish sends none).
+  content: articleContentSchema.optional(),
+  // The save comes from the edit form, whose placeholders are the only way to remove a body
+  // image the saver may not see. It guards against losing one by accident, not as authorization.
+  editForm: z.boolean().optional(),
+  coverImage: imageReferenceInputSchema.nullish(),
+  // Omitted leaves the banner as it is; null removes it.
+  bannerImage: imageReferenceInputSchema.nullish(),
   tags: z.array(tagSchema).nullish(),
   userNsfwLevel: z.enum(NsfwLevel).default(NsfwLevel.PG),
   moderatorNsfwLevel: z.enum(NsfwLevel).nullish(),
   publishedAt: z.date().nullish(),
+  // A date schedules a never-published draft to go live then; null cancels; omitted leaves it.
+  scheduledAt: z.date().nullish(),
   attachments: z.array(baseFileSchema).optional(),
   lockedProperties: z.string().array().optional(),
   status: z.enum(ArticleStatus).optional(),
@@ -150,9 +130,13 @@ export type ArticleMetadata = {
   challengeType?: string;
   entryPrizeRequirements?: number;
   unpublishedReason?: string;
+  /** `ArticleIngestionErrorState`, as far as the article page reads it. */
+  ingestionError?: { rounds: number; exhaustedAt?: number };
   customMessage?: string;
   unpublishedAt?: string;
   unpublishedBy?: number;
+  /** Set when a block moves a draft to UnpublishedViolation; a restore returns it here. */
+  statusBeforeViolation?: 'Draft' | 'Unpublished' | 'Published';
 };
 
 export const unpublishArticleSchema = z.object({
@@ -165,22 +149,25 @@ export const unpublishArticleSchema = z.object({
 
 export type UnpublishArticleSchema = z.infer<typeof unpublishArticleSchema>;
 
-// --- Article rating review / dispute ---
-
-export type CreateArticleRatingReviewInput = z.infer<typeof createArticleRatingReviewSchema>;
-export const createArticleRatingReviewSchema = z.object({
-  articleId: z.number(),
-  suggestedLevel: z.number().int().positive(),
-  userComment: z.string().max(500).optional(),
-});
-
-export type GetMyArticleRatingReviewInput = z.infer<typeof getMyArticleRatingReviewSchema>;
-export const getMyArticleRatingReviewSchema = z.object({
-  articleId: z.number(),
-});
-
 export type SetArticleOfficialInput = z.infer<typeof setArticleOfficialSchema>;
 export const setArticleOfficialSchema = z.object({
   id: z.number(),
   isOfficial: z.boolean(),
 });
+
+export const articleShareExpiryDays = [1, 7, 30] as const;
+export const createArticleShareLinkSchema = z.object({
+  articleId: z.number(),
+  expiresInDays: z.union([z.literal(1), z.literal(7), z.literal(30)]).default(7),
+});
+export const getArticleShareLinksSchema = z.object({ articleId: z.number() });
+// 32 random bytes in base64url is 43 characters; anything else cannot be a token.
+export const shareTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+export const openShareLinkSchema = z.object({ shareToken: shareTokenSchema });
+export const getSharedArticleSchema = z.object({ articleId: z.number().int().positive() });
+export const articleShareTokenRateLimits = usageLimits('articles.shared-reads');
+// Each create submits the draft text for a scan, so this bounds scan load.
+export const articleShareCreateRateLimits = usageLimits('articles.share-links');
+
+/** `edit`: the read the edit form opens, where a body image the editor may not see is a placeholder. */
+export const getArticleByIdSchema = z.object({ id: z.number(), edit: z.boolean().optional() });

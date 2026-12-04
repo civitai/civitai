@@ -1,13 +1,13 @@
-import { Menu } from '@mantine/core';
+import { Menu } from '~/components/MantineOverlays';
 import { IconArrowBackUp, IconPhotoUp } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { getStepMeta } from '~/components/ImageGeneration/GenerationForm/generation.utils';
+import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMedia';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { postGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
 import type { BlobData } from '~/shared/orchestrator/workflow-data';
-import { showErrorNotification } from '~/utils/notifications';
+import { useShowCreatePostError } from '~/components/Post/showCreatePostError';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -40,10 +40,9 @@ export function GeneratedOutputRemixMenu({ output }: { output: BlobData }) {
   // subscription per accumulated output for a menu that is null for almost all
   // of them.
   //
-  // Audio has no post system and no gallery to go to; the Post button filters it
-  // out for the same reason.
+  // A song can be posted only with the music flag; the Post button filters it the same way.
   if (!features.remixGalleryGenerator || !features.remixGallery) return null;
-  if (!output.remixOfId || output.mediaType === 'audio') return null;
+  if (!output.remixOfId || (output.mediaType === 'audio' && !features.music)) return null;
 
   return <GeneratedOutputRemixMenuContent output={output} remixOfId={output.remixOfId} />;
 }
@@ -56,6 +55,7 @@ function GeneratedOutputRemixMenuContent({
   remixOfId: number;
 }) {
   const router = useRouter();
+  const showCreatePostError = useShowCreatePostError();
   const createPost = trpc.post.create.useMutation();
 
   /**
@@ -71,21 +71,12 @@ function GeneratedOutputRemixMenuContent({
   const postThisRemix = async () => {
     try {
       await postGeneratedMedia({
-        media: [
-          {
-            url: output.url,
-            meta: getStepMeta(output.step),
-            generationWorkflowId: output.workflowId,
-          },
-        ],
+        media: [toPostableMedia(output)],
         router,
         createPost: () => createPost.mutateAsync({}),
       });
     } catch (e) {
-      showErrorNotification({
-        title: 'Failed to create post',
-        error: new Error((e as Error).message),
-      });
+      showCreatePostError(e as Error);
     }
   };
 
@@ -103,15 +94,17 @@ function GeneratedOutputRemixMenuContent({
         </LegacyActionIcon>
       </Menu.Target>
       <Menu.Dropdown>
-        <Menu.Item
-          leftSection={<IconPhotoUp size={14} stroke={1.5} />}
-          onClick={postThisRemix}
-          // The label claims only what this does. "Post &amp; submit" promised the
-          // half that is deferred — the poster would land in the editor, publish,
-          // and have made no submission, with nothing having gone wrong.
-        >
-          Post this remix to submit it
-        </Menu.Item>
+        {output.canUse('post') && (
+          <Menu.Item
+            leftSection={<IconPhotoUp size={14} stroke={1.5} />}
+            onClick={postThisRemix}
+            // The label claims only what this does. "Post &amp; submit" promised the
+            // half that is deferred — the poster would land in the editor, publish,
+            // and have made no submission, with nothing having gone wrong.
+          >
+            Post this remix to submit it
+          </Menu.Item>
+        )}
         <Menu.Item
           component={NextLink}
           href={`/images/${remixOfId}`}

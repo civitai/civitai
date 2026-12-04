@@ -95,6 +95,18 @@ describe('getEngineRefusal', () => {
     expect(getEngineRefusal(image({ blockedFor: 'AiNotVerified' }))).toMatch(/blocked/);
   });
 
+  it('names a video as a video in the refusal', () => {
+    const video = (o: object) => image({ type: MediaType.video, ...o });
+    expect(getEngineRefusal(video({ ingestion: ImageIngestionStatus.Blocked }))).toBe(
+      'This video was blocked, so it cannot be remixed.'
+    );
+    expect(getEngineRefusal(video({ minor: true }))).toMatch(/^Videos that may depict a minor/);
+    expect(getEngineRefusal(video({ poi: true }))).toBe('Videos of real people cannot be remixed.');
+    expect(
+      getEngineRefusal(video({ nsfwLevel: 8, ingestion: ImageIngestionStatus.Pending }))
+    ).toMatch(/^This video is still being reviewed/);
+  });
+
   it('refuses minor and poi images', () => {
     expect(getEngineRefusal(image({ minor: true }))).toMatch(/minor/);
     expect(getEngineRefusal(image({ poi: true }))).toMatch(/real people/);
@@ -121,8 +133,12 @@ describe('getRemixKinds', () => {
     expect(getRemixKinds(image())).toEqual(['edit', 'video']);
   });
 
-  it.each([MediaType.video, MediaType.audio])('offers no engine kinds for %s', (type) => {
-    expect(getRemixKinds(image({ type }))).toEqual([]);
+  it('offers only animate for a video, whose first frame is the input', () => {
+    expect(getRemixKinds(image({ type: MediaType.video }))).toEqual(['video']);
+  });
+
+  it('offers no engine kinds for audio', () => {
+    expect(getRemixKinds(image({ type: MediaType.audio }))).toEqual([]);
   });
 });
 
@@ -194,5 +210,25 @@ describe('canReusePrompt', () => {
   it('falls back to hasMeta when the prompt flag is absent', () => {
     expect(canReusePrompt(image({ hasMeta: true }))).toBe(true);
     expect(canReusePrompt(image())).toBe(false);
+  });
+});
+
+describe('a song whose owner turned remixing off', () => {
+  const song = (metadata?: Record<string, unknown>) => ({
+    ...image({ type: MediaType.audio, hasPositivePrompt: true }),
+    metadata: { duration: 120, ...metadata },
+  });
+
+  it('hides the remix menu', () => {
+    expect(isRemixMenuVisible(song({ allowRemix: false }))).toBe(false);
+  });
+
+  it('keeps the menu for a song that never set it', () => {
+    expect(isRemixMenuVisible(song())).toBe(true);
+  });
+
+  it('leaves an image with the same metadata alone', () => {
+    const remixable = { ...image({ hasPositivePrompt: true }), metadata: { allowRemix: false } };
+    expect(isRemixMenuVisible(remixable)).toBe(true);
   });
 });

@@ -66,7 +66,6 @@ vi.mock('~/server/clickhouse/client', () => ({
 vi.mock('~/server/search-index', () => ({
   collectionsSearchIndex: { queueUpdate: vi.fn() },
   imagesMetricsSearchIndex: { queueUpdate: vi.fn() },
-  imagesSearchIndex: { queueUpdate: vi.fn() },
   modelsSearchIndex: { queueUpdate: vi.fn() },
 }));
 
@@ -97,12 +96,24 @@ beforeEach(() => {
 
 describe('getDraftModelsByUserId', () => {
   it('scopes the query to the requesting user', async () => {
-    await getDraftModelsByUserId({ userId: USER_ID, select: { id: true }, page: 1, limit: 10 });
+    await getDraftModelsByUserId({
+      userId: USER_ID,
+      select: { id: true },
+      page: 1,
+      limit: 10,
+      ownerView: true,
+    });
     expect(listWhere().userId).toBe(USER_ID);
   });
 
   it('surfaces non-Deleted models with a Scheduled or Draft child version (the fix)', async () => {
-    await getDraftModelsByUserId({ userId: USER_ID, select: { id: true }, page: 1, limit: 10 });
+    await getDraftModelsByUserId({
+      userId: USER_ID,
+      select: { id: true },
+      page: 1,
+      limit: 10,
+      ownerView: true,
+    });
 
     const or = listWhere().OR as WhereBranch[];
     const versionBranch = or.find((branch) => 'modelVersions' in branch);
@@ -120,7 +131,13 @@ describe('getDraftModelsByUserId', () => {
   });
 
   it('keeps the original model-status branches (fix is additive)', async () => {
-    await getDraftModelsByUserId({ userId: USER_ID, select: { id: true }, page: 1, limit: 10 });
+    await getDraftModelsByUserId({
+      userId: USER_ID,
+      select: { id: true },
+      page: 1,
+      limit: 10,
+      ownerView: true,
+    });
 
     const or = listWhere().OR as WhereBranch[];
     expect(or).toEqual(
@@ -131,14 +148,48 @@ describe('getDraftModelsByUserId', () => {
         },
         {
           uploadType: ModelUploadType.Trained,
-          status: { in: [ModelStatus.Unpublished, ModelStatus.UnpublishedViolation] },
+          status: {
+            in: [ModelStatus.Unpublished, ModelStatus.UnpublishedViolation, ModelStatus.Scheduled],
+          },
         },
       ])
     );
   });
 
+  // civitai/civitai#11015
+  it("leaves out the owner's taken-down models without the owner view (a scoped key)", async () => {
+    await getDraftModelsByUserId({
+      userId: USER_ID,
+      select: { id: true },
+      page: 1,
+      limit: 10,
+      ownerView: false,
+    });
+    expect(listWhere().AND).toEqual([
+      { status: { not: 'UnpublishedViolation' } },
+      { OR: [{ mode: null }, { mode: { not: 'TakenDown' } }] },
+    ]);
+  });
+
+  it('control: keeps them with the owner view', async () => {
+    await getDraftModelsByUserId({
+      userId: USER_ID,
+      select: { id: true },
+      page: 1,
+      limit: 10,
+      ownerView: true,
+    });
+    expect(listWhere().AND).toBeUndefined();
+  });
+
   it('counts against the same where clause it lists with', async () => {
-    await getDraftModelsByUserId({ userId: USER_ID, select: { id: true }, page: 1, limit: 10 });
+    await getDraftModelsByUserId({
+      userId: USER_ID,
+      select: { id: true },
+      page: 1,
+      limit: 10,
+      ownerView: true,
+    });
     expect(count.mock.calls[0][0].where).toEqual(listWhere());
   });
 });

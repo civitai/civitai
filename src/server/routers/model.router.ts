@@ -1,8 +1,8 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { getActiveSalesSchema } from '~/server/schema/model-sale.schema';
 import { getActiveSalesForModels } from '~/server/services/paid-access.service';
 import { env } from '~/env/server';
-import { CacheTTL } from '~/server/common/constants';
 import {
   changeModelModifierHandler,
   copyGalleryBrowsingLevelHandler,
@@ -43,13 +43,23 @@ import {
   upsertModelHandler,
 } from '~/server/controllers/model.controller';
 import { dbRead } from '~/server/db/client';
-import { applyUserPreferences, cacheIt, edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
+import {
+  applyUserPreferences,
+  cacheIt,
+  edgeCacheIt,
+  rateLimit,
+  resolveHiddenPreferenceExclusions,
+} from '~/server/middleware.trpc';
+import { associatedResourcesReadersOf } from '~/server/utils/article-region';
+import { keepAnswerOutOfEdgeCache } from '~/server/utils/image-media-visibility';
 import { getAllQuerySchema, getByIdSchema } from '~/server/schema/base.schema';
 import type { EarlyAccessRefundSummary } from '~/server/services/model-early-access-refund.service';
 import { toEarlyAccessRefundSummary } from '~/server/services/model-early-access-refund.service';
 import type { GetAllModelsOutput } from '~/server/schema/model.schema';
 import {
   changeModelModifierSchema,
+  checkSfwFaceSchema,
+  draftSfwFaceSchema,
   copyGallerySettingsSchema,
   declineReviewSchema,
   deleteModelSchema,
@@ -84,6 +94,7 @@ import {
   updateGallerySettingsSchema,
   upsertCreatorGalleryHiddenUserSchema,
   removeCreatorGalleryHiddenUserSchema,
+  getAllModelsInputSchema,
 } from '~/server/schema/model.schema';
 import {
   addCreatorGalleryHiddenUser,
@@ -110,6 +121,8 @@ import {
 } from '~/server/services/model.service';
 import { getResourceSelectModels } from '~/server/services/resource-select.service';
 import { rescanModel } from '~/server/services/model-file-scan.service';
+import { getCoverCandidates } from '~/server/services/model-cover.service';
+import { checkSfwFace, draftSfwFace } from '~/server/services/model-sfw-face.service';
 import {
   guardedProcedure,
   middleware,
@@ -118,8 +131,39 @@ import {
   publicProcedure,
   router,
 } from '~/server/trpc';
-import { throwAuthorizationError } from '~/server/utils/errorHandling';
+import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/errorHandling';
+import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-file-urls';
+import {
+  trainingDataOwnerView,
+  trainingDataPublicView,
+  withoutEpochUrls,
+} from '~/server/services/training-data-restricted.service';
+import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
+import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
+import type { Context } from '~/server/createContext';
+import { getBrowsingSettingAddons } from '~/server/services/system-cache';
+import { requestServableLevels } from '~/server/utils/browsing-level';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
+import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
+import { readModelPoiAndOwnerViaKysely } from '~/server/services/hot-reads-6.reads';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+/** 404s a lookup of a model the viewer may not see. `pick` reads the model id from the input. */
+const modelVisibleToViewer = (pick: (input: any) => number | undefined) =>
+  middleware(async ({ ctx, next, input }) => {
+    const id = pick(input ?? {});
+    if (id && !ctx.user?.isModerator) {
+      const model = await readModelPoiAndOwnerViaKysely((await loadKyselyDb()).kyselyRead, id);
+      if (model && !canViewPoiModel(model.poi, model.userId, ownerOrModeratorViewer(ctx)))
+        throw throwNotFoundError();
+    }
+    return next();
+  });
+const modelByIdVisible = modelVisibleToViewer((input) => input.id);
+const associationSourceVisible = modelVisibleToViewer((input) => input.fromId);
 
 const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   if (!ctx.user) throw throwAuthorizationError();
@@ -202,24 +246,86 @@ const skipEdgeCache = middleware(async ({ input, ctx, next }) => {
 });
 
 // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
-const creatorGalleryHiddenUsersRateLimit = rateLimit(
-  { limit: 100, period: CacheTTL.hour },
-  undefined,
-  { sharedKey: 'creator-gallery-hidden-users' }
-);
+const creatorGalleryHiddenUsersRateLimit = rateLimit(usageLimits('models.gallery-hidden-users'));
+
+// A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
+const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getModelHandler>>>({
+  ownerId: ({ data }) => data.user.id,
+  strip: async (data, { redCapable }) => {
+    const view = await trainingDataPublicView(dbRead, data.modelVersions, { redCapable });
+    const withheld = isModelDeletedOrTakenDown(data);
+    return {
+      ...data,
+      modelVersions: data.modelVersions.map((version) => {
+        const files = withoutFileUrls(view(version.files)) as typeof version.files;
+        return {
+          ...version,
+          files: withheld ? withoutEpochUrls(files) : files,
+          // A withheld model's files are refused on every host, so there is nothing to point at.
+          offDomainTrainingData: withheld ? null : view.offDomain(version.files),
+        };
+      }),
+    };
+  },
+  forOwner: (data) => {
+    const withheld = isModelDeletedOrTakenDown(data);
+    return {
+      ...data,
+      modelVersions: data.modelVersions.map((version) => {
+        const files = trainingDataOwnerView(version.files);
+        return { ...version, files: withheld ? withoutEpochUrls(files) : files };
+      }),
+    };
+  },
+});
+
+/**
+ * Resolved on the server, never read from the input. The list is asked for at every level, so each
+ * addon rule holds if it holds at any level the request may be served, as the image gallery
+ * resolves it.
+ */
+async function resolveAssociatedModelAddons(
+  ctx: Pick<
+    Context,
+    'user' | 'features' | 'req' | 'apiKeyId' | 'apiKeyType' | 'subject' | 'tokenScope'
+  >
+): Promise<AssociatedModelAddons> {
+  const [addons, hidden] = await Promise.all([
+    getBrowsingSettingAddons(),
+    resolveHiddenPreferenceExclusions(ctx),
+  ]);
+  const { disableMinor, excludedTagIds } = resolveStrictestAddons(
+    addons,
+    requestServableLevels(ctx),
+    { isModerator: actsAsModerator(ctx) }
+  );
+  return {
+    disableMinor,
+    excludedTagIds: [...new Set([...excludedTagIds, ...hidden.excludedTagIds])],
+    excludedUserIds: hidden.excludedUserIds,
+    excludedModelIds: hidden.excludedModelIds,
+  };
+}
 
 export const modelRouter = router({
   getById: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getModelByIdSchema)
+    .use(modelFileUrlsForOwner)
     .query(getModelHandler),
   getOwner: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getByIdSchema)
+    .use(modelByIdVisible)
     .query(getModelOwnerHandler),
+  /**
+   * @ported-to-go feed-go · status: shadow · see ports/manifest.json (id: model.getAll).
+   * Changing this behaviour? Update apps/feed-go/internal/server/server.go, apps/feed-go/internal/modelfeed/serve.go in the same PR; CI lists every port a PR touches.
+   * Generated by `node scripts/ports/generate.mjs` from ports/manifest.json: edit the manifest, not this block.
+   */
   getAll: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
-    .input(getAllModelsSchema.extend({ page: z.never().optional() }))
+    .input(getAllModelsInputSchema)
     .use(skipEdgeCache)
     .use(edgeCacheIt({ ttl: 60 }))
     .query(getModelsInfiniteHandler),
@@ -240,6 +346,7 @@ export const modelRouter = router({
   getVersions: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getModelVersionsSchema)
+    .use(modelByIdVisible)
     .query(getModelVersionsHandler),
   getMyDraftModels: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
@@ -290,6 +397,21 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(modelUpsertSchema)
     .mutation(upsertModelHandler),
+  checkSfwFace: protectedProcedure
+    .meta({ requiredScope: TokenScope.ModelsWrite })
+    .input(checkSfwFaceSchema)
+    .use(rateLimit(usageLimits('models.sfw-face-checks')))
+    .mutation(({ input, ctx }) => checkSfwFace({ ...input, userId: ctx.user.id })),
+  getCoverCandidates: protectedProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead, requireFullUserCredential: true })
+    .input(getByIdSchema)
+    .use(isOwnerOrModerator)
+    .query(({ input }) => getCoverCandidates({ modelId: input.id })),
+  draftSfwFace: protectedProcedure
+    .meta({ requiredScope: TokenScope.ModelsWrite })
+    .input(draftSfwFaceSchema)
+    .use(rateLimit(usageLimits('models.sfw-face-drafts')))
+    .mutation(({ input, ctx }) => draftSfwFace({ ...input, userId: ctx.user.id })),
   delete: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsDelete })
     .input(deleteModelSchema)
@@ -323,6 +445,7 @@ export const modelRouter = router({
   getModelDetailsForReview: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getByIdSchema)
+    .use(modelByIdVisible)
     .query(getModelDetailsForReviewHandler),
   restore: moderatorProcedure.input(getByIdSchema).mutation(restoreModelHandler),
   getDownloadCommand: protectedProcedure
@@ -347,6 +470,7 @@ export const modelRouter = router({
   getSimple: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getByIdSchema)
+    .use(modelByIdVisible)
     .query(({ input, ctx }) => getSimpleModelWithVersions({ id: input.id, ctx })),
   requestReview: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
@@ -366,7 +490,13 @@ export const modelRouter = router({
   getWithCategoriesSimple: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getModelsWithCategoriesSchema)
-    .query(({ input }) => getAllModelsWithCategories(input)),
+    .query(({ input, ctx }) =>
+      getAllModelsWithCategories({
+        ...input,
+        viewer: ctx.user,
+        poiViewer: ownerOrModeratorViewer(ctx),
+      })
+    ),
   setCategory: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setModelsCategorySchema)
@@ -375,20 +505,40 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(findResourcesToAssociateSchema)
     .query(findResourcesToAssociateHandler),
+  /**
+   * @ported-to-go feed-go · status: shadow · see ports/manifest.json (id: model.getAssociatedResourcesCardData).
+   * Changing this behaviour? Update apps/feed-go/internal/server/associated.go, apps/feed-go/internal/modelfeed/assoc.go in the same PR; CI lists every port a PR touches.
+   * Generated by `node scripts/ports/generate.mjs` from ports/manifest.json: edit the manifest, not this block.
+   */
   getAssociatedResourcesCardData: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAssociatedResourcesSchema)
+    .use(associationSourceVisible)
     .query(getAssociatedResourcesCardDataHandler),
   getAssociatedResourcesSimple: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAssociatedResourcesSchema)
-    .query(({ input }) => getAssociatedResourcesSimple(input)),
+    .use(associationSourceVisible)
+    .query(async ({ input, ctx }) => {
+      const { items, regionDependent } = await getAssociatedResourcesSimple(
+        { ...input, ...(await resolveAssociatedModelAddons(ctx)) },
+        ...associatedResourcesReadersOf(ctx)
+      );
+      if (regionDependent) keepAnswerOutOfEdgeCache(ctx);
+      return items;
+    }),
   setAssociatedResources: guardedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setAssociatedResourcesSchema)
-    .mutation(({ input, ctx }) => setAssociatedResources(input, ctx.user)),
+    .mutation(async ({ input, ctx }) =>
+      setAssociatedResources(
+        { ...input, ...(await resolveAssociatedModelAddons(ctx)) },
+        ctx.user,
+        ...associatedResourcesReadersOf(ctx)
+      )
+    ),
   rescan: moderatorProcedure.input(getByIdSchema).mutation(({ input }) => rescanModel(input)),
-  getModelsByHash: publicProcedure
+  getModelsByHash: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(modelByHashesInput)
     .mutation(getModelByHashesHandler),
@@ -462,7 +612,9 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(migrateResourceToCollectionSchema)
     .use(isOwnerOrModerator)
-    .mutation(({ input }) => migrateResourceToCollection(input)),
+    .mutation(({ input, ctx }) =>
+      migrateResourceToCollection({ ...input, isModerator: ctx.user.isModerator })
+    ),
   privateModelFromTraining: guardedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(privateModelFromTrainingSchema)

@@ -1,4 +1,3 @@
-import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
 import {
   incrementOperationSpent,
@@ -24,6 +23,11 @@ import {
   type ComparisonImage,
 } from '~/server/games/daily-challenge/challenge-pairwise';
 import * as store from '~/server/games/daily-challenge/challenge-pairwise-store';
+import {
+  loadComparisonImages,
+  refuseClose,
+  refuseIfWithheldDecides,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
 import {
   budgetCallCap,
   DEFAULT_BOUT_BUDGET,
@@ -116,7 +120,7 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
           challengeId: ctx.challengeId,
           field: standings.length,
           spent,
-        }).catch(() => undefined);
+        });
       }
       return 0;
     }
@@ -137,7 +141,12 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
    * `progress` is 1 here, so the pacing ceiling is the full budget: an entry that arrived in the
    * last ten minutes catches up now. In the simulation that is ~3 comparisons per late arrival.
    */
-  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, eligible: T[]): Promise<T[]> {
+  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, field: T[]): Promise<T[]> {
+    if (!field.length) return field;
+    const images = await loadComparisonImages(field.map((entry) => entry.imageId));
+    // An entry that may not be sent is neither compared nor ranked.
+    const eligible = field.filter((entry) => images.has(entry.imageId));
+    refuseIfWithheldDecides('swiss', ctx.challengeId, field, eligible);
     if (eligible.length < 2) return eligible;
 
     let calls = 0;
@@ -167,7 +176,7 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
           stage: 'close',
           field: eligible.length,
           spent,
-        }).catch(() => undefined);
+        });
         break;
       }
 
@@ -207,6 +216,19 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
     }
 
     const state = await store.getSwissState(ctx.challengeId);
+    // Entries sat out and none of the rest was ever compared (too few to group, or only the
+    // withheld ones played): the order would be upload order.
+    if (
+      eligible.length < field.length &&
+      !eligible.some((entry) => (state.games.get(entry.imageId) ?? 0) > 0)
+    )
+      refuseClose(
+        'swiss',
+        ctx.challengeId,
+        field.length,
+        eligible.length,
+        'no entry that may be sent was compared'
+      );
     const ranked = swissStandings(eligible, state.wins, state.games);
     const shortOfBudget = eligible.filter(
       (entry) => (state.games.get(entry.imageId) ?? 0) < DEFAULT_BOUT_BUDGET
@@ -224,7 +246,7 @@ export const rollingSwissEngine: ChallengeJudgingEngine = {
       settleMs: Date.now() - settleStartedAt,
       shortOfBudget,
       minGames: Math.min(...eligible.map((e) => state.games.get(e.imageId) ?? 0)),
-    }).catch(() => undefined);
+    });
 
     await store.replaceStandings(
       ctx.challengeId,
@@ -273,8 +295,10 @@ async function runGroups(
   deadlineMs?: number
 ): Promise<GroupPass> {
   const state = await store.getSwissState(ctx.challengeId);
+  // An entry that may not be sent sits out; it is grouped again once it may.
+  const images = await loadComparisonImages(pool.map((entry) => entry.imageId));
   const groups = planGroups({
-    pool,
+    pool: pool.filter((entry) => images.has(entry.imageId)),
     wins: state.wins,
     games: state.games,
     played: state.played,
@@ -293,7 +317,6 @@ async function runGroups(
       unloadable: 0,
     };
 
-  const images = await loadComparisonImages(groups.flat().map((entry) => entry.imageId));
   const systemPrompt = buildGroupComparisonPrompt({
     theme: ctx.theme,
     themeElements: ctx.themeElements,
@@ -423,7 +446,7 @@ async function runGroups(
       // The list is capped, so it stops being the count as soon as a whole field fails.
       failedGroupsTruncated: failed > failedGroups.length,
       message: firstError,
-    }).catch(() => undefined);
+    });
   }
   if (writeFailed) {
     // Points at the DATABASE, not the provider: the call was made and billed, and some of the
@@ -440,7 +463,7 @@ async function runGroups(
       writeFailed,
       writeFailedGroups,
       message: firstWriteError,
-    }).catch(() => undefined);
+    });
   }
   if (unloadable) {
     // A group whose images would not load is NOT a group that failed and not one that succeeded.
@@ -452,7 +475,7 @@ async function runGroups(
       challengeId: ctx.challengeId,
       planned: groups.length,
       unloadable,
-    }).catch(() => undefined);
+    });
   }
   if (malformed) {
     logToAxiom({
@@ -461,7 +484,7 @@ async function runGroups(
       challengeId: ctx.challengeId,
       calls,
       malformed,
-    }).catch(() => undefined);
+    });
   }
   return { recorded, calls, planned: groups.length, failed, malformed, writeFailed, unloadable };
 }
@@ -525,15 +548,4 @@ async function challengeClock(
   if (total <= 0) return { progress: 0, callsSoFar };
   const progress = Math.min(1, Math.max(0, (Date.now() - row.startsAt.getTime()) / total));
   return { progress, callsSoFar };
-}
-
-async function loadComparisonImages(imageIds: number[]): Promise<Map<number, ComparisonImage>> {
-  const ids = [...new Set(imageIds)];
-  if (!ids.length) return new Map();
-  const rows = await dbRead.$queryRaw<{ id: number; url: string; nsfwLevel: number }[]>`
-    SELECT id, url, "nsfwLevel" FROM "Image" WHERE id IN (${Prisma.join(ids)})
-  `;
-  return new Map(
-    rows.map((row) => [row.id, { imageId: row.id, url: row.url, nsfwLevel: row.nsfwLevel }])
-  );
 }

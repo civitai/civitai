@@ -1,13 +1,13 @@
+import { deletePostRows } from '@civitai/db-queries/content-deletion';
+import { kyselyOver } from '~/server/db/prisma-kysely';
+import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { chunk, uniq } from 'lodash-es';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
-import {
-  collectionsSearchIndex,
-  imagesMetricsSearchIndex,
-  imagesSearchIndex,
-} from '~/server/search-index';
+import { bustContestCollectionItemsCache } from '~/server/services/contest-collection-items.cache';
+import { collectionsSearchIndex, imagesMetricsSearchIndex } from '~/server/search-index';
 import {
   getNsfwLevelRelatedEntities,
   updateCollectionsNsfwLevels,
@@ -20,6 +20,7 @@ import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { createJob } from './job';
 import { logToAxiom } from '~/server/logging/client';
 import { queueImageSearchIndexUpdate } from '~/server/services/image.service';
+import { queueArticlesAndComicsForImages } from '~/server/services/image-models-reindex.service';
 
 const jobQueueMap = {
   [EntityType.Image]: 'imageIds',
@@ -30,13 +31,13 @@ const jobQueueMap = {
   [EntityType.Collection]: 'collectionIds',
   [EntityType.Model]: 'modelIds',
   [EntityType.ModelVersion]: 'modelVersionIds',
-  [EntityType.Comment]: 'commentIds', // unused
-  [EntityType.CommentV2]: 'commentV2Ids', // unused
+  [EntityType.CommentV3]: 'commentV3Ids', // unused
   [EntityType.User]: 'userIds', // unused
   [EntityType.UserProfile]: 'userProfileIds', // unused
   [EntityType.ResourceReview]: 'resourceReviewIds', // unused
   [EntityType.ChatMessage]: 'chatMessageIds', // unused
   [EntityType.Model3D]: 'model3dIds',
+  [EntityType.Storyline]: 'storylineIds', // unused
 } as const;
 type JobQueueMap = typeof jobQueueMap;
 type JobQueueIds = {
@@ -49,22 +50,35 @@ export function reduceJobQueueToIds(jobs: { entityId: number; entityType: Entity
     jobIds[jobQueueMap[key as keyof JobQueueMap]] = [];
   }
   for (const job of jobs) {
-    const key = jobQueueMap[job.entityType];
+    // An entity type that no longer queues (Comment, CommentV2) has no ids to collect.
+    const key = jobQueueMap[job.entityType as keyof JobQueueMap] as
+      | JobQueueMap[keyof JobQueueMap]
+      | undefined;
+    if (!key) continue;
     if (!jobIds[key]) jobIds[key] = [];
     jobIds[key]!.push(job.entityId);
   }
   return jobIds as JobQueueIds;
 }
 
-async function deleteJobQueueItems(
-  entityIds: number[],
-  entityType: EntityType,
+/**
+ * Removes the rows a run processed, each only if it is no newer than when the run read it: a row
+ * re-dated since (see `queuePostNsfwLevelUpdates`) was queued after the work it asks for.
+ */
+export async function deleteProcessedJobQueueItems(
+  rows: { entityId: number; entityType: EntityType; createdAt: Date }[],
   type: JobQueueType
 ) {
-  if (!entityIds) return;
-  await Limiter().process(entityIds, (entityIds) =>
-    dbWrite.jobQueue.deleteMany({ where: { type, entityType, entityId: { in: entityIds } } })
-  );
+  for (const batch of chunk(rows, 1000))
+    await dbWrite.$executeRaw`
+      DELETE FROM "JobQueue" q
+      USING jsonb_to_recordset(${JSON.stringify(batch)}::jsonb)
+        AS r("entityType" text, "entityId" int, "createdAt" timestamp(3))
+      WHERE q.type = ${type}::"JobQueueType"
+        AND q."entityType" = r."entityType"::"EntityType"
+        AND q."entityId" = r."entityId"
+        AND q."createdAt" <= r."createdAt"
+    `;
 }
 
 // Bounds how much of a backlog one run pulls in. The job runs every minute and
@@ -88,6 +102,8 @@ const updateNsfwLevelJob = createJob('update-nsfw-levels', '*/1 * * * *', async 
       ids: jobQueueIds.imageIds,
       action: SearchIndexUpdateQueueAction.Update,
     });
+    // Every Image."nsfwLevel" write lands here through the image trigger.
+    await queueArticlesAndComicsForImages(jobQueueIds.imageIds);
 
     const postIds = uniq([...jobQueueIds.postIds, ...relatedEntities.postIds]);
     const articleIds = uniq([...jobQueueIds.articleIds, ...relatedEntities.articleIds]);
@@ -129,19 +145,24 @@ const updateNsfwLevelJob = createJob('update-nsfw-levels', '*/1 * * * *', async 
       collectionIds: [], // Collections processed by separate job
       comicProjectIds,
       model3dIds,
+      serviceOfferingIds: relatedEntities.serviceOfferingIds,
+      crucibleIds: relatedEntities.crucibleIds,
     });
 
-    const tuple: [entityIds: number[], entityType: EntityType, type: JobQueueType][] = [
-      [jobQueueIds.imageIds, EntityType.Image, JobQueueType.UpdateNsfwLevel],
-      [jobQueueIds.postIds, EntityType.Post, JobQueueType.UpdateNsfwLevel],
-      [jobQueueIds.articleIds, EntityType.Article, JobQueueType.UpdateNsfwLevel],
-      [jobQueueIds.modelIds, EntityType.Model, JobQueueType.UpdateNsfwLevel],
-      [jobQueueIds.modelVersionIds, EntityType.ModelVersion, JobQueueType.UpdateNsfwLevel],
-      [jobQueueIds.bountyIds, EntityType.Bounty, JobQueueType.UpdateNsfwLevel],
-      [jobQueueIds.bountyEntryIds, EntityType.BountyEntry, JobQueueType.UpdateNsfwLevel],
-      [jobQueueIds.model3dIds, EntityType.Model3D, JobQueueType.UpdateNsfwLevel],
-    ];
-    await Promise.all(tuple.map((args) => deleteJobQueueItems(...args)));
+    const processed = new Set<EntityType>([
+      EntityType.Image,
+      EntityType.Post,
+      EntityType.Article,
+      EntityType.Model,
+      EntityType.ModelVersion,
+      EntityType.Bounty,
+      EntityType.BountyEntry,
+      EntityType.Model3D,
+    ]);
+    await deleteProcessedJobQueueItems(
+      jobQueue.filter((row) => processed.has(row.entityType)),
+      JobQueueType.UpdateNsfwLevel
+    );
   } catch (e: any) {
     console.log(e);
     logToAxiom({ type: 'error', name: 'update-nsfw-levels', message: e.message });
@@ -168,7 +189,7 @@ const updateNsfwLevelsCollectionsJob = createJob(
           type: JobQueueType.UpdateNsfwLevel,
           entityType: EntityType.Collection,
         },
-        take: 500, // Limit total items per run
+        take: 2000,
         orderBy: { createdAt: 'asc' }, // Process oldest items first
       });
 
@@ -227,7 +248,6 @@ const updateNsfwLevelsCollectionsJob = createJob(
 
 const batchSize = 1000;
 const handleJobQueueCleanup = createJob('job-queue-cleanup', '*/1 * * * *', async (e) => {
-  const now = new Date();
   const jobQueue = await dbRead.jobQueue.findMany({
     where: { type: JobQueueType.CleanUp },
   });
@@ -240,6 +260,7 @@ const handleJobQueueCleanup = createJob('job-queue-cleanup', '*/1 * * * *', asyn
     chunk(jobQueueIds.imageIds, batchSize).map((ids) => async () => {
       await dbWrite.imageConnection.deleteMany({ where: { imageId: { in: ids } } });
       await dbWrite.collectionItem.deleteMany({ where: { imageId: { in: ids } } });
+      await bustContestCollectionItemsCache(ids);
     });
   const cleanupPosts = () =>
     chunk(jobQueueIds.postIds, batchSize).map((ids) => async () => {
@@ -259,9 +280,9 @@ const handleJobQueueCleanup = createJob('job-queue-cleanup', '*/1 * * * *', asyn
 
   await updateNsfwLevels(relatedEntities);
 
-  await dbWrite.jobQueue.deleteMany({
-    where: { createdAt: { lt: now }, type: JobQueueType.CleanUp },
-  });
+  // Only the rows read: the read is on the replica, so a row it has not yet received would be
+  // deleted unprocessed.
+  await deleteProcessedJobQueueItems(jobQueue, JobQueueType.CleanUp);
 });
 
 const handleJobQueueCleanIfEmpty = createJob(
@@ -281,19 +302,27 @@ const handleJobQueueCleanIfEmpty = createJob(
         if (!ids.length) return;
         // Delete posts that have no images, but preserve the empty anchor post of a published
         // version — deleting it cascades to auto-unpublishing the version (reason 'no-posts'),
-        // stranding the creator. Keeping the shell lets them re-add showcase images.
-        await dbWrite.$executeRaw`
-          DELETE FROM "Post" p
-          WHERE id IN (${Prisma.join(ids)})
-            AND NOT EXISTS (SELECT 1 FROM "Image" WHERE "postId" = p.id)
+        // stranding the creator. Keeping the shell lets them re-add showcase images. A storyline
+        // chapter's post is kept for the same reason: deleting it leaves the chapter without content.
+        await deletePostRows(kyselyOver(dbWrite), {
+          ids,
+          actor: { system: 'job-queue-clean-if-empty' },
+          where: fromPrismaSql(Prisma.sql`
+            NOT EXISTS (SELECT 1 FROM "Image" WHERE "postId" = "Post".id)
             AND NOT EXISTS (
               SELECT 1 FROM "ModelVersion" mv
               JOIN "Model" m ON m.id = mv."modelId"
-              WHERE mv.id = p."modelVersionId"
-                AND p."userId" = m."userId"
+              WHERE mv.id = "Post"."modelVersionId"
+                AND "Post"."userId" = m."userId"
                 AND mv.status = 'Published'::"ModelStatus"
             )
-        `;
+            AND NOT EXISTS (SELECT 1 FROM "StorylineChapter" sc WHERE sc."postId" = "Post".id)
+            -- Text items are content: a post with them is not empty.
+            AND NOT EXISTS (SELECT 1 FROM "PostText" t WHERE t."postId" = "Post".id)`),
+          // A post its child-safety case keeps stays: a pending delete would take it unchecked, even
+          // after its owner filled it again.
+          queueKept: false,
+        });
       });
 
     const tasks = [cleanupPosts()].flat();

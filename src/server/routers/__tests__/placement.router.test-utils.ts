@@ -37,9 +37,12 @@ type UserOverrides = {
 export const placementCaller = ({
   user = {},
   features = {},
+  credential = {},
 }: {
   user?: UserOverrides;
   features?: Record<string, boolean>;
+  /** A bearer credential (apiKeyId, apiKeyType, subject, tokenScope); a session by default. */
+  credential?: Record<string, unknown>;
 } = {}) =>
   placementRouter.createCaller({
     user: {
@@ -60,6 +63,8 @@ export const placementCaller = ({
       stickers: true,
       stickerPlacement: true,
       remixGallery: true,
+      storylines: true,
       ...features,
     },
+    ...credential,
   } as never) as unknown as Record<string, (input?: unknown) => Promise<unknown>>;

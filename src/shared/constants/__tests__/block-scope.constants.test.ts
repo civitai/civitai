@@ -2,14 +2,22 @@ import { describe, expect, it } from 'vitest';
 import {
   APP_BLOCK_OAUTH_CLIENT_ID_PREFIX,
   APP_STORAGE_SCOPES,
+  appBlockOauthCeiling,
   appStorageScopesIn,
   manifestWantsOauthToken,
   assertSensitiveScopesJustified,
   BLOCK_SCOPE_TO_OAUTH_BIT,
+  BLOCK_WORKFLOW_MAX_BUZZ_PER_CALL,
+  BUZZ_BUDGET_CAP,
+  BUZZ_BUDGET_DEFAULT,
   deriveOauthBitmaskFromBlockScopes,
   isAppBlockOauthClientId,
   isKnownBlockScope,
   isSensitiveBlockScope,
+  OPERATOR_GRANTED_APP_BLOCK_OAUTH_BITS,
+  PRIVATE_RUN_BUZZ_CAP,
+  resolvePerCallBuzzBudget,
+  REVIEW_RUN_FOR_REAL_BUZZ_CAP,
   SENSITIVE_BLOCK_SCOPES,
   sensitiveScopeJustificationError,
   SKIP_OAUTH_CHECK,
@@ -17,6 +25,48 @@ import {
   validateBlockScopesAgainstOauthClient,
 } from '../block-scope.constants';
 import { TokenScope } from '../token-scope.constants';
+
+describe('the per-call Buzz budget', () => {
+  it('caps at 5000 and defaults to 1000', () => {
+    expect(BUZZ_BUDGET_CAP).toBe(5000);
+    expect(BUZZ_BUDGET_DEFAULT).toBe(1000);
+  });
+
+  it('one multi-step call is bounded at 8000', () => {
+    expect(BLOCK_WORKFLOW_MAX_BUZZ_PER_CALL).toBe(8000);
+  });
+
+  // 6301 overshoots the cap without being a multiple of it, so a mutant that drops
+  // the clamp or hardcodes the cap both move an output.
+  it.each([
+    [137, 137],
+    [5000, 5000],
+    [5001, 5000],
+    [6301, 5000],
+  ])('a declared %i resolves to %i', (declared, resolved) => {
+    expect(resolvePerCallBuzzBudget(declared)).toBe(resolved);
+  });
+
+  it.each([[undefined], [null], ['200'], [12.5], [NaN], [Infinity]])(
+    'a declared %s is not an integer and takes the 1000 default',
+    (declared) => {
+      expect(resolvePerCallBuzzBudget(declared)).toBe(1000);
+    }
+  );
+
+  it.each([[0], [-5]])('a declared %i is refused as 0, never defaulted', (declared) => {
+    expect(resolvePerCallBuzzBudget(declared)).toBe(0);
+  });
+
+  // The per-call cap is deliberately not bounded by the aggregates: these record which
+  // side of each one it sits on, so moving any of them is a decision made here.
+  it('sits above the private-run aggregate and equals the review one', () => {
+    expect(PRIVATE_RUN_BUZZ_CAP).toBe(2500);
+    expect(REVIEW_RUN_FOR_REAL_BUZZ_CAP).toBe(5000);
+    expect(BUZZ_BUDGET_CAP).toBeGreaterThan(PRIVATE_RUN_BUZZ_CAP);
+    expect(BUZZ_BUDGET_CAP).toBe(REVIEW_RUN_FOR_REAL_BUZZ_CAP);
+  });
+});
 
 describe('block-scope.constants', () => {
   it('maps known scopes to the right bits', () => {
@@ -87,7 +137,7 @@ describe('block-scope.constants', () => {
     // deriveOauthBitmaskFromBlockScopes and validateBlockScopesAgainstOauthClient
     // both index the map right after the predicate; a prototype key must never
     // reach that indexing.
-    expect(deriveOauthBitmaskFromBlockScopes(PROTOTYPE_KEYS)).toBe(0);
+    expect(deriveOauthBitmaskFromBlockScopes(PROTOTYPE_KEYS)).toBe(0n);
     const check = validateBlockScopesAgainstOauthClient(PROTOTYPE_KEYS, TokenScope.Full);
     expect(check.valid).toBe(false);
     expect(check.rejectedScopes.sort()).toEqual([...PROTOTYPE_KEYS].sort());
@@ -112,9 +162,17 @@ describe('block-scope.constants', () => {
       'apps:storage:write',
       'apps:storage:shared:read',
       'apps:storage:shared:write',
+      // The document store. Its routes are not written yet, so nothing has shown they read
+      // the middleware-resolved claims instead of re-verifying the bearer: refusing
+      // `auth: "oauth"` alongside them is the fail-closed answer until they do.
+      'apps:storage',
+      'apps:storage:publish',
+      // Cross-app imports run through the same document-store route, which reads the
+      // middleware-resolved claims; refused alongside `auth: "oauth"` like its siblings.
+      'apps:storage:import',
     ];
 
-    it('is EXACTLY the four app-storage scopes — no more, no fewer', () => {
+    it('is EXACTLY the seven app-storage scopes — no more, no fewer', () => {
       expect([...APP_STORAGE_SCOPES].sort()).toEqual([...EXPECTED_APP_STORAGE].sort());
     });
 
@@ -172,12 +230,21 @@ describe('block-scope.constants', () => {
         );
       });
 
-      // `apps:storage` (no trailing colon) and `apps:storage:readx` are NOT members, so a
+      // `apps:storagex`, `apps:storage:readx` and `x:apps:storage:read` are NOT members, so a
       // prefix predicate that used `includes`/a loose match would be caught here.
       it('matches the vocabulary, not a loose prefix', () => {
         expect(
-          appStorageScopesIn(['apps:storage', 'apps:storage:readx', 'x:apps:storage:read'])
+          appStorageScopesIn(['apps:storagex', 'apps:storage:readx', 'x:apps:storage:read'])
         ).toEqual([]);
+      });
+
+      // The bare family name is a member although it does not start with the
+      // `apps:storage:` prefix — the case a prefix-only derivation silently misses.
+      it('includes the bare `apps:storage` and `apps:storage:publish`', () => {
+        expect(appStorageScopesIn(['apps:storage', 'apps:storage:publish'])).toEqual([
+          'apps:storage',
+          'apps:storage:publish',
+        ]);
       });
     });
   });
@@ -189,11 +256,19 @@ describe('block-scope.constants', () => {
       'buzz:read:self',
       'collections:read:private',
       'apps:storage:shared:write',
+      // Documents in a shared collection, authored as the viewer, read by every viewer.
+      'apps:storage:publish',
+      // The viewer's documents in ANOTHER app, read and written as the viewer.
+      'apps:storage:import',
       'posts:write:self',
       'goods:purchase:self',
+      // Publishes store cards every visitor sees, under the viewer's name.
+      'apps:store:items:write',
+      // A public, reward-paying reaction under the viewer's name.
+      'social:react:self',
     ];
 
-    it('flags exactly the 7 designated sensitive scopes', () => {
+    it('flags exactly the designated sensitive scopes', () => {
       expect([...SENSITIVE_BLOCK_SCOPES].sort()).toEqual([...EXPECTED_SENSITIVE].sort());
       for (const scope of EXPECTED_SENSITIVE) {
         expect(isSensitiveBlockScope(scope)).toBe(true);
@@ -207,6 +282,7 @@ describe('block-scope.constants', () => {
         'apps:storage:read',
         'apps:storage:write',
         'apps:storage:shared:read',
+        'apps:storage',
         'collections:read:self',
         'collections:write:self',
         // The READ half of the goods pair. It returns only what the CALLING app
@@ -362,7 +438,7 @@ describe('block-scope.constants', () => {
     });
 
     it('accepts no-bit scopes regardless of bitmask', () => {
-      const result = validateBlockScopesAgainstOauthClient(['apps:storage:read'], 0);
+      const result = validateBlockScopesAgainstOauthClient(['apps:storage:read'], 0n);
       expect(result.valid).toBe(true);
     });
 
@@ -409,14 +485,14 @@ describe('block-scope.constants', () => {
     });
 
     it('returns 0 for an empty / scope-less manifest (NOT Full)', () => {
-      expect(deriveOauthBitmaskFromBlockScopes([])).toBe(0);
+      expect(deriveOauthBitmaskFromBlockScopes([])).toBe(0n);
       expect(deriveOauthBitmaskFromBlockScopes([])).not.toBe(TokenScope.Full);
     });
 
     it('SKIP_OAUTH_CHECK scopes contribute no bits', () => {
       // apps:storage:* are gated elsewhere (per-op server-side), not via the bit.
       expect(deriveOauthBitmaskFromBlockScopes(['apps:storage:read', 'apps:storage:write'])).toBe(
-        0
+        0n
       );
     });
 
@@ -434,6 +510,31 @@ describe('block-scope.constants', () => {
       // rejected when checked against that ceiling.
       expect(validateBlockScopesAgainstOauthClient(scopes, ceiling).valid).toBe(true);
       expect(validateBlockScopesAgainstOauthClient(['buzz:read:self'], ceiling).valid).toBe(false);
+    });
+  });
+
+  // Pairwise-distinct bits: derived 5n (4n | 1n); stale 8n; AppsRead 2147483648n (opt-in, not
+  // preserved); AppDataRead 4294967296n (the one operator-granted bit kept).
+  describe('appBlockOauthCeiling (keeps an operator-granted AppDataRead bit)', () => {
+    it('the preserved set is exactly AppDataRead', () => {
+      expect(OPERATOR_GRANTED_APP_BLOCK_OAUTH_BITS).toBe(4294967296n);
+    });
+
+    it('keeps AppDataRead the client holds and drops every bit the manifest no longer derives', () => {
+      expect(appBlockOauthCeiling(5n, 4294967296n | 2147483648n | 8n)).toBe(4294967301n);
+    });
+
+    it('does not grant AppDataRead to a client without it', () => {
+      expect(appBlockOauthCeiling(5n, 2147483648n | 8n | 1n)).toBe(5n);
+    });
+
+    it('a client with no row yet gets exactly the derived bits', () => {
+      expect(appBlockOauthCeiling(5n, null)).toBe(5n);
+      expect(appBlockOauthCeiling(5n, undefined)).toBe(5n);
+    });
+
+    it('a manifest that derives nothing still keeps the held bit, and only it', () => {
+      expect(appBlockOauthCeiling(0n, 4294967296n | 8n)).toBe(4294967296n);
     });
   });
 });

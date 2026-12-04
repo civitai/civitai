@@ -32,6 +32,10 @@ describe('buildReplacedFilesQuery', () => {
   it('skips rows already purged', () => {
     expect(buildReplacedFilesQuery().sql).toContain('"dataPurged" IS NOT TRUE');
   });
+
+  it('skips files of a version on a CSAM report not yet sent or archived', () => {
+    expect(buildReplacedFilesQuery().sql).toContain("ocr.details -> 'modelVersionIds'");
+  });
 });
 
 describe('processReplacedFiles', () => {

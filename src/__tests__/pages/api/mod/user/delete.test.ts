@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { TRPCError } from '@trpc/server';
-import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 
 /**
  * `/api/mod/user/delete` — the moderator path to a data-subject erasure request.
@@ -43,19 +44,9 @@ vi.mock('~/server/clickhouse/client', () => ({
   },
 }));
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
-vi.mock('~/server/utils/endpoint-helpers', () => ({
-  handleEndpointError: (
-    res: { status: (n: number) => { json: (b: unknown) => unknown } },
-    e: unknown
-  ) => {
-    // The REAL mapper, not a hand-written table. A table here has to be extended every time the
-    // handler learns a new refusal code, and the failure when it is not is a 500 in a test asserting
-    // a 4xx — which reads as a bug in the endpoint.
-    const status = e instanceof TRPCError ? getHTTPStatusCodeFromError(e) : 500;
-    return res
-      .status(status)
-      .json({ error: (e as { code?: string }).code ?? 'error', message: (e as Error).message });
-  },
+// The REAL envelope: the moderator app reads the refusal out of exactly this body.
+vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof EndpointHelpers>()),
 }));
 
 const deleteUser = vi.fn(async () => ({}));
@@ -71,16 +62,23 @@ vi.mock('~/server/services/moderator-grants', () => ({
   hasModeratorGrant: (...a: unknown[]) => hasModeratorGrant(...a),
 }));
 
-import handler from '~/pages/api/mod/user/delete';
+import { Prisma } from '@prisma/client';
+import handler from '~/server/api-routes/mod/user/delete';
+import { appealOwnerHash } from '~/server/jobs/appeal-decision-records';
+import {
+  GENERIC_SERVER_ERROR_MESSAGE,
+  REST_ERROR_CODE,
+  restErrorBody,
+} from '~/server/utils/rest-error-envelope';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const TARGET = 8675309;
+const PERSONAL_KEY = { apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } };
 /** The confirmation the endpoint REQUIRES for any account that has a username. */
 const NAME = 'not_a_real_user';
 
 function call(
   body: Record<string, unknown>,
-  context?: { tokenScope?: number },
   headers: Record<string, string> = {},
   query: Record<string, unknown> = {}
 ) {
@@ -89,7 +87,6 @@ function call(
     headers,
     body,
     query,
-    ...(context ? { context } : {}),
   } as Parameters<typeof handler>[0];
   let statusCode = 200;
   let payload: unknown;
@@ -190,8 +187,42 @@ describe('user.delete — it delegates, it does not reimplement', () => {
       username: NAME,
       removeModels: true,
       removeImages: false,
+      // Defaulted, not absent: support-led erasure keeps app data unless it asks.
+      removeAppData: false,
+      actorId: 990000007,
     });
     expect(body).toEqual({ deleted: true, userId: TARGET, auditRecorded: true });
+  });
+
+  it('passes `removeAppData` through when the erasure asks for app data to go too', async () => {
+    const { status } = await call({
+      userId: String(TARGET),
+      username: NAME,
+      removeAppData: 'true',
+    });
+    expect(status).toBe(200);
+    expect(deleteUser).toHaveBeenCalledWith({
+      id: TARGET,
+      username: NAME,
+      removeModels: undefined,
+      removeImages: false,
+      removeAppData: true,
+      actorId: 990000007,
+    });
+  });
+
+  // A muted account can't close itself through `user.delete`; a support ticket routes it here. If
+  // this path refused muted accounts too, that person would have no way left to be erased.
+  it('deletes a MUTED account', async () => {
+    dbMock.dbWrite.user.findFirst.mockResolvedValue({
+      id: TARGET,
+      username: NAME,
+      deletedAt: null,
+      muted: true,
+    });
+    const { status } = await call({ userId: TARGET, username: NAME });
+    expect(status).toBe(200);
+    expect(deleteUser).toHaveBeenCalledWith(expect.objectContaining({ id: TARGET }));
   });
 
   // Stored and typed values are identical here; the trim case below is what pins that the STORED
@@ -204,6 +235,8 @@ describe('user.delete — it delegates, it does not reimplement', () => {
       removeModels: undefined,
       // Defaulted, not absent — see the grace-period case below.
       removeImages: false,
+      removeAppData: false,
+      actorId: 990000007,
     });
   });
 
@@ -285,6 +318,38 @@ describe('user.delete — confirming which account', () => {
   });
 });
 
+describe('user.delete — the shared moderation account', () => {
+  it('refuses deleting it, found by its name', async () => {
+    liveTarget('CivitaiModeration');
+    const { status } = await call({ userId: TARGET, username: 'CivitaiModeration' });
+    expect(status).toBe(400);
+    expect(deleteUser).not.toHaveBeenCalled();
+  });
+
+  it('deletes another account holding the name while the shared id is configured', async () => {
+    liveTarget('CivitaiModeration');
+    setEnv({ CIVITAI_MODERATION_USER_ID: TARGET + 1 });
+    try {
+      const { status } = await call({ userId: TARGET, username: 'CivitaiModeration' });
+      expect(status).toBe(200);
+      expect(deleteUser).toHaveBeenCalledTimes(1);
+    } finally {
+      setEnv({ CIVITAI_MODERATION_USER_ID: '' });
+    }
+  });
+
+  it('refuses deleting it, found by its id', async () => {
+    setEnv({ CIVITAI_MODERATION_USER_ID: TARGET });
+    try {
+      const { status } = await call({ userId: TARGET, username: NAME });
+      expect(status).toBe(400);
+      expect(deleteUser).not.toHaveBeenCalled();
+    } finally {
+      setEnv({ CIVITAI_MODERATION_USER_ID: '' });
+    }
+  });
+});
+
 describe('user.delete — the already-deleted refusal', () => {
   it('refuses an account that is already deleted, and says so', async () => {
     dbMock.dbWrite.user.findFirst.mockResolvedValue({
@@ -329,7 +394,7 @@ describe('user.delete — the already-deleted refusal', () => {
  */
 describe('user.delete — where the confirmation may travel', () => {
   it('refuses a username sent in the query string, and says where to put it', async () => {
-    const { status, body } = await call({ userId: TARGET }, undefined, {}, { username: NAME });
+    const { status, body } = await call({ userId: TARGET }, {}, { username: NAME });
 
     expect(status).toBe(400);
     expect(body).toMatchObject({
@@ -406,58 +471,26 @@ describe('user.delete — what the audit row keeps', () => {
   });
 });
 
-describe('user.delete — token scope', () => {
-  // The self-serve `user.delete` procedure is `requiredScope: TokenScope.Full`, so a scoped token
-  // cannot delete even its own account. This route must not be the looser way in.
-  const NARROW = TokenScope.MediaRead;
+describe('user.delete — API keys', () => {
+  // The refusals here come from `defineModeratorEndpoint`'s credential rule, pinned in
+  // `moderator-rest-wrappers.credential-requirements.test.ts`. These cases hold this route to it.
+  const MODERATOR = { id: 990000007, isModerator: true, permissions: [], bannedAt: null };
+  const asBearer = (tokenScope: bigint) => {
+    bearerSession.value = { user: MODERATOR, ...PERSONAL_KEY, tokenScope };
+    return call({ userId: TARGET, username: NAME }, { authorization: 'Bearer key' });
+  };
 
-  it('refuses a token that is not full-scope', async () => {
-    const { status } = await call({ userId: TARGET, username: NAME }, { tokenScope: NARROW });
+  it('refuses a reduced-scope personal API key', async () => {
+    const { status, body } = await asBearer(TokenScope.MediaRead);
     expect(status).toBe(403);
+    expect(body).toEqual({
+      error: 'This action requires a signed-in session or a full-access personal API key',
+    });
     expect(deleteUser).not.toHaveBeenCalled();
   });
 
-  // THE CONTROL. Same call, full scope: without it the refusal above passes against an endpoint
-  // that refuses every token, or one whose scope check rejects unconditionally.
-  it('allows the SAME call with a full-scope token', async () => {
-    const { status } = await call(
-      { userId: TARGET, username: NAME },
-      { tokenScope: TokenScope.Full }
-    );
-    expect(status).toBe(200);
-    expect(deleteUser).toHaveBeenCalledTimes(1);
-  });
-
-  // A cookie session carries no scope at all, and is the full-authority case. If this reddened,
-  // every moderator using the moderator app would be locked out of the route.
-  it('treats a cookie session (no scope on the request) as full', async () => {
-    const { status } = await call({ userId: TARGET, username: NAME });
-    expect(status).toBe(200);
-  });
-
-  // 🔴 THE BEARER BRANCH IS A SEPARATE RESOLUTION. `resolveActor` reads the scope from a different
-  // place here than on the cookie path, and a scope lost on this branch must not read as full —
-  // with the three cases above still green, because none of them takes this branch.
-  it('refuses a NARROW bearer token', async () => {
-    bearerSession.value = {
-      user: { id: 990000007, isModerator: true, permissions: [], bannedAt: null },
-      tokenScope: TokenScope.MediaRead,
-    };
-    const { status } = await call({ userId: TARGET, username: NAME }, undefined, {
-      authorization: 'Bearer key',
-    });
-    expect(status).toBe(403);
-    expect(deleteUser).not.toHaveBeenCalled();
-  });
-
-  it('allows the SAME bearer call at full scope', async () => {
-    bearerSession.value = {
-      user: { id: 990000007, isModerator: true, permissions: [], bannedAt: null },
-      tokenScope: TokenScope.Full,
-    };
-    const { status } = await call({ userId: TARGET, username: NAME }, undefined, {
-      authorization: 'Bearer key',
-    });
+  it('serves the same call from a full-scope personal API key', async () => {
+    const { status } = await asBearer(TokenScope.Full);
     expect(status).toBe(200);
     expect(deleteUser).toHaveBeenCalledTimes(1);
   });
@@ -511,5 +544,87 @@ describe('user.delete — the retry path, after a deletion reported as failed', 
       message: `User ${TARGET} is already deleted; nothing to delete.`,
     });
     expect(deleteUser).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('user.delete — a failed deletion', () => {
+  it('answers 500 with the generic error body', async () => {
+    deleteUser.mockRejectedValueOnce(new Error('boom'));
+
+    const { status, body } = await call({ userId: TARGET, username: NAME });
+
+    expect(status).toBe(500);
+    expect(body).toEqual(
+      restErrorBody(REST_ERROR_CODE.INTERNAL_SERVER_ERROR, GENERIC_SERVER_ERROR_MESSAGE)
+    );
+  });
+});
+
+describe('user.delete — appeal training copies', () => {
+  // The record delete is the one statement against "AppealDecisionRecord"; the behavior tests in
+  // appeal-training-copy.behavior.test.ts run it against a real database.
+  const recordDeletes = () =>
+    vi
+      .mocked(dbMock.dbWrite.$queryRaw)
+      .mock.calls.map(([strings, ...values]) =>
+        Prisma.sql(strings as unknown as readonly string[], ...values)
+      )
+      .filter((sql) => sql.text.includes('DELETE FROM "AppealDecisionRecord"'));
+  const appealFailures = () =>
+    vi
+      .mocked(loggingMock.logToAxiom)
+      .mock.calls.map(([entry]) => entry as { name?: string; message?: string })
+      .filter((entry) => entry.name === 'mod-delete-appeal-copies-failed');
+  const deleted = [{ swept: 0, labels: 0, keys: [] }];
+
+  it("removes an immediately erased account's appeal records once the account is deleted", async () => {
+    const order: string[] = [];
+    deleteUser.mockImplementationOnce(async () => (order.push('deleteUser'), {}));
+    vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(
+      (async () => (order.push('appeal'), deleted)) as never
+    );
+
+    expect(
+      (await call({ userId: String(TARGET), username: NAME, removeImages: true })).status
+    ).toBe(200);
+    const [sql, ...more] = recordDeletes();
+    expect(more).toEqual([]);
+    expect(sql.values).toContainEqual([TARGET]);
+    expect(order).toEqual(['deleteUser', 'appeal']);
+    expect(appealFailures()).toEqual([]);
+  });
+
+  it('does not touch them when the deletion is refused', async () => {
+    expect(
+      (await call({ userId: String(TARGET), username: 'someone_else', removeImages: true })).status
+    ).toBe(400);
+    expect(recordDeletes()).toEqual([]);
+  });
+
+  it('leaves them to the nightly sweep for a grace deletion, which a restore can undo', async () => {
+    expect(
+      (await call({ userId: String(TARGET), username: NAME, removeImages: false })).status
+    ).toBe(200);
+    expect(recordDeletes()).toEqual([]);
+  });
+
+  it('still reports the erasure when the cleanup fails, and logs the owner hash, not the id', async () => {
+    setEnv({ APPEAL_OWNER_HASH_KEY: 'test-owner-hash-key' });
+    vi.mocked(dbMock.dbWrite.$queryRaw).mockRejectedValue(new Error('db down'));
+
+    const { status, body } = await call({
+      userId: String(TARGET),
+      username: NAME,
+      removeImages: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body).toEqual({ deleted: true, userId: TARGET, auditRecorded: true });
+    const hash = appealOwnerHash(TARGET);
+    expect(hash).toMatch(/^[0-9a-f]{16,}$/);
+    expect(appealFailures()).toEqual([
+      expect.objectContaining({ message: `owner ${hash}: db down` }),
+    ]);
+    expect(JSON.stringify(appealFailures())).not.toContain(String(TARGET));
   });
 });

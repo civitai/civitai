@@ -12,6 +12,7 @@ import {
   TextCensor,
   englishDataset,
   DataSet,
+  type MatchPayload,
   asteriskCensorStrategy,
   grawlixCensorStrategy,
   assignIncrementingIds,
@@ -24,7 +25,8 @@ import {
 
 import { getCachedNsfwWords } from './word-processor';
 import { customLeetSpeakTransformer } from './custom-transformers';
-import whitelistWords from '~/utils/metadata/lists/whitelist-words.json';
+import { createAnyTermPrefilter } from './any-term-prefilter';
+import { whitelistWords } from '@civitai/mod-utils/profanity/lists';
 import { removeTags } from '~/utils/string-helpers';
 import { NsfwLevel } from '~/server/common/enums';
 import { constants } from '~/server/common/constants';
@@ -46,6 +48,11 @@ export interface ProfanityFilterOptions {
    * 424 shipped words over the top of it would be the opposite of what they asked for.
    */
   moderatorWhitelist: string[] | null;
+  /**
+   * The moderator-managed blocked words (`BlocklistType.ProfanityWord`). Like the whitelist it
+   * REPLACES the shipped list. `null` falls back to the shipped list.
+   */
+  moderatorBlocklist: readonly string[] | null;
 }
 
 export interface ProfanityThresholdConfig {
@@ -130,6 +137,7 @@ export const LIBRARY_OVERMATCH_TOKENS = ['fu'] as const;
 
 export class SimpleProfanityFilter {
   private matcher!: RegExpMatcher;
+  private anyTermPrefilter: ((text: string) => boolean) | null = null;
   private censor!: TextCensor;
   private options: ProfanityFilterOptions;
   private dataset: DataSet<{ originalWord: string }>;
@@ -141,17 +149,18 @@ export class SimpleProfanityFilter {
     this.options = {
       replacementStyle: 'asterisk',
       moderatorWhitelist: null,
+      moderatorBlocklist: null,
       ...options,
     };
 
     const whitelist = this.options.moderatorWhitelist ?? whitelistWords;
 
-    // Cache NSFW words once during construction
-    this.nsfwWords = getCachedNsfwWords();
+    this.nsfwWords = getCachedNsfwWords(this.options.moderatorBlocklist);
 
-    // Initialize dataset with default English dictionary
+    // A managed list is the only source of blocked words. The library's English dataset loads only
+    // with the shipped list (flag off, browser, server fallback).
     this.dataset = new DataSet();
-    this.dataset.addAll(englishDataset);
+    if (this.options.moderatorBlocklist == null) this.dataset.addAll(englishDataset);
 
     // Initialize whitelist mappings
     this.whitelistMappings = createWhitelistMappings(this.nsfwWords.originalWords, whitelist);
@@ -172,18 +181,25 @@ export class SimpleProfanityFilter {
     this.initializeCensor();
   }
 
-  /**
-   * Check if text contains profanity
-   */
-  isProfane(text: string): boolean {
-    return this.matcher.hasMatch(text);
+  /** Drop matches whose full surrounding word is whitelisted; clean() and analyze() must apply the same exclusion. */
+  private excludeWhitelisted(text: string, matches: MatchPayload[]): MatchPayload[] {
+    return matches.filter((match) => {
+      const { startIndex, endIndex } = this.dataset.getPayloadWithPhraseMetadata(match);
+      const fullWord = this.extractFullWord(text, startIndex, endIndex + 1);
+      return !this.isWhitelistedWord(fullWord);
+    });
+  }
+
+  private getAllMatches(text: string, sorted = false): MatchPayload[] {
+    if (this.anyTermPrefilter && !this.anyTermPrefilter(text)) return [];
+    return this.matcher.getAllMatches(text, sorted);
   }
 
   /**
    * Clean profane words from text
    */
   clean(text: string): string {
-    const matches = this.matcher.getAllMatches(text);
+    const matches = this.excludeWhitelisted(text, this.getAllMatches(text));
     return this.censor.applyTo(text, matches);
   }
 
@@ -191,7 +207,7 @@ export class SimpleProfanityFilter {
    * Get detailed information about matches
    */
   analyze(text: string) {
-    const matches = this.matcher.getAllMatches(text, true); // sorted by position
+    const matches = this.getAllMatches(text, true); // sorted by position
 
     if (matches.length === 0) {
       return {
@@ -203,11 +219,7 @@ export class SimpleProfanityFilter {
     }
 
     // Filter out matches where the full word is in the whitelist
-    const filteredMatches = matches.filter((match) => {
-      const { startIndex, endIndex } = this.dataset.getPayloadWithPhraseMetadata(match);
-      const fullWord = this.extractFullWord(text, startIndex, endIndex + 1);
-      return !this.isWhitelistedWord(fullWord);
-    });
+    const filteredMatches = this.excludeWhitelisted(text, matches);
 
     // If all matches were filtered out, return clean result
     if (filteredMatches.length === 0) {
@@ -420,6 +432,7 @@ export class SimpleProfanityFilter {
       ],
       whitelistMatcherTransformers: englishRecommendedWhitelistMatcherTransformers,
     });
+    this.anyTermPrefilter = createAnyTermPrefilter(this.matcher);
   }
 
   private initializeCensor(): void {

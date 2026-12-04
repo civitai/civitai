@@ -9,9 +9,27 @@ import type * as SystemCache from '~/server/services/system-cache';
 //     without its content-rating cap (forcedBrowsingLevel).
 // Neither shows up as an error at any layer, so only a test pins them.
 
-const { permissionsMock, replacedTagIdsMock } = vi.hoisted(() => ({
+const {
+  permissionsMock,
+  replacedTagIdsMock,
+  heldLevelsMock,
+  withheldVersionsMock,
+  deletedVersionsMock,
+  modelsOfVersionsMock,
+} = vi.hoisted(() => ({
   permissionsMock: vi.fn(),
   replacedTagIdsMock: vi.fn(),
+  heldLevelsMock: vi.fn(),
+  withheldVersionsMock: vi.fn(),
+  deletedVersionsMock: vi.fn(),
+  modelsOfVersionsMock: vi.fn(),
+}));
+
+vi.mock('~/server/services/model.service', () => ({
+  getHeldVersionLevelsOfModels: heldLevelsMock,
+  getWithheldVersionIds: withheldVersionsMock,
+  getDeletedModelVersionIds: deletedVersionsMock,
+  getModelIdsOfVersions: modelsOfVersionsMock,
 }));
 
 vi.mock('~/server/services/collection.service', () => ({
@@ -91,6 +109,10 @@ beforeEach(() => {
   // one test leaks into every later one. Re-declared here so each test starts from
   // "nothing is replaced" rather than from whatever ran before it.
   replacedTagIdsMock.mockResolvedValue([]);
+  heldLevelsMock.mockResolvedValue(new Map());
+  withheldVersionsMock.mockResolvedValue(new Set());
+  deletedVersionsMock.mockResolvedValue(new Set());
+  modelsOfVersionsMock.mockResolvedValue(new Map());
   stubVersions({});
   // The service maps whatever the write returns before handing it back, so the
   // fakes have to return a row rather than undefined.
@@ -497,9 +519,139 @@ describe('hubBrowsingLevel', () => {
   it('leaves the viewer level untouched when the hub sets no cap', () => {
     expect(hubBrowsingLevel(1 | 2 | 4, sources(0))).toBe(1 | 2 | 4);
   });
+
+  it('narrows the level to the held level of a held model it serves', () => {
+    expect(hubBrowsingLevel(1 | 2 | 4, { ...sources(0), heldBrowsingLevel: 1 })).toBe(1);
+    expect(hubBrowsingLevel(1 | 2 | 4, { ...sources(1 | 4), heldBrowsingLevel: 1 | 2 })).toBe(1);
+  });
+
+  it('treats an absent viewer level as PG under a held model too', () => {
+    expect(hubBrowsingLevel(undefined, { ...sources(0), heldBrowsingLevel: 1 | 2 })).toBe(1);
+  });
+
+  it('returns 0 when its held models allow no level in common', () => {
+    expect(hubBrowsingLevel(1 | 2 | 4, { ...sources(0), heldBrowsingLevel: 0 })).toBe(0);
+  });
 });
 
 describe('resolveHubSources source expansion', () => {
+  it('caps a held-only hub at the versions it serves, not at a deleted held model', async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [
+        { type: UserHubSourceType.Model, targetId: 20 },
+        { type: UserHubSourceType.ModelVersion, targetId: 41 },
+      ],
+    });
+    stubVersions({ 20: [30] });
+    // Model 20 is deleted and held at 1; version 41 is held at 1|2.
+    deletedVersionsMock.mockResolvedValue(new Set([30]));
+    heldLevelsMock.mockResolvedValue(
+      new Map([
+        [30, 1],
+        [41, 1 | 2],
+      ])
+    );
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+    expect(result?.modelVersionIds).toEqual([41]);
+    expect(result?.heldBrowsingLevel).toBe(1 | 2);
+  });
+
+  it('caps the whole feed of a hub made only of held versions', async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [
+        { type: UserHubSourceType.Model, targetId: 20 },
+        { type: UserHubSourceType.ModelVersion, targetId: 41 },
+      ],
+    });
+    stubVersions({ 20: [30] });
+    heldLevelsMock.mockResolvedValue(
+      new Map([
+        [30, 1 | 2],
+        [41, 1 | 4],
+      ])
+    );
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+    // The hold is by model: the Model sources and the models of the version sources.
+    expect(heldLevelsMock).toHaveBeenCalledWith([20], [41]);
+    expect(result?.heldBrowsingLevel).toBe(1);
+    expect(new Map(result?.heldVersionLevels)).toEqual(
+      new Map([
+        [30, 1 | 2],
+        [41, 1 | 4],
+      ])
+    );
+  });
+
+  // #317: one held model capped every other source of the hub at its level.
+  it.each([
+    ['a user', { type: UserHubSourceType.User, targetId: 10 }],
+    ['a tag', { type: UserHubSourceType.Tag, targetId: 70 }],
+    ['a collection', { type: UserHubSourceType.Collection, targetId: 40 }],
+    ['an unheld version', { type: UserHubSourceType.ModelVersion, targetId: 42 }],
+  ])('serves a hub with %s beside a held model at its own level', async (_, other) => {
+    findFirstHub.mockResolvedValue({
+      sources: [{ type: UserHubSourceType.Model, targetId: 20 }, other],
+    });
+    stubVersions({ 20: [30] });
+    heldLevelsMock.mockResolvedValue(new Map([[30, 1]]));
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+    expect(result?.heldBrowsingLevel).toBeUndefined();
+    expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+  });
+
+  // #317: a deleted, never-published SFW-only model held a hub.
+  describe('a deleted model', () => {
+    beforeEach(() => {
+      findFirstHub.mockResolvedValue({
+        sources: [
+          { type: UserHubSourceType.User, targetId: 10 },
+          { type: UserHubSourceType.Model, targetId: 20 },
+        ],
+      });
+      stubVersions({ 20: [30] });
+      heldLevelsMock.mockResolvedValue(new Map([[30, 1]]));
+    });
+
+    // Hub 139: the deleted model adds no source and no whole-hub cap; its images stay held per image.
+    it('does not serve the hub or cap it, and holds only its own images', async () => {
+      deletedVersionsMock.mockResolvedValue(new Set([30]));
+
+      const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+      expect(deletedVersionsMock).toHaveBeenCalledWith([30], new Map([[30, 20]]));
+      expect(result?.modelVersionIds).toEqual([]);
+      expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+      expect(result?.heldBrowsingLevel).toBeUndefined();
+      expect(result?.userIds).toEqual([10]);
+    });
+
+    it('still holds the hub while the model is not deleted (control)', async () => {
+      const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+      expect(result?.modelVersionIds).toEqual([30]);
+      expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+    });
+
+    it('serves nothing from it to a viewer exempt from the hold either', async () => {
+      deletedVersionsMock.mockResolvedValue(new Set([30]));
+
+      const result = await resolveHubSources({
+        hubId: 1,
+        userId: 5,
+        isModerator: true,
+        holdExempt: true,
+      });
+
+      expect(result?.modelVersionIds).toEqual([]);
+    });
+  });
+
   it('expands a model source into its versions alongside explicit versions', async () => {
     findFirstHub.mockResolvedValue({
       sources: [
@@ -518,6 +670,139 @@ describe('resolveHubSources source expansion', () => {
     // 31 is both explicit and expanded — it must appear once, or the filter
     // carries a duplicate id for every version a user pinned by hand.
     expect([...(result?.modelVersionIds ?? [])].sort((a, b) => a - b)).toEqual([30, 31]);
+  });
+
+  it('holds no level for a viewer the caller exempts', async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [{ type: UserHubSourceType.ModelVersion, targetId: 41 }],
+    });
+    heldLevelsMock.mockResolvedValue(new Map([[41, 1]]));
+
+    const result = await resolveHubSources({
+      hubId: 1,
+      userId: 5,
+      isModerator: true,
+      holdExempt: true,
+    });
+
+    expect(heldLevelsMock).not.toHaveBeenCalled();
+    expect(result?.heldBrowsingLevel).toBeUndefined();
+    expect(result?.heldVersionLevels).toEqual([]);
+  });
+
+  it("drops a taken-down model's versions from the hub", async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [
+        { type: UserHubSourceType.Model, targetId: 20 },
+        { type: UserHubSourceType.ModelVersion, targetId: 41 },
+      ],
+    });
+    stubVersions({ 20: [30, 31] });
+    withheldVersionsMock.mockResolvedValue(new Set([30, 31]));
+    heldLevelsMock.mockResolvedValue(new Map([[30, 1]]));
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5, galleryOwnerId: 5 });
+
+    // The viewer is passed on, so the model's owner keeps it.
+    expect(withheldVersionsMock).toHaveBeenCalledWith(expect.arrayContaining([30, 31, 41]), 5);
+    expect(result?.modelVersionIds).toEqual([41]);
+    // The hold is read alongside, by model, and a withheld model keeps it.
+    expect(heldLevelsMock).toHaveBeenCalledWith([20], [41]);
+    expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+  });
+
+  // The hold is by model (Mod Lead ruling): a held model's images are held whichever source brings
+  // them in, including versions the budget did not resolve and a source the viewer switched off.
+  describe('a held model beside a user source', () => {
+    beforeEach(() => {
+      findFirstHub.mockResolvedValue({
+        sources: [
+          { type: UserHubSourceType.User, targetId: 10 },
+          { type: UserHubSourceType.Model, targetId: 20 },
+        ],
+      });
+      // The budget resolves only version 30; model 20 also has 29.
+      stubVersions({ 20: [30] });
+      heldLevelsMock.mockResolvedValue(
+        new Map([
+          [30, 1],
+          [29, 1],
+        ])
+      );
+    });
+
+    it('holds a version the budget did not resolve', async () => {
+      const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+      expect(result?.modelVersionIds).toEqual([30]);
+      expect(new Map(result?.heldVersionLevels)).toEqual(
+        new Map([
+          [30, 1],
+          [29, 1],
+        ])
+      );
+    });
+
+    it('still holds the model when the viewer switched its source off', async () => {
+      const result = await resolveHubSources({
+        hubId: 1,
+        userId: 5,
+        excludedSources: [{ type: UserHubSourceType.Model, targetId: 20 }],
+      });
+
+      expect(result?.modelVersionIds).toEqual([]);
+      expect(result?.userIds).toEqual([10]);
+      expect(heldLevelsMock).toHaveBeenCalledWith([20], []);
+      expect(new Map(result?.heldVersionLevels).get(29)).toBe(1);
+      expect(result?.heldBrowsingLevel).toBeUndefined();
+    });
+  });
+
+  it("still holds a taken-down model's images that another source brings in", async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [
+        { type: UserHubSourceType.User, targetId: 10 },
+        { type: UserHubSourceType.Model, targetId: 20 },
+      ],
+    });
+    stubVersions({ 20: [30] });
+    withheldVersionsMock.mockResolvedValue(new Set([30]));
+    heldLevelsMock.mockResolvedValue(new Map([[30, 1]]));
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5 });
+
+    expect(result?.modelVersionIds).toEqual([]);
+    expect(result?.userIds).toEqual([10]);
+    expect(result?.heldVersionLevels).toEqual([[30, 1]]);
+    expect(result?.heldBrowsingLevel).toBeUndefined();
+  });
+
+  it("keeps a taken-down model's versions for a viewer the caller exempts", async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [{ type: UserHubSourceType.ModelVersion, targetId: 41 }],
+    });
+    withheldVersionsMock.mockResolvedValue(new Set([41]));
+
+    const result = await resolveHubSources({
+      hubId: 1,
+      userId: 5,
+      isModerator: true,
+      holdExempt: true,
+    });
+
+    expect(withheldVersionsMock).not.toHaveBeenCalled();
+    expect(result?.modelVersionIds).toEqual([41]);
+  });
+
+  it('holds a moderator the caller does not exempt', async () => {
+    findFirstHub.mockResolvedValue({
+      sources: [{ type: UserHubSourceType.ModelVersion, targetId: 41 }],
+    });
+    heldLevelsMock.mockResolvedValue(new Map([[41, 1]]));
+
+    const result = await resolveHubSources({ hubId: 1, userId: 5, isModerator: true });
+
+    expect(result?.heldBrowsingLevel).toBe(1);
   });
 
   it('ranks versions per model in the emitted SQL', async () => {
@@ -2067,6 +2352,64 @@ describe('getUserHubById', () => {
     const hub = await getUserHubById({ id: 1 });
 
     expect(hub.isOwner).toBe(false);
+  });
+
+  // #317: the owner could not tell which source no longer served.
+  describe('sources whose model is no longer published', () => {
+    // Hub owner 5. Model 20 and 23 are theirs; 21 and 22 are another user's.
+    const models = [
+      { id: 20, userId: 5, status: ModelStatus.Deleted },
+      { id: 21, userId: 8, status: ModelStatus.Deleted },
+      { id: 22, userId: 8, status: ModelStatus.UnpublishedViolation },
+      { id: 23, userId: 5, status: ModelStatus.Unpublished },
+      { id: 24, userId: 8, status: ModelStatus.Published },
+    ];
+    beforeEach(() => {
+      findFirstHub.mockResolvedValue({
+        id: 1,
+        userId: 5,
+        metadata: {},
+        sources: [
+          ...[20, 21, 22, 23, 24].map((targetId) => ({
+            type: UserHubSourceType.Model as UserHubSourceType,
+            targetId,
+          })),
+          { type: UserHubSourceType.ModelVersion, targetId: 41 },
+        ].map((source) => ({ ...source, enabled: true, exclude: false })),
+      });
+      modelsOfVersionsMock.mockResolvedValue(new Map([[41, 22]]));
+      // Answers the status filter the query sends, so a query without it returns every model.
+      dbMock.dbRead.model.findMany.mockImplementation((async ({
+        where,
+      }: {
+        where: { id: { in: number[] }; status?: { not: ModelStatus } };
+      }) =>
+        models.filter(
+          (m) => where.id.in.includes(m.id) && (!where.status || m.status !== where.status.not)
+        )) as never);
+    });
+
+    it("labels another user's deleted and unpublished models the same, and only the owner's own as deleted", async () => {
+      const owner = await getUserHubById({ id: 1, userId: 5 });
+      const state = Object.fromEntries(owner.sources.map((s) => [s.targetId, s.modelState]));
+
+      expect(state[21]).toBe(state[22]);
+      expect(state).toEqual({
+        20: 'deleted',
+        21: 'unavailable',
+        22: 'unavailable',
+        23: undefined,
+        24: undefined,
+        41: 'unavailable',
+      });
+    });
+
+    it('tells no one but the owner, and reads nothing for them', async () => {
+      const stranger = await getUserHubById({ id: 1, userId: 999 });
+
+      expect(stranger.sources.some((s) => s.modelState)).toBe(false);
+      expect(dbMock.dbRead.model.findMany).not.toHaveBeenCalled();
+    });
   });
 });
 

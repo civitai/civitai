@@ -65,6 +65,14 @@ export function stripTime(value: Date | string | number) {
   return date.toISOString().substring(0, 10);
 }
 
+/**
+ * The calendar day a date picker shows, `YYYY-MM-DD`. A picker hands back local midnight, so
+ * `stripTime` (the UTC day) of it is the day before for anyone east of UTC.
+ */
+export function calendarDay(value: Date | string | number) {
+  return formatDate(value, 'YYYY-MM-DD');
+}
+
 export function isValidDate(d: unknown) {
   return d instanceof Date && !isNaN(d as unknown as number);
 }
@@ -147,4 +155,15 @@ export function roundMinutes(d: Date | string) {
   date.setMinutes(0, 0, 0); // Resets also seconds and milliseconds
 
   return date;
+}
+
+/**
+ * "2 hours ago" while it is still news, the date once it is history: how long something has sat
+ * in a review queue reads worst as an absolute date in exactly the first day.
+ */
+export function recentOrDate(at: Date | string) {
+  const value = new Date(at);
+  return Date.now() - value.getTime() < 24 * 60 * 60 * 1000
+    ? daysFromNow(value)
+    : formatDate(value);
 }

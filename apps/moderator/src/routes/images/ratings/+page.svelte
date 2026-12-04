@@ -4,10 +4,12 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { optimisticEnhancer } from '$lib/form-action';
   import ImageQueueGrid from '$lib/components/ImageQueueGrid.svelte';
+  import MatureRestrictedBadge from '$lib/components/MatureRestrictedBadge.svelte';
   import { browsingLevels, NsfwLevel, getBrowsingLevelLabel } from '@civitai/shared';
-  import type { PageData } from './$types';
+  import ErrorAlert from '$lib/components/ErrorAlert.svelte';
+  import type { ActionData, PageData } from './$types';
 
-  let { data }: { data: PageData } = $props();
+  let { data, form }: { data: PageData; form: ActionData } = $props();
   type Item = PageData['items'][number];
 
   const LEVEL_COLOR: Record<number, string> = {
@@ -54,6 +56,10 @@
   </select>
 </header>
 
+{#if form?.error}
+  <ErrorAlert class="mb-4" message={form.error} />
+{/if}
+
 <div class="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
   <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-5 rounded bg-teal-600"></span> currently set</span>
   <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-5 rounded ring-2 ring-inset ring-violet-400"></span> highest requested</span>
@@ -65,6 +71,7 @@
   {@const reqLevel = highestRequested(item.votes)}
   {@const isActioned = acted.has(item.id)}
   {@const isBlocked = acted.get(item.id) === NsfwLevel.Blocked}
+  <MatureRestrictedBadge restricted={item.modelRestricted} />
   <form method="POST" action="?/setLevel" use:enhance={submit}>
     <input type="hidden" name="id" value={item.id} />
     <div class="grid grid-cols-5 gap-1.5">

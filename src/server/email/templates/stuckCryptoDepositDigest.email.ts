@@ -1,7 +1,7 @@
 import { createEmail } from '~/server/email/templates/base.email';
 import { simpleEmailWithTemplate } from '~/server/email/templates/util';
 
-// Category 2 (convertible wrong-network, e.g. USDT-BSC -> USDC-Base): NP produced
+// Category 2 (convertible wrong-network, e.g. USDT-BSC -> USDC-Base): NP quoted
 // a USDC conversion but the payment didn't settle. The signal is fuzzier than the
 // unsupported-coin case, so instead of emailing NP directly we send the support
 // team one digest to review and forward to NP (convert-or-return).
@@ -14,7 +14,8 @@ export type StuckCryptoDepositDigestItem = {
   payAddress?: string | null;
   payinHash?: string | null;
   network?: string | null;
-  outcomeAmount?: number | null;
+  /** actually_paid at market price; null when no price was available. */
+  usdValue: number | null;
 };
 
 export type StuckCryptoDepositDigestData = {
@@ -24,11 +25,19 @@ export type StuckCryptoDepositDigestData = {
 };
 
 const received = (i: StuckCryptoDepositDigestItem) => {
-  const amount = i.payAmount != null ? `${i.payAmount} ${i.payCurrency.toUpperCase()}` : i.payCurrency.toUpperCase();
+  const amount =
+    i.payAmount != null
+      ? `${i.payAmount} ${i.payCurrency.toUpperCase()}`
+      : i.payCurrency.toUpperCase();
   return i.network ? `${amount} on ${i.network}` : amount;
 };
 
+const value = (i: StuckCryptoDepositDigestItem) =>
+  i.usdValue != null ? `~$${i.usdValue.toFixed(2)}` : '-';
+
 export const stuckCryptoDepositDigestEmail = createEmail({
+  template: 'stuckCryptoDepositDigest',
+  mailClass: 'transactional',
   header: ({ to, items }: StuckCryptoDepositDigestData) => ({
     subject: `Crypto deposits needing NowPayments follow-up (${items.length})`,
     to,
@@ -42,19 +51,26 @@ export const stuckCryptoDepositDigestEmail = createEmail({
           <td style="padding:6px; border-bottom:1px solid #eee;">${i.paymentId}</td>
           <td style="padding:6px; border-bottom:1px solid #eee;">${i.username} (${i.userId})</td>
           <td style="padding:6px; border-bottom:1px solid #eee;">${received(i)}</td>
-          <td style="padding:6px; border-bottom:1px solid #eee;">${i.outcomeAmount != null ? `~${i.outcomeAmount} USDC` : '-'}</td>
-          <td style="padding:6px; border-bottom:1px solid #eee; font-family:Menlo,Consolas,monospace; font-size:12px;">${i.payAddress ?? '-'}</td>
-          <td style="padding:6px; border-bottom:1px solid #eee; font-family:Menlo,Consolas,monospace; font-size:12px;">${i.payinHash ?? '-'}</td>
+          <td style="padding:6px; border-bottom:1px solid #eee;">${value(i)}</td>
+          <td style="padding:6px; border-bottom:1px solid #eee; font-family:Menlo,Consolas,monospace; font-size:12px;">${
+            i.payAddress ?? '-'
+          }</td>
+          <td style="padding:6px; border-bottom:1px solid #eee; font-family:Menlo,Consolas,monospace; font-size:12px;">${
+            i.payinHash ?? '-'
+          }</td>
         </tr>`
       )
       .join('');
     return simpleEmailWithTemplate({
+      icon: '🧾',
+      accent: 'gray',
+      eyebrow: 'Staff: crypto deposits',
       header: `${items.length} crypto deposit${items.length === 1 ? '' : 's'} to review`,
       body: `
       <p>
-        These deposits came in on the wrong network but appear <strong>convertible</strong> — NowPayments
-        produced a USDC conversion, but the payment did not settle, so no Buzz was credited. Please review
-        each, and if valid, forward to
+        These deposits came in on the wrong network but may be <strong>convertible</strong>. The payment
+        did not settle, so no Buzz was credited. The value is what was actually received at market price
+        ("-" when no price was available). Please review each, and if valid, forward to
         <a href="mailto:${npSupportEmail}">${npSupportEmail}</a> asking them to convert the funds to USDC
         or return them to the user.
       </p>
@@ -65,7 +81,7 @@ export const stuckCryptoDepositDigestEmail = createEmail({
               <th style="padding:6px;">Payment ID</th>
               <th style="padding:6px;">User</th>
               <th style="padding:6px;">Received</th>
-              <th style="padding:6px;">NP outcome</th>
+              <th style="padding:6px;">Est. value (USD)</th>
               <th style="padding:6px;">Deposit address</th>
               <th style="padding:6px;">TXID</th>
             </tr>
@@ -78,12 +94,12 @@ export const stuckCryptoDepositDigestEmail = createEmail({
   text({ npSupportEmail, items }: StuckCryptoDepositDigestData) {
     const lines = items.map(
       (i) =>
-        `- Payment ${i.paymentId} | ${i.username} (${i.userId}) | ${received(i)} | outcome ${
-          i.outcomeAmount != null ? `~${i.outcomeAmount} USDC` : '-'
-        } | address ${i.payAddress ?? '-'} | TXID ${i.payinHash ?? '-'}`
+        `- Payment ${i.paymentId} | ${i.username} (${i.userId}) | ${received(i)} | value ${value(
+          i
+        )} | address ${i.payAddress ?? '-'} | TXID ${i.payinHash ?? '-'}`
     );
     return [
-      `${items.length} crypto deposit(s) came in on the wrong network but appear convertible (NowPayments produced a USDC conversion but the payment did not settle, so no Buzz was credited). Review each and, if valid, forward to ${npSupportEmail} to convert to USDC or return the funds.`,
+      `${items.length} crypto deposit(s) came in on the wrong network but may be convertible (the payment did not settle, so no Buzz was credited; value is what was actually received at market price). Review each and, if valid, forward to ${npSupportEmail} to convert to USDC or return the funds.`,
       ...lines,
     ].join('\n');
   },
@@ -100,7 +116,7 @@ export const stuckCryptoDepositDigestEmail = createEmail({
         payAddress: '0xdDF56A6bd403b8F5E899CA47d25Cf161D2fED7d0',
         payinHash: '0x9b7a7a7a3098aacf749f57bad71ff4be71f113f7c5c5258254776e0d9c6f09af',
         network: 'bsc',
-        outcomeAmount: 4.87,
+        usdValue: 4.99,
       },
     ],
   }),

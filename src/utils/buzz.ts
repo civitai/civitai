@@ -9,7 +9,12 @@ import {
 import { Currency } from '~/shared/utils/prisma/enums';
 import { EXTRACTION_FEE_DESCRIPTION } from '~/shared/constants/creator-program.constants';
 import { PLACEMENT_LEDGER_DESCRIPTIONS } from '~/shared/utils/placement';
-import { capitalize, getDisplayName, getModelUrl } from '~/utils/string-helpers';
+import {
+  GENERATION_TIP_LABEL,
+  getTransactionTypeLabel,
+  isGenerationTip,
+} from '~/utils/buzz-transaction-display';
+import { capitalize, getModelUrl } from '~/utils/string-helpers';
 import { getCurrencyThemeConfig } from '~/shared/constants/currency-theme.constants';
 
 export const parseBuzzTransactionDetails = (
@@ -111,6 +116,11 @@ export const parseBuzzTransactionDetails = (
       notification: `${baseNotification} on one of your comics!`,
       label: 'Comic',
     },
+    Crucible: {
+      url: `/crucibles/${entityId}`,
+      label: 'Crucible',
+      notification: '',
+    },
   };
 
   return map[entityType] ?? map.default;
@@ -205,6 +215,21 @@ export const getBuzzTypeDistribution = ({
   return data;
 };
 
+// The account types holding a share of the balance, in gradient order.
+const getActiveBuzzShares = (typeDistribution: BuzzTypeDistribution) =>
+  Object.entries(typeDistribution.pct).filter(([, pct]) => (pct || 0) > 0) as [
+    BuzzSpendType,
+    number
+  ][];
+
+export const getBuzzDistributionEdgeColors = (typeDistribution?: BuzzTypeDistribution) => {
+  const shares = typeDistribution ? getActiveBuzzShares(typeDistribution) : [];
+  if (shares.length === 0) return undefined;
+  const colorOf = (type: BuzzSpendType) =>
+    getCurrencyThemeConfig({ currency: Currency.BUZZ, type }).color;
+  return { top: colorOf(shares[0][0]), bottom: colorOf(shares[shares.length - 1][0]) };
+};
+
 // Create gradient from distribution
 export const createBuzzDistributionGradient = ({
   typeDistribution,
@@ -215,13 +240,13 @@ export const createBuzzDistributionGradient = ({
 }) => {
   if (!typeDistribution) return undefined;
 
-  const entries = Object.entries(typeDistribution.pct).filter(([, pct]) => (pct || 0) > 0);
+  const entries = getActiveBuzzShares(typeDistribution);
   if (entries.length <= 1) {
     if (entries.length === 0) return undefined;
 
     const config = getCurrencyThemeConfig({
       currency: Currency.BUZZ,
-      type: entries[0]?.[0] as BuzzSpendType,
+      type: entries[0][0],
     });
 
     return config.color;
@@ -231,7 +256,7 @@ export const createBuzzDistributionGradient = ({
   const gradientStops = entries.map(([accountType, pct]) => {
     const typeConfig = getCurrencyThemeConfig({
       currency: Currency.BUZZ,
-      type: accountType as BuzzSpendType,
+      type: accountType,
     });
 
     const startPct = currentPct;
@@ -329,12 +354,16 @@ const DESCRIPTION_ALLOWLIST: ReadonlySet<string> = new Set([
 export const buzzTransactionLabel = ({
   type,
   description,
+  externalTransactionId,
 }: {
   type: TransactionType;
   description?: string | null;
+  externalTransactionId?: string | null;
 }) =>
-  description &&
-  (INCLUDE_DESCRIPTION.includes(type) ||
-    (type === TransactionType.Fee && DESCRIPTION_ALLOWLIST.has(description)))
+  isGenerationTip({ type, externalTransactionId })
+    ? GENERATION_TIP_LABEL
+    : description &&
+      (INCLUDE_DESCRIPTION.includes(type) ||
+        (type === TransactionType.Fee && DESCRIPTION_ALLOWLIST.has(description)))
     ? description
-    : getDisplayName(TransactionType[type]);
+    : getTransactionTypeLabel(type);

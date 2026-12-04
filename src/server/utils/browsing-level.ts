@@ -1,6 +1,12 @@
+import type { NextApiRequest } from 'next';
 import type { Context } from '~/server/createContext';
+import { isRatingWithinCap } from '~/shared/utils/rating-cap';
+import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
+import { parseVerifiedBotHeader, VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
+import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import {
   allBrowsingLevelsFlag,
+  onlySelectableLevels,
   publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
@@ -34,17 +40,59 @@ export function getServerBrowsingLevel({
   user,
 }: {
   canViewNsfw: boolean;
-  user?: { showNsfw?: boolean | null; browsingLevel?: number | null } | null;
+  user?: {
+    showNsfw?: boolean | null;
+    browsingLevel?: number | null;
+    isModerator?: boolean | null;
+  } | null;
 }): number {
   // Green (SFW) domain forces a cap that overrides the saved preference.
   if (!canViewNsfw) return user ? sfwBrowsingLevelsFlag : publicBrowsingLevelsFlag;
   // Blue/red: honor the user's saved preference; fall back to public when nsfw is off.
-  return user?.showNsfw && user.browsingLevel ? user.browsingLevel : publicBrowsingLevelsFlag;
+  // Only a moderator's browsing picker offers Blocked, so anyone else's saved bit is dropped.
+  const saved =
+    user?.browsingLevel && !user.isModerator
+      ? onlySelectableLevels(user.browsingLevel)
+      : user?.browsingLevel;
+  return user?.showNsfw && saved ? saved : publicBrowsingLevelsFlag;
 }
 
+/**
+ * The level plus the addon-derived fields `useQueryImages` adds to every `image.getInfinite`
+ * key. An SSR prefetch that omits any of them is keyed differently from the client query, so
+ * the page renders its loading state and refetches after hydration (a layout shift). Null
+ * when the addons can't be read; the caller should skip the prefetch.
+ */
+export async function getServerImageQueryFilters(
+  browsingLevel: number,
+  opts?: { isModerator?: boolean }
+) {
+  const { getBrowsingSettingAddons } = await import('~/server/services/system-cache');
+  const addons = await getBrowsingSettingAddons().catch(() => null);
+  if (!addons) return null;
+  const { excludedTagIds, disablePoi, disableMinor } = resolveBrowsingSettingsAddons(
+    addons,
+    browsingLevel,
+    opts
+  );
+  return { browsingLevel, excludedTagIds, disablePoi, disableMinor };
+}
+
+/**
+ * A request with no Host (or no req) is served PG: with no host every domain-gated flag passes,
+ * `canViewNsfw` included, so the domain cannot be known.
+ */
+const hasNoHost = (req: Pick<NextApiRequest, 'headers'> | undefined) => !req?.headers?.host;
+
 /** `getServerBrowsingLevel` for a request whose feature flags are already resolved. */
-export const getRequestBrowsingLevel = ({ features, user }: Pick<Context, 'features' | 'user'>) =>
-  getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
+export const getRequestBrowsingLevel = ({
+  features,
+  user,
+  req,
+}: Pick<Context, 'features' | 'user'> & { req: Pick<NextApiRequest, 'headers'> | undefined }) =>
+  hasNoHost(req)
+    ? publicBrowsingLevelsFlag
+    : getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
 
 /**
  * What the viewer may see, with the SFW domain applied.
@@ -71,3 +119,140 @@ export const viewerBrowsingLevel = (ctx: Context, requested: number) =>
  */
 export const domainServableLevels = (ctx: Context) =>
   ctx.features.isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag;
+
+/**
+ * The most a request may be served, by who is asking and where: signed out (or a
+ * crawler on the SFW domain) PG, signed in on the SFW domain PG/PG-13, and
+ * `undefined` where the domain caps nothing. `applyDomainFeature` applies it
+ * to every procedure.
+ */
+export const domainBrowsingLevelCap = ({
+  isAuthorized,
+  canViewNsfw,
+}: {
+  isAuthorized: boolean;
+  canViewNsfw: boolean;
+}) => (!isAuthorized ? publicBrowsingLevelsFlag : !canViewNsfw ? sfwBrowsingLevelsFlag : undefined);
+
+/**
+ * The verified search crawler making this request, if any: the header the API request policy
+ * sets after checking the user agent and source address. Its answers can differ from a
+ * signed-out visitor's, so the edge cache must not keep them (`createContext`).
+ */
+export const requestVerifiedCrawler = (req: Pick<NextApiRequest, 'headers'> | undefined) =>
+  parseVerifiedBotHeader(req?.headers[VERIFIED_BOT_HEADER]);
+
+/**
+ * `domainBrowsingLevelCap` for a request. A verified search crawler counts as signed in
+ * where mature content is allowed (the `Gated` paywall bypass) and as signed out elsewhere.
+ */
+export function requestDomainBrowsingLevelCap(ctx: Pick<Context, 'user' | 'features' | 'req'>) {
+  if (hasNoHost(ctx.req)) return publicBrowsingLevelsFlag;
+  const canViewNsfw = !!ctx.features.canViewNsfw;
+  const isAuthorized = !!ctx.user || (requestVerifiedCrawler(ctx.req) !== null && canViewNsfw);
+  return domainBrowsingLevelCap({ isAuthorized, canViewNsfw });
+}
+
+/**
+ * A parent's level (a bounty's, an entry's) is its images' combined level, so the cap on the
+ * parent does not reach each image: this applies it per image. An edit saved from such a read
+ * keeps the dropped links (`shownImageIds` on `updateEntityImages`).
+ */
+export function capNestedImages<T extends { nsfwLevel?: number | null }>(
+  images: T[],
+  ctx: Pick<Context, 'user' | 'features' | 'req'>
+) {
+  const cap = requestDomainBrowsingLevelCap(ctx);
+  if (cap === undefined) return images;
+  return images.filter((image) => isRatingWithinCap(image.nsfwLevel, cap));
+}
+
+/** Every level a request may be served: its cap from `requestDomainBrowsingLevelCap`, or all. */
+export const requestServableLevels = (ctx: Pick<Context, 'user' | 'features' | 'req'>) =>
+  requestDomainBrowsingLevelCap(ctx) ?? allBrowsingLevelsFlag;
+
+/** A requested level held to a cap. Unset, or with nothing in common with it, becomes the cap. */
+export const clampToDomainCap = (requested: number | undefined, cap: number) =>
+  (requested ?? 0) & cap || cap;
+
+export type RequestBrowsingLevels = { browsingLevel?: number; preCapBrowsingLevel?: number };
+
+/**
+ * Drops the Blocked bit from a request's levels, in place, unless a moderator asked: only their
+ * browsing picker offers it.
+ */
+export function stripBlockedForNonModerator(input: RequestBrowsingLevels, isModerator?: boolean) {
+  if (isModerator) return;
+  if (input.browsingLevel !== undefined)
+    input.browsingLevel = selectableOrInvalid(input.browsingLevel);
+  if (input.preCapBrowsingLevel !== undefined)
+    input.preCapBrowsingLevel = selectableOrInvalid(input.preCapBrowsingLevel);
+}
+
+/**
+ * A number or numeric string as a level held to the browsing levels; a negative or fractional one
+ * becomes NaN, so the procedure's schema refuses it rather than masking it into a valid level.
+ * Anything else is left for the schema to refuse.
+ */
+function selectableOrInvalid(level: unknown) {
+  if (typeof level !== 'number' && typeof level !== 'string') return level as number;
+  const value = Number(level);
+  return Number.isInteger(value) && value >= 0 ? onlySelectableLevels(value) : NaN;
+}
+
+/**
+ * Clamps a request's levels to the domain cap, in place. `preCapBrowsingLevel`
+ * (a model gallery's level before its own cap, which a sponsored post is served
+ * at) takes the same rule, or it would be a way around this one.
+ */
+export function clampRequestBrowsingLevels(input: RequestBrowsingLevels, cap: number) {
+  input.browsingLevel = clampToDomainCap(input.browsingLevel, cap);
+  if (input.preCapBrowsingLevel !== undefined)
+    input.preCapBrowsingLevel = clampToDomainCap(input.preCapBrowsingLevel, cap);
+}
+
+/**
+ * Resolves a feed request's browsing levels in place:
+ *
+ * 1. A signed-in caller who sent no `browsingLevel` gets their own
+ *    (`getRequestBrowsingLevel`).
+ * 2. The domain cap then applies, as in `applyDomainFeature`.
+ *
+ * Step 1 matters where the domain caps nothing (signed in with mature content allowed):
+ * there `applyDomainFeature` leaves an omitted level `undefined`, and the models query's
+ * `("nsfwLevel" & level) != 0` filter binds it as NULL, which matches no row.
+ * Signed-out callers skip step 1: they get the cap, or no level at all for a verified
+ * crawler where nothing is capped.
+ *
+ * 🔴 Call it from a read whose query needs a level, never from the shared middleware.
+ * That middleware runs on mutations too, and a level filled in there is a value the
+ * caller never sent, which `user.updateContentSettings` would save as theirs.
+ */
+export function resolveRequestBrowsingLevels(
+  input: RequestBrowsingLevels,
+  ctx: Pick<Context, 'user' | 'features' | 'req'>
+) {
+  if (ctx.user && input.browsingLevel === undefined)
+    input.browsingLevel = getRequestBrowsingLevel(ctx);
+
+  const cap = requestDomainBrowsingLevelCap(ctx);
+  if (cap !== undefined) clampRequestBrowsingLevels(input, cap);
+}
+
+/**
+ * The level a listing of other people's posts is filtered to: the request's level (or, signed in,
+ * the saved preference), held to the domain cap; PG where neither says anything.
+ */
+export function relatedPostsBrowsingLevel(
+  ctx: Pick<Context, 'user' | 'features' | 'req'>,
+  requested: number | undefined
+) {
+  const levels: RequestBrowsingLevels = { browsingLevel: requested };
+  resolveRequestBrowsingLevels(levels, ctx);
+  return viewerBrowsingLevel(ctx as Context, levels.browsingLevel || publicBrowsingLevelsFlag);
+}
+
+/** The levels the public API v1 serves: every level, or only the safe ones in a restricted region. */
+export function apiBrowsingLevel(req: NextApiRequest) {
+  return isRegionRestricted(getRegion(req)) ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag;
+}

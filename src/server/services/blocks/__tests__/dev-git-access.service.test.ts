@@ -32,6 +32,8 @@ const { mockDbRead, mockDbWrite, mockForgejo } = vi.hoisted(() => ({
   mockForgejo: {
     createForgejoUser: vi.fn(),
     mintForgejoUserToken: vi.fn(),
+    mintForgejoUserTokenViaMinter: vi.fn(),
+    isForgejoTokenMinterConfigured: vi.fn(),
     deleteForgejoUser: vi.fn(),
   },
 }));
@@ -42,10 +44,21 @@ vi.mock('../forgejo.service', () => mockForgejo);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockForgejo.isForgejoTokenMinterConfigured.mockReturnValue(false);
 });
 
 afterEach(() => {
   vi.resetModules();
+});
+
+describe('userIdForForgejoUsername', () => {
+  it('maps only an exact dev-<digits> handle to a user id', async () => {
+    const { userIdForForgejoUsername } = await import('../dev-git-access.service');
+    expect(userIdForForgejoUsername('dev-42')).toBe(42);
+    expect(userIdForForgejoUsername('civitai-apps')).toBeNull();
+    expect(userIdForForgejoUsername(undefined)).toBeNull();
+    expect(userIdForForgejoUsername('dev-42x')).toBeNull();
+  });
 });
 
 describe('encrypt/decrypt round-trip', () => {
@@ -114,7 +127,11 @@ describe('ensureForgejoIdentity — owner (provisioning) path', () => {
     // CLAIM: placeholder row with an EMPTY token, on the dev-<id> handle.
     expect(mockDbWrite.appDevForgejoIdentity.create).toHaveBeenCalledTimes(1);
     const claim = mockDbWrite.appDevForgejoIdentity.create.mock.calls[0][0].data;
-    expect(claim).toMatchObject({ userId: 42, forgejoUsername: 'dev-42', forgejoTokenEncrypted: '' });
+    expect(claim).toMatchObject({
+      userId: 42,
+      forgejoUsername: 'dev-42',
+      forgejoTokenEncrypted: '',
+    });
 
     expect(mockForgejo.createForgejoUser).toHaveBeenCalledWith({
       username: 'dev-42',
@@ -135,9 +152,9 @@ describe('ensureForgejoIdentity — owner (provisioning) path', () => {
     const fill = mockDbWrite.appDevForgejoIdentity.updateMany.mock.calls[0][0];
     expect(fill.where).toEqual({ userId: 42, forgejoTokenEncrypted: '' });
     expect(fill.data.forgejoTokenEncrypted).not.toContain('minted-token-sha1');
-    expect(mod.__testing.decryptToken(fill.data.forgejoTokenEncrypted, 'unit-test-secret-key')).toBe(
-      'minted-token-sha1'
-    );
+    expect(
+      mod.__testing.decryptToken(fill.data.forgejoTokenEncrypted, 'unit-test-secret-key')
+    ).toBe('minted-token-sha1');
 
     expect(mockForgejo.deleteForgejoUser).not.toHaveBeenCalled();
     expect(mockDbWrite.appDevForgejoIdentity.deleteMany).not.toHaveBeenCalled();
@@ -237,5 +254,120 @@ describe('ensureForgejoIdentity — concurrent non-owner waits for the owner', (
     // Non-owner does NO provisioning of its own.
     expect(mockForgejo.createForgejoUser).not.toHaveBeenCalled();
     expect(mockForgejo.mintForgejoUserToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('ensureForgejoIdentity — token path selection', () => {
+  function primeOwner(userId: number) {
+    mockDbRead.appDevForgejoIdentity.findUnique.mockResolvedValue(null); // fast-path miss
+    mockDbWrite.appDevForgejoIdentity.create.mockResolvedValue({}); // claim wins
+    mockDbWrite.appDevForgejoIdentity.updateMany.mockResolvedValue({ count: 1 }); // fill wins
+    mockForgejo.createForgejoUser.mockResolvedValue({
+      user: { id: userId, username: `dev-${userId}` },
+      password: 'creation-pw-0123456789',
+      created: true,
+    });
+    mockForgejo.mintForgejoUserToken.mockResolvedValue('password-path-token-77aa');
+    mockForgejo.mintForgejoUserTokenViaMinter.mockResolvedValue('minter-path-token-33bb');
+  }
+
+  it('minter configured: mints through the minter with no password, never via Basic auth', async () => {
+    const mod = await import('../dev-git-access.service');
+    primeOwner(42);
+    mockForgejo.isForgejoTokenMinterConfigured.mockReturnValue(true);
+
+    const res = await mod.ensureForgejoIdentity(42);
+    expect(res).toEqual({ forgejoUsername: 'dev-42', token: 'minter-path-token-33bb' });
+
+    expect(mockForgejo.mintForgejoUserToken).not.toHaveBeenCalled();
+    expect(mockForgejo.mintForgejoUserTokenViaMinter).toHaveBeenCalledTimes(1);
+    // Exactly the contract body: same token name + scopes as the password path, no password.
+    expect(mockForgejo.mintForgejoUserTokenViaMinter.mock.calls[0][0]).toEqual({
+      username: 'dev-42',
+      name: 'civitai-git-push',
+      scopes: ['write:repository'],
+    });
+    const fill = mockDbWrite.appDevForgejoIdentity.updateMany.mock.calls[0][0];
+    expect(
+      mod.__testing.decryptToken(fill.data.forgejoTokenEncrypted, 'unit-test-secret-key')
+    ).toBe('minter-path-token-33bb');
+  });
+
+  it('minter NOT configured: mints via the password path, never calls the minter', async () => {
+    const mod = await import('../dev-git-access.service');
+    primeOwner(43);
+    mockForgejo.isForgejoTokenMinterConfigured.mockReturnValue(false);
+
+    const res = await mod.ensureForgejoIdentity(43);
+    expect(res).toEqual({ forgejoUsername: 'dev-43', token: 'password-path-token-77aa' });
+    expect(mockForgejo.mintForgejoUserTokenViaMinter).not.toHaveBeenCalled();
+    expect(mockForgejo.mintForgejoUserToken).toHaveBeenCalledWith({
+      username: 'dev-43',
+      password: 'creation-pw-0123456789',
+      name: 'civitai-git-push',
+      scopes: ['write:repository'],
+    });
+  });
+
+  it('minter configured: an orphan recreated WITHOUT a known password still provisions', async () => {
+    const mod = await import('../dev-git-access.service');
+    primeOwner(44);
+    mockForgejo.isForgejoTokenMinterConfigured.mockReturnValue(true);
+    mockForgejo.createForgejoUser
+      .mockReset()
+      .mockResolvedValueOnce({
+        user: { id: 1, username: 'dev-44' },
+        password: null,
+        created: false,
+      })
+      .mockResolvedValueOnce({
+        user: { id: 2, username: 'dev-44' },
+        password: null,
+        created: true,
+      });
+
+    const res = await mod.ensureForgejoIdentity(44);
+    expect(res.token).toBe('minter-path-token-33bb');
+    // The orphan is still recreated (clears any tokens it holds).
+    expect(mockForgejo.deleteForgejoUser).toHaveBeenCalledWith('dev-44');
+    expect(mockForgejo.createForgejoUser).toHaveBeenCalledTimes(2);
+  });
+
+  it('minter NOT configured: an orphan recreated without a password still fails as before', async () => {
+    const mod = await import('../dev-git-access.service');
+    primeOwner(45);
+    mockForgejo.isForgejoTokenMinterConfigured.mockReturnValue(false);
+    mockForgejo.createForgejoUser
+      .mockReset()
+      .mockResolvedValueOnce({
+        user: { id: 1, username: 'dev-45' },
+        password: null,
+        created: false,
+      })
+      .mockResolvedValueOnce({
+        user: { id: 2, username: 'dev-45' },
+        password: null,
+        created: true,
+      });
+    mockDbWrite.appDevForgejoIdentity.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(mod.ensureForgejoIdentity(45)).rejects.toThrow(/known password/);
+    expect(mockForgejo.mintForgejoUserToken).not.toHaveBeenCalled();
+  });
+
+  it('minter configured: a minter failure rolls back the claim and reaches the caller', async () => {
+    const mod = await import('../dev-git-access.service');
+    primeOwner(46);
+    mockForgejo.isForgejoTokenMinterConfigured.mockReturnValue(true);
+    mockForgejo.mintForgejoUserTokenViaMinter.mockRejectedValue(
+      new Error('Forgejo token minter 401 Unauthorized: ')
+    );
+    mockDbWrite.appDevForgejoIdentity.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(mod.ensureForgejoIdentity(46)).rejects.toThrow(/minter 401/);
+    expect(mockDbWrite.appDevForgejoIdentity.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 46, forgejoTokenEncrypted: '' },
+    });
+    expect(mockDbWrite.appDevForgejoIdentity.updateMany).not.toHaveBeenCalled();
   });
 });

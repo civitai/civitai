@@ -1,11 +1,14 @@
 import type { SessionUser } from '~/types/session';
-import { isFlipt, isFliptSync } from '~/server/flipt/client';
+import { isFlipt, isFliptSync, readFliptBoolean } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   recordStoreScopeDivergence,
   recordStoreScopeResolution,
 } from '~/server/prom/store-scope.metrics';
 import { buildFliptContext } from '~/server/services/feature-flags.service';
+import type { ListingAudienceFloor } from '~/shared/utils/app-listing-visibility';
+import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
+import { isAppDeveloper } from '~/shared/utils/app-blocks-access';
 import {
   narrowStoreScope,
   type StoreVisibilityScope as StoreVisibilityScopeValue,
@@ -279,6 +282,17 @@ export async function isAppBlocksEnabled(opts?: { user?: SessionUser }): Promise
 }
 
 /**
+ * {@link isAppBlocksEnabled}'s per-user evaluation, but `null` when the flag cannot be read (Flipt
+ * unreachable with no stored snapshot, or the key missing), which `isAppBlocksEnabled` answers as
+ * `false`. For a caller that must not take an outage for a refusal: the registry private feed,
+ * where a refusal sends a `Delete` for every record a consumer holds (`private-feed.live.ts`).
+ * Never a gate on its own: the run gate stays `assertAppBlocksEnabledForTokenUser`.
+ */
+export async function readAppBlocksEnabled(user: SessionUser): Promise<boolean | null> {
+  return readFliptBoolean(APP_BLOCKS_FLAG, String(user.id), buildFliptContext(user));
+}
+
+/**
  * Server-side check for the App Store VISIBILITY flag (W13 — PR-W1a / D8).
  *
  * Gates the STORE-VISIBILITY surfaces only — the public store read procs
@@ -408,8 +422,11 @@ export async function isAppBlocksAuthorEnabled(opts: { user: SessionUser }): Pro
   const user = opts.user;
   // Moderator floor — the `availability: ['mod']` static fallback. Keeps mods'
   // existing author access intact while the Flipt flag is absent (dark window)
-  // and regardless of how the flag's segments are later configured.
-  if (user.isModerator) return true;
+  // and regardless of how the flag's segments are later configured. The same floor
+  // `appDeveloperProcedure` and the author pages apply (`isAppDeveloper`). On tRPC, pass
+  // the account from `appBlocksAuthorAccount`, not `ctx.user`: a moderator on a scoped credential reads as
+  // a non-moderator there, and keeps this capability.
+  if (isAppDeveloper(user)) return true;
   // Per-user eval — same entityId + context shape as isAppBlocksEnabled, so the
   // author cohort segment resolves identically to the client/hasFeature gate.
   return isFlipt(APP_BLOCKS_AUTHOR_FLAG, String(user.id), buildFliptContext(user));
@@ -433,6 +450,21 @@ export async function isAppBlocksAuthorEnabled(opts: { user: SessionUser }): Pro
  */
 export async function isAppBlocksPipelineEnabled(): Promise<boolean> {
   return isFlipt(APP_BLOCKS_PIPELINE_FLAG);
+}
+
+/**
+ * GLOBAL rollback switch for the per-app serving objects (Deployment, Service, IngressRoute,
+ * Middleware) that a production app deploy used to create in the apps namespace.
+ *
+ * Apps are served by the shared static server, so by default a deploy publishes there and creates
+ * none of them. This flag turns them back on without a code revert. OFF is the default on purpose:
+ * an absent flag or an unreachable Flipt evaluates `false`, which is the intended production state.
+ * Evaluated globally (no user), so it must be a plain base-`enabled` boolean to turn on.
+ */
+export const APP_BLOCKS_PER_APP_OBJECTS_FLAG = 'app-blocks-per-app-objects';
+
+export async function isAppBlocksPerAppObjectsEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_PER_APP_OBJECTS_FLAG);
 }
 
 /**
@@ -576,6 +608,227 @@ export async function isAppBlocksDevTunnelUnsubmittedSpendEnabled(opts?: {
 }
 
 /**
+ * Dedicated kill-switch for the PRIVATE RUN of a DELISTED / SUSPENDED app — the
+ * `/apps/run/<slug>` SSR route's private-run fallback plus the PHASE 3 page-token mint branch, which
+ * together serve a taken-down app's ALREADY-DEPLOYED bundle to its owner, an accepted
+ * listing collaborator, or a moderator. Never publicly: the public run route and the
+ * public page mint keep their `status: 'approved'` requirement untouched.
+ *
+ * Ship BASE-OFF (`enabled: false`, no rules, no rollouts) and add a moderators-segment
+ * rule at enable time. The flag row lives in `civitai/flipt-state`, NOT here, so the
+ * code merging changes nothing until that row exists — which is the intended state.
+ *
+ * 🔴 `user` IS REQUIRED, AND THAT IS THE FAIL-CLOSED MECHANISM — not a convenience.
+ * The sibling accessors spell `if (!opts?.user) return isFlipt(FLAG)`, and a no-user
+ * global eval returns the flag's **BASE** value rather than denying (measured; see
+ * GLOBAL-EVAL SEMANTICS at the top of this file). That is harmless for a flag whose
+ * base is off today, but it makes the deny conditional on a value in another repo. A
+ * private run is a status bypass on an app the platform has taken down, so the subject
+ * is not optional: this mirrors `isAppBlocksAuthorEnabled`'s required-`user` shape,
+ * which is the only one in this file that denies a missing subject BY TYPE.
+ *
+ * 🔴 NO MODERATOR STATIC FLOOR, unlike `isAppBlocksAuthorEnabled`. There is no
+ * existing mod access to this surface to preserve (it does not exist yet), so an
+ * absent or unreachable Flipt must deny EVERYONE, mods included — the same posture
+ * and the same reasoning as `isAppBlocksDevTunnelEnabled`.
+ *
+ * 🔴 DO NOT COMPOSE THIS WITH `isAppBlocksAuthorEnabled`. That flag asks "is this
+ * caller an app AUTHOR", which would refuse a moderator who has never published an
+ * app — i.e. exactly the audience this surface exists for.
+ *
+ * ────────────────────────────────────────────────────────────────────────────────
+ * 🔴 PRECONDITION BEFORE THIS FLAG IS SET TO ANYTHING OTHER THAN `false`.
+ *
+ * An operator decision on this feature is that a moderator's private run is FULLY
+ * INVISIBLE TO THE APP'S OWNER — no moderation event, no play count, and nothing in
+ * the owner's analytics. The first two are delivered (the private route deliberately
+ * calls neither `recordAppListingOpen` nor any moderation-event writer). THE THIRD is
+ * now delivered on all three rails a private run can WRITE to. Read the ✅/open marks,
+ * not the count — and note item 4, which is a fourth owner-visible read with a stated
+ * decision rather than a filter, so "three rails" is a claim about writers and not about
+ * how many aggregates the owner's panel serves:
+ *
+ *   1. ✅ `block_spend_attribution` — CLOSED, BY A DIFFERENT MECHANISM THAN THIS ITEM
+ *      ORIGINALLY DESCRIBED. A private run now writes **NO ROW AT ALL**: the exclusion is
+ *      WRITE-side, an early return in `recordSpendAttribution` before the row is built.
+ *      ⚠️ THIS LINE PREVIOUSLY READ "A private run's row is written VOIDED", which was
+ *      true when written and was falsified by the write-side change. It is corrected
+ *      here rather than in a later sweep because this ledger's own 🔴 rule below says to
+ *      fix THIS summary in the same commit that satisfies an item — and the rot it
+ *      warns about is exactly what happened: the mechanism changed and the description
+ *      did not, in the one file the Flipt description points a widener at.
+ *      The owner-visible reads in `app-analytics.service.ts` still exclude
+ *      `status = 'voided'` (the aggregate spreads `OWNER_VISIBLE_SPEND_FILTER`; the raw
+ *      series binds the same constant as a parameter), measured both directions in
+ *      `blocks/__tests__/app-analytics.void-exclusion.test.ts`. 🔴 THOSE FILTERS WERE
+ *      DELIBERATELY KEPT and are NOT dead code — but for ONE reason, not three: they
+ *      exclude `self_spend` and `internal_owner`, which are the entire live voided
+ *      population (the 582 rows below, every one `self_spend`).
+ *      ⚠️ THIS SENTENCE CLAIMED THREE REASONS AND TWO WERE FALSE. It said the filters
+ *      "still exclude the historical private-run rows written before the change" and that
+ *      "`'manual_review'` has a SECOND live producer in `backpay.service.ts` (held rows)".
+ *      There are no historical rows — the flag never shipped, so no private run ever wrote
+ *      one. And `backpay.service.ts` writes `blockSubscriptionAttribution`, a DIFFERENT
+ *      TABLE, with `status: 'held'`, which a `status = 'voided'` filter does not exclude
+ *      in any case. 🔴 THIS COPY SURVIVED THE SWEEP THAT RETRACTED THE OTHER FOUR — in
+ *      the one file this ledger itself calls the one a widener opens. A retraction is a
+ *      tree-wide sweep or it is nothing.
+ *      ⚠️ IT SHIPPED AS A DELIBERATE CHANGE TO EXISTING DISPLAYED NUMBERS, which is the
+ *      part an operator should know rather than discover: 639 rows to 57 (91.08%), 4,738
+ *      Buzz to 268 (94.34%). The two reasons it had been HELD were both settled by
+ *      measurement — the drop is entirely owners' own self-testing (every voided row is
+ *      `self_spend` with `app_owner_user_id = user_id`, and no real third-party usage row
+ *      is voided at all), and the unnamed "second consumer outside this repo" turned out to
+ *      be an OPERATOR-facing analytics digest job outside this repo, which is not
+ *      owner-facing and was fixed in the same sweep, as an independent change in that
+ *      repo. No money moved: `spendSharePct` and `appOwnerShareCents` are hardcoded 0.
+ *      (Kept unspecific on purpose — this repo is public.)
+ *      🔴 STILL OWED, AND NOT CLOSED BY THE CODE: the acceptance check. One private run
+ *      against a delisted app, then read that app's own analytics panel and confirm `runs`
+ *      / `runs.buzzSpent` did not move. A unit test is not that claim.
+ *   2. ✅ `block_scope_invocations` — CLOSED. Written by `withBlockScope` for every
+ *      scoped call with the real `app_block_id` and the VIEWER's `user_id`. The rows
+ *      now carry a `source` marker on an EXISTING column — no migration was needed — and
+ *      all five owner-visible reads exclude it: four Prisma reads spread
+ *      `OWNER_VISIBLE_INVOCATION_FILTER`, and the raw `count(DISTINCT user_id)` spells the
+ *      same constant as `"source" <> $n`. ⚠️ Editing that filter moves FOUR of the five;
+ *      the distinct-user count is the one that does not follow.
+ *   3. ✅ `blockRenders` (owner-visible IMPRESSIONS: `views.count` /
+ *      `views.uniqueViewers`) — CLOSED AT THE WRITERS. A private run mounts the host, so
+ *      it emitted a row like any other view and the reviewer landed as an identifiable
+ *      unique viewer. Both writers now consult `blocks/private-run-impression.service`
+ *      and skip the insert; the canonical reasoning is at `blocks/app-views.service.ts`.
+ *      🔴 BUT IT LEAVES ONE THING FOR WHOEVER WIDENS THIS FLAG, and this is the reason
+ *      the item stays here rather than only at the read site:
+ *        (a) ✅ SATISFIED. The key EXISTS in `flipt-state`, base-off with no rollout
+ *            (`civitai/flipt-state` PR #100, squash `c94c807`; verified present at
+ *            `enabled: false`). It had to, because an ABSENT key makes the evaluation
+ *            throw — bypassing the eval cache and logging on every reaching call — and
+ *            that gate sits on the `/api/track/block-render` beacon. Left here as a
+ *            SATISFIED entry rather than deleted: the requirement still binds if anyone
+ *            ever removes that row, and a deleted line cannot say so.
+ *        (b) 🔴 NOTHING ON THIS SURFACE IS RATE-LIMITED, AND THE POPULATION IS THREE
+ *            DOORS, NOT TWO. Once this flag admits anyone, each door can reach the
+ *            private-run access predicate — which touches the write primary — on a
+ *            caller-chosen app id.
+ *            ⚠️ THIS ITEM READ "NEITHER OF THE TWO WRITERS IS RATE-LIMITED … Settle it
+ *            for BOTH writers, not one … Both writers are enumerated in
+ *            `blocks/__tests__/block-render-writer.call-site-ledger.test.ts`, so 'both'
+ *            is followable." That enumeration is now INCOMPLETE and following it would
+ *            leave a door open: it covers the two `blockRenders` beacon writers, and the
+ *            THIRD door is the SSR run route `src/pages/apps/run/[slug]/[[...path]].tsx`,
+ *            which reaches the same predicate as a fallback and is PUBLIC, linked and
+ *            crawlable. Note the subject also shifts — `blockRenders` WRITERS and callers
+ *            of the ACCESS PREDICATE are different populations; the predicate's own
+ *            enumeration is `blocks/__tests__/private-run-access.call-site-ledger.test.ts`
+ *            (three callers), which is the one to follow for THIS item.
+ *            🔴 SETTLING IT: the rate-limiter PR was closed unmerged — it bounded one of
+ *            the beacon callers while the SSR route drove the same read unbounded — so the
+ *            cost bound today is THE FLAG ITSELF, by decision. That is sound only while
+ *            the flag admits trusted audiences. RE-PRICE BEFORE WIDENING TO ALL APP
+ *            OWNERS: an owner is not an operator.
+ *            (Keep this at the level of the missing control — this repo is public.)
+ *   4. ⚖️ `block_buzz_attribution` (owner-visible `buzzPurchased`) — NOT FILTERED, BY
+ *      DECISION, and recorded here so the enumeration is not mistaken for complete at
+ *      three. `getMyAppAnalytics` aggregates this table into `buzzPurchased` with no
+ *      private-run predicate, and its writer has no `privateRun` arm — its only void is
+ *      `isSelfPurchase`. So a reviewer who completed a real CARD PURCHASE inside a
+ *      delisted app during a private run would land in that owner's `buzzPurchased`.
+ *      Left open because it costs the reviewer real money, which makes it a path nobody
+ *      takes by accident rather than a leak a review run produces incidentally — every
+ *      other rail here fires on an ordinary review with no spend at all. Revisit if a
+ *      private run ever gets a test-mode or granted-Buzz purchase path, because that
+ *      removes the only thing keeping it shut.
+ *
+ * 🔴 WHY THIS PARAGRAPH IS IN THIS FILE. The dependency was previously recorded only
+ * in a docblock on the attribution arm and in a merged PR body — neither of which is
+ * read by the person who opens Flipt, in a different repository, to widen a flag. The
+ * condition is inert while the base value is `false`: with the flag off both surfaces
+ * refuse before resolving anything, so no private-run row of either kind can exist.
+ * It becomes live the moment this value is anything else.
+ *
+ * So, before widening on THIS count, exactly TWO things remain — item 1's filter has LANDED
+ * and item 3's flag-key carry-over is SATISFIED:
+ *   · item 3(b): 🔴 RESTATED — it is no longer "the two unrate-limited `blockRenders`
+ *     writers". NOTHING on this surface is rate-limited: the limiter PR was closed
+ *     unmerged (its limiter covered one of two callers of the access predicate while the
+ *     SSR route drove the same read unbounded), and the rescope then wired the PUBLIC,
+ *     linked, crawlable `/apps/run/<slug>` into that same predicate as a fallback. So the
+ *     enumeration is THREE doors, not two, and the cost bound is now THE FLAG ITSELF
+ *     rather than any limiter. That is a deliberate operator decision on the grounds that
+ *     the flag admits only trusted audiences — and it is only sound while that holds.
+ *     🔴 RE-PRICE THIS BEFORE WIDENING TO ALL APP OWNERS: an owner is not an operator,
+ *     and `private-run-access.service.ts`'s `dbWrite.user.findUnique` ignores the
+ *     `db: 'read'` argument it is passed, so a resolve that REACHES it hits the write
+ *     primary. ⚠️ Not "every resolve": it sits behind the flag check, the session-level
+ *     viewer check and the block resolve, so `flag-off`, anonymous, `no-app`, `approved`
+ *     and `not-a-page` all return before it. The earlier wording overstated the reachable
+ *     population — in the conservative direction, but this figure is the input to the
+ *     re-price decision this paragraph triggers, so it should be the real one.
+ *   · item 1's acceptance check: one real private run, read on the owner's own analytics panel.
+ * ⚠️ THIS PARAGRAPH SAID "All three analytics rails now filter, so the void DOES deliver
+ * the invisibility at the row level." Rail 1 no longer filters and there is no void — a
+ * private run writes NO spend-attribution row at all. The other rails are unchanged. What
+ * is still true is the part that mattered: none of it delivers the evidence that the
+ * feature works end to end, which is what the acceptance check buys.
+ *
+ * ⚠️ THIS PARAGRAPH IS A COUNT, AND A COUNT IS THE THING THAT ROTS. It said "item 3's two
+ * carry-overs (the flag key existing in `flipt-state`, …)" while that key had ALREADY been
+ * created hours earlier — the same shape that has now bitten this feature four times: a
+ * precondition true when written, satisfied by work that landed since, still reading as open
+ * in the one file a widener opens. If you satisfy an item, fix THIS summary in the same commit,
+ * not only the item above. Do not restate the count anywhere else; point here.
+ *
+ * ────────────────────────────────────────────────────────────────────────────────
+ * 🔴 SECOND PRECONDITION, AND IT IS A PRODUCT QUESTION RATHER THAN A DELIVERY GAP:
+ * A REVIEWER'S OWN CONSUMER-SIDE SCOPE REVOCATION SILENTLY NARROWS THEIR PRIVATE RUN.
+ *
+ * 🔴 A NEW PRECONDITION GOES BELOW THIS ONE, NEVER BETWEEN THE FIRST ONE'S NUMBERED ITEMS
+ * AND ITS CLOSING PARAGRAPHS — inserting a section inside another silently re-points that
+ * one's ending at the new content.
+ *
+ * Per-scope consent revocation landed while this surface was being built. Its
+ * `shouldConsultMarker` keys on `{ userId, scopes }` alone — it cannot tell a private-run
+ * review token from an ordinary install token — and a private-run token has a self-bound
+ * subject and always carries a non-exempt scope — `user:read:self` is force-granted by the
+ * clamp and is not consent-exempt, which alone is what makes this unconditional — so the
+ * marker IS consulted for EVERY audience, editors included, keyed on the REVIEWER's id and
+ * the app's real id. (Not `ai:write:budgeted`: that one the clamp can only ever STRIP —
+ * `user:read:self` is its single force-grant — so a non-editor keeps the spend scope only
+ * when the approved snapshot declares it, and an app with `approvedScopes: []` renders
+ * read-only for everyone.) The rows it reads are therefore whatever that person expressed
+ * as an ordinary CONSUMER of that app, at some earlier point, on a surface unrelated to
+ * review.
+ *
+ * It cannot WIDEN — all three `revokedScopesForToken` arms produce a set to STRIP and none
+ * can grant — which is why it was allowed to stand rather than exempted. ⚠️ But "narrows"
+ * is not the worst case: an UNREADABLE marker fails CLOSED, as a retryable 503 on the
+ * bridge and at REST for a non-exempt `requiredScope`, so a cache incident makes a private
+ * run refuse outright rather than run read-only. Do not read the heading as bounding the
+ * harm at read-only.
+ *
+ * What is NOT settled is what the reviewer sees: a moderator who once withdrew the spend
+ * scope on this app gets a read-only private run and nothing on screen says why, and the
+ * audience for this surface is exactly the population that files bugs about that. Deciding
+ * whether the chrome should say so is a call for whoever widens this flag. Exempting
+ * private-run tokens from the marker is the WRONG fix — it makes a review surface ignore a
+ * withdrawal the viewer expressed.
+ *
+ * Pinned behaviourally in
+ * `src/server/services/blocks/__tests__/block-bridge-auth.consent-revocation.test.ts`
+ * (five rows, mutation-verified). ⚠️ Do not let this move back into a test docblock: that is
+ * further from the person opening Flipt than either of the two places already ruled out for
+ * the first precondition — a docblock on the attribution arm, and a merged PR body.
+ * ────────────────────────────────────────────────────────────────────────────────
+ */
+export const APP_BLOCKS_PRIVATE_RUN_FLAG = 'app-blocks-private-run-enabled';
+
+export async function isAppBlocksPrivateRunEnabled(opts: { user: SessionUser }): Promise<boolean> {
+  const user = opts.user;
+  return isFlipt(APP_BLOCKS_PRIVATE_RUN_FLAG, String(user.id), buildFliptContext(user));
+}
+
+/**
  * Dedicated GLOBAL fail-closed flag for the attribution BACKPAY reader
  * (W3 attribution back-half — Slice 4 read leg, see backpay.service.ts).
  *
@@ -715,6 +968,85 @@ export async function isAppBlocksReviewSandboxEnabled(opts?: {
 }
 
 /**
+ * GLOBAL flag: start a review preview automatically when a version is submitted (ZIP or git
+ * push), instead of waiting for a moderator to press "Start preview". Machine-side, evaluated with
+ * no user, so it reads the flag's BASE value (see GLOBAL-EVAL SEMANTICS above): a plain boolean in
+ * Flipt. Off (or absent, or Flipt unreachable) leaves every submission exactly as before, waiting
+ * for a moderator. The manual button stays behind APP_BLOCKS_REVIEW_SANDBOX_FLAG.
+ */
+export const APP_BLOCKS_REVIEW_AUTODEPLOY_FLAG = 'app-blocks-review-autodeploy';
+
+export async function isAppBlocksReviewAutodeployEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_REVIEW_AUTODEPLOY_FLAG);
+}
+
+/**
+ * GLOBAL flag: start the agent code review automatically once a review preview goes live, within
+ * the platform-wide daily agent-review budget. Same base-value evaluation as
+ * APP_BLOCKS_REVIEW_AUTODEPLOY_FLAG. Manual starts stay behind APP_BLOCKS_AGENTIC_REVIEW_FLAG.
+ */
+export const APP_BLOCKS_AGENTIC_REVIEW_AUTOSTART_FLAG = 'app-blocks-agentic-review-autostart';
+
+export async function isAppBlocksAgenticReviewAutostartEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_AGENTIC_REVIEW_AUTOSTART_FLAG);
+}
+
+/**
+ * The ONE switch pair for AUTOMATIC agent reviews: the autostart flag AND the agent-review flag's
+ * base value (both evaluated with no user). Read by the automatic start on a settled review build
+ * and by the impersonation check on an approved app's listing edit, so the two cannot drift.
+ */
+export async function isAgentReviewAutomationEnabled(): Promise<boolean> {
+  const [autostart, base] = await Promise.all([
+    isAppBlocksAgenticReviewAutostartEnabled(),
+    isAppBlocksAgenticReviewEnabled(),
+  ]);
+  return autostart && base;
+}
+
+/**
+ * GLOBAL flag: publish review previews to the shared static server instead of rendering a
+ * per-preview Deployment/Service/route. ON: the review apply Job runs the smoke test then the
+ * review-lane publish; reachability is an origin probe through the shared route; teardown runs
+ * the review unpublish Job. OFF: a per-preview Deployment/Service/route. Base-value evaluation
+ * (no user), like the other machine-side flags.
+ */
+export const APP_BLOCKS_REVIEW_SHARED_SERVER_FLAG = 'app-blocks-review-shared-server';
+
+export async function isAppBlocksReviewSharedServerEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_REVIEW_SHARED_SERVER_FLAG);
+}
+
+/**
+ * GLOBAL flag: a review build publishes its preview to the shared static server ITSELF, with no
+ * per-preview image. ON, and only while APP_BLOCKS_REVIEW_SHARED_SERVER_FLAG is also on: the
+ * review trigger asks for a direct publish, and its success callback (which then says
+ * `directPublish: true`) skips the review apply Job and goes straight to the shared-route
+ * probe. OFF: the review build pushes a review image and the apply Job publishes it, unchanged.
+ * Read when the build is triggered; the callback trusts what the signed callback body says, so
+ * flipping the flag mid-build does not change how that build is served. Base-value evaluation
+ * (no user), like the other machine-side flags.
+ */
+export const APP_BLOCKS_REVIEW_DIRECT_PUBLISH_FLAG = 'app-blocks-review-direct-publish';
+
+export async function isAppBlocksReviewDirectPublishEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_REVIEW_DIRECT_PUBLISH_FLAG);
+}
+
+/**
+ * GLOBAL flag: when a LIVE on-site app is delisted (moderator delist, moderator reset to
+ * pending, owner unpublish), also remove it from the shared static server so its subdomain stops
+ * serving; a relist puts it back. OFF: the block is only suspended and the subdomain keeps serving
+ * its last published build, though an app taken down while the flag was on is still put back on
+ * relist. Base-value evaluation (no user).
+ */
+export const APP_BLOCKS_LIVE_UNPUBLISH_FLAG = 'app-blocks-live-unpublish';
+
+export async function isAppBlocksLiveUnpublishEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_LIVE_UNPUBLISH_FLAG);
+}
+
+/**
  * Dedicated mod-segmented flag for the AGENTIC MOD CODE-REVIEW (App Blocks P1).
  *
  * When a moderator reviews a PENDING publish request they can dispatch an
@@ -756,6 +1088,82 @@ export async function isAppBlocksAgenticReviewEnabled(opts?: {
   if (!opts?.user) return isFlipt(APP_BLOCKS_AGENTIC_REVIEW_FLAG);
   const user = opts.user;
   return isFlipt(APP_BLOCKS_AGENTIC_REVIEW_FLAG, String(user.id), buildFliptContext(user));
+}
+
+/**
+ * Mod-segmented gate for the agent review's CONNECT lane (OAuth-connect listing requests).
+ * Same evaluation shape and fail-closed posture as `isAppBlocksAgenticReviewEnabled`, on its own
+ * key (`APP_LISTINGS_AGENTIC_REVIEW_FLAG`), so the connect lane opens and closes independently of
+ * the on-site one. Create it base OFF with the `moderators` segment.
+ */
+export async function isAppListingsAgenticReviewEnabled(opts?: {
+  user?: SessionUser;
+}): Promise<boolean> {
+  if (!opts?.user) return isFlipt(APP_LISTINGS_AGENTIC_REVIEW_FLAG);
+  const user = opts.user;
+  return isFlipt(APP_LISTINGS_AGENTIC_REVIEW_FLAG, String(user.id), buildFliptContext(user));
+}
+
+/**
+ * FORKABLE APPS rollout flag. Gates the fork surfaces a VIEWER reaches — the fork count and list
+ * on a parent's store page, the author's "Let others fork this app's source" setting, and (with
+ * `canAccessAppAssistant`) the Fork action. Fork ATTRIBUTION ("Forked from …") is provenance and
+ * is shown regardless of this flag.
+ *
+ * Mirrors `appBlocksFork` in `feature-flags.service.ts`, which is what carries it to the client.
+ */
+export const APP_BLOCKS_FORK_FLAG = 'app-blocks-fork';
+
+/**
+ * Whether the fork surfaces are on for `user`.
+ *
+ * 🔴 FAIL-CLOSED FOR EVERYONE, MODERATORS INCLUDED: there is deliberately no moderator floor. An
+ * absent flag and an unreachable Flipt both evaluate `false`, so the feature is inert until the
+ * flag is created (mods first, via its segment).
+ *
+ * 🔴 NO SUBJECT → `false`, ANSWERED HERE rather than by a no-user eval, which would return the
+ * flag's BASE value (see GLOBAL-EVAL SEMANTICS at the top of this file) — so a future base-`true`
+ * flip could not open it to anonymous callers by accident.
+ *
+ * The eval is wrapped so that even a throwing client reads as `false`; `isFlipt` already returns
+ * `false` on its own failure paths, so this only matters if that ever changes.
+ */
+export async function isAppBlocksForkEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (await isFlipt(APP_BLOCKS_FORK_FLAG, String(user.id), buildFliptContext(user))) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * "WORK ON THIS APP" rollout flag. Gates the entry points that open an app's own code in App
+ * Assistant for its owner and accepted editors (`appListings.getWorkTarget`, the work seed), and,
+ * on the client, the "Work on this app" buttons and the `?work=` arrival.
+ *
+ * Mirrors `appBlocksWorkOnApp` in `feature-flags.service.ts`, which carries it to the client.
+ */
+export const APP_BLOCKS_WORK_FLAG = 'app-blocks-work-on-app';
+
+/**
+ * Whether "Work on this app" is on for `user`. Same posture as {@link isAppBlocksForkEnabled}:
+ * fail-closed for everyone, moderators included (an absent flag or an unreachable Flipt is
+ * `false`), and no subject is `false` without evaluating.
+ */
+export async function isAppBlocksWorkEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (await isFlipt(APP_BLOCKS_WORK_FLAG, String(user.id), buildFliptContext(user))) === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -835,6 +1243,99 @@ export async function isAppBlocksPostCreationEnabled(opts?: {
   if (!opts?.user) return isFlipt(APP_BLOCKS_POST_CREATION_FLAG);
   const user = opts.user;
   return isFlipt(APP_BLOCKS_POST_CREATION_FLAG, String(user.id), buildFliptContext(user));
+}
+
+/**
+ * Dedicated fail-closed flag for APP REACTIONS — `social:react:self` /
+ * `blocks.setReactionFromApp` / `blocks.getReactionsForApp` / `SET_ENTITY_REACTION`.
+ *
+ * Same posture as `app-blocks-post-creation`, and for the same reason: a reaction pays Buzz to
+ * the reactor and the content owner and moves public rankings, so it must not arm the day the
+ * runtime flag widens. It is also the per-capability kill switch named by the design
+ * (civitai-app-starters#669): flip it off and both procedures refuse at once, without touching
+ * any other block capability.
+ *
+ * NO moderator static floor: an ABSENT flag resolves `false` for everyone, mods included.
+ * Evaluated with the TOKEN SUBJECT'S hydrated `SessionUser`, which `blocks.setReactionFromApp`
+ * has already proven is the signed-in session user.
+ *
+ * 🔴 SHIPS OFF. The flag does not exist in Flipt when this merges; it is created separately, as
+ * base `enabled: false` with the `moderators` segment, like `app-blocks-post-creation`.
+ */
+export const APP_BLOCKS_APP_REACTIONS_FLAG = 'app-blocks-app-reactions';
+
+export async function isAppBlocksAppReactionsEnabled(opts: {
+  user: SessionUser;
+}): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_APP_REACTIONS_FLAG, String(opts.user.id), buildFliptContext(opts.user));
+}
+
+/**
+ * Dedicated fail-closed flag for BATCH PRIVATE UPLOADS — `OPEN_MEDIA_UPLOAD_BATCH` and the three
+ * `blocks.*MediaUploadBatch*` procedures behind it (`media-upload-batch.service.ts`). A batch puts
+ * up to a day's quota of files into the viewer's account in one confirm, so it is armed on its own
+ * rather than by the runtime flag widening. The single-file `OPEN_MEDIA_UPLOAD` is not gated by it.
+ *
+ * NO moderator static floor: an ABSENT flag resolves `false` for everyone, mods included.
+ * Evaluated with the TOKEN SUBJECT'S hydrated `SessionUser`, already proven to be the session user.
+ *
+ * 🔴 SHIPS OFF. The flag is created separately in Flipt, base `enabled: false`; until it exists,
+ * `isFlipt` turns the failed evaluation into `false`, so batches stay off.
+ */
+export const APP_BLOCKS_BATCH_MEDIA_UPLOAD_FLAG = 'app-blocks-batch-media-upload';
+
+export async function isAppBlocksBatchMediaUploadEnabled(opts: {
+  user: SessionUser;
+}): Promise<boolean> {
+  const user = opts.user;
+  return isFlipt(APP_BLOCKS_BATCH_MEDIA_UPLOAD_FLAG, String(user.id), buildFliptContext(user));
+}
+
+/**
+ * Dedicated fail-closed flag for the App Blocks `kind:'training'` workflow kind — the
+ * training estimate/submit arm of
+ * `blocks.estimateWorkflow` / `blocks.submitWorkflow`, and the host's
+ * `RUN_TRAINING` consent pair (`blocks.previewTrainingQuote` /
+ * `blocks.consentTrainingQuote`).
+ *
+ * Same posture as `app-blocks-post-creation`: independent of the runtime flag so a
+ * GA widening of `app-blocks-enabled` does not arm training on the same day; an
+ * ABSENT flag resolves `false` for everyone. Evaluated with the TOKEN SUBJECT'S
+ * hydrated `SessionUser`, never `ctx.user`.
+ */
+export const APP_BLOCKS_TRAINING_KIND_FLAG = 'app-blocks-training-kind';
+
+export async function isAppBlocksTrainingKindEnabled(opts: {
+  user: SessionUser;
+}): Promise<boolean> {
+  const user = opts.user;
+  return isFlipt(APP_BLOCKS_TRAINING_KIND_FLAG, String(user.id), buildFliptContext(user));
+}
+
+/**
+ * Dedicated fail-closed flag for the CONFIRMED pass-through step — a `kind:'step'`
+ * `$type` job whose FIXED orchestrator price exceeds the token's per-call budget, run
+ * only once the viewer confirms that exact price in host chrome. Gates the estimate's
+ * grant (`stepQuote`), the host's `RUN_CONFIRMED_STEP` consent pair
+ * (`blocks.previewQuoteGrant` / `blocks.consentQuoteGrant` for an `sq_` quote) and the confirmed submit.
+ * With it off, the pass-through arm is exactly what it was: a job above the per-call
+ * budget is refused.
+ *
+ * Same posture as `app-blocks-training-kind`: independent of the runtime flag so a GA
+ * widening of `app-blocks-enabled` does not arm it on the same day; an ABSENT flag
+ * resolves `false` for everyone, moderators included. Evaluated with the TOKEN
+ * SUBJECT'S hydrated `SessionUser`, never `ctx.user`.
+ *
+ * 🔴 SHIPS OFF. Create it in Flipt as base `enabled: false` with the `moderators`
+ * segment first.
+ */
+export const APP_BLOCKS_CONFIRMED_STEP_FLAG = 'app-blocks-confirmed-step';
+
+export async function isAppBlocksConfirmedStepEnabled(opts: {
+  user: SessionUser;
+}): Promise<boolean> {
+  const user = opts.user;
+  return isFlipt(APP_BLOCKS_CONFIRMED_STEP_FLAG, String(user.id), buildFliptContext(user));
 }
 
 /**
@@ -1014,6 +1515,99 @@ async function resolveStoreVisibilityScopeUninstrumented(opts?: {
   return 'none';
 }
 
+/**
+ * Dedicated flag for the App Blocks TESTER COHORT — the audience a listing at the
+ * `testers` visibility level admits ("users with app testing enabled").
+ *
+ * 🔴 WHY A DEDICATED FLAG, AND WHY IT MUST NEVER WIDEN TO EVERYONE. The cohort used to be
+ * read off `app-blocks-enabled`, on the assumption that the runtime gate stays
+ * cohort-segmented. It does not: civitai/flipt-state#263 widens `app-blocks-enabled` (and
+ * `app-listings`) to every user for the public apps launch, and from that moment every
+ * signed-in viewer would floor at `testers` and see listings their owner restricted to
+ * testers. Membership is a COHORT question, so it gets a flag whose only job is to answer
+ * it; the capability and surface flags can then widen freely without touching it. Widening
+ * THIS flag to all users is the same leak by another route — its rollout should only ever
+ * name tester segments.
+ *
+ * 🔴 FAIL-CLOSED, AND THAT IS DELIBERATE. When the flag is absent or Flipt is unreachable,
+ * `isFlipt` returns `false`, so a non-moderator is NOT a tester and floors at `public`.
+ * There is deliberately no fallback to `app-blocks-enabled` (the pattern
+ * `isAppListingsEnabled` uses): that fallback is exactly the signal that widens. The cost
+ * is borne only by the window between this code deploying and the flag existing — real
+ * testers temporarily stop seeing `testers`-level listings (moderators are unaffected).
+ * Create the flag in flipt-state first to avoid that window.
+ *
+ * Evaluated per-user only; see {@link resolveViewerAudienceFloor} for why there is no
+ * no-user branch.
+ */
+export const APP_BLOCKS_TESTERS_FLAG = 'app-blocks-testers';
+
+/**
+ * Is this SIGNED-IN viewer in the App Blocks tester cohort? Per-user eval of
+ * {@link APP_BLOCKS_TESTERS_FLAG} with the same entityId + context shape as every other
+ * per-user app flag. `user` is required: "is THIS subject a tester" has no subject-less
+ * answer, and a no-user eval would return the flag's BASE value rather than denying (see
+ * GLOBAL-EVAL SEMANTICS at the top of this file).
+ */
+export async function isAppBlocksTester(opts: { user: SessionUser }): Promise<boolean> {
+  const { user } = opts;
+  return (
+    (await isFlipt(APP_BLOCKS_TESTERS_FLAG, String(user.id), buildFliptContext(user))) === true
+  );
+}
+
+/**
+ * Resolve the viewer's LISTING AUDIENCE FLOOR — the narrowest per-listing visibility level
+ * that still admits them.
+ *
+ * 🔴 THIS IS A SECOND AXIS, NOT A REPLACEMENT FOR {@link resolveStoreVisibilityScope}, and
+ * the two are ANDed by the caller. The scope answers "may this viewer see the store at
+ * all, and which KINDS" — a surface question. This answers "which per-listing levels admit
+ * this viewer" — a cohort question. A listing at `public` is still invisible to a viewer
+ * whose scope is `none`; nothing here can lift that.
+ *
+ * 🔴 THE TESTER COHORT IS READ OFF {@link APP_BLOCKS_TESTERS_FLAG}, AND ONLY THAT. It
+ * was previously read off `app-blocks-enabled`, which was safe only while that runtime gate
+ * stayed segmented to the tester cohorts; the public apps launch (civitai/flipt-state#263)
+ * widens it to every user. A level stores an ENUM and is mapped to a cohort here,
+ * server-side, so no flag state is created, widened or referenced by key from the
+ * database. The flags now partition the population the way the levels need:
+ *   · `app-listings` is the SURFACE flag (who sees the store);
+ *   · `app-blocks-enabled` is the RUNTIME gate (who may run blocks);
+ *   · `app-blocks-testers` is the COHORT flag (who counts as a tester) — the only one of
+ *     the three this function reads, and the only one that must stay narrow.
+ *
+ * ⚠️ ALL FOUR LEVELS ARE ALREADY DISTINGUISHABLE — an earlier revision of this paragraph
+ * claimed `testers` and `public` "admit the same population pre-GA", and that was false in
+ * the REASSURING direction. A live floor-`public` population exists today: both public
+ * `/api/v1/apps` endpoints pass `floor: 'public'` explicitly while
+ * `resolvePublicAppsCatalogScope` grants an anonymous caller `full` SURFACE scope, so a
+ * `testers` listing is hidden there while a `public` one is served. The two axes are
+ * independent, which is the whole reason they are resolved separately.
+ *
+ * 🔴 FAIL-CLOSED IS `public`, WHICH READS BACKWARDS AND IS CORRECT. The floor is the
+ * NARROWEST level that admits the viewer, so the least-privileged answer is the WIDEST
+ * level — `public`, which admits them to nothing a level has restricted. An absent tester
+ * flag or an unreachable Flipt makes `isFlipt` return `false`, so an unknown viewer floors
+ * at `public` and sees only listings their owner marked public.
+ *
+ * Moderators short-circuit on the server-stamped session flag rather than on a flag eval,
+ * for the same reason the private-run predicate does: a moderator is typically outside
+ * every cohort segment, and requiring a flag for them would refuse the audience the
+ * `moderators` level exists for.
+ */
+export async function resolveViewerAudienceFloor(opts?: {
+  user?: SessionUser;
+}): Promise<ListingAudienceFloor> {
+  const user = opts?.user;
+  if (user?.isModerator === true) return 'moderators';
+  // Anonymous: no cohort to resolve, and a no-user eval would return the flag's BASE value
+  // rather than denying (see GLOBAL-EVAL SEMANTICS at the top of this file). Answer the
+  // least-privileged floor directly instead of asking a question that cannot refuse.
+  if (!user) return 'public';
+  return (await isAppBlocksTester({ user })) ? 'testers' : 'public';
+}
+
 /** The three flags a `full` / `public-external` scope can come from. */
 const STORE_SCOPE_FLAGS = [
   APP_LISTINGS_FLAG,
@@ -1054,8 +1648,108 @@ function reportSilentStoreGate(user: SessionUser): void {
       message: 'store read scope resolved `none` for a logged-in viewer who holds a store flag',
       userId: user.id,
       heldFlags: [...held],
-    }).catch(() => null);
+    });
   } catch {
     /* never throw from telemetry — a detection net must not break the read path */
+  }
+}
+
+/**
+ * The user-visible half of membership-tiered app limits: at the plan's daily app Buzz cap the
+ * running app shows a paused notice with an upgrade prompt and the option to continue on the
+ * viewer's own Buzz for the rest of the UTC day (`user.optInAppBuzzToday`). Off, nobody can opt
+ * in, and `resolveUserAppCaps` ignores any opt-in already recorded, so the cap enforced is the
+ * plan's. The per-tier caps themselves are NOT behind it.
+ *
+ * No user → `false`: an opt-in belongs to a viewer, and there is no subject to ask for. An
+ * absent flag and an unreachable Flipt evaluate `false` too. Mirrors `appLimitsUpgradePrompt`
+ * in `feature-flags.service.ts`, which carries it to the client.
+ */
+export const APP_LIMITS_UPGRADE_PROMPT_FLAG = 'app-limits-upgrade-prompt';
+
+export async function isAppLimitsUpgradePromptEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (
+      (await isFlipt(APP_LIMITS_UPGRADE_PROMPT_FLAG, String(user.id), buildFliptContext(user))) ===
+      true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * APP HIBERNATE ("Sleeping" apps): the sandbox service archives an idle or LRU app into the
+ * archive store instead of deleting it, and the owner can list, wake or delete it
+ * (`src/server/services/app-hibernation/`). Off, every hibernation endpoint and procedure refuses,
+ * so nothing is archived and nothing is listed; account deletion still removes what exists.
+ *
+ * Evaluated per user (the internal routes look the user up from the request's `userId`), so a
+ * segment rollout reaches the sandbox service's calls and the user's own procedures alike. No
+ * user, an absent flag and an unreachable Flipt all evaluate `false`.
+ */
+export const APP_HIBERNATE_FLAG = 'app-hibernate';
+
+export async function isAppHibernateEnabled(opts: { user?: SessionUser | null }): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (await isFlipt(APP_HIBERNATE_FLAG, String(user.id), buildFliptContext(user))) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The in-app raise of a viewer's own per-app daily Buzz limit: the host's daily-limit dialog
+ * offers "Raise limit", and `blocks.getMyAppDailyLimit` / `blocks.raiseAppDailyLimit` answer.
+ * Checked on the server as well as the client so turning it off reaches tabs that loaded the
+ * client flags while it was on. No user, an absent flag or an unreachable Flipt: `false`.
+ * Mirrors `appDailyLimitRaise` in `feature-flags.service.ts`.
+ */
+export const APP_DAILY_LIMIT_RAISE_FLAG = 'app-daily-limit-raise';
+
+export async function isAppDailyLimitRaiseEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (
+      (await isFlipt(APP_DAILY_LIMIT_RAISE_FLAG, String(user.id), buildFliptContext(user))) === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A viewer may opt in, per app, to running its above-budget confirmed-step jobs without a
+ * per-job confirm while each fits their daily limit for it. Server only: the step preview
+ * offers the opt-in and reports a standing consent, and the standing consent and the submit
+ * each check it again, so turning it off stops unprompted jobs within the flag cache. No
+ * user, an absent flag or an unreachable Flipt: `false`.
+ */
+export const APP_CONFIRMED_STEP_WITHIN_LIMIT_FLAG = 'app-confirmed-step-within-limit';
+
+export async function isAppConfirmedStepWithinLimitEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (
+      (await isFlipt(
+        APP_CONFIRMED_STEP_WITHIN_LIMIT_FLAG,
+        String(user.id),
+        buildFliptContext(user)
+      )) === true
+    );
+  } catch {
+    return false;
   }
 }

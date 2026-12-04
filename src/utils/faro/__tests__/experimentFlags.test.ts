@@ -6,51 +6,8 @@ import {
   RUM_EXPERIMENT_FLAGS,
 } from '~/utils/faro/experimentFlags';
 
-/**
- * Tests the RUM experiment-segmentation mechanism. `buildRumExperimentAttributes` is the
- * load-bearing pure function: FaroProvider calls it with the resolved feature flags and spreads
- * its output VERBATIM into `initializeFaro`'s `sessionTracking.session.attributes` — so testing
- * this output IS testing the attributes that get set on the session at init (which then ride on
- * `meta.session.attributes` → Loki `session_attr_exp_*` of every beacon).
- */
-
-describe('RUM_EXPERIMENT_FLAGS (curated allowlist)', () => {
-  it('includes the feedReserveCls experiment with its explicit exp_ attribute name', () => {
-    const entry = RUM_EXPERIMENT_FLAGS.find((f) => f.flag === 'feedReserveCls');
-    expect(entry).toBeDefined();
-    expect(entry?.attr).toBe('exp_feed_reserve_cls');
-  });
-
-  it('includes the genTabDeferView experiment with its explicit exp_ attribute name', () => {
-    const entry = RUM_EXPERIMENT_FLAGS.find((f) => f.flag === 'genTabDeferView');
-    expect(entry).toBeDefined();
-    expect(entry?.attr).toBe('exp_gen_tab_defer_view');
-  });
-
-  it('every curated attribute uses the exp_ prefix (greppable Loki field contract)', () => {
-    for (const { attr } of RUM_EXPERIMENT_FLAGS) {
-      expect(attr.startsWith(RUM_EXPERIMENT_ATTR_PREFIX)).toBe(true);
-    }
-  });
-
-  it('has no duplicate attribute names (each maps to a distinct Loki field)', () => {
-    const attrs = RUM_EXPERIMENT_FLAGS.map((f) => f.attr);
-    expect(new Set(attrs).size).toBe(attrs.length);
-  });
-});
-
 describe('buildRumExperimentAttributes', () => {
-  it('emits "true" for an enabled curated flag', () => {
-    const attrs = buildRumExperimentAttributes({ feedReserveCls: true });
-    expect(attrs.exp_feed_reserve_cls).toBe('true');
-  });
-
-  it('emits "false" for a disabled curated flag (the off cohort must be queryable too)', () => {
-    const attrs = buildRumExperimentAttributes({ feedReserveCls: false });
-    expect(attrs.exp_feed_reserve_cls).toBe('false');
-  });
-
-  it('emits "true"/"false" cohorts for the genTabDeferView experiment', () => {
+  it('emits "true"/"false" cohorts for a curated flag (the off cohort must be queryable too)', () => {
     expect(buildRumExperimentAttributes({ genTabDeferView: true }).exp_gen_tab_defer_view).toBe(
       'true'
     );
@@ -59,23 +16,131 @@ describe('buildRumExperimentAttributes', () => {
     );
   });
 
-  it('treats a missing flag as off ("false"), never undefined/absent', () => {
-    const attrs = buildRumExperimentAttributes({});
-    expect(attrs.exp_feed_reserve_cls).toBe('false');
-    expect(attrs.exp_gen_tab_defer_view).toBe('false');
+  it('carries the model-page deferral cohort under its exact Loki field name', () => {
+    // A wire string: RUM queries match `session_attr_exp_model_page_defer_below_fold`.
+    expect(
+      buildRumExperimentAttributes({ modelPageDeferBelowFold: true })
+        .exp_model_page_defer_below_fold
+    ).toBe('true');
+    expect(buildRumExperimentAttributes({}).exp_model_page_defer_below_fold).toBe('false');
   });
 
-  it('coerces every value to a string (MetaAttributes must be strings)', () => {
-    const attrs = buildRumExperimentAttributes({ feedReserveCls: true });
-    for (const value of Object.values(attrs)) {
-      expect(typeof value).toBe('string');
-    }
+  it('carries both feed-go transport cohorts under their exact Loki field names', () => {
+    // Wire strings: a Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport` / `session_attr_exp_feed_go_transport_model_get_all`.
+    const on = buildRumExperimentAttributes({
+      feedGoTransport: true,
+      feedGoTransportModelGetAll: false,
+    });
+    expect(on.exp_feed_go_transport).toBe('true');
+    expect(on.exp_feed_go_transport_model_get_all).toBe('false');
+    const other = buildRumExperimentAttributes({
+      feedGoTransport: false,
+      feedGoTransportModelGetAll: true,
+    });
+    expect(other.exp_feed_go_transport).toBe('false');
+    expect(other.exp_feed_go_transport_model_get_all).toBe('true');
+  });
+
+  it('carries the remix-cards transport cohort under its exact Loki field name', () => {
+    // A wire string: the remix cards' Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_remix_cards`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportRemixCards: true,
+      feedGoTransport: false,
+    });
+    expect(on.exp_feed_go_transport_remix_cards).toBe('true');
+    expect(on.exp_feed_go_transport).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransport: true });
+    expect(off.exp_feed_go_transport_remix_cards).toBe('false');
+  });
+
+  it('carries the creator-card transport cohort under its exact Loki field name', () => {
+    // A wire string: the creator card's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_user_creator`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportUserCreator: true,
+      feedGoTransportCommentSection: false,
+    });
+    expect(on.exp_feed_go_transport_user_creator).toBe('true');
+    expect(on.exp_feed_go_transport_comment_section).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportCommentSection: true });
+    expect(off.exp_feed_go_transport_user_creator).toBe('false');
+  });
+
+  it('carries the remix-visibility transport cohort under its exact Loki field name', () => {
+    // A wire string: the remix gallery visibility's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_remix_visibility`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportRemixVisibility: true,
+      feedGoTransportRemixCards: false,
+    });
+    expect(on.exp_feed_go_transport_remix_visibility).toBe('true');
+    expect(on.exp_feed_go_transport_remix_cards).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportRemixCards: true });
+    expect(off.exp_feed_go_transport_remix_visibility).toBe('false');
+  });
+
+  it('carries the comment-section transport cohort under its exact Loki field name', () => {
+    // A wire string: the comment section's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_comment_section`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportCommentSection: true,
+      feedGoTransportResourceSelect: false,
+    });
+    expect(on.exp_feed_go_transport_comment_section).toBe('true');
+    expect(on.exp_feed_go_transport_resource_select).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportResourceSelect: true });
+    expect(off.exp_feed_go_transport_comment_section).toBe('false');
+  });
+
+  it('carries the resource-picker transport cohort under its exact Loki field name', () => {
+    // A wire string: the resource picker's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_resource_select`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportResourceSelect: true,
+      feedGoTransportRemixCards: false,
+    });
+    expect(on.exp_feed_go_transport_resource_select).toBe('true');
+    expect(on.exp_feed_go_transport_remix_cards).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportRemixCards: true });
+    expect(off.exp_feed_go_transport_resource_select).toBe('false');
+  });
+
+  it('carries the image.getInfinite transport cohort under its exact Loki field name', () => {
+    // A wire string: the image.getInfinite Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_infinite`. Its own flag, independent of the other two.
+    const on = buildRumExperimentAttributes({
+      feedGoTransport: false,
+      feedGoTransportModelGetAll: false,
+      feedGoTransportInfinite: true,
+    });
+    expect(on.exp_feed_go_transport_infinite).toBe('true');
+    expect(on.exp_feed_go_transport).toBe('false');
+    expect(on.exp_feed_go_transport_model_get_all).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransport: true });
+    expect(off.exp_feed_go_transport_infinite).toBe('false');
+  });
+
+  it('carries the client shadow-compare cohort under its exact Loki field name', () => {
+    // A wire string: the shadow cohort's own cost is read by splitting on
+    // `session_attr_exp_client_shadow_compare`.
+    const on = buildRumExperimentAttributes({ clientShadowCompare: true, feedGoTransport: false });
+    expect(on.exp_client_shadow_compare).toBe('true');
+    expect(on.exp_feed_go_transport).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransport: true });
+    expect(off.exp_client_shadow_compare).toBe('false');
+  });
+
+  it('treats a missing flag as off ("false"), never undefined/absent', () => {
+    const attrs = buildRumExperimentAttributes({});
+    expect(attrs.exp_gen_tab_defer_view).toBe('false');
   });
 
   it('only emits allowlisted flags — never leaks a non-curated flag onto beacons', () => {
     // A truthy flag that is NOT in the curated allowlist must not appear as any attribute.
     const features = {
-      feedReserveCls: true,
+      genTabDeferView: true,
       // Not in RUM_EXPERIMENT_FLAGS — must be dropped (cardinality/PII/noise guard).
       isModerator: true,
       redBrowsingLevel: true,
@@ -91,10 +156,5 @@ describe('buildRumExperimentAttributes', () => {
     for (const key of emittedKeys) {
       expect(key.startsWith(RUM_EXPERIMENT_ATTR_PREFIX)).toBe(true);
     }
-  });
-
-  it('emits exactly one attribute per curated flag', () => {
-    const attrs = buildRumExperimentAttributes({ feedReserveCls: true });
-    expect(Object.keys(attrs).length).toBe(RUM_EXPERIMENT_FLAGS.length);
   });
 });

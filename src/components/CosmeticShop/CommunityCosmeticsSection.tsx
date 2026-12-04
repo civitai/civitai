@@ -11,6 +11,7 @@ import { ShopItem } from '~/components/Shop/ShopItem';
 import { ShopSection } from '~/components/Shop/ShopSection';
 import type { CosmeticShopSort } from '~/server/common/enums';
 import type { CosmeticShopItemGetById } from '~/types/router';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 // Global marketplace hub on /shop: every published community cosmetic across all
 // creator shops. Driven by the page's filter bar like every other section — it
@@ -40,6 +41,8 @@ export function CommunityCosmeticsSection({
   // Type chips are multi-select, so a viewer picking three fires three queries
   // without this. The other filters are one click each.
   const [debouncedTypes] = useDebouncedValue(filters.cosmeticTypes, 500);
+  // Searched server-side, so one request per pause in typing, not per keystroke.
+  const [debouncedSearch] = useDebouncedValue(filters.search?.trim() ?? '', 300);
 
   const { items, totalPages, isLoading, isFetching } = useQueryCommunityCosmetics({
     cosmeticTypes: debouncedTypes?.length ? debouncedTypes : undefined,
@@ -50,6 +53,7 @@ export function CommunityCosmeticsSection({
     owned: filters.modifier,
     limited: filters.limited || undefined,
     acceptsBlueBuzz: filters.acceptsBlueBuzz || undefined,
+    query: debouncedSearch || undefined,
   });
   const ownedCosmeticIds = useOwnedCosmeticIds();
   const { wishlistedIds } = useQueryWishlistedShopItems();
@@ -63,7 +67,9 @@ export function CommunityCosmeticsSection({
     !!filters.wishlisted ||
     !!filters.modifier ||
     !!filters.limited ||
-    !!filters.acceptsBlueBuzz;
+    !!filters.acceptsBlueBuzz ||
+    !!filters.search?.trim() ||
+    !!debouncedSearch;
 
   // Nothing published yet — keep /shop clean rather than showing an empty hub.
   // Once the viewer has narrowed it themselves the section stays, so an empty
@@ -96,10 +102,8 @@ export function CommunityCosmeticsSection({
                     sectionItemCreatedAt={item.createdAt}
                     alreadyOwned={item.cosmeticId != null && ownedCosmeticIds.has(item.cosmeticId)}
                     wishlisted={wishlistedIds.has(item.id)}
-                    // Attribute the purchase to the owner's shop so the creator
-                    // keeps their full pool (never the platform-reseller split).
                     viaShopUserId={item.addedById ?? undefined}
-                    creator={item.cosmetic?.creator ?? item.addedBy}
+                    creator={shopItemCredit(item)}
                   />
                 ))}
               </div>

@@ -24,14 +24,13 @@ import { ArticleNsfwForm, ImageNsfwForm, ModelNsfwForm } from '~/components/Repo
 import { OwnershipForm } from '~/components/Report/OwnershipForm';
 import { SpamForm } from '~/components/Report/SpamForm';
 import { TosViolationForm } from '~/components/Report/TosViolationForm';
-import { useVoteForTags } from '~/components/VotableTags/votableTag.utils';
+import { useApplyTagVotes } from '~/components/VotableTags/votableTag.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ReportEntity, reportEntityLabels } from '~/shared/utils/report-helpers';
 import { getLoginLink } from '~/utils/login-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { getDisplayName } from '~/utils/string-helpers';
 import { StickerPlacementForm } from '~/components/Report/StickerPlacementForm';
 import { ReportTargetProvider } from '~/components/Report/report-target.context';
 
@@ -63,6 +62,11 @@ const reports = [
       ReportEntity.BountyEntry,
       ReportEntity.ComicProject,
       ReportEntity.Model3D,
+      ReportEntity.Crucible,
+      ReportEntity.Storyline,
+      ReportEntity.ServiceOffering,
+      ReportEntity.ServiceDealReview,
+      ReportEntity.PostText,
     ],
   },
   {
@@ -72,8 +76,7 @@ const reports = [
     Element: TosViolationForm,
     availableFor: [
       ReportEntity.Model,
-      ReportEntity.Comment,
-      ReportEntity.CommentV2,
+      ReportEntity.CommentV3,
       ReportEntity.Image,
       ReportEntity.ResourceReview,
       ReportEntity.Article,
@@ -87,6 +90,11 @@ const reports = [
       ReportEntity.Model3DReview,
       ReportEntity.Challenge,
       ReportEntity.Announcement,
+      ReportEntity.Crucible,
+      ReportEntity.Storyline,
+      ReportEntity.ServiceOffering,
+      ReportEntity.ServiceDealReview,
+      ReportEntity.PostText,
     ],
   },
   {
@@ -96,8 +104,7 @@ const reports = [
     Element: AdminAttentionForm,
     availableFor: [
       ReportEntity.Model,
-      ReportEntity.Comment,
-      ReportEntity.CommentV2,
+      ReportEntity.CommentV3,
       ReportEntity.Image,
       ReportEntity.ResourceReview,
       ReportEntity.Article,
@@ -112,6 +119,11 @@ const reports = [
       ReportEntity.Model3DReview,
       ReportEntity.Challenge,
       ReportEntity.Announcement,
+      ReportEntity.Crucible,
+      ReportEntity.Storyline,
+      ReportEntity.ServiceOffering,
+      ReportEntity.ServiceDealReview,
+      ReportEntity.PostText,
     ],
   },
   {
@@ -126,7 +138,12 @@ const reports = [
     reason: ReportReason.Ownership,
     label: 'This uses my art',
     Element: OwnershipForm,
-    availableFor: [ReportEntity.Model, ReportEntity.BountyEntry, ReportEntity.Challenge],
+    availableFor: [
+      ReportEntity.Model,
+      ReportEntity.BountyEntry,
+      ReportEntity.Challenge,
+      ReportEntity.Crucible,
+    ],
   },
   {
     // Its own reason, not TOSViolation. Reports dedupe on (reason, entityId), so
@@ -148,8 +165,7 @@ const reports = [
     Element: SpamForm,
     availableFor: [
       ReportEntity.Model,
-      ReportEntity.Comment,
-      ReportEntity.CommentV2,
+      ReportEntity.CommentV3,
       ReportEntity.Image,
       ReportEntity.ResourceReview,
       ReportEntity.Article,
@@ -164,9 +180,41 @@ const reports = [
       ReportEntity.Model3DReview,
       ReportEntity.Challenge,
       ReportEntity.Announcement,
+      ReportEntity.Crucible,
+      ReportEntity.Storyline,
+      ReportEntity.ServiceOffering,
+      ReportEntity.ServiceDealReview,
+      ReportEntity.PostText,
     ],
   },
 ];
+
+/**
+ * The dialog's title. Names the entity from `reportEntityLabels`, never `getDisplayName`, which
+ * leaves camelCase half-split ("Report service Offering"); see the note on `reportEntityLabels`.
+ */
+export const reportModalTitle = ({
+  entityType,
+  selected,
+  placementTarget,
+  song,
+}: {
+  entityType: ReportEntity;
+  selected: { key: string; label: string } | null;
+  placementTarget?: ReportModalProps['placementTarget'];
+  song?: ReportModalProps['song'];
+}) =>
+  selected?.key === 'sticker-placement' && placementTarget === 'comment'
+    ? 'Report this note'
+    : selected?.label ?? `Report ${reportedThingLabel(entityType, song)}`;
+
+/** A song is an Image row, but the person reporting it is reporting a song. */
+const reportedThingLabel = (entityType: ReportEntity, song?: ReportModalProps['song']) =>
+  song ? 'Song' : reportEntityLabels[entityType];
+
+/** The reasons offered for an entity, in display order. */
+export const reportOptionsFor = (entityType: ReportEntity) =>
+  reports.filter(({ availableFor }) => availableFor.includes(entityType));
 
 const invalidateReasons = [ReportReason.NSFW, ReportReason.Ownership];
 const SEND_REPORT_ID = 'sending-report';
@@ -186,6 +234,8 @@ export type ReportModalProps = {
   placementId?: number;
   /** Which half of that placement the flag was on. */
   placementTarget?: 'sticker' | 'comment';
+  /** Set when the image is a song; `durationSec` is its stored length, null when unknown. */
+  song?: { durationSec: number | null };
 };
 
 export default function ReportModal({
@@ -194,6 +244,7 @@ export default function ReportModal({
   reportKey: initialReportKey,
   placementId,
   placementTarget,
+  song,
 }: ReportModalProps) {
   const dialog = useDialogContext();
 
@@ -216,11 +267,11 @@ export default function ReportModal({
   );
   const reason = selected?.reason;
   const ReportForm = selected?.Element ?? null;
-  const title =
-    selected?.key === 'sticker-placement' && placementTarget === 'comment'
-      ? 'Report this note'
-      : selected?.label ?? `Report ${getDisplayName(entityType)}`;
-  const handleVote = useVoteForTags({ entityType: entityType as 'image' | 'model', entityId });
+  const title = reportModalTitle({ entityType, selected, placementTarget, song });
+  const applyTagVotes = useApplyTagVotes({
+    entityType: entityType as 'image' | 'model',
+    entityId,
+  });
 
   const queryUtils = trpc.useUtils();
   const { data, isInitialLoading } = trpc.model.getModelReportDetails.useQuery(
@@ -239,7 +290,7 @@ export default function ReportModal({
     },
     async onSuccess(_, variables) {
       showSuccessNotification({
-        title: `${reportEntityLabels[entityType]} reported`,
+        title: `${reportedThingLabel(entityType, song)} reported`,
         message: 'Your request has been received',
       });
       dialog.onClose();
@@ -264,7 +315,8 @@ export default function ReportModal({
           case ReportEntity.Image:
             if (variables.reason === ReportReason.NSFW) {
               const { tags } = variables.details;
-              if (tags) handleVote({ tags, vote: 1 });
+              // createReport records these votes server-side.
+              if (tags) applyTagVotes({ tags, vote: 1 });
             }
             // // model invalidate
             // if (modelId) {
@@ -308,8 +360,7 @@ export default function ReportModal({
             await queryUtils.model3d.reviews.getInfinite.invalidate();
             break;
           // Nothing changes here so nothing to invalidate...
-          case ReportEntity.Comment:
-          case ReportEntity.CommentV2:
+          case ReportEntity.CommentV3:
           default:
             break;
         }
@@ -374,8 +425,7 @@ export default function ReportModal({
               // label="Report reason"
             >
               <Stack pb="xs">
-                {reports
-                  .filter(({ availableFor }) => availableFor.includes(entityType))
+                {reportOptionsFor(entityType)
                   .filter((item) => {
                     if (entityType === ReportEntity.Model) {
                       if (item.reason === ReportReason.Claim) return data?.userId !== -1;
@@ -399,7 +449,9 @@ export default function ReportModal({
           )
         )}
         {ReportForm && (
-          <ReportTargetProvider value={{ entityType, entityId, placementId, placementTarget }}>
+          <ReportTargetProvider
+            value={{ entityType, entityId, placementId, placementTarget, song }}
+          >
             <ReportForm onSubmit={handleSubmit} setUploading={setUploading}>
               <Group grow>
                 <Button variant="default" onClick={dialog.onClose}>

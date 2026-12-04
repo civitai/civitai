@@ -1,6 +1,7 @@
-import { finiteOrNull, monthlyPricingAllowance, pricingEligibility } from '@civitai/buzz';
+import { pricingAllowanceLimits, pricingEligibility } from '@civitai/buzz';
 import {
   countPricingSlotsThisMonth,
+  getFeeAllowanceBoost,
   getCreatorScore,
   listPricingSlots,
 } from '~/server/services/pricing-slot.service';
@@ -11,8 +12,10 @@ import {
   earlyAccessModelVersionsOnTimeframeHandler,
   getModelVersionForEditHandler,
   getModelVersionHandler,
+  getExplorationPromptsHandler,
   getModelVersionOwnerHandler,
   getModelVersionRunStrategiesHandler,
+  getVersionsByIdsHandler,
   getVersionLicenseHandler,
   modelVersionDonationGoalHandler,
   modelVersionEarlyAccessPurchaseHandler,
@@ -34,7 +37,6 @@ import {
   getLicensingRootsSchema,
   getModelVersionByModelTypeSchema,
   getModelVersionSchema,
-  getModelVersionsPopularityInput,
   modelVersionEarlyAccessPurchase,
   modelVersionsGeneratedImagesOnTimeframeSchema,
   modelVersionUpsertSchema2,
@@ -44,17 +46,15 @@ import {
   setLinkedComponentsSchema,
   upsertExplorationPromptSchema,
   getModelVersionsByIdsInput,
+  revokeUserEarlyAccessSchema,
 } from '~/server/schema/model-version.schema';
 import { declineReviewSchema, unpublishModelSchema } from '~/server/schema/model.schema';
 import { enqueueJobs } from '~/server/services/job-queue.service';
 import {
   deleteExplorationPrompt,
-  getExplorationPromptsById,
   getLicensingRoots,
   getModelVersionsByModelType,
-  getModelVersionsPopularity,
   getVersionById,
-  getVersionsByIds,
   addLinkedComponent,
   linkOfficialFileByHash,
   setLinkedComponents,
@@ -64,6 +64,7 @@ import {
   getUserEarlyAccessModelVersions,
 } from '~/server/services/model-version.service';
 import { getModel } from '~/server/services/model.service';
+import { moderatorRevokeEarlyAccess } from '~/server/services/model-version-access-revoke.service';
 import {
   guardedProcedure,
   isFlagProtected,
@@ -74,8 +75,41 @@ import {
   router,
 } from '~/server/trpc';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
+import { dbRead } from '~/server/db/client';
+import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-file-urls';
+import {
+  trainingDataOwnerView,
+  trainingDataPublicView,
+  withoutEpochUrls,
+} from '~/server/services/training-data-restricted.service';
+import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+const versionFileUrlsForOwner = ownerOnlyFileUrls<
+  Awaited<ReturnType<typeof getModelVersionHandler>>
+>({
+  ownerId: ({ data }) => data.model.user.id,
+  // A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
+  strip: async (data, { redCapable }) => {
+    const view = await trainingDataPublicView(dbRead, [data], { redCapable });
+    const files = withoutFileUrls(view(data.files)) as typeof data.files;
+    return {
+      ...data,
+      files: isModelDeletedOrTakenDown(data.model) ? withoutEpochUrls(files) : files,
+      offDomainTrainingData: isModelDeletedOrTakenDown(data.model)
+        ? null
+        : view.offDomain(data.files),
+    };
+  },
+  forOwner: (data) => {
+    const files = trainingDataOwnerView(data.files);
+    return {
+      ...data,
+      files: isModelDeletedOrTakenDown(data.model) ? withoutEpochUrls(files) : files,
+    };
+  },
+});
 
 // Per-procedure because `modelId` does not mean the same thing in every input here. On `upsert` it
 // names the model the write LANDS on, and on the exploration-prompt inputs it restates the host's own
@@ -124,14 +158,16 @@ const isVersionOwnerOrModerator = ownershipGuard({ authorizeInputModelId: false 
 
 export const modelVersionRouter = router({
   getPricingAllowance: protectedProcedure.query(async ({ ctx }) => {
-    const [tier, used, score] = await Promise.all([
+    const [tier, used, score, feeBoost] = await Promise.all([
       getCapTier(ctx.user.id),
       countPricingSlotsThisMonth(ctx.user.id),
       getCreatorScore(ctx.user.id),
+      getFeeAllowanceBoost(ctx.user.id),
     ]);
     return {
       used,
-      limit: finiteOrNull(monthlyPricingAllowance(tier)),
+      ...pricingAllowanceLimits({ tier, boost: feeBoost }),
+      feeBoost,
       eligibility: pricingEligibility(score),
     };
   }),
@@ -139,6 +175,7 @@ export const modelVersionRouter = router({
   getById: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getModelVersionSchema)
+    .use(versionFileUrlsForOwner)
     .query(getModelVersionHandler),
   // Owner-only variant that reads from the primary DB. Used by the upload/edit
   // wizards and the files modal so a freshly-mutated file or linked-component
@@ -148,6 +185,7 @@ export const modelVersionRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getModelVersionSchema)
     .use(isOwnerOrModerator)
+    .use(versionFileUrlsForOwner)
     .query(getModelVersionForEditHandler),
   getOwner: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
@@ -157,14 +195,10 @@ export const modelVersionRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getByIdSchema)
     .query(getModelVersionRunStrategiesHandler),
-  getPopularities: publicProcedure
-    .meta({ requiredScope: TokenScope.ModelsRead })
-    .input(getModelVersionsPopularityInput)
-    .query(({ input }) => getModelVersionsPopularity(input)),
   getVersionsByIds: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getModelVersionsByIdsInput)
-    .query(({ input }) => getVersionsByIds(input)),
+    .query(getVersionsByIdsHandler),
   getLicensingRoots: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getLicensingRootsSchema)
@@ -172,7 +206,7 @@ export const modelVersionRouter = router({
   getExplorationPromptsById: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getByIdSchema)
-    .query(({ input }) => getExplorationPromptsById(input)),
+    .query(getExplorationPromptsHandler),
   getUserEarlyAccessVersions: protectedProcedure.query(({ ctx }) =>
     getUserEarlyAccessModelVersions({ userId: ctx.user.id })
   ),
@@ -276,6 +310,12 @@ export const modelVersionRouter = router({
     .input(getByIdSchema)
     .mutation(publishPrivateModelVersionHandler),
   bustCache: moderatorProcedure.input(getByIdSchema).mutation(({ input }) => bustMvCache(input.id)),
+  /** Refunds nothing: see moderatorRevokeEarlyAccess. */
+  revokeUserEarlyAccess: moderatorProcedure
+    .input(revokeUserEarlyAccessSchema)
+    .mutation(({ input: { userId, modelVersionId, reason }, ctx }) =>
+      moderatorRevokeEarlyAccess({ userId, modelVersionId, reason, moderatorId: ctx.user.id })
+    ),
   enqueueNsfwLevelUpdate: moderatorProcedure.input(getByIdSchema).mutation(({ input }) =>
     enqueueJobs([
       {

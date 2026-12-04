@@ -1,15 +1,34 @@
-import { noEdgeCache } from '~/server/middleware.trpc';
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { CacheTTL } from '~/server/common/constants';
+import { noEdgeCache, rateLimit } from '~/server/middleware.trpc';
+import type { ToggleHiddenSchemaOutput } from '~/server/schema/user-preferences.schema';
 import {
+  clearHiddenSchema,
   getHiddenImagesForUserSchema,
+  getHiddenModelsSchema,
   toggleHiddenSchema,
 } from '~/server/schema/user-preferences.schema';
 import {
+  clearHidden,
   getAllHiddenForUser,
   getHiddenImagesForUser,
+  getHiddenModelsForUser,
   toggleHidden,
 } from '~/server/services/user-preferences.service';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+
+const blockUserErrorMessage = "You're blocking users too quickly. Please try again later.";
+
+// Only block attempts count; unblocks and the other hidden kinds are unmetered.
+const blockUserRateLimit = rateLimit<ToggleHiddenSchemaOutput>(
+  [
+    { limit: 10, period: CacheTTL.xs, errorMessage: blockUserErrorMessage },
+    { limit: 50, period: CacheTTL.day, errorMessage: blockUserErrorMessage },
+  ],
+  (input) => input.kind === 'blockedUser' && input.hidden !== false,
+  { sharedKey: 'block-user' }
+);
 
 export const hiddenPreferencesRouter = router({
   getHidden: publicProcedure
@@ -36,5 +55,17 @@ export const hiddenPreferencesRouter = router({
   toggleHidden: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(toggleHiddenSchema)
+    .use(blockUserRateLimit)
     .mutation(({ input, ctx }) => toggleHidden({ ...input, userId: ctx.user.id })),
+  getHiddenModels: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .use(noEdgeCache())
+    .input(getHiddenModelsSchema)
+    // A name search reads every one of the user's Hide rows; whales run ~1.7s per request.
+    .use(rateLimit(usageLimits('account.hidden-model-search'), (input) => !!input.query))
+    .query(({ input, ctx }) => getHiddenModelsForUser({ ...input, userId: ctx.user.id })),
+  clearHidden: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(clearHiddenSchema)
+    .mutation(({ input, ctx }) => clearHidden({ ...input, userId: ctx.user.id })),
 });

@@ -1,10 +1,13 @@
 import { redirect } from '@sveltejs/kit';
+import { escapeHtml } from '@civitai/shared/html-escape';
 import { dev } from '$app/environment';
 import type { RequestHandler } from './$types';
-import { clearSession } from '$lib/server/auth/session';
+import { clearSession, readHubSession } from '$lib/server/auth/session';
 import { clearDeviceCookie } from '$lib/server/auth/device';
 import { clearLegacyCookies } from '$lib/server/auth/legacy-cookies';
 import { sessions } from '$lib/server/auth/registry';
+import { endDeviceSessions } from '$lib/server/auth/lineage';
+import { signatureVerifier } from '$lib/server/auth/verifier';
 import { readReturnUrl, buildPostLoginRedirect } from '$lib/server/auth/redirect';
 import { buildPostLoginOriginCheck } from '$lib/server/oauth/first-party';
 
@@ -12,10 +15,9 @@ import { buildPostLoginOriginCheck } from '$lib/server/oauth/first-party';
 // expires), clear the hub's `.civitai.com` cookies, and redirect back. locals.tokenId is set by hooks from the
 // verified cookie.
 //
-// POST does the real work — POST-only on purpose: it's the CSRF-protected logout. SvelteKit's built-in CSRF
-// origin check covers SAME-ORIGIN form POSTs; the login page + admin layout both submit a real
-// <form method="POST" action="/logout"> for their sign-out buttons. The token-revoke + cookie-clear only ever
-// happen here.
+// POST does the real work — POST-only on purpose, origin-checked in hooks.server.ts. The login page + admin
+// layout both submit a real <form method="POST" action="/logout"> for their sign-out buttons. The
+// token-revoke + cookie-clear only ever happen here.
 //
 // GET is the CROSS-DOMAIN-logout LANDING page: a cross-site spoke (civitai.red) can't clear the hub's
 // `.civitai.com` cookies or revoke the hub session itself, and can't POST here directly (cross-origin form POST
@@ -29,9 +31,6 @@ import { buildPostLoginOriginCheck } from '$lib/server/oauth/first-party';
 // spoke-signed one-time token verified here) is a possible future hardening; deliberately not done for a
 // DoS-only risk. The GET path performs NO state change by itself — only the same-origin POST it submits does.
 
-const escapeAttr = (s: string): string =>
-  s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
 export const GET: RequestHandler = async ({ url }) => {
   const returnUrl = url.searchParams.get('returnUrl') ?? '';
   // Forward returnUrl in the POST action; it's VALIDATED at POST time against the trusted-spoke registry.
@@ -40,7 +39,7 @@ export const GET: RequestHandler = async ({ url }) => {
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Signing out…</title>
 <style>body{background:#0b0c10;color:#e8eaed;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0}</style>
 </head><body>
-<form id="logout" method="POST" action="${escapeAttr(
+<form id="logout" method="POST" action="${escapeHtml(
     action
   )}"><noscript><button type="submit">Click to finish signing out</button></noscript></form>
 <p>Signing you out…</p>
@@ -50,7 +49,8 @@ export const GET: RequestHandler = async ({ url }) => {
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
+      // Not no-referrer: under it the auto-submitted POST carries `Origin: null`, which the origin check refuses.
+      'referrer-policy': 'same-origin',
     },
   });
 };
@@ -59,10 +59,13 @@ export const POST: RequestHandler = async ({ cookies, locals, url }) => {
   if (locals.tokenId) {
     await sessions.invalidateToken(locals.tokenId, locals.user?.id).catch(() => {});
   }
-  // Clear the hub's `.civitai.com` session AND device cookies (the seamless-switch account set must not survive
-  // logout on a shared machine — mirrors the spoke's buildLogoutCookies). Also clear any leftover LEGACY
-  // next-auth cookies on `.civitai.com` — the main app's hybrid fallback still honors the legacy session cookie,
-  // so leaving it would silently re-authenticate the user after a cross-domain logout.
+  // Every site and account signed in from this browser signs out with it, including when the caller's session was
+  // already signed out by an earlier leg of the same logout.
+  const caller = locals.session ?? (await signedOutCaller(readHubSession(cookies)?.value));
+  await endDeviceSessions(caller, locals.deviceId);
+  // Clear the hub's session AND device cookies under every name, `.civitai.com` and host-only (the
+  // seamless-switch account set must not survive logout on a shared machine). Also clear any leftover LEGACY
+  // next-auth cookies on `.civitai.com`; a PR preview still signs in with that session cookie.
   clearSession(cookies);
   clearDeviceCookie(cookies);
   clearLegacyCookies(cookies);
@@ -75,3 +78,9 @@ export const POST: RequestHandler = async ({ cookies, locals, url }) => {
   const target = buildPostLoginRedirect(returnUrl, null, url.origin, dev, isAllowedOrigin);
   redirect(302, target && target !== '/' ? target : '/login');
 };
+
+async function signedOutCaller(token: string | undefined) {
+  return token
+    ? (await signatureVerifier.verifyToken(token).catch(() => null)) ?? undefined
+    : undefined;
+}

@@ -4,14 +4,22 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { CreatorCardV2 } from '~/components/CreatorCard/CreatorCard';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { PreviewCard } from '~/components/Modals/CardDecorationModal';
+import { ViewerProfileSidebarPreview } from '~/components/Profile/ProfileSidebarPreview';
+import { SidebarBackgroundPreview } from '~/components/Profile/SidebarBackgroundPreview';
+import { CosmeticSample } from '~/components/Shop/CosmeticSample';
+import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type {
   ContentDecorationCosmetic,
+  SidebarBackgroundCosmetic,
   StickerCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 import type { CosmeticGetById } from '~/types/router';
 import { trpc } from '~/utils/trpc';
+
+// Two side by side fit the purchase-complete modal's 336px content box, the narrower shop modal.
+const sidebarPreviewWidth = 150;
 
 /**
  * Live preview of a cosmetic (badge / nameplate / profile decoration / content
@@ -24,17 +32,24 @@ import { trpc } from '~/utils/trpc';
 export const CosmeticPreview = ({
   cosmetic,
   hideHeader,
+  sidebarSizingGuide,
 }: {
   cosmetic: Pick<CosmeticGetById, 'id' | 'data' | 'type' | 'name' | 'source' | 'description'>;
   // Callers that supply their own heading (e.g. the review queue) hide the
   // built-in centered "Preview" label to avoid a duplicate header.
   hideHeader?: boolean;
+  /**
+   * A sidebar background as bare art with the profile picture's outline, for judging its sizing
+   * (submitting and reviewing it). Otherwise it is shown beside the viewer's own profile sidebar.
+   */
+  sidebarSizingGuide?: boolean;
 }) => {
   const isProfileRelated =
     cosmetic.type === CosmeticType.Badge ||
     cosmetic.type === CosmeticType.NamePlate ||
     cosmetic.type === CosmeticType.ProfileBackground ||
-    cosmetic.type === CosmeticType.ProfileDecoration;
+    cosmetic.type === CosmeticType.ProfileDecoration ||
+    cosmetic.type === CosmeticType.CardDecoration;
 
   const currentUser = useCurrentUser();
   const { data: user } = trpc.userProfile.get.useQuery(
@@ -60,12 +75,7 @@ export const CosmeticPreview = ({
     );
   }
 
-  const userWithEquippedCosmetics = user
-    ? {
-        ...user,
-        cosmetics: user?.cosmetics?.filter((c) => !!c.equippedAt) ?? [],
-      }
-    : undefined;
+  const userWithEquippedCosmetics = user ? withEquippedCosmetics(user) : undefined;
 
   const descriptionBox = cosmetic.description?.trim() ? (
     <Paper withBorder radius="md" p="sm" w="100%" maw={450} mx="auto">
@@ -80,6 +90,7 @@ export const CosmeticPreview = ({
     case CosmeticType.ProfileDecoration:
     case CosmeticType.NamePlate:
     case CosmeticType.ProfileBackground:
+    case CosmeticType.CardDecoration:
       if (!userWithEquippedCosmetics) {
         return null;
       }
@@ -101,6 +112,42 @@ export const CosmeticPreview = ({
           {descriptionBox}
         </Stack>
       );
+    case CosmeticType.SidebarBackground: {
+      const sidebarData = cosmetic.data as SidebarBackgroundCosmetic['data'];
+      return (
+        <Stack gap="xl" align="center">
+          {!hideHeader && (
+            <Text fw="bold" align="center">
+              Preview
+            </Text>
+          )}
+          {sidebarSizingGuide ? (
+            <SidebarBackgroundPreview data={sidebarData} />
+          ) : (
+            sidebarData.url && (
+              <Group gap="md" justify="center" align="flex-start">
+                <Stack gap={4} align="center" w={sidebarPreviewWidth}>
+                  <Text size="xs" c="dimmed">
+                    The background
+                  </Text>
+                  <CosmeticSample cosmetic={cosmetic} size="lg" />
+                </Stack>
+                <Stack gap={4} align="center">
+                  <Text size="xs" c="dimmed">
+                    On your profile
+                  </Text>
+                  <ViewerProfileSidebarPreview
+                    background={sidebarData}
+                    width={sidebarPreviewWidth}
+                  />
+                </Stack>
+              </Group>
+            )
+          )}
+          {descriptionBox}
+        </Stack>
+      );
+    }
     case CosmeticType.Sticker: {
       const stickerData = cosmetic.data as StickerCosmetic['data'];
       if (!stickerData.url) return null;

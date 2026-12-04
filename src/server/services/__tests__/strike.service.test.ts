@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import type * as OrchestratorCivitai from '~/server/services/orchestrator/civitai';
 
 // Use vi.hoisted to define mocks that will be available in vi.mock factories
 const {
@@ -12,6 +13,7 @@ const {
   mockSetUserSetting,
   mockGetStaticContent,
   mockTrackModActivity,
+  mockRevokeTokens,
 } = vi.hoisted(() => ({
   mockCreateNotification: vi.fn().mockResolvedValue(undefined),
   mockUpdateUserById: vi.fn().mockResolvedValue(undefined),
@@ -21,6 +23,7 @@ const {
   mockSetUserSetting: vi.fn().mockResolvedValue(undefined),
   mockGetStaticContent: vi.fn(),
   mockTrackModActivity: vi.fn().mockResolvedValue(undefined),
+  mockRevokeTokens: vi.fn(),
 }));
 
 // The db and logging clients come from the canonical shared mocks. Property
@@ -61,6 +64,10 @@ vi.mock('~/server/services/content.service', () => ({
   resolveTosHash: (h: string) => h,
 }));
 
+vi.mock('~/server/services/orchestrator/civitai', async (importOriginal) => ({
+  ...(await importOriginal<typeof OrchestratorCivitai>()),
+  revokeCivitaiUserTokens: mockRevokeTokens,
+}));
 vi.mock('~/server/auth/session-invalidation', () => ({
   invalidateSession: mockInvalidateSession,
   refreshSession: mockRefreshSession,
@@ -101,6 +108,7 @@ import {
   processTimedUnmutes,
 } from '~/server/services/strike.service';
 import { StrikeReason, StrikeStatus } from '~/shared/utils/prisma/enums';
+import { MUTE_POINTS, REVIEW_MUTE_POINTS } from '~/shared/constants/strike.constants';
 
 // Helper: mock evaluateStrikeEscalation's transaction. The returned mocks are the transaction
 // client's, so a test asserting on `userUpdate` is asserting the write happened INSIDE the
@@ -110,30 +118,70 @@ import { StrikeReason, StrikeStatus } from '~/shared/utils/prisma/enums';
  *   NOT accepted the Terms after, which is the state that holds the 2-point mute — pass an older date
  *   (or set a `tos*LastSeenDate` on `user.settings`) to model a user who has accepted since.
  */
+/**
+ * A transaction client. The release helper's lock on the account row is answered from `user`; every
+ * other raw read takes the next of `rawAnswers`. `openCase` puts a Pending restriction of that type
+ * on the account (`true` is a generation case).
+ */
+function txClient(
+  user: any,
+  rawAnswers: unknown[][],
+  { openCase = false as boolean | 'scam' | 'generation' } = {}
+) {
+  const caseType = openCase === true ? 'generation' : openCase || null;
+  const answers = [...rawAnswers];
+  const queryRaw = vi.fn(async (strings: string[]) => {
+    const text = strings.join(' ');
+    if (text.includes('FOR NO KEY UPDATE') && text.includes('FROM "User"')) return [];
+    if (text.includes('FOR UPDATE') && text.includes('FROM "User"'))
+      return [{ meta: user.meta, muteExpiresAt: user.muteExpiresAt ?? null }];
+    return answers.shift() ?? [];
+  });
+  const userUpdate = vi.fn().mockResolvedValue(user);
+  const tx = {
+    $queryRaw: queryRaw,
+    // Through the same spy, so a test reads one call order across both.
+    $queryRawUnsafe: vi.fn(async (sql: string, ..._values: unknown[]) => queryRaw([sql])),
+    $executeRaw: vi.fn().mockResolvedValue(1),
+    user: { findUnique: vi.fn().mockResolvedValue(user), update: userUpdate },
+    userRestriction: {
+      findFirst: vi.fn(async ({ where }: { where: { type?: string } }) =>
+        caseType && (!where.type || where.type === caseType) ? { id: 9 } : null
+      ),
+    },
+  };
+  return { tx, queryRaw, userUpdate, executeRaw: tx.$executeRaw };
+}
+
 function mockTransactionForEscalation(
   pointsSum: number | null,
   user: any,
-  opts: { lastStrikeAt?: Date | null } = {}
+  opts: { lastStrikeAt?: Date | null; openCase?: boolean | 'scam' | 'generation' } = {}
 ) {
-  const { lastStrikeAt = new Date('2026-06-01') } = opts;
+  const { lastStrikeAt = new Date('2026-06-01'), openCase } = opts;
   // Two reads in the transaction now: the locked point sum, then the last strike date the acceptance
-  // check compares against. `mockResolvedValue` for both would answer the second with the first.
-  const queryRaw = vi
-    .fn()
-    .mockResolvedValueOnce([{ sum: pointsSum }])
-    .mockResolvedValueOnce([{ last: lastStrikeAt }]);
-  const userUpdate = vi.fn().mockResolvedValue(user);
-  mockDbWrite.$transaction.mockImplementation(async (fn: any) =>
-    fn({
-      $queryRaw: queryRaw,
-      user: { findUnique: vi.fn().mockResolvedValue(user), update: userUpdate },
-    })
+  // check compares against.
+  const { tx, queryRaw, userUpdate, executeRaw } = txClient(
+    user,
+    [[{ sum: pointsSum }], [{ last: lastStrikeAt }]],
+    { openCase }
   );
-  return { queryRaw, userUpdate };
+  mockDbWrite.$transaction.mockImplementation(async (fn: any) => fn(tx));
+  return { queryRaw, userUpdate, executeRaw };
 }
 
 // Prisma tagged templates hand the raw SQL over as a TemplateStringsArray.
 const sqlOf = (call: any[]) => (call[0] as string[]).join(' ');
+
+// `afterAccountStandingChanged` arms a real follow-up timer; held here so one test's cannot fire
+// inside another's assertions.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
+});
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+});
 
 describe('strike.service', () => {
   beforeEach(() => {
@@ -141,6 +189,7 @@ describe('strike.service', () => {
     // served to the next test. It also wipes factory-declared implementations, so re-arm them.
     vi.resetAllMocks();
     mockGetStaticContent.mockResolvedValue({ hash: 'deadbeef' });
+    mockRevokeTokens.mockResolvedValue(true);
   });
 
   // ==========================================================================
@@ -170,6 +219,19 @@ describe('strike.service', () => {
       const result = await shouldRateLimitStrike(1);
 
       expect(result).toBe(false);
+    });
+
+    it('counts neither voided strikes nor the exempt reasons', async () => {
+      mockDbRead.$queryRaw.mockResolvedValue([{ count: 0 }]);
+      await shouldRateLimitStrike(1);
+      const [strings, ...values] = mockDbRead.$queryRaw.mock.calls[0];
+      expect((strings as string[]).join('?')).toContain('"status" != ?::"StrikeStatus"');
+      expect((strings as string[]).join('?')).toContain('"reason"::text != ALL(?::text[])');
+      expect(values).toEqual([
+        1,
+        [StrikeReason.ManualModAction, StrikeReason.Copyright, StrikeReason.Scam],
+        'Voided',
+      ]);
     });
   });
 
@@ -526,6 +588,68 @@ describe('strike.service', () => {
   // evaluateStrikeEscalation
   // ==========================================================================
   describe('evaluateStrikeEscalation', () => {
+    // A participation ban that commits while escalation waits for the account row: a read before
+    // the row lock sees the meta as it was, a read after it sees the ban.
+    describe.each([
+      ['mute', MUTE_POINTS],
+      ['mute and review flag', REVIEW_MUTE_POINTS],
+    ])('%s keeps meta written while it waited for the row', (_tier, points) => {
+      const CONTEST_BAN = { bannedAt: '2026-11-01T00:00:00.000Z', detailsInternal: 'reason' };
+
+      function rowChangesUnderLock(before: object, after: object) {
+        const user = { muted: false, mutedAt: null, muteExpiresAt: null, meta: before };
+        const { tx, queryRaw, userUpdate } = txClient(user, [
+          [{ sum: points }],
+          [{ last: new Date('2026-06-01') }],
+        ]);
+        let locked = false;
+        const answer = queryRaw.getMockImplementation()!;
+        queryRaw.mockImplementation(async (strings: string[], ...values: unknown[]) => {
+          if (/FROM "User" WHERE id = .* FOR NO KEY UPDATE/.test(strings.join(' '))) locked = true;
+          return (answer as (...a: unknown[]) => Promise<unknown[]>)(strings, ...values);
+        });
+        tx.user.findUnique.mockImplementation(async () =>
+          locked ? { ...user, meta: after } : user
+        );
+        mockDbWrite.$transaction.mockImplementation(async (fn: (t: typeof tx) => unknown) =>
+          fn(tx)
+        );
+        const written = () => (userUpdate.mock.calls[0][0] as { data: { meta: object } }).data.meta;
+        return { written, queryRaw };
+      }
+
+      it('keeps a participation ban set meanwhile', async () => {
+        const { written } = rowChangesUnderLock({}, { contestBanDetails: CONTEST_BAN });
+        await evaluateStrikeEscalation(1, { allowMute: true });
+        expect(written()).toMatchObject({
+          contestBanDetails: CONTEST_BAN,
+          muteReason: expect.any(String),
+        });
+      });
+
+      it('does not bring back a participation ban lifted meanwhile', async () => {
+        const { written } = rowChangesUnderLock({ contestBanDetails: CONTEST_BAN }, {});
+        await evaluateStrikeEscalation(1, { allowMute: true });
+        expect(written()).not.toHaveProperty('contestBanDetails');
+      });
+    });
+
+    it('locks the account row before the strike rows', async () => {
+      // The restriction overturn and the unmute take User then UserStrike; the reverse deadlocks.
+      const { queryRaw } = mockTransactionForEscalation(MUTE_POINTS, {
+        muted: false,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: {},
+      });
+      await evaluateStrikeEscalation(1, { allowMute: true });
+      const order = queryRaw.mock.calls
+        .map((c) => sqlOf(c))
+        .filter((sql) => /FOR (NO KEY )?UPDATE/.test(sql))
+        .map((sql) => (sql.includes('"UserStrike"') ? 'UserStrike' : 'User'));
+      expect(order.slice(0, 2)).toEqual(['User', 'UserStrike']);
+    });
+
     it('3+ points: mutes, flags for review, invalidates session', async () => {
       const { userUpdate } = mockTransactionForEscalation(3, {
         muted: false,
@@ -536,6 +660,7 @@ describe('strike.service', () => {
       const result = await evaluateStrikeEscalation(1, { allowMute: true });
 
       expect(result).toEqual({ totalPoints: 3, action: 'muted-and-flagged' });
+      expect(mockRevokeTokens).toHaveBeenCalledExactlyOnceWith({ userId: 1 });
       expect(userUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 1 },
@@ -627,6 +752,95 @@ describe('strike.service', () => {
       );
     });
 
+    it('void 3 -> 2 points: clears the review flag only, the mute stays', async () => {
+      const { userUpdate, executeRaw } = mockTransactionForEscalation(2, {
+        muted: true,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: { muteReason: 'strike-escalation', strikeFlaggedForReview: true },
+      });
+
+      const result = await evaluateStrikeEscalation(1);
+
+      expect(result).toEqual({ totalPoints: 2, action: 'none' });
+      // The flag alone, set in SQL: no full-row write that could carry a stale `meta` or the mute.
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(executeRaw).toHaveBeenCalledTimes(1);
+      const [strings, userId, , threshold] = executeRaw.mock.calls[0];
+      const text = sqlOf([strings]).replace(/\s+/g, ' ');
+      expect(text).toContain(
+        `SET meta = jsonb_set(COALESCE(u.meta, '{}'::jsonb), '{strikeFlaggedForReview}', 'false'::jsonb)`
+      );
+      // Re-summed in the statement: a strike committed after the caller's read must keep the flag.
+      expect(text).toMatch(/AND COALESCE\(\( SELECT SUM\(points\) FROM "UserStrike" .*\), 0\) < $/);
+      expect(userId).toBe(1);
+      expect(threshold).toBe(3);
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      expect(mockInvalidateSession).not.toHaveBeenCalled();
+      expect(mockRefreshSession).not.toHaveBeenCalled();
+    });
+
+    it('void 2 -> 2 points, not flagged: writes nothing', async () => {
+      const { userUpdate, executeRaw } = mockTransactionForEscalation(2, {
+        muted: true,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: { muteReason: 'strike-escalation' },
+      });
+
+      const result = await evaluateStrikeEscalation(1);
+
+      expect(result).toEqual({ totalPoints: 2, action: 'none' });
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('void 4 -> 3 points: still flagged, writes nothing', async () => {
+      const { userUpdate, executeRaw } = mockTransactionForEscalation(3, {
+        muted: true,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: { muteReason: 'strike-escalation', strikeFlaggedForReview: true },
+      });
+
+      const result = await evaluateStrikeEscalation(1);
+
+      expect(result).toEqual({ totalPoints: 3, action: 'none' });
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('void to <2 points on a moderator mute: clears the review flag, keeps the mute', async () => {
+      const { userUpdate, executeRaw } = mockTransactionForEscalation(1, {
+        muted: true,
+        mutedAt: new Date('2026-10-01'),
+        muteExpiresAt: null,
+        meta: { strikeFlaggedForReview: true },
+      });
+
+      const result = await evaluateStrikeEscalation(1);
+
+      expect(result).toEqual({ totalPoints: 1, action: 'none' });
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(executeRaw).toHaveBeenCalledTimes(1);
+      expect(sqlOf([executeRaw.mock.calls[0][0]])).toContain("'{strikeFlaggedForReview}', 'false'");
+    });
+
+    it('<2 points, flagged but no longer muted: clears the review flag', async () => {
+      const { userUpdate, executeRaw } = mockTransactionForEscalation(0, {
+        muted: false,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: { strikeFlaggedForReview: true },
+      });
+
+      const result = await evaluateStrikeEscalation(1);
+
+      expect(result).toEqual({ totalPoints: 0, action: 'none' });
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(executeRaw).toHaveBeenCalledTimes(1);
+    });
+
     it('<2 points, user not muted: no action', async () => {
       const { userUpdate } = mockTransactionForEscalation(1, {
         muted: false,
@@ -651,6 +865,7 @@ describe('strike.service', () => {
       const result = await evaluateStrikeEscalation(1, { allowMute: true });
 
       expect(result).toEqual({ totalPoints: 1, action: 'unmuted' });
+      expect(mockRevokeTokens).toHaveBeenCalledExactlyOnceWith({ userId: 1 });
       expect(userUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 1 },
@@ -664,6 +879,61 @@ describe('strike.service', () => {
         expect.objectContaining({ type: 'strike-de-escalation-unmuted' })
       );
       expect(mockRefreshSession).toHaveBeenCalledWith(1, { caller: 'strike' });
+    });
+
+    it('<2 points, strike-muted, and a review case is open: still unmutes', async () => {
+      const { userUpdate } = mockTransactionForEscalation(
+        1,
+        {
+          muted: true,
+          muteExpiresAt: new Date('2099-01-01'),
+          meta: { muteReason: 'strike-escalation' },
+        },
+        { openCase: true }
+      );
+
+      const result = await evaluateStrikeEscalation(1, { allowMute: true });
+
+      expect(result).toEqual({ totalPoints: 1, action: 'unmuted' });
+      expect(userUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ muted: false }) })
+      );
+    });
+
+    it('sums only Active, unexpired strikes, so a strike voided as it landed counts for nothing', async () => {
+      const { queryRaw } = mockTransactionForEscalation(0, {
+        muted: false,
+        muteExpiresAt: null,
+        meta: {},
+      });
+
+      expect(await evaluateStrikeEscalation(1, { allowMute: true })).toEqual({
+        totalPoints: 0,
+        action: 'none',
+      });
+      const [strings, ...values] = queryRaw.mock.calls.find((c) =>
+        sqlOf(c).includes(`"UserStrike"`)
+      )!;
+      expect((strings as string[]).join('?')).toContain('"status" = ?::"StrikeStatus"');
+      expect((strings as string[]).join('?')).toContain('"expiresAt" > NOW()');
+      expect(values).toContain(StrikeStatus.Active);
+    });
+
+    it('a voided Scam strike never lifts the mute its Pending case holds, but drops the review flag', async () => {
+      const { userUpdate } = mockTransactionForEscalation(
+        0,
+        { muted: true, muteExpiresAt: null, meta: { strikeFlaggedForReview: true } },
+        { openCase: 'scam' }
+      );
+
+      const result = await evaluateStrikeEscalation(1);
+
+      expect(result).toEqual({ totalPoints: 0, action: 'none' });
+      expect(userUpdate).toHaveBeenCalledExactlyOnceWith({
+        where: { id: 1 },
+        data: { meta: { strikeFlaggedForReview: false } },
+      });
+      expect(mockCreateNotification).not.toHaveBeenCalled();
     });
 
     it('<2 points, flagged AND accepted since: unmutes and clears flag', async () => {
@@ -803,7 +1073,7 @@ describe('strike.service', () => {
       // functions"), so the lock has to stay one query level below the SUM — which it only does
       // while the CTE is materialized. Collapsing the levels throws on every call, and that is what
       // left the whole strike system dead in production for five months.
-      const [sql] = queryRaw.mock.calls.map(sqlOf);
+      const sql = queryRaw.mock.calls.map(sqlOf).find((s) => s.includes(`"UserStrike"`))!;
       expect(sql).toMatch(/FOR UPDATE/);
       expect(sql).toMatch(/AS MATERIALIZED/);
       expect(
@@ -862,9 +1132,18 @@ describe('strike.service', () => {
       });
     });
 
+    it('refuses the feedback capture account, striking nobody', async () => {
+      await expect(createStrike({ ...baseInput, userId: -2 })).rejects.toThrow(
+        /feedback page captures/
+      );
+      expect(mockDbWrite.userStrike.create).not.toHaveBeenCalled();
+    });
+
     it('throws NOT_FOUND when user does not exist', async () => {
       mockDbRead.user.findUnique.mockReset();
       mockDbRead.user.findUnique.mockResolvedValueOnce(null);
+      // Missing from the primary too (the replica-lag fallback reads it).
+      mockDbWrite.user.findUnique.mockResolvedValueOnce(null);
 
       await expect(createStrike(baseInput)).rejects.toThrow('User 100 not found');
     });
@@ -877,21 +1156,6 @@ describe('strike.service', () => {
 
       expect(result).toBeNull();
       expect(mockDbWrite.userStrike.create).not.toHaveBeenCalled();
-    });
-
-    it('logs to Axiom when rate limited', async () => {
-      mockDbRead.$queryRaw.mockReset();
-      mockDbRead.$queryRaw.mockResolvedValueOnce([{ count: 1 }]); // rate limited
-
-      await createStrike(baseInput);
-
-      expect(mockLogToAxiom).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'info',
-          name: 'strike-rate-limited',
-          userId: 100,
-        })
-      );
     });
 
     it('bypasses rate limit for ManualModAction', async () => {
@@ -909,6 +1173,113 @@ describe('strike.service', () => {
       const result = await createStrike(manualInput);
 
       expect(result).toEqual(mockCreatedStrike);
+    });
+
+    it('finds an account the replica has not caught up with on the primary', async () => {
+      mockDbRead.user.findUnique.mockReset();
+      mockDbRead.user.findUnique.mockResolvedValueOnce(null);
+      mockDbWrite.user.findUnique.mockResolvedValueOnce({ id: 100 });
+
+      expect(await createStrike(baseInput)).toEqual(mockCreatedStrike);
+    });
+
+    it('sends no notice, email or escalation notice when the caller sends its own', async () => {
+      mockTransactionForEscalation(3, {
+        muted: true,
+        mutedAt: null,
+        muteExpiresAt: null,
+        meta: {},
+      });
+
+      expect(await createStrike({ ...baseInput, points: 3, notifyUser: false })).toEqual(
+        mockCreatedStrike
+      );
+
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      expect(mockStrikeIssuedEmailSend).not.toHaveBeenCalled();
+      expect(mockDbWrite.$transaction).toHaveBeenCalled();
+    });
+
+    it('hands the new strike to onCreated before escalation, which can still throw', async () => {
+      const onCreated = vi.fn(async () => undefined);
+      mockDbWrite.$transaction.mockRejectedValueOnce(new Error('deadlock'));
+
+      await expect(createStrike({ ...baseInput, onCreated })).rejects.toThrow('deadlock');
+      expect(onCreated).toHaveBeenCalledExactlyOnceWith(mockCreatedStrike);
+    });
+
+    it('never rate-limits a Copyright strike: a moderator issues it on a takedown', async () => {
+      mockDbRead.$queryRaw.mockReset();
+      mockDbRead.$queryRaw.mockResolvedValue([{ count: 1 }]);
+
+      expect(
+        await createStrike({ ...baseInput, reason: StrikeReason.Copyright, notifyUser: false })
+      ).toEqual(mockCreatedStrike);
+      expect(mockDbWrite.userStrike.create).toHaveBeenCalled();
+      expect(mockDbWrite.$transaction).toHaveBeenCalled(); // escalation still runs
+    });
+
+    // A Copyright strike on top of one already issued today escalates exactly as a moderator's own strike does.
+    describe.each([StrikeReason.Copyright, StrikeReason.ManualModAction])(
+      'a same-day %s strike that crosses a threshold',
+      (reason) => {
+        beforeEach(() => {
+          mockDbRead.$queryRaw.mockReset();
+          mockDbRead.$queryRaw.mockResolvedValue([{ count: 1 }]); // a strike already today
+        });
+
+        it(`at MUTE_POINTS (${MUTE_POINTS}) from one below: notifies and mutes`, async () => {
+          const { userUpdate } = mockTransactionForEscalation(MUTE_POINTS, {
+            muted: false,
+            muteExpiresAt: null,
+            meta: {},
+          });
+
+          expect(await createStrike({ ...baseInput, reason })).toEqual(mockCreatedStrike);
+
+          expect(userUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ muted: true }) })
+          );
+          expect(userUpdate.mock.calls[0][0].data.meta?.strikeFlaggedForReview).toBeFalsy();
+          expect(mockCreateNotification).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'strike-issued' })
+          );
+          expect(mockCreateNotification).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'strike-escalation-muted' })
+          );
+        });
+
+        it(`at REVIEW_MUTE_POINTS (${REVIEW_MUTE_POINTS}) from one below: notifies, mutes and flags for review`, async () => {
+          const { userUpdate } = mockTransactionForEscalation(REVIEW_MUTE_POINTS, {
+            muted: true,
+            muteExpiresAt: null,
+            meta: { muteReason: 'strike-escalation' },
+          });
+
+          expect(await createStrike({ ...baseInput, reason })).toEqual(mockCreatedStrike);
+
+          expect(userUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({
+                muted: true,
+                meta: expect.objectContaining({ strikeFlaggedForReview: true }),
+              }),
+            })
+          );
+          expect(mockCreateNotification).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'strike-issued' })
+          );
+        });
+      }
+    );
+
+    it('never rate-limits a Scam strike: a case issues at most one', async () => {
+      mockDbRead.$queryRaw.mockReset();
+      mockDbRead.$queryRaw.mockResolvedValue([{ count: 1 }]);
+
+      expect(
+        await createStrike({ ...baseInput, reason: StrikeReason.Scam, notifyUser: false })
+      ).toEqual(mockCreatedStrike);
     });
 
     it('calls evaluateStrikeEscalation after creation', async () => {
@@ -1162,15 +1533,14 @@ describe('strike.service', () => {
       meta: { muteReason: 'strike-escalation' },
     };
 
-    function mockAcceptTransaction(user: any, pointsSum: number) {
-      const userUpdate = vi.fn().mockResolvedValue(user);
-      mockDbWrite.$transaction.mockImplementation(async (fn: any) =>
-        fn({
-          $queryRaw: vi.fn().mockResolvedValue([{ sum: pointsSum }]),
-          user: { findUnique: vi.fn().mockResolvedValue(user), update: userUpdate },
-        })
-      );
-      return { userUpdate };
+    function mockAcceptTransaction(
+      user: any,
+      pointsSum: number,
+      { openCase = false as boolean | 'scam' | 'generation' } = {}
+    ) {
+      const { tx, userUpdate } = txClient(user, [[{ sum: pointsSum }]], { openCase });
+      mockDbWrite.$transaction.mockImplementation(async (fn: any) => fn(tx));
+      return { tx, userUpdate };
     }
 
     it('records the acceptance and lifts the mute', async () => {
@@ -1179,6 +1549,7 @@ describe('strike.service', () => {
       const result = await acceptTosAfterMute({ userId: 1 });
 
       expect(result).toEqual({ unmuted: true });
+      expect(mockRevokeTokens).toHaveBeenCalledExactlyOnceWith({ userId: 1 });
       // The modal's own settings write is not awaited, so this call owns the acceptance record.
       expect(mockSetUserSetting).toHaveBeenCalledWith(
         1,
@@ -1188,6 +1559,27 @@ describe('strike.service', () => {
         expect.objectContaining({ data: expect.objectContaining({ muted: false }) })
       );
       expect(mockRefreshSession).toHaveBeenCalledWith(1, { caller: 'strike' });
+    });
+
+    it('refuses while a Pending scam case also holds the account', async () => {
+      const { userUpdate } = mockAcceptTransaction(strikeMuted, 2, { openCase: 'scam' });
+
+      const result = await acceptTosAfterMute({ userId: 1 });
+
+      expect(result).toEqual({ unmuted: false, reason: 'pending-review' });
+      expect(userUpdate).not.toHaveBeenCalled();
+      expect(mockRefreshSession).not.toHaveBeenCalled();
+      // Acceptance is still recorded.
+      expect(mockSetUserSetting).toHaveBeenCalled();
+    });
+
+    it('still lifts the strike mute while only another kind of case is open', async () => {
+      const { userUpdate } = mockAcceptTransaction(strikeMuted, 2, { openCase: 'generation' });
+
+      expect(await acceptTosAfterMute({ userId: 1 })).toEqual({ unmuted: true });
+      expect(userUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ muted: false }) })
+      );
     });
 
     it('records against the domain the user accepted on', async () => {
@@ -1238,6 +1630,20 @@ describe('strike.service', () => {
       expect(userUpdate).not.toHaveBeenCalled();
     });
 
+    it('locks the account row before it reads the mute or the points', async () => {
+      const { tx } = mockAcceptTransaction(strikeMuted, 2);
+
+      await acceptTosAfterMute({ userId: 1 });
+
+      const [first, second] = tx.$queryRaw.mock.calls.map(sqlOf);
+      expect(first).toContain('FROM "User" WHERE id =');
+      expect(first).toContain('FOR UPDATE');
+      expect(second).toContain('SUM(points)');
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.user.findUnique.mock.invocationCallOrder[0]
+      );
+    });
+
     it('decides on state read INSIDE the transaction, not before it', async () => {
       // Pins the eligibility read to the transaction: reverted to a pre-transaction `dbRead` read,
       // this decides on state that may already be stale.
@@ -1264,19 +1670,51 @@ describe('strike.service', () => {
       // mutes entirely, and escalation refuses to lift one — so a 24h Mod Studio mute became
       // permanent. Nothing else in the system ends it.
       mockDbRead.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 100 }]);
-      mockDbRead.user.findUnique.mockResolvedValue({ meta: {} });
+      const { tx, userUpdate } = txClient(
+        { muted: true, mutedAt: new Date(), muteExpiresAt: new Date(0), meta: {} },
+        []
+      );
+      mockDbWrite.$transaction.mockImplementation(async (fn: any) => fn(tx));
 
       const result = await processTimedUnmutes();
+      expect(mockRevokeTokens).toHaveBeenCalledExactlyOnceWith({ userId: 100 });
 
       expect(result).toEqual({ unmutedCount: 1 });
-      expect(mockUpdateUserById).toHaveBeenCalledWith(
+      expect(userUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
-          id: 100,
+          where: { id: 100 },
           data: expect.objectContaining({ muted: false, mutedAt: null }),
-          updateSource: 'timed-unmute',
         })
       );
-      expect(mockRefreshSession).toHaveBeenCalledWith(100, { caller: 'strike' });
+      expect(mockInvalidateSession).toHaveBeenCalledWith(100, 'moderation');
+    });
+
+    it("releases a moderator's lapsed timed mute even while a review case is open", async () => {
+      mockDbRead.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 100 }]);
+      const { tx, userUpdate } = txClient(
+        { muted: true, mutedAt: new Date(), muteExpiresAt: new Date(0), meta: {} },
+        [],
+        { openCase: true }
+      );
+      mockDbWrite.$transaction.mockImplementation(async (fn: any) => fn(tx));
+
+      expect(await processTimedUnmutes()).toEqual({ unmutedCount: 1 });
+      expect(userUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ muted: false }) })
+      );
+    });
+
+    it('keeps a lapsed timed mute while a Pending scam case holds the account', async () => {
+      mockDbRead.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 100 }]);
+      const { tx, userUpdate } = txClient(
+        { muted: true, mutedAt: new Date(), muteExpiresAt: new Date(0), meta: {} },
+        [],
+        { openCase: 'scam' }
+      );
+      mockDbWrite.$transaction.mockImplementation(async (fn: any) => fn(tx));
+
+      expect(await processTimedUnmutes()).toEqual({ unmutedCount: 0 });
+      expect(userUpdate).not.toHaveBeenCalled();
     });
 
     it('asks for both kinds of mute, by the predicate each needs', async () => {
@@ -1354,20 +1792,12 @@ describe('strike.service', () => {
       mockDbWrite.$transaction
         .mockRejectedValueOnce(new Error('boom'))
         .mockImplementationOnce(async (fn: any) =>
-          fn({
-            $queryRaw: vi
-              .fn()
-              .mockResolvedValueOnce([{ sum: 0 }])
-              .mockResolvedValueOnce([{ last: null }]),
-            user: {
-              findUnique: vi.fn().mockResolvedValue({
-                muted: true,
-                muteExpiresAt: null,
-                meta: { muteReason: 'strike-escalation' },
-              }),
-              update: vi.fn().mockResolvedValue({}),
-            },
-          })
+          fn(
+            txClient(
+              { muted: true, muteExpiresAt: null, meta: { muteReason: 'strike-escalation' } },
+              [[{ sum: 0 }], [{ last: null }]]
+            ).tx
+          )
         );
 
       const result = await processTimedUnmutes();

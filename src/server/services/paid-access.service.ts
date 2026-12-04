@@ -23,7 +23,10 @@ import type {
   ModelVersionPaidAccessInputSchema,
 } from '~/server/schema/model-version.schema';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { paidAccessLiveSql } from '~/server/services/paid-access-sql';
+import {
+  freePublishedVersionExistsSql,
+  paidAccessLiveSql,
+} from '~/server/services/paid-access-sql';
 import { REDIS_KEYS } from '~/server/redis/client';
 import {
   bustFetchThroughCache,
@@ -37,6 +40,7 @@ import {
   type TierInput,
 } from '~/server/services/pricing-slot.service';
 import { increaseDate } from '~/utils/date-helpers';
+import { isViewerOrModerator } from '~/utils/is-viewer';
 
 // A gated version must actually charge for something: `download` always carries a price, and a
 // `generation` grant only "charges" when it's the paid tier (not `{ free: true }`). Structural rules
@@ -253,6 +257,9 @@ function createModelSaleCache() {
     key: `${REDIS_KEYS.CACHES.PAID_ACCESS}:ModelSales:v2`,
     idKey: 'modelId',
     ttl: CacheTTL.xs,
+    // Most entries are "no sale" markers. A new sale reaches the card through a bust, not this expiry,
+    // so this bounds only how late a badge shows when a bust is lost.
+    notFoundTtl: CacheTTL.md,
     staleWhileRevalidate: false,
     lookupFn: async (ids) => {
       const modelIds = (Array.isArray(ids) ? ids : [ids]).filter((id) => id != null);
@@ -437,9 +444,6 @@ export async function getPaidAccess(
 
 export type PaidAccessViewer = { id?: number | null; isModerator?: boolean | null };
 
-const isOwnerOrModView = (viewer: PaidAccessViewer, ownerId: number) =>
-  (!!viewer.id && viewer.id === ownerId) || !!viewer.isModerator;
-
 export type ViewerMonetization = {
   paidAccess: PaidAccessRow | undefined;
   /**
@@ -507,7 +511,7 @@ export async function getViewerMonetization({
         : null;
 
     const ownerId = ownerOf(v);
-    const isOwnerOrMod = ownerId != null && isOwnerOrModView(viewer, ownerId);
+    const isOwnerOrMod = ownerId != null && isViewerOrModerator(viewer, ownerId);
     out[v.id] = {
       // The owner keeps the stored terms — their editors resubmit them, and a discounted price written
       // back would make the sale permanent.
@@ -609,14 +613,24 @@ export async function assertMonetizationWrite({
     licensingFee: storedLicensingFee,
     hasPermanentGate: hadPermanentGate,
   });
+  const willHavePermanentGate =
+    paidAccess === undefined ? hadPermanentGate : paidAccess !== null && !!paidAccess.permanent;
   const willBePriced = isAlreadyPriced({
     // Collapsing absent and null reads a gate removal as a version that still charges.
     licensingFee: licensingFee !== undefined ? licensingFee : storedLicensingFee,
-    hasPermanentGate:
-      paidAccess === undefined ? hadPermanentGate : paidAccess !== null && !!paidAccess.permanent,
+    hasPermanentGate: willHavePermanentGate,
   });
 
-  return assertPricingAllowed({ userId: ownerId, wasPriced, willBePriced, tier, userMeta });
+  return assertPricingAllowed({
+    userId: ownerId,
+    wasPriced,
+    willBePriced,
+    addsGate: willHavePermanentGate,
+    hadGate: hadPermanentGate,
+    entity: versionId ? { entityType: 'ModelVersion', entityId: versionId } : undefined,
+    tier,
+    userMeta,
+  });
 }
 
 /**
@@ -681,7 +695,11 @@ export async function bustModelSaleCache(modelVersionIds: number[]) {
     where: { id: { in: modelVersionIds } },
     select: { modelId: true },
   });
-  const modelIds = [...new Set(rows.map((r) => r.modelId))];
+  await bustModelSaleCacheForModels([...new Set(rows.map((r) => r.modelId))]);
+}
+
+/** The same bust for a caller that already holds MODEL ids — no lookup. */
+export async function bustModelSaleCacheForModels(modelIds: number[]) {
   if (modelIds.length) await modelSaleCache().bust(modelIds);
 }
 
@@ -766,17 +784,21 @@ export async function writePaidAccessForModelVersion(
 /**
  * At publish: materialize a pending timed gate's `endsAt` from the freshly-set `publishedAt`.
  * No-op when there's no row or it's permanent (timeframeDays NULL). Idempotent.
+ * `pendingOnly`: fill an endsAt that is NULL, never move one that is set. For a publish that wrote no
+ * publishedAt — creators and buyers have already seen the end date.
  */
 export async function materializePaidAccessEndsAt(
   versionId: number,
   publishedAt: Date,
-  tx: PrismaClient | Prisma.TransactionClient = dbWrite
+  tx: PrismaClient | Prisma.TransactionClient = dbWrite,
+  { pendingOnly = false }: { pendingOnly?: boolean } = {}
 ) {
   const row = await tx.paidAccess.findUnique({
     where: { entityType_entityId: { entityType: 'ModelVersion', entityId: versionId } },
     select: { timeframeDays: true, endsAt: true },
   });
   if (!row || row.timeframeDays == null) return;
+  if (pendingOnly && row.endsAt != null) return;
   // Skip tombstones (a gate that already ended): republishing an ended version must NOT re-gate it.
   // Only a pending (endsAt NULL) or still-active (endsAt future) timed gate re-materializes.
   if (row.endsAt != null && row.endsAt <= new Date()) return;
@@ -792,6 +814,8 @@ export type ModelPaidAccessGate = {
   earlyAccessDeadline: Date | null;
   /** Any live gate, timed or permanent — the model costs money right now. */
   gated: boolean;
+  /** The model's versions behind a live gate. */
+  versionIds: number[];
 };
 
 /**
@@ -809,8 +833,10 @@ export async function getModelPaidAccessGates(
 ): Promise<Map<number, ModelPaidAccessGate>> {
   if (!modelIds.length) return new Map();
 
-  const rows = await dbRead.$queryRaw<{ modelId: number; deadline: Date | null }[]>`
-    SELECT mv."modelId", MAX(pa."endsAt") AS deadline
+  const rows = await dbRead.$queryRaw<
+    { modelId: number; deadline: Date | null; versionIds: number[] }[]
+  >`
+    SELECT mv."modelId", MAX(pa."endsAt") AS deadline, array_agg(pa."entityId") AS "versionIds"
     FROM "PaidAccess" pa
     JOIN "ModelVersion" mv ON mv.id = pa."entityId"
     WHERE ${paidAccessLiveSql}
@@ -821,7 +847,14 @@ export async function getModelPaidAccessGates(
   // A row reaching here is live by the predicate, so its presence IS the gate. `deadline` stays
   // separate because only a timed window has a clock to show.
   return new Map(
-    rows.map((r) => [Number(r.modelId), { earlyAccessDeadline: r.deadline ?? null, gated: true }])
+    rows.map((r) => [
+      Number(r.modelId),
+      {
+        earlyAccessDeadline: r.deadline ?? null,
+        gated: true,
+        versionIds: r.versionIds.map(Number),
+      },
+    ])
   );
 }
 
@@ -856,19 +889,8 @@ export async function getModelVersionPaidAccessTerms(
 }
 
 /**
- * Every model with a live gate, unbounded. The batched `getModelPaidAccessGates` cannot serve this —
- * the feed filter needs the whole set before it knows which models it is choosing between.
- *
- * The predicate is deliberately identical to the badge's. A filter that hides "paid" models using a
- * different rule from the one that labels them is the divergence 868m1r2u7 exists to close, one layer
- * up: a card reading Paid that the hide filter leaves on screen.
- */
-const GATED_MODEL_IDS_CACHE_KEY = `${REDIS_KEYS.CACHES.PAID_ACCESS}:GatedModelIds:v1` as const;
-
-/**
- * The query itself, uncached. Separate from the cached entry point below so a test can observe the
- * statement — through `fetchThroughCache` the origin never runs under a mocked redis, and the
- * assertion would be over a lock failure rather than over SQL.
+ * Every model with a live gate, unbounded: the set the paid-models reindex walks. The predicate is
+ * deliberately identical to the badge's (`getModelPaidAccessGates`), so the two cannot disagree.
  */
 export async function queryGatedModelIds(): Promise<number[]> {
   const rows = await dbRead.$queryRaw<{ modelId: number }[]>`
@@ -880,10 +902,31 @@ export async function queryGatedModelIds(): Promise<number[]> {
   return rows.map((r) => Number(r.modelId));
 }
 
-export async function getGatedModelIds(): Promise<number[]> {
+/**
+ * Every gated model with no free Public, Published version — what Hide Paid hides on the Prisma
+ * `getModels` path. A model with one paid and one free version is not in it. Viewer-independent, so it
+ * takes the signed-out feed's rule: a Private free version does not count. Same live-gate predicate as
+ * the badge.
+ *
+ * Uncached here so a test can run the statement; `getAllPaidModelIds` is the cached entry point.
+ */
+export async function queryAllPaidModelIds(): Promise<number[]> {
+  const rows = await dbRead.$queryRaw<{ modelId: number }[]>`
+    SELECT DISTINCT mv."modelId"
+    FROM "PaidAccess" pa
+    JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+    WHERE ${paidAccessLiveSql}
+      AND NOT ${freePublishedVersionExistsSql(Prisma.sql`mv."modelId"`, { publicOnly: true })}
+  `;
+  return rows.map((r) => Number(r.modelId));
+}
+
+const ALL_PAID_MODEL_IDS_CACHE_KEY = `${REDIS_KEYS.CACHES.PAID_ACCESS}:AllPaidModelIds:v1` as const;
+
+export async function getAllPaidModelIds(): Promise<number[]> {
   return fetchThroughCache(
-    GATED_MODEL_IDS_CACHE_KEY,
-    queryGatedModelIds,
+    ALL_PAID_MODEL_IDS_CACHE_KEY,
+    queryAllPaidModelIds,
     // Short, and load-bearing rather than conventional: this set decays with the wall clock as timed
     // windows cross `endsAt`, so bust-on-write alone would keep an expired gate hidden until the next
     // edit to some unrelated version.
@@ -892,5 +935,5 @@ export async function getGatedModelIds(): Promise<number[]> {
 }
 
 export async function bustGatedModelIdsCache() {
-  await bustFetchThroughCache(GATED_MODEL_IDS_CACHE_KEY);
+  await bustFetchThroughCache(ALL_PAID_MODEL_IDS_CACHE_KEY);
 }

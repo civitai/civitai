@@ -1,4 +1,5 @@
-import type { GetObjectCommandInput } from '@aws-sdk/client-s3';
+import { newS3Client, s3ClientTimeoutsOff } from '~/utils/s3-client-factory';
+import type { GetObjectCommandInput, S3Client } from '@aws-sdk/client-s3';
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -9,7 +10,6 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
-  S3Client,
   UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -22,6 +22,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { instrumentB2Client, recordB2PresignIssued } from '~/server/prom/b2-put.metrics';
 import { registerMediaLocation } from '~/server/services/storage-resolver';
 import { isUpstreamNetworkError } from '~/server/utils/errorHandling';
+import { attachmentContentDisposition } from '~/utils/content-disposition';
 
 const missingEnvs = (): string[] => {
   const keys = [];
@@ -44,23 +45,29 @@ const B2_BUCKET_NAMES: ReadonlySet<string> = new Set(
   ].filter((b): b is string => typeof b === 'string' && b.length > 0)
 );
 
+let _b2S3Client: S3Client | null = null;
+// One client per process: the config is fixed env, and a client per call also meant a connection pool
+// per call. S3_CLIENT_TIMEOUTS=off goes back to a fresh client per call (the full rollback).
 export function getB2S3Client() {
-  if (!env.S3_UPLOAD_B2_ACCESS_KEY || !env.S3_UPLOAD_B2_SECRET_KEY || !env.S3_UPLOAD_B2_ENDPOINT) {
+  const accessKeyId = env.S3_UPLOAD_B2_ACCESS_KEY;
+  const secretAccessKey = env.S3_UPLOAD_B2_SECRET_KEY;
+  const endpoint = env.S3_UPLOAD_B2_ENDPOINT;
+  if (!accessKeyId || !secretAccessKey || !endpoint) {
     throw new Error('B2 upload credentials not configured');
   }
   // Wrap with the additive B2 PUT-metrics middleware (counts server-side .send()s;
   // presigned uploads never hit this path). Behavior-neutral.
-  return instrumentB2Client(
-    new S3Client({
-      credentials: {
-        accessKeyId: env.S3_UPLOAD_B2_ACCESS_KEY,
-        secretAccessKey: env.S3_UPLOAD_B2_SECRET_KEY,
-      },
-      region: env.S3_UPLOAD_B2_REGION ?? 'us-west-004',
-      endpoint: env.S3_UPLOAD_B2_ENDPOINT,
-      forcePathStyle: true,
-    })
-  );
+  const build = () =>
+    instrumentB2Client(
+      newS3Client({
+        credentials: { accessKeyId, secretAccessKey },
+        region: env.S3_UPLOAD_B2_REGION ?? 'us-west-004',
+        endpoint,
+        forcePathStyle: true,
+      })
+    );
+  if (s3ClientTimeoutsOff()) return build();
+  return (_b2S3Client ??= build());
 }
 
 export function getUploadS3Client(backend: UploadBackend = 'default') {
@@ -73,6 +80,11 @@ export function getUploadBucket(backend: UploadBackend = 'default') {
   return env.S3_UPLOAD_BUCKET;
 }
 
+/** Where model and training files are stored: B2 when it is configured. */
+export function getModelUploadBackend(): UploadBackend {
+  return env.S3_UPLOAD_B2_ENDPOINT ? 'b2' : 'default';
+}
+
 export type ImageUploadBackend = 'backblaze';
 
 let _b2ImageS3Client: S3Client | null = null;
@@ -83,7 +95,7 @@ export function getB2ImageS3Client(): S3Client {
   if (!_b2ImageS3Client) {
     // Additive B2 PUT-metrics middleware (server-side .send()s only). Behavior-neutral.
     _b2ImageS3Client = instrumentB2Client(
-      new S3Client({
+      newS3Client({
         credentials: {
           accessKeyId: env.S3_IMAGE_B2_ACCESS_KEY,
           secretAccessKey: env.S3_IMAGE_B2_SECRET_KEY,
@@ -130,9 +142,9 @@ let _b2ImageProbeS3Client: S3Client | null = null;
  * the live upload-completion endpoints (`src/pages/api/upload/complete.ts`,
  * `src/pages/api/upload/abort.ts`), the announcement media check
  * (`src/server/jobs/announcement-media-check.ts`) and the server-side upload/delete paths.
- * Those WANT the SDK's default retries — a transient 500 there loses a user's bytes. Taking
- * retries away from all of them to bound a telemetry probe would be a production change far
- * wider than the probe. So the probe gets its own client and the shared factory above is
+ * Those WANT the SDK's retries (3 attempts) — a transient 500 there loses a user's bytes.
+ * Taking retries away from all of them to bound a telemetry probe would be a production change
+ * far wider than the probe. So the probe gets its own client and the shared factory above is
  * untouched.
  *
  * Same credentials, same region, same endpoint, same PUT-metrics wrapper — the ONLY
@@ -145,7 +157,7 @@ export function getB2ImageProbeS3Client(): S3Client {
   }
   if (!_b2ImageProbeS3Client) {
     _b2ImageProbeS3Client = instrumentB2Client(
-      new S3Client({
+      newS3Client({
         credentials: {
           accessKeyId: env.S3_IMAGE_B2_ACCESS_KEY,
           secretAccessKey: env.S3_IMAGE_B2_SECRET_KEY,
@@ -187,7 +199,7 @@ export async function getImageUploadProbeBackend(): Promise<{
  * `NEXT_PUBLIC_IMAGE_LOCATION`) and the image SCANNER actually read from, so a
  * subsequent `createImage({ url: key })` reaches `Scanned`.
  *
- * 🔴 DO NOT reach for Cloudflare Images (`uploadBufferToCF`) to make a SCANNABLE
+ * 🔴 DO NOT reach for Cloudflare Images (the removed `uploadBufferToCF`) to make a SCANNABLE
  * image. CF Images is a DIFFERENT store the edge URL + scanner never resolve — a
  * CF Images id used as `Image.url` yields an edge URL that 404s at scan time, so
  * the row goes terminally `ImageIngestionStatus.NotFound`. (That bug shipped in
@@ -195,39 +207,113 @@ export async function getImageUploadProbeBackend(): Promise<{
  */
 export async function uploadImageBufferToStore(
   data: Uint8Array | Buffer,
-  opts?: { contentType?: string }
+  /** `signal` aborts the PUT (an AWS SDK `abortSignal`); absent, the call is unchanged. */
+  opts?: { contentType?: string; signal?: AbortSignal }
 ): Promise<{ key: string; backend: ImageUploadBackend }> {
   const { s3, bucket, backend } = await getImageUploadBackend();
   const key = randomUUID();
   const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: bytes,
-      ...(opts?.contentType ? { ContentType: opts.contentType } : {}),
-    })
-  );
-  // Mirror the upload endpoint: register the uuid→backend mapping so the
-  // storage-resolver / edge (and thus the scanner) can locate the object. Awaited
-  // (unlike the endpoint's fire-and-forget) to close the register-vs-scan race —
-  // `registerMediaLocation` swallows its own errors, so this can't throw.
-  await registerMediaLocation(key, backend, bytes.byteLength);
+  const put = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: bytes,
+    ...(opts?.contentType ? { ContentType: opts.contentType } : {}),
+  });
+  await (opts?.signal ? s3.send(put, { abortSignal: opts.signal }) : s3.send(put));
+  await registerStoredImage(key, backend, bytes.byteLength);
   return { key, backend };
 }
 
+/**
+ * The step every server-side image store write ends with, whether the bytes arrived in one PUT
+ * or as a multipart upload: register the uuid→backend mapping so the storage-resolver / edge
+ * (and thus the scanner) can locate the object. Awaited (unlike the upload endpoint's
+ * fire-and-forget) to close the register-vs-scan race — `registerMediaLocation` swallows its own
+ * errors, so this can't throw.
+ */
+async function registerStoredImage(key: string, backend: ImageUploadBackend, bytes: number) {
+  await registerMediaLocation(key, backend, bytes);
+}
+
+/**
+ * Server-side multipart counterpart of {@link uploadImageBufferToStore}, for a caller that
+ * receives the bytes in pieces (the chunked upload relay). Same backend, and the key is minted
+ * HERE, never taken from the caller, for the same overwrite reason.
+ */
+export async function startImageMultipartToStore(opts?: { contentType?: string }) {
+  const { s3, bucket } = await getImageUploadBackend();
+  const key = randomUUID();
+  const uploadId = await createMultipartUpload({ s3, bucket, key, mimeType: opts?.contentType });
+  return { key, uploadId };
+}
+
+/** Upload one part of a {@link startImageMultipartToStore} session. Returns the part's ETag. */
+export async function uploadImagePartToStore(args: {
+  key: string;
+  uploadId: string;
+  partNumber: number;
+  body: Uint8Array;
+}) {
+  const { s3, bucket } = await getImageUploadBackend();
+  return uploadPart({ ...args, bucket, s3 });
+}
+
+/**
+ * Finish a {@link startImageMultipartToStore} session and register it exactly as
+ * {@link uploadImageBufferToStore} registers a single PUT, so the object is servable the same way.
+ * `totalBytes` is the caller's verified sum of the part sizes, which is what the registry records.
+ */
+export async function completeImageMultipartToStore(args: {
+  key: string;
+  uploadId: string;
+  parts: { ETag: string; PartNumber: number }[];
+  totalBytes: number;
+}): Promise<{ key: string; backend: ImageUploadBackend }> {
+  const { s3, bucket, backend } = await getImageUploadBackend();
+  await completeMultipartUpload(bucket, args.key, args.uploadId, args.parts, s3);
+  await registerStoredImage(args.key, backend, args.totalBytes);
+  return { key: args.key, backend };
+}
+
+export async function abortImageMultipartToStore(args: { key: string; uploadId: string }) {
+  const { s3, bucket } = await getImageUploadBackend();
+  await abortMultipartUpload(bucket, args.key, args.uploadId, s3);
+}
+
+/**
+ * Server-side: the first bytes stored under an image key, read from the image upload bucket
+ * directly rather than through the image CDN. Capped by a Range request, and read with the
+ * retry-free probe client so SDK backoff cannot outlast `timeoutMs`.
+ */
+export async function readImageUploadObjectHead(
+  key: string,
+  { maxBytes, timeoutMs = 30_000 }: { maxBytes: number; timeoutMs?: number }
+): Promise<Uint8Array> {
+  const { s3, bucket } = await getImageUploadProbeBackend();
+  const response = await s3.send(
+    new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${maxBytes - 1}` }),
+    { abortSignal: AbortSignal.timeout(timeoutMs) }
+  );
+  if (!response.Body) throw new Error('image upload object has no body');
+  return response.Body.transformToByteArray();
+}
+
+let _s3Client: S3Client | null = null;
 export function getS3Client() {
   const missing = missingEnvs();
   if (missing.length > 0) throw new Error(`Next S3 Upload: Missing ENVs ${missing.join(', ')}`);
 
-  return new S3Client({
-    credentials: {
-      accessKeyId: env.S3_UPLOAD_KEY,
-      secretAccessKey: env.S3_UPLOAD_SECRET,
-    },
-    region: env.S3_UPLOAD_REGION,
-    endpoint: env.S3_UPLOAD_ENDPOINT,
-  });
+  const build = () =>
+    newS3Client({
+      credentials: {
+        accessKeyId: env.S3_UPLOAD_KEY,
+        secretAccessKey: env.S3_UPLOAD_SECRET,
+      },
+      region: env.S3_UPLOAD_REGION,
+      endpoint: env.S3_UPLOAD_ENDPOINT,
+    });
+  if (s3ClientTimeoutsOff()) return build();
+  return (_s3Client ??= build());
 }
 
 export async function getBucket() {
@@ -239,10 +325,26 @@ export async function getPutUrl(key: string, s3: S3Client | null = null) {
   return getCustomPutUrl(bucket, key, s3);
 }
 
-export async function getCustomPutUrl(bucket: string, key: string, s3: S3Client | null = null) {
+export async function getCustomPutUrl(
+  bucket: string,
+  key: string,
+  s3: S3Client | null = null,
+  /**
+   * `expiresIn`: seconds, default UPLOAD_EXPIRATION. `contentType`: signed into the URL, so the
+   * PUT must then send exactly this Content-Type.
+   */
+  opts?: { expiresIn?: number; contentType?: string }
+) {
   if (!s3) s3 = getS3Client();
-  const url = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key }), {
-    expiresIn: UPLOAD_EXPIRATION,
+  const put = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ...(opts?.contentType ? { ContentType: opts.contentType } : {}),
+  });
+  const url = await getSignedUrl(s3, put, {
+    expiresIn: opts?.expiresIn ?? UPLOAD_EXPIRATION,
+    // The presigner leaves Content-Type unsigned unless told to sign it.
+    ...(opts?.contentType ? { signableHeaders: new Set(['content-type']) } : {}),
   });
   // Browser-direct B2 upload proxy: count issuance (the actual PUT is invisible pod-side).
   if (B2_BUCKET_NAMES.has(bucket)) recordB2PresignIssued(bucket);
@@ -260,7 +362,12 @@ export function deleteObject(bucket: string, key: string, s3: S3Client | null = 
 }
 
 // https://docs.aws.amazon.com/AmazonS3/latest/userguide/example_s3_DeleteObjects_section.html
-export function deleteManyObjects(bucket: string, keys: string[], s3: S3Client | null = null) {
+export function deleteManyObjects(
+  bucket: string,
+  keys: string[],
+  s3: S3Client | null = null,
+  options?: { abortSignal?: AbortSignal }
+) {
   if (!s3) s3 = getS3Client();
   return s3.send(
     new DeleteObjectsCommand({
@@ -268,7 +375,8 @@ export function deleteManyObjects(bucket: string, keys: string[], s3: S3Client |
       Delete: {
         Objects: keys.map((key) => ({ Key: key })),
       },
-    })
+    }),
+    options
   );
 }
 
@@ -285,11 +393,12 @@ export function deleteManyObjects(bucket: string, keys: string[], s3: S3Client |
  *      are no longer referenced by any env var (historical writes).
  *
  * NOTE: `env.S3_VAULT_BUCKET` is intentionally excluded. Vault objects share
- * keys with `VaultItem` rows and are deleted exclusively via `vault.service.ts`
- * after a `VaultItem` row goes away. The ModelFile cleanup path has no business
- * touching the vault bucket: `urlsSafeToDelete` only checks ModelFile refcounts,
- * so a user-planted ModelFile.url pointing at a victim's vault object would
- * pass the refcount check and orphan-delete the victim's bytes.
+ * keys with `VaultItem` rows and are deleted only by `deleteVaultItems`
+ * (vault-item-deletion.ts), before the row that records them. The ModelFile
+ * cleanup path has no business touching the vault bucket: `urlsSafeToDelete`
+ * only checks ModelFile refcounts, so a user-planted ModelFile.url pointing at a
+ * victim's vault object would pass the refcount check and orphan-delete the
+ * victim's bytes.
  */
 const MODEL_FILE_BUCKET_ALLOWLIST: ReadonlySet<string> = new Set(
   [
@@ -380,6 +489,7 @@ export type DeleteModelFileObjectOutcome =
         | 'still-referenced'
         | 'bucket-not-allowed'
         | 'unparseable'
+        | 'non-canonical-url'
         // 🔴 THE THREE BELOW ARE QUARANTINE REFUSALS AND THEY ALL MEAN THE SAME THING TO A
         // CALLER: THE OBJECT IS STILL THERE. They are separated because they need different
         // human responses — `not-configured` is an operator task, `copy-failed` is usually the
@@ -441,7 +551,7 @@ export function getQuarantineS3Client(): S3Client | undefined {
   // the largest single source of B2 writes outside user uploads, and would appear in the counters
   // as nothing at all. The middleware self-guards and cannot throw into the operation.
   return instrumentB2Client(
-    new S3Client({
+    newS3Client({
       credentials: {
         accessKeyId: env.S3_UPLOAD_B2_QUARANTINE_ACCESS_KEY,
         secretAccessKey: env.S3_UPLOAD_B2_QUARANTINE_SECRET_KEY,
@@ -555,9 +665,22 @@ async function copyToQuarantine(args: {
  * a query, so a preview built on this function must say it has not checked rather than imply the
  * delete would succeed.
  */
+/**
+ * Only a plain object url is deleted. A url carrying a query string or fragment is left in place
+ * rather than removed; a later by-key sweep can reclaim an object that nothing references.
+ */
+function urlHasExtraComponents(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.search !== '' || parsed.hash !== '';
+  } catch {
+    return false;
+  }
+}
+
 export type ModelFileDeleteTarget =
   | { ok: true; backend: 'b2' | 'default'; bucket: string; key: string }
-  | { ok: false; reason: 'empty-url' | 'unparseable' }
+  | { ok: false; reason: 'empty-url' | 'unparseable' | 'non-canonical-url' }
   // 🔴 `bucket-not-allowed` CARRIES THE BUCKET, and the other two refusals cannot. A refusal that
   // only says "not allowed" is unqueryable: the field that names WHICH foreign bucket was
   // targeted is the whole value of this event to anyone investigating. An earlier version of this
@@ -568,6 +691,7 @@ export type ModelFileDeleteTarget =
 
 export function resolveModelFileDeleteTarget(url: string): ModelFileDeleteTarget {
   if (!url) return { ok: false, reason: 'empty-url' };
+  if (urlHasExtraComponents(url)) return { ok: false, reason: 'non-canonical-url' };
   const b2 = parseB2Url(url);
   if (b2) {
     if (!isAllowedModelFileBucket(b2.bucket))
@@ -715,6 +839,17 @@ export async function deleteModelFileObjects(urls: string[]) {
   const groups = new Map<string, { backend: 'b2' | 'r2'; bucket: string; keys: string[] }>();
 
   for (const url of safe) {
+    // Only a plain object url is deleted here, as in deleteModelFileObject; a url with a query
+    // string or fragment is left for a by-key sweep.
+    if (urlHasExtraComponents(url)) {
+      logToAxiom({
+        type: 'warn',
+        name: 'model-file-delete-s3-object-blocked',
+        reason: 'non-canonical-url',
+        url,
+      });
+      continue;
+    }
     const b2 = parseB2Url(url);
     if (b2) {
       // Drop URLs targeting non-civitai buckets before they enter a group, so
@@ -1156,6 +1291,8 @@ type GetObjectOptions = {
   expiresIn?: number;
   fileName?: string;
   bucket?: string;
+  /** Sign a specific object version (getGetUrlByKey only). */
+  versionId?: string;
 };
 
 const s3Host = new URL(env.S3_UPLOAD_ENDPOINT).host;
@@ -1248,7 +1385,7 @@ export async function getGetUrl(
     Bucket: bucket,
     Key: parsedKey,
   };
-  if (fileName) command.ResponseContentDisposition = `attachment; filename="${fileName}"`;
+  if (fileName) command.ResponseContentDisposition = attachmentContentDisposition(fileName);
 
   const url = await getSignedUrl(s3, new GetObjectCommand(command), { expiresIn });
   return { url, bucket, key: parsedKey };
@@ -1256,7 +1393,7 @@ export async function getGetUrl(
 
 export async function getGetUrlByKey(
   key: string,
-  { s3, expiresIn = DOWNLOAD_EXPIRATION, fileName, bucket }: GetObjectOptions = {}
+  { s3, expiresIn = DOWNLOAD_EXPIRATION, fileName, bucket, versionId }: GetObjectOptions = {}
 ) {
   if (!s3) s3 = getS3Client();
 
@@ -1264,8 +1401,9 @@ export async function getGetUrlByKey(
   const command: GetObjectCommandInput = {
     Bucket: bucket,
     Key: key,
+    ...(versionId ? { VersionId: versionId } : {}),
   };
-  if (fileName) command.ResponseContentDisposition = `attachment; filename="${fileName}"`;
+  if (fileName) command.ResponseContentDisposition = attachmentContentDisposition(fileName);
 
   const url = await getSignedUrl(s3, new GetObjectCommand(command), { expiresIn });
   return { url, bucket, key };

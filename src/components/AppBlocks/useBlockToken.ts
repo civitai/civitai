@@ -9,6 +9,9 @@ interface UseBlockTokenResult {
    *  BLOCK_INIT.token.expiresAt so blocks don't have to JWT-decode. */
   expiresAt: string | null;
   kind: 'block' | 'oauth' | undefined;
+  /** The per-call Buzz budget the current token carries, as the mint reported it.
+   *  `undefined` when the token carries no spend scope. */
+  buzzBudget: number | undefined;
   error: Error | null;
   pending: boolean;
   /** A6: true when the app's approved manifest declares scopes the viewer has
@@ -17,6 +20,9 @@ interface UseBlockTokenResult {
   needsConsent: boolean;
   /** A6: the consent-gated scopes withheld from the current token. */
   missingScopes: string[];
+  /** The scopes the mint signed into the current token. `undefined` when the
+   *  response omits them (the dev-tunnel mint) — see `resolveAdvertisedScopes`. */
+  signedScopes: string[] | undefined;
   /** Advisory maturity signal mirrored from the mint (BLOCK_INIT). The color
    *  domain the token was minted on, or null when unresolved. */
   domain: 'green' | 'blue' | 'red' | null;
@@ -29,6 +35,14 @@ interface UseBlockTokenResult {
    *  undefined on legacy responses → consumers fall back to the domain
    *  ceiling, i.e. the pre-field behaviour. */
   effectiveBrowsingLevel: number | undefined;
+  /** The app-data service this app's document store moved to, as the mint decided it
+   *  (`app-data-writes-routing.ts`): present only on a production page-run block token of an app
+   *  the cutover flag is on for. `undefined` everywhere else. Forwarded, never derived. */
+  appData: { url: string; slug: string } | undefined;
+  /** The mint's `viewerImage`, RAW (`undefined` when the response omits it). The host
+   *  shape-checks it into `BLOCK_INIT.viewer.image` (`projectBlockInitViewerImage`).
+   *  Scoped to the instance like the token. Forwarded, never derived. */
+  viewerImage?: unknown;
   /**
    * A bounded automatic re-mint is scheduled after a refresh failure — i.e. the
    * hook has NOT settled. Consumers must not take a destructive action (collapse
@@ -51,14 +65,32 @@ interface TokenResponse {
   token: string;
   expiresAt: string;
   kind?: 'block' | 'oauth';
+  buzzBudget?: number;
   /** A6: present from the server when the viewer's grant is short of the
    *  app's approved manifest. Older responses omit these → treat as no-op. */
   needsConsent?: boolean;
   missingScopes?: string[];
+  scopes?: string[];
   /** Advisory maturity signal. Omitted by pre-feature responses → fail closed. */
   domain?: 'green' | 'blue' | 'red' | null;
   maxBrowsingLevel?: number;
   effectiveBrowsingLevel?: number;
+  /** The App Storage writes cutover. Omitted unless the mint decided it. */
+  appData?: unknown;
+  /** The viewer's avatar. Omitted unless the token carries `user:read:self`. */
+  viewerImage?: unknown;
+}
+
+/** The mint's `appData`, shape-checked: two strings, copied by field, or `undefined`. */
+export function readMintAppData(value: unknown): { url: string; slug: string } | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { url, slug } = value as Record<string, unknown>;
+  return typeof url === 'string' && typeof slug === 'string' ? { url, slug } : undefined;
+}
+
+export interface UseBlockTokenOptions {
+  /** A dev-tunnel preview: the mint then signs no document-store scopes. */
+  devTunnel?: boolean;
 }
 
 const REFRESH_LEAD_MS = 2 * 60 * 1000; // refresh 2 minutes before expiry
@@ -84,14 +116,20 @@ const MIN_REFRESH_MS = 30 * 1000;
  * `blockInstanceId`. If a caller needs to force a refresh on context change,
  * use the returned `refresh()`.
  */
-export function useBlockToken(install: BlockInstall, context: SlotContext): UseBlockTokenResult {
+export function useBlockToken(
+  install: BlockInstall,
+  context: SlotContext,
+  options: UseBlockTokenOptions = {}
+): UseBlockTokenResult {
   const [token, setToken] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [kind, setKind] = useState<'block' | 'oauth' | undefined>(undefined);
+  const [buzzBudget, setBuzzBudget] = useState<number | undefined>(undefined);
   const [error, setError] = useState<Error | null>(null);
   const [pending, setPending] = useState<boolean>(true);
   const [needsConsent, setNeedsConsent] = useState<boolean>(false);
   const [missingScopes, setMissingScopes] = useState<string[]>([]);
+  const [signedScopes, setSignedScopes] = useState<string[] | undefined>(undefined);
   const [domain, setDomain] = useState<'green' | 'blue' | 'red' | null>(null);
   const [maxBrowsingLevel, setMaxBrowsingLevel] = useState<number | undefined>(undefined);
   const [effectiveBrowsingLevel, setEffectiveBrowsingLevel] = useState<number | undefined>(
@@ -100,6 +138,8 @@ export function useBlockToken(install: BlockInstall, context: SlotContext): UseB
   // A bounded automatic re-mint is scheduled. State (not a ref) because it is
   // part of the returned contract — it drives whether a consumer may take a
   // destructive action — so it has to re-render.
+  const [appData, setAppData] = useState<{ url: string; slug: string } | undefined>(undefined);
+  const [viewerImage, setViewerImage] = useState<unknown>(undefined);
   const [retrying, setRetrying] = useState<boolean>(false);
   // M4 (audit-10): peek the current token via a ref instead of running a
   // side-effect inside a state-updater. React 18 strict-mode calls updaters
@@ -156,6 +196,10 @@ export function useBlockToken(install: BlockInstall, context: SlotContext): UseB
   const abortRef = useRef<AbortController | null>(null);
   const contextRef = useRef<SlotContext>(context);
   contextRef.current = context;
+  // Read through a ref like `contextRef`, so an inline options literal does not
+  // re-key `requestToken` (and so re-mint) on every render.
+  const devTunnelRef = useRef<boolean>(options.devTunnel === true);
+  devTunnelRef.current = options.devTunnel === true;
 
   const requestToken = useCallback(async (): Promise<void> => {
     // 🔴 BAIL BEFORE CLAIMING `abortRef`. This check used to sit just below the
@@ -199,6 +243,7 @@ export function useBlockToken(install: BlockInstall, context: SlotContext): UseB
           body: JSON.stringify({
             blockInstanceId: instanceId,
             slotContext: contextRef.current,
+            ...(devTunnelRef.current ? { devTunnel: true } : {}),
           }),
         });
         if (res.status === 429 && attempt === 0) {
@@ -234,8 +279,16 @@ export function useBlockToken(install: BlockInstall, context: SlotContext): UseB
       setToken(data.token);
       setExpiresAt(data.expiresAt);
       setKind(data.kind === 'block' || data.kind === 'oauth' ? data.kind : undefined);
+      setBuzzBudget(
+        typeof data.buzzBudget === 'number' && Number.isFinite(data.buzzBudget)
+          ? data.buzzBudget
+          : undefined
+      );
       setNeedsConsent(data.needsConsent === true);
       setMissingScopes(Array.isArray(data.missingScopes) ? data.missingScopes : []);
+      setSignedScopes(
+        Array.isArray(data.scopes) ? data.scopes.filter((s) => typeof s === 'string') : undefined
+      );
       setDomain(
         data.domain === 'green' || data.domain === 'blue' || data.domain === 'red'
           ? data.domain
@@ -256,6 +309,8 @@ export function useBlockToken(install: BlockInstall, context: SlotContext): UseB
           ? data.effectiveBrowsingLevel
           : undefined
       );
+      setAppData(readMintAppData(data.appData));
+      setViewerImage(data.viewerImage);
       setPending(false);
 
       const expiresAtMs = new Date(data.expiresAt).getTime();
@@ -449,13 +504,18 @@ export function useBlockToken(install: BlockInstall, context: SlotContext): UseB
     token: scopedToken,
     expiresAt: scopedExpiresAt,
     kind: tokenMatchesInstance ? kind : undefined,
+    buzzBudget: tokenMatchesInstance ? buzzBudget : undefined,
     error,
     pending,
     needsConsent,
     missingScopes,
+    signedScopes: tokenMatchesInstance ? signedScopes : undefined,
     domain,
     maxBrowsingLevel,
     effectiveBrowsingLevel,
+    // Scoped to the instance like the token: another app's service slug must never reach this one.
+    appData: tokenMatchesInstance ? appData : undefined,
+    viewerImage: tokenMatchesInstance ? viewerImage : undefined,
     retrying,
     // The mint failed, nothing usable is left, and no automatic attempt is
     // coming. This — NOT a bare `error` — is what a consumer may act

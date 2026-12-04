@@ -10,6 +10,12 @@ not call it from browser code. The **account-type helpers** (`./account-types`: 
 Ships **raw** like the other `@civitai/*` packages; consumers transpile it
 (Next `transpilePackages`, Vite `ssr.noExternal`).
 
+`package.json` `exports` is an allowlist: typecheck and the app builds resolve only `@civitai/buzz`,
+`@civitai/buzz/account-types`, `@civitai/buzz/creator-program` and
+`@civitai/buzz/model-version-pricing`. The root Vitest alias maps any `@civitai/buzz/<file>`
+straight to `src/`, so unit tests won't catch a missing subpath. Add it to `exports` before
+importing any other file.
+
 ## Scope
 
 The client owns the buzz **HTTP transport** (fetch + retry + status→error) and **typed per-endpoint
@@ -31,7 +37,8 @@ const buzzService = createBuzzClient({
 
 const account = await buzzService.getUserBuzzByAccountType(userId, 'yellow');
 const report = await buzzService.getUserTransactionsReport(userId, query);
-await buzzService.createTransaction({ fromAccountId, toAccountId, amount, type, /* … */ });
+// externalTransactionId is required: derive it from the business event, so a retry reuses it.
+await buzzService.createTransaction({ fromAccountId, toAccountId, amount, type, externalTransactionId, /* … */ });
 ```
 
 `createBuzzClient(options)` returns a client with typed endpoint methods:

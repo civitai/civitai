@@ -5,9 +5,8 @@ import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
 
 /**
  * The endpoint exists because `addToQueue` FAILS OPEN: on a degraded sysRedis it parks the ids in
- * Postgres and returns false, and neither `SearchIndexUpdate.queueUpdate` nor
- * `modelsSearchIndex.queueUpdate` propagates that boolean. So "the call resolved" is not evidence
- * the ids are queued.
+ * Postgres and returns false, and `modelsSearchIndex.queueUpdate` does not propagate that
+ * boolean. So "the call resolved" is not evidence the ids are queued.
  *
  * What is pinned here is that `landed` comes from READING THE QUEUE BACK. The two fixtures below
  * deliberately make queue depth and our-ids-landed DIFFERENT numbers — when they were equal, a
@@ -34,7 +33,7 @@ vi.mock('~/server/services/paid-access.service', () => ({ queryGatedModelIds }))
 vi.mock('~/server/search-index', () => ({ modelsSearchIndex: { queueUpdate } }));
 vi.mock('~/server/search-index/SearchIndexUpdate', () => ({ SearchIndexUpdate: { getQueue } }));
 
-const handler = (await import('~/pages/api/admin/temp/queue-paid-models-reindex')).default;
+const handler = (await import('~/server/api-routes/admin/temp/queue-paid-models-reindex')).default;
 
 const queued = (q: { content: number[] }) => ({ ...q, commit: async () => undefined });
 
@@ -106,8 +105,8 @@ describe('queue-paid-models-reindex', () => {
   });
 
   it('reads the gated ids UNCACHED, so a stale cached set cannot decide the backfill', async () => {
-    // `getGatedModelIds` is the cached entry point and carries a live TTL; a reindex must see the
-    // set as it is now. Swap the call and this mock is never reached.
+    // A reindex must see the set as it is now, never a cached copy. Swap the call and this mock is
+    // never reached.
     await call({});
 
     expect(queryGatedModelIds).toHaveBeenCalledTimes(1);

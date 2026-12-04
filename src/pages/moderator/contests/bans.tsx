@@ -5,121 +5,22 @@ import {
   Divider,
   Group,
   Loader,
-  Modal,
   Stack,
   Table,
   Text,
   Title,
-  Tooltip,
 } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import { IconBan, IconTrashOff } from '@tabler/icons-react';
-import { useState } from 'react';
 import { BackButton } from '~/components/BackButton/BackButton';
-import { CreatorCard } from '~/components/CreatorCard/CreatorCard';
-import { useDialogContext } from '~/components/Dialog/DialogProvider';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { Meta } from '~/components/Meta/Meta';
+import { CONTEST_BANNED_QUERY } from '~/components/Moderation/participation-ban.query';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
-import { RichTextEditor } from '~/components/RichTextEditor/RichTextEditor';
-import { QuickSearchDropdown } from '~/components/Search/QuickSearchDropdown';
-import type { SearchIndexDataMap } from '~/components/Search/search.utils2';
 import { formatDate } from '~/utils/date-helpers';
-import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-
-type QuickSearchUserType = SearchIndexDataMap['users'][number];
-
-/**
- * One input for the query AND both invalidations. `paginationSchema` defaults `limit` to 20, so this
- * page showed an arbitrary twenty of a larger set and a ban that had just succeeded often was not
- * among them — the reported "a new ban appears to do nothing". 200 is the schema's ceiling, not
- * paging: it makes the list complete at today's size (39) and is the interim until this page is
- * ported with a real count and pager.
- *
- * Shared rather than repeated so an invalidation cannot drift from the query key it has to match.
- */
-const CONTEST_BANNED_QUERY = { contestBanned: true, limit: 200 } as const;
-
-function ContestBanUserModal() {
-  const dialog = useDialogContext();
-
-  const [selectedUser, setSelectedUser] = useState<QuickSearchUserType | null>(null);
-  const [banReason, setBanReason] = useState<string | undefined>();
-  const queryUtils = trpc.useUtils();
-
-  const toggleBanMutation = trpc.user.toggleBan.useMutation({
-    async onSuccess() {
-      await queryUtils.user.getAll.invalidate(CONTEST_BANNED_QUERY);
-      dialog.onClose();
-    },
-    onError() {
-      showErrorNotification({
-        error: new Error('Unable to ban user, please try again.'),
-      });
-    },
-  });
-
-  const onToggleBanUser = () => {
-    if (!selectedUser) return;
-
-    toggleBanMutation.mutate({
-      id: selectedUser.id,
-      type: 'contest',
-      detailsInternal: banReason,
-    });
-  };
-
-  return (
-    <Modal {...dialog} size="sm" withCloseButton={false} radius="md">
-      <Stack>
-        <Stack gap="xs">
-          <Text size="md" fw={500}>
-            Select user to ban
-          </Text>
-          <Text size="sm" c="dimmed">
-            Banning will be immediate. The user will not be able to participate in any future
-            contests until unbanned. This will not affect current submissions.
-          </Text>
-
-          <QuickSearchDropdown
-            disableInitialSearch
-            supportedIndexes={['users']}
-            onItemSelected={(_entity, item) => {
-              setSelectedUser(item as QuickSearchUserType);
-            }}
-            dropdownItemLimit={25}
-            showIndexSelect={false}
-            startingIndex="users"
-            placeholder="Select user"
-          />
-        </Stack>
-
-        {selectedUser && <CreatorCard user={selectedUser} withActions={false} />}
-
-        <RichTextEditor
-          label="Ban Reason"
-          description="Provide an explanation for banning this user."
-          value={banReason}
-          includeControls={['formatting']}
-          onChange={(value) => setBanReason(value)}
-          hideToolbar
-        />
-
-        <Button
-          color="red"
-          leftSection={<IconBan size={14} />}
-          disabled={!selectedUser || !banReason}
-          loading={toggleBanMutation.isPending}
-          onClick={onToggleBanUser}
-        >
-          Ban this user
-        </Button>
-      </Stack>
-    </Modal>
-  );
-}
 
 export default function ContestsBans() {
   const {
@@ -128,47 +29,25 @@ export default function ContestsBans() {
     isFetching,
   } = trpc.user.getAll.useQuery(CONTEST_BANNED_QUERY);
 
-  const queryUtils = trpc.useUtils();
-
-  const toggleBanMutation = trpc.user.toggleBan.useMutation({
-    async onSuccess() {
-      await queryUtils.user.getAll.invalidate(CONTEST_BANNED_QUERY);
-    },
-    onError() {
-      showErrorNotification({
-        error: new Error('Unable to ban user, please try again.'),
-      });
-    },
-  });
-
-  const onToggleBanUser = (userId: number) => {
-    toggleBanMutation.mutate({
-      id: userId,
-      type: 'contest',
-    });
-  };
-
   return (
     <>
-      <Meta title="Contests - Banned Users" deIndex />
+      <Meta title="Contests - Participation Bans" deIndex />
       <Container size="md">
         <Stack mb="xl">
           <Group>
             <BackButton url="/moderator/contests" />
-            <Title order={1}>Contest - Banned Users</Title>
+            <Title order={1}>Participation-banned users</Title>
           </Group>
           <Text size="sm" c="dimmed">
-            You can add or remove banned users from contests. Banning a user from contests will
-            prevent them from participating in any future contests. They will still be able to view
-            the contests, but will not be able to submit entries.
+            A participation ban bars an account from contests, challenges, crucibles, events and
+            leaderboards. It is not a site ban: they can still view everything. Every change needs a
+            reason and is recorded in the moderation log.
           </Text>
           <Button
             color="red"
             leftSection={<IconBan size={14} />}
             onClick={() => {
-              dialogStore.trigger({
-                component: ContestBanUserModal,
-              });
+              openDialog(() => import('~/components/Moderation/ParticipationBanModal'));
             }}
           >
             Ban User
@@ -218,9 +97,13 @@ export default function ContestsBans() {
                       <Table.Td>
                         <LegacyActionIcon
                           onClick={() => {
-                            onToggleBanUser(user.id);
+                            openDialog(
+                              () => import('~/components/Moderation/ParticipationBanModal'),
+                              {
+                                liftUserId: user.id,
+                              }
+                            );
                           }}
-                          loading={toggleBanMutation.isPending}
                         >
                           <Tooltip label="Unban">
                             <IconTrashOff size={16} />
@@ -233,7 +116,7 @@ export default function ContestsBans() {
               </Table>
             </Stack>
           ) : (
-            <Text>No contest banned users found</Text>
+            <Text>No participation-banned users found</Text>
           )}
         </Stack>
       </Container>

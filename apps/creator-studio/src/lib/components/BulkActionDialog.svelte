@@ -2,7 +2,6 @@
   import { browser } from '$app/environment';
   import { untrack } from 'svelte';
   import { enhance, deserialize } from '$app/forms';
-  import GenerationOnlyHint from '$lib/components/monetization/GenerationOnlyHint.svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { Label } from '@civitai/ui/components/ui/label/index.js';
@@ -44,6 +43,7 @@
     needsAffirmation,
     pricingSlotsLeft,
     pricingSlotsRemaining,
+    feeSlotsRemaining,
     capTier,
     caps,
     feeCapsByType,
@@ -60,6 +60,8 @@
     pricingSlotsLeft: number;
     /** Slots the owner has left this month before this selection: limit - used. */
     pricingSlotsRemaining: number;
+    /** pricingSlotsRemaining for a licensing-fee write, which may also spend a fee boost. */
+    feeSlotsRemaining: number;
     capTier: CapTier;
 
     /** Per model/media type caps across the selection, lowest first. */
@@ -107,6 +109,7 @@
     usage: CreatorUsageControl;
     updated: number;
     skipped: number;
+    usageSkipped: number;
     failed: number;
   } | null>(null);
 
@@ -270,7 +273,7 @@
       pricingFloor: caps.pricingFloor,
       // A bulk write only prices what is UNPRICED, so a selection with nothing unpriced spends no
       // allowance and faces no floor — which is how the server answers it too (unpricedVersionIds ->
-      // assertPricingAllowed short-circuits). Null means the count has not arrived; assume it prices.
+      // the allowance check short-circuits). Null means the count has not arrived; assume it prices.
       alreadyPriced: unpricedCount === 0,
       resolving: loadingPublished,
     })
@@ -304,9 +307,10 @@
 
   // Both a fee and a permanent gate spend allowance, so both need the warning — the fee path is
   // all-or-nothing, so without it a 20-version selection just returns 403 with nothing on screen first.
+  const slotsRemaining = $derived(action === 'fee' ? feeSlotsRemaining : pricingSlotsRemaining);
   const overSlots = $derived(
     (action === 'paidAccess' || action === 'fee') &&
-      ((unpricedCount !== null && unpricedCount > pricingSlotsRemaining) ||
+      ((unpricedCount !== null && unpricedCount > slotsRemaining) ||
         !!eligibility.permBlockedReason)
   );
 
@@ -330,6 +334,7 @@
           // The action only fails outright when NOTHING succeeded, so a run that skipped or failed most
           // of the selection still lands here and has to say so.
           skipped: Number(d.skippedPublished ?? 0),
+          usageSkipped: Number(d.usageSkipped ?? 0),
           failed: Number(d.failed ?? 0),
         });
         // Selection is deliberately kept: a successful write is exactly what moves rows out of the
@@ -382,7 +387,7 @@
       </Dialog.Header>
 
       <div class="flex flex-col gap-3 py-2">
-        {#if applied.skipped > 0 || applied.failed > 0}
+        {#if applied.skipped > 0 || applied.usageSkipped > 0 || applied.failed > 0}
           <Alert.Root>
             <IconAlertTriangle />
             <Alert.Title>Not everything in your selection changed</Alert.Title>
@@ -391,6 +396,12 @@
                 <p>
                   {applied.skipped} had already been published, so an early-access window couldn't start
                   on {applied.skipped === 1 ? 'it' : 'them'}. Permanent paid access still can.
+                </p>
+              {/if}
+              {#if applied.usageSkipped > 0}
+                <p>
+                  {applied.usageSkipped} kept {applied.usageSkipped === 1 ? 'its' : 'their'} usage control:
+                  set by moderators, or no longer available.
                 </p>
               {/if}
               {#if applied.failed > 0}
@@ -459,7 +470,7 @@
           {:else}
             <Alert.Title>Over this month's monetization limit</Alert.Title>
             <Alert.Description>
-              You can monetize {pricingSlotsRemaining} more model version{pricingSlotsRemaining ===
+              You can monetize {slotsRemaining} more model version{slotsRemaining ===
               1
                 ? ''
                 : 's'} this month, but this selection would monetize {unpricedCount}. Deselect some,
@@ -523,9 +534,6 @@
               bind:value={usageControl}
               allowGenerationOnly={caps.canSetGenerationOnly}
             />
-            {#if !caps.canSetGenerationOnly}
-              <GenerationOnlyHint />
-            {/if}
             <p class="text-xs text-dark-2">
               A gated version's price moves to whichever tier survives — no version is left gated
               without a price.

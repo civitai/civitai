@@ -1,9 +1,23 @@
 import { sql } from '@civitai/db/kysely';
 import { dbRead } from './db';
+import { getModActivityFor, type ModActivityRow } from './mod-activity';
 import { usersByIds } from './users.service';
-import { getImagesForPost, type BulkBatch } from './bulk-image.service';
+import { getImagesForPost, withholdBatchMedia, type ServedBulkImage } from './bulk-image.service';
+import {
+  restrictedImageIds,
+  withheldApprovedAppeal,
+  withheldMedia,
+  withheldRow,
+} from './retracted-media';
 import { getReactions, type ImageReactionRow, type ReactionPage } from './image-reactions.service';
 import type { MediaType } from '../media/edge-url';
+import { getLatestApprovedImageAppeals } from '@civitai/db-queries/image-removal-confirmation';
+import { approvedAppealOf } from './removal-hold';
+import { reviewHighlightCategories } from '$lib/image-review';
+import {
+  getPromptHighlightSegments,
+  type PromptHighlightResult,
+} from '@civitai/mod-utils/prompt-audit';
 
 // The PAGE LOAD half of Image Lookup (Retool's "Image Lookup" app). Everything here is Postgres and
 // sub-millisecond on the indexes, so it all rides the load; the ClickHouse half lives in
@@ -22,7 +36,10 @@ export type ImageDetail = {
   username: string | null;
   userBannedAt: Date | null;
   postId: number | null;
-  type: MediaType;
+  type: MediaType | null;
+  /** Withheld from this moderator (`restrictedImageIds`): served without anything the bytes could
+   *  be found by. */
+  restricted: boolean;
   width: number | null;
   height: number | null;
   nsfwLevel: number;
@@ -44,6 +61,8 @@ export type ImageDetail = {
   meta: unknown;
   prompt: string | null;
   negativePrompt: string | null;
+  promptHighlight: PromptHighlightResult | null;
+  ruleReason: string | null;
 };
 
 export type ImageTag = {
@@ -77,13 +96,7 @@ export type ImageReportRow = {
   statusSetBy: string | null;
 };
 
-export type ImageModActivity = {
-  id: number;
-  activity: string;
-  createdAt: Date;
-  moderatorId: number | null;
-  moderatorUsername: string | null;
-};
+export type ImageModActivity = ModActivityRow;
 
 export type { ImageReactionRow };
 
@@ -94,6 +107,7 @@ export type ImageLookupResult = {
   reactions: ReactionPage;
   reports: ImageReportRow[];
   modActivity: { rows: ImageModActivity[]; truncated: boolean };
+  approvedAppeal: ReturnType<typeof approvedAppealOf>;
 };
 
 // Retool had two inputs and two queries — an id box and a separate url box (`GetIdFromUrl`). One
@@ -157,18 +171,47 @@ export async function resolveImageId(term: string): Promise<number | null> {
   return row?.id ?? null;
 }
 
-export async function getImageLookup(imageId: number): Promise<ImageLookupResult | null> {
-  const image = await getImage(imageId);
-  if (!image) return null;
+export async function getImageLookup(
+  imageId: number,
+  { csamReview }: { csamReview: boolean }
+): Promise<ImageLookupResult | null> {
+  const found = await getImage(imageId);
+  if (!found) return null;
+  if ((await restrictedImageIds([imageId], { csamReview })).has(imageId)) {
+    const [reactions, appeals] = await Promise.all([
+      getReactions(imageId),
+      getLatestApprovedImageAppeals(dbRead, [imageId]),
+    ]);
+    return {
+      image: {
+        ...found,
+        ...withheldMedia(),
+        hash: null,
+        pHash: null,
+        meta: null,
+        promptHighlight: null,
+        scanJobs: null,
+        ruleReason: null,
+      },
+      tags: [],
+      shadowTags: [],
+      reactions,
+      reports: [],
+      modActivity: { rows: [], truncated: false },
+      approvedAppeal: withheldApprovedAppeal(approvedAppealOf(appeals.get(imageId))),
+    };
+  }
 
-  const [tags, shadowTags, reactions, reports, modActivity] = await Promise.all([
+  const [tags, shadowTags, reactions, reports, modActivity, appeals] = await Promise.all([
     getTags(imageId),
     getShadowTags(imageId),
     getReactions(imageId),
     getReports(imageId),
     getModActivity(imageId),
+    getLatestApprovedImageAppeals(dbRead, [imageId]),
   ]);
-  return { image, tags, shadowTags, reactions, reports, modActivity };
+  const approvedAppeal = approvedAppealOf(appeals.get(imageId));
+  return { image: found, tags, shadowTags, reactions, reports, modActivity, approvedAppeal };
 }
 
 // Post detail for Image Lookup's `?post=` view. There was no Retool "Post Lookup" app: its "Lookup Post"
@@ -184,6 +227,7 @@ export type PostDetail = {
   userId: number;
   username: string | null;
   userBannedAt: Date | null;
+  userCreatedAt: Date | null;
   createdAt: Date;
   publishedAt: Date | null;
   nsfwLevel: number;
@@ -195,12 +239,15 @@ export type PostDetail = {
 
 export type PostLookupResult = {
   post: PostDetail;
-  images: BulkBatch['items'];
+  images: ServedBulkImage[];
   truncated: boolean;
   total: number;
 };
 
-export async function getPostLookup(postId: number, limit = 200): Promise<PostLookupResult | null> {
+export async function getPostLookup(
+  postId: number,
+  { csamReview, limit = 200 }: { csamReview: boolean; limit?: number }
+): Promise<PostLookupResult | null> {
   const post = await dbRead
     .selectFrom('Post as p')
     .leftJoin('User as u', 'u.id', 'p.userId')
@@ -218,6 +265,7 @@ export async function getPostLookup(postId: number, limit = 200): Promise<PostLo
       'p.modelVersionId',
       'u.username',
       'u.bannedAt as userBannedAt',
+      'u.createdAt as userCreatedAt',
     ])
     .where('p.id', '=', postId)
     .executeTakeFirst();
@@ -228,7 +276,9 @@ export async function getPostLookup(postId: number, limit = 200): Promise<PostLo
   // The SAME query Bulk Image Manager runs for a post — that page is where this one's images get
   // actioned, and two builders answering "the images in post N" is how they came to show different
   // flags and different orders for the same image.
-  const batch = await getImagesForPost(postId, { limit }, 'index');
+  const batch = await withholdBatchMedia(await getImagesForPost(postId, { limit }, 'index'), {
+    csamReview,
+  });
 
   return {
     post: { ...post, availability: String(post.availability) },
@@ -236,6 +286,28 @@ export async function getPostLookup(postId: number, limit = 200): Promise<PostLo
     truncated: batch.truncated,
     total: batch.total,
   };
+}
+
+/** An account's newest images outside one post, each withheld (`restrictedImageIds`) as in the post
+ *  view. Not `getImagesForUser`: its count walks every image the account has. */
+export async function getRecentImagesOutsidePost(
+  userId: number,
+  postId: number,
+  { csamReview, limit = 12 }: { csamReview: boolean; limit?: number }
+) {
+  const rows = await dbRead
+    .selectFrom('Image as i')
+    .where('i.userId', '=', userId)
+    .where((eb) => eb.or([eb('i.postId', 'is', null), eb('i.postId', '!=', postId)]))
+    .select(['i.id', 'i.url', 'i.type', 'i.createdAt'])
+    .orderBy('i.id', 'desc')
+    .limit(limit)
+    .execute();
+  const withheld = await restrictedImageIds(
+    rows.map((r) => r.id),
+    { csamReview }
+  );
+  return rows.map((r) => (withheld.has(r.id) ? withheldRow(r) : { ...r, restricted: false }));
 }
 
 export type PostSummary = {
@@ -321,14 +393,28 @@ async function getImage(imageId: number): Promise<ImageDetail | null> {
       // The rest of the cell — seed, sampler, model hash, civitaiResources. Retool showed the whole
       // `meta` column, and two extracted strings is not the same answer to "what made this image".
       'i.meta',
+      sql<string | null>`i."metadata" ->> 'ruleReason'`.as('ruleReason'),
     ])
     .where('i.id', '=', imageId)
     .executeTakeFirst();
   if (!row) return null;
 
+  const promptHighlight =
+    row.prompt || row.negativePrompt
+      ? getPromptHighlightSegments(row.prompt, row.negativePrompt, {
+          categories: reviewHighlightCategories(row.needsReview),
+        })
+      : null;
+
   // The column is Prisma's MediaType enum; narrowing here keeps EdgeMedia's contract honest rather than
   // widening it to string at the boundary.
-  return { ...row, type: row.type as MediaType, ingestion: String(row.ingestion) };
+  return {
+    ...row,
+    type: row.type as MediaType,
+    restricted: false,
+    ingestion: String(row.ingestion),
+    promptHighlight,
+  };
 }
 
 // `TagsOnImageDetails` is a VIEW over the tag tables; `disabled`/`needsReview` are what a moderator is
@@ -400,32 +486,5 @@ async function getReports(imageId: number): Promise<ImageReportRow[]> {
   }));
 }
 
-// Retool ran `SELECT * FROM "ModActivity" WHERE "entityId" = <id>` with NO entityType. That is wrong,
-// not just slow: entity ids are per-type, so an image id collides with report/model/user rows and the
-// panel showed moderator actions taken on unrelated entities. The index is
-// (entityType, entityId, createdAt), so filtering by type is also what makes this an index scan.
-async function getModActivity(
-  imageId: number,
-  limit = 50
-): Promise<{ rows: ImageModActivity[]; truncated: boolean }> {
-  const rows = await dbRead
-    .selectFrom('ModActivity')
-    .select(['id', 'activity', 'createdAt', 'userId'])
-    .where('entityType', '=', 'image')
-    .where('entityId', '=', imageId)
-    .orderBy('createdAt', 'desc')
-    .limit(limit + 1)
-    .execute();
-
-  const truncated = rows.length > limit;
-  const byId = await usersByIds(rows.map((r) => r.userId ?? 0));
-  const page = rows.slice(0, limit).map((r) => ({
-    id: r.id,
-    activity: r.activity,
-    createdAt: r.createdAt,
-    moderatorId: r.userId,
-    moderatorUsername: r.userId ? byId.get(r.userId)?.username ?? null : null,
-  }));
-
-  return { rows: page, truncated };
-}
+const getModActivity = (imageId: number, limit = 50) =>
+  getModActivityFor('image', [imageId], limit);

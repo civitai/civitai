@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   claimDailyBoostRewardHandler,
   completeStripeBuzzPurchaseHandler,
@@ -30,7 +31,7 @@ import {
   getClaimStatus,
   getEarnPotential,
   getPoolForecast,
-  getUserBuzzAccounts,
+  getUserBuzzAccountsForDisplay,
 } from '~/server/services/buzz.service';
 import { rateLimit } from '~/server/middleware.trpc';
 import { guardedProcedure, isFlagProtected, protectedProcedure, router } from '~/server/trpc';
@@ -45,14 +46,16 @@ export const buzzRouter = router({
   // getBuzzAccount: buzzProcedure.input(getBuzzAccountSchema).query(getBuzzAccountHandler),
   getBuzzAccount: buzzProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
-    .query(({ ctx }) => getUserBuzzAccounts({ userId: ctx.user.id })),
+    // The header and `useBuzz` (client affordability checks) read this: bounded at 2s; the
+    // last-good fallback is dark unless BUZZ_BALANCE_SERVE_STALE=true (buzz-balance-display.ts).
+    .query(({ ctx }) => getUserBuzzAccountsForDisplay({ userId: ctx.user.id })),
   // TODO.buzz: add another endpoint only available for mods to fetch transactions from other users
   getUserTransactions: buzzProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
     .use(
       // Each page is a multi-second ClickHouse scan, so paging is far cheaper to
       // abuse than the export it shares a data source with.
-      rateLimit({ limit: 120, period: 3600 })
+      rateLimit(usageLimits('account.buzz-transaction-reads'))
     )
     .input(getUserBuzzTransactionsMultiSchema)
     .query(getUserTransactionsMultiHandler),

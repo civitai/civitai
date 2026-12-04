@@ -7,6 +7,7 @@ import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { useDialogStore } from '~/components/Dialog/dialogStore';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { expectReplyKeys } from '../../../test/expectReplyKeys';
 // Type-only namespace import for the `importOriginal` spread below (the repo's
 // local-rules/no-wholesale-module-mock cure). NOT `typeof import(...)`, which
 // @typescript-eslint/consistent-type-imports rejects.
@@ -49,8 +50,6 @@ const { followMutate, unfollowMutate, getByIdFetch } = vi.hoisted(() => ({
   getByIdFetch: vi.fn(),
 }));
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
   setTrpcBatchingEnabled: vi.fn(),
@@ -59,7 +58,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       follow: { useMutation: () => ({ mutateAsync: followMutate }) },
       unfollow: { useMutation: () => ({ mutateAsync: unfollowMutate }) },
     },
-    generation: { resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
+    generation: {
+      resolveWildcardPack: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      resolveResourceFile: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+    },
     blocks: {
       submitWorkflow: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getMyBuzzBalance: { useMutation: () => ({ mutateAsync: vi.fn() }) },
@@ -80,6 +82,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       previewPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       createPostFromApp: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getImagesByIds: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      getWorkflowMedia: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     apps: {
       shared: {
@@ -277,6 +280,7 @@ describe('PageBlockHost SET_COLLECTION_FOLLOW (consent-gated follow)', () => {
         requestId: 'rq_follow',
         result: { collectionId: 77, followed: true },
       });
+      expectReplyKeys('SET_COLLECTION_FOLLOW', 'success', ['result'], r.payload);
     });
     replies.stop();
   });
@@ -326,6 +330,7 @@ describe('PageBlockHost SET_COLLECTION_FOLLOW (consent-gated follow)', () => {
       const r = replies.last('COLLECTION_FOLLOW_RESULT');
       if (!r) throw new Error('no reply yet');
       expect(r.payload).toEqual({ requestId: 'rq_no', error: 'declined' });
+      expectReplyKeys('SET_COLLECTION_FOLLOW', 'error', ['error'], r.payload);
     });
     expect(followMutate).not.toHaveBeenCalled();
     expect(unfollowMutate).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 
 /**
  * The `CONNECTIONS` branch of `getEntityCoverImage`'s UNION is the only one of the
@@ -49,6 +50,7 @@ vi.mock('~/env/server', () => ({
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 vi.mock('~/server/services/cosmetic.service', () => ({
   getCosmeticsForEntity: vi.fn().mockResolvedValue({}),
+  getEventDecorationsForEntity: vi.fn().mockResolvedValue({}),
 }));
 
 import { getEntityCoverImage } from '../image.service';
@@ -84,8 +86,10 @@ const RAW_ROW = {
 async function captureQuery() {
   const queryRaw = dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>;
   let strings: TemplateStringsArray | undefined;
-  queryRaw.mockImplementation((s: TemplateStringsArray) => {
+  let values: unknown[] = [];
+  queryRaw.mockImplementation((s: TemplateStringsArray, ...v: unknown[]) => {
     strings = s;
+    values = v;
     return Promise.resolve([RAW_ROW]);
   });
 
@@ -96,7 +100,20 @@ async function captureQuery() {
   expect(strings, 'getEntityCoverImage never issued its query').toBeDefined();
   expect(result).toHaveLength(1);
 
-  return (strings as TemplateStringsArray).join('?');
+  return render(strings as TemplateStringsArray, values);
+}
+
+const isSql = (v: unknown): v is { strings: string[]; values: unknown[] } =>
+  typeof v === 'object' && v !== null && 'strings' in v && 'values' in v;
+
+/** The statement's text with each bound value as `?`, and nested `Prisma.sql` fragments inlined. */
+function render(strings: readonly string[], values: unknown[]): string {
+  return strings.reduce((sql, part, i) => {
+    if (i === 0) return part;
+    const value = values[i - 1];
+    const nested = isSql(value) ? render(value.strings, value.values) : '?';
+    return sql + nested + part;
+  });
 }
 
 /**
@@ -134,7 +151,13 @@ function outerFilter(sql: string) {
   // assertion below a statement about an empty string.
   expect(start, 'the outer UNION join is gone -- re-anchor this slice').toBeGreaterThan(-1);
 
-  return sql.slice(start).replace(/\s+/g, ' ').trim();
+  return sql
+    .slice(start)
+    .split('\n')
+    .map((line) => line.replace(/--.*$/, ''))
+    .join('\n')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /**
@@ -217,11 +240,56 @@ describe('getEntityCoverImage bounds the CONNECTIONS branch to one row per entit
     expect(branch).toBe(
       'SELECT * FROM ( ' +
         'SELECT DISTINCT ON (e."entityId", e."entityType") ' +
-        'e."entityId", e."entityType", i.id AS "imageId", 0 "order1", 0 "order2", 0 "order3" ' +
+        'e."entityId", e."entityType", i.id AS "imageId", 0 "order1", 0 "order2", 0 "order3", 1 "coverRank" ' +
         'FROM entities e ' +
         'JOIN "ImageConnection" ic ON ic."entityId" = e."entityId" AND ic."entityType" = e."entityType" ' +
         'JOIN "Image" i ON i.id = ic."imageId" ' +
+        `LEFT JOIN "BountyEntry" be ON e."entityType" = 'BountyEntry' AND be.id = e."entityId" ` +
+        'LEFT JOIN "Bounty" b ON b.id = CASE e."entityType" ' +
+        `WHEN 'Bounty' THEN e."entityId" WHEN 'BountyEntry' THEN be."bountyId" END ` +
+        `LEFT JOIN "Article" a ON e."entityType" = 'Article' AND a.id = e."entityId" ` +
+        // The linked image's post model, for the held gallery level.
+        'LEFT JOIN "Post" p ON p.id = i."postId" ' +
+        'LEFT JOIN "ModelVersion" mv ON mv.id = p."modelVersionId" ' +
+        'LEFT JOIN "Model" m ON m.id = mv."modelId" ' +
         `WHERE i."ingestion" = 'Scanned' AND i."needsReview" IS NULL ` +
+        // `imageNotFlagged`; its rows are in entity-cover-image-visibility.behavior.test.ts.
+        'AND ( i."acceptableMinor" = FALSE OR (?::boolean AND i."userId" = ?) OR ?::boolean ) ' +
+        // `minorMatureImageVisibleSql`, for a signed-out viewer here; its rows are in
+        // minor-mature-image-visibility.behavior.test.ts.
+        'AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= ?))) ' +
+        // songsHiddenSql: this viewer holds no `music` flag.
+        'AND i."type" != \'audio\' ' +
+        // `coverRated`: an unrated image is a cover for moderators only.
+        'AND (i."nsfwLevel" NOT IN (0, ?) OR ?::boolean) ' +
+        // `heldGalleryImageSql`, exempting the model owner and moderators; its rows are in
+        // entity-cover-image-visibility.behavior.test.ts.
+        'AND ( NOT (COALESCE(m.minor, FALSE) OR COALESCE(m."sfwOnly", FALSE)) ' +
+        `OR (i."nsfwLevel" & COALESCE(NULLIF((CASE WHEN jsonb_typeof(m."gallerySettings"->'level') = 'number' ` +
+        `AND (m."gallerySettings"->>'level')::numeric BETWEEN 0 AND 2147483647 ` +
+        `THEN trunc((m."gallerySettings"->>'level')::numeric)::int ELSE 0 END) ` +
+        '& (CASE WHEN m.minor THEN ?::int ELSE ?::int END), 0), ' +
+        '(CASE WHEN m.minor THEN ?::int ELSE ?::int END))) <> 0 ' +
+        'OR (?::boolean AND m."userId" = ?) OR ?::boolean ) ' +
+        'AND ((i."nsfwLevel" & ?) = 0 OR NOT i."modelRestricted") ' +
+        // `coverNotBlocked`: a ToS or blocked image is the owner's and moderators' alone; its rows
+        // are in entity-cover-image-visibility.behavior.test.ts.
+        'AND (i."tosViolation" IS NOT TRUE OR (?::boolean AND i."userId" = ?) OR ?::boolean) ' +
+        'AND (i."blockedFor" IS NULL) ' +
+        // Only types with a visibility rule here, then canViewBounty or the article rule.
+        `AND e."entityType" IN ('Bounty', 'BountyEntry', 'Article') ` +
+        // Every cover type follows the bounty search index's report-listed exclusion.
+        `AND ((i.id)::text NOT IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace(
+          /\s+/g,
+          ' '
+        ).trim()})) ` +
+        'AND ( ?::boolean ' +
+        `OR ( e."entityType" IN ('Bounty', 'BountyEntry') ` +
+        `AND (b.availability <> 'Private' OR (?::boolean AND b."userId" = ?)) ) ` +
+        `OR ( e."entityType" = 'Article' AND ( ` +
+        `(a.status = 'Published' AND a."publishedAt" IS NOT NULL AND a.ingestion = 'Scanned' ` +
+        `AND a.availability != 'Private') ` +
+        'OR (?::boolean AND a."userId" = ?) ) ) ) ' +
         'ORDER BY e."entityId", e."entityType", i.id ' +
         ') t ) t'
     );
@@ -292,7 +360,8 @@ describe('getEntityCoverImage bounds the CONNECTIONS branch to one row per entit
       'the outer eligibility filter is gone, so the IMAGES branch can serve unscanned or needs-review images'
     ).toBe(
       'JOIN "Image" i ON i.id = t."imageId" ' +
-        `WHERE i."ingestion" = 'Scanned' AND i."needsReview" IS NULL`
+        `WHERE i."ingestion" = 'Scanned' AND i."needsReview" IS NULL ` +
+        'ORDER BY t."coverRank"'
     );
   });
 });

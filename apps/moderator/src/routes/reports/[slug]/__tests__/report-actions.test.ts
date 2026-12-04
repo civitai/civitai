@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReportStatus } from '$lib/reports';
+import type * as GameFrame from '$lib/server/game-frame';
 
 /**
  * What only the action layer decides: that a service outcome is TRANSLATED rather than discarded.
@@ -10,17 +11,40 @@ import { ReportStatus } from '$lib/reports';
 const setReportStatus = vi.fn();
 const getReports = vi.fn(async () => ({ items: [], totalItems: 0, page: 1, limit: 20 }));
 const updateReportNotes = vi.fn();
-const getResolvedPostReportIds = vi.fn(async () => [] as number[]);
-const removePlacement = vi.fn();
 const canAccess = vi.fn(() => true);
 
+const getReportedGame = vi.fn();
+const getReportedEntityId = vi.fn();
 vi.mock('$lib/server/reports.service', () => ({
   getReports,
+  getReportStatusCounts: vi.fn(async () => ({})),
   setReportStatus,
   updateReportNotes,
+  getReportedGame,
+  getGameMirrors: vi.fn(async () => []),
+  getReportedEntityId,
 }));
-vi.mock('$lib/server/moderation-board.service', () => ({ getResolvedPostReportIds }));
-vi.mock('$lib/server/user-actions.service', () => ({ removePlacement }));
+const delistGame = vi.fn();
+vi.mock('$lib/server/game-frame', async (importOriginal) => ({
+  ...(await importOriginal<typeof GameFrame>()),
+  delistGame,
+}));
+vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
+// The SvelteKit runtime and env the main-app endpoint client reads the moderator's session from.
+vi.mock('$app/server', () => ({
+  getRequestEvent: () => ({
+    locals: {},
+    request: { headers: new Headers({ cookie: 'civ-token=the-moderators-session' }) },
+  }),
+}));
+vi.mock('$env/dynamic/private', () => ({ env: { CIVITAI_APP_URL: 'https://civitai.com' } }));
+// Imports the main-app client (`$app/server`, private env), which nothing else in this graph loads.
+vi.mock('$lib/server/storyline-scan-lift.service', () => ({ liftStorylineScanTakedown: vi.fn() }));
+vi.mock('$lib/server/service-review-reports.service', () => ({
+  getReportedServiceReviews: vi.fn(),
+  getReportServiceReview: vi.fn(),
+  moderateServiceReview: vi.fn(),
+}));
 // Stubbed for a different reason than the others: no database, but `canAccess` reads a grants store
 // only the request hook fills, so the real one answers false for everything here.
 vi.mock('$lib/server/access', () => ({ canAccess }));
@@ -28,17 +52,20 @@ vi.mock('$lib/server/access', () => ({ canAccess }));
 const { actions } = await import('../+page.server');
 
 const MOD = { id: 7 };
+/** The actor's resolved permissions; reset per test, so a grant cannot leak into the next case. */
+let grants: Record<string, true> = {};
 
 /**
  * A REAL `FormData`, not a Map: `Map.get` gives `undefined` where `FormData.get` gives `null`, and
- * `Number()` maps those to NaN and 0 — opposite sides of `removePlacement`'s `Number.isInteger`.
+ * `Number()` maps those to NaN and 0 — opposite sides of an action's `Number.isInteger` check.
  */
-const event = (form: Record<string, string> = {}) => {
+const event = (form: Record<string, string> = {}, slug = 'image') => {
   const data = new FormData();
   for (const [key, value] of Object.entries(form)) data.append(key, value);
   return {
     request: { formData: async () => data },
-    locals: { user: MOD },
+    locals: { user: MOD, grants },
+    params: { slug },
     getClientAddress: () => '203.0.113.9',
   } as never;
 };
@@ -51,6 +78,7 @@ const failure = (result: unknown) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  grants = {};
   canAccess.mockReturnValue(true);
   setReportStatus.mockResolvedValue({ ok: true, changed: true });
   updateReportNotes.mockResolvedValue({ ok: true });
@@ -65,6 +93,7 @@ describe('setStatus action', () => {
       status: ReportStatus.Actioned,
       userId: 7,
       ip: '203.0.113.9',
+      liftScanHide: true,
     });
     expect(result).toEqual({ success: true });
   });
@@ -108,91 +137,6 @@ describe('setStatus action', () => {
   });
 });
 
-describe('actionResolvedPosts action', () => {
-  it('counts what actually changed, not how many ids it looped over', async () => {
-    getResolvedPostReportIds.mockResolvedValue([1, 2, 3]);
-    setReportStatus
-      .mockResolvedValueOnce({ ok: true, changed: true })
-      .mockResolvedValueOnce({ ok: true, changed: false })
-      .mockResolvedValueOnce({ ok: false, error: 'gone' });
-
-    const result = await actions.actionResolvedPosts(event());
-
-    expect(result).toMatchObject({ success: true, actioned: 1, skipped: 2, found: 3 });
-  });
-
-  it('sweeps as Actioned — the content was removed, so the reports were right', async () => {
-    getResolvedPostReportIds.mockResolvedValue([1]);
-
-    await actions.actionResolvedPosts(event());
-
-    expect(setReportStatus).toHaveBeenCalledWith(
-      expect.objectContaining({ status: ReportStatus.Actioned })
-    );
-  });
-
-  it('flags a full batch as probably having more behind it', async () => {
-    getResolvedPostReportIds.mockResolvedValue(Array.from({ length: 500 }, (_, i) => i + 1));
-
-    const result = await actions.actionResolvedPosts(event());
-
-    expect(result).toMatchObject({ more: true, found: 500 });
-  });
-
-  it('does not claim a sweep when there was nothing to sweep', async () => {
-    getResolvedPostReportIds.mockResolvedValue([]);
-
-    const result = await actions.actionResolvedPosts(event());
-
-    expect(failure(result).status).toBe(400);
-    expect(setReportStatus).not.toHaveBeenCalled();
-  });
-});
-
-describe('removePlacement action', () => {
-  it('is gated on /reports even though the page load is not', async () => {
-    canAccess.mockReturnValue(false);
-
-    const result = await actions.removePlacement(event({ placementId: '5' }));
-
-    expect(canAccess).toHaveBeenCalledWith(MOD, '/reports');
-    expect(failure(result).status).toBe(403);
-    expect(removePlacement).not.toHaveBeenCalled();
-  });
-
-  it('delegates to the service so escrow settles in one place', async () => {
-    removePlacement.mockResolvedValue({ ok: true });
-
-    const result = await actions.removePlacement(event({ placementId: '5' }));
-
-    expect(removePlacement).toHaveBeenCalledWith({ placementId: 5, moderatorId: 7 });
-    expect(result).toMatchObject({ success: true, placementRemoved: 5 });
-  });
-
-  it('rejects a non-positive placement id without reaching the service', async () => {
-    const result = await actions.removePlacement(event({ placementId: '0' }));
-
-    expect(failure(result).status).toBe(400);
-    expect(removePlacement).not.toHaveBeenCalled();
-  });
-
-  it('rejects a missing placement id — absent reads as 0, not as NaN', async () => {
-    const result = await actions.removePlacement(event());
-
-    expect(failure(result).status).toBe(400);
-    expect(removePlacement).not.toHaveBeenCalled();
-  });
-
-  it('surfaces an escrow failure rather than reporting the placement removed', async () => {
-    // A refusal here is money that did not move.
-    removePlacement.mockResolvedValue({ ok: false, error: 'Escrow already settled.' });
-
-    const result = await actions.removePlacement(event({ placementId: '5' }));
-
-    expect(failure(result)).toEqual({ status: 400, error: 'Escrow already settled.' });
-  });
-});
-
 describe('saveNotes action', () => {
   it('persists the notes it was given', async () => {
     const result = await actions.saveNotes(event({ id: '42', internalNotes: '  spam ring  ' }));
@@ -221,5 +165,113 @@ describe('saveNotes action', () => {
 
     expect(failure(result).status).toBe(410);
     expect((result as { data: { gone?: boolean } }).data.gone).toBe(true);
+  });
+});
+
+describe('delistGame action', () => {
+  const game = { slug: 'kraken-cove', reason: 'TOSViolation', violation: 'Hate or harassment' };
+  const delist = (form: Record<string, string> = { id: '991' }, slug = 'game') =>
+    actions.delistGame(event(form, slug));
+
+  beforeEach(() => getReportedGame.mockResolvedValue(game));
+
+  it('delists, then sets the report Actioned and names the forks', async () => {
+    delistGame.mockResolvedValue({ ok: true, affected: 2 });
+
+    const result = await delist();
+
+    expect(delistGame).toHaveBeenCalledWith({
+      slug: 'kraken-cove',
+      reason: 'Reported: Hate or harassment; report #991',
+      reportId: 991,
+      moderator: { id: 7, username: null },
+    });
+    expect(setReportStatus).toHaveBeenCalledWith({
+      id: 991,
+      status: ReportStatus.Actioned,
+      userId: 7,
+      ip: '203.0.113.9',
+    });
+    expect(result).toEqual({ success: true, delisted: 'Delisted (+2 forks)' });
+  });
+
+  it('leaves the report untouched when Game Frame refuses', async () => {
+    delistGame.mockResolvedValue({
+      ok: false,
+      status: 502,
+      message: 'Game Frame refused the delist (config).',
+    });
+
+    expect(failure(await delist())).toEqual({
+      status: 502,
+      error: 'Game Frame refused the delist (config).',
+    });
+    expect(setReportStatus).not.toHaveBeenCalled();
+  });
+
+  it('only runs on the game queue, and only for a moderator with access to it', async () => {
+    expect(failure(await delist({ id: '991' }, 'image')).status).toBe(403);
+    canAccess.mockReturnValue(false);
+    expect(failure(await delist()).status).toBe(403);
+    expect(delistGame).not.toHaveBeenCalled();
+  });
+
+  it('refuses a report that is not about a game without calling Game Frame', async () => {
+    getReportedGame.mockResolvedValue(null);
+    expect(failure(await delist()).status).toBe(410);
+    expect(delistGame).not.toHaveBeenCalled();
+  });
+});
+
+describe('fpVisibility action', () => {
+  const unhide = { id: '42', commentId: '500', hidden: 'false', seenVersion: '2' };
+  const SEEN_AT = '2026-11-20 01:00:00.123456+00';
+  let sent: unknown[];
+  beforeEach(() => {
+    sent = [];
+    getReportedEntityId.mockResolvedValue(500);
+    vi.stubGlobal('fetch', (_url: string, init?: { body?: string }) => {
+      sent.push(init?.body ? JSON.parse(init.body) : undefined);
+      return Promise.resolve(
+        new Response(JSON.stringify({ held: 'reported' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    });
+  });
+
+  it("unhides the report's own comment, the report being ruled on not holding it", async () => {
+    const result = await actions.fpVisibility(
+      event({ ...unhide, seenHiddenAt: SEEN_AT }, 'comment')
+    );
+    expect(getReportedEntityId).toHaveBeenCalledWith('commentV3', 42);
+    expect(sent).toEqual([
+      {
+        commentId: 500,
+        hidden: false,
+        seenVersion: 2,
+        seenHiddenAt: SEEN_AT,
+        exceptReportId: 42,
+      },
+    ]);
+    expect(failure(result)).toEqual({
+      status: 409,
+      error: 'Someone else has an open report on this comment. Rule on it first.',
+    });
+  });
+
+  it('never acts on a comment the report is not on', async () => {
+    getReportedEntityId.mockResolvedValue(501);
+    const result = await actions.fpVisibility(event({ ...unhide, seenHiddenAt: '' }, 'comment'));
+    expect(failure(result).status).toBe(410);
+    expect(sent).toEqual([]);
+  });
+
+  it('is refused outside the comment queue, or without access to it', async () => {
+    expect(failure(await actions.fpVisibility(event(unhide, 'image'))).status).toBe(403);
+    canAccess.mockReturnValue(false);
+    expect(failure(await actions.fpVisibility(event(unhide, 'comment'))).status).toBe(403);
+    expect(sent).toEqual([]);
   });
 });

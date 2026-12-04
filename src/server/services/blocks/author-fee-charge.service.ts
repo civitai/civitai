@@ -1,8 +1,11 @@
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import { createBuzzTransactionMany } from '~/server/services/buzz.service';
+import {
+  createBuzzTransactionMany,
+  getTransactionByExternalId,
+} from '~/server/services/buzz.service';
 import { isAppBlocksAuthorFeeEnabled } from '~/server/services/app-blocks-flag';
-import { TransactionType } from '~/shared/constants/buzz.constants';
+import { APP_AUTHOR_FEE_DESCRIPTION, TransactionType } from '~/shared/constants/buzz.constants';
 import type { BuzzAccountType } from '~/shared/constants/buzz.constants';
 import { getBuzzApiStatus } from '~/server/utils/buzz-error';
 import {
@@ -24,11 +27,11 @@ import type { BlockAuthorFeeComputation, BlockAuthorFeeConfig } from './author-f
 import { blockGenerationCoarseType } from './generation-type';
 
 /**
- * The `workflowLabel` both ESTIMATE call sites pass; the two gating sites pass
+ * The `workflowLabel` every ESTIMATE call site passes; the gating sites pass
  * the block's external id instead. It is what `surface` on
  * `blockAuthorFeeQuotedCounter` is derived from.
  *
- * 🔴 BOTH ESTIMATE SITES IMPORT THIS, AND THAT IMPORT IS THE ONLY THING HOLDING
+ * 🔴 EVERY ESTIMATE SITE IMPORTS THIS, AND THAT IMPORT IS THE ONLY THING HOLDING
  * THE LABEL TOGETHER. An earlier revision left them spelling `'estimate'` and
  * claimed the pairing was "pinned behaviourally by
  * `blocks.router.workflow.test.ts`". It was not: that file never mentions
@@ -37,7 +40,7 @@ import { blockGenerationCoarseType } from './generation-type';
  * unbounded estimate population silently moved onto the `gating` series. A
  * shared import cannot drift that way; a sentence about a test can.
  *
- * The GATING side needs no equivalent: both gating sites pass
+ * The GATING side needs no equivalent: every gating site passes
  * `blockExternalId`, which `composeBlockExternalId` /
  * `mintServerBlockExternalId` always prefix with `blk`/`bls`, so a gating caller
  * cannot produce this value by construction.
@@ -85,7 +88,7 @@ export const BLOCK_AUTHOR_FEE_ESTIMATE_LABEL = 'estimate';
 // A submit path that reserves nothing passes 0 and can then charge nothing, no
 // matter what the realized base says — so "did this path remember to price the
 // fee in?" has a mechanical answer instead of resting on a reviewer noticing.
-// Two of the four submit paths are in exactly that state on purpose; see
+// Three of the five submit paths are in exactly that state on purpose; see
 // `chargeBlockAuthorFee`.
 //
 // ── THE MONEY SHAPE ─────────────────────────────────────────────────────────
@@ -116,6 +119,13 @@ export type BlockAuthorFeeSkip =
   | 'base-unavailable'
   | 'zero-fee'
   | 'self-dealing'
+  /**
+   * A PRIVATE RUN of a delisted / suspended app (owner, accepted collaborator, or
+   * moderator). Returned by `resolveBlockAuthorFeePayee` before the owner is
+   * resolved, so it reaches both the quote and the charge — which means an estimate
+   * and a submit agree, and a reviewer is never SHOWN a fee that will not be taken.
+   */
+  | 'private-run'
   | 'app-missing'
   | 'not-reserved'
   | 'debit-failed'
@@ -174,8 +184,9 @@ export async function quoteBlockAuthorFee(args: {
    * So do NOT re-spell it for log readability: an estimate caller that stops
    * passing the estimate label moves its whole population onto the `gating`
    * series. A whatIf has no workflow id, which is why callers pass a stable
-   * label at all; both estimate sites import the constant rather than spelling
-   * it, and both are pinned in `blocks.router.workflow.test.ts`.
+   * label at all; every estimate site imports the constant rather than spelling
+   * it (the txt2img and registered-step ones are pinned in
+   * `blocks.router.workflow.test.ts`).
    */
   workflowLabel: string;
   /**
@@ -210,6 +221,20 @@ export async function quoteBlockAuthorFee(args: {
    * better signal anyway because it cannot be drowned by estimate volume.
    */
   suppressQuoteLogs?: boolean;
+  /**
+   * PRIVATE RUN of a delisted / suspended app — from the verified token's
+   * `privateRun` claim. Forwarded to `resolveBlockAuthorFeePayee`, which refuses
+   * with `'private-run'`.
+   *
+   * 🔴 THE QUOTE CARRIES IT TOO, NOT JUST THE CHARGE, AND THAT IS THE ANTI-
+   * DIVERGENCE RULE THIS FILE ALREADY OBEYS. If only the charge refused, a
+   * moderator would be SHOWN a fee on every estimate and then not billed it —
+   * re-creating estimate/submit divergence one layer down, which is precisely what
+   * the disclosure callers exist to remove. Routing it through the shared payee
+   * predicate makes both surfaces agree by construction rather than by two
+   * matching edits.
+   */
+  privateRun?: boolean;
   config?: BlockAuthorFeeConfig;
 }): Promise<BlockAuthorFeeQuote> {
   const quote = await quoteBlockAuthorFeeUncounted(args);
@@ -220,16 +245,16 @@ export async function quoteBlockAuthorFee(args: {
   //
   // 🔴 `surface` IS DERIVED FROM `workflowLabel`, NOT FROM `suppressQuoteLogs`,
   // AND AN EARLIER REVISION OF THIS LINE GOT IT WRONG IN A WAY THE TESTS COULD
-  // NOT SEE. `suppressQuoteLogs` is set at ONE of the two estimate call sites
-  // (the `kind:'step'` estimate) and NOT at the other (the workflow estimate), so deriving from it
+  // NOT SEE. `suppressQuoteLogs` was then set at ONE of the two estimate call sites
+  // (the `kind:'step'` estimate) and NOT at the other (the txt2img estimate), so deriving from it
   // reported a genuine estimate as `gating`. The tests passed because they
   // asserted the label against the flag the test itself passed — the
   // expectation was taken from the implementation rather than from the router.
-  // `workflowLabel` is `'estimate'` at both estimate sites and the external id at
-  // both gating sites (the two submits), so it discriminates all four.
+  // `workflowLabel` is `'estimate'` at every estimate site and the external id at
+  // every gating site (the submits), so it discriminates them all.
   //
   // ⚠️ THAT MAKES THE LABEL A CLAIM ABOUT A STRING THE ROUTER PASSES, AND THE
-  // ONLY THING ENFORCING IT IS THAT BOTH ESTIMATE SITES NOW IMPORT
+  // ONLY THING ENFORCING IT IS THAT EVERY ESTIMATE SITE NOW IMPORTS
   // `BLOCK_AUTHOR_FEE_ESTIMATE_LABEL` RATHER THAN SPELLING `'estimate'`.
   //
   // 🔴 AN EARLIER REVISION OF THIS COMMENT CLAIMED IT WAS "pinned behaviourally
@@ -242,7 +267,7 @@ export async function quoteBlockAuthorFee(args: {
   // level up. The coupling is now structural (a shared import) instead of a
   // sentence about a test.
   //
-  // The GATING side needs no such pin: both gating sites (the two SUBMIT paths) pass
+  // The GATING side needs no such pin: every gating site (the SUBMIT paths) passes
   // `blockExternalId`, which `composeBlockExternalId` /
   // `mintServerBlockExternalId` always prefix with `blk`/`bls`, so a gating
   // caller cannot produce `'estimate'` by construction.
@@ -324,6 +349,10 @@ async function quoteBlockAuthorFeeUncounted(
       // does — its two skip lines. This one is wider by exactly this function's
       // `catch`, which is why the two names differ rather than one being reused.
       suppressSkipLogs: args.suppressQuoteLogs,
+      // Forwarded, never re-derived here — the private-run refusal has ONE
+      // spelling, in the payee resolver, so the quote and the accrual cannot
+      // disagree about it.
+      privateRun: args.privateRun,
     });
     if (!payee.payee) return { charge: false, reason: payee.reason };
 
@@ -350,7 +379,7 @@ async function quoteBlockAuthorFeeUncounted(
           error: error instanceof Error ? error.message : String(error),
         },
         'civitai-prod'
-      ).catch(() => undefined);
+      );
     }
     return { charge: false, reason: 'error' };
   }
@@ -373,14 +402,14 @@ export type ChargeBlockAuthorFeeResult =
  * folded into its budget gate and its reservations. `charged = min(reserved,
  * realized)`, so:
  *   * a path that priced no fee (0) can never take one, whatever the realized
- *     base says. TWO OF THE FOUR SUBMIT PATHS ARE DELIBERATELY IN THIS STATE:
+ *     base says. THREE OF THE SIX SUBMIT PATHS ARE DELIBERATELY IN THIS STATE:
  *     `submitCustomComfyWorkflow` takes no whatIf quote at all (its ceiling IS
- *     the app's declared `maxBuzz`) and `submitPassThroughStepWorkflow`'s quote
- *     helper returns a total only. Neither has a pre-submit `cost.base` to price
- *     a fee from, so neither reserves one, so neither charges one. They still
- *     call this function with 0 so the population of submit paths that route
- *     their fee through one place stays CLOSED and a future path that gains a
- *     base changes one argument rather than re-deriving the rule.
+ *     the app's declared `maxBuzz`) and `submitPassThroughStepWorkflow` reserves
+ *     the app's declared ceiling. Neither reserves a fee, so neither charges one. The third,
+ *     `submitTrainingWorkflow`, prices its step but charges no fee by decision
+ *     (the viewer confirms one exact price). None of the three calls this
+ *     function; the `NO_FEE_PATHS` ledger in `no-divergent-author-fee-base.test.ts`
+ *     keeps the population closed.
  *   * a realized base that moved UP between the whatIf and the submit charges the
  *     RESERVED amount, not the realized one. The viewer is never billed past what
  *     their consent budget was measured against.
@@ -447,6 +476,16 @@ export async function chargeBlockAuthorFee(args: {
   generationType: string | null;
   /** 🔴 The quote this path actually reserved. A hard ceiling; 0 forbids a charge. */
   reservedAuthorFeeBuzz: number;
+  /**
+   * PRIVATE RUN of a delisted / suspended app — from the verified token's
+   * `privateRun` claim. Forwarded into the re-price below, whose payee resolve
+   * refuses with `'private-run'` BEFORE this function reaches the debit.
+   *
+   * 🔴 REFUSED BEFORE THE DEBIT, NOT AFTER IT — the same rule the self-dealing arm
+   * obeys. A refusal after `createBuzzTransactionMany` would have already moved the
+   * reviewer's Buzz and would need `reverseBlockAuthorFee` to undo it.
+   */
+  privateRun?: boolean;
   config?: BlockAuthorFeeConfig;
 }): Promise<ChargeBlockAuthorFeeResult> {
   const result = await chargeBlockAuthorFeeUncounted(args);
@@ -518,6 +557,11 @@ async function chargeBlockAuthorFeeUncounted(
     appId,
     viewerUserId,
     workflowLabel: workflowId,
+    // 🔴 MUST be forwarded. This re-price is the ONLY payee resolve on the charge
+    // path, so dropping it here would let a private run reach the debit at `:530`
+    // even though the estimate correctly refused — the field-exists-but-nothing-
+    // branches-on-it failure, in the one place where it costs real Buzz.
+    privateRun: args.privateRun,
     config: args.config,
   });
   if (!quote.charge) return { charged: false, reason: quote.reason };
@@ -534,7 +578,7 @@ async function chargeBlockAuthorFeeUncounted(
         fromAccountType: buzzType,
         toAccountType: buzzType,
         amount: feeBuzz,
-        description: 'App author fee',
+        description: APP_AUTHOR_FEE_DESCRIPTION,
         type: TransactionType.AppAuthorFee,
         externalTransactionId: blockAuthorFeeChargeKey(workflowId),
       },
@@ -560,9 +604,14 @@ async function chargeBlockAuthorFeeUncounted(
         error: error instanceof Error ? error.message : String(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return { charged: false, reason: 'debit-failed' };
   }
+
+  // A replay of a fee that already moved can also come back in neither array: Buzz may refuse
+  // the funds check before it spots the duplicate. Only the ledger tells that apart from a real
+  // drop. A failed lookup reports the drop.
+  if (!landed) landed = await feeChargeIsOnLedger(workflowId, viewerUserId).catch(() => false);
 
   if (!landed) {
     logToAxiom(
@@ -577,7 +626,7 @@ async function chargeBlockAuthorFeeUncounted(
         feeBuzz,
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return { charged: false, reason: 'debit-failed' };
   }
 
@@ -614,7 +663,7 @@ async function chargeBlockAuthorFeeUncounted(
         chargedBuzz: feeBuzz,
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
   }
 
   // 🔴 WRAPPED, AND THE DEBIT ABOVE IS WHY. `accrueBlockAuthorFee` re-resolves
@@ -635,6 +684,20 @@ async function chargeBlockAuthorFeeUncounted(
       // 🔴 THE CHARGED AMOUNT, not the computed one — see the clamp note above.
       computation: { ...quote.computation, feeBuzz },
       generationType: args.generationType,
+      // Unreachable-but-forwarded: the quote above already refused a private run,
+      // so this accrual cannot be reached with `privateRun: true` today. Forwarded
+      // anyway so the write-side belt is not silently weaker than the read-side
+      // one if the ordering above ever changes.
+      //
+      // 🔴 THIS LINE IS AN UNKILLABLE MUTANT, AND THAT IS RECORDED RATHER THAN
+      // HIDDEN. Deleting it changes nothing any test can observe — reaching it
+      // requires first breaking the quote refusal, which is a DIFFERENT mutation
+      // with its own killing tests. So it survived the sweep by construction, not
+      // for lack of coverage, and "zero mutants survived" would be a false claim
+      // about this rail. Do not try to write a test for it: the only way to make it
+      // observable is to remove the guard that makes it unreachable, which would be
+      // testing for a state the code is designed never to be in.
+      privateRun: args.privateRun,
     });
   } catch (error) {
     logToAxiom(
@@ -649,7 +712,7 @@ async function chargeBlockAuthorFeeUncounted(
         error: error instanceof Error ? error.message : String(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     await refundBlockAuthorFee({ workflowId, viewerUserId, buzzType, feeBuzz });
     return { charged: false, reason: 'accrual-failed' };
   }
@@ -675,7 +738,7 @@ async function chargeBlockAuthorFeeUncounted(
       accrualReason: accrual.reason,
     },
     'civitai-prod'
-  ).catch(() => undefined);
+  );
   await refundBlockAuthorFee({ workflowId, viewerUserId, buzzType, feeBuzz });
   return { charged: false, reason: 'accrual-failed' };
 }
@@ -807,6 +870,8 @@ export async function reverseBlockAuthorFee(args: {
   terminalStatus: string;
   /** Injectable clock, so the mint-eligibility boundary is testable. */
   now?: Date;
+  /** Recorded on the refund transaction (the moderator refund marks itself). */
+  refundDetails?: Record<string, unknown>;
 }): Promise<ReverseBlockAuthorFeeResult> {
   const { workflowId, terminalStatus } = args;
   // 🔴 READ ONCE, USED BY BOTH THE CHECK AND THE CLAIM. Recomputing it at the
@@ -849,7 +914,7 @@ export async function reverseBlockAuthorFee(args: {
           accruedAt: row.accruedAt.toISOString(),
         },
         'civitai-prod'
-      ).catch(() => undefined);
+      );
       return { reversed: false, reason: 'settlement-eligible' };
     }
     if (row.status !== STATUS_ACCRUED) {
@@ -864,7 +929,7 @@ export async function reverseBlockAuthorFee(args: {
           viewerUserId: row.viewerUserId,
         },
         'civitai-prod'
-      ).catch(() => undefined);
+      );
       return { reversed: false, reason: 'already-settled' };
     }
 
@@ -907,6 +972,7 @@ export async function reverseBlockAuthorFee(args: {
       viewerUserId: row.viewerUserId,
       buzzType: row.buzzType as BuzzAccountType,
       feeBuzz: row.feeBuzz,
+      ...(args.refundDetails ? { details: args.refundDetails } : {}),
     });
     if (!refunded) return { reversed: false, reason: 'refund-failed' };
 
@@ -922,7 +988,7 @@ export async function reverseBlockAuthorFee(args: {
         feeBuzz: row.feeBuzz,
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return { reversed: true, feeBuzz: row.feeBuzz };
   } catch (error) {
     logToAxiom(
@@ -935,7 +1001,7 @@ export async function reverseBlockAuthorFee(args: {
         error: error instanceof Error ? error.message : String(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return { reversed: false, reason: 'refund-failed' };
   }
 }
@@ -950,13 +1016,18 @@ export async function reverseBlockAuthorFee(args: {
  * line is the only recovery handle. The alternative ordering — refund, then
  * delete — trades it for the worse failure, a refunded viewer whose row settles
  * and pays the author out of platform funds.
+ *
+ * Shares the reversal key with reverseBlockAuthorFee, so a fee is returned to the viewer at most
+ * once whichever path returns it.
  */
-async function refundBlockAuthorFee(args: {
+export async function refundBlockAuthorFee(args: {
   workflowId: string;
   viewerUserId: number;
   buzzType: BuzzAccountType;
   feeBuzz: number;
-}): Promise<boolean> {
+  /** Recorded on the refund transaction. */
+  details?: Record<string, unknown>;
+}): Promise<false | 'created' | 'existed'> {
   const { workflowId, viewerUserId, buzzType, feeBuzz } = args;
   try {
     const result = await createBuzzTransactionMany([
@@ -966,13 +1037,16 @@ async function refundBlockAuthorFee(args: {
         fromAccountType: buzzType,
         toAccountType: buzzType,
         amount: feeBuzz,
-        description: 'App author fee refund',
+        description: `${APP_AUTHOR_FEE_DESCRIPTION} refund`,
         type: TransactionType.Refund,
         externalTransactionId: blockAuthorFeeReversalKey(workflowId),
+        ...(args.details ? { details: args.details } : {}),
       },
     ]);
-    const landed = (result?.transactions?.length ?? 0) + (result?.conflicts?.length ?? 0) > 0;
-    if (landed) return true;
+    // A conflict is the key already on the ledger: landed, but by an earlier call — which a caller
+    // counting what IT returned needs to tell apart from a refund it just made.
+    if ((result?.transactions?.length ?? 0) > 0) return 'created';
+    if ((result?.conflicts?.length ?? 0) > 0) return 'existed';
   } catch (error) {
     logToAxiom(
       {
@@ -987,7 +1061,7 @@ async function refundBlockAuthorFee(args: {
         error: error instanceof Error ? error.message : String(error),
       },
       'civitai-prod'
-    ).catch(() => undefined);
+    );
     return false;
   }
 
@@ -1002,8 +1076,14 @@ async function refundBlockAuthorFee(args: {
       feeBuzz,
     },
     'civitai-prod'
-  ).catch(() => undefined);
+  );
   return false;
+}
+
+/** Whether this workflow's fee debit from `viewerUserId` is already on the ledger. */
+async function feeChargeIsOnLedger(workflowId: string, viewerUserId: number) {
+  const existing = await getTransactionByExternalId(blockAuthorFeeChargeKey(workflowId));
+  return existing?.fromAccountId === viewerUserId;
 }
 
 /**

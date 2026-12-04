@@ -35,7 +35,14 @@
 // cap it there first. `endpoint`, `result`, and `slot_id` are strictly
 // enumerated (see AppBlockEndpoint / normalizeSlotId / *Result below) so they
 // can never blow up cardinality regardless of client input.
-import client, { type Counter, type Histogram, type Registry } from 'prom-client';
+import client, { type Counter, type Gauge, type Histogram, type Registry } from 'prom-client';
+// The block-scope VOCABULARY, imported only to CLAMP a label. A pure constants module — no
+// server graph — so it costs this metrics module nothing at load time, and it is what keeps
+// `scope` a bounded label rather than a bounded-by-convention one.
+import { isKnownBlockScope } from '~/shared/constants/block-scope.constants';
+// Type-only: the document store's closed error-code set, so the `code` label is typed by it.
+import type { StorageApiCode } from '~/server/services/apps/doc-store-api';
+import type { AppSubmitFailureReason } from '~/shared/constants/app-telemetry.constants';
 
 /**
  * Low-cardinality LOGICAL endpoint names for the block REST surface. Passed by
@@ -113,12 +120,15 @@ export type AppBlockEndpoint =
   // deliberate multi-second hold into the p95 of the SPEND path, and a spend
   // failure disappears into the volume of estimates. They also charge DIFFERENT
   // rate-limit buckets — `poll` its own `:poll:` bucket, `estimate`/`cancel` the
-  // catalog bucket, `submit` none at all (bounded by the per-app velocity cap
-  // instead) — which is the other dimension these series get read for.
+  // catalog bucket, `submit` its own `:submit:` and `:submit-user:` buckets — which is the other
+  // dimension these series get read for.
   | 'workflows_submit'
   | 'workflows_estimate'
   | 'workflows_poll'
   | 'workflows_cancel'
+  // A delegate agent keeping a finished output as a private generation source
+  // (`/api/v1/blocks/generation-sources/persist`).
+  | 'generation_source_persist'
   // The app-generator SUBQUEUE read (`/api/v1/blocks/workflows/query`) — the REST
   // twin of QUERY_APP_WORKFLOWS. Its own label for the same reason the four above
   // are split: it is a paged orchestrator LIST returning up to 50 projections per
@@ -134,44 +144,14 @@ export type AppBlockEndpoint =
   // maps 401/403 to `forbidden`, >=500 to `server_error` and EVERYTHING ELSE >=400
   // to `client_error` — so a 429 is indistinguishable from a 400 on
   // `civitai_app_block_requests_total`, and 400 is exactly the class this route
-  // makes easiest to hit (its `unrecognized_keys` refusals). Compounding it,
-  // `queryAppWorkflows` does not call `recordBlockBridgeRateLimitRefusal`, so the
-  // subqueue throttle has NO dedicated signal on either surface. This label is for
+  // makes easiest to hit (its `unrecognized_keys` refusals). This label is for
   // per-endpoint ATTRIBUTION and latency, which it does give.
   //
-  // 🔴 THE MISSING RECORDER IS NOT A `queryAppWorkflows` PROBLEM, OR A TWO-
-  // PROCEDURE ONE. IT IS THE `catalog` BUCKET'S, AND YOU ARE READING THE FOURTH
-  // ATTEMPT AT THIS SENTENCE — the three before it were each wrong in the same
-  // direction, each written while fixing the one before:
-  //   1. "the one workflow label whose error rate reads as blocks being throttled"
-  //      — false; `statusToRequestResult` collapses 429 into `client_error`.
-  //   2. "`queryAppWorkflows` is the ONE rate-limited procedure in this family"
-  //      missing the recorder — false; `cancelAppWorkflow` is silent too.
-  //   3. "it is TWO procedures, not one" — false, and WIDER than draft 2 while
-  //      reading as a correction: dropping "in this family" made a bare count
-  //      router-wide, on evidence (an enumeration of RECORDERS) that cannot
-  //      establish a claim about the RATE-LIMITED population at all.
-  // 🔴 SO DO NOT REACH FOR A FIFTH NUMBER FROM THE RECORDER SIDE. The population
-  // is owned by `RATE_LIMIT_DECISION_LEDGER` in
-  // `services/__tests__/no-unlimited-block-bridge-proc.test.ts`, which is asserted
-  // as a SET against an AST walk of `blocks.router.ts` — read it there, do not
-  // re-count here.
-  //
-  // MEASURED against that ledger (2026-09-24): of 17 bridge procedures, 14 are
-  // rate-limited and 11 of those charge `catalog`. Exactly FOUR call sites record
-  // a refusal — `pollWorkflow` (`poll`), `cancelWorkflow`, `estimateWorkflow` and
-  // `getMyBuzzBalance` (`catalog`). So **10 of 14 rate-limited procedures are
-  // silent, 8 of the 11 on `catalog`**: both app-subqueue procs, plus
-  // `previewPostFromApp`, `getImagesByIds`, `getMyViewer` and the three buzz
-  // self-reads that reach the limiter through `authorizeBlockBuzzRead`.
-  // `recordBlockBridgeRateLimitRefusal`'s OWN docblock says it is "called from the
-  // refusal branch of each limiter site", which is a third in-tree claim this
-  // count contradicts — 4 of 14, not each.
-  //
-  // WHAT THAT MEANS FOR THE FILED FOLLOW-UP (civitai/civitai#5095): closing it
-  // delivers two of the eight. That is worth doing and does not make the
-  // `catalog` refusal series readable. Do not read this comment, or that issue,
-  // as saying the gap is shut.
+  // The throttle's own signal is `civitai_app_block_rate_limit_refusals_total{surface=
+  // "bridge", bucket="catalog"}` (per app; the log line names the procedure);
+  // `services/__tests__/no-unrecorded-block-rate-limit-refusal.test.ts` fails when a limiter
+  // call site does not record. The rate-limited POPULATION is owned by
+  // `RATE_LIMIT_DECISION_LEDGER` in `no-unlimited-block-bridge-proc.test.ts`.
   | 'workflows_query'
   // The PER-VIEWER app-storage surface (`/api/v1/blocks/app-storage/{get,set,
   // delete,list,quota}`) — the v1 replacement for the postMessage APP_STORAGE_*
@@ -199,6 +179,16 @@ export type AppBlockEndpoint =
   | 'app_storage_delete'
   | 'app_storage_list'
   | 'app_storage_quota'
+  // The DOCUMENT STORE (`/api/v1/blocks/storage/…`, one catch-all route). Three labels by
+  // workload, resolved per request from method + path shape: `info` (declaration + usage),
+  // `read` (list / get / batch get), `write` (document create / put / delete — the only
+  // ones that can run content moderation and charge quota).
+  | 'storage_info'
+  | 'storage_read'
+  | 'storage_write'
+  // The report moderation API (`POST /api/v1/blocks/moderation/reports`,
+  // `doc-store-report-api.ts`): a dedup insert behind a daily budget, its own workload.
+  | 'storage_report'
   // The per-viewer checkpoint override write — the REST twin of the
   // SET_USER_CHECKPOINT bridge message. Its own label rather than being folded
   // into a settings-shaped bucket: it is the only REST route that writes
@@ -218,7 +208,18 @@ export type AppBlockEndpoint =
   // grid rendering blanks for every viewer) would vanish into the volume of
   // catalog searches. Same bucket, different question when it fails.
   | 'gated_images'
+  // REST twin of `GET_WORKFLOW_MEDIA`: stored media refs → viewer-bound media URLs. No orchestrator call.
+  | 'workflow_media'
   | 'generation_resources'
+  // Own label: a static in-memory read must not sit in generation_resources' (replica) p95.
+  | 'generation_samplers'
+  // The resource-intent primitive (`POST /api/v1/blocks/resource-intent`). Its
+  // OWN label rather than folding into 'generation_resources': that route is a
+  // bounded id-keyed rehydrate, this one is up to two sequential vendor round trips (up to three calls)
+  // plus up to two Meili searches, so its latency is dominated by an external service —
+  // merging them would bury the only block route that can be slow for a
+  // vendor-billing reason inside a constant-time read's p95.
+  | 'resource_intent'
   // The read-only chat-tool surface (#398 AC5). It is a model-shaped view of
   // the SAME clamped catalog path 'models' serves, and it shares that
   // endpoint's per-token rate-limit budget deliberately — so it gets its own
@@ -243,7 +244,11 @@ export type AppBlockEndpoint =
   // Merging them would put the checkout path's p95 behind the volume of a
   // read every app makes on mount.
   | 'goods_purchase'
-  | 'entitlements';
+  | 'entitlements'
+  // App Store sub-listings (store items): the two writes and the author's own read.
+  | 'sub_listings_upsert'
+  | 'sub_listings_withdraw'
+  | 'sub_listings_mine';
 // NOTE ON THE BUZZ SELF-READS — one of the four is back, three are not.
 //
 // 'buzz' IS in the union above, because `src/pages/api/v1/blocks/buzz.ts` exists
@@ -262,7 +267,20 @@ export type AppBlockEndpoint =
 // tRPC metrics). The former 'buzz_transactions' / 'buzz_daily_compensation' /
 // 'buzz_accounts' entries were dropped with those endpoints and stay dropped.
 
-export type AppBlockRequestResult = 'success' | 'client_error' | 'server_error' | 'forbidden';
+/**
+ * `not_found` is a READ MISS, not an error: a document-store GET for a key that does not exist
+ * yet. An app's first read of a key it has never written is a 404 by contract, so counting it as
+ * `client_error` inflated every storage-using app's error ratio with its own normal first run.
+ * It is its own value rather than folded into `success` so the miss rate stays readable. Only a
+ * response the handler explicitly marked (`markBlockRequestReadMiss`) gets it; every other 404
+ * (an unknown route, an undeclared collection) is still `client_error`.
+ */
+export type AppBlockRequestResult =
+  | 'success'
+  | 'client_error'
+  | 'server_error'
+  | 'forbidden'
+  | 'not_found';
 
 export type AppBlockRenderResult = 'ok' | 'error';
 
@@ -401,6 +419,23 @@ export const APP_SPEND_CAP_REJECTION_REASONS = ['daily', 'velocity', 'unavailabl
 export type AppSpendCapRejectionReason = (typeof APP_SPEND_CAP_REJECTION_REASONS)[number];
 
 /**
+ * The `reason` label of `civitai_app_block_succeeded_without_media_total` — see
+ * the counter. `absent` is the defect signal to alert on.
+ */
+export const APP_BLOCK_SUCCEEDED_WITHOUT_MEDIA_REASONS = ['absent', 'unavailable'] as const;
+
+export type AppBlockSucceededWithoutMediaReason =
+  (typeof APP_BLOCK_SUCCEEDED_WITHOUT_MEDIA_REASONS)[number];
+
+/**
+ * The viewer-confirmed quote kinds — `kind:'training'` and the confirmed pass-through
+ * step. The ONLY label of `civitai_app_block_confirmed_quote_overcharge_total`.
+ */
+export const APP_BLOCK_CONFIRMED_QUOTE_KINDS = ['training', 'step'] as const;
+
+export type AppBlockConfirmedQuoteKind = (typeof APP_BLOCK_CONFIRMED_QUOTE_KINDS)[number];
+
+/**
  * The NON-`ok` verdicts of `withBlockScope`'s approved-status gate. Kept as a code-owned
  * union (not a free string) so the `reason` label stays a bounded 4-series set.
  *
@@ -459,18 +494,20 @@ export function revocationNamespaceLabel(blockInstanceId: unknown): AppBlockRevo
 }
 
 /**
- * The two post-from-app doors whose shared preamble can refuse an unhydratable
- * token subject: `blocks.createPostFromApp` (the write) and
- * `blocks.previewPostFromApp` (the read-only dry run).
+ * The post-from-app doors whose shared preamble can refuse an unhydratable
+ * token subject: `blocks.createPostFromApp` (the write),
+ * `blocks.previewPostFromApp` (the read-only dry run), and `upload` — the
+ * persist of an app's `bytes` upload, `blocks.persistAppUploadImage`.
  *
- * 🔴 THE SPLIT IS LOAD-BEARING AND NOT COSMETIC. Both procs run the identical
- * preamble, so a combined number would leave an operator unable to say whether a
- * spike cost anyone a real post. A refused `create` is a post the viewer intended
- * to make and did not get; a refused `preview` cost them a dialog. Those warrant
+ * 🔴 THE SPLIT IS LOAD-BEARING AND NOT COSMETIC. Every one of these runs the
+ * identical preamble, so a combined number would leave an operator unable to say
+ * whether a spike cost anyone a real post. A refused `create` is a post the viewer
+ * intended to make and did not get; a refused `preview` cost them a dialog; a
+ * refused `upload` cost them an image the app made, before any post. Those warrant
  * different urgency, and the label is the only thing that can tell them apart —
  * there is no per-request log to fall back on for this deployment.
  */
-export const APP_BLOCK_POST_SURFACES = ['preview', 'create'] as const;
+export const APP_BLOCK_POST_SURFACES = ['preview', 'create', 'upload'] as const;
 export type AppBlockPostSurface = (typeof APP_BLOCK_POST_SURFACES)[number];
 
 export const APP_BLOCK_REST_APPROVAL_VERDICT_REASONS = [
@@ -480,9 +517,7 @@ export const APP_BLOCK_REST_APPROVAL_VERDICT_REASONS = [
   /**
    * The dev-tunnel re-check could not be completed (clawgate #571). Refuses like
    * `not_approved`, counted separately so a cache incident is not indistinguishable from
-   * the stale-dev-token population that verdict exists to create — which matters more
-   * here than it would elsewhere, because application-container logs are not collected on
-   * this deployment, so this label is the whole signal for that leg.
+   * the stale-dev-token population that verdict exists to create.
    *
    * ⚠️ THIS LIST IS A THIRD EDIT SITE, NOT DERIVED. It is a hand-maintained union
    * alongside `AppBlockApprovalVerdict` and the two callers' mappings; a new verdict needs
@@ -627,6 +662,31 @@ export function statusToRequestResult(status: number): AppBlockRequestResult {
   return 'success';
 }
 
+/**
+ * Responses a handler marked as an expected READ MISS. A WeakSet keyed on the response object, so
+ * the mark lives exactly as long as the request and needs no header or field on the wire.
+ */
+const READ_MISS_RESPONSES = new WeakSet<object>();
+
+/** Mark a response as a read miss (a 404 for a key that does not exist yet). Total. */
+export function markBlockRequestReadMiss(res: object): void {
+  try {
+    READ_MISS_RESPONSES.add(res);
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/**
+ * The `result` label for a finished block REST response. A 404 the handler marked as a read miss
+ * is `not_found`; everything else follows `statusToRequestResult`. A marked response that ended
+ * with any other status (a later write failed, say) keeps its status's label.
+ */
+export function blockRequestResult(res: { statusCode: number }): AppBlockRequestResult {
+  if (res.statusCode === 404 && READ_MISS_RESPONSES.has(res)) return 'not_found';
+  return statusToRequestResult(res.statusCode);
+}
+
 function getOrCreateCounter(
   reg: Registry,
   name: string,
@@ -636,6 +696,17 @@ function getOrCreateCounter(
   const existing = reg.getSingleMetric(name) as Counter<string> | undefined;
   if (existing) return existing;
   return new client.Counter({ name, help, labelNames, registers: [reg] });
+}
+
+function getOrCreateGauge(
+  reg: Registry,
+  name: string,
+  help: string,
+  labelNames: string[]
+): Gauge<string> {
+  const existing = reg.getSingleMetric(name) as Gauge<string> | undefined;
+  if (existing) return existing;
+  return new client.Gauge({ name, help, labelNames, registers: [reg] });
 }
 
 function getOrCreateHistogram(
@@ -664,15 +735,41 @@ type Bundle = {
   requestDurationSeconds: Histogram<string>;
   rendersTotal: Counter<string>;
   bridgeMessagesTotal: Counter<string>;
+  customEventsTotal: Counter<string>;
   customComfyActualBuzz: Histogram<string>;
   customComfyWallclockSeconds: Histogram<string>;
   capLimitsDegradedTotal: Counter<string>;
   spendCapRejectionsTotal: Counter<string>;
+  confirmedQuoteOverchargeTotal: Counter<string>;
+  confirmedStepSubmitTotal: Counter<string>;
+  succeededWithoutMediaTotal: Counter<string>;
+  mediaVerdictTotal: Counter<string>;
+  mediaServingDegradedTotal: Counter<string>;
+  mediaInputRefusedTotal: Counter<string>;
+  unlockChargedNotReleasedTotal: Counter<string>;
+  unlockOutcomeUnknownTotal: Counter<string>;
+  outputTruncatedTotal: Counter<string>;
   restApprovalVerdictsTotal: Counter<string>;
   revocationRefusalsTotal: Counter<string>;
-  bridgeRateLimitRefusalsTotal: Counter<string>;
+  consentRevocationRefusalsTotal: Counter<string>;
+  consentMarkerUnavailableTotal: Counter<string>;
+  storageManifestUnparseableTotal: Counter<string>;
+  reviewStorageCleanupTotal: Counter<string>;
+  reviewStorageSweepTotal: Counter<string>;
+  docStoreErrorsTotal: Counter<string>;
+  docStoreEnabled: Gauge<string>;
+  storageHookCallsTotal: Counter<string>;
+  storageHookCallDurationSeconds: Histogram<string>;
+  storageReadHookCallsTotal: Counter<string>;
+  storageReadHookDocsTotal: Counter<string>;
+  storageReadHookCallDurationSeconds: Histogram<string>;
+  storageReadHookRunnerConfigured: Gauge<string>;
   postSubjectRefusalsTotal: Counter<string>;
+  rateLimitRefusalsTotal: Counter<string>;
+  docStoreUnchangedWritesTotal: Counter<string>;
+  appStorageRequestsTotal: Counter<string>;
   stepPriceCheckTotal: Counter<string>;
+  submitFailuresTotal: Counter<string>;
   launchTotalSeconds: Histogram<string>;
   launchPhaseSeconds: Histogram<string>;
   launchInitPostsTotal: Histogram<string>;
@@ -694,7 +791,8 @@ type Bundle = {
 //          real it shows up as mass piling immediately above 0.4 — and a generic
 //          0.25→0.5→1 ladder would hide it completely.
 //   10   — BLOCK_READY_TIMEOUT_MS: the ceiling on ONE attempt's wait for
-//          BLOCK_READY once init has started.
+//          BLOCK_READY once init has started — on every surface except the
+//          author's dev tunnel, which waits DEV_TUNNEL_READY_TIMEOUT_MS (30s).
 //   15   — TOKEN_WAIT_TIMEOUT_MS: the ceiling on ONE attempt's wait for a token.
 //
 // 🔴 A `launch_total` ABOVE 15s IS REACHABLE AND LEGITIMATE — do not read the
@@ -710,7 +808,8 @@ type Bundle = {
 // auto-retry-recovered launch lands in `+Inf` with no resolution between "16s"
 // and "57s", so the histogram can say THAT a launch was slow-recovered but not
 // how slow. Deliberate: extra edges up there would cost series on every app for
-// a population that is rare by construction (it takes two failed attempts), and
+// a population that is rare by construction (it takes two failed attempts — or,
+// on the dev tunnel only, one slow attempt against its 30s window), and
 // `_sum`/`_count` still give a usable mean for it. Revisit only if that bucket
 // turns out to carry real volume.
 const APP_BLOCK_LAUNCH_BUCKETS = [0.1, 0.25, 0.4, 0.6, 0.8, 1.2, 1.8, 2.5, 4, 6, 8, 10, 15];
@@ -808,7 +907,7 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   const requestsTotal = getOrCreateCounter(
     reg,
     'civitai_app_block_requests_total',
-    'App Block REST requests by app, logical endpoint, and outcome (success|client_error|server_error|forbidden)',
+    'App Block REST requests by app, logical endpoint, and outcome (success|client_error|server_error|forbidden|not_found). not_found is a document-store read of a key that does not exist yet (a normal first read), NOT an error: exclude it from error ratios. Other 404s stay client_error',
     ['app_block_id', 'endpoint', 'result']
   );
 
@@ -852,15 +951,17 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   // it (the bare-count trap the `step_price_check` counter's `quoted`/`absent` pair
   // above exists to avoid). Alert on a RATIO.
   //
-  // 🔴 `no_handler` IS NOT UNIFORMLY A BUG — read it WITH `host`. A page-only
-  // message arriving at the model slot (`GET_VIEWER`, `GET_IMAGES_BY_IDS`,
-  // `OPEN_IMAGE_UPLOAD`, …) is an EXPECTED refusal that the parity inventory
-  // declares N/A for `IframeHost`; the same type unhandled on `PageBlockHost` is a
-  // real missing bridge. The `host` label values are the parity inventory's own
-  // file names precisely so the series joins to `INVENTORY[type][host]` with no
-  // mapping table in between.
+  // 🔴 AN UNHANDLED MESSAGE IS SPLIT BY THE PARITY INVENTORY, NOT LEFT TO THE
+  // READER. Where `INVENTORY[type][host]` is an N/A rationale — a page-only message
+  // arriving at the model slot (`GET_VIEWER`, `GET_IMAGES_BY_IDS`, …), or
+  // `RESIZE_IFRAME` on the full-viewport page host — the dispatcher reports
+  // `not_applicable`. `no_handler` is left for a type declared `'required'` on that
+  // host (a real missing bridge) or one the inventory does not declare. Split
+  // because a by-design drop counted as `no_handler` is indistinguishable from a
+  // missing handler and buries it. The `host` label values are still the parity
+  // inventory's own file names, so either series joins to `INVENTORY[type][host]`.
   //
-  // Cardinality: (A+1) x (47+1) x 2 x 6 ~= 29,376 at A=50 approved apps, where
+  // Cardinality: (A+1) x (49+1) x 2 x 7 = 35,700 at A=50 approved apps, where
   // `boundAppBlockIdLabel` adds exactly one extra value, 'other' (it returns the
   // id or 'other', nothing else — do not copy the '+2' the launch histograms use,
   // which is wrong for the same reason). That is the largest App
@@ -877,22 +978,18 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   const bridgeMessagesTotal = getOrCreateCounter(
     reg,
     'civitai_app_block_bridge_messages_total',
-    "App Block host<-block postMessage bridge dispatch outcomes by app, message type, host, and outcome. handled = at least one registered handler was invoked (THE DENOMINATOR — read every other value as a ratio against it, never as a bare count); no_handler = this host registers no handler for the type, so a REQUEST-style message would hang to its SDK timeout (30s default / 120s workflow / 600s human-in-the-loop) — READ IT WITH `host`, because a page-only message refused by IframeHost is the DECLARED design (see hostHandlerParity INVENTORY) while the same type unhandled on PageBlockHost is a missing bridge; rate_limited = the 30 msg/sec inbound budget was exhausted; deduped = the same requestId arrived twice inside the 5s dedup window; no_token = a handler ran and refused because the block credential was falsy; validator_rejected = the BLOCK refused OUR reply at its own trust boundary and dropped it, so its request hangs to the SDK timeout — self-REPORTED by the block over BLOCK_MESSAGE_REJECTED, because this host cannot observe it (the SDK validator runs in the iframe after we have already replied, so we counted the same exchange `handled`), its `type` is the block->host REQUEST left hanging rather than the rejected *_RESULT reply — EXCEPT type='other', which is OVERLOADED on this outcome and reachable four ways: the SDK rejected a host PUSH (nothing hangs); the SDK could not attribute the reply to one of its pending requests; the block named a type this host's inventory does not declare, or named nothing; or the SDK clamped an undeclared requestType while a request genuinely DOES hang. So 'other' is the one value here you cannot read in EITHER direction — neither as 'a request is hanging' nor as 'nothing is hanging', and it is NOT undercounted — the SDK carries no emit budget, so magnitude on this outcome is unbounded exactly as it is for no_handler and deduped. READ A ZERO PER-APP, NEVER FLEET-WIDE: the emitter ships inside each block's own bundle, so for a given app_block_id a zero means 'no rejections' OR 'this app has not shipped a carrying @civitai/blocks-react', and the series cannot tell you which. Other apps reporting does NOT settle it — the counter goes non-zero the moment the first rebuilt app hits a rejection, so a non-zero total is not evidence any OTHER app's zero is health. `type` is clamped to the code-owned protocol inventory (unknown -> 'other') and `app_block_id` to the approved-app set (unknown -> 'other'); this beacon is public and browser-reachable, so neither is ever taken raw from the body. NOT comparable to civitai_app_block_renders_total, which fires once per MOUNT and is structurally blind to everything after BLOCK_READY",
+    "App Block host<-block postMessage bridge dispatch outcomes by app, message type, host, and outcome. handled = at least one registered handler was invoked (THE DENOMINATOR — read every other value as a ratio against it, never as a bare count); no_handler = this host registers no handler for a type the hostHandlerParity INVENTORY declares 'required' on this host, or a type the INVENTORY does not declare — the missing-bridge signal (a REQUEST-style one is NACKed where the protocol defines an error reply, within a per-second NACK budget; otherwise it hangs to its SDK timeout); not_applicable = this host registers no handler and the INVENTORY declares the type N/A for this host (e.g. a page-only message on IframeHost, RESIZE_IFRAME on the full-viewport PageBlockHost) — the declared design, answered on the wire exactly as no_handler is, and counted separately so it cannot bury a real no_handler; rate_limited = the 30 msg/sec inbound budget was exhausted; deduped = the same requestId arrived twice inside the 5s dedup window; no_token = a handler ran and refused because the block credential was falsy; validator_rejected = the BLOCK refused OUR reply at its own trust boundary and dropped it, so its request hangs to the SDK timeout — self-REPORTED by the block over BLOCK_MESSAGE_REJECTED, because this host cannot observe it (the SDK validator runs in the iframe after we have already replied, so we counted the same exchange `handled`), its `type` is the block->host REQUEST left hanging rather than the rejected *_RESULT reply — EXCEPT type='other', which is OVERLOADED on this outcome and reachable four ways: the SDK rejected a host PUSH (nothing hangs); the SDK could not attribute the reply to one of its pending requests; the block named a type this host's inventory does not declare, or named nothing; or the SDK clamped an undeclared requestType while a request genuinely DOES hang. So 'other' is the one value here you cannot read in EITHER direction — neither as 'a request is hanging' nor as 'nothing is hanging', and it is NOT undercounted — the SDK carries no emit budget, so magnitude on this outcome is unbounded exactly as it is for no_handler and deduped. READ A ZERO PER-APP, NEVER FLEET-WIDE: the emitter ships inside each block's own bundle, so for a given app_block_id a zero means 'no rejections' OR 'this app has not shipped a carrying @civitai/blocks-react', and the series cannot tell you which. Other apps reporting does NOT settle it — the counter goes non-zero the moment the first rebuilt app hits a rejection, so a non-zero total is not evidence any OTHER app's zero is health. `type` is clamped to the code-owned protocol inventory (unknown -> 'other') and `app_block_id` to the approved-app set (unknown -> 'other'); this beacon is public and browser-reachable, so neither is ever taken raw from the body. NOT comparable to civitai_app_block_renders_total, which fires once per MOUNT and is structurally blind to everything after BLOCK_READY",
     ['app_block_id', 'type', 'host', 'outcome']
   );
 
   // ── customComfy per-engine runtime/cost (App Blocks `customComfy` bridge) ────
-  // Instrument-ahead-of-demand for the pre-GA question "is flux2-klein's real p99
-  // approaching its 150-Buzz / 150s ceiling?". EMPTY until real customComfy volume
+  // Instrument-ahead-of-demand for the pre-GA question "is any engine's real p99
+  // approaching its ceiling?". EMPTY until real customComfy volume
   // accrues (DARK app code, mod-gated), by design.
   //
   // Cardinality: one `engine` label per recipe's engine(s) + one `recipe` label per
   // registered recipe — both small server-side enums drawn from the code-owned recipe
-  // registry (never client input). Today that spans e.g. seamless-pano-360's engines
-  // {zimage-turbo, flux2-klein, qwen-image} plus starter-comfy-txt2img's {default}, so
-  // the series count grows by a handful with each new recipe/engine — always trivially
-  // bounded regardless of the wire (labels are free-form + fail-soft, but the values
-  // are enum-resolved from the registry, so they can't blow up).
+  // registry (never client input), so the series count is bounded by recipes × engines.
   //
   // 🔴 NOT ONLY THE customComfy BRIDGE ANY MORE, AND NOT ONLY REGISTRY-DERIVED
   // LABELS. Every arm that reserves a post-paid CEILING settles through the same
@@ -976,6 +1073,122 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
     ['reason']
   );
 
+  // ── Viewer-confirmed quote OVERCHARGES ───────────────────────────────────────
+  // One increment per DEFINITE submit of a viewer-confirmed quote (a training run or a
+  // confirmed pass-through step) that the orchestrator billed ABOVE the price the
+  // viewer confirmed. The re-quote and the real submit are separate orchestrator
+  // calls, so this cannot be prevented at submit — the charge has already happened —
+  // and the post-paid settle refund clamps at 0, so no cap counter shows it either.
+  // This series and the `block-confirmed-quote-overcharge` log line (which carries
+  // the app, step type, workflow and both amounts) are the only places it is visible.
+  //
+  // Expected to be ZERO. Any non-zero value means a viewer was charged more than they
+  // agreed to. Alert on the VALUE (e.g. `max_over_time(...[24h]) > 0`), not on
+  // `increase()`/`rate()`: the labelled child is created lazily at its first
+  // increment, so the series is born at 1 and a single event shows no 0->1 delta.
+  //
+  // 🔴 `kind` IS THE ONLY LABEL. The pass-through `$type` is caller-supplied (an open
+  // set by construction on that arm), and app/user ids would grow with traffic; all of
+  // those ride the log line instead. Two series, total, forever.
+  const confirmedQuoteOverchargeTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_confirmed_quote_overcharge_total',
+    'App Block submits of a viewer-CONFIRMED quote (kind=training: a training run; kind=step: a confirmed pass-through step) that the orchestrator billed ABOVE the price the viewer confirmed in host chrome. Expected zero; any increase is a viewer charged more than they agreed to. Detected after the charge (cannot be prevented at submit). Details (app, step type, workflow, both amounts) are on the block-confirmed-quote-overcharge log line.',
+    ['kind']
+  );
+
+  const confirmedStepSubmitTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_confirmed_step_submit_total',
+    'Confirmed pass-through step submits that reached the orchestrator, per app (app_block_id, `dev` for dev tokens) and by how the viewer consented: consent=click (the per-job confirm) or consent=standing (their per-app opt-in, within their daily limit).',
+    ['app_block_id', 'consent']
+  );
+
+  // ── SUCCEEDED generations that DELIVERED NOTHING ─────────────────────────────
+  // One increment per App Blocks workflow whose terminal poll first observed
+  // `succeeded` while at least one bridge-submitted MEDIA step succeeded with no
+  // media of its own (`classifySucceededWithoutMedia`), whatever its sibling
+  // steps delivered. The viewer paid for media the app never got — the #8132
+  // shape (a `comfy` step's blobs read off the wrong key).
+  //
+  // ONCE PER WORKFLOW, not per poll: the poll runs its terminal branch on EVERY
+  // poll after completion, so it increments only when the transition-only
+  // `updateBlockWorkflowStatus` reported the row actually changed (1). A workflow
+  // with no `block_workflows` row (dev tokens, a lost submit write) is never
+  // counted; neither is one whose row some other writer already moved to
+  // `succeeded` first, nor one never polled to terminal through `pollWorkflow`
+  // (the tab closed, or the app reconciles through `queryAppWorkflows` /
+  // `useAppWorkflows`, which never write the row) — so this is a LOWER bound.
+  //
+  // 🔴 ALERT ON reason="absent", NOT ON THE TOTAL. `absent` = the location the
+  // step's own extractor reads held no blobs at all: the #8132 defect shape, a
+  // bridge bug. `unavailable` = blobs were there but every one was pending,
+  // withheld or blocked by the orchestrator: the viewer still saw nothing, but it
+  // is not a bridge bug and will not be zero. Like the overcharge counter, the
+  // labelled child is born at its first increment, so alert on the value or an
+  // increase over a long window, not on a short `rate()`.
+  //
+  // 🔴 BOTH LABELS ARE BOUNDED: `step_type` is a native or registered
+  // orchestrator `$type` (code-owned), `passthrough` for any app-chosen
+  // pass-through `$type`, or `mixed`; `reason` is the closed pair above. No
+  // app/user/workflow id.
+  const succeededWithoutMediaTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_succeeded_without_media_total',
+    'App Blocks workflows that SUCCEEDED (and so were charged) with at least one bridge-submitted MEDIA step that succeeded but produced no media of its own, whatever its sibling steps delivered (text from a text step does not cancel it). Media steps: native image/video $types, registered steps whose moderation posture produces media, and pass-through steps that returned nothing at all. Text-posture, training, suppressOutput and non-bridge steps are never media steps, so a text-only workflow is never counted. ALERT ON reason="absent": the location the step\'s extractor reads held no blobs at all (the #8132 defect shape, a bridge bug). reason="unavailable": blobs were there but all pending, withheld or blocked by the orchestrator (not a bridge bug; expected non-zero). With several empty steps, absent wins. step_type = the empty media step\'s orchestrator $type when native or registered, `passthrough` for a pass-through $type, `mixed` when several. Counted once per workflow, when the terminal poll first records `succeeded` in block_workflows. A LOWER bound: not counted when the workflow has no block_workflows row, when another writer recorded `succeeded` first, or when it was never polled to terminal through pollWorkflow (tab closed, or the app reconciles through queryAppWorkflows/useAppWorkflows).',
+    ['step_type', 'reason']
+  );
+
+  const mediaVerdictTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_media_verdict_total',
+    'App Block workflow media decisions, one per item judged for a viewer: at the media route (each fetch) and in GET_WORKFLOW_MEDIA (each ref). verdict = served | pending | hidden. reason = the hidden reason (blocked, above_level, unknown_rating, unrated, owner_only, private, paused, unrecognised_url, invalid), or none. Its own denominator: the share hidden is hidden / sum over verdicts.',
+    ['surface', 'verdict', 'reason']
+  );
+
+  // Expected flat zero for eval_failed: a nonzero rate is a pod restricting every App Block media
+  // output because it has no flag answer (an evaluation error, or no Flipt client). Closed labels,
+  // published at 0 by seedAppBlockMediaMetrics.
+  const mediaServingDegradedTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_media_serving_degraded_total',
+    'App Block host media serve decisions made without a full answer, one per decision. reason = eval_failed (no flag evaluation: an error, or a Flipt client that never started; every media output is restricted and unlocks are refused) | no_session (the viewer session did not resolve; judged as signed out). eval_failed is expected to be zero. Every reason is published at 0 on each scrape, so a missing series means the code is not deployed. A count recorded before the first scrape of its pod is still born above 0, so read the birth-aware window clamp_min((m - m offset W) or m, 0), summed across pods',
+    ['reason']
+  );
+
+  // The workflow-input guard's refusals (block-media-input-guard.ts), beside its log line.
+  const mediaInputRefusedTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_media_input_refused_total',
+    'App Blocks workflow bodies refused because they carried a host media url or ref as an input, by phase (estimate | submit). One per refused body. Every phase is published at 0 on each scrape, so a missing series means the code is not deployed. A count recorded before the first scrape of its pod is still born above 0, so read the birth-aware window clamp_min((m - m offset W) or m, 0), summed across pods',
+    ['phase']
+  );
+
+  // Beside the `app-block-unlock-charged-not-released` WARN: an unlock that charged and did not
+  // release the output. Expected flat zero; published at 0 by seedAppBlockMediaMetrics.
+  const unlockChargedNotReleasedTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_unlock_charged_not_released_total',
+    'App Block output unlocks that charged and did not release the output, one per unlock, by read_back (ok = the read-back after the lift succeeded and the output was not released | failed = the read-back itself failed, so release is unknown). Expected to be zero. Every label is published at 0 on each scrape, so a missing series means the code is not deployed. A count recorded before the first scrape of its pod is still born above 0, so read the birth-aware window clamp_min((m - m offset W) or m, 0), summed across pods',
+    ['read_back']
+  );
+
+  // Beside the `app-block-unlock-outcome-unknown` WARN: an unlock whose orchestrator write got no
+  // answer or a 5xx, so whether it charged is unknown. Unlabeled, so it is exported at 0 once registered.
+  const unlockOutcomeUnknownTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_unlock_outcome_unknown_total',
+    'App Block output unlocks whose orchestrator write got no response or a 5xx, so whether the viewer was charged is unknown; one per unlock. Each has an app-block-unlock-outcome-unknown WARN naming the user, workflow and price. Exported at 0 from registration, so a missing series means the code is not deployed.',
+    []
+  );
+
+  const outputTruncatedTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_output_truncated_total',
+    'Pass-through step output subtrees nested past the output walk cap, dropped (nulled) instead of forwarded to the block. Counted per subtree in a step output that reaches the block; a suppressOutput step, read only for its training epochs, is not counted. step_type = `passthrough` (the $type is app-supplied, an open set). Non-zero means a block received a step output with a part removed.',
+    ['step_type']
+  );
+
   // ── REST approved-status GATE verdicts ───────────────────────────────────────
   // Emitted by `withBlockScope`'s approved-status gate — one increment per REST
   // request whose verdict was NOT `ok`, by reason. `ok` and `dev_exempt` are not
@@ -1055,31 +1268,218 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
     ['surface', 'namespace']
   );
 
-  // 🔴 THE ONLY SERIES ON THIS PLATFORM THAT COUNTS A BRIDGE RATE-LIMIT REFUSAL, and it
-  // exists because every ceiling on the tRPC bridge was previously UNGRADEABLE. The one
-  // App Blocks request counter, `civitai_app_block_requests_total` above, is incremented
-  // solely by the REST `withBlockScope` wrapper — it never counts a bridge call — so
-  // before this there was no way to answer "has any of these limits ever fired?" for any
-  // bucket, old or new. Three separate comments in `block-catalog-rate-limit.ts` name a
-  // closing condition that depends on this series existing.
+  // ── PER-SCOPE CONSENT-REVOCATION REFUSALS ────────────────────────────────────
+  // 🔴 A SEPARATE SERIES FROM THE ONE ABOVE, BECAUSE IT FAILS IN THE OPPOSITE DIRECTION
+  // AND THAT CHANGES WHAT A NUMBER MEANS. `BlockRevocation.isRevoked` fails OPEN, so its
+  // counter can never see a refusal a Redis incident suppressed; `ConsentRevocation`
+  // (`blocks/consent-revocation.service.ts`) fails CLOSED, so THIS counter spikes during
+  // a Redis incident with refusals that are infra rather than consent. Folding them onto
+  // one series would make both readings ambiguous.
   //
-  // REFUSALS ONLY, NOT A DENOMINATOR, and that asymmetry is deliberate. The question a
-  // ceiling has to answer is "is it biting?", and the blast radius on this surface is
-  // asymmetric: too tight throttles a paid generation and presents as a broken block.
-  // A refusal count answers that directly and costs one in-heap increment on a path that
-  // should be empty; a total-calls counter would add an increment to EVERY bridge call
-  // including the poll loop, for a number nothing currently acts on. Add the denominator
-  // when someone needs a RATE rather than an alarm.
-  //
-  // Cardinality: procedure (≤ ~20 bridge procs) × bucket (5 buckets) ≈ 100 worst case,
-  // and in practice far less — each procedure charges exactly one bucket. Both labels are
-  // SERVER-CHOSEN constants from the call site, never request input, so a hostile block
-  // cannot inflate the label set.
-  const bridgeRateLimitRefusalsTotal = getOrCreateCounter(
+  // 🔴 NO `app_block_id` AND NO `user_id`, for the standard reason on this file: the
+  // marker is keyed on exactly that pair, so either label would be an unbounded vector
+  // retained in the Node heap forever across ~130 pods. `scope` IS a label — it is a
+  // member of the code-owned block-scope vocabulary (~20 strings, and only the
+  // consent-GATED subset can ever appear here), server-chosen from `opts.requiredScope`
+  // rather than from request input, so a hostile block cannot inflate it. It is the label
+  // worth having: "which permission are people actually withdrawing" is the product
+  // question this whole feature exists to answer.
+  const consentRevocationRefusalsTotal = getOrCreateCounter(
     reg,
-    'civitai_app_block_bridge_rate_limit_refusals_total',
-    'App Block tRPC bridge rate-limit refusals by procedure and bucket',
-    ['procedure', 'bucket']
+    'civitai_app_block_consent_revocation_refusals_total',
+    'Block-token scopes withdrawn from an in-flight token because the viewer REVOKED them for that app (per-(user, app) Redis marker, blocks/consent-revocation.service.ts). ONE increment per scope removed from THAT request\'s token, on either surface — NOT one per refusal: on rest a request whose own requiredScope was revoked is refused 403 with body code "consent_revoked" AND may contribute further increments for other revoked scopes it carried, and a request that is SERVED still increments for every scope stripped from it (that is the collections:read:private case the strip exists for). bridge = authorizeBlockBridgeToken stripped them from the claims it returned, so the proc refuses with its own "block lacks <scope> scope". `scope` comes from the token\'s own mint-signed claims and is clamped to the known vocabulary (unknown -> "other"). 🔴 READ THIS AGAINST REDIS HEALTH BEFORE TREATING IT AS PRODUCT SIGNAL, AND NOTE THE TWO SURFACES BEHAVE OPPOSITELY DURING A CACHE INCIDENT: rest SPLITS — a route whose own requiredScope is revokable is refused 503 with nothing attributed, while a route whose requiredScope is consent-EXEMPT is SERVED with every revokable scope in the token treated as revoked and therefore stripped, so rest both spikes AND loses refusals at once; bridge refuses the whole request with a retryable 503 before any scope is attributed, so it goes FLAT while every bridge call fails — see civitai_app_block_consent_marker_unavailable_total for that half. Sibling: civitai_app_block_revocation_refusals_total fails OPEN and therefore undercounts during the same incident. A flat zero on rest means no viewer has revoked a scope an in-flight token still carried, which on a pre-GA moderator-gated feature is the expected steady state',
+    ['surface', 'scope']
+  );
+
+  // ── CONSENT-MARKER UNAVAILABILITY ────────────────────────────────────────────
+  // 🔴 THE FAIL-CLOSED ARM NEEDS ITS OWN SERIES, BECAUSE THE TWO SEAMS MAKE IT INVISIBLE IN
+  // OPPOSITE WAYS. On rest an unreadable marker 503s before any scope is attributed — but ONLY
+  // on a route whose own `requiredScope` is revokable; an exempt-scope route is served with the
+  // gated scopes stripped, so it increments the per-scope counter and never reaches this one.
+  // On the bridge it 503s at the seam before `recordConsentStrip` runs. So during a cache incident the
+  // per-scope counter goes FLAT on bridge and loses the rest refusals too — while that counter's
+  // help text tells the operator to expect a spike. Without this series, "the marker is
+  // unreadable and every gated request is being refused" and "nothing is happening" are the same
+  // observation, which is the exact failure the revocation counters were added to end.
+  //
+  // ONE label, `surface`, over a 2-value code-owned union. No app/user/scope: this fires per
+  // REQUEST during an incident, at full rate, and an unbounded label retained in the Node heap
+  // across ~130 pods is the cost this file refuses everywhere else.
+  const consentMarkerUnavailableTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_consent_marker_unavailable_total',
+    'Block-token requests REFUSED because the per-scope consent marker could not be read (Redis error, or a marker whose value did not parse) — the FAIL-CLOSED arm of blocks/consent-revocation.service.ts. Both surfaces answer 503 with a retryable message rather than a consent-shaped 403, so this is infra, never product signal: a non-zero value means the cache is unhealthy and gated App Blocks traffic is being refused, NOT that viewers are withdrawing permissions. Read it as the denominator that explains a FLAT civitai_app_block_consent_revocation_refusals_total during an incident — on bridge the refusal happens at the seam before any scope is attributed, so that counter cannot see it at all. A flat zero here is the expected steady state',
+    ['surface']
+  );
+
+  // The document store could not parse an APPROVED (or pending, for a review token) manifest's
+  // `storage` declaration even with every phased feature switched on, so it answered 503 rather
+  // than declaring nothing. No label: the app is in the log line (written once per app per
+  // process), and a flat zero is the steady state.
+  const storageManifestUnparseableTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_storage_manifest_unparseable_total',
+    'Document-store requests answered 503 service_unavailable because the app manifest storage declaration did not parse (apps/doc-store-access.ts). Non-zero means a reviewed manifest no longer matches the parser; the app id is in the log. A flat zero is the expected steady state',
+    []
+  );
+
+  // One increment per inline review-storage teardown (publish-request.service.ts
+  // `teardownReviewStorageForRequest`, on approve/reject/withdraw), by outcome. A `failed` one is
+  // finished by the sweep, counted below.
+  const reviewStorageCleanupTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_review_storage_cleanup_total',
+    'Inline deletions of a decided publish request review namespaces, by outcome: purged (data deleted), nothing (no review data), disabled (no usable store connection), failed (left to the sweep; logged)',
+    ['outcome']
+  );
+
+  // One increment per request the review-storage sweep (jobs/sweep-review-storage.ts) tried to
+  // purge. A steady `failed` means review data is outliving its request.
+  const reviewStorageSweepTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_review_storage_sweep_total',
+    'Publish requests whose leftover review namespaces the sweep purged, by outcome: purged, failed (retried next run)',
+    ['outcome']
+  );
+
+  // One increment per error envelope the document-store route sends (apps/doc-store-api.ts),
+  // whichever layer refused: the route itself, the store, or the token middleware's refusal
+  // written in the storage envelope. `code` is the envelope's code, from the closed
+  // `StorageApiCode` set, and `endpoint` is one of the storage labels. No app label: the
+  // per-app split is `civitai_app_block_requests_total`, and this one multiplies by ~25 codes.
+  const docStoreErrorsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_doc_store_errors_total',
+    'Document-store error responses by logical endpoint (storage_info|storage_read|storage_write|storage_report) and the envelope code (the StorageApiCode set in apps/doc-store-api.ts). The server-fault (5xx) codes are published at 0 from the first scrape; a 4xx code appears at its first occurrence, so read those with max_over_time or a > 0 test rather than increase()',
+    ['endpoint', 'code']
+  );
+
+  // 1 once this process has confirmed the store's connection is usable (configured, and its role
+  // is bound by row-level security); 0 otherwise. Labelless, so it reads 0 from the moment the
+  // registry is built, and /api/metrics evaluates it on every scrape (apps/doc-store.instance.ts
+  // `refreshDocStoreEnabled`), so it has a value with no storage traffic at all.
+  const docStoreEnabled = getOrCreateGauge(
+    reg,
+    'civitai_app_block_doc_store_enabled',
+    'Whether this process can serve the App Blocks document store: 1 = its connection is configured and the role check passed; 0 = no connection configured, the role bypasses row-level security (every call answers storage_disabled), or the role has not yet been read successfully. Evaluated on every scrape',
+    []
+  );
+
+  // One increment per permission-hook decision the document-store write path asked for
+  // (apps/doc-store-hook.ts), by outcome. No app label on this side: the runner's own
+  // `storage_hook_runner_calls_total` carries the app. `unavailable` and `offline` are the
+  // fail-closed outcomes (the write was refused 503); everything else is the hook's own answer.
+  const storageHookCallsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_storage_hook_calls_total',
+    'App Storage permission-hook decisions on the write path, by outcome: allow, denied (the hook refused), error|timeout|oom|stack_overflow|invalid_result (the hook failed; the write is refused), unavailable (the runner could not be reached or answered unverifiably; refused, retryable), offline (the per-app runner-offline flag is on; refused without a call)',
+    ['outcome']
+  );
+  // Wall time of one runner round trip, as the write path saw it, by the same outcome (no
+  // observation for `offline`, which makes no call).
+  const storageHookCallDurationSeconds = getOrCreateHistogram(
+    reg,
+    'civitai_app_block_storage_hook_call_duration_seconds',
+    'Wall time of one permission-hook runner call from the document-store write path, by outcome',
+    ['outcome'],
+    [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2]
+  );
+
+  // One increment per READ-hook page the document-store read path asked for
+  // (services/apps/doc-store-read-hook.ts), by outcome. A get is a page of one document, a list or batch get
+  // one page. `ok` is a page the hook answered document by document; `timeout`, `oom`,
+  // `stack_overflow` and `load` (the module did not load) are page faults, the whole page hidden;
+  // `unavailable` and `offline` are the fail-closed outcomes (the read was refused 503).
+  const storageReadHookCallsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_storage_read_hook_calls_total',
+    'App Storage read-hook pages on the read path, by outcome: ok (the hook answered per document), timeout|oom|stack_overflow|load (a page fault; every document of the page hidden), unavailable (the runner could not be reached, is not configured, or answered unverifiably; refused 503, retryable), offline (the per-app runner-offline flag is on; refused 503 without a call)',
+    ['outcome']
+  );
+  // The documents of those pages, by what the viewer got: served (as stored or transformed),
+  // hidden_by_hook (the hook returned hide), hidden_fault (a per-document throw or invalid result,
+  // or a page fault), hidden_invalid_output (the site refused the output: over the document size
+  // cap or not matching the collection's schema).
+  const storageReadHookDocsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_storage_read_hook_docs_total',
+    'Documents of App Storage read-hook pages, by outcome: served, hidden_by_hook, hidden_fault (the hook threw or answered invalidly on it, or the page faulted), hidden_invalid_output (the output was over the document size cap or did not match the collection schema)',
+    ['outcome']
+  );
+  // Wall time of one read-runner round trip, by the call outcome (no observation for `offline`, or
+  // for an `unavailable` decided before any call).
+  const storageReadHookCallDurationSeconds = getOrCreateHistogram(
+    reg,
+    'civitai_app_block_storage_read_hook_call_duration_seconds',
+    'Wall time of one read-hook runner call from the document-store read path, by outcome',
+    ['outcome'],
+    [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5]
+  );
+  // 1 when this process has a read runner configured (`STORAGE_HOOK_READ_RUNNER_URL` and a
+  // `STORAGE_HOOK_READ_RUNNER_SECRET` of at least 32 characters), 0 otherwise. Labelless, evaluated
+  // on every scrape by /api/metrics (services/apps/doc-store-read-hook.ts `refreshReadHookRunnerConfigured`).
+  // The precondition for switching `readHooks` on: while it reads 0, every read of a read-hooked
+  // collection answers 503 (fail closed), so that switch must wait for 1 on every site pod.
+  const storageReadHookRunnerConfigured = getOrCreateGauge(
+    reg,
+    'civitai_app_block_storage_read_hook_runner_configured',
+    'Whether this process has an App Storage read-hook runner configured: 1 = URL and secret set; 0 = not configured (every read of a collection with a readHook is refused 503 hook_unavailable). Evaluated on every scrape',
+    []
+  );
+
+  // ── PER-APP RATE-LIMIT REFUSALS, EVERY APP BLOCKS LIMITER ────────────────────
+  // The one series that answers "which limit is THIS app hitting" without its author telling us.
+  //
+  // 🔴 ONE BUCKET IS NOT A RATE LIMIT: `{surface="doc_store", bucket="version_conflict"}` is the
+  // store's 409 (a write whose `ifVersion` no longer matched). It is here so one query answers
+  // "what is this app being refused, and is it looping", which is the question both serve. The
+  // name is kept rather than widened: every other bucket IS a limiter, a broader name
+  // (`…_refusals_total`) would collide in meaning with the revocation/consent refusal counters
+  // above, and the bucket value names itself. Exclude it from anything that means "throttled".
+  //
+  // ONE recorder writes it (`recordAppBlockRateLimitRefusal` in
+  // `services/blocks/rate-limit-refusal.service.ts`), called from the refusal branch of every
+  // limiter; the set of call sites is pinned by `no-unrecorded-block-rate-limit-refusal.test.ts`.
+  //
+  // Cardinality: app (approved apps + 'dev') × a closed set of server-chosen (surface, bucket)
+  // pairs; anything else is clamped to 'other', and nothing comes from request input. No user label:
+  // the viewer is in the log line the same recorder writes.
+  const rateLimitRefusalsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_rate_limit_refusals_total',
+    "App Blocks server-side rate-limit refusals, by app, surface (rest = a block REST route's own limiter; doc_store = the document store /api/v1/blocks/storage; bridge = a blocks.* bridge procedure, reached over the postMessage bridge or its REST twin; sub_listings = App Store store items) and bucket (the limiter that refused, from a closed set; on doc_store it is the details.bucket the app receives in its 429 body, plus contention for the store's own lock-timeout 429). ALSO counts one non-rate-limit refusal: surface=doc_store bucket=version_conflict is the store's 409 (a write whose ifVersion no longer matched), expected in small numbers from optimistic writers; exclude it when you mean throttling. One increment per refused request. bridge poll/cancel refusals are answered 200 with a throttled snapshot, not 429, and are counted here too. app_block_id=\"dev\" is every dev token. Each child is born at 1 on its pod's first refusal, so increase()/rate() miss it: read the birth-aware window clamp_min((m - m offset W) or m, 0), summed across pods",
+    ['app_block_id', 'surface', 'bucket']
+  );
+
+  // ── DOC STORE: UNCHANGED SHARED WRITES ──────────────────────────────────────
+  // One increment per shared PUT answered for free because it would change no stored row
+  // (`putIfUnchanged`, behind `app-blocks-storage-unchanged-writes-free`): no shared-write token,
+  // no moderation scan. Read it against the shared writes that did land to see what the flag saves.
+  // ONE recorder (`recordDocStoreUnchangedWrite`), called from the route's free path only.
+  // Cardinality: app (approved apps + 'dev' via `blockClaimsAppLabel`, 'other' without claims); no
+  // other label, nothing from request input.
+  const docStoreUnchangedWritesTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_doc_store_unchanged_writes_total',
+    'App Blocks document-store shared PUTs answered without writing because they would change no stored row (same content hash and index rows as the caller\'s own stored document), by app. Each spent no shared-write budget token and ran no moderation scan. Only while app-blocks-storage-unchanged-writes-free is on for the app. app_block_id="dev" is every dev token. Each child is born at 1 on its pod\'s first free write, so increase()/rate() miss it: read the birth-aware window clamp_min((m - m offset W) or m, 0), summed across pods',
+    ['app_block_id']
+  );
+
+  // ── APP STORAGE: REQUESTS BY PATH (direct | service) ────────────────────────
+  // The cut-over measure of apps/app-data-go/WRITES-DESIGN.md: one increment per document-store
+  // request whose caller's access resolved, on the public route (`via="direct"`) and on the
+  // signed internal route app-data-go forwards to (`via="service"`), for every op. The name is
+  // the design's own (its closing query reads it), so it carries no `civitai_` prefix.
+  // ONE recorder (`recordAppStorageRequest`), called from the storage handler only. Whenever one
+  // `via` is counted, the other `via` of the same (app, op, viewer, token_kind) is created at 0,
+  // so a path that goes quiet reads 0, not absent, from the first request on the other one.
+  // Cardinality: app (approved apps + 'dev' via `blockClaimsAppLabel`) × the closed op, via,
+  // viewer and token_kind sets; nothing from request input.
+  const appStorageRequestsTotal = getOrCreateCounter(
+    reg,
+    'app_storage_requests_total',
+    'App Blocks document-store requests whose caller access resolved, by app, op (the storage route op: info|list|get|getMany|create|put|delete|getMine|putMine|deleteMine, and reportMark|unreportMark for the report mark alias; report on the report API), via (direct = the public /api/v1/blocks/storage route; service = the signed internal route app-data-go forwards to), viewer (signed_in|signed_out) and token_kind (app|hub|dev|review). Counting one via creates the other via of the same series at 0. app="dev" is every dev token',
+    ['app', 'op', 'via', 'viewer', 'token_kind']
   );
 
   // ── POST-FROM-APP: UNREADABLE SUBJECT ────────────────────────────────────────
@@ -1091,19 +1491,13 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   // is not enabled" whenever their session could not be read. Two different facts,
   // one message; only one of them is about permission.
   //
-  // 🔴 A LOG LINE WOULD NOT HAVE SATISFIED THIS. Application-container stdout is
-  // not collected into the log store for this deployment, so a `console.error` on
-  // this branch is unreadable to any later investigator — the exact reason the
-  // 2026-09-19 refusal could not be attributed to a mechanism at all. A scraped
-  // counter is the only surface that exists here today.
-  //
   // 🔴 ONE LABEL, `surface`, over a 2-value code-owned union → 2 series, TOTAL. No
   // `app_block_id` and no user id: this fires once per refused post/preview attempt
   // with nothing caching it, and prom-client retains every distinct label set in
   // the Node heap for the process lifetime across every scraped pod. Same
-  // alert-on-the-metric / attribute-from-the-log split as the two counters above —
-  // except that here the log half does not exist yet, so read this series as a RATE
-  // signal only and do not expect to identify WHICH viewer was refused from it.
+  // alert-on-the-metric / attribute-from-the-log split as the two counters above: read
+  // this series as a RATE signal only and do not expect to identify WHICH viewer was
+  // refused from it.
   //
   // 🔴 WHAT A ZERO DOES AND DOES NOT MEAN. Zero is the healthy steady state — a
   // subject that hydrates never reaches the emitter — so "nothing has gone wrong"
@@ -1114,7 +1508,7 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   const postSubjectRefusalsTotal = getOrCreateCounter(
     reg,
     'civitai_app_block_post_subject_refusals_total',
-    "Post-from-app requests refused because the token subject did not hydrate to a SessionUser, by surface. surface: create = blocks.createPostFromApp, preview = blocks.previewPostFromApp. This is NOT a flag denial and must never be read as one — a flag denial does not increment this series at all, and the two refusals carry different messages on purpose. A non-zero rate means viewers who may well be entitled to post were turned away by an identity read that failed, so alert on the RATE, not on a single event. Carries no app or user label (cardinality); per-viewer attribution is not available on this deployment because application-container logs are not collected, so this counter is the whole signal. Zero is also the healthy steady state, so a flat zero cannot by itself distinguish 'nothing failed' from 'the emitter is inert' — the registration is pinned by a real-registry test instead",
+    "Post-from-app requests refused because the token subject did not hydrate to a SessionUser, by surface. surface: create = blocks.createPostFromApp, preview = blocks.previewPostFromApp. This is NOT a flag denial and must never be read as one — a flag denial does not increment this series at all, and the two refusals carry different messages on purpose. A non-zero rate means viewers who may well be entitled to post were turned away by an identity read that failed, so alert on the RATE, not on a single event. Carries no app or user label (cardinality), so it attributes a MECHANISM and never a viewer. Zero is also the healthy steady state, so a flat zero cannot by itself distinguish 'nothing failed' from 'the emitter is inert' — the registration is pinned by a real-registry test instead",
     ['surface']
   );
 
@@ -1166,8 +1560,9 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   // learns what a call will cost:
   //
   //   estimate_quoted — the estimate got a live orchestrator quote.
-  //   estimate_absent — it could not, and fell back to the declared price. The
-  //                     block was shown a number nothing re-measured.
+  //   estimate_absent — it could not. A non-training pass-through `$type` was
+  //                     shown its declared price; a registry step, a workflow
+  //                     or a training `$type` got a failed snapshot with no price.
   //
   // 🔴 THE PAIR IS THE POINT. `estimate_absent` alone is unreadable: a flat zero
   // is indistinguishable from an estimate path that never executes. Read the
@@ -1193,7 +1588,7 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
   const stepPriceCheckTotal = getOrCreateCounter(
     reg,
     'civitai_app_block_step_price_check_total',
-    "App Block `kind:'step'` price checks, by step id and outcome. Only the post-billing submit outcomes are prepaidFixed-gated; the fail-closed absent and the estimate-phase outcomes fire for any kind:'step' request. Submit phase: exact = billed within both the declared price and the reservation; over = billed above the DECLARED price but within the quote-backed reservation (the declared constant is wrong; no money or cap impact — expected to be ~100% for a usage-priced step, do NOT alert on it); over_reserved = billed above the RESERVATION, so every cap counter was short until corrected (ALERT ON THIS); absent = READ THE step LABEL FIRST, THE TWO MEANINGS ARE OPPOSITE: on a REGISTRY step id, either the submit was refused because the orchestrator returned no price quote (no spend, no generation - triage as availability) or a billed submit carried no numeric cost; on step=\"__passthrough__\" it means only that the submit was not refused FOR LACK OF A QUOTE - that arm falls back to the app's own declared maxBuzz and CARRIES ON, so a generation MAY have run with its Buzz ceiling resting on a number the app supplied. It fires before every cap and before the real submit, so the same `$type` being rejected outright by the orchestrator also lands here. Read it against quoted; this counter cannot separate the two causes - only whether a submit produced a workflow does, and the nearest series for that is civitai_app_block_customcomfy_wallclock_seconds{engine=\"passthrough\"} (one sample per pass-through workflow that reached terminal - a lower bound, not joinable to this counter per event). quoted = the pass-through submit got a live orchestrator quote; it is absent's denominator and exists so absent cannot be read alone, since a bare count falls when submit volume falls. Estimate phase: estimate_quoted = the block was shown a live orchestrator quote; estimate_absent = the quote failed and it was shown the declared price instead (read as a ratio against estimate_quoted, never alone)",
+    'App Block `kind:\'step\'` price checks, by step id and outcome. Only the post-billing submit outcomes are prepaidFixed-gated; the fail-closed absent and the estimate-phase outcomes fire for any kind:\'step\' request. Submit phase: exact = billed within both the declared price and the reservation; over = billed above the DECLARED price but within the quote-backed reservation (the declared constant is wrong; no money or cap impact — expected to be ~100% for a usage-priced step, do NOT alert on it); over_reserved = billed above the RESERVATION, so every cap counter was short until corrected (ALERT ON THIS); absent = READ THE step LABEL FIRST, THE TWO MEANINGS ARE OPPOSITE: on a REGISTRY step id, either the submit was refused because the orchestrator returned no price quote (no spend, no generation - triage as availability) or a billed submit carried no numeric cost; on step="__passthrough__" it means only that the submit was not refused FOR LACK OF A QUOTE - that arm falls back to the app\'s own declared maxBuzz and CARRIES ON, so a generation MAY have run with its Buzz ceiling resting on a number the app supplied. It fires before every cap and before the real submit, so the same `$type` being rejected outright by the orchestrator also lands here. Read it against quoted; this counter cannot separate the two causes - only whether a submit produced a workflow does, and the nearest series for that is civitai_app_block_customcomfy_wallclock_seconds{engine="passthrough"} (one sample per pass-through workflow that reached terminal - a lower bound, not joinable to this counter per event). quoted = the pass-through submit got a live orchestrator quote; it is absent\'s denominator and exists so absent cannot be read alone, since a bare count falls when submit volume falls. Estimate phase: estimate_quoted = the block was shown a live orchestrator quote; estimate_absent = the quote failed and it was shown the declared price instead (pass-through only) - or a failed snapshot with no price, on a registry step id, on step="__workflow__" and for a training $type (read as a ratio against estimate_quoted, never alone)',
     ['step', 'outcome']
   );
 
@@ -1274,19 +1669,71 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
     APP_BLOCK_LAUNCH_INIT_POST_BUCKETS
   );
 
+  // No `app_block_id` label on purpose: the per-app breakdown is the table's job, and this route
+  // is public, so the label set must not grow with anything a caller sends.
+  const customEventsTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_custom_events_total',
+    'App Blocks custom-event rows received by POST /api/track/block-event, by outcome. Dispositions (one per row that passed the request schema): accepted = written as the declared event; undeclared_event = written as one `__undeclared__` row because the approved manifest does not declare the event; non_prod_skipped = validated but not written because this deployment identifies as non-production; insert_failed = the write threw, timed out, was shed because too many writes were already in flight, or no ClickHouse client is configured; rate_limited = over the per-process budget for one client address and app; unknown_app = the app is not in the approved set (which is every app while the approved-app lookup is failing); session_failed = the session could not be resolved; private_run = the viewer is privately running an app that left the approved set within the last cache lifetime. Flags (at most one of each per row, in addition to its disposition): undeclared_prop = at least one property the event does not declare was stripped; invalid_value = at least one declared property was stripped for a wrong type or an undeclared enum value; invalid_instance_id = the block instance id was not shaped like a platform id (or, for a page, was not the page id of that app) and was stored empty; unattested_address = a row of an approved app whose request carried no edge-attested client address, so it was budgeted under the one shared fallback budget; counted whether or not the budget then admitted it (the address is used for rate limiting only and is never stored). Flags are counted whether or not the row is then written, so do not sum all outcomes into a row total. accepted counts rows handed to an asynchronous insert that does not wait for the server, so it is not proof the rows were stored.',
+    ['outcome']
+  );
+
+  // ── workflow SUBMIT failures ────────────────────────────────────────────────
+  // One increment per `blocks.submitWorkflow` call that failed, thrown OR returned as a failed
+  // snapshot (the per-call budget and workflow-ceiling refusals are returned, not thrown). Emitted
+  // by the procedure's own middleware, so every `kind` arm is covered without a call per branch.
+  //
+  // Cardinality: (A+2) x 6, where A = apps with a verified token (the same `claims.appBlockId`
+  // bound the REST RED counter above uses), +1 for `dev` (every dev token) and +1 for `unknown`
+  // (the call failed before the token was verified). `reason` is a code-owned enum derived from
+  // the error's tRPC code and a fixed set of message patterns; the message itself is never a
+  // label.
+  const submitFailuresTotal = getOrCreateCounter(
+    reg,
+    'civitai_app_block_submit_failures_total',
+    'App Block blocks.submitWorkflow calls that FAILED, thrown or returned as a failed snapshot, by app and reason (validation = input refused; prompt_refused = the site prompt check refused the prompt; ecosystem_unavailable = the chosen ecosystem is hidden or disabled; insufficient_buzz = the per-call budget, a workflow ceiling or the viewer funds refused it; rate_limited = a submit limiter refused it; server_error = the server or orchestrator could not answer; other = anything else, e.g. a scope or consent refusal). app_block_id is dev for every dev token and unknown when the call failed before its token was verified',
+    ['app_block_id', 'reason']
+  );
+
   return {
+    submitFailuresTotal,
     requestsTotal,
     requestDurationSeconds,
     rendersTotal,
     bridgeMessagesTotal,
+    customEventsTotal,
     customComfyActualBuzz,
     customComfyWallclockSeconds,
     capLimitsDegradedTotal,
     spendCapRejectionsTotal,
+    confirmedQuoteOverchargeTotal,
+    confirmedStepSubmitTotal,
+    succeededWithoutMediaTotal,
+    mediaVerdictTotal,
+    mediaServingDegradedTotal,
+    mediaInputRefusedTotal,
+    unlockChargedNotReleasedTotal,
+    unlockOutcomeUnknownTotal,
+    outputTruncatedTotal,
     restApprovalVerdictsTotal,
     revocationRefusalsTotal,
-    bridgeRateLimitRefusalsTotal,
+    consentRevocationRefusalsTotal,
+    consentMarkerUnavailableTotal,
+    storageManifestUnparseableTotal,
+    reviewStorageCleanupTotal,
+    reviewStorageSweepTotal,
+    docStoreErrorsTotal,
+    docStoreEnabled,
+    storageHookCallsTotal,
+    storageHookCallDurationSeconds,
+    storageReadHookCallsTotal,
+    storageReadHookDocsTotal,
+    storageReadHookCallDurationSeconds,
+    storageReadHookRunnerConfigured,
     postSubjectRefusalsTotal,
+    rateLimitRefusalsTotal,
+    docStoreUnchangedWritesTotal,
+    appStorageRequestsTotal,
     stepPriceCheckTotal,
     launchTotalSeconds,
     launchPhaseSeconds,
@@ -1510,6 +1957,146 @@ export function recordAppSpendCapRejection(reason: AppSpendCapRejectionReason): 
 }
 
 /**
+ * Fail-soft emit of one viewer-confirmed quote OVERCHARGE (see the counter). Called
+ * from the shared confirmed-quote submit after a definite submit billed above the
+ * confirmed price.
+ *
+ * 🔴 TOTAL, like every emitter here: the submit has already succeeded and been
+ * charged; a metrics error must not turn that into a 500 the block reads as "nothing
+ * happened".
+ */
+export function recordConfirmedQuoteOvercharge(kind: AppBlockConfirmedQuoteKind): void {
+  try {
+    const { confirmedQuoteOverchargeTotal } = ensureRegisterAppBlockRuntimeMetrics();
+    confirmedQuoteOverchargeTotal.inc({ kind });
+  } catch {
+    /* instrument-only — never let a metrics error touch a charged submit */
+  }
+}
+
+export function recordConfirmedStepSubmit(
+  appBlockIdLabel: string,
+  consent: 'click' | 'standing'
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().confirmedStepSubmitTotal.inc({
+      app_block_id: appBlockIdLabel,
+      consent,
+    });
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/**
+ * Fail-soft emit of one succeeded-without-media workflow (see the counter). Called
+ * from `blocks.pollWorkflow` only when the transition-only status write reported
+ * the `succeeded` transition AND `classifySucceededWithoutMedia` returned a label.
+ *
+ * 🔴 TOTAL, like every emitter here: the poll's contract is to return the snapshot.
+ */
+export function recordSucceededWithoutMedia(
+  stepType: string,
+  reason: AppBlockSucceededWithoutMediaReason
+): void {
+  try {
+    const { succeededWithoutMediaTotal } = ensureRegisterAppBlockRuntimeMetrics();
+    succeededWithoutMediaTotal.inc({ step_type: stepType, reason });
+  } catch {
+    /* instrument-only — never let a metrics error touch the poll */
+  }
+}
+
+/** Fail-soft emit of one App Block media decision (see the counter). */
+export function recordBlockMediaVerdict(
+  surface: 'route' | 'workflow_media',
+  verdict: 'served' | 'pending' | 'hidden',
+  reason = 'none'
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().mediaVerdictTotal.inc({ surface, verdict, reason });
+  } catch {
+    /* instrument-only */
+  }
+}
+
+export const BLOCK_MEDIA_SERVING_DEGRADED_REASONS = ['eval_failed', 'no_session'] as const;
+export const BLOCK_MEDIA_INPUT_REFUSED_PHASES = ['estimate', 'submit'] as const;
+export const BLOCK_UNLOCK_READ_BACK_OUTCOMES = ['ok', 'failed'] as const;
+
+/** Fail-soft emit of one degraded App Block serve decision (see the counter). */
+export function recordBlockMediaServingDegraded(
+  reason: (typeof BLOCK_MEDIA_SERVING_DEGRADED_REASONS)[number]
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().mediaServingDegradedTotal.inc({ reason });
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/** Fail-soft emit of one refused workflow body (see the counter). */
+export function recordBlockMediaInputRefused(
+  phase: (typeof BLOCK_MEDIA_INPUT_REFUSED_PHASES)[number]
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().mediaInputRefusedTotal.inc({ phase });
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/** Fail-soft emit of one unlock that charged and did not release the output (see the counter). */
+export function recordBlockUnlockChargedNotReleased(readBackFailed: boolean): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().unlockChargedNotReleasedTotal.inc({
+      read_back: readBackFailed ? 'failed' : 'ok',
+    });
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/**
+ * Publishes the host-media safety counters at 0 for every label, so a series that never fired is
+ * distinguishable from one that is not deployed. Idempotent; /api/metrics calls it on every scrape.
+ */
+export function seedAppBlockMediaMetrics(reg: Registry = client.register): void {
+  try {
+    const { mediaServingDegradedTotal, mediaInputRefusedTotal, unlockChargedNotReleasedTotal } =
+      ensureRegisterAppBlockRuntimeMetrics(reg);
+    for (const reason of BLOCK_MEDIA_SERVING_DEGRADED_REASONS)
+      mediaServingDegradedTotal.inc({ reason }, 0);
+    for (const phase of BLOCK_MEDIA_INPUT_REFUSED_PHASES) mediaInputRefusedTotal.inc({ phase }, 0);
+    for (const read_back of BLOCK_UNLOCK_READ_BACK_OUTCOMES)
+      unlockChargedNotReleasedTotal.inc({ read_back }, 0);
+  } catch {
+    // Seeding is a readability nicety; losing it must not cost the scrape.
+  }
+}
+
+/** Fail-soft emit of one unlock whose charge outcome is unknown (see the counter). */
+export function recordBlockUnlockOutcomeUnknown(): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().unlockOutcomeUnknownTotal.inc();
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/** Fail-soft emit of pass-through output subtrees dropped past the walk cap (see the counter). */
+export function recordOutputTruncated(count: number): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().outputTruncatedTotal.inc(
+      { step_type: 'passthrough' },
+      count
+    );
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/**
  * Fail-soft emit of one revocation refusal. Called from BOTH guards that read
  * `BlockRevocation.isRevoked` — `withBlockScope` (`block-scope.middleware.ts`) and
  * `authorizeBlockBridgeToken` (`blocks/block-bridge-auth.service.ts`).
@@ -1536,36 +2123,451 @@ export function recordBlockRevocationRefusal(
 }
 
 /**
+ * Fail-soft emit of ONE per-scope consent-revocation refusal.
+ *
+ * Distinct from {@link recordBlockRevocationRefusal} because the two guards fail in
+ * OPPOSITE directions — see the counter's own comment.
+ *
+ * ⚠️ `scope` IS NO LONGER "the route's server-declared `requiredScope`" — that was true of the
+ * first cut and is not now. It is a member of the token's own `claims.scopes`, which the mint
+ * filters through `isKnownBlockScope`, so it is still server-chosen and still bounded; but the
+ * provenance sentence mattered because it was the stated reason the label is safe, and it moved.
+ * The clamp below is what actually enforces the bound.
+ *
+ * 🔴 TOTAL, like every emitter here: the 403 has already been decided, and a metrics
+ * error must not convert it into an uncaught 500.
+ */
+export function recordBlockConsentRevocationRefusal(
+  surface: AppBlockRevocationSurface,
+  scope: string
+): void {
+  try {
+    const { consentRevocationRefusalsTotal } = ensureRegisterAppBlockRuntimeMetrics();
+    // 🔴 CLAMPED, like `revocationNamespaceLabel` on the counter above — the bound must be
+    // ENFORCED here, not left to callers. The parameter is a bare `string` and
+    // `WithBlockScopeOpts.requiredScope` is `string` too, so neither the type system nor a
+    // review catches a caller that derives this value; an unbounded label set is retained
+    // in the Node heap forever, per pod, across ~130 pods.
+    consentRevocationRefusalsTotal.inc({
+      surface,
+      scope: isKnownBlockScope(scope) ? scope : 'other',
+    });
+  } catch {
+    /* instrument-only — never let a metrics error change a refusal into a 500 */
+  }
+}
+
+/**
+ * Fail-soft emit of ONE consent-marker-unavailable refusal.
+ *
+ * 🔴 TOTAL, like every emitter here: the 503 has already been decided, and a metrics error must
+ * not convert it into an uncaught 500.
+ */
+export function recordBlockConsentMarkerUnavailable(surface: AppBlockRevocationSurface): void {
+  try {
+    const { consentMarkerUnavailableTotal } = ensureRegisterAppBlockRuntimeMetrics();
+    consentMarkerUnavailableTotal.inc({ surface });
+  } catch {
+    /* instrument-only — never let a metrics error change a refusal into a 500 */
+  }
+}
+
+/** One document-store request refused because its manifest's `storage` did not parse. Total. */
+export function recordStorageManifestUnparseable(): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().storageManifestUnparseableTotal.inc();
+  } catch {
+    /* instrument-only — never let a metrics error change a refusal into a 500 */
+  }
+}
+
+export type ReviewStorageCleanupOutcome = 'purged' | 'nothing' | 'disabled' | 'failed';
+
+export function recordReviewStorageCleanup(outcome: ReviewStorageCleanupOutcome): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().reviewStorageCleanupTotal.inc({ outcome });
+  } catch {
+    /* instrument-only — a metrics error must never fail a moderator decision */
+  }
+}
+
+export const REVIEW_STORAGE_CLEANUP_OUTCOMES = [
+  'purged',
+  'nothing',
+  'disabled',
+  'failed',
+] as const satisfies readonly ReviewStorageCleanupOutcome[];
+
+export type ReviewStorageSweepOutcome = 'purged' | 'failed';
+export const REVIEW_STORAGE_SWEEP_OUTCOMES = [
+  'purged',
+  'failed',
+] as const satisfies readonly ReviewStorageSweepOutcome[];
+
+export function recordReviewStorageSweep(outcome: ReviewStorageSweepOutcome): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().reviewStorageSweepTotal.inc({ outcome });
+  } catch {
+    /* instrument-only — a metrics error must never fail the sweep */
+  }
+}
+
+/**
+ * The document-store endpoint labels: the storage catch-all's three (`storageEndpointLabel` in
+ * apps/doc-store-api.ts) and the report API's (`doc-store-report-api.ts`).
+ */
+export const DOC_STORE_ENDPOINTS = [
+  'storage_info',
+  'storage_read',
+  'storage_write',
+  'storage_report',
+] as const satisfies readonly AppBlockEndpoint[];
+export type DocStoreEndpoint = (typeof DOC_STORE_ENDPOINTS)[number];
+
+/**
+ * The (endpoint, code) error series published at 0: every server-fault (5xx) code, on each
+ * endpoint that can raise it. These are the alertable ones, and a seeded 0 is what lets
+ * `increase()` see the first one. The 4xx codes are not seeded: most are reachable on only some
+ * endpoints, a seeded zero no code path can move reads as "never happens", and each seeded row
+ * is multiplied by every pod. A test pins this set to the 5xx entries of STORAGE_ERROR_STATUS.
+ *
+ * `moderation_unavailable` is raised only by the moderation scan, which runs on a document write,
+ * never on info or a read. `consent_unavailable` is raised only by the
+ * publish-scope check on a create or put; the route's own scope is consent-exempt, so the
+ * middleware's permission-state refusal never reaches it.
+ */
+const DOC_STORE_SEEDED_ERROR_CODES: Partial<Record<StorageApiCode, readonly DocStoreEndpoint[]>> = {
+  storage_disabled: DOC_STORE_ENDPOINTS,
+  consent_unavailable: ['storage_write'],
+  service_unavailable: DOC_STORE_ENDPOINTS,
+  internal_error: DOC_STORE_ENDPOINTS,
+  moderation_unavailable: ['storage_write'],
+  // Raised by the permission-hook gate, on a document write, and by the read-hook path
+  // (`doc-store-read-hook.ts`), on a read of a collection with a `readHook`.
+  hook_unavailable: ['storage_write', 'storage_read'],
+  // As a 501, raised only on the signed internal route (an import, which it refuses), which serves
+  // the writes and info, never a read. (A read of a `readHook` collection that filters or sorts on
+  // an index answers it as a 400, a 4xx, so not seeded.)
+  not_supported_here: ['storage_info', 'storage_write'],
+};
+
+/** Every outcome of `civitai_app_block_storage_hook_calls_total`, published at 0. */
+export const STORAGE_HOOK_CALL_OUTCOMES = [
+  'allow',
+  'denied',
+  'error',
+  'timeout',
+  'oom',
+  'stack_overflow',
+  'invalid_result',
+  'unavailable',
+  'offline',
+] as const;
+export type StorageHookCallOutcome = (typeof STORAGE_HOOK_CALL_OUTCOMES)[number];
+
+/** Every outcome of `civitai_app_block_storage_read_hook_calls_total`, published at 0. */
+export const STORAGE_READ_HOOK_CALL_OUTCOMES = [
+  'ok',
+  'timeout',
+  'oom',
+  'stack_overflow',
+  'load',
+  'unavailable',
+  'offline',
+] as const;
+export type StorageReadHookCallOutcome = (typeof STORAGE_READ_HOOK_CALL_OUTCOMES)[number];
+
+/** Every outcome of `civitai_app_block_storage_read_hook_docs_total`, published at 0. */
+export const STORAGE_READ_HOOK_DOC_OUTCOMES = [
+  'served',
+  'hidden_by_hook',
+  'hidden_fault',
+  'hidden_invalid_output',
+] as const;
+export type StorageReadHookDocOutcome = (typeof STORAGE_READ_HOOK_DOC_OUTCOMES)[number];
+
+/**
+ * One read-hook page on the read path. `seconds` is the runner round trip (omitted when no call
+ * was made). Total.
+ */
+export function recordStorageReadHookCall(
+  outcome: StorageReadHookCallOutcome,
+  seconds?: number
+): void {
+  try {
+    const m = ensureRegisterAppBlockRuntimeMetrics();
+    m.storageReadHookCallsTotal.inc({ outcome });
+    if (seconds !== undefined) m.storageReadHookCallDurationSeconds.observe({ outcome }, seconds);
+  } catch {
+    /* instrument-only — a metrics error must never change what a viewer is served */
+  }
+}
+
+/** `count` documents of a read-hook page with one outcome. Total. */
+export function recordStorageReadHookDocs(outcome: StorageReadHookDocOutcome, count = 1): void {
+  if (count <= 0) return;
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().storageReadHookDocsTotal.inc({ outcome }, count);
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/**
+ * One permission-hook decision on the write path. `seconds` is the runner round trip (omitted
+ * when no call was made). Total.
+ */
+export function recordStorageHookCall(outcome: StorageHookCallOutcome, seconds?: number): void {
+  try {
+    const m = ensureRegisterAppBlockRuntimeMetrics();
+    m.storageHookCallsTotal.inc({ outcome });
+    if (seconds !== undefined) m.storageHookCallDurationSeconds.observe({ outcome }, seconds);
+  } catch {
+    /* instrument-only — a metrics error must never change a hook decision */
+  }
+}
+
+/** One error envelope sent by the document-store route. Total. */
+export function recordDocStoreError(endpoint: DocStoreEndpoint, code: StorageApiCode): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().docStoreErrorsTotal.inc({ endpoint, code });
+  } catch {
+    /* instrument-only — never let a metrics error change a refusal into a 500 */
+  }
+}
+
+/** One shared PUT answered without writing (`putIfUnchanged`). Total. */
+export function recordDocStoreUnchangedWrite(appBlockIdLabel: string): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().docStoreUnchangedWritesTotal.inc({
+      app_block_id: appBlockIdLabel,
+    });
+  } catch {
+    /* instrument-only — never let a metrics error change a write's reply */
+  }
+}
+
+/** Which route a document-store request arrived on (`app_storage_requests_total{via}`). */
+export const APP_STORAGE_VIAS = ['direct', 'service'] as const;
+export type AppStorageVia = (typeof APP_STORAGE_VIAS)[number];
+
+/**
+ * One document-store request whose caller's access resolved (`app_storage_requests_total`), and
+ * the same series on the other `via` created at 0, so the path a cut-over app left reads 0, never
+ * absent. Total.
+ */
+export function recordAppStorageRequest(labels: {
+  app: string;
+  op: string;
+  via: AppStorageVia;
+  viewer: 'signed_in' | 'signed_out';
+  tokenKind: string;
+}): void {
+  try {
+    const counter = ensureRegisterAppBlockRuntimeMetrics().appStorageRequestsTotal;
+    const base = {
+      app: labels.app,
+      op: labels.op,
+      viewer: labels.viewer,
+      token_kind: labels.tokenKind,
+    };
+    for (const via of APP_STORAGE_VIAS) {
+      counter.inc({ ...base, via }, via === labels.via ? 1 : 0);
+    }
+  } catch {
+    /* instrument-only — never let a metrics error change a storage reply */
+  }
+}
+
+/** Set the per-process read-hook-runner-configured gauge. Total. */
+export function setStorageReadHookRunnerConfigured(
+  configured: boolean,
+  reg: Registry = client.register
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics(reg).storageReadHookRunnerConfigured.set(
+      configured ? 1 : 0
+    );
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/** Set the per-process document-store enabled gauge. Total. */
+export function setDocStoreEnabled(enabled: boolean, reg: Registry = client.register): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics(reg).docStoreEnabled.set(enabled ? 1 : 0);
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/**
+ * Publishes the document-store and review-storage counters at 0, so a series that never fired
+ * is distinguishable from one that is not wired. `inc(…, 0)` leaves an existing count alone, so
+ * this is idempotent; /api/metrics calls it on every scrape.
+ */
+export function seedAppBlockDocStoreMetrics(reg: Registry = client.register): void {
+  try {
+    const { reviewStorageCleanupTotal, reviewStorageSweepTotal, docStoreErrorsTotal } =
+      ensureRegisterAppBlockRuntimeMetrics(reg);
+    for (const outcome of REVIEW_STORAGE_CLEANUP_OUTCOMES) {
+      reviewStorageCleanupTotal.inc({ outcome }, 0);
+    }
+    for (const outcome of REVIEW_STORAGE_SWEEP_OUTCOMES) {
+      reviewStorageSweepTotal.inc({ outcome }, 0);
+    }
+    for (const [code, endpoints] of Object.entries(DOC_STORE_SEEDED_ERROR_CODES)) {
+      for (const endpoint of endpoints ?? []) docStoreErrorsTotal.inc({ endpoint, code }, 0);
+    }
+    const { storageHookCallsTotal } = ensureRegisterAppBlockRuntimeMetrics(reg);
+    for (const outcome of STORAGE_HOOK_CALL_OUTCOMES) storageHookCallsTotal.inc({ outcome }, 0);
+    const { storageReadHookCallsTotal, storageReadHookDocsTotal } =
+      ensureRegisterAppBlockRuntimeMetrics(reg);
+    for (const outcome of STORAGE_READ_HOOK_CALL_OUTCOMES)
+      storageReadHookCallsTotal.inc({ outcome }, 0);
+    for (const outcome of STORAGE_READ_HOOK_DOC_OUTCOMES)
+      storageReadHookDocsTotal.inc({ outcome }, 0);
+  } catch {
+    // Seeding is a readability nicety; losing it must not cost the scrape.
+  }
+}
+
+/**
+ * Emits one counter per scope a request actually LOST, on either seam.
+ *
+ * 🔴 SHARED BECAUSE THE TWO SEAMS HAD ALREADY DIVERGED, and it lives HERE — beside the HELP text
+ * that describes the emission rule and the clamp that bounds its label — because the previous
+ * home put the rule one module away from both. That separation is what let the help text keep
+ * saying "refused the route's required scope" after the rule became "one per scope stripped".
+ *
+ * The divergence it replaced: rest emitted exactly one increment, for `opts.requiredScope`, only
+ * on refusal; bridge emitted one per stripped scope. `sum by(scope)` therefore mixed "requests
+ * refused" with "scopes stripped", and the case the whole mechanism was built for — a
+ * `collections:read:private` strip that refuses no route — emitted nothing at all.
+ *
+ * INTERSECTS with the token rather than iterating the marker: a marker carries the viewer's whole
+ * suppression list for the app, while a token is minted with whatever one page declared, so
+ * iterating the marker would attribute scopes this request never carried.
+ */
+export function recordConsentStrip(
+  surface: AppBlockRevocationSurface,
+  tokenScopes: readonly string[],
+  revoked: Set<string>
+): void {
+  if (revoked.size === 0) return;
+  for (const scope of tokenScopes) {
+    if (revoked.has(scope)) recordBlockConsentRevocationRefusal(surface, scope);
+  }
+}
+
+/**
  * The buckets a bridge procedure can charge. Mirrors the sub-namespaces in
  * `~/server/utils/block-catalog-rate-limit` — a label, not a lookup, so adding a bucket
  * there and forgetting it here yields a type error at the call site rather than a silent
  * mislabel.
  */
-export type AppBlockRateLimitBucket = 'catalog' | 'publish' | 'post' | 'post-app' | 'poll';
+export type AppBlockRateLimitBucket =
+  | 'catalog'
+  | 'publish'
+  | 'post'
+  | 'post-app'
+  | 'poll'
+  | 'estimate-cells'
+  | 'submit'
+  | 'submit-user'
+  | 'upload-app'
+  | 'gen-source-user'
+  | 'uploaded-gen-source-user'
+  // `withInFlightLimit`'s per-user concurrency pool (the generation-source saves).
+  | 'in-flight';
 
 /**
- * Fail-soft emit of ONE bridge rate-limit refusal.
- *
- * Called from the refusal branch of each limiter site in `blocks.router.ts` — the branch
- * that either throws `TOO_MANY_REQUESTS` or (for `pollWorkflow` and `cancelWorkflow`)
- * returns a non-terminal snapshot. Both are refusals; the difference is how the client is
- * told, and the ceiling is equally worth grading either way.
- *
- * 🔴 TOTAL, like every emitter in this module: a metrics error must never convert a
- * refusal the limiter has already decided into a 500, and on the two returning paths it
- * must never convert one into a thrown error at all — which is precisely the failure the
- * returning paths exist to avoid.
- *
- * COST: one in-heap counter increment, only on the refusal path. A fleet under its
- * ceilings emits zero, which is also the reading that says the ceilings are not biting.
+ * Where an App Blocks limiter lives (`civitai_app_block_rate_limit_refusals_total{surface}`). Named
+ * by the code that holds the limiter, not by the transport: a bridge procedure reached through its
+ * REST twin (`/api/v1/blocks/workflows/*`) is still `bridge`, so a refusal is counted exactly once.
+ * The legacy shared-KV store has no surface: it is removed (fail-closed, gated ahead of its
+ * limiters), so none of its limiters is reachable.
  */
-export function recordBlockBridgeRateLimitRefusal(
-  procedure: string,
-  bucket: AppBlockRateLimitBucket
+export const APP_BLOCK_RATE_LIMIT_SURFACES = [
+  'rest',
+  'doc_store',
+  'bridge',
+  'sub_listings',
+] as const;
+export type AppBlockRateLimitSurface = (typeof APP_BLOCK_RATE_LIMIT_SURFACES)[number];
+
+/**
+ * Every bucket an App Blocks limiter can refuse from — the closed `bucket` label set. A bucket
+ * name is only meaningful together with its surface: `publish` is the per-install image publish
+ * (`bridge`).
+ */
+export const APP_BLOCK_RATE_LIMIT_BUCKETS = [
+  // block-catalog-rate-limit.ts — bridge procedures and REST routes
+  'catalog',
+  'publish',
+  'post',
+  'post-app',
+  'poll',
+  'estimate-cells',
+  'submit',
+  'submit-user',
+  'upload-app',
+  'gen-source-user',
+  'uploaded-gen-source-user',
+  'llm',
+  // in-flight-limit.ts — a per-user concurrency pool, not a rate window
+  'in-flight',
+  // block-tip-rate-limit.ts / block-goods-rate-limit.ts — REST money routes and their reads
+  'tip',
+  'goods',
+  'goods-read',
+  // the document store: `details.bucket` of its 429 (shared-storage-rate-limit.ts), plus the
+  // store's own lock-timeout refusal
+  'read',
+  'write',
+  'report',
+  'shared-write',
+  'contention',
+  // the document store's 409 — NOT a rate limit (see the counter's comment)
+  'version_conflict',
+  // App Store store items (app-sub-listing.service.ts)
+  'sub-listing-write',
+  'sub-listing-sync',
+  // a refusal raised without naming its limiter (the ledger test keeps this at zero sites)
+  'unattributed',
+] as const;
+export type AppBlockRefusalBucket = (typeof APP_BLOCK_RATE_LIMIT_BUCKETS)[number];
+
+const RATE_LIMIT_SURFACE_SET: ReadonlySet<string> = new Set(APP_BLOCK_RATE_LIMIT_SURFACES);
+const RATE_LIMIT_BUCKET_SET: ReadonlySet<string> = new Set(APP_BLOCK_RATE_LIMIT_BUCKETS);
+
+/**
+ * The `app_block_id` label for a set of block claims: every dev token is `dev`, exactly as the
+ * per-app REST counter has always bucketed it (a dev token may carry a synthetic, unbounded id).
+ * The one definition, shared by `withBlockScope` and every limiter recorder.
+ */
+export function blockClaimsAppLabel(claims: { dev?: boolean; appBlockId: string }): string {
+  return claims.dev === true ? 'dev' : claims.appBlockId;
+}
+
+/**
+ * The metric half of one rate-limit refusal. Callers go through `recordAppBlockRateLimitRefusal`
+ * (`services/blocks/rate-limit-refusal.service.ts`), which also writes the log line; this is
+ * exported for that module and its tests. Total. Surface and bucket are CLAMPED to their closed
+ * sets (unknown → 'other') so a mistyped caller cannot grow the label set.
+ */
+export function incAppBlockRateLimitRefusal(
+  appBlockIdLabel: string,
+  surface: AppBlockRateLimitSurface,
+  bucket: AppBlockRefusalBucket
 ): void {
   try {
-    const { bridgeRateLimitRefusalsTotal } = ensureRegisterAppBlockRuntimeMetrics();
-    bridgeRateLimitRefusalsTotal.inc({ procedure, bucket });
+    ensureRegisterAppBlockRuntimeMetrics().rateLimitRefusalsTotal.inc({
+      app_block_id: appBlockIdLabel,
+      surface: RATE_LIMIT_SURFACE_SET.has(surface) ? surface : 'other',
+      bucket: RATE_LIMIT_BUCKET_SET.has(bucket) ? bucket : 'other',
+    });
   } catch {
     /* instrument-only — never let a metrics error change a refusal into a 500 */
   }
@@ -1603,12 +2605,10 @@ export function recordBlockRestApprovalVerdict(reason: AppBlockRestApprovalVerdi
  * decided by the time this runs, so a metrics error must not convert a chosen 401 into
  * an uncaught 500.
  *
- * 🔴 THIS IS THE ONLY OBSERVABILITY THIS BRANCH HAS. Application-container logs are not
- * collected for this deployment, so the `console.error` shape used elsewhere in the repo
- * would be invisible to a later investigator. Deleting this call does not fail a type
- * check and does not fail any test that only asserts the thrown error — it silently
- * returns the branch to being unobservable, which is the state that made the 2026-09-19
- * refusal unattributable. `app-block-post-subject-refusals.metrics.test.ts` is what
+ * 🔴 THIS IS THE ONLY OBSERVABILITY THIS BRANCH HAS — it emits nothing else. Deleting
+ * this call does not fail a type check and does not fail any test that only asserts the
+ * thrown error — it silently returns the branch to being unobservable, which is the state
+ * that made the 2026-09-19 refusal unattributable. `app-block-post-subject-refusals.metrics.test.ts` is what
  * stops that.
  *
  * COST: one in-heap counter increment, only on the refusal path. A fleet whose subjects
@@ -1663,5 +2663,67 @@ export function observeCustomComfyWallclockSeconds(
     customComfyWallclockSeconds.observe({ engine, recipe }, seconds);
   } catch {
     /* instrument-only — never let a metrics error touch the settle path */
+  }
+}
+
+/**
+ * Every value of the `outcome` label on `civitai_app_block_custom_events_total`. A closed list:
+ * the emitter takes this type, so a caller cannot mint a label from request data. The counter's
+ * help text says what each means and which are per-row dispositions and which are flags.
+ */
+export const APP_BLOCK_CUSTOM_EVENT_OUTCOMES = [
+  'accepted',
+  'undeclared_event',
+  'undeclared_prop',
+  'invalid_value',
+  'invalid_instance_id',
+  'rate_limited',
+  'unknown_app',
+  'session_failed',
+  'unattested_address',
+  'private_run',
+  'non_prod_skipped',
+  'insert_failed',
+] as const;
+export type AppBlockCustomEventOutcome = (typeof APP_BLOCK_CUSTOM_EVENT_OUTCOMES)[number];
+
+/** Fail-soft emit of `count` custom-event rows with one outcome. Never throws. */
+export function recordBlockCustomEvents(outcome: AppBlockCustomEventOutcome, count = 1): void {
+  if (count <= 0) return;
+  try {
+    const { customEventsTotal } = ensureRegisterAppBlockRuntimeMetrics();
+    customEventsTotal.inc({ outcome }, count);
+  } catch {
+    /* instrument-only */
+  }
+}
+
+/**
+ * The `app_block_id` label for a submit failure: `dev` for every dev token (the same bucketing the
+ * REST RED counter applies, because a dev token's id can be synthetic), the verified app id
+ * otherwise.
+ */
+export function submitFailureAppBlockLabel(claims: {
+  dev?: unknown;
+  appBlockId?: unknown;
+}): string {
+  if (claims.dev === true) return 'dev';
+  return typeof claims.appBlockId === 'string' && claims.appBlockId.length > 0
+    ? claims.appBlockId
+    : 'unknown';
+}
+
+/** Fail-soft emit of one failed workflow submit. Never throws. */
+export function recordAppBlockSubmitFailure(
+  appBlockIdLabel: string,
+  reason: AppSubmitFailureReason
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics().submitFailuresTotal.inc({
+      app_block_id: appBlockIdLabel,
+      reason,
+    });
+  } catch {
+    /* instrument-only — never let a metrics error change a submit's outcome */
   }
 }

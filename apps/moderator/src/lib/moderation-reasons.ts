@@ -1,4 +1,4 @@
-import type { VIOLATION_TYPES } from '$lib/violations';
+import { violationUserMessage, type VIOLATION_TYPES } from '$lib/violations';
 
 /**
  * Canned reasons whose `message` is sent verbatim to the user. Retool held these in `Function`
@@ -40,11 +40,7 @@ export type TosSection = '9.6' | '11.2' | '11.8';
 /** Retool's `StrikeReasons`, bound to the strike modal's radio group. */
 export const STRIKE_REASONS: CannedReason[] = [
   { label: 'Depicting Real People', message: 'Depicting real people is not allowed.', tos: '9.6' },
-  {
-    label: 'Real person model not marked correctly',
-    message: "Real person models need to be marked as such and don't allow nsfw content.",
-    tos: '9.6',
-  },
+  { label: 'Real person model', message: 'Models of real people are not allowed.', tos: '9.6' },
   {
     label: 'Minor displayed in mature context',
     message: 'Minors displayed in mature context is not allowed.',
@@ -83,8 +79,15 @@ export const TOS_REASONS: CannedReason[] = [
   },
   {
     label: 'NSFW potential minor in a school environment',
-    message: 'NSFW potential minors in a school environment is not allowed',
+    message:
+      'School settings are moderated more strictly, and this was removed under that stricter standard.',
     violation: 'schoolNsfw',
+    tos: '9.6',
+  },
+  {
+    label: 'Minor with violence',
+    message: 'Violence against, or implied harm to, characters who appear young is not allowed.',
+    violation: 'minorViolence',
     tos: '9.6',
   },
   {
@@ -127,9 +130,9 @@ export const TOS_REASONS: CannedReason[] = [
   },
   {
     label: 'Likeness/DMCA',
-    message: 'Person depicted has requested to have images taken down',
-    // The label-keyed map had no entry for this one, so DMCA removals filed unclassified.
-    violation: 'other',
+    message: violationUserMessage('likenessRequest'),
+    // Its own type: the appeal training copies of a request-removed image are deleted by it.
+    violation: 'likenessRequest',
     // 9.3(b)(i) and §12 are the real citation, but the modal anchors at section level and neither is
     // the prohibited-content list — better to cite nothing than to send them to the wrong section.
   },

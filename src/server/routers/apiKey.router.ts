@@ -13,6 +13,7 @@ import {
   getUserApiKeysInputSchema,
   setBuzzLimitInputSchema,
 } from '~/server/schema/api-key.schema';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { protectedProcedure, router, verifiedProcedure } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -29,15 +30,21 @@ export const apiKeyRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .query(getApiKeySpendHandler),
   add: verifiedProcedure
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .input(addApiKeyInputSchema)
-    .mutation(addApiKeyHandler),
+    .mutation((opts) => {
+      assertNotImpersonating(opts.ctx, "API keys can't be created while impersonating");
+      return addApiKeyHandler(opts);
+    }),
   setBuzzLimit: protectedProcedure
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .input(setBuzzLimitInputSchema)
-    .mutation(setBuzzLimitHandler),
+    .mutation((opts) => {
+      assertNotImpersonating(opts.ctx, "Spend limits can't be changed while impersonating");
+      return setBuzzLimitHandler(opts);
+    }),
   delete: protectedProcedure
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .input(deleteApiKeyInputSchema)
     .mutation(deleteApiKeyHandler),
 });

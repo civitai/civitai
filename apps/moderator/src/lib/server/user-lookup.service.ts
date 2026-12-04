@@ -1,9 +1,12 @@
 import { sql } from '@civitai/db/kysely';
 import { dbRead, dbWrite } from './db';
+import { holdsCsamReview } from './held-media';
+import { blankCover, listWithheldIds, withheldUrls } from './retracted-media';
 import { OWNED_REPORT_ENTITIES, chatReportSubject } from './report-entities';
 import { strikeCountsByUserIds } from './moderation-memory.service';
 import { legacyStrikeId, legacyStrikeIssuerName } from '$lib/legacy-strike-import';
 import { getModeratorContact, type ModeratorContact } from './user-signals.service';
+import { isInt4Id, normalizeUserSearchTerm } from './users.service';
 
 // The PAGE LOAD half of User Lookup — identity, profile, score, counts, stats, reports, subscription.
 // One file per endpoint is the rule for this page's services; the sibling files are
@@ -43,7 +46,10 @@ export type UserIdentity = {
   /** Comma-separated moderator usernames who filed an OPEN report on this account, or null. */
   openReportModerators: string | null;
   /** The avatar behind `profilePictureId`. `image` above is the legacy URL and is not the same thing. */
+  profilePictureId: number | null;
   profilePictureUrl: string | null;
+  /** The avatar is withheld from this moderator: no key and no type. */
+  profilePictureRestricted?: true;
   profilePictureType: string | null;
   profilePictureNsfwLevel: number | null;
   /** `Pending` means a SYSTEM restriction nobody has ruled on — the case where `mutedAt` is null and
@@ -84,15 +90,25 @@ export type UserStats = {
 };
 
 export type ProfileMedia = {
+  /** The Image row, where the caller needs to tell two profile images apart. */
+  id?: number;
   /** Cloudflare key (Image.url), not the numeric id — what EdgeMedia takes as `src`. */
   url: string;
   type: string | null;
   nsfwLevel: number | null;
+  /** The image scan's minor tags, for a moderator checking an avatar or cover. */
+  minor?: boolean;
+  acceptableMinor?: boolean;
+  /** Withheld from this moderator: `url` is empty. */
+  restricted?: true;
 };
 
 export type UserProfileText = {
   bio: string | null;
   message: string | null;
+  /** The variants shown on the SFW site; null where the account set none. */
+  sfwBio: string | null;
+  sfwMessage: string | null;
   location: string | null;
   /** Retool's "Look at Cover Image". Both are kept: an account can pass on the SFW one and fail on
    *  the real one, and a moderator asked about a cover has to see the one that was reported. */
@@ -111,6 +127,7 @@ export type UserScores = {
   articles: number | null;
   reportsAgainst: number | null;
   reportsActioned: number | null;
+  staffAwarded: number | null;
 };
 
 export type UserLookupResult = {
@@ -140,14 +157,14 @@ export type UserLookupResult = {
 // know which kind of identifier it holds. Numeric input is tried as an id first, then as a username —
 // usernames can be all digits.
 export async function resolveUserId(term: string): Promise<number | null> {
-  const value = term.trim();
+  const value = normalizeUserSearchTerm(term);
   if (!value) return null;
 
   // Bounded HERE, not at the call sites: `User.id` is int4, so an over-long digit string errors the
   // comparison rather than missing — and this runs inside User Lookup's LAYOUT load, so one extra
   // digit rendered a 500 on every section instead of "no user matches". Falling through rather than
   // returning null is deliberate: all-digit usernames exist.
-  if (/^\d+$/.test(value) && Number(value) <= 2_147_483_647) {
+  if (/^\d+$/.test(value) && isInt4Id(Number(value))) {
     const byId = await dbRead
       .selectFrom('User')
       .select('id')
@@ -180,7 +197,7 @@ export async function resolveUsername(userId: number): Promise<{ username: strin
  * Retool-era `UserStrikes`. Nothing writes both, so counting only the legacy one showed 0 for every
  * strike the live system has issued — on a header chip that exists to say how much rope is left.
  */
-async function getActiveStrikes(userId: number): Promise<{ count: number; points: number }> {
+export async function getActiveStrikes(userId: number): Promise<{ count: number; points: number }> {
   const row = await dbRead
     .selectFrom('UserStrike')
     .select((eb) => [
@@ -277,57 +294,137 @@ export async function getLiveStrikes(
   return rows.map(toLiveStrike);
 }
 
-export async function getUserLookup(userId: number): Promise<UserLookupResult | null> {
-  const [
-    identity,
-    profile,
-    scores,
-    counts,
-    stats,
-    reportsFiled,
-    reportedContent,
-    subscription,
-    curator,
-    ranks,
-    strikeCountAllTime,
-    modContact,
-    strikes,
-  ] = await Promise.all([
-    getIdentity(userId),
-    getProfile(userId),
-    getScores(userId),
-    getCounts(userId),
-    getStats(userId),
-    getReportsFiled(userId),
-    getReportedContent(userId),
-    getSubscription(userId),
-    getCuratorStatus(userId),
-    getLeaderboardRanks(userId),
-    // A different database, so it rides the same Promise.all rather than a second round trip. Failure
-    // degrades to "no strikes shown": the moderator database being down must not blank a lookup.
-    strikeCountsByUserIds([userId]).catch(() => new Map<number, number>()),
-    // Unbounded scan over ChatMessage; a slow or failing one must not blank the whole lookup, which
-    // is what moving it out of /api/user-signals would otherwise have cost.
-    getModeratorContact(userId).catch(() => ({ chats: null, lastAt: null, chatIds: [] })),
-    getActiveStrikes(userId),
+/** Everything User Lookup's header shows. Every page about one account renders the same card — as a
+ *  header or in the popover on a user link — so an alert cannot show in one place and not another. */
+export type UserCard = Pick<
+  UserLookupResult,
+  'identity' | 'subscription' | 'curator' | 'strikeCountAllTime' | 'strikes' | 'modContact'
+>;
+
+/** The avatar and covers, with any withheld from `viewer` sent without their key. */
+export async function withheldProfileMedia(
+  identity: UserIdentity | null,
+  profile: UserProfileText | null,
+  viewer: App.Locals['user'] | undefined
+) {
+  const ids = [
+    identity?.profilePictureId,
+    profile?.coverImage?.id,
+    profile?.sfwCoverImage?.id,
+  ].filter((id): id is number => id != null);
+  const [withheld, withheldLegacy] = await Promise.all([
+    listWithheldIds(ids, { csamReview: holdsCsamReview(viewer) }, 'user-card'),
+    // The legacy `User.image` can hold the same key as an Image row.
+    withheldUrls([identity?.image], viewer, 'user-card'),
   ]);
+  const legacyWithheld = !!identity?.image && withheldLegacy.has(identity.image);
+  const media = (m: ProfileMedia | null): ProfileMedia | null =>
+    m?.id != null && withheld.has(m.id)
+      ? { ...blankCover({ id: m.id, nsfwLevel: m.nsfwLevel }), type: null }
+      : m;
+  const avatarWithheld =
+    identity?.profilePictureId != null && withheld.has(identity.profilePictureId);
+  return {
+    identity: identity && {
+      ...identity,
+      ...(legacyWithheld && { image: null }),
+      ...(avatarWithheld && {
+        profilePictureUrl: null,
+        profilePictureType: null,
+        profilePictureRestricted: true as const,
+      }),
+    },
+    profile: profile && {
+      ...profile,
+      coverImage: media(profile.coverImage),
+      sfwCoverImage: media(profile.sfwCoverImage),
+    },
+  };
+}
+
+/** The card with its avatar withheld from `viewer` sent without its key. */
+export async function getUserCard(
+  userId: number,
+  viewer: App.Locals['user'] | undefined
+): Promise<UserCard | null> {
+  const card = await readUserCard(userId);
+  if (!card) return null;
+  return { ...card, identity: (await withheldProfileMedia(card.identity, null, viewer)).identity! };
+}
+
+/** `getUserCard` and the profile with one withheld read over the avatar and both covers. */
+async function readCardAndProfile(userId: number, viewer: App.Locals['user'] | undefined) {
+  const [card, profile] = await Promise.all([readUserCard(userId), readProfile(userId)]);
+  if (!card) return { card: null, profile: null };
+  const shown = await withheldProfileMedia(card.identity, profile, viewer);
+  return { card: { ...card, identity: shown.identity! }, profile: shown.profile };
+}
+
+async function readUserCard(userId: number): Promise<UserCard | null> {
+  const [identity, subscription, curator, strikeCountAllTime, modContact, strikes] =
+    await Promise.all([
+      getIdentity(userId),
+      getSubscription(userId),
+      getCuratorStatus(userId),
+      // A different database, so it rides the same Promise.all rather than a second round trip.
+      // Failure degrades to "no strikes shown": the moderator database being down must not blank a card.
+      strikeCountsByUserIds([userId]).catch(() => new Map<number, number>()),
+      // Unbounded scan over ChatMessage; a slow or failing one must not blank the whole card.
+      getModeratorContact(userId).catch(() => ({ chats: null, lastAt: null, chatIds: [] })),
+      getActiveStrikes(userId),
+    ]);
   return identity
     ? {
         identity,
-        profile,
-        scores,
-        counts,
-        stats,
-        reportsFiled,
-        reportedContent,
         subscription,
         curator,
-        ranks,
         strikeCountAllTime: strikeCountAllTime.get(userId) ?? 0,
         strikes,
         modContact,
       }
     : null;
+}
+
+export async function getUserLookup(
+  userId: number,
+  viewer: App.Locals['user'] | undefined
+): Promise<UserLookupResult | null> {
+  const [{ card, profile }, scores, counts, stats, reportsFiled, reportedContent, ranks] =
+    await Promise.all([
+      readCardAndProfile(userId, viewer),
+      getScores(userId),
+      getCounts(userId),
+      getStats(userId),
+      getReportsFiled(userId),
+      getReportedContent(userId),
+      getLeaderboardRanks(userId),
+    ]);
+  return card
+    ? { ...card, profile, scores, counts, stats, reportsFiled, reportedContent, ranks }
+    : null;
+}
+
+export type ReportedAccountDetails = {
+  card: UserCard;
+  profile: UserProfileText | null;
+  counts: UserCounts;
+};
+
+/**
+ * Who a reported account IS, for the report queues — the slice of `getUserLookup` a report is judged
+ * on. Most user reports are Spam, and spam lives in the profile text and in what the account posts,
+ * not in its images; a queue that showed only the image grid hid the evidence for the commonest case.
+ * Not the whole lookup: scores, stats and leaderboard ranks answer nothing about a report.
+ */
+export async function getReportedAccountDetails(
+  userId: number,
+  viewer: App.Locals['user'] | undefined
+): Promise<ReportedAccountDetails | null> {
+  const [{ card, profile }, counts] = await Promise.all([
+    readCardAndProfile(userId, viewer),
+    getCounts(userId),
+  ]);
+  return card ? { card, profile, counts } : null;
 }
 
 // CURATOR STATUS (Retool's CuratorStatus / CuratorStatus2). Curators hold elevated permissions on the
@@ -482,6 +579,7 @@ export async function getIdentity(userId: number): Promise<UserIdentity | null> 
       // Retool's "Look at PFP". `u.image` is the legacy avatar URL and is NOT this — the modern
       // avatar is an Image row behind `profilePictureId`, which carries the nsfwLevel a moderator is
       // actually checking against.
+      'u.profilePictureId',
       sql<string | null>`(SELECT i.url FROM "Image" i WHERE i.id = u."profilePictureId")`.as(
         'profilePictureUrl'
       ),
@@ -502,36 +600,94 @@ export async function getIdentity(userId: number): Promise<UserIdentity | null> 
 // Retool's UserBio, including both cover images. Checking a cover or an avatar for ToS content was an
 // in-tool action there; linking out to the profile instead means the moderator has to load the very
 // page they may be about to act on, in a normal browsing session.
-async function getProfile(userId: number): Promise<UserProfileText | null> {
-  const row = await dbRead
+async function readProfile(userId: number): Promise<UserProfileText | null> {
+  return (await getProfiles([userId])).get(userId) ?? null;
+}
+
+/** `getProfile` for many accounts in one read (the CSAM holds queue shows a page of them). */
+export async function getProfiles(userIds: number[]): Promise<Map<number, UserProfileText>> {
+  if (!userIds.length) return new Map();
+  const rows = await dbRead
     .selectFrom('UserProfile as up')
     .leftJoin('Image as ci', 'ci.id', 'up.coverImageId')
     .leftJoin('Image as si', 'si.id', 'up.sfwCoverImageId')
     .select([
+      'up.userId',
       'up.bio',
       'up.message',
+      'up.sfwBio',
+      'up.sfwMessage',
       'up.location',
+      'ci.id as coverId',
       'ci.url as coverUrl',
       sql<string | null>`ci.type::text`.as('coverType'),
       'ci.nsfwLevel as coverNsfwLevel',
+      'ci.minor as coverMinor',
+      'ci.acceptableMinor as coverAcceptableMinor',
+      'si.id as sfwCoverId',
       'si.url as sfwCoverUrl',
       sql<string | null>`si.type::text`.as('sfwCoverType'),
       'si.nsfwLevel as sfwCoverNsfwLevel',
+      'si.minor as sfwCoverMinor',
+      'si.acceptableMinor as sfwCoverAcceptableMinor',
     ])
-    .where('up.userId', '=', userId)
-    .executeTakeFirst();
-  if (!row) return null;
-  return {
-    bio: row.bio,
-    message: row.message,
-    location: row.location,
-    coverImage: row.coverUrl
-      ? { url: row.coverUrl, type: row.coverType, nsfwLevel: row.coverNsfwLevel }
-      : null,
-    sfwCoverImage: row.sfwCoverUrl
-      ? { url: row.sfwCoverUrl, type: row.sfwCoverType, nsfwLevel: row.sfwCoverNsfwLevel }
-      : null,
-  };
+    .where('up.userId', 'in', userIds)
+    .execute();
+  return new Map(
+    rows.map((row) => [
+      row.userId,
+      {
+        bio: row.bio,
+        message: row.message,
+        sfwBio: row.sfwBio,
+        sfwMessage: row.sfwMessage,
+        location: row.location,
+        coverImage: row.coverUrl
+          ? {
+              id: row.coverId ?? undefined,
+              url: row.coverUrl,
+              type: row.coverType,
+              nsfwLevel: row.coverNsfwLevel,
+              minor: row.coverMinor ?? false,
+              acceptableMinor: row.coverAcceptableMinor ?? false,
+            }
+          : null,
+        sfwCoverImage: row.sfwCoverUrl
+          ? {
+              id: row.sfwCoverId ?? undefined,
+              url: row.sfwCoverUrl,
+              type: row.sfwCoverType,
+              nsfwLevel: row.sfwCoverNsfwLevel,
+              minor: row.sfwCoverMinor ?? false,
+              acceptableMinor: row.sfwCoverAcceptableMinor ?? false,
+            }
+          : null,
+      },
+    ])
+  );
+}
+
+/** The avatars of many accounts in one read. `User.image` is the legacy URL; the modern avatar is the
+ *  Image row behind `profilePictureId` (see `getIdentity`). */
+export async function getProfilePictures(userIds: number[]): Promise<Map<number, ProfileMedia>> {
+  if (!userIds.length) return new Map();
+  const rows = await dbRead
+    .selectFrom('User as u')
+    .innerJoin('Image as i', 'i.id', 'u.profilePictureId')
+    .select([
+      'u.id as userId',
+      'i.id',
+      'i.url',
+      sql<string>`i.type::text`.as('type'),
+      'i.nsfwLevel',
+      'i.minor',
+      'i.acceptableMinor',
+    ])
+    .where('u.id', 'in', userIds)
+    .execute();
+  return new Map(
+    rows.map(({ userId, ...media }) => [userId, media] satisfies [number, ProfileMedia])
+  );
 }
 
 async function getScores(userId: number): Promise<UserScores | null> {
@@ -552,6 +708,7 @@ async function getScores(userId: number): Promise<UserScores | null> {
     articles: at('articles'),
     reportsAgainst: at('reportsAgainst'),
     reportsActioned: at('reportsActioned'),
+    staffAwarded: at('staffAwarded'),
   };
 }
 
@@ -567,8 +724,6 @@ const COUNT_SOURCES = [
   ['Posts', 'Post', 'posts', null],
   ['Articles', 'Article', 'articles', null],
   ['Collections', 'Collection', 'collections', null],
-  ['Model comments', 'Comment', null, 'comments'],
-  ['Image comments', 'CommentV2', null, 'comments'],
   ['Reviews', 'ResourceReview', null, 'reviews'],
   // Retool's ninth row. `AllCountsUnion` does not produce it, so it was invisible to an export-driven
   // port — but a moderator judging harassment is counting DMs.
@@ -604,23 +759,33 @@ async function getModelFlags(userId: number) {
   ].filter((f) => f.count > 0);
 }
 
-async function getCommentFlags(userId: number) {
+/** One row for every comment, on any surface, with its flags. Tombstones keep their `userId`, so are
+ *  excluded. */
+async function getCommentCount(userId: number) {
   const r = await dbRead
-    .selectFrom('Comment')
+    .selectFrom('CommentV3')
     .select((eb) => [
+      eb.fn.countAll<string>().as('count'),
       eb.fn.count<string>(sql`CASE WHEN "tosViolation" THEN 1 END`).as('tos'),
       eb.fn.count<string>(sql`CASE WHEN "hidden" THEN 1 END`).as('hidden'),
     ])
     .where('userId', '=', userId)
+    .where('deletedAt', 'is', null)
     .executeTakeFirst();
-  return [
-    { label: 'ToS', count: Number(r?.tos ?? 0) },
-    { label: 'hidden', count: Number(r?.hidden ?? 0) },
-  ].filter((f) => f.count > 0);
+  return {
+    label: 'Comments',
+    count: Number(r?.count ?? 0),
+    profilePath: null,
+    appSection: 'comments',
+    flags: [
+      { label: 'ToS', count: Number(r?.tos ?? 0) },
+      { label: 'hidden', count: Number(r?.hidden ?? 0) },
+    ].filter((f) => f.count > 0),
+  };
 }
 
-async function getCounts(userId: number): Promise<UserCounts> {
-  const [counts, modelFlags, commentFlags] = await Promise.all([
+export async function getCounts(userId: number): Promise<UserCounts> {
+  const [tableCounts, comments, modelFlags] = await Promise.all([
     Promise.all(
       COUNT_SOURCES.map(async ([label, table, profilePath, appSection]) => {
         const r = await dbRead
@@ -631,17 +796,13 @@ async function getCounts(userId: number): Promise<UserCounts> {
         return { label, count: Number(r?.count ?? 0), profilePath, appSection };
       })
     ),
+    getCommentCount(userId),
     getModelFlags(userId),
-    getCommentFlags(userId),
   ]);
+  const after = tableCounts.findIndex((c) => c.label === 'Collections') + 1;
+  const counts = [...tableCounts.slice(0, after), comments, ...tableCounts.slice(after)];
 
-  return counts.map((c) =>
-    c.label === 'Models'
-      ? { ...c, flags: modelFlags }
-      : c.label === 'Model comments'
-      ? { ...c, flags: commentFlags }
-      : c
-  );
+  return counts.map((c) => (c.label === 'Models' ? { ...c, flags: modelFlags } : c));
 }
 
 async function getStats(userId: number): Promise<UserStats | null> {
@@ -720,7 +881,8 @@ export type ReportedContent = { label: string; count: number };
 
 export async function getReportedContent(userId: number): Promise<ReportedContent[]> {
   return Promise.all(
-    OWNED_REPORT_ENTITIES.map(async ({ label, table, reportTable, fk, ownerColumn }) => {
+    OWNED_REPORT_ENTITIES.map(async (e) => {
+      const { label, table, reportTable, fk, ownerColumn } = e;
       const r = await dbRead
         .selectFrom(table as 'Image')
         .innerJoin(

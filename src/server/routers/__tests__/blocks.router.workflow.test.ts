@@ -5,6 +5,9 @@ import { TRPCError } from '@trpc/server';
 // mock below. A `typeof import(...)` annotation there is an eslint error
 // (`consistent-type-imports`), so the type is imported up here instead.
 import type * as BlockStepsModule from '~/server/services/blocks/steps';
+import type { PGlite } from '@electric-sql/pglite';
+import type * as FliptClient from '~/server/flipt/client';
+import type * as AppBlockRuntimeMetrics from '~/server/metrics/app-block-runtime.metrics';
 // Type-only: names the shape `vi.importActual()` returns for the settle service
 // in the pass-through seam tests below. An inline `typeof import(...)` there is an
 // eslint error (`consistent-type-imports`).
@@ -136,22 +139,56 @@ const {
   mockRefundDevSessionBuzz: vi.fn(async () => undefined),
   mockChargeDevSessionOverage: vi.fn(async () => undefined),
 }));
+// The recipe runner's attempt ledger runs over real SQL (the applied migration) in PGlite.
+const { runnerPg, runnerFlag } = vi.hoisted(() => ({
+  runnerPg: { current: null as PGlite | null },
+  runnerFlag: { offlineGrant: true, delegate: true },
+}));
+vi.mock('~/server/db/kyselyDb', async () => {
+  const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
+  return { kyselyWrite: pgliteKysely(() => runnerPg.current!) };
+});
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFlipt: async (flag: string, ...rest: unknown[]) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.OAUTH_OFFLINE_GRANT
+        ? runnerFlag.offlineGrant
+        : (actual.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest),
+    // The delegate grant's live check reads this per request; everything else it reads is PGlite.
+    readFliptBoolean: async (flag: string, ...rest: unknown[]) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.BLOCK_DELEGATE_MINT
+        ? runnerFlag.delegate
+        : (actual.readFliptBoolean as (...a: unknown[]) => Promise<boolean | null>)(flag, ...rest),
+  };
+});
 // 🔴 FIX 7 — the price-CHECK counter fires on EVERY step submit, not only on a
 // divergence, so a flat "no divergence" line can be told apart from a detector
 // that never ran. Mocked so the outcome label is assertable; the real emitter is
 // fail-soft and would swallow everything silently.
-const { mockRecordStepPriceCheck } = vi.hoisted(() => ({
+const { mockRecordStepPriceCheck, mockRecordSubmitFailure } = vi.hoisted(() => ({
   mockRecordStepPriceCheck: vi.fn(() => undefined),
+  mockRecordSubmitFailure: vi.fn((_label: string, _reason: string) => undefined),
 }));
 // A bare factory, so every symbol the router imports from this module must be listed
 // here or it resolves to `undefined` and the router throws the moment it is called.
 // `recordBlockPostSubjectRefusal` is only reached on the post preamble's unreadable-
 // subject branch, which this suite does not drive — it is listed so that stays true by
 // construction rather than by luck.
-vi.mock('~/server/metrics/app-block-runtime.metrics', () => ({
-  recordStepPriceCheck: (...a: unknown[]) => mockRecordStepPriceCheck(...(a as [])),
-  recordBlockPostSubjectRefusal: () => undefined,
-}));
+// `submitFailureAppBlockLabel` is the REAL one (it decides the label under test); the emitter is
+// mocked so the (label, reason) pair is assertable.
+vi.mock('~/server/metrics/app-block-runtime.metrics', async (importOriginal) => {
+  const actual = await importOriginal<typeof AppBlockRuntimeMetrics>();
+  return {
+    recordStepPriceCheck: (...a: unknown[]) => mockRecordStepPriceCheck(...(a as [])),
+    recordBlockPostSubjectRefusal: () => undefined,
+    recordSucceededWithoutMedia: () => undefined,
+    recordAppBlockSubmitFailure: (label: string, reason: string) =>
+      mockRecordSubmitFailure(label, reason),
+    submitFailureAppBlockLabel: actual.submitFailureAppBlockLabel,
+  };
+});
 
 vi.mock('~/server/services/blocks/dev-tunnel.service', () => ({
   getActiveDevTunnel: (...a: unknown[]) => mockGetActiveDevTunnel(...(a as [])),
@@ -221,7 +258,7 @@ const { mockClaimGen, mockFinalizeGen, mockReleaseGen, genIdemStore } = vi.hoist
   mockReleaseGen: vi.fn(),
 }));
 vi.mock('~/server/utils/block-gen-idempotency', async (importActual) => {
-  const actual = await importActual<typeof import('~/server/utils/block-gen-idempotency')>();
+  const actual = await importActual<object>();
   return {
     ...actual,
     claimGenIdempotency: (...a: unknown[]) => mockClaimGen(...(a as [])),
@@ -307,6 +344,11 @@ const { SPLIT_FLOOR_STEP_ID } = vi.hoisted(() => ({
 // request answers `estimateBuzz` 9 against `priceForVariant` 5.
 const { HIGH_ESTIMATE_STEP_ID } = vi.hoisted(() => ({
   HIGH_ESTIMATE_STEP_ID: 'fixture-high-estimate-step',
+}));
+// A registry entry that forwards an OPTIONAL url param into its built input, at a key
+// the request picks. Its canonical params omit it, so it registers cleanly.
+const { POSITION_STEP_ID } = vi.hoisted(() => ({
+  POSITION_STEP_ID: 'fixture-position-step',
 }));
 vi.mock('~/server/services/blocks/steps', async (importOriginal) => {
   const actual = await importOriginal<typeof BlockStepsModule>();
@@ -412,6 +454,22 @@ vi.mock('~/server/services/blocks/steps', async (importOriginal) => {
     }),
   };
   actual.assertStepInvariants(HIGH_ESTIMATE_STEP_ID, highEstimateFixtureStep as never);
+  const positionFixtureStep = {
+    ...splitFloorFixtureStep,
+    id: POSITION_STEP_ID,
+    orchestratorType: 'fixturePositionType',
+    paramSchema: z
+      .object({ url: z.string().optional(), at: z.enum(['weightsUrl', 'image']).optional() })
+      .strict(),
+    canonicalParamsFor: () => ({}),
+    priceForVariant: () => 5,
+    estimateBuzz: () => 5,
+    buildStep: (p: { url?: string; at?: 'weightsUrl' | 'image' }) => ({
+      $type: 'fixturePositionType',
+      input: p.url ? { [p.at ?? 'weightsUrl']: p.url } : {},
+    }),
+  };
+  actual.assertStepInvariants(POSITION_STEP_ID, positionFixtureStep as never);
   return {
     ...actual,
     // The wire `step` enum is DERIVED from this, so widening it is what lets the
@@ -422,6 +480,7 @@ vi.mock('~/server/services/blocks/steps', async (importOriginal) => {
       DIVERGENT_STEP_ID,
       SPLIT_FLOOR_STEP_ID,
       HIGH_ESTIMATE_STEP_ID,
+      POSITION_STEP_ID,
     ],
     getStep: (id: string) =>
       id === AUDITED_STEP_ID
@@ -432,6 +491,8 @@ vi.mock('~/server/services/blocks/steps', async (importOriginal) => {
         ? (splitFloorFixtureStep as never)
         : id === HIGH_ESTIMATE_STEP_ID
         ? (highEstimateFixtureStep as never)
+        : id === POSITION_STEP_ID
+        ? (positionFixtureStep as never)
         : actual.getStep(id),
   };
 });
@@ -483,12 +544,24 @@ vi.mock('~/server/services/buzz.service', () => ({
   getUserBuzzAccount: (...args: unknown[]) => mockGetUserBuzzAccount(...args),
   getDailyCompensationRewardByUser: (...args: unknown[]) => mockGetDailyCompensation(...args),
 }));
+// The per-CELL bucket `estimateWorkflowBatch` charges beside the catalog one. Its own
+// `vi.hoisted` so the batch suite can assert the exact arguments it is charged with.
+const { mockCheckBlockEstimateCellsRateLimit } = vi.hoisted(() => ({
+  mockCheckBlockEstimateCellsRateLimit: vi.fn(async (...args: unknown[]) => {
+    void args;
+    return { allowed: true };
+  }),
+}));
 vi.mock('~/server/utils/block-catalog-rate-limit', () => ({
   checkBlockCatalogRateLimit: (...args: unknown[]) => mockCheckBlockCatalogRateLimit(...args),
+  checkBlockEstimateCellsRateLimit: (...args: unknown[]) =>
+    mockCheckBlockEstimateCellsRateLimit(...args),
   // `pollWorkflow` charges the DEDICATED `:poll:` bucket, not the catalog one. Declared here
   // because the router imports it: a factory that omits an export the module under test binds
   // makes every call through it throw `No "…" export is defined on the mock`.
   checkBlockPollRateLimit: async () => ({ allowed: true }),
+  checkBlockSubmitRateLimit: async () => ({ allowed: true }),
+  checkBlockSubmitUserRateLimit: async () => ({ allowed: true }),
 }));
 // 🔴 `getResourceData` IS HERE ON PURPOSE, AND IS NOT MOCKED AWAY AT THE SERVICE
 // BOUNDARY. The customComfy INLINE arm's entitlement belt
@@ -500,9 +573,20 @@ vi.mock('~/server/utils/block-catalog-rate-limit', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveCanGenerateForVersions: (...args: unknown[]) => mockResolveCanGenerateForVersions(...args),
   getResourceData: (...args: unknown[]) => mockGetResourceData(...args),
+  // The global generation kill switch, read on every generation submit: on, so it admits.
+  getGenerationStatusState: async () => ({
+    status: { mode: 'enabled', message: null },
+    known: true,
+  }),
 }));
 vi.mock('~/server/services/subscriptions.service', () => ({
   getHighestTierSubscription: (...args: unknown[]) => mockGetHighestTierSubscription(...args),
+}));
+// The generation input gate is tested at these routes in blocks.router.workflowKind.test; here
+// it passes, so the placeholder image urls below reach the quote and budget logic under test.
+vi.mock('~/server/services/generation-input-urls', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertGenerationInputsUsable: async () => undefined,
 }));
 // W3 flow A — the submit path dynamic-imports recordSpendAttribution from
 // here. Mock the whole module so we drive the spend-write behavior; the
@@ -537,7 +621,7 @@ vi.mock('~/server/services/block-registry.service', () => ({
         status: 'approved',
         manifest: { targets: [{ slotId: 'model.sidebar_top' }] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 33554431 },
+        app: { allowedScopes: 33554431n },
       },
     })),
   },
@@ -559,6 +643,7 @@ vi.mock('~/server/middleware.trpc', async () => {
 });
 
 import { blocksRouter } from '../blocks.router';
+import { failureSnapshot } from '~/components/AppBlocks/failureSnapshot';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -575,14 +660,15 @@ import { TransactionType } from '~/shared/constants/buzz.constants';
 // #3520 — real collector (not a stub): the router reads `.list()` off the
 // context's collector, so using the genuine implementation keeps the test
 // honest about the shape it consumes.
-import { createModelSubstitutionCollector } from '~/shared/data-graph/generation/model-substitution';
-import type { ModelSubstitutionReason } from '~/shared/data-graph/generation/model-substitution';
+import { createModelSubstitutionCollector } from '~/shared/generation/model-substitution';
+import type { ModelSubstitutionReason } from '~/shared/generation/model-substitution';
 // #4159 — the REAL validator. `createWorkflowStepsFromGraphInput` is mocked for
 // this whole file, which is exactly why the LoRA defect was invisible here; the
-// regression suite re-arms `generationGraph.safeParse` inside that mock so the
-// input the router builds is graded by the thing that actually rejected it in
-// production. NOT mocked anywhere, so this is the shipped graph.
-import { generationGraph } from '~/shared/data-graph/generation/generation-graph';
+// regression suite re-arms the hub parse inside that mock so the input the router
+// builds is graded by the thing that actually rejected it in production. NOT mocked
+// anywhere, so this is the shipped graph.
+import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 // The PASS-THROUGH arm's one control, imported REAL (the `steps` module is
 // mocked above, but `orchestrator-denylist` is a sibling module and is not).
@@ -591,8 +677,20 @@ import {
   PlatformInternalStepTypeError,
 } from '~/server/services/blocks/steps/orchestrator-denylist';
 import { REGISTERED_STEP_IDS } from '~/server/services/blocks/steps';
+import {
+  buildStarterTxt2imgGraph,
+  starterComfyTxt2imgRecipe,
+} from '~/server/services/blocks/recipes/starter-comfy-txt2img.recipe';
+import { resolveDevBuzzBudget } from '~/server/services/blocks/dev-scoped-mint.service';
+import { canAccessGenerationResource } from '~/server/utils/resource-access';
 import { BLOCK_STEP_NAME } from '~/server/services/blocks/workflow.service';
+import { TRAINING_WORKFLOW_TAG } from '~/server/services/orchestrator/training/workflow-state';
+import {
+  annotateOrchestratorMissingBlob,
+  annotateOrchestratorSubmitFailure,
+} from '~/server/services/orchestrator/submit-failure';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { composeBlockExternalId } from '~/server/utils/block-gen-idempotency';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 const mockRedis = redisMock.redis;
 const mockSysRedis = redisMock.sysRedis;
@@ -929,6 +1027,360 @@ beforeEach(() => {
 // without this every call here would 404 on a condition none of these tests is about.
 beforeEach(() => {
   dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ status: 'approved' });
+  // Every Civitai version a customComfy step names exists, on a base model apps may use.
+  dbMock.dbRead.modelVersion.findMany.mockImplementation((async (args: {
+    where: { id: { in: number[] } };
+  }) =>
+    args.where.id.in.map((id) => ({
+      id,
+      status: 'Published',
+      availability: 'Public',
+      model: { userId: 1 },
+      baseModel: 'ZImageTurbo',
+    }))) as never);
+});
+
+describe('delegate block tokens (mintOrigin: delegate)', () => {
+  const DELEGATE_CLIENT = 'dcl_test';
+  const LEDGER_MIGRATION =
+    'packages/civitai-db-schema/prisma/migrations/20271204120000_recipe_runner_ledger/migration.sql';
+  const DELEGATE_MIGRATION =
+    'packages/civitai-db-schema/prisma/migrations/20280103120000_block_delegate_mint/migration.sql';
+
+  const delegateClaims = (over: Record<string, unknown> = {}) =>
+    validClaims({
+      mintOrigin: 'delegate',
+      delegateClientId: DELEGATE_CLIENT,
+      appBlockId: 'apb_test',
+      sub: 'user:42',
+      buzzBudget: 100,
+      ...over,
+    });
+
+  async function attemptRows() {
+    return (
+      await runnerPg.current!.query<{
+        state: string;
+        workflow_id: string | null;
+        external_id: string | null;
+        reserved_amount: number;
+      }>(
+        `SELECT state, workflow_id, external_id, reserved_amount FROM block_delegate_attempts
+         ORDER BY created_at`
+      )
+    ).rows;
+  }
+
+  function whatIfThen(real: () => Promise<unknown>) {
+    mockSubmitWorkflow
+      .mockResolvedValueOnce({ id: '', status: 'succeeded', cost: { total: 25 }, steps: [] })
+      .mockImplementationOnce(real as never);
+  }
+
+  beforeEach(async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const { readFileSync } = await import('node:fs');
+    runnerFlag.delegate = true;
+    runnerPg.current = new PGlite();
+    await runnerPg.current.exec(`
+      CREATE TABLE "User" (id int PRIMARY KEY);
+      CREATE TABLE "OauthClient" (id text PRIMARY KEY, "userId" int, "isConfidential" boolean,
+        "skipConsent" boolean, grants text[], "accessMode" text);
+      CREATE TABLE app_blocks (id text PRIMARY KEY, app_id text, block_id text, status text);
+      CREATE TABLE "OauthConsent" (id serial PRIMARY KEY, "userId" int, "clientId" text,
+        "offlineGrantedAt" timestamp(3));
+      INSERT INTO "User" VALUES (42);
+      INSERT INTO "OauthClient" VALUES
+        ('${DELEGATE_CLIENT}', -1, true, false, '{authorization_code,refresh_token}', 'open');
+      INSERT INTO app_blocks VALUES ('apb_test', 'app_test', 'blk_test', 'approved');
+    `);
+    await runnerPg.current.exec(readFileSync(LEDGER_MIGRATION, 'utf8'));
+    await runnerPg.current.exec(readFileSync(DELEGATE_MIGRATION, 'utf8'));
+    await runnerPg.current.exec(`
+      INSERT INTO block_delegate_bindings (client_id, app_block_id, created_by_user_id)
+        VALUES ('${DELEGATE_CLIENT}', 'apb_test', 1);
+      INSERT INTO "OauthConsent" ("userId", "clientId", "offlineGrantedAt", "offlineBuzzLimit", "offlineBuzzPeriod")
+        VALUES (42, '${DELEGATE_CLIENT}', now() - interval '2 days', 60, 'week');
+    `);
+  });
+  afterEach(async () => {
+    await runnerPg.current?.close();
+    runnerPg.current = null;
+  });
+
+  const submit = (over: Record<string, unknown> = {}) =>
+    blocksRouter
+      .createCaller(fakeCtx() as never)
+      .submitWorkflow({ blockToken: 'tok', body: validBody(), idempotencyKey: 'k1', ...over });
+
+  it('a resolved submit records its attempt as submitted, naming the workflow', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    whatIfThen(async () => ({
+      id: 'wf_agent',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    const result = await submit();
+    expect(result.snapshot.workflowId).toBe('wf_agent');
+    expect(await attemptRows()).toEqual([
+      {
+        state: 'submitted',
+        workflow_id: 'wf_agent',
+        external_id: composeBlockExternalId('apb_test', 'k1'),
+        reserved_amount: 25,
+      },
+    ]);
+  });
+
+  it('a definite orchestrator refusal frees the attempt', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    const { annotateOrchestratorSubmitFailure } = await import(
+      '~/server/services/orchestrator/submit-failure'
+    );
+    whatIfThen(async () => {
+      const err = new TRPCError({ code: 'BAD_REQUEST', message: 'invalid' });
+      annotateOrchestratorSubmitFailure(err, { attempt: 1, status: 400 });
+      throw err;
+    });
+    await expect(submit()).rejects.toBeDefined();
+    expect((await attemptRows()).map((r) => r.state)).toEqual(['refunded']);
+  });
+
+  it('a 408 on the first attempt is a timeout, not a refusal: the attempt stays counted', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    const { annotateOrchestratorSubmitFailure } = await import(
+      '~/server/services/orchestrator/submit-failure'
+    );
+    whatIfThen(async () => {
+      const err = new TRPCError({ code: 'TIMEOUT', message: 'request timeout' });
+      annotateOrchestratorSubmitFailure(err, { attempt: 1, status: 408 });
+      throw err;
+    });
+    await expect(submit()).rejects.toBeDefined();
+    expect((await attemptRows()).map((r) => r.state)).toEqual(['unknown']);
+  });
+
+  it('an ambiguous failure keeps the attempt counted as unknown, with its external id', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    whatIfThen(async () => {
+      throw new Error('socket hang up');
+    });
+    await expect(submit()).rejects.toBeDefined();
+    expect(await attemptRows()).toEqual([
+      {
+        state: 'unknown',
+        workflow_id: null,
+        external_id: composeBlockExternalId('apb_test', 'k1'),
+        reserved_amount: 25,
+      },
+    ]);
+  });
+
+  it('a same-key retry while the ambiguous attempt holds the headroom is refused, never credited', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    // 60 cap: 25 spent, then 25 held by the ambiguous attempt, leaves 10, under one 25 generation.
+    whatIfThen(async () => ({ id: 'wf_k0', status: 'unassigned', cost: { total: 25 }, steps: [] }));
+    await submit({ idempotencyKey: 'k0' });
+    whatIfThen(async () => {
+      throw new Error('socket hang up');
+    });
+    await expect(submit()).rejects.toBeDefined();
+    await runnerPg.current!.query(
+      `UPDATE block_delegate_attempts SET created_at = now() - interval '3 hours' WHERE state = 'unknown'`
+    );
+    whatIfThen(async () => ({
+      id: 'wf_agent',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await expect(submit()).rejects.toMatchObject({ message: 'delegate submit refused: cap' });
+    const rows = await attemptRows();
+    expect(rows.map((r) => [r.state, r.workflow_id]).sort()).toEqual([
+      ['submitted', 'wf_k0'],
+      ['unknown', null],
+    ]);
+  });
+
+  it('a delegate submit makes one orchestrator attempt; a page-token submit keeps the default', async () => {
+    happyVersionLookup();
+    happyUser();
+    mockVerifyBlockToken.mockResolvedValue(validClaims({ appBlockId: 'apb_test', sub: 'user:42' }));
+    mockSubmitWorkflow.mockClear();
+    whatIfThen(async () => ({
+      id: 'wf_page',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await submit({ idempotencyKey: 'kp' });
+    const pageReal = mockSubmitWorkflow.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(pageReal.body).toMatchObject({ externalId: expect.any(String) });
+    expect(pageReal).not.toHaveProperty('maxAttempts');
+
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    whatIfThen(async () => ({
+      id: 'wf_del',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await submit({ idempotencyKey: 'kd' });
+    const delegateReal = mockSubmitWorkflow.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(delegateReal).toMatchObject({ maxAttempts: 1 });
+  });
+
+  it('refuses a submit past the offline cap before the orchestrator is asked to run it', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    // 60 cap: two 25s fit, the third does not.
+    for (const key of ['k1', 'k2']) {
+      whatIfThen(async () => ({
+        id: `wf_${key}`,
+        status: 'unassigned',
+        cost: { total: 25 },
+        steps: [],
+      }));
+      await submit({ idempotencyKey: key });
+    }
+    mockSubmitWorkflow.mockClear();
+    mockSubmitWorkflow.mockResolvedValueOnce({
+      id: '',
+      status: 'succeeded',
+      cost: { total: 25 },
+      steps: [],
+    });
+    await expect(submit({ idempotencyKey: 'k3' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'delegate submit refused: cap',
+    });
+    // The whatIf only: nothing was submitted for real.
+    expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+    expect((await attemptRows()).map((r) => r.state)).toEqual(['submitted', 'submitted']);
+  });
+
+  it.each([
+    [
+      'customComfy',
+      {
+        kind: 'customComfy',
+        recipe: 'seamless-pano-360',
+        params: { prompt: 'a sunset over mountains', engine: 'zimage-turbo' },
+      },
+    ],
+    [
+      'workflow',
+      {
+        kind: 'workflow',
+        steps: [{ name: 'gen', $type: 'textToImage', input: { prompt: 'a cat' } }],
+      },
+    ],
+  ])('refuses kind %s before anything is priced or reserved', async (kind, body) => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    await expect(submit({ body })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: kind ${kind} is not available to an agent`,
+    });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    expect(await attemptRows()).toEqual([]);
+  });
+
+  it('requires an idempotency key', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    await expect(submit({ idempotencyKey: undefined })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'delegate submit refused: idempotencyKey is required',
+    });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('refuses every call once the grant is no longer live', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    // The user turns offline access off after the token was minted.
+    await runnerPg.current!.exec(`UPDATE "OauthConsent" SET "offlineGrantedAt" = NULL`);
+    await expect(submit()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'delegated access is not active',
+    });
+    await expect(
+      blocksRouter
+        .createCaller(fakeCtx() as never)
+        .pollWorkflow({ blockToken: 'tok', workflowId: '42-wf_x' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'delegated access is not active' });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('CONTROL: an ordinary page token writes no delegate attempt', async () => {
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({ buzzBudget: 100, sub: 'user:42', appBlockId: 'apb_test' })
+    );
+    happyVersionLookup();
+    happyUser();
+    whatIfThen(async () => ({
+      id: 'wf_page',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    const result = await submit();
+    expect(result.snapshot.workflowId).toBe('wf_page');
+    expect(await attemptRows()).toEqual([]);
+  });
+});
+
+describe('runner block tokens (mintOrigin: runner)', () => {
+  it('submitWorkflow verifies with the runner opt-in, and refuses any kind but customComfy', async () => {
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({
+        mintOrigin: 'runner',
+        runId: 'run_1',
+        authorizationId: 'rra_1',
+        runKey: 'run_1',
+      })
+    );
+    const caller = blocksRouter.createCaller(fakeCtx() as never);
+    await expect(
+      caller.submitWorkflow({ blockToken: 'tok', body: validBody(), idempotencyKey: 'run_1' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'runner submit refused: kind' });
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok', {
+      admitRunner: true,
+      admitDelegate: true,
+    });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('refuses runnerSlots on an ordinary token', async () => {
+    mockVerifyBlockToken.mockResolvedValue(validClaims());
+    const caller = blocksRouter.createCaller(fakeCtx() as never);
+    await expect(
+      caller.submitWorkflow({ blockToken: 'tok', body: validBody(), runnerSlots: [] })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('pollWorkflow verifies without the runner opt-in', async () => {
+    mockVerifyBlockToken.mockResolvedValue(null);
+    const caller = blocksRouter.createCaller(fakeCtx() as never);
+    await expect(
+      caller.pollWorkflow({ blockToken: 'tok', workflowId: 'wf_1' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok', {
+      admitRunner: false,
+      admitDelegate: true,
+    });
+  });
 });
 
 describe('blocks.pollWorkflow', () => {
@@ -945,7 +1397,9 @@ describe('blocks.pollWorkflow', () => {
           name: 's',
           status: 'succeeded',
           metadata: {},
-          output: { images: [{ id: 'b', url: 'https://cdn/i.png', available: true }] },
+          output: {
+            images: [{ id: 'b', url: 'https://cdn/i.png', available: true, nsfwLevel: 'pg' }],
+          },
         },
       ],
     });
@@ -954,6 +1408,12 @@ describe('blocks.pollWorkflow', () => {
     expect(result.snapshot.workflowId).toBe('wf_1');
     expect(result.snapshot.status).toBe('succeeded');
     expect(result.snapshot.imageUrls).toEqual(['https://cdn/i.png']);
+    // A submitted workflow's snapshot is not itemised: no `cost.authorFee`.
+    expect(
+      Object.keys(result.snapshot.cost!),
+      'a poll snapshot must not carry cost.authorFee'
+    ).toEqual(['total']);
+    expect(result.snapshot.cost).toStrictEqual({ total: 10 });
     expect(mockGetWorkflow).toHaveBeenCalledWith({
       token: 'orch_token',
       path: { workflowId: 'wf_1' },
@@ -1081,13 +1541,19 @@ describe('blocks.cancelWorkflow', () => {
       tags: [BLOCK_APP_TAG],
       id: 'wf_1',
       status: 'canceled',
-      cost: { total: 0 },
+      cost: { total: 3 },
       steps: [],
     });
     const caller = blocksRouter.createCaller(fakeCtx() as never);
     const result = await caller.cancelWorkflow({ blockToken: 'tok', workflowId: 'wf_1' });
     expect(result.snapshot.workflowId).toBe('wf_1');
     expect(result.snapshot.status).toBe('canceled');
+    // A submitted workflow's snapshot is not itemised: no `cost.authorFee`.
+    expect(
+      Object.keys(result.snapshot.cost!),
+      'a cancel snapshot must not carry cost.authorFee'
+    ).toEqual(['total']);
+    expect(result.snapshot.cost).toStrictEqual({ total: 3 });
     // Cancel hits the orchestrator with the VIEWER's token — that's the
     // ownership gate (the orchestrator 403/404s for non-owned workflows).
     expect(mockCancelWorkflow).toHaveBeenCalledWith({ workflowId: 'wf_1', token: 'orch_token' });
@@ -1122,6 +1588,63 @@ describe('blocks.cancelWorkflow', () => {
     await expect(
       caller.cancelWorkflow({ blockToken: 'tok', workflowId: 'wf_1' })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+});
+
+// 🔴 RESTRICTED OUTPUTS ON THE SUBMIT REPLY. The poll / cancel / listing / publish
+// procedures are run end to end with a restricted fixture in
+// `blocks.router.restrictedOutputs.seam.test.ts`; the submit lives here because this
+// suite carries its mocks. A submit reply normally has no output yet, but an
+// orchestrator answering with a finished workflow must not hand the block a restricted
+// url either.
+describe('blocks.submitWorkflow — a restricted output on the reply', () => {
+  const OK = 'https://cdn/submit-ok.png';
+  const SECRET = 'https://cdn/submit-restricted.png';
+
+  it.each([
+    ['an SFW app', undefined, 'ceiling'],
+    ['a mature app', 1 | 2 | 4 | 8 | 16, 'pool'],
+  ] as const)('%s is never handed the restricted url', async (_label, maxBrowsingLevel, reason) => {
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({
+        buzzBudget: 100,
+        // The viewer's own level matches the domain, so the domain ceiling decides.
+        ...(maxBrowsingLevel ? { maxBrowsingLevel, viewerBrowsingLevel: maxBrowsingLevel } : {}),
+      })
+    );
+    happyVersionLookup();
+    happyUser();
+    mockSubmitWorkflow
+      .mockResolvedValueOnce({ id: '', status: 'succeeded', cost: { total: 25 }, steps: [] })
+      .mockResolvedValueOnce({
+        id: 'wf_real',
+        status: 'succeeded',
+        cost: { total: 25 },
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'textToImage',
+            name: 's',
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              images: [
+                { id: 'r', url: SECRET, available: true, nsfwLevel: 'r' },
+                { id: 'p', url: OK, available: true, nsfwLevel: 'pg' },
+              ],
+            },
+          },
+        ],
+      });
+    const caller = blocksRouter.createCaller(fakeCtx() as never);
+    const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+    expect(result.snapshot.workflowId).toBe('wf_real');
+    expect(result.snapshot.outputs).toStrictEqual([
+      { restricted: true, reason },
+      { url: OK, nsfwLevel: 'pg' },
+    ]);
+    expect(result.snapshot.imageUrls).toStrictEqual([OK]);
+    expect(JSON.stringify(result)).not.toContain(SECRET);
   });
 });
 
@@ -1182,7 +1705,7 @@ describe('blocks.estimateWorkflow', () => {
     });
     const caller = blocksRouter.createCaller(fakeCtx() as never);
     const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
-    expect(result.snapshot.cost).toEqual({ total: 12 });
+    expect(result.snapshot.cost).toEqual({ total: 12, authorFee: 0 });
     // Estimate must use whatif=true so the orchestrator computes cost
     // without actually queueing the job.
     expect(mockSubmitWorkflow).toHaveBeenCalledWith(
@@ -1304,6 +1827,26 @@ describe('blocks.submitWorkflow', () => {
       },
     });
   });
+
+  it.each(['estimateWorkflow', 'submitWorkflow'] as const)(
+    '%s refuses a model on a base model no app may use, before the orchestrator',
+    async (procedure) => {
+      mockVerifyBlockToken.mockResolvedValue(validClaims({ buzzBudget: 100 }));
+      mockDbRead.modelVersion.findUnique.mockResolvedValue({
+        id: 99,
+        baseModel: 'Flux.2 Klein 9B',
+        modelId: 7,
+        status: 'Published',
+        model: { id: 7, type: 'Checkpoint' },
+      });
+      happyUser();
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      await expect(
+        caller[procedure]({ blockToken: 'tok', body: validBody() })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    }
+  );
 
   // ---- Item 2 (gen half): idempotency key → orchestrator externalId dedupe ----
   //
@@ -1434,8 +1977,8 @@ describe('blocks.submitWorkflow', () => {
     // NOTHING on real traffic: no shipped client sends one (the SDK has zero
     // occurrences; the live tipping block hand-rolls its POST). Meanwhile the actual
     // double-charge is server-side and unconditional — `submitWorkflow` calls
-    // `submitWorkflowWithRetry` with maxAttempts=3 and no per-attempt timeout on the
-    // real submit, and that wrapper's own doc says it adds NO idempotency key: "the
+    // `submitWorkflowWithRetry` with maxAttempts=3 (5xx, network and timed-out attempts
+    // retried) on the real submit, and that wrapper's own doc says it adds NO idempotency key: "the
     // CALLER must set `body.externalId`". So the server now MINTS one when the client
     // sends none.
     it('🔴 UNKEYED submit MINTS a server-side externalId (a client key is NOT the gate)', async () => {
@@ -1821,6 +2364,29 @@ describe('blocks.submitWorkflow', () => {
       expect(result.snapshot.workflowId).toBe('wf_real');
       expect(mockReserveAppSpend).not.toHaveBeenCalled();
     });
+
+    it('a dev-tunnel submit carries the tag the generator Queue leaves out', async () => {
+      mockVerifyBlockToken.mockResolvedValue(
+        validClaims({ buzzBudget: 100, dev: true, appId: 'ephemeral-demo' })
+      );
+      happyVersionLookup();
+      happyUser();
+      mockSubmitWorkflow
+        .mockResolvedValueOnce({ id: '', status: 'succeeded', cost: { total: 8 }, steps: [] })
+        .mockResolvedValueOnce({
+          id: 'wf_dev',
+          status: 'unassigned',
+          cost: { total: 8 },
+          steps: [],
+        });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+      expect(mockSubmitWorkflow.mock.calls[1][0].body.tags).toEqual(
+        // The literal, not WORKFLOW_TAGS.APP_BLOCK: the Queue excludes runs by this exact wire value.
+        expect.arrayContaining(['app-block', 'app-block:ephemeral-demo'])
+      );
+    });
   });
 
   // ---- G6: persistent block output queue (fire-and-forget write) ----------
@@ -2109,7 +2675,7 @@ describe('blocks.submitWorkflow', () => {
     const caller = blocksRouter.createCaller(fakeCtx() as never);
     const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
     expect(result.snapshot.status).toBe('failed');
-    expect(result.snapshot.cost).toEqual({ total: 25 });
+    expect(result.snapshot.cost).toEqual({ total: 25, authorFee: 0 });
     expect(result.snapshot.error).toMatch(/insufficient buzz/i);
     // Critical: the real submit must NOT have been called when we rejected
     // for budget — only the whatif.
@@ -2250,7 +2816,7 @@ describe('blocks.submitWorkflow', () => {
         status: 'approved',
         manifest: { targets: [{ slotId: 'model.sidebar_top' }] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 33554431 },
+        app: { allowedScopes: 33554431n },
       },
     });
     happySubmit();
@@ -2277,7 +2843,7 @@ describe('blocks.submitWorkflow', () => {
         status: 'approved',
         manifest: { targets: [{ slotId: 'model.sidebar_top' }] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 33554431 },
+        app: { allowedScopes: 33554431n },
       },
     });
     happySubmit();
@@ -2388,6 +2954,57 @@ describe('blocks.submitWorkflow', () => {
       expect(incrKey).toContain(REDIS_SYS_KEYS.BLOCKS.REVIEW_RUN_FOR_REAL_BUZZ_CAP);
       expect(incrKey).toContain('pubreq_ABC');
       expect(incrKey).not.toContain('system:blocks:buzz-cap');
+    });
+
+    // The per-call cap equals this aggregate (both 5000): one call at the full per-call
+    // budget fits an untouched session exactly, and a second such call does not.
+    it('one call at the full 5000 per-call budget fits a fresh session; a second does not [INV]', async () => {
+      mockVerifyBlockToken.mockResolvedValue({ ...runForRealClaims(), buzzBudget: 5000 });
+      happyVersionLookup();
+      happyUser();
+      const totals = new Map<string, number>();
+      mockSysRedis.incrBy.mockImplementation(async (key: string, n: number) => {
+        const next = (totals.get(String(key)) ?? 0) + n;
+        totals.set(String(key), next);
+        return next;
+      });
+      mockSysRedis.decrBy.mockImplementation(async (key: string, n: number) => {
+        const next = (totals.get(String(key)) ?? 0) - n;
+        totals.set(String(key), next);
+        return next;
+      });
+      const quoteAndRun = { id: 'wf_real', status: 'unassigned', cost: { total: 5000 }, steps: [] };
+      mockSubmitWorkflow.mockResolvedValue(quoteAndRun);
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+
+      const first = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+      expect(first.snapshot.error).toBeUndefined();
+      expect(first.snapshot.workflowId).toBe('wf_real');
+
+      const second = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+      expect(second.snapshot.status).toBe('failed');
+      expect(second.snapshot.error).toBe(
+        'review run-for-real Buzz cap reached: 5000 already spent this review session, ' +
+          'this generation costs 5000, session cap is 5000'
+      );
+    });
+
+    it('a call one Buzz over the 5000 per-call budget is refused by the budget, before any reservation [INV]', async () => {
+      mockVerifyBlockToken.mockResolvedValue({ ...runForRealClaims(), buzzBudget: 5000 });
+      happyVersionLookup();
+      happyUser();
+      mockSubmitWorkflow.mockResolvedValueOnce({
+        id: '',
+        status: 'succeeded',
+        cost: { total: 5001 },
+        steps: [],
+      });
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+      expect(result.snapshot.error).toBe(
+        'insufficient buzz budget: estimate 5001 exceeds budget 5000'
+      );
+      expect(mockSysRedis.incrBy).not.toHaveBeenCalled();
     });
 
     it('REJECTS a run-for-real submit that tops the 5000 session cap even FAR under the 50k daily cap', async () => {
@@ -2578,7 +3195,7 @@ describe('blocks.submitWorkflow', () => {
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
       // Got past the flag gate → the orchestrator whatif ran and produced a cost.
-      expect(result.snapshot.cost).toEqual({ total: 12 });
+      expect(result.snapshot.cost).toEqual({ total: 12, authorFee: 0 });
       // The flag was evaluated against the TOKEN subject ({ user: <mod row> }),
       // NOT ctx.user (undefined) — the dev:live fix.
       expect(mockIsAppBlocksEnabled).toHaveBeenCalledWith({
@@ -2840,6 +3457,43 @@ describe('blocks.submitWorkflow', () => {
     expect(stamped).not.toBe('textToImage:txt2img');
     expect(stamped).not.toBe('textToImage');
     expect(String(stamped).split(':')[0]).toBe('textToImage');
+  });
+
+  // 🔴 THE PLATFORM-BUILT comfy PATH STAYS OPEN. `comfy` is on the pass-through
+  // denylist (a block may not submit a RAW comfy graph), but img2img/hires on an
+  // SD-family checkpoint is BUILT as a `comfy` step by the generation graph
+  // (`createComfyInput`). That step reaches `submitWorkflow` without passing the
+  // denylist, so this native submit must still go through with `$type: 'comfy'`.
+  it("native kind:'textToImage' that the graph builds as a comfy step is still submitted", async () => {
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({
+        buzzBudget: 1000,
+        blockInstanceId: 'page_apb_page',
+        ctx: { slotId: 'app.page', entityType: 'none' },
+      })
+    );
+    happyVersionLookup();
+    happyUser();
+    happySubmitWithWorkflow(25, 'wf_comfy_native');
+    mockCreateStepsFromGraph.mockResolvedValue({
+      steps: [{ $type: 'comfy', name: 's1', input: { comfyWorkflow: {} } }],
+      workflowMetadata: undefined,
+    });
+
+    const caller = blocksRouter.createCaller(fakeCtx() as never);
+    const result = await caller.submitWorkflow({
+      blockToken: 'tok',
+      body: validBody({
+        sourceImage: { url: 'https://image.civitai.com/abc/def.jpeg', width: 768, height: 1024 },
+      }),
+    });
+
+    expect(result.snapshot.workflowId).toBe('wf_comfy_native');
+    const submittedTypes = mockSubmitWorkflow.mock.calls.map(
+      (c) => (c[0] as { body: { steps: Array<{ $type: string }> } }).body.steps[0].$type
+    );
+    expect(submittedTypes.length).toBeGreaterThan(0);
+    expect(submittedTypes.every((t) => t === 'comfy')).toBe(true);
   });
 
   it('G5: threads the body sharedContentKey (opaque) through to the spend attribution', async () => {
@@ -3418,11 +4072,6 @@ describe('blocks.submitWorkflow — daily boost autoclaim', () => {
     expect(result.snapshot.autoClaim).toBeUndefined();
     // But the workflow still went through to the real submit.
     expect(result.snapshot.workflowId).toBe('wf_real');
-    // And the failure was logged for ops.
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'block-autoclaim-boost', stage: 'apply' }),
-      'webhooks'
-    );
   });
 
   it('does NOT claim and submit still proceeds when precheck (balance lookup) throws', async () => {
@@ -3438,10 +4087,6 @@ describe('blocks.submitWorkflow — daily boost autoclaim', () => {
     expect(mockDailyBoostApply).not.toHaveBeenCalled();
     expect(result.snapshot.autoClaim).toBeUndefined();
     expect(result.snapshot.workflowId).toBe('wf_real');
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'block-autoclaim-boost', stage: 'precheck' }),
-      'webhooks'
-    );
   });
 
   it('does NOT claim when the reward multiplier zeros the award (rewardsIneligible)', async () => {
@@ -3565,7 +4210,7 @@ describe('blocks.submitWorkflow — LoRA install precedence', () => {
         status: 'approved',
         manifest: { targets: [{ slotId: 'model.sidebar_top' }] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 33554431 },
+        app: { allowedScopes: 33554431n },
       },
     });
   }
@@ -3663,7 +4308,7 @@ describe('blocks.submitWorkflow — LoRA install precedence', () => {
         status: 'approved',
         manifest: { targets: [{ slotId: 'model.sidebar_top' }] },
         approvedScopes: ['ai:write:budgeted'],
-        app: { allowedScopes: 33554431 },
+        app: { allowedScopes: 33554431n },
       },
     });
     mockDbRead.blockUserSettings.findUnique.mockResolvedValue(null);
@@ -3838,16 +4483,92 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
       });
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
-      expect(result.snapshot.cost).toEqual({ total: 12 });
+      expect(result.snapshot.cost).toEqual({ total: 12, authorFee: 0 });
       // The entitlement gate ran against the picked version (99) with the REAL
-      // viewer (id 42, mod true) — NOT an elevated/hardcoded context.
+      // viewer id, without the viewer's moderator rights (the viewer here is a moderator).
       expect(mockResolveCanGenerateForVersions).toHaveBeenCalledTimes(1);
       const [versions, gateCtx] = mockResolveCanGenerateForVersions.mock.calls[0];
       expect(versions[0]).toMatchObject({ id: 99 });
-      expect(gateCtx.user).toEqual({ id: 42, isModerator: true });
+      expect(gateCtx.user).toEqual({ id: 42, isModerator: false });
       expect(mockSubmitWorkflow).toHaveBeenCalledWith(
         expect.objectContaining({ query: { whatif: true } })
       );
+    });
+
+    // The page arm uses the same resource rule as the step arms (civitai/civitai#9935): a resource
+    // an app names is checked without the viewer's moderator rights. The gate below runs the real
+    // access predicate over what the router passes it, so a moderator flag reaching it shows up.
+    describe('page resources use the step-arm access rule', () => {
+      type Gate = Parameters<typeof canAccessGenerationResource>[0] & { id: number };
+      type GateUser = Parameters<typeof canAccessGenerationResource>[1];
+      function versionOwnedBy(
+        userId: number,
+        over: { availability?: string; usageControl?: string; status?: string } = {}
+      ) {
+        mockDbRead.modelVersion.findUnique.mockResolvedValue({
+          id: 99,
+          baseModel: 'SDXL 1.0',
+          modelId: 7,
+          status: over.status ?? 'Published',
+          availability: over.availability ?? 'Public',
+          usageControl: over.usageControl ?? 'Download',
+          flags: 0,
+          meta: null,
+          generationCoverage: { covered: true, coveredNext: true },
+          model: { id: 7, type: 'Checkpoint', userId },
+        });
+      }
+      function realAccessGate() {
+        mockResolveCanGenerateForVersions.mockImplementation(
+          async (versions: Gate[], gateCtx: { user: GateUser }) =>
+            new Map(
+              versions.map((v) => [
+                v.id,
+                { canGenerate: canAccessGenerationResource(v, gateCtx.user) },
+              ])
+            )
+        );
+      }
+      function estimate() {
+        mockVerifyBlockToken.mockResolvedValue(pageClaims());
+        happyUser(); // viewer 42 is a moderator
+        mockSubmitWorkflow.mockResolvedValue({
+          id: '',
+          status: 'succeeded',
+          cost: { total: 12 },
+          steps: [],
+        });
+        const caller = blocksRouter.createCaller(fakeCtx() as never);
+        return caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
+      }
+
+      it.each([
+        ['Private', { availability: 'Private' }],
+        ['InternalGeneration', { usageControl: 'InternalGeneration' }],
+      ])("a moderator viewer is refused another user's %s version", async (_label, over) => {
+        versionOwnedBy(7001, over);
+        realAccessGate();
+        await expect(estimate()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      });
+
+      // Already refused before this gate (the page resolver serves Published versions only);
+      // pinned so the rule holds if that resolver widens.
+      it("a moderator viewer is refused another user's Draft version", async () => {
+        versionOwnedBy(7001, { status: 'Draft' });
+        realAccessGate();
+        await expect(estimate()).rejects.toBeInstanceOf(TRPCError);
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      });
+
+      it('the owner still passes with their own Private version', async () => {
+        versionOwnedBy(42, { availability: 'Private' });
+        realAccessGate();
+        await expect(estimate()).resolves.toBeDefined();
+        expect(mockSubmitWorkflow).toHaveBeenCalledWith(
+          expect.objectContaining({ query: { whatif: true } })
+        );
+      });
     });
 
     it('derives sfwOnly:true from a SFW token maturity claim (not the request domain)', async () => {
@@ -3967,6 +4688,92 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
     });
   });
 
+  // ── civitai_app_block_submit_failures_total ──────────────────────────────
+  // The procedure's own middleware records every failed submit, thrown OR returned as a failed
+  // snapshot. Red on origin/main: nothing recorded a submit failure at all.
+  describe('submitWorkflow — failure telemetry', () => {
+    beforeEach(() => {
+      mockRecordSubmitFailure.mockClear();
+    });
+
+    it('records nothing for a successful submit', async () => {
+      mockVerifyBlockToken.mockResolvedValue(
+        pageClaims({ buzzBudget: 100, appBlockId: 'apb_tele' })
+      );
+      happyVersionLookup();
+      happyUser();
+      mockSysRedis.incrBy.mockResolvedValue(25);
+      mockSubmitWorkflow
+        .mockResolvedValueOnce({ id: '', status: 'succeeded', cost: { total: 25 }, steps: [] })
+        .mockResolvedValueOnce({
+          id: 'wf_real',
+          status: 'unassigned',
+          cost: { total: 25 },
+          steps: [],
+        });
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+      expect(result.snapshot.workflowId).toBe('wf_real');
+      expect(mockRecordSubmitFailure).not.toHaveBeenCalled();
+    });
+
+    it('a THROWN ecosystem refusal is recorded as ecosystem_unavailable for the verified app', async () => {
+      mockVerifyBlockToken.mockResolvedValue(
+        pageClaims({ buzzBudget: 1000, appBlockId: 'apb_tele' })
+      );
+      happyVersionLookup();
+      happyUser();
+      mockResolveCanGenerateForVersions.mockResolvedValue(new Map([[99, { canGenerate: true }]]));
+      // The exact message the generation graph produces for a hidden/disabled ecosystem.
+      mockCreateStepsFromGraph.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Validation failed: ecosystem: Ecosystem is currently unavailable',
+        })
+      );
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      await expect(
+        caller.submitWorkflow({ blockToken: 'tok', body: validBody() })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockRecordSubmitFailure.mock.calls).toEqual([['apb_tele', 'ecosystem_unavailable']]);
+    });
+
+    it('a RETURNED insufficient-budget snapshot is recorded as insufficient_buzz', async () => {
+      mockVerifyBlockToken.mockResolvedValue(pageClaims({ buzzBudget: 5, appBlockId: 'apb_tele' }));
+      happyVersionLookup();
+      happyUser();
+      mockSubmitWorkflow.mockResolvedValueOnce({
+        id: '',
+        status: 'succeeded',
+        cost: { total: 25 },
+        steps: [],
+      });
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+      // Resolved, not thrown: a counter that only watched throws would miss this one.
+      expect(result.snapshot.status).toBe('failed');
+      expect(result.snapshot.error).toMatch(/insufficient buzz budget/);
+      expect(mockRecordSubmitFailure.mock.calls).toEqual([['apb_tele', 'insufficient_buzz']]);
+    });
+
+    it('a failure before the token is verified is labelled unknown', async () => {
+      mockVerifyBlockToken.mockResolvedValue(null);
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      await expect(
+        caller.submitWorkflow({ blockToken: 'tok', body: validBody() })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(mockRecordSubmitFailure.mock.calls).toEqual([['unknown', 'other']]);
+    });
+
+    it('a body the input schema refuses is recorded as validation', async () => {
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      await expect(
+        caller.submitWorkflow({ blockToken: 'tok', body: { kind: 'not-a-kind' } as never })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockRecordSubmitFailure.mock.calls).toEqual([['unknown', 'validation']]);
+    });
+  });
+
   describe('submitWorkflow', () => {
     it('a page token submits when generatable + within budget (no spend bound bypassed)', async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaims({ buzzBudget: 100 }));
@@ -4026,7 +4833,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
       expect(result.snapshot.status).toBe('failed');
-      expect(result.snapshot.cost).toEqual({ total: 25 });
+      expect(result.snapshot.cost).toEqual({ total: 25, authorFee: 0 });
       expect(result.snapshot.error).toMatch(/insufficient buzz/i);
       // Only the whatif ran; the real submit did not.
       expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
@@ -4079,7 +4886,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
     //
     // WHAT THIS DOES NOT PROVE: that getResourceData's REAL hasAccess/Private
     // logic actually rejects those models — that logic is mocked away here (it
-    // lives in orchestrator/common.ts and is exercised by its own suite). This
+    // lives in the orchestrator service and is exercised by its own suite). This
     // test pins the ORDERING + fail-shape contract (belt before spend, throw →
     // no reservation), not the belt's internal entitlement maths. A DEPLOYED
     // browser run against a real early-access / Private model is still required
@@ -4205,7 +5012,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
             status: 'approved',
             manifest: { targets: [{ slotId: 'app.page' }] },
             approvedScopes: ['ai:write:budgeted'],
-            app: { allowedScopes: 33554431 },
+            app: { allowedScopes: 33554431n },
           },
         }
       );
@@ -4385,7 +5192,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
         body: bodyWithLoras([{ modelVersionId: 201 }, { modelVersionId: 202 }]),
       });
       expect(result.snapshot.status).toBe('failed');
-      expect(result.snapshot.cost).toEqual({ total: 75 });
+      expect(result.snapshot.cost).toEqual({ total: 75, authorFee: 0 });
       expect(result.snapshot.error).toMatch(/insufficient buzz/i);
       // Only the whatif ran; no real submit, no reservation taken.
       expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
@@ -4487,6 +5294,10 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
       // not `resources[0]` — the additional LoRA lives in `resources`.)
       const stepArg = mockCreateStepsFromGraph.mock.calls[0][0];
       expect(stepArg.input.model.id).toBe(500);
+      // The block's input urls go through the generation input check as App Blocks input.
+      expect(stepArg.inputGate).toEqual(
+        expect.objectContaining({ entry: 'appBlocks', isApiCaller: false })
+      );
     });
 
     it('FIX1: non-Checkpoint page body — a LoRA matching the BODY family but NOT the resolved checkpoint is REJECTED', async () => {
@@ -4708,7 +5519,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
     // graph — the thing that rejected the built input — never ran. Every test
     // above that submits a compatible LoRA is green on `main` while production
     // returns HTTP 400. So these tests re-arm the ONE step that was stubbed out:
-    // the mock runs the REAL `generationGraph.safeParse` on the input the router
+    // the mock runs the REAL `generationHub.parse` on the input the router
     // actually built, and reproduces `validateInput`'s throw on failure (same
     // `Validation failed: <key>: <message>` shape). Nothing else is unmocked.
     //
@@ -4741,7 +5552,10 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
           [];
         mockCreateStepsFromGraph.mockImplementation(
           async ({ input }: { input: Record<string, unknown> }) => {
-            const result = generationGraph.safeParse(input as never, graphCtx as never) as {
+            const result = generationHub.parse(
+              reconcileSelectors(input).raw,
+              graphCtx as never
+            ) as {
               success: boolean;
               errors?: Record<string, { message: string }>;
               data?: Record<string, unknown>;
@@ -4904,9 +5718,9 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
 
       // NEGATIVE CONTROL for the harness above: the same re-armed validator must
       // be able to go RED. Without this, a green first arm is indistinguishable
-      // from a `safeParse` that cannot fail.
+      // from a parse that cannot fail.
       it('CONTROL: the re-armed validator DOES reject a genuinely invalid graph input', async () => {
-        const bad = generationGraph.safeParse(
+        const bad = generationHub.parse(
           {
             workflow: 'txt2img',
             ecosystem: 'SDXL',
@@ -4918,7 +5732,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
             steps: 25,
             quantity: 1,
             priority: 'low',
-          } as never,
+          },
           graphCtx as never
         ) as { success: boolean; errors?: Record<string, { message: string }> };
         expect(bad.success).toBe(false);
@@ -5324,17 +6138,11 @@ describe('blocks workflow — buzz-type parity + spend-attribution currency', ()
     return (mockSubmitWorkflow.mock.calls[callIdx][0] as { body: Record<string, unknown> }).body;
   }
 
-  // NOTE: the orchestrator currency VALUES (the BuzzClientAccount-mapped
-  // strings) can't be asserted here — the global test setup mocks
-  // `@civitai/client` with a stub `BuzzClientAccount` lacking BLUE/GREEN/YELLOW
-  // (see src/__tests__/setup.ts), so `BuzzTypes.toOrchestratorType` yields
-  // nulls under vitest. The exact SFW→blue/green, mature→blue/yellow,
-  // blue-first ordering is asserted on the pure `BuzzSpendType` strings in
-  // src/server/utils/__tests__/buzz-helpers.test.ts. Here we assert the
-  // ROUTER-level behavior that depends on the derivation: the currency array
-  // is now the 2-element PARITY set (was a 1-element ['yellow'] hardcode), it's
-  // applied at EVERY submit site, and the recorded spend buzzType matches the
-  // domain currency (pure string, unaffected by the client mock).
+  // NOTE: these assert the SHAPE (a 2-element set at every submit site). The global
+  // `@civitai/orchestration-client` mock now carries the real BuzzClientAccount values,
+  // so the exact ORDER is asserted with literal arrays in the
+  // "accountType on kind:'step' bodies" block at the end of this file; the pure
+  // `BuzzSpendType` ordering is in src/server/utils/__tests__/buzz-helpers.test.ts.
   describe('estimateWorkflow currencies (whatIf)', () => {
     it('derives a 2-element parity currency set (was 1-element yellow-only)', async () => {
       mockVerifyBlockToken.mockResolvedValue(validClaims({ maxBrowsingLevel: SFW_CEILING }));
@@ -5418,12 +6226,9 @@ describe('blocks workflow — buzz-type parity + spend-attribution currency', ()
   });
 
   // ---- viewer-picked accountType (money page blocks) ----------------------
-  // The exact reordered orchestrator currency VALUES can't be asserted here
-  // (the global @civitai/client mock nulls out BuzzClientAccount, so
-  // toOrchestratorType yields non-comparable values — the ORDERING is asserted
-  // on the pure BuzzSpendType strings in buzz-helpers.test.ts). Here we pin the
-  // ROUTER-level behavior: an ALLOWED / ABSENT pick submits normally, and a
-  // DISALLOWED pick is REJECTED before any orchestrator spend.
+  // Here: an ALLOWED / ABSENT pick submits normally, and a DISALLOWED pick is
+  // REJECTED before any orchestrator spend. The exact reordered `currencies` are
+  // asserted with literal arrays at the end of this file.
   describe('honors body.accountType (preferred-first, domain-clamped)', () => {
     it('absent accountType → submits normally (Auto, both submit sites fire)', async () => {
       mockVerifyBlockToken.mockResolvedValue(
@@ -5608,7 +6413,13 @@ describe('blocks.getMyViewer', () => {
     const caller = blocksRouter.createCaller(fakeCtx() as never);
     const result = await caller.getMyViewer({ blockToken: 'tok' });
     // buzzBudget comes from the token claim (validClaims default 50).
-    expect(result).toEqual({ id: 42, username: 'u', status: 'active', buzzBudget: 50 });
+    expect(result).toEqual({
+      id: 42,
+      username: 'u',
+      status: 'active',
+      image: null,
+      buzzBudget: 50,
+    });
     // The identity is read for the TOKEN subject (42) — NEVER a client input.
     expect(mockDbWriteUserFindUnique.mock.calls[0][0].where).toEqual({ id: 42 });
   });
@@ -6022,7 +6833,7 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
     return validClaims({
       ctx: { entityType: 'none', slotId: 'page' },
       appBlockId: 'apb_test',
-      // Comfortably above every per-engine ceiling (zimage 90 default … qwen 180 max).
+      // Comfortably above every per-engine ceiling.
       buzzBudget: 500,
       ...over,
     });
@@ -6084,14 +6895,47 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
       expect(mockSubmitWorkflow).not.toHaveBeenCalled();
     });
 
-    it('reflects the selected engine in the estimate (qwen-image → 150)', async () => {
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+    // The submit already refuses a disallowed recipe pick; the estimate priced it.
+    // Kills: an estimate that never resolves the currencies (red before this change).
+    it('a yellow pick on an SFW app is BAD_REQUEST on the estimate, like the submit', async () => {
+      mockVerifyBlockToken.mockResolvedValue(
+        ccPageClaims({ domain: 'green', maxBrowsingLevel: SFW_CEILING })
+      );
+      happyUser();
+      await expect(
+        caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: ccBody({
+            params: {
+              prompt: 'a sunset over mountains',
+              engine: 'zimage-turbo',
+              accountType: 'yellow',
+            },
+          }),
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: "buzz account 'yellow' is not spendable for this app's content rating",
+      });
+    });
+
+    // An invariant guard: an allowed pick still gets the display estimate.
+    it('an allowed pick (yellow on a mature app) still estimates', async () => {
+      mockVerifyBlockToken.mockResolvedValue(
+        ccPageClaims({ domain: 'red', maxBrowsingLevel: ALL_CEILING })
+      );
       happyUser();
       const result = await caller().estimateWorkflow({
         blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'qwen-image' } }),
+        body: ccBody({
+          params: {
+            prompt: 'a sunset over mountains',
+            engine: 'zimage-turbo',
+            accountType: 'yellow',
+          },
+        }),
       });
-      expect(result.snapshot.cost).toEqual({ total: 150 });
+      expect(result.snapshot).toMatchObject({ status: 'pending', cost: { total: 20 } });
     });
 
     it('REJECTS a model token (customComfy is page-only)', async () => {
@@ -6100,6 +6944,476 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
       await expect(
         caller().estimateWorkflow({ blockToken: 'tok', body: ccBody() })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+  });
+
+  describe('submitWorkflow — recipe runner', () => {
+    const RUNNER_CLIENT = 'rcl_test';
+    const RUN = 'run_t1';
+    const LEDGER_MIGRATION =
+      'packages/civitai-db-schema/prisma/migrations/20271204120000_recipe_runner_ledger/migration.sql';
+    const RESERVATION_MIGRATION =
+      'packages/civitai-db-schema/prisma/migrations/20271205120000_recipe_runner_reservation/migration.sql';
+
+    function runnerClaims(over: Record<string, unknown> = {}) {
+      return ccPageClaims({
+        blockInstanceId: `rbi_${RUNNER_CLIENT}`,
+        mintOrigin: 'runner',
+        runId: RUN,
+        authorizationId: 'rra_t',
+        runKey: RUN,
+        jti: 'jti_runner',
+        ...over,
+      });
+    }
+
+    async function authorizedHashes() {
+      const { runnerBindingHashes } = await import('~/server/services/blocks/runner-binding');
+      const { buildCustomComfyWorkflowInput } = await import(
+        '~/server/services/blocks/workflow.service'
+      );
+      const { getRecipe } = await import('~/server/services/blocks/recipes');
+      const recipe = getRecipe('seamless-pano-360')!;
+      const body = ccBody();
+      const r = runnerBindingHashes(body as never, [], {
+        ceiling: recipe.budgetFor(recipe.paramSchema.parse(body.params)).maxBuzz,
+        resources: buildCustomComfyWorkflowInput(recipe, body.params, {}).resources,
+      });
+      if (!r.ok) throw new Error(r.refusal);
+      return r.hashes;
+    }
+
+    async function attemptRows() {
+      return (
+        await runnerPg.current!.query<{
+          state: string;
+          workflow_id: string | null;
+          reserved_amount: number;
+        }>(
+          `SELECT state, workflow_id, reserved_amount FROM runner_run_attempts ORDER BY attempt_no`
+        )
+      ).rows;
+    }
+
+    beforeEach(async () => {
+      const { PGlite } = await import('@electric-sql/pglite');
+      const { readFileSync } = await import('node:fs');
+      runnerPg.current = new PGlite();
+      runnerFlag.offlineGrant = true;
+      await runnerPg.current.exec(`
+        CREATE TABLE "User" (id int PRIMARY KEY);
+        CREATE TABLE "OauthClient" (id text PRIMARY KEY, "userId" int, "isConfidential" boolean,
+          "skipConsent" boolean, grants text[], "accessMode" text);
+        CREATE TABLE app_blocks (id text PRIMARY KEY, app_id text, block_id text, status text);
+        CREATE TABLE "OauthConsent" (id serial PRIMARY KEY, "userId" int, "clientId" text,
+          "offlineGrantedAt" timestamp(3));
+        INSERT INTO "User" VALUES (42);
+        INSERT INTO "OauthClient" VALUES ('${RUNNER_CLIENT}', -1, true, false, '{authorization_code}', 'open');
+        INSERT INTO app_blocks VALUES ('apb_test', 'app_test', 'blk_test', 'approved');
+      `);
+      await runnerPg.current.exec(readFileSync(LEDGER_MIGRATION, 'utf8'));
+      await runnerPg.current.exec(readFileSync(RESERVATION_MIGRATION, 'utf8'));
+      const h = await authorizedHashes();
+      await runnerPg.current.query(
+        `INSERT INTO runner_client_bindings (runner_client_id, app_block_id, created_by_user_id)
+           VALUES ($1, 'apb_test', 1)`,
+        [RUNNER_CLIENT]
+      );
+      await runnerPg.current.query(
+        `INSERT INTO "OauthConsent" ("userId", "clientId", "offlineGrantedAt", "offlineBuzzLimit", "offlineBuzzPeriod")
+           VALUES (42, $1, now() - interval '2 days', 1000, 'week')`,
+        [RUNNER_CLIENT]
+      );
+      await runnerPg.current.query(
+        `INSERT INTO runner_run_authorizations (id, user_id, runner_client_id, kind, run_id,
+           recipe_version_hash, params_hash, max_amount_per_run, created_at, expires_at)
+         VALUES ('rra_t', 42, $1, 'single', $2, $3, $4, 200, now() - interval '1 hour', now() + interval '1 hour')`,
+        [RUNNER_CLIENT, RUN, h.recipeVersionHash, h.paramsHash]
+      );
+      dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({
+        status: 'approved',
+        approvedScopes: ['ai:write:budgeted'],
+        app: { userId: 7, user: { bannedAt: null } },
+        appListing: null,
+      } as never);
+    });
+    afterEach(async () => {
+      await runnerPg.current?.close();
+      runnerPg.current = null;
+    });
+
+    const submit = (over: Record<string, unknown> = {}) =>
+      caller().submitWorkflow({ blockToken: 'tok', body: ccBody(), idempotencyKey: RUN, ...over });
+
+    it('submits once, with tips forced to zero, and records the attempt as submitted', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      const result = await submit();
+      expect(result.snapshot.workflowId).toBe('wf_cc_1');
+      expect(result).toMatchObject({ runner: { state: 'submitted' } });
+      expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+      expect(mockSubmitWorkflow.mock.calls[0][0].body.tips).toEqual({ civitai: 0, creators: 0 });
+      expect(await attemptRows()).toEqual([
+        { state: 'submitted', workflow_id: 'wf_cc_1', reserved_amount: 90 },
+      ]);
+    });
+
+    it('an ambiguous failure holds the attempt as unknown and refunds no leg', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      mockSubmitWorkflow.mockRejectedValue(new Error('socket hang up'));
+      const result = await submit();
+      expect(result).toMatchObject({
+        snapshot: { error: 'runner submit temporarily unavailable' },
+        runner: { state: 'unknown' },
+      });
+      expect(JSON.stringify(result)).not.toContain('socket hang up');
+      expect((await attemptRows()).map((r) => r.state)).toEqual(['unknown']);
+      expect(mockSysRedis.decrBy).not.toHaveBeenCalled();
+      expect(mockRefundAppSpend).not.toHaveBeenCalled();
+    });
+
+    it('a refusal after the reserve refunds the attempt and every leg', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      mockReserveAppSpend.mockResolvedValueOnce({ allowed: false, reason: 'cap' });
+      const result = await submit();
+      expect(result).toMatchObject({
+        snapshot: { status: 'failed' },
+        runner: { state: 'refunded' },
+      });
+      expect((await attemptRows()).map((r) => r.state)).toEqual(['refunded']);
+      expect(mockSysRedis.decrBy).toHaveBeenCalledWith(
+        expect.stringMatching(/^system:blocks:buzz-cap:42:/),
+        90
+      );
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('an attempt another writer moved first is never sent, and its legs are left to that writer', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      // The per-app reserve runs after the ledger reserve: stand in for the sweeper there.
+      mockReserveAppSpend.mockImplementationOnce(async () => {
+        await runnerPg.current!.exec(`UPDATE runner_run_attempts SET state = 'refunded'`);
+        return { allowed: true, dailyKey: 'system:blocks:app-spend-cap:apb_test:day' };
+      });
+      const result = await submit();
+      expect(result).toMatchObject({
+        snapshot: { status: 'failed' },
+        runner: { state: 'refunded' },
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      expect(mockSysRedis.decrBy).not.toHaveBeenCalled();
+      expect(mockRefundAppSpend).not.toHaveBeenCalled();
+    });
+
+    it('records the reserved legs on the attempt and writes no settle record', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      await submit();
+      const { rows } = await runnerPg.current!.query<{ reservation: Record<string, unknown> }>(
+        `SELECT reservation FROM runner_run_attempts`
+      );
+      expect(rows).toEqual([
+        {
+          reservation: {
+            buzzCapKey: expect.stringContaining('42'),
+            consentBudgetKey: null,
+            appSpendKey: expect.any(String),
+            amount: 90,
+          },
+        },
+      ]);
+      // A poll or cancel by another of the user's tokens must find nothing to settle.
+      expect(mockPersistCustomComfySettle).not.toHaveBeenCalled();
+    });
+
+    it('reserves no dev-session leg for a runner, even with an active dev tunnel', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      mockGetActiveDevTunnel.mockResolvedValue({ sessionId: 'bki_dev', spendCapBuzz: 5000 });
+      happyCcResources();
+      happySubmit();
+      expect(await submit()).toMatchObject({ runner: { state: 'submitted' } });
+      expect(mockReserveDevSessionBuzz).not.toHaveBeenCalled();
+    });
+
+    it('refuses a token minted before the user disconnected the runner client', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      mockRedis.get.mockImplementation((async (key: string) =>
+        key === `blocks:runner-revoked:42:${RUNNER_CLIENT}` ? '1' : null) as never);
+      try {
+        await expect(submit()).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'runner submit refused: revoked',
+        });
+      } finally {
+        mockRedis.get.mockImplementation((async () => null) as never);
+      }
+      expect(await attemptRows()).toEqual([]);
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('a new run submits under its own externalId, never the previous run’s', async () => {
+      await runnerPg.current!.exec(`
+        INSERT INTO runner_run_authorizations (id, user_id, runner_client_id, kind, run_id,
+            recipe_version_hash, params_hash, max_amount_per_run, created_at, expires_at)
+          SELECT 'rra_t2', user_id, runner_client_id, kind, 'run_t2', recipe_version_hash,
+            params_hash, max_amount_per_run, created_at, expires_at
+          FROM runner_run_authorizations WHERE id = 'rra_t'`);
+      happyCcResources();
+      happySubmit();
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      await submit();
+      mockVerifyBlockToken.mockResolvedValue(
+        runnerClaims({ runId: 'run_t2', runKey: 'run_t2', authorizationId: 'rra_t2', jti: 'jti_2' })
+      );
+      await submit({ idempotencyKey: 'run_t2' });
+      const [first, second] = mockSubmitWorkflow.mock.calls.map((c) => c[0].body.externalId);
+      expect(first).toContain(RUN);
+      expect(second).toContain('run_t2');
+      expect(second).not.toBe(first);
+    });
+
+    it('admits a token minted after the disconnect, once the user reconnected', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims({ iat: 2000 }));
+      mockRedis.get.mockImplementation((async (key: string) =>
+        key === `blocks:runner-revoked:42:${RUNNER_CLIENT}` ? '1999' : null) as never);
+      happyCcResources();
+      happySubmit();
+      try {
+        expect(await submit()).toMatchObject({ runner: { state: 'submitted' } });
+      } finally {
+        mockRedis.get.mockImplementation((async () => null) as never);
+      }
+    });
+
+    it('fails closed when the revocation marker cannot be read', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      mockRedis.get.mockImplementation((async (key: string) => {
+        if (key.startsWith('blocks:runner-revoked:')) throw new Error('redis down');
+        return null;
+      }) as never);
+      try {
+        await expect(submit()).rejects.toThrow('redis down');
+      } finally {
+        mockRedis.get.mockImplementation((async () => null) as never);
+      }
+      expect(await attemptRows()).toEqual([]);
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('adopts an attempt the sweeper moved to unknown while its submit was in flight', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      mockSubmitWorkflow.mockImplementation((async () => {
+        await runnerPg.current!.exec(`UPDATE runner_run_attempts SET state = 'unknown'`);
+        return {
+          id: 'wf_cc_1',
+          status: 'processing',
+          steps: [{ $type: 'customComfy', output: { blobs: [] } }],
+          cost: { total: 0 },
+        };
+      }) as never);
+      expect(await submit()).toMatchObject({ runner: { state: 'submitted' } });
+      expect(await attemptRows()).toEqual([
+        { state: 'submitted', workflow_id: 'wf_cc_1', reserved_amount: 90 },
+      ]);
+    });
+
+    it('a lost response to the submitting move sends nothing and refunds no leg', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      // The write commits; only its answer is lost.
+      const pg = runnerPg.current!;
+      const query = pg.query.bind(pg);
+      pg.query = (async (sql: string, params?: unknown[]) => {
+        const result = await query(sql, params);
+        if (/SET state = \$1/.test(sql) && params?.[0] === 'submitting') {
+          throw new Error('connection reset');
+        }
+        return result;
+      }) as typeof pg.query;
+      const result = await submit();
+      expect(result).toMatchObject({
+        snapshot: { status: 'failed' },
+        runner: { state: 'submitting' },
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      expect(mockSysRedis.decrBy).not.toHaveBeenCalled();
+      expect(mockRefundAppSpend).not.toHaveBeenCalled();
+    });
+
+    it('inline arm: a filled slot passes the binding, a changed fixed input does not', async () => {
+      const { blockWorkflowBodySchema } = await import('~/server/schema/blocks/workflow.schema');
+      const { runnerBindingHashes } = await import('~/server/services/blocks/runner-binding');
+      const body = (text: string, width = 512) => ({
+        kind: 'customComfy' as const,
+        mode: 'inline' as const,
+        workflow: {
+          '1': {
+            class_type: 'EmptyLatentImage',
+            inputs: { width, height: 512, batch_size: 1 },
+          },
+          '2': { class_type: 'CLIPTextEncode', inputs: { text, clip: ['1', 1] } },
+        },
+        resources: [],
+        maxBuzz: 60,
+      });
+      const slots = [{ path: '/workflow/2/inputs/text', type: 'text' as const }];
+      const authorized = runnerBindingHashes(
+        blockWorkflowBodySchema.parse(body('a serene lake')) as never,
+        slots,
+        { ceiling: 60, resources: [] }
+      );
+      if (!authorized.ok) throw new Error(authorized.refusal);
+      await runnerPg.current!.query(
+        `UPDATE runner_run_authorizations SET recipe_version_hash = $1, params_hash = $2`,
+        [authorized.hashes.recipeVersionHash, authorized.hashes.paramsHash]
+      );
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyUser();
+      mockGetResourceData.mockImplementation(async (ids: number[]) =>
+        ids.map((id) => ({ id, name: 'a resource', canGenerate: true, availability: 'Public' }))
+      );
+      mockGetHighestTierSubscription.mockResolvedValue(null);
+      happySubmit();
+      await expect(
+        submit({ body: body('a quiet harbour', 640), runnerSlots: slots })
+      ).rejects.toMatchObject({ message: 'runner submit refused: binding' });
+      const result = await submit({ body: body('a quiet harbour'), runnerSlots: slots });
+      expect(result).toMatchObject({ runner: { state: 'submitted' } });
+      expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+    });
+
+    it('a definite orchestrator refusal refunds the attempt and the Redis legs', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      const refused = new TRPCError({ code: 'BAD_REQUEST', message: 'invalid workflow' });
+      annotateOrchestratorSubmitFailure(refused, { attempt: 1, status: 400 });
+      mockSubmitWorkflow.mockRejectedValue(refused);
+      const result = await submit();
+      expect(result).toMatchObject({ runner: { state: 'refunded' } });
+      expect((await attemptRows()).map((r) => r.state)).toEqual(['refunded']);
+      expect(mockSysRedis.decrBy).toHaveBeenCalledWith(
+        expect.stringMatching(/^system:blocks:buzz-cap:42:/),
+        90
+      );
+    });
+
+    it('after a refund the run retries as a new attempt with a freshly minted token, not the spent one', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      const refused = new TRPCError({ code: 'BAD_REQUEST', message: 'invalid workflow' });
+      annotateOrchestratorSubmitFailure(refused, { attempt: 1, status: 400 });
+      mockSubmitWorkflow.mockRejectedValueOnce(refused);
+      expect(await submit()).toMatchObject({ runner: { state: 'refunded' } });
+      // The same token again: its jti was spent.
+      mockRedis.set.mockResolvedValueOnce(null as never);
+      await expect(submit()).rejects.toMatchObject({ message: 'runner submit refused: replay' });
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims({ jti: 'jti_runner_retry' }));
+      happyCcResources();
+      happySubmit();
+      expect(await submit()).toMatchObject({ runner: { state: 'submitted' } });
+      expect((await attemptRows()).map((r) => r.state)).toEqual(['refunded', 'submitted']);
+    });
+
+    it('a request that does not match its authorization is refused before any spend, without using the token', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      mockRedis.set.mockClear();
+      await expect(
+        submit({ body: ccBody({ params: { prompt: 'something else', engine: 'zimage-turbo' } }) })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'runner submit refused: binding' });
+      expect(mockLogToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'runner-submit',
+          payload: expect.objectContaining({
+            reason: 'runner_binding_mismatch',
+            detail: 'mismatch',
+            runId: RUN,
+            authorizationId: 'rra_t',
+            recipeVersionHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+            paramsHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+          }),
+        })
+      );
+      expect(await attemptRows()).toEqual([]);
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      expect(mockRedis.set).not.toHaveBeenCalledWith(
+        expect.stringContaining('runner-submit-jti'),
+        expect.anything(),
+        expect.anything()
+      );
+    });
+
+    it('refuses a replayed token', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      mockRedis.set.mockResolvedValueOnce(null as never);
+      await expect(submit()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'runner submit refused: replay',
+      });
+      expect(await attemptRows()).toEqual([]);
+    });
+
+    it('refuses an idempotency key other than the run', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      await expect(submit({ idempotencyKey: 'other' })).rejects.toMatchObject({
+        message: 'runner submit refused: idempotency',
+      });
+    });
+
+    it('refuses when the app block lost its spend scope, or its publisher is banned', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      dbMock.dbWrite.appBlock.findUnique.mockResolvedValueOnce({
+        status: 'approved',
+        approvedScopes: ['user:read:self'],
+        app: { userId: 7, user: { bannedAt: null } },
+        appListing: null,
+      } as never);
+      await expect(submit()).rejects.toMatchObject({
+        message: 'runner submit refused: approved_scopes',
+      });
+      dbMock.dbWrite.appBlock.findUnique.mockResolvedValueOnce({
+        status: 'approved',
+        approvedScopes: ['ai:write:budgeted'],
+        app: { userId: 7, user: { bannedAt: new Date() } },
+        appListing: null,
+      } as never);
+      await expect(submit()).rejects.toMatchObject({
+        message: 'runner submit refused: publisher_banned',
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('refuses while the offline-grant flag is off', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      runnerFlag.offlineGrant = false;
+      await expect(submit()).rejects.toMatchObject({
+        message: 'runner submit refused: offline_flag',
+      });
+    });
+
+    it('a second submit for a run that already has a live attempt is refused by the ledger', async () => {
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims());
+      happyCcResources();
+      happySubmit();
+      await submit();
+      mockVerifyBlockToken.mockResolvedValue(runnerClaims({ jti: 'jti_runner_2' }));
+      happyCcResources();
+      await expect(submit()).rejects.toMatchObject({
+        message: 'runner submit refused: run_live',
+      });
+      expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -6187,6 +7501,85 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
       await expect(
         caller().submitWorkflow({ blockToken: 'tok', body: ccBody(), idempotencyKey: 'cc-key' })
       ).rejects.toThrow(/outside 1\.\.99/);
+      expect(mockReserveAppSpend).not.toHaveBeenCalled();
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('holds the output to PG-13 when a pinned file is on a base model that restricts mature generation', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ccPageClaims({ maxBrowsingLevel: 31 }));
+      happyCcResources();
+      happySubmit();
+      dbMock.dbRead.modelVersion.findMany.mockImplementation((async (args: {
+        where: { id: { in: number[] } };
+      }) =>
+        args.where.id.in.map((id) => ({
+          id,
+          status: 'Published',
+          availability: 'Public',
+          model: { userId: 1 },
+          baseModel: 'SDXL Turbo',
+        }))) as never);
+      await caller().submitWorkflow({
+        blockToken: 'tok',
+        body: ccBody(),
+        idempotencyKey: 'cc-key',
+      });
+      expect(mockSubmitWorkflow.mock.calls[0][0].body).toMatchObject({
+        nsfwLevel: 'pg13',
+        allowMatureContent: false,
+      });
+    });
+
+    // The check runs as the viewer (`user:42`): version rows are Private, owned by `ownerId`.
+    it.each([
+      ['refuses', 43],
+      ['allows', 42],
+    ])('%s a pinned file on a Private version owned by user %d', async (verdict, ownerId) => {
+      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+      happyCcResources();
+      happySubmit();
+      dbMock.dbRead.modelVersion.findMany.mockImplementation((async (args: {
+        where: { id: { in: number[] } };
+      }) =>
+        args.where.id.in.map((id) => ({
+          id,
+          status: 'Published',
+          availability: 'Private',
+          model: { userId: ownerId },
+          baseModel: 'ZImageTurbo',
+        }))) as never);
+      const run = caller().submitWorkflow({
+        blockToken: 'tok',
+        body: ccBody(),
+        idempotencyKey: 'cc-key',
+      });
+      if (verdict === 'refuses') {
+        await expect(run).rejects.toThrow(/is not available for generation/);
+        expect(mockReserveAppSpend).not.toHaveBeenCalled();
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      } else {
+        await run;
+        expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('refuses a pinned file on a base model no app may use, before any spend', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+      happyCcResources();
+      happySubmit();
+      dbMock.dbRead.modelVersion.findMany.mockImplementation((async (args: {
+        where: { id: { in: number[] } };
+      }) =>
+        args.where.id.in.map((id) => ({
+          id,
+          status: 'Published',
+          availability: 'Public',
+          model: { userId: 1 },
+          baseModel: 'Flux.2 Klein 9B',
+        }))) as never);
+      await expect(
+        caller().submitWorkflow({ blockToken: 'tok', body: ccBody(), idempotencyKey: 'cc-key' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(mockReserveAppSpend).not.toHaveBeenCalled();
       expect(mockSubmitWorkflow).not.toHaveBeenCalled();
     });
@@ -6279,161 +7672,6 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
       );
       // never persisted a settle record for a submit that threw.
       expect(mockPersistCustomComfySettle).not.toHaveBeenCalled();
-    });
-  });
-
-  // ── v1.1: PER-ENGINE budget ceilings. A cheaper engine reserves/settles LESS
-  // cap AND gets a proportionally tighter step timeout (the timeout is the
-  // physical Buzz cap, so the reservation and the timeout MUST move together).
-  describe('submitWorkflow — per-engine budget ceilings (v1.1)', () => {
-    it('qwen-image reserves 180 on both caps and stamps a 00:03:00 timeout', async () => {
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
-      happyCcResources();
-      happySubmit();
-      await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'qwen-image' } }),
-      });
-      expect(mockSysRedis.incrBy).toHaveBeenCalledWith(
-        expect.stringMatching(/^system:blocks:buzz-cap:42:/),
-        180
-      );
-      expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', 180);
-      expect(mockSubmitWorkflow.mock.calls[0][0].body.steps[0].timeout).toBe('00:03:00');
-      expect(mockPersistCustomComfySettle).toHaveBeenCalledWith(
-        expect.objectContaining({ ceiling: 180 })
-      );
-    });
-
-    it('flux2-klein reserves 150 and stamps a 00:02:30 timeout', async () => {
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
-      happyCcResources();
-      happySubmit();
-      await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'flux2-klein' } }),
-      });
-      expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', 150);
-      expect(mockSubmitWorkflow.mock.calls[0][0].body.steps[0].timeout).toBe('00:02:30');
-    });
-
-    // ── Per-engine reserve↔refund SYMMETRY. The refund/rollback tests in the
-    // budget-belt block above only exercise the DEFAULT engine (zimage 90); these
-    // prove a NON-default engine refunds ITS OWN ceiling (qwen 180 / flux2 150),
-    // not the flat 90 — so a cheaper engine can never over-refund and a pricier
-    // one can never under-refund on a deny/throw.
-    it('SYMMETRY: a qwen-image daily-cap breach refunds ITS ceiling (180, not 90) on the pinned key', async () => {
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
-      happyCcResources();
-      mockSysRedis.incrBy.mockResolvedValue(60000); // reservation pushes over 50k cap
-      const result = await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'qwen-image' } }),
-      });
-      expect(result.snapshot).toMatchObject({ workflowId: 'failed', status: 'failed' });
-      // The reserved qwen ceiling (180) is refunded — NOT the default 90.
-      expect(mockSysRedis.decrBy).toHaveBeenCalledWith(
-        expect.stringMatching(/^system:blocks:buzz-cap:42:/),
-        180
-      );
-      expect(mockSysRedis.decrBy).not.toHaveBeenCalledWith(expect.anything(), 90);
-      expect(mockReserveAppSpend).not.toHaveBeenCalled();
-      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
-    });
-
-    it('SYMMETRY: a flux2-klein app-cap breach refunds ITS ceiling (150) on the per-user key', async () => {
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
-      happyCcResources();
-      mockReserveAppSpend.mockResolvedValue({
-        allowed: false,
-        reason: 'daily',
-        dailyTotal: 9_999_999,
-        velocityCount: 1,
-      });
-      const result = await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'flux2-klein' } }),
-      });
-      expect(result.snapshot).toMatchObject({ workflowId: 'failed', status: 'failed' });
-      // The per-user reservation rolled back at flux2's ceiling (150), not 90.
-      expect(mockSysRedis.decrBy).toHaveBeenCalledWith(
-        expect.stringMatching(/^system:blocks:buzz-cap:42:/),
-        150
-      );
-      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
-    });
-
-    it('SYMMETRY: a qwen-image refund-on-throw refunds ITS ceiling (180) on BOTH caps', async () => {
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
-      happyCcResources();
-      mockSubmitWorkflow.mockRejectedValue(new Error('orchestrator down'));
-      await expect(
-        caller().submitWorkflow({
-          blockToken: 'tok',
-          body: ccBody({ params: { prompt: 'x', engine: 'qwen-image' } }),
-        })
-      ).rejects.toThrow(/orchestrator down/);
-      // BOTH the per-user daily cap and the per-app aggregate cap refund 180.
-      expect(mockSysRedis.decrBy).toHaveBeenCalledWith(
-        expect.stringMatching(/^system:blocks:buzz-cap:42:/),
-        180
-      );
-      expect(mockRefundAppSpend).toHaveBeenCalledWith(
-        'system:blocks:app-spend-cap:apb_test:day',
-        180
-      );
-      expect(mockPersistCustomComfySettle).not.toHaveBeenCalled();
-    });
-
-    // ── Graph-engine ↔ stamped-timeout end-to-end. Within ONE submit, prove the
-    // engine that drove the BUILT customComfy graph is the SAME engine that drove
-    // the STAMPED step timeout — i.e. the reservation/timeout can't be stamped for
-    // one engine while the graph is another's (safe-by-construction, now asserted).
-    it('END-TO-END: a qwen submit stamps 00:03:00 AND the emitted step input is qwen’s graph + resources', async () => {
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
-      happyCcResources();
-      happySubmit();
-      await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'qwen-image' } }),
-      });
-      const step = mockSubmitWorkflow.mock.calls[0][0].body.steps[0];
-      // Stamped timeout = qwen's ceiling (180s).
-      expect(step.timeout).toBe('00:03:00');
-      // The SAME submit's built graph is qwen's — the GGUF loader is qwen-specific
-      // (zimage/flux2 use UNETLoader), and a qwen resource AIR is in the step input.
-      expect(step.input.workflow['1'].class_type).toBe('GGUFLoaderKJ');
-      expect((step.input.resources as string[]).some((r) => r.includes('Qwen-Image'))).toBe(true);
-      // And it is NOT zimage's graph/resources (guards against a mismatched pairing).
-      expect((step.input.resources as string[]).some((r) => r.includes('z_image_turbo'))).toBe(
-        false
-      );
-    });
-
-    it('the concrete new behavior: at buzzBudget 100, cheap zimage (90) RUNS but qwen (180) is REJECTED', async () => {
-      // Under the old single-180 ceiling this budget gated out EVERY engine; now a
-      // cheaper engine runs under a budget the priciest still can't afford.
-      happyCcResources();
-      happySubmit();
-      // zimage ceiling 90 ≤ 100 → passes the static gate, reserves 90, submits.
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims({ buzzBudget: 100 }));
-      const okZimage = await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'zimage-turbo' } }),
-      });
-      expect(okZimage.snapshot.workflowId).toBe('wf_cc_1');
-      expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', 90);
-
-      // qwen ceiling 180 > 100 → rejected at the static gate, NO submit.
-      mockSubmitWorkflow.mockClear();
-      mockVerifyBlockToken.mockResolvedValue(ccPageClaims({ buzzBudget: 100 }));
-      const rejectedQwen = await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ccBody({ params: { prompt: 'x', engine: 'qwen-image' } }),
-      });
-      expect(rejectedQwen.snapshot).toMatchObject({ workflowId: 'failed', status: 'failed' });
-      expect(rejectedQwen.snapshot.error).toMatch(/ceiling 180 exceeds budget 100/);
-      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
     });
   });
 
@@ -6810,6 +8048,14 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
         'app Buzz limit reached: 60 already spent today by this app on your behalf, ' +
           'this generation may cost up to 90, your limit for this app is 100'
       );
+      // Machine-readable, and marked, so the host may offer the viewer the raise.
+      expect(result.snapshot.errorCode).toBe('daily-limit-exceeded');
+      // The refusal record is a 5-minute flag on the cache cluster.
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        expect.stringMatching(/^system:blocks:consent-limit-refused:\d+:/),
+        '100',
+        { EX: 300 }
+      );
       // NOTHING was spent…
       expect(mockSubmitWorkflow).not.toHaveBeenCalled();
       // …and BOTH counters were given back — a denial that burned either one would
@@ -7064,8 +8310,13 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
       return {
         kind: 'customComfy' as const,
         mode: 'inline' as const,
+        // No loader input holds a model filename: a filename makes a graph
+        // unrunnable, and the runnability describe below refuses it.
         workflow: {
-          '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'sd_xl.safetensors' } },
+          '1': {
+            class_type: 'EmptyLatentImage',
+            inputs: { width: 512, height: 512, batch_size: 1 },
+          },
           '2': { class_type: 'CLIPTextEncode', inputs: { text: 'a serene lake', clip: ['1', 1] } },
         },
         resources: [],
@@ -7076,9 +8327,9 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
 
     function happyInline() {
       happyUser();
-      mockGetResourceData.mockResolvedValue([
-        { id: 136251, name: 'a lora', canGenerate: true, availability: 'Public' },
-      ]);
+      mockGetResourceData.mockImplementation(async (ids: number[]) =>
+        ids.map((id) => ({ id, name: 'a resource', canGenerate: true, availability: 'Public' }))
+      );
       mockGetHighestTierSubscription.mockResolvedValue(null);
       happySubmit();
     }
@@ -7091,6 +8342,24 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
         body: inlineBody({ maxBuzz: 77 }),
       });
       expect(result.snapshot).toMatchObject({ status: 'pending', cost: { total: 77 } });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    // The inline graph is one step with no arguments: nothing in it is a reference to place.
+    it('refuses a reference in a node input before any spend (app-step-positions)', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+      happyInline();
+      const body = inlineBody();
+      (body.workflow['1'].inputs as Record<string, unknown>).width = {
+        $ref: '$arguments',
+        path: 'w',
+        default: 512,
+      };
+      await expect(caller().submitWorkflow({ blockToken: 'tok', body })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining("cannot take this value at 'width'"),
+      });
+      expect(mockReserveAppSpend).not.toHaveBeenCalled();
       expect(mockSubmitWorkflow).not.toHaveBeenCalled();
     });
 
@@ -7349,6 +8618,206 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
       expect(mockResolveCanGenerateForVersions).toHaveBeenCalled();
       // …and the inline belt was NOT consulted for a recipe body.
       expect(mockGetResourceData).not.toHaveBeenCalled();
+    });
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 🔴 RUNNABILITY (civitai-app-starters#774). A graph that is certain to fail
+    // on the worker is refused by the estimate AND the submit with a failed
+    // snapshot carrying `errorCode`, before any quote, reservation, orchestrator
+    // token or submit. The codes are `checkComfyGraph`'s from
+    // `@civitai/app-sdk/blocks`: `not-api-format` (an editor graph) and
+    // `model-filenames` (a loader input naming a file the worker cannot load).
+    // Custom nodes are advisory on the host and NOT refused.
+    //
+    // The refusal cases are red on the pre-change code: a UI graph was refused by
+    // the wire schema with a thrown BAD_REQUEST (no snapshot, no code), and a
+    // filename graph was quoted and submitted like any other.
+    // ─────────────────────────────────────────────────────────────────────────
+    describe('🔴 runnability — an unrunnable graph is refused before any spend', () => {
+      /** A ComfyUI editor (UI-format) export: what posted workflow files contain. */
+      const UI_GRAPH = {
+        last_node_id: 3,
+        last_link_id: 1,
+        nodes: [
+          {
+            id: 1,
+            type: 'CheckpointLoaderSimple',
+            widgets_values: ['sd_xl_base_1.0.safetensors'],
+            properties: { cnr_id: 'comfy-core' },
+          },
+          { id: 2, type: 'CLIPTextEncode', widgets_values: ['a serene lake'] },
+          { id: 3, type: 'ImageResizeKJ', properties: { cnr_id: 'comfyui-kjnodes' } },
+        ],
+        links: [[1, 1, 1, 2, 0, 'CLIP']],
+        groups: [],
+        config: {},
+        extra: {},
+        version: 0.4,
+      };
+
+      /** The server's own starter recipe graph: core nodes, models named by AIR. */
+      const AIR_GRAPH = buildStarterTxt2imgGraph({ prompt: 'a serene lake', seed: 7 });
+      const AIR_RESOURCES = [...starterComfyTxt2imgRecipe.resourceAllowlist.staticAirs];
+
+      /** The same graph with its diffusion model named by local filename. */
+      const FILENAME = 'flux1-dev-fp8.safetensors';
+      const FILENAME_GRAPH = {
+        ...AIR_GRAPH,
+        '1': { class_type: 'UNETLoader', inputs: { unet_name: FILENAME, weight_dtype: 'default' } },
+      };
+
+      /** The AIR graph plus one custom node (a KJNodes resize after the decode). */
+      const CUSTOM_NODE_GRAPH = {
+        ...AIR_GRAPH,
+        '11': {
+          class_type: 'ImageResizeKJ',
+          inputs: { image: ['9', 0], width: 768, height: 768, upscale_method: 'lanczos' },
+        },
+      };
+
+      function expectNothingSpent() {
+        expect(mockGetOrchestratorToken).not.toHaveBeenCalled();
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+        expect(mockReserveAppSpend).not.toHaveBeenCalled();
+        expect(mockSysRedis.incrBy).not.toHaveBeenCalled();
+        expect(mockPersistCustomComfySettle).not.toHaveBeenCalled();
+      }
+
+      it('estimate: a UI graph is refused with not-api-format, uncosted, and nothing is called', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+        happyUser();
+        const result = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: UI_GRAPH, maxBuzz: 77 }),
+        });
+        expect(result.snapshot).toEqual({
+          workflowId: 'failed',
+          status: 'failed',
+          error: expect.stringContaining('not a ComfyUI API-format graph (detected: ui)'),
+          errorCode: 'not-api-format',
+        });
+        // An API export carries `_meta` on every node, which the strict node schema
+        // rejects, so the advice must say to strip it.
+        expect(result.snapshot.error).toContain('`_meta`');
+        expectNothingSpent();
+      });
+
+      it('submit: a UI graph is refused with not-api-format, and nothing is reserved or submitted', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+        happyInline();
+        const result = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: UI_GRAPH, maxBuzz: 90 }),
+        });
+        expect(result.snapshot).toEqual({
+          workflowId: 'failed',
+          status: 'failed',
+          error: expect.stringContaining('not a ComfyUI API-format graph (detected: ui)'),
+          errorCode: 'not-api-format',
+        });
+        expectNothingSpent();
+        // Refused before the other inline gates: no entitlement read, no audit.
+        expect(mockGetResourceData).not.toHaveBeenCalled();
+        expect(mockAuditPromptServer).not.toHaveBeenCalled();
+      });
+
+      it('an API-shaped graph whose node lacks `inputs` is not API format either (detected: unknown)', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+        happyUser();
+        const result = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: { '1': { class_type: 'KSampler' } } }),
+        });
+        expect(result.snapshot.errorCode).toBe('not-api-format');
+        expect(result.snapshot.error).toContain('(detected: unknown)');
+        expectNothingSpent();
+      });
+
+      it('estimate: a model filename in a loader input is refused with model-filenames, naming the input', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+        happyUser();
+        const result = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: FILENAME_GRAPH, resources: AIR_RESOURCES, maxBuzz: 77 }),
+        });
+        expect(result.snapshot).toEqual({
+          workflowId: 'failed',
+          status: 'failed',
+          error: expect.stringContaining(`node 1 (UNETLoader) unet_name = '${FILENAME}'`),
+          errorCode: 'model-filenames',
+        });
+        // Only the filename input is named; the AIR-valued loaders are not.
+        expect(result.snapshot.error).not.toContain('clip_name');
+        expect(result.snapshot.error).not.toContain('vae_name');
+        expectNothingSpent();
+      });
+
+      it('submit: a model filename in a loader input is refused with model-filenames before any spend', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+        happyInline();
+        const result = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: FILENAME_GRAPH, resources: AIR_RESOURCES, maxBuzz: 90 }),
+        });
+        expect(result.snapshot).toMatchObject({
+          workflowId: 'failed',
+          status: 'failed',
+          errorCode: 'model-filenames',
+        });
+        expect(result.snapshot.error).toContain(FILENAME);
+        expect(result.snapshot).not.toHaveProperty('cost');
+        expectNothingSpent();
+      });
+
+      // INVARIANT GUARD, not regression coverage: green before and after. It pins
+      // that the check does not refuse the graph shape the platform's own recipe
+      // sends, at both ends.
+      it('a core API graph that names models by AIR is still quoted and submitted', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+        happyInline();
+        const estimate = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: AIR_GRAPH, resources: AIR_RESOURCES, maxBuzz: 77 }),
+        });
+        expect(estimate.snapshot).toEqual({
+          workflowId: 'wf_estimate',
+          status: 'pending',
+          cost: { total: 77 },
+        });
+        await caller().submitWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: AIR_GRAPH, resources: AIR_RESOURCES, maxBuzz: 90 }),
+        });
+        expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', 90);
+        expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+        const input = mockSubmitWorkflow.mock.calls[0][0].body.steps[0].input;
+        expect(input.workflow).toEqual(AIR_GRAPH);
+        expect(input.resources).toEqual(AIR_RESOURCES);
+      });
+
+      // INVARIANT GUARD: custom nodes stay ADVISORY on the host. The SDK reports
+      // `custom-nodes` for this graph; the host must not refuse on it, because the
+      // worker image, not the pinned core list, decides which nodes exist.
+      it('an API graph with a custom node is NOT refused, at estimate or submit', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ccPageClaims());
+        happyInline();
+        const estimate = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: CUSTOM_NODE_GRAPH, resources: AIR_RESOURCES, maxBuzz: 77 }),
+        });
+        expect(estimate.snapshot).toEqual({
+          workflowId: 'wf_estimate',
+          status: 'pending',
+          cost: { total: 77 },
+        });
+        await caller().submitWorkflow({
+          blockToken: 'tok',
+          body: inlineBody({ workflow: CUSTOM_NODE_GRAPH, resources: AIR_RESOURCES, maxBuzz: 90 }),
+        });
+        expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+        const input = mockSubmitWorkflow.mock.calls[0][0].body.steps[0].input;
+        expect(input.workflow['11'].class_type).toBe('ImageResizeKJ');
+      });
     });
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -7675,6 +9144,65 @@ describe('customComfy bridge (submit/estimate/settle)', () => {
         );
       });
 
+      it('a long NON-STRING `mode` is described, not echoed', async () => {
+        const node = { note: 'x'.repeat(1_000) };
+        const mode = new Array(1_000).fill(node);
+        const stringify = JSON.stringify;
+        // Every character JSON.stringify writes during the call, whatever it is called on.
+        let stringified = 0;
+        const spy = vi
+          .spyOn(JSON, 'stringify')
+          .mockImplementation((...args: Parameters<typeof stringify>) => {
+            const out = stringify(...args);
+            stringified += out?.length ?? 0;
+            return out;
+          });
+        let issues;
+        try {
+          issues = await rejectionIssues({
+            kind: 'customComfy',
+            mode,
+            recipe: 'starter-comfy-txt2img',
+            params: { prompt: 'a cat' },
+          });
+        } finally {
+          spy.mockRestore();
+        }
+        // The mode's JSON is ~1 MB; nothing near that is written.
+        expect(stringified).toBeLessThan(100_000);
+        expect(issues[0].message).toBe(
+          'Invalid `customComfy` mode: a value over 200 characters — expected "recipe" or "inline".' +
+            ` ${RECIPE_ARM}. ${INLINE_ARM}.`
+        );
+        // More entries than fit in 200 characters is described too, even ones left out of the JSON.
+        const padded = Object.fromEntries(
+          Array.from({ length: 150 }, (_, i) => [`k${i}`, undefined])
+        );
+        const described = await rejectionIssues({
+          kind: 'customComfy',
+          mode: padded,
+          recipe: 'starter-comfy-txt2img',
+          params: { prompt: 'a cat' },
+        });
+        expect(described[0].message).toBe(
+          'Invalid `customComfy` mode: a value over 200 characters — expected "recipe" or "inline".' +
+            ` ${RECIPE_ARM}. ${INLINE_ARM}.`
+        );
+        // At the limit it is still echoed.
+        const atLimit = ['x'.repeat(200 - '[""]'.length)];
+        const echoed = await rejectionIssues({
+          kind: 'customComfy',
+          mode: atLimit,
+          recipe: 'starter-comfy-txt2img',
+          params: { prompt: 'a cat' },
+        });
+        expect(echoed[0].message).toBe(
+          `Invalid \`customComfy\` mode: ${JSON.stringify(
+            atLimit
+          )} — expected "recipe" or "inline".` + ` ${RECIPE_ARM}. ${INLINE_ARM}.`
+        );
+      });
+
       // 🔴 INVARIANT GUARD, NOT REGRESSION COVERAGE — green before this change and
       // after. A genuinely bad value on a DECLARED inline field is raised by that
       // field's own schema, not by the object, so the arm error map must not
@@ -7897,25 +9425,147 @@ describe("step-type registry bridge (kind: 'step')", () => {
       expect(realSubmitCalls()).toHaveLength(0);
     });
 
-    it('falls back to the DECLARED estimate when the quote throws', async () => {
-      // 🔴 DEGRADE, NEVER ERROR. An unquotable step is exactly the pre-change
-      // behaviour, so this path can only be more accurate than what it replaced
-      // — it must not turn a working estimate into a failure the block cannot
-      // act on. (The SUBMIT still fails closed on a missing quote; that is the
-      // path where the number bounds real money.)
-      mockVerifyBlockToken.mockResolvedValue(stepClaims());
-      happyUser();
-      mockSubmitWorkflow.mockRejectedValue(new Error('orchestrator down'));
-      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
-      expect(result.snapshot.cost.total).toBe(STEP_PRICE);
-    });
+    // 🔴 NO QUOTE IS A FAILED, CODED ESTIMATE — never the declared price shown as
+    // one. Each cause gets its own code; only `unavailable` says "try again".
+    const OWN_ID = 'AMXT0PQ4Z8K2N6W1R5V9C3J7H0B4D8F2';
+    const FOREIGN_ID = 'ZQ7L2M9X4C1V8B5N0K3J6H2G9F4D1S7A';
+    const REJECTION_REASON = 'The output quality must be between 1 and 100.';
+    const REJECTED_NO_REASON =
+      'the orchestrator rejected the request; check the step inputs and references ' +
+      '(retrying the same body will not help)';
+    function stepQuoteError(status: number, message: string) {
+      const err = new TRPCError({
+        code: status >= 500 ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
+        message,
+      });
+      annotateOrchestratorSubmitFailure(err, { attempt: 1, status });
+      return err;
+    }
+    function quoteThrowing(make: () => unknown) {
+      mockSubmitWorkflow.mockImplementation(async (opts: { query?: { whatif?: boolean } }) => {
+        if (opts?.query?.whatif === true) throw make();
+        return { id: 'wf_step_1', status: 'processing', steps: [], cost: { total: 1 } };
+      });
+    }
+    const STEP_QUOTE_FAILURES = [
+      {
+        name: 'a 400 with a safe reason',
+        arrange: () => quoteThrowing(() => stepQuoteError(400, REJECTION_REASON)),
+        errorCode: 'step_quote_rejected',
+        cause: `the orchestrator rejected the request: ${REJECTION_REASON}`,
+        submitThrows: { code: 'BAD_REQUEST', message: REJECTION_REASON },
+      },
+      {
+        name: 'a 400 whose reason is withheld',
+        arrange: () => quoteThrowing(() => stepQuoteError(400, 'Could not read s3://datasets/a')),
+        errorCode: 'step_quote_rejected',
+        cause: REJECTED_NO_REASON,
+        submitThrows: { code: 'BAD_REQUEST', message: 'Could not read s3://datasets/a' },
+      },
+      {
+        name: 'a 503',
+        arrange: () => quoteThrowing(() => stepQuoteError(503, 'upstream down')),
+        errorCode: 'step_quote_unavailable',
+        cause: 'none could be obtained; try again',
+        submitThrows: { code: 'INTERNAL_SERVER_ERROR', message: 'upstream down' },
+      },
+      {
+        name: 'an answer with no total',
+        arrange: () => stepSubmitQuoting(null, 1),
+        errorCode: 'step_quote_unpriced',
+        cause: 'the orchestrator answered without one',
+        submitThrows: null,
+      },
+    ] as const;
 
-    it('falls back to the DECLARED estimate when the quote carries no numeric cost', async () => {
+    it.each(STEP_QUOTE_FAILURES)(
+      '🔴 with NO quote ($name) is a failed snapshot coded $errorCode, never the declared price',
+      async ({ arrange, errorCode, cause }) => {
+        mockVerifyBlockToken.mockResolvedValue(stepClaims());
+        happyUser();
+        arrange();
+        const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+        expect(result.snapshot).toEqual({
+          workflowId: 'failed',
+          status: 'failed',
+          errorCode,
+          error: `No price quote for this step: ${cause}`,
+        });
+        expect(realSubmitCalls()).toHaveLength(0);
+      }
+    );
+
+    it.each(STEP_QUOTE_FAILURES)(
+      '🔴 no quote ($name) leaves the SUBMIT as it was: it throws, or refuses at the declared price with no code',
+      async ({ arrange, submitThrows }) => {
+        mockVerifyBlockToken.mockResolvedValue(stepClaims());
+        happyUser();
+        arrange();
+        const submit = caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+        if (submitThrows) {
+          await expect(submit).rejects.toMatchObject(submitThrows);
+        } else {
+          expect((await submit).snapshot).toEqual({
+            workflowId: 'failed',
+            status: 'failed',
+            cost: { total: STEP_PRICE },
+            error:
+              'generation temporarily unavailable: the orchestrator returned no price quote for ' +
+              'this step, so its cost could not be bounded before execution — please retry shortly',
+          });
+        }
+        expect(realSubmitCalls()).toHaveLength(0);
+        expect(mockReserveAppSpend).not.toHaveBeenCalled();
+      }
+    );
+
+    it('the unpriced SUBMIT refuses at the price it would reserve, not the display estimate', async () => {
+      // `fixture-high-estimate-step` reserves 5 and displays 9 for `{pricey: true}`.
       mockVerifyBlockToken.mockResolvedValue(stepClaims());
       happyUser();
       stepSubmitQuoting(null, 1);
+      const result = await caller().submitWorkflow({
+        blockToken: 'tok',
+        body: { kind: 'step' as const, step: HIGH_ESTIMATE_STEP_ID, params: { pricey: true } },
+      });
+      expect(result.snapshot).toMatchObject({ status: 'failed', cost: { total: 5 } });
+      expect(result.snapshot.errorCode).toBeUndefined();
+    });
+
+    it('a token that cannot be minted is unavailable, with no whatif sent', async () => {
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      mockGetOrchestratorToken.mockRejectedValueOnce(new Error('mint down'));
       const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
-      expect(result.snapshot.cost.total).toBe(STEP_PRICE);
+      expect(result.snapshot).toMatchObject({
+        status: 'failed',
+        errorCode: 'step_quote_unavailable',
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('a rejection may name an id the app sent in its params, and no other', async () => {
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      const body = stepBody({
+        params: { image: `https://image.civitai.com/${OWN_ID}.png`, output: { format: 'webp' } },
+      });
+      quoteThrowing(() => stepQuoteError(404, `The blob ${OWN_ID} was not found.`));
+      expect((await caller().estimateWorkflow({ blockToken: 'tok', body })).snapshot.error).toBe(
+        `No price quote for this step: the orchestrator rejected the request: The blob ${OWN_ID} was not found.`
+      );
+      quoteThrowing(() => stepQuoteError(404, `The blob ${FOREIGN_ID} was not found.`));
+      expect((await caller().estimateWorkflow({ blockToken: 'tok', body })).snapshot.error).toBe(
+        `No price quote for this step: ${REJECTED_NO_REASON}`
+      );
+    });
+
+    it('a quote of ZERO is a price, not a missing quote', async () => {
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      stepSubmitQuoting(0, 0);
+      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toMatchObject({ workflowId: 'wf_estimate', status: 'pending' });
     });
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -7980,7 +9630,7 @@ describe("step-type registry bridge (kind: 'step')", () => {
     });
 
     it('floors on the SUBMIT’s declared value too, not only the estimate’s', async () => {
-      // 🔴 THE TWO FLOORS ARE DIFFERENT DERIVATIONS. `estimateStepBuzz` is
+      // 🔴 THE TWO FLOORS ARE DIFFERENT DERIVATIONS. The entry's `estimateBuzz` is
       // params-driven and un-ceiled (`step.estimateBuzz(params)`); the submit's
       // is variant-driven and ceiled (`Math.ceil(priceForVariant(variant))`).
       // Registry load ties them only at CANONICAL params and nothing re-checks
@@ -8000,15 +9650,9 @@ describe("step-type registry bridge (kind: 'step')", () => {
       expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', 5);
     });
 
-    it('falls back to the entry’s DECLARED estimate, not to the floor, when no quote is had', async () => {
-      // 🔴 THE OPERAND NO MUTATION COULD KILL — until this fixture existed.
-      // `quotedBuzz ?? declaredBuzz` → `?? 0` (or `?? submitFloorBuzz`) survived
-      // the whole suite, and that was written up as "unreachable, and in the safe
-      // direction". BOTH claims were wrong. `fixture-high-estimate-step` answers
-      // `estimateBuzz` 9 against a `priceForVariant` of 5 for `{pricey: true}`,
-      // and it registers cleanly — so with the quote unavailable the fallback is
-      // 9 and the mutants show 5: a 44% UNDER-display, on the degraded path,
-      // which is exactly the direction this whole area exists to prevent.
+    it('with no quote shows NEITHER the declared estimate nor the submit floor', async () => {
+      // `fixture-high-estimate-step` answers `estimateBuzz` 9 against a
+      // `priceForVariant` of 5, so a fallback to either number would be visible.
       mockVerifyBlockToken.mockResolvedValue(stepClaims());
       happyUser();
       mockSubmitWorkflow.mockRejectedValue(new Error('orchestrator down'));
@@ -8016,7 +9660,12 @@ describe("step-type registry bridge (kind: 'step')", () => {
         blockToken: 'tok',
         body: { kind: 'step' as const, step: HIGH_ESTIMATE_STEP_ID, params: { pricey: true } },
       });
-      expect(estimate.snapshot.cost.total).toBe(9);
+      expect(estimate.snapshot).toEqual({
+        workflowId: 'failed',
+        status: 'failed',
+        errorCode: 'step_quote_unavailable',
+        error: 'No price quote for this step: none could be obtained; try again',
+      });
     });
 
     // 🔴 THE SECOND ESTIMATE CALL SITE. The guard above `blocks.estimateWorkflow`
@@ -8163,6 +9812,45 @@ describe("step-type registry bridge (kind: 'step')", () => {
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('REFUSES a registry step whose built input puts a url outside a media input', async () => {
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      happyStepSubmit();
+      mockSubmitWorkflow.mockClear();
+      mockReserveAppSpend.mockClear();
+      const body = {
+        kind: 'step' as const,
+        step: POSITION_STEP_ID,
+        params: { url: 'https://files.example/a' },
+      };
+      await expect(caller().estimateWorkflow({ blockToken: 'tok', body })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining("at 'weightsUrl'"),
+      });
+      await expect(caller().submitWorkflow({ blockToken: 'tok', body })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining("at 'weightsUrl'"),
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      expect(mockReserveAppSpend).not.toHaveBeenCalled();
+    });
+
+    it('NEGATIVE CONTROL: the same url at a media input submits', async () => {
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      happyStepSubmit(5);
+      await expect(
+        caller().submitWorkflow({
+          blockToken: 'tok',
+          body: {
+            kind: 'step',
+            step: POSITION_STEP_ID,
+            params: { url: 'https://files.example/a', at: 'image' },
+          },
+        })
+      ).resolves.toBeDefined();
     });
 
     it('NEGATIVE CONTROL: the SAME fixture submits fine when the types agree', async () => {
@@ -8360,6 +10048,7 @@ describe("step-type registry bridge (kind: 'step')", () => {
           'app Buzz limit reached: 11 already spent today by this app on your behalf, ' +
             'this step costs 1, your limit for this app is 10'
         );
+        expect(result.snapshot.errorCode).toBe('daily-limit-exceeded');
         expect(
           realSubmitCalls(),
           'the free QUOTE may have run; NOTHING may have been SPENT'
@@ -9201,6 +10890,7 @@ describe("step-type registry bridge (kind: 'step')", () => {
         // stricter SFW prompt audit.
         isGreen: true,
         isModerator: true,
+        appOrigin: { appBlockId: 'apb_test', stepType: 'fixture-audited-step' },
       });
     });
 
@@ -9432,7 +11122,9 @@ describe('blocks — #3520 model substitution observability', () => {
             name: 's',
             status: 'succeeded',
             metadata: {},
-            output: { images: [{ id: 'b', url: 'https://cdn/i.png', available: true }] },
+            output: {
+              images: [{ id: 'b', url: 'https://cdn/i.png', available: true, nsfwLevel: 'pg' }],
+            },
           },
         ],
       });
@@ -9496,7 +11188,7 @@ describe('blocks — #3520 model substitution observability', () => {
       const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
 
       expect(result.snapshot.status).toBe('failed');
-      expect(result.snapshot.cost).toEqual({ total: 25 });
+      expect(result.snapshot.cost).toEqual({ total: 25, authorFee: 0 });
       expect((result.snapshot as { modelSubstitutions?: unknown }).modelSubstitutions).toEqual([
         SUBSTITUTION,
       ]);
@@ -9582,7 +11274,7 @@ describe('blocks — #3520 model substitution observability', () => {
       const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
 
       expect(result.snapshot.error).toMatch(/daily Buzz cap reached/);
-      expect(result.snapshot.cost).toEqual({ total: 25 });
+      expect(result.snapshot.cost).toEqual({ total: 25, authorFee: 0 });
       expect(result.snapshot.modelSubstitutions).toEqual([SUB_DAILY_CAP]);
       expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1); // whatIf only, no submit
     });
@@ -9600,7 +11292,7 @@ describe('blocks — #3520 model substitution observability', () => {
       const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
 
       expect(result.snapshot.error).toMatch(/app daily spend cap reached/);
-      expect(result.snapshot.cost).toEqual({ total: 25 });
+      expect(result.snapshot.cost).toEqual({ total: 25, authorFee: 0 });
       expect(result.snapshot.modelSubstitutions).toEqual([SUB_APP_CAP]);
       // The ceiling itself is still not leaked — the message stays number-free.
       expect(result.snapshot.error).not.toMatch(/\d/);
@@ -9616,7 +11308,7 @@ describe('blocks — #3520 model substitution observability', () => {
       const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
 
       expect(result.snapshot.error).toMatch(/dev tunnel session Buzz cap reached/);
-      expect(result.snapshot.cost).toEqual({ total: 25 });
+      expect(result.snapshot.cost).toEqual({ total: 25, authorFee: 0 });
       expect(result.snapshot.modelSubstitutions).toEqual([SUB_DEV_CAP]);
       expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
     });
@@ -9649,6 +11341,175 @@ describe('blocks — #3520 model substitution observability', () => {
       const dev = await caller().submitWorkflow({ blockToken: 'tok', body: validBody() });
       expect(dev.snapshot.error).toMatch(/dev tunnel session Buzz cap reached/);
       expect('modelSubstitutions' in dev.snapshot).toBe(false);
+    });
+  });
+
+  /**
+   * 🔴 THE FOURTH CAP-BREACH ARM — private run. [INV] on the wording, [REG] on nothing:
+   * this surface did not exist before this PR, so none of these rows can be watched to
+   * fail at `f7f5eb4996`. They are INVARIANT pins, not regression coverage, and are
+   * labelled as such deliberately.
+   *
+   * Why they are worth having anyway: the `else` arm they displace describes the WRONG
+   * CEILING in a message that a moderator reads while blocked. It says "already spent
+   * today across your installed apps … daily cap is 50000" for a reservation that is
+   * actually per-(viewer, app) on a rolling ~25h key with a cap three orders of
+   * magnitude smaller. A viewer who trips it and reads that sentence has been told to
+   * look at a counter that is nowhere near its limit.
+   *
+   * The ternary is the mutable thing here — three arms selected by two booleans — so
+   * each row pins one arm AND asserts it is not any of the others, which is what makes
+   * an arm-swap mutant visible rather than merely possible.
+   */
+  describe('🔴 the PRIVATE-RUN Buzz cap reply names the right window and scope [INV]', () => {
+    function reachesTheCapAsPrivateRun(extra: Record<string, unknown> = {}, quoted = 25) {
+      mockVerifyBlockToken.mockResolvedValue(
+        validClaims({
+          buzzBudget: 1000,
+          privateRun: true,
+          privateRunAudience: 'moderator',
+          ...extra,
+        })
+      );
+      happyVersionLookup();
+      happyUser();
+      // Every OTHER cap driver neutralised, so the only reachable exit is the
+      // cumulative one. Without this the test could pass off the per-app cap's
+      // message and never evaluate the ternary at all.
+      mockReserveAppSpend.mockResolvedValue({
+        allowed: true,
+        dailyTotal: 0,
+        velocityCount: 1,
+        dailyKey: 'system:blocks:app-spend-cap:apb_test:day',
+      });
+      mockGetActiveDevTunnel.mockResolvedValue(null);
+      mockReserveDevSessionBuzz.mockResolvedValue({ allowed: true, total: 0 });
+      mockSubmitWorkflow.mockResolvedValueOnce({
+        id: '',
+        status: 'succeeded',
+        cost: { total: quoted },
+        steps: [],
+      });
+    }
+
+    // The per-call cap (5000) is above this aggregate (2500), so one call can fit its
+    // budget and still breach the cap from an untouched counter. `incrBy` answers with
+    // real arithmetic here, so the total is the call's own cost and nothing else.
+    function freshCounters() {
+      const totals = new Map<string, number>();
+      mockSysRedis.incrBy.mockImplementation(async (key: string, n: number) => {
+        const next = (totals.get(String(key)) ?? 0) + n;
+        totals.set(String(key), next);
+        return next;
+      });
+    }
+
+    it('🔴 ONE call inside a 5000 per-call budget but above the cap is refused by the cap [INV]', async () => {
+      reachesTheCapAsPrivateRun({ buzzBudget: 5000 }, 2501);
+      freshCounters();
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(result.snapshot.status).toBe('failed');
+      expect(result.snapshot.error).toBe(
+        "private-run Buzz cap reached: 0 already spent on this app's private run, " +
+          'this generation costs 2501, cap is 2500 per app'
+      );
+      expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1); // whatIf only, no submit
+      expect(mockSysRedis.decrBy).toHaveBeenCalledTimes(1); // the reservation was refunded
+    });
+
+    it.each([[2499], [2500]])(
+      '…and the same call at %i, at or under the cap, runs [INV]',
+      async (price) => {
+        reachesTheCapAsPrivateRun({ buzzBudget: 5000 }, price);
+        freshCounters();
+        mockSubmitWorkflow.mockResolvedValue({
+          id: 'wf_1',
+          status: 'succeeded',
+          cost: { total: price },
+          steps: [],
+        });
+
+        const caller = blocksRouter.createCaller(fakeCtx() as never);
+        const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+        expect(result.snapshot.error).toBeUndefined();
+        expect(result.snapshot.status).not.toBe('failed');
+      }
+    );
+
+    it('quotes the per-app private-run cap, NOT the daily one', async () => {
+      reachesTheCapAsPrivateRun();
+      // 2515 > PRIVATE_RUN_BUZZ_CAP (2500) but FAR below the 50,000 daily cap — so a
+      // reply mentioning the daily cap here is not merely worded badly, it is a reply
+      // from a branch that read the wrong ceiling. This value is the discriminator.
+      mockSysRedis.incrBy.mockResolvedValue(2515);
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(result.snapshot.status).toBe('failed');
+      expect(result.snapshot.error).toMatch(/private-run Buzz cap reached/);
+      expect(result.snapshot.error).toMatch(/cap is 2500 per app/);
+      // 🔴 THE ARM-EXCLUSION HALF. Pinning the right substring does not exclude the
+      // wrong branch having run; these do.
+      expect(result.snapshot.error).not.toMatch(/daily/);
+      expect(result.snapshot.error).not.toMatch(/installed apps/);
+      expect(result.snapshot.error).not.toMatch(/review session/);
+      expect(result.snapshot.error).not.toMatch(/50000/);
+      expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1); // whatIf only, no submit
+    });
+
+    it('🔴 POSITIVE CONTROL: the SAME 2515 total on a PLAIN token is UNDER the cap', async () => {
+      // This is what proves the row above is reading the private-run ceiling rather
+      // than any ceiling at all. Same driver, same number, no private-run claim: the
+      // 50,000 daily cap is not reached, so the request runs to completion. If this
+      // ever starts returning a cap-breach, the discriminator above has gone blunt.
+      reachesTheCapAsPrivateRun({ privateRun: undefined, privateRunAudience: undefined });
+      mockSysRedis.incrBy.mockResolvedValue(2515);
+      mockSubmitWorkflow.mockResolvedValue({
+        id: 'wf_1',
+        status: 'succeeded',
+        cost: { total: 25 },
+        steps: [],
+      });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(result.snapshot.error).toBeUndefined();
+      expect(result.snapshot.status).not.toBe('failed');
+    });
+
+    it('🔴 NEGATIVE CONTROL: a plain token DOES still get the daily arm when IT breaches', async () => {
+      // The mirror of the row above, and the thing that keeps the arm-exclusion
+      // assertions honest: the `else` branch is still reachable and still says what it
+      // always said, so the new arm narrowed the ternary rather than swallowing it.
+      reachesTheCapAsPrivateRun({ privateRun: undefined, privateRunAudience: undefined });
+      mockSysRedis.incrBy.mockResolvedValue(50015);
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(result.snapshot.error).toMatch(/daily Buzz cap reached/);
+      expect(result.snapshot.error).not.toMatch(/private-run/);
+    });
+
+    it('the breached total is reported NET of this generation, like every other arm', async () => {
+      // `total - Math.ceil(cost)` — the number a viewer can reconcile against what they
+      // have already spent, not the post-reservation figure. Pinned because the three
+      // arms each recompute it and a copy-paste that dropped the subtraction in one of
+      // them would read as plausible.
+      reachesTheCapAsPrivateRun();
+      mockSysRedis.incrBy.mockResolvedValue(2515);
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const result = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(result.snapshot.error).toMatch(/2490 already spent/); // 2515 - 25
+      expect(result.snapshot.error).toMatch(/on this app's private run/);
     });
   });
 
@@ -9712,14 +11573,16 @@ describe('blocks — #3520 model substitution observability', () => {
       $type: 'convertImage',
       name: 'block-step',
       status: 'succeeded',
-      output: { blob: { id: 'b1', url, available: true, width: 797, height: 1024 } },
+      output: {
+        blob: { id: 'b1', url, available: true, width: 797, height: 1024, nsfwLevel: 'pg' },
+      },
     });
     const textToImageStep = (url: string) => ({
       $type: 'textToImage',
       name: 's1',
       status: 'succeeded',
       metadata: {},
-      output: { images: [{ id: 'i1', url, available: true }] },
+      output: { images: [{ id: 'i1', url, available: true, nsfwLevel: 'pg' }] },
     });
     const isWhatIf = (c: unknown[]) =>
       (c[0] as { query?: { whatif?: boolean } } | undefined)?.query?.whatif === true;
@@ -9916,7 +11779,10 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
             {
               $type: opts.body.steps[0].$type,
               name: opts.body.steps[0].name,
-              output: { blobs: [{ url: PT_BLOB_URL, available: true }], note: 'kept' },
+              output: {
+                blobs: [{ url: PT_BLOB_URL, available: true, nsfwLevel: 'pg' }],
+                note: 'kept',
+              },
             },
           ],
           cost: { total: realizedCost },
@@ -9926,6 +11792,56 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
   }
 
   const caller = () => blocksRouter.createCaller(fakeCtx() as never);
+
+  describe('inline media is refused before any quote or charge', () => {
+    // A phone photo inlined as a data URI: over the byte cap AND inline media.
+    const photo = `data:image/jpeg;base64,${'/9j/4AAQSkZJRgABAQ'.repeat(20_000)}`;
+    const expected =
+      'input.ImageUrl carries inline media (data URI/base64); ' +
+      'pass a hosted url instead — upload the image, video or audio with useMediaUpload ' +
+      "(an image also works with useImageUpload({ purpose: 'generationSource' }) or useImagePicker) and pass the returned url";
+
+    it.each(['estimateWorkflow', 'submitWorkflow'] as const)(
+      '%s reports the inline-media message, not the byte cap',
+      async (procedure) => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(5, 5);
+        const body = ptBody({ input: { ImageUrl: photo } });
+
+        const err = await caller()
+          [procedure]({ blockToken: 'tok', body })
+          .then(
+            () => null,
+            (e: unknown) => e as { code: string; message: string }
+          );
+
+        expect(err?.code).toBe('BAD_REQUEST');
+        expect(err?.message).toContain(expected);
+        expect(err?.message).not.toContain('byte limit');
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      }
+    );
+
+    it("refuses it in a kind:'workflow' step on the estimate", async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(5, 5);
+      const body = {
+        kind: 'workflow' as const,
+        steps: [
+          { name: 'gen', $type: PT_TYPE, input: { prompt: 'a cat' } },
+          { $type: PT_TYPE, input: { images: ['https://image.civitai.com/a.jpeg', photo] } },
+        ],
+      };
+
+      await expect(caller().estimateWorkflow({ blockToken: 'tok', body })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('steps[1].input.images[1] carries'),
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+  });
 
   describe('🔴 criterion 1 — an UNREGISTERED $type parses and submits', () => {
     it('submits a $type that is not in stepRegistry', async () => {
@@ -10110,6 +12026,98 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
         );
       }
     });
+
+    // 🔴 The output-destination rule a multi-step workflow's steps get holds on this arm too.
+    it.each([
+      ['a destination key', { sourceUrl: 'https://a', destinationUrl: 'https://b' }],
+      ['a nested, re-cased destination key', { opts: [{ DestinationURL: 'https://b' }] }],
+    ])('refuses %s on submit and on estimate, before any orchestrator call', async (_l, input) => {
+      for (const call of ['submitWorkflow', 'estimateWorkflow'] as const) {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(5, 5);
+        mockSubmitWorkflow.mockClear();
+        const err = await caller()
+          [call]({ blockToken: 'tok', body: ptBody({ $type: 'transcode', input }) })
+          .then(
+            () => null,
+            (e: unknown) => e
+          );
+        expect(err, call).toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'a step input may not name an output destination or make its output public',
+        });
+        expect(mockSubmitWorkflow, call).not.toHaveBeenCalled();
+      }
+    });
+
+    it('refuses a chat step asking for image output, before any orchestrator call', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(5, 5);
+      mockSubmitWorkflow.mockClear();
+      const body = ptBody({
+        $type: 'chatCompletion',
+        input: { messages: [], modalities: ['image'] },
+      });
+      const err = await caller()
+        .submitWorkflow({ blockToken: 'tok', body })
+        .then(
+          () => null,
+          (e: unknown) => e
+        );
+      expect(err).toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'a chat step may not generate images',
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    // 🔴 A RAW comfy GRAPH IS REFUSED, under `$type: 'comfy'` or `'customComfy'`.
+    // `workflow.service` delivers a comfy step's `output.blobs` as media and this arm
+    // runs no prompt audit. Platform-built comfy steps (`kind: 'textToImage'`,
+    // `kind: 'customComfy'`) do not pass this guard.
+    it.each(['comfy', 'Comfy', 'customComfy', 'CustomComfy'])(
+      'refuses a raw `%s` step on submit AND estimate, before the orchestrator or any reservation',
+      async (t) => {
+        // `as never`: `ptBody` is a loosely typed fixture; the cast keeps these two
+        // call sites from adding test-file type errors (typecheck-tests ratchet).
+        const calls: Array<[string, () => Promise<unknown>]> = [
+          [
+            'submitWorkflow',
+            () =>
+              caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ $type: t }) as never }),
+          ],
+          [
+            'estimateWorkflow',
+            () =>
+              caller().estimateWorkflow({ blockToken: 'tok', body: ptBody({ $type: t }) as never }),
+          ],
+        ];
+        for (const [run, call] of calls) {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          ptQuoting(5, 5);
+          const err = await call().then(
+            () => null,
+            (e: unknown) => e
+          );
+          expect(err, run).toBeInstanceOf(TRPCError);
+          expect((err as TRPCError).code, run).toBe('FORBIDDEN');
+          expect((err as TRPCError).cause, run).toBeInstanceOf(PlatformInternalStepTypeError);
+          expect(((err as TRPCError).cause as PlatformInternalStepTypeError).stepType, run).toBe(t);
+          expect(mockSubmitWorkflow, `${run}: not even the whatif quote`).not.toHaveBeenCalled();
+          expect(mockGetOrchestratorToken, run).not.toHaveBeenCalled();
+          expect(mockReserveAppSpend, run).not.toHaveBeenCalled();
+          expect(
+            mockSysRedis.incrBy.mock.calls.filter((c) =>
+              String(c[0]).startsWith('system:blocks:buzz-cap:')
+            ),
+            run
+          ).toHaveLength(0);
+        }
+      }
+    );
   });
 
   describe('🔴 criterion 3 — `input` reaches the orchestrator UNMODIFIED', () => {
@@ -10217,6 +12225,380 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       ptQuoting(null, 1);
       await caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ maxBuzz: 125 }) });
       expect(ptRealSubmits()[0][0].body.steps[0].timeout).toBe('00:02:05');
+    });
+
+    // A training run outlasts any `maxBuzz` read as seconds, so the stamped
+    // timeout above would cancel it partway. With no quote it is refused instead,
+    // before anything is reserved or submitted.
+    describe('an UNQUOTED training step is refused, not timed out', () => {
+      const TRAINING_TYPES = ['training', 'imageResourceTraining'] as const;
+      const REFUSAL = {
+        workflowId: 'failed',
+        status: 'failed',
+        error: 'Training needs a price quote and the orchestrator answered without one.',
+        errorCode: 'training-quote-unpriced',
+      };
+      const blockCapIncrs = () =>
+        mockSysRedis.incrBy.mock.calls.filter((c) =>
+          String(c[0]).startsWith('system:blocks:buzz-cap:')
+        );
+
+      it.each(TRAINING_TYPES)(
+        'submit of an unquoted `%s` is refused; nothing reserved or submitted',
+        async ($type) => {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          ptQuoting(null, 4);
+          const result = await caller().submitWorkflow({
+            blockToken: 'tok',
+            body: ptBody({ $type }),
+            idempotencyKey: 'idem-train-1',
+          });
+          expect(result.snapshot).toEqual(REFUSAL);
+          expect(ptWhatIfs(), 'the quote is what decided this').toHaveLength(1);
+          expect(ptRealSubmits()).toHaveLength(0);
+          expect(mockReserveAppSpend).not.toHaveBeenCalled();
+          expect(blockCapIncrs()).toHaveLength(0);
+          expect(mockPersistCustomComfySettle).not.toHaveBeenCalled();
+          // The claim is taken (so a replay can win) and then released.
+          expect(mockClaimGen).toHaveBeenCalledTimes(1);
+          expect(mockReleaseGen).toHaveBeenCalledTimes(1);
+          expect(mockFinalizeGen).not.toHaveBeenCalled();
+          // The refusal is still counted, as the ratio the counter exists for.
+          expect(mockRecordStepPriceCheck).toHaveBeenCalledWith('__passthrough__', 'absent');
+        }
+      );
+
+      it('a refused key can be retried and goes through once a quote exists', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(null, 4);
+        const body = ptBody({ $type: 'training' });
+        const first = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body,
+          idempotencyKey: 'idem-train-retry',
+        });
+        expect(first.snapshot).toEqual(REFUSAL);
+        ptQuoting(31, 31);
+        const second = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body,
+          idempotencyKey: 'idem-train-retry',
+        });
+        expect(second.snapshot.workflowId).toBe('wf_pt_1');
+        expect(ptRealSubmits()).toHaveLength(1);
+      });
+
+      // A same-key retry of a run that already went through must get its REPLAY,
+      // not a "try again" — which would invite a second paid training run.
+      it('a same-key retry of a COMMITTED training submit replays it, even unquoted', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(31, 31);
+        const body = ptBody({ $type: 'training' });
+        const first = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body,
+          idempotencyKey: 'idem-train-replay',
+        });
+        expect(first.snapshot.workflowId).toBe('wf_pt_1');
+        ptQuoting(null, 4);
+        const retry = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body,
+          idempotencyKey: 'idem-train-replay',
+        });
+        expect(retry.snapshot).toEqual(first.snapshot);
+        expect(ptRealSubmits(), 'no second training run').toHaveLength(1);
+      });
+
+      it('a QUOTED training submit is unchanged: submitted, reserves the quote, no timeout', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(31, 31);
+        const result = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body: ptBody({ $type: 'training' }),
+        });
+        expect(result.snapshot.workflowId).toBe('wf_pt_1');
+        expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', 31);
+        // Positive control for the zero-count filter used by the refusal cases.
+        expect(blockCapIncrs().length).toBeGreaterThan(0);
+        expect(ptRealSubmits()[0][0].body.steps[0].timeout).toBeUndefined();
+      });
+
+      // [INVARIANT GUARD] the refusal is keyed on the training set, not on "no
+      // quote". `trainingData` is a near-miss name outside that set.
+      it.each([PT_TYPE, 'trainingData'])(
+        'an unquoted NON-training `%s` still submits with the stamped maxBuzz timeout',
+        async ($type) => {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          ptQuoting(null, 31);
+          const result = await caller().submitWorkflow({
+            blockToken: 'tok',
+            body: ptBody({ $type }),
+          });
+          expect(result.snapshot.workflowId).toBe('wf_pt_1');
+          expect(ptRealSubmits()[0][0].body.steps[0].timeout).toBe('00:00:20');
+          expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', MAX_BUZZ);
+        }
+      );
+
+      it.each(TRAINING_TYPES)(
+        'estimate of an unquoted `%s` is a failed snapshot with no cost',
+        async ($type) => {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          ptQuoting(null, 4);
+          const result = await caller().estimateWorkflow({
+            blockToken: 'tok',
+            body: ptBody({ $type }),
+          });
+          expect(result.snapshot).toEqual(REFUSAL);
+          expect(result.snapshot).not.toHaveProperty('cost');
+          expect(ptRealSubmits()).toHaveLength(0);
+          expect(mockRecordStepPriceCheck).toHaveBeenCalledWith(
+            '__passthrough__',
+            'estimate_absent'
+          );
+        }
+      );
+
+      it('estimate of a training step is refused when the token cannot be minted either', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(31, 31);
+        mockGetOrchestratorToken.mockRejectedValue(new Error('no token'));
+        const result = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: ptBody({ $type: 'training' }),
+        });
+        expect(result.snapshot).toEqual({
+          ...REFUSAL,
+          error: 'Training needs a price quote and none could be obtained; try again.',
+          errorCode: 'training-quote-unavailable',
+        });
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      });
+
+      describe('a quote that FAILS tells the block why', () => {
+        const GENERIC = 'Training needs a price quote and none could be obtained; try again.';
+        const REJECTED_NO_REASON =
+          'Training needs a price quote and the orchestrator rejected the request; check the ' +
+          'step inputs and references (retrying the same body will not help).';
+        /** A 32-character key the block itself submitted, and one it did not. */
+        const OWN_KEY = 'AMXT0PQ4Z8K2N6W1R5V9C3J7H0B4D8F2';
+        const FOREIGN_KEY = 'ZQ7L2M9X4C1V8B5N0K3J6H2G9F4D1S7A';
+
+        /** What `submitWorkflow` throws for a status-bearing orchestrator reply. */
+        function orchestratorError(code: TRPCError['code'], message: string, status: number) {
+          const err = new TRPCError({ code, message });
+          annotateOrchestratorSubmitFailure(err, { attempt: 1, status });
+          return err;
+        }
+
+        const VALIDATION = () =>
+          orchestratorError(
+            'BAD_REQUEST',
+            'Training requires at least 5 images, but 2 were provided.',
+            400
+          );
+        // A 4xx `submitWorkflow` has no case for reaches the caller as BAD_REQUEST.
+        const NOT_FOUND = () =>
+          orchestratorError('BAD_REQUEST', `The blob ${OWN_KEY} was not found.`, 404);
+        const NETWORK = () =>
+          new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Generation services are temporarily unavailable. Please try again.',
+            cause: new TypeError('fetch failed'),
+          });
+        const UNSAFE = () =>
+          orchestratorError(
+            'BAD_REQUEST',
+            'GET http://upstream.example.internal:8080/v2/blobs/x failed at Fetcher.get (/srv/app/fetch.js:10:5)',
+            400
+          );
+        const FOREIGN_ID = () =>
+          orchestratorError('BAD_REQUEST', `The blob ${FOREIGN_KEY} was not found.`, 404);
+
+        const CASES: Array<[string, () => unknown, { error: string; errorCode: string }]> = [
+          [
+            'a validation rejection',
+            VALIDATION,
+            {
+              error:
+                'Training could not be priced: Training requires at least 5 images, but 2 were provided.',
+              errorCode: 'training-quote-rejected',
+            },
+          ],
+          [
+            'a not-found rejection naming the block‘s own key',
+            NOT_FOUND,
+            {
+              error: `Training could not be priced: The blob ${OWN_KEY} was not found.`,
+              errorCode: 'training-quote-rejected',
+            },
+          ],
+          [
+            'a network failure',
+            NETWORK,
+            { error: GENERIC, errorCode: 'training-quote-unavailable' },
+          ],
+          [
+            'a rejection whose message carries a URL and a stack frame',
+            UNSAFE,
+            { error: REJECTED_NO_REASON, errorCode: 'training-quote-rejected' },
+          ],
+          [
+            'a rejection naming an id the block did not send',
+            FOREIGN_ID,
+            { error: REJECTED_NO_REASON, errorCode: 'training-quote-rejected' },
+          ],
+          [
+            'an unrecognised throw',
+            () => new Error('Cannot read properties of undefined'),
+            { error: GENERIC, errorCode: 'training-quote-unavailable' },
+          ],
+        ];
+
+        function quoteThrows(make: () => unknown) {
+          mockSubmitWorkflow.mockImplementation(async (opts: { query?: { whatif?: boolean } }) => {
+            if (opts?.query?.whatif === true) throw make();
+            return { id: 'wf_pt_1', status: 'processing', steps: [], cost: { total: 4 } };
+          });
+        }
+        const trainingBody = () =>
+          ptBody({
+            $type: 'training',
+            input: { trainingData: { type: 'blobs', items: [{ air: OWN_KEY, caption: 'a cat' }] } },
+          });
+
+        it.each(CASES)('estimate — %s', async (_name, make, expected) => {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          quoteThrows(make);
+          const result = await caller().estimateWorkflow({
+            blockToken: 'tok',
+            body: trainingBody(),
+          });
+          expect(result.snapshot).toEqual({ workflowId: 'failed', status: 'failed', ...expected });
+        });
+
+        it.each(CASES)(
+          'submit — %s: refused, nothing reserved or submitted',
+          async (_name, make, expected) => {
+            mockVerifyBlockToken.mockResolvedValue(ptClaims());
+            happyUser();
+            quoteThrows(make);
+            const result = await caller().submitWorkflow({
+              blockToken: 'tok',
+              body: trainingBody(),
+              idempotencyKey: 'idem-train-quote-failed',
+            });
+            expect(result.snapshot).toEqual({
+              workflowId: 'failed',
+              status: 'failed',
+              ...expected,
+            });
+            expect(ptWhatIfs()).toHaveLength(1);
+            expect(ptRealSubmits()).toHaveLength(0);
+            expect(mockReserveAppSpend).not.toHaveBeenCalled();
+            expect(blockCapIncrs()).toHaveLength(0);
+            expect(mockPersistCustomComfySettle).not.toHaveBeenCalled();
+            expect(mockReleaseGen).toHaveBeenCalledTimes(1);
+            expect(mockFinalizeGen).not.toHaveBeenCalled();
+          }
+        );
+
+        it.each([
+          ['a URL and a stack frame', UNSAFE, ['upstream.example', '8080', 'Fetcher', '/srv/app']],
+          ['a foreign id', FOREIGN_ID, [FOREIGN_KEY]],
+          ['a network failure', NETWORK, ['fetch failed', 'Generation services']],
+        ])('nothing of %s reaches the block', async (_name, make, forbidden) => {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          quoteThrows(make);
+          const result = await caller().estimateWorkflow({
+            blockToken: 'tok',
+            body: trainingBody(),
+          });
+          const wire = JSON.stringify(result);
+          for (const text of forbidden) expect(wire).not.toContain(text);
+        });
+
+        // The level follows THIS classification, not the generic tRPC client-fault
+        // table: only an outcome caused by the request or the viewer is a warning. Our
+        // own token refused (401), an upstream timeout (408) and a blob refresh that
+        // failed in transit are ours, so they are errors.
+        const BLOB_REFRESH_MESSAGE =
+          'Failed to refresh image URL for blob: BLOB1. Please try uploading the image again.';
+
+        it('a blob the orchestrator says is gone is a rejection with a host-written reason', async () => {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          quoteThrows(() => {
+            const err = new TRPCError({ code: 'BAD_REQUEST', message: BLOB_REFRESH_MESSAGE });
+            annotateOrchestratorMissingBlob(err);
+            return err;
+          });
+          const result = await caller().estimateWorkflow({
+            blockToken: 'tok',
+            body: trainingBody(),
+          });
+          expect(result.snapshot).toEqual({
+            workflowId: 'failed',
+            status: 'failed',
+            error:
+              'Training could not be priced: An image in the training data is no longer available. Upload it again.',
+            errorCode: 'training-quote-rejected',
+          });
+        });
+
+        // [INVARIANT GUARD] a failed quote changes nothing for a non-training step.
+        it('a NON-training step whose quote throws still submits at maxBuzz, uncoded', async () => {
+          mockVerifyBlockToken.mockResolvedValue(ptClaims());
+          happyUser();
+          quoteThrows(VALIDATION);
+          const result = await caller().submitWorkflow({ blockToken: 'tok', body: ptBody() });
+          expect(result.snapshot.workflowId).toBe('wf_pt_1');
+          expect(result.snapshot).not.toHaveProperty('errorCode');
+          expect(mockReserveAppSpend).toHaveBeenCalledWith('apb_test', MAX_BUZZ);
+          expect(ptRealSubmits()[0][0].body.steps[0].timeout).toBe('00:00:20');
+        });
+      });
+
+      it('estimate of a QUOTED training step still answers max(maxBuzz, quote)', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(31, 31);
+        const result = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: ptBody({ $type: 'training' }),
+        });
+        expect(result.snapshot).toEqual({
+          workflowId: 'wf_estimate',
+          status: 'pending',
+          cost: { total: 31, quoted: 31 },
+        });
+      });
+
+      // [INVARIANT GUARD] non-training estimates keep degrading to the ceiling.
+      it('estimate of an unquoted NON-training `trainingData` still answers maxBuzz', async () => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(null, 4);
+        const result = await caller().estimateWorkflow({
+          blockToken: 'tok',
+          body: ptBody({ $type: 'trainingData' }),
+        });
+        expect(result.snapshot).toEqual({
+          workflowId: 'wf_estimate',
+          status: 'pending',
+          cost: { total: MAX_BUZZ, quoted: null },
+        });
+      });
     });
 
     it('persists a settle record at the RESERVED ceiling, with constant labels', async () => {
@@ -10403,6 +12785,151 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
     });
   });
 
+  // Every pre-approval token (CLI dev token, dev tunnel, private run, review
+  // run-for-real) carries the budget `resolveDevBuzzBudget` mints; dev and private-run
+  // tokens are exercised here, and this gate is where that number meets a real price. A 3D step is quoted at ~390, so a budget below that
+  // means such an app can run in production but can never be developed or reviewed.
+  // The budget is minted by the REAL clamp rather than restated, so the test follows
+  // the cap; 6301 is a manifest ask above it that is not a multiple of it.
+  describe('a pre-approval token can afford a 3D-priced step [REG]', () => {
+    const MANIFEST_BUDGET = 6301;
+    const mintedBudget = () =>
+      resolveDevBuzzBudget(['ai:write:budgeted'], undefined, MANIFEST_BUDGET);
+    // The explicit `step: undefined` is what the wire type's pass-through arm requires.
+    const stepBody = () => ({ ...ptBody(), step: undefined });
+    // Each token reserves on its own counter: a private run on its per-app key.
+    const TOKENS = [
+      ['dev', { dev: true }, /^system:blocks:buzz-cap:42:/],
+      [
+        'private-run',
+        { privateRun: true, privateRunAudience: 'owner' },
+        /^system:blocks:private-run-buzz-cap:42:/,
+      ],
+    ] as const;
+
+    it.each(TOKENS)('a %s token submits a step quoted at 390', async (_name, over, key) => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: mintedBudget(), ...over }));
+      happyUser();
+      ptQuoting(390, 390);
+      const result = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot.error).toBeUndefined();
+      expect(result.snapshot.workflowId).toBe('wf_pt_1');
+      expect(ptRealSubmits()).toHaveLength(1);
+      expect(mockSysRedis.incrBy).toHaveBeenCalledWith(expect.stringMatching(key), 390);
+    });
+
+    // The App Assistant preview: the budget its mint now signs from the app's declared
+    // `page.buzzBudgetPerGen` (3210 here), against a Meshy-like step quoted at 1560. The
+    // flat default (1000) refused exactly this job; the control below pins that.
+    it('a dev token minted at a declared 3210 submits a step quoted at 1560', async () => {
+      const budget = resolveDevBuzzBudget(['ai:write:budgeted'], undefined, 3210);
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: budget, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot.error).toBeUndefined();
+      expect(result.snapshot.workflowId).toBe('wf_pt_1');
+      expect(ptRealSubmits()).toHaveLength(1);
+    });
+
+    it('control: at the flat dev default the same 1560 step is refused for budget', async () => {
+      const budget = resolveDevBuzzBudget(['ai:write:budgeted']);
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: budget, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toMatchObject({
+        workflowId: 'failed',
+        status: 'failed',
+        error: 'insufficient buzz budget: step ceiling 1560 exceeds budget 1000',
+      });
+      expect(ptRealSubmits()).toHaveLength(0);
+    });
+
+    // The estimate of the same job says, before any Spend, whether that submit will be
+    // refused for budget: 999 and 3210 sit either side of the 1560 quote.
+    it('the estimate flags a 1560 step over a 999 budget, with the budget', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: 999, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toEqual({
+        workflowId: 'wf_estimate',
+        status: 'pending',
+        cost: { total: 1560, quoted: 1560 },
+        overBudget: true,
+        budget: 999,
+      });
+    });
+
+    // The flag predicts the refusal: at each side of the boundary the estimate's
+    // `overBudget` and the submit's budget refusal must agree. Equal to the budget passes.
+    it.each([
+      [1559, true],
+      [1560, false],
+    ])(
+      'at budget %j a 1560 step: estimate over-budget and submit refused agree (%j)',
+      async (budget, refused) => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: budget, dev: true }));
+        happyUser();
+        ptQuoting(1560, 1560);
+        const estimate = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+        expect(estimate.snapshot.overBudget === true).toBe(refused);
+        const submit = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+        expect(
+          submit.snapshot.error ===
+            `insufficient buzz budget: step ceiling 1560 exceeds budget ${budget}`
+        ).toBe(refused);
+        expect(ptRealSubmits()).toHaveLength(refused ? 0 : 1);
+      }
+    );
+
+    it('the estimate does not flag the same step under a 3210 budget', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: 3210, dev: true }));
+      happyUser();
+      ptQuoting(1560, 1560);
+      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toEqual({
+        workflowId: 'wf_estimate',
+        status: 'pending',
+        cost: { total: 1560, quoted: 1560 },
+      });
+    });
+
+    it.each(TOKENS)('a %s token is still refused a step quoted above 5000', async (_name, over) => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: mintedBudget(), ...over }));
+      happyUser();
+      ptQuoting(5037, 5037);
+      const result = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toMatchObject({
+        workflowId: 'failed',
+        status: 'failed',
+        error: 'insufficient buzz budget: step ceiling 5037 exceeds budget 5000',
+      });
+      expect(ptRealSubmits()).toHaveLength(0);
+    });
+
+    // The per-call cap is above the private-run aggregate, so one step can fit the
+    // budget and still be refused by the aggregate from an untouched counter.
+    it('a private-run step inside the budget but above the private-run cap is refused by that cap', async () => {
+      mockVerifyBlockToken.mockResolvedValue(
+        ptClaims({ buzzBudget: mintedBudget(), privateRun: true, privateRunAudience: 'owner' })
+      );
+      happyUser();
+      ptQuoting(2501, 2501);
+      mockSysRedis.incrBy.mockImplementation(async (_key: string, n: number) => n);
+      const result = await caller().submitWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(result.snapshot).toMatchObject({ workflowId: 'failed', status: 'failed' });
+      expect(result.snapshot.error).toContain('this step may cost up to 2501');
+      expect(result.snapshot.error).toContain('cap is 2500');
+      expect(mockSysRedis.incrBy).toHaveBeenCalledWith(
+        expect.stringMatching(/^system:blocks:private-run-buzz-cap:42:/),
+        2501
+      );
+      expect(ptRealSubmits()).toHaveLength(0);
+    });
+  });
+
   describe('gates and bookkeeping this arm inherits (not a complete ledger)', () => {
     // ⚠️ THIS GRADES THE OUTER PROCEDURE'S GATE, NOT THE HANDLER'S COPY — and the
     // difference was measured, not assumed: deleting the handler's own
@@ -10566,15 +13093,55 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       mockVerifyBlockToken.mockResolvedValue(ptClaims());
       happyUser();
       ptQuoting(5, 5);
-      await caller().submitWorkflow({
-        blockToken: 'tok',
-        body: ptBody({ $type: 'app-block:app_someone_else' }),
-      });
+      await caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ $type: 'imageGen' }) });
       const tags: string[] = ptRealSubmits()[0][0].body.tags;
       expect(tags).toContain('app-block:app_test');
-      expect(tags).not.toContain('app-block:app_someone_else');
+      expect(tags).not.toContain('imageGen');
       expect(tags).toContain('passthrough');
     });
+
+    it('refuses a $type shaped like a tag at the wire, before any submit', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(5, 5);
+      for (const $type of ['app-block:app_someone_else', 'a:b']) {
+        await expect(
+          caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ $type }) })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      expect(ptRealSubmits()).toHaveLength(0);
+    });
+
+    // civitai-app-starters#541 — `/models/train/from-orchestrator` admits only
+    // workflows carrying the training tag, so without it a block-run training
+    // can never reach the publish wizard.
+    it.each(['training', 'imageResourceTraining'])(
+      'adds the training tag to a `%s` submit and its quote, keeping app-block provenance',
+      async ($type) => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(5, 5);
+        await caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ $type }) });
+        for (const call of [ptRealSubmits()[0], ptWhatIfs()[0]]) {
+          const tags: string[] = call[0].body.tags;
+          expect(tags).toContain(TRAINING_WORKFLOW_TAG);
+          expect(tags).toContain('app-block:app_test');
+          expect(tags).toContain('passthrough');
+        }
+      }
+    );
+
+    it.each([PT_TYPE, 'trainingData'])(
+      'does NOT add the training tag to `%s` (submit or quote)',
+      async ($type) => {
+        mockVerifyBlockToken.mockResolvedValue(ptClaims());
+        happyUser();
+        ptQuoting(5, 5);
+        await caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ $type }) });
+        expect(ptRealSubmits()[0][0].body.tags).not.toContain(TRAINING_WORKFLOW_TAG);
+        expect(ptWhatIfs()[0][0].body.tags).not.toContain(TRAINING_WORKFLOW_TAG);
+      }
+    );
 
     // The price-check counter is the only thing that can tell "the block saw a
     // live quote" from "the orchestrator stopped pricing and every job silently
@@ -10698,7 +13265,7 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       expect(stamped).toBe('step:imageBackgroundRemoval');
     });
 
-    it('NAMESPACES a $type that collides with a kind key — never bare `textToImage`', async () => {
+    it('NAMESPACES a $type that collides with a kind key — never bare `training`', async () => {
       // 🔴 THE REASON THE VALUE IS PREFIXED, asserted at the call site the money
       // flows through. `textToImage` is itself a live orchestrator `$type`
       // (measured against `WorkflowStepTemplate.discriminator.mapping`), so a bare
@@ -10709,27 +13276,26 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       ptQuoting(5, 5);
       await caller().submitWorkflow({
         blockToken: 'tok',
-        body: ptBody({ $type: 'textToImage' }),
+        body: ptBody({ $type: 'training' }),
       });
       await vi.waitFor(() => expect(mockRecordSpendAttribution).toHaveBeenCalledTimes(1));
       const stamped = mockRecordSpendAttribution.mock.calls[0][0].generationType;
-      expect(stamped).toBe('step:textToImage');
-      expect(stamped).not.toBe('textToImage');
+      expect(stamped).toBe('step:training');
+      expect(stamped).not.toBe('training');
     });
 
-    it('DEGRADES to the bare `step` for a wire-legal but unusable $type', async () => {
-      // `$type` is `z.string().min(1).max(64)` with no character class, so `a:b`
-      // PARSES and reaches this submit. A second colon would break the value
-      // grammar, so the subtype is dropped — the row still records that a
-      // pass-through submit happened, which is shallower and never wrong. The
-      // write is fire-and-forget off an already-billed submit, so this must
-      // degrade rather than throw.
+    // The collision this namespacing was written for is now closed at the door instead:
+    // `textToImage` is retired, so the arm refuses it rather than stamping it. The
+    // namespacing above is what proves no PAST submit was miscounted as a body-kind one
+    // — prod recorded `step:imageBackgroundRemoval` and no `step:textToImage` at all.
+    it('refuses a bare textToImage outright — the step type is retired', async () => {
       mockVerifyBlockToken.mockResolvedValue(ptClaims());
       happyUser();
       ptQuoting(5, 5);
-      await caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ $type: 'a:b' }) });
-      await vi.waitFor(() => expect(mockRecordSpendAttribution).toHaveBeenCalledTimes(1));
-      expect(mockRecordSpendAttribution.mock.calls[0][0].generationType).toBe('step');
+      await expect(
+        caller().submitWorkflow({ blockToken: 'tok', body: ptBody({ $type: 'textToImage' }) })
+      ).rejects.toThrow(/platform-internal and cannot be submitted by an app block/);
+      expect(mockRecordSpendAttribution).not.toHaveBeenCalled();
     });
 
     it('IDEMPOTENCY: a replayed submit does not double-charge', async () => {
@@ -10753,6 +13319,81 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
       for (const call of ptWhatIfs()) {
         expect(call[0].body.externalId).toBeUndefined();
       }
+    });
+  });
+
+  describe('🔴 `cost.quoted` — the quote beside the reservation', () => {
+    // `total` is the reservation, `max(maxBuzz, quote)`; `quoted` is the quote on its
+    // own, so an app can show the price when `maxBuzz` floors the reservation above
+    // it. Every maxBuzz/quote pair is distinct, and one maxBuzz is not 250
+    // (`INLINE_MAX_BUZZ`), so a mutant returning `body.maxBuzz` or `total` as the
+    // quote is red on a value the right answer cannot produce.
+    async function estimateCost(body: Record<string, unknown>) {
+      const result = await caller().estimateWorkflow({ blockToken: 'tok', body: body as never });
+      return result.snapshot.cost;
+    }
+
+    it('a quote BELOW maxBuzz: total is the reservation, quoted is the price', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(125, 125);
+      expect(await estimateCost(ptBody({ maxBuzz: 250 }))).toEqual({ total: 250, quoted: 125 });
+
+      ptQuoting(95, 95);
+      expect(await estimateCost(ptBody({ maxBuzz: 170 }))).toEqual({ total: 170, quoted: 95 });
+    });
+
+    it('a quote ABOVE maxBuzz: both are the quote', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(310, 310);
+      expect(await estimateCost(ptBody({ maxBuzz: 170 }))).toEqual({ total: 310, quoted: 310 });
+    });
+
+    it('an unmintable token: quoted is null — present, not absent — and total is maxBuzz', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(125, 125);
+      mockGetOrchestratorToken.mockRejectedValue(new Error('no token'));
+      const cost = await estimateCost(ptBody({ maxBuzz: 140 }));
+      expect(cost).toEqual({ total: 140, quoted: null });
+      expect(cost).toHaveProperty('quoted', null);
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('an unpriced whatif (no cost on the reply): quoted is null, total is maxBuzz', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      ptQuoting(null, 4);
+      const cost = await estimateCost(ptBody({ maxBuzz: 140 }));
+      expect(cost).toEqual({ total: 140, quoted: null });
+      expect(cost).toHaveProperty('quoted', null);
+      // Positive control: the whatif really ran and came back unpriced.
+      expect(ptWhatIfs()).toHaveLength(1);
+    });
+
+    it('a BATCH cell carries quoted exactly as the single estimate does', async () => {
+      mockVerifyBlockToken.mockResolvedValue(ptClaims());
+      happyUser();
+      mockCheckBlockEstimateCellsRateLimit.mockResolvedValue({ allowed: true });
+      ptQuoting(125, 125);
+      const body = ptBody({ maxBuzz: 250 });
+      const batch = await caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: [body] });
+      expect(batch.snapshots[0].cost).toEqual({ total: 250, quoted: 125 });
+      expect(batch.aggregate.total).toBe(250);
+    });
+
+    it('a SUBMIT snapshot does not carry it', async () => {
+      // Invariant guard: `quoted` belongs to the estimate only.
+      mockVerifyBlockToken.mockResolvedValue(ptClaims({ buzzBudget: 400 }));
+      happyUser();
+      ptQuoting(125, 117);
+      const result = await caller().submitWorkflow({
+        blockToken: 'tok',
+        body: ptBody({ maxBuzz: 250 }),
+      });
+      expect(result.snapshot.workflowId).toBe('wf_pt_1');
+      expect(result.snapshot.cost).not.toHaveProperty('quoted');
     });
   });
 
@@ -10864,7 +13505,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
 
       // Pre-change this was `{ total: 12 }` — the orchestrator's number alone.
-      expect(result.snapshot.cost).toEqual({ total: 12 + EXPECTED_FEE });
+      expect(result.snapshot.cost).toEqual({ total: 12 + EXPECTED_FEE, authorFee: EXPECTED_FEE });
     });
 
     it('prices the fee off `cost.base`, NEVER off `cost.total`', async () => {
@@ -10881,7 +13522,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
-      expect(result.snapshot.cost).toEqual({ total: 22 });
+      expect(result.snapshot.cost).toEqual({ total: 22, authorFee: 10 });
     });
 
     it('adds NOTHING when the price is a CAP (`cost.variable`)', async () => {
@@ -10896,7 +13537,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
-      expect(result.snapshot.cost).toEqual({ total: 12 });
+      expect(result.snapshot.cost).toEqual({ total: 12, authorFee: 0 });
     });
 
     it('adds NOTHING when the whatIf carries no `base`', async () => {
@@ -10908,7 +13549,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
-      expect(result.snapshot.cost).toEqual({ total: 12 });
+      expect(result.snapshot.cost).toEqual({ total: 12, authorFee: 0 });
     });
 
     it('adds NOTHING when the flag is OFF (the as-merged posture)', async () => {
@@ -10924,7 +13565,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
-      expect(result.snapshot.cost).toEqual({ total: 12 });
+      expect(result.snapshot.cost).toEqual({ total: 12, authorFee: 0 });
     });
 
     it('adds NOTHING for a SELF-DEALING author viewing their own app', async () => {
@@ -10942,7 +13583,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
-      expect(result.snapshot.cost).toEqual({ total: 12 });
+      expect(result.snapshot.cost).toEqual({ total: 12, authorFee: 0 });
     });
 
     it('still reserves NOTHING — a disclosing quote moves no money', async () => {
@@ -11001,7 +13642,11 @@ describe('blocks workflow — author-fee price disclosure', () => {
       // max(declared floor 1, quoted 4) = 4, plus the fee. Pre-change: 4.
       // 🔴 A DIFFERENT BASE FROM THE TXT2IMG ARM ON PURPOSE — see FEE_BASE_2.
       // A `feeBuzz` hardcoded to either arm's expected value is red on the other.
-      expect(result.snapshot.cost).toEqual({ total: 4 + EXPECTED_FEE_2 });
+      expect(result.snapshot.cost).toEqual({
+        total: 4 + EXPECTED_FEE_2,
+        authorFee: EXPECTED_FEE_2,
+        quoted: 4,
+      });
     });
 
     it('🔴 still reserves NOTHING — a disclosing quote moves no money', async () => {
@@ -11029,7 +13674,11 @@ describe('blocks workflow — author-fee price disclosure', () => {
       // Positive control: the fee really was priced on this run, so the zeroes
       // below are a claim about a LIVE fee path and not about a quote that
       // silently did nothing.
-      expect(result.snapshot.cost).toEqual({ total: 4 + EXPECTED_FEE_2 });
+      expect(result.snapshot.cost).toEqual({
+        total: 4 + EXPECTED_FEE_2,
+        authorFee: EXPECTED_FEE_2,
+        quoted: 4,
+      });
       expect(mockReserveAppSpend).not.toHaveBeenCalled();
       expect(
         mockSysRedis.incrBy.mock.calls.filter((c) => String(c[0]).startsWith('system:blocks:'))
@@ -11047,13 +13696,32 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
-      expect(result.snapshot.cost).toEqual({ total: 1 + EXPECTED_FEE });
+      expect(result.snapshot.cost).toEqual({
+        total: 1 + EXPECTED_FEE,
+        authorFee: EXPECTED_FEE,
+        quoted: 0,
+      });
     });
 
-    it('adds NOTHING when the orchestrator quote DEGRADES', async () => {
-      // No whatIf ⇒ no `cost.base` ⇒ no fee priced, and the shown generation
-      // price already falls back to the declared estimate. Degradation is
-      // correlated with the submit's, not bounded by it.
+    it('🔴 `cost.quoted` is the UN-FLOORED generation quote, without the fee', async () => {
+      // `total` is the reservation: max(floor 1, quote) + fee. `quoted` is the quote
+      // alone. Below the floor the two disagree even net of the fee (33 - 32 = 1, not
+      // the 0 quoted), which is the gap the field exists to close; above it they agree.
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      feeLive();
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+
+      stepQuoting({ total: 0, base: FEE_BASE_2 });
+      const below = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(below.snapshot.cost).toEqual({ total: 33, authorFee: 32, quoted: 0 });
+
+      stepQuoting({ total: 9, base: FEE_BASE_2 });
+      const above = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+      expect(above.snapshot.cost).toEqual({ total: 41, authorFee: 32, quoted: 9 });
+    });
+
+    it('prices NO fee when the orchestrator quote fails: the estimate carries no cost', async () => {
       mockVerifyBlockToken.mockResolvedValue(stepClaims());
       happyUser();
       feeLive();
@@ -11061,7 +13729,237 @@ describe('blocks workflow — author-fee price disclosure', () => {
 
       const caller = blocksRouter.createCaller(fakeCtx() as never);
       const result = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
-      expect(result.snapshot.cost).toEqual({ total: 1 });
+      expect(result.snapshot.status).toBe('failed');
+      expect(result.snapshot.cost).toBeUndefined();
+    });
+  });
+
+  /**
+   * Two bases no other test here uses (5% of 740 = 37, 5% of 2260 = 113), so an
+   * `authorFee` hardcoded to any one literal is red on at least one arm.
+   */
+  describe('the fee is ITEMISED beside the total — `cost.authorFee`', () => {
+    const STEP_ID = 'convert-image';
+    function stepClaims(over: Record<string, unknown> = {}) {
+      return validClaims({
+        ctx: { entityType: 'none', slotId: 'page' },
+        appBlockId: 'apb_test',
+        buzzBudget: 500,
+        ...over,
+      });
+    }
+    function stepBody() {
+      return {
+        kind: 'step' as const,
+        step: STEP_ID,
+        params: {
+          image: 'https://image.civitai.com/source.png',
+          output: { format: 'webp', quality: 90 },
+        },
+      };
+    }
+    function stepQuoting(cost: Record<string, unknown>) {
+      mockSubmitWorkflow.mockImplementation(async (opts: { query?: { whatif?: boolean } }) =>
+        opts?.query?.whatif === true
+          ? { id: 'wf_quote', status: 'unassigned', steps: [], cost }
+          : { id: 'wf_step_1', status: 'processing', steps: [], cost: { total: 4 } }
+      );
+    }
+    function txt2imgQuoting(cost: Record<string, unknown>) {
+      mockSubmitWorkflow.mockResolvedValue({ id: '', status: 'succeeded', steps: [], cost });
+    }
+
+    it('🔴 txt2img ESTIMATE: literal total, literal fee, and total − fee = the pre-fee cost', async () => {
+      mockVerifyBlockToken.mockResolvedValue(validClaims());
+      happyVersionLookup();
+      happyUser();
+      feeLive();
+      txt2imgQuoting({ total: 12, base: 740 });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(snapshot.cost).toEqual({ total: 49, authorFee: 37 });
+      expect(snapshot.cost!.total - snapshot.cost!.authorFee!).toBe(12);
+    });
+
+    it('🔴 registry-step ESTIMATE: the same, on the other base', async () => {
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      feeLive();
+      stepQuoting({ total: 4, base: 2260 });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.estimateWorkflow({ blockToken: 'tok', body: stepBody() });
+
+      expect(snapshot.cost).toEqual({ total: 117, authorFee: 113, quoted: 4 });
+      expect(snapshot.cost!.total - snapshot.cost!.authorFee!).toBe(4);
+    });
+
+    it('🔴 `authorFee` is `0` — present, not omitted — when a fee was quoted and none applies', async () => {
+      // `0` = no fee on this request; absent = this total is not itemised.
+      mockVerifyBlockToken.mockResolvedValue(validClaims());
+      happyVersionLookup();
+      happyUser();
+      mockIsAppBlocksAuthorFeeEnabled.mockResolvedValue(false);
+      txt2imgQuoting({ total: 12, base: 740 });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
+      expect(snapshot.cost).toEqual({ total: 12, authorFee: 0 });
+      expect(Object.keys(snapshot.cost!).sort()).toEqual(['authorFee', 'total']);
+    });
+
+    it('🔴 txt2img SUBMIT refused on budget: the quoted price is itemised too', async () => {
+      // 25 + 37 = 62 against a budget of 50.
+      mockVerifyBlockToken.mockResolvedValue(validClaims({ buzzBudget: 50 }));
+      happyVersionLookup();
+      happyUser();
+      feeLive();
+      mockSubmitWorkflow.mockResolvedValueOnce({
+        id: '',
+        status: 'succeeded',
+        cost: { total: 25, base: 740 },
+        steps: [],
+      });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(snapshot.status).toBe('failed');
+      expect(snapshot.cost).toEqual({ total: 62, authorFee: 37 });
+      expect(snapshot.cost!.total - snapshot.cost!.authorFee!).toBe(25);
+      expect(snapshot.error).toBe('insufficient buzz budget: estimate 62 exceeds budget 50');
+      // Only the whatIf ran — nothing was submitted.
+      expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+    });
+
+    it('🔴 registry-step SUBMIT refused on budget: itemised on the other base', async () => {
+      // max(declared floor 1, quoted 4) = 4, + 113 = 117 against a budget of 100.
+      mockVerifyBlockToken.mockResolvedValue(stepClaims({ buzzBudget: 100 }));
+      happyUser();
+      feeLive();
+      stepQuoting({ total: 4, base: 2260 });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.submitWorkflow({ blockToken: 'tok', body: stepBody() });
+
+      expect(snapshot.status).toBe('failed');
+      expect(snapshot.cost).toEqual({ total: 117, authorFee: 113 });
+      expect(snapshot.cost!.total - snapshot.cost!.authorFee!).toBe(4);
+      expect(snapshot.error).toBe('insufficient buzz budget: step price 117 exceeds budget 100');
+    });
+
+    // ── A SUBMITTED workflow's snapshot is NOT itemised. ─────────────────────
+    // Invariant guards (the field never existed on these replies): the success
+    // reply's total is the orchestrator's realized generation cost and the fee
+    // is a separate charge, so an `authorFee` here would describe a number that
+    // is not inside `total`. The fee is LIVE in both submit tests and the
+    // reservation is asserted to carry it, so the absence is a claim about a
+    // priced run, not about a quote that did nothing.
+
+    it('🔴 txt2img SUBMIT success: `cost` is exactly `{ total }`, though a fee was reserved', async () => {
+      // whatIf 25 + fee 37 (5% of 740) = 62 reserved; realized cost 29.
+      mockVerifyBlockToken.mockResolvedValue(validClaims({ buzzBudget: 500 }));
+      happyVersionLookup();
+      happyUser();
+      feeLive();
+      mockSubmitWorkflow
+        .mockResolvedValueOnce({
+          id: '',
+          status: 'succeeded',
+          cost: { total: 25, base: 740 },
+          steps: [],
+        })
+        .mockResolvedValueOnce({
+          id: 'wf_real',
+          status: 'unassigned',
+          cost: { total: 29 },
+          steps: [],
+        });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.submitWorkflow({ blockToken: 'tok', body: validBody() });
+
+      expect(snapshot.workflowId).toBe('wf_real');
+      expect(
+        mockReserveAppSpend.mock.calls.map((c) => c[1]),
+        'positive control: the fee was priced into the reservation'
+      ).toEqual([62]);
+      expect(
+        Object.keys(snapshot.cost!),
+        'a submit success snapshot must not carry cost.authorFee'
+      ).toEqual(['total']);
+      expect(snapshot.cost).toStrictEqual({ total: 29 });
+    });
+
+    it('🔴 registry-step SUBMIT success: `cost` is exactly `{ total }`, though a fee was reserved', async () => {
+      // max(declared floor 1, quoted 4) = 4, + 113 (5% of 2260) = 117 reserved.
+      mockVerifyBlockToken.mockResolvedValue(stepClaims({ buzzBudget: 500 }));
+      happyUser();
+      feeLive();
+      stepQuoting({ total: 4, base: 2260 });
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.submitWorkflow({ blockToken: 'tok', body: stepBody() });
+
+      expect(snapshot.workflowId).toBe('wf_step_1');
+      expect(
+        mockReserveAppSpend,
+        'positive control: the fee was priced into the reservation'
+      ).toHaveBeenCalledWith('apb_test', 117);
+      expect(
+        Object.keys(snapshot.cost!),
+        'a step submit success snapshot must not carry cost.authorFee'
+      ).toEqual(['total']);
+      expect(snapshot.cost).toStrictEqual({ total: 4 });
+    });
+
+    it('🔴 registry-step SUBMIT "no price quote" refusal: `cost` is exactly `{ total }` (no fee was quoted)', async () => {
+      // The whatIf returns no `cost`, so the submit refuses BEFORE the fee is
+      // quoted: its total is the declared generation price (1) and carries no
+      // fee. Not itemised — and NOT `authorFee: 0`, which would claim a fee
+      // lookup that never happened.
+      mockVerifyBlockToken.mockResolvedValue(stepClaims({ buzzBudget: 500 }));
+      happyUser();
+      feeLive();
+      mockSubmitWorkflow.mockImplementation(async (opts: { query?: { whatif?: boolean } }) =>
+        opts?.query?.whatif === true
+          ? { id: 'wf_quote', status: 'unassigned', steps: [] }
+          : { id: 'wf_step_1', status: 'processing', steps: [], cost: { total: 4 } }
+      );
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.submitWorkflow({ blockToken: 'tok', body: stepBody() });
+
+      expect(snapshot).toStrictEqual({
+        workflowId: 'failed',
+        status: 'failed',
+        cost: { total: 1 },
+        error:
+          'generation temporarily unavailable: the orchestrator returned no price quote for ' +
+          'this step, so its cost could not be bounded before execution — please retry shortly',
+      });
+      expect(mockReserveAppSpend).not.toHaveBeenCalled();
+    });
+
+    it('a kind that prices NO fee leaves the field ABSENT (not `0`)', async () => {
+      // Invariant guard (green before the field existed): customComfy never
+      // quotes a fee, so its total is not itemised.
+      mockVerifyBlockToken.mockResolvedValue(stepClaims());
+      happyUser();
+      feeLive();
+
+      const caller = blocksRouter.createCaller(fakeCtx() as never);
+      const { snapshot } = await caller.estimateWorkflow({
+        blockToken: 'tok',
+        body: {
+          kind: 'customComfy' as const,
+          recipe: 'seamless-pano-360',
+          params: { prompt: 'a sunset over mountains', engine: 'zimage-turbo' },
+        },
+      });
+      expect(Object.keys(snapshot.cost!)).toEqual(['total']);
     });
   });
 
@@ -11129,7 +14027,7 @@ describe('blocks workflow — author-fee price disclosure', () => {
       // and is ledgered as a no-fee path. The number is the pre-change one; a
       // fee added here would read 30. (The first expectation asserted 5, the
       // quote's total, and went red: the arm never showed the quote at all.)
-      expect(result.snapshot.cost).toEqual({ total: 20 });
+      expect(result.snapshot.cost).toEqual({ total: 20, quoted: 5 });
 
       // 🔴 THE REAL NON-VACUITY CONTROL, AND IT REPLACED A FAKE ONE. This line
       // used to read `expect(EXPECTED_FEE).toBeGreaterThan(0)` — i.e.
@@ -11152,7 +14050,748 @@ describe('blocks workflow — author-fee price disclosure', () => {
       const priced = await caller.estimateWorkflow({ blockToken: 'tok', body: validBody() });
       expect(priced.snapshot.cost, 'the control priced no fee — this test proves nothing').toEqual({
         total: 12 + EXPECTED_FEE,
+        authorFee: EXPECTED_FEE,
       });
+    });
+  });
+});
+
+/**
+ * `blocks.estimateWorkflowBatch` — the batch twin of `estimateWorkflow`.
+ *
+ * 🔴 EVERY EXPECTED NUMBER HERE IS A LITERAL, AND THE CELL PRICES ARE PAIRWISE
+ * DISTINCT (12, 15, 31, 20). A fixture that priced every cell the same could not
+ * see a reply in the wrong ORDER, and a total equal to `n × price` could not see a
+ * sum that dropped or repeated a cell. 78 is not a multiple of any of them.
+ *
+ * Three body kinds are mixed on purpose. The `step` and `textToImage` cells are
+ * priced by the mocked orchestrator `whatif`, keyed on a marker in the cell's own
+ * body so the price follows the BODY and not the call order (cells run
+ * concurrently); the `customComfy` cells are priced by the real recipe registry.
+ *
+ * 🔴 AT MOST ONE `textToImage` CELL PER BATCH, AND THAT IS A LIMIT OF THE TEST
+ * RUNNER, NOT OF THE ROUTER. The txt2img arm reaches two `vi.mock`ed modules
+ * through a dynamic `import()`. vitest's mock registry tracks an in-flight mocked
+ * import on a shared call stack and documents that it "will not work if user does
+ * Promise.all(import(), import())": a second concurrent import of the same mocked
+ * module is handed the REAL module. Measured here — with several txt2img cells in
+ * flight the real entitlement gate ran and refused the fixture version. Production
+ * has one module, so nothing is being hidden; the concurrency cases below use
+ * registry `step` cells, whose arm imports nothing lazily.
+ */
+describe('blocks.estimateWorkflowBatch', () => {
+  // A PAGE token: txt2img, customComfy and registry steps are all reachable on it.
+  function gridClaims(over: Record<string, unknown> = {}) {
+    return validClaims({
+      blockInstanceId: 'page_apb_grid',
+      appBlockId: 'apb_test',
+      ctx: { slotId: 'app.page', entityType: 'none' },
+      buzzBudget: 500,
+      ...over,
+    });
+  }
+  /** A `textToImage` cell whose prompt is its marker. */
+  const txt = (marker: string, over: Record<string, unknown> = {}) =>
+    validBody({ params: { prompt: marker, quantity: 1 }, ...over });
+  /** A registry `step` cell whose source image URL carries its marker. */
+  const step = (marker: string) => ({
+    kind: 'step' as const,
+    step: 'convert-image',
+    params: {
+      image: `https://image.civitai.com/${marker}.png`,
+      output: { format: 'webp', quality: 90 },
+    },
+  });
+  const comfy = (recipe: 'seamless-pano-360' | 'starter-comfy-txt2img') => ({
+    kind: 'customComfy' as const,
+    recipe,
+    params: { prompt: 'a sunset over mountains' },
+  });
+  const caller = () => blocksRouter.createCaller(fakeCtx() as never);
+
+  /** Orchestrator whatif price per cell, keyed on the cell's marker. */
+  const WHATIF_PRICE: Record<string, number> = { 'cell-a': 12, 'cell-c': 31, 'cell-e': 7 };
+  /** How long each cell's whatif takes — the FIRST cell is the SLOWEST. */
+  const WHATIF_DELAY_MS: Record<string, number> = { 'cell-a': 40, 'cell-c': 5, 'cell-e': 1 };
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+
+  beforeEach(() => {
+    mockCheckBlockEstimateCellsRateLimit.mockReset();
+    mockCheckBlockEstimateCellsRateLimit.mockResolvedValue({ allowed: true });
+    mockVerifyBlockToken.mockResolvedValue(gridClaims());
+    happyVersionLookup();
+    happyUser();
+    inFlight = 0;
+    maxInFlight = 0;
+    // The graph step echoes a txt2img cell's marker, so the whatif mock can see it.
+    mockCreateStepsFromGraph.mockImplementation(async (args: unknown) => {
+      const marker = /cell-[a-z0-9]+/.exec(JSON.stringify(args))?.[0] ?? 'unmarked';
+      return {
+        steps: [{ $type: 'textToImage', name: 's1', input: { prompt: marker } }],
+        workflowMetadata: undefined,
+      };
+    });
+    mockSubmitWorkflow.mockImplementation(async (args: { body: unknown }) => {
+      const marker = /cell-[a-z0-9]+/.exec(JSON.stringify(args.body))?.[0] ?? 'unmarked';
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, WHATIF_DELAY_MS[marker] ?? 3));
+      inFlight -= 1;
+      if (marker === 'cell-boom') throw new Error('pg: relation "secret_internal_table" missing');
+      return { id: '', status: 'succeeded', steps: [], cost: { total: WHATIF_PRICE[marker] ?? 3 } };
+    });
+  });
+
+  it('returns one snapshot per body IN ORDER and a literal aggregate over distinct prices', async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [
+        step('cell-a'),
+        comfy('starter-comfy-txt2img'),
+        txt('cell-c'),
+        comfy('seamless-pano-360'),
+      ],
+    });
+    // cell-a is the slowest whatif, so a reply assembled in COMPLETION order would
+    // not start with 12.
+    expect(result.snapshots.map((s) => s.cost?.total)).toEqual([12, 15, 31, 20]);
+    expect(result.aggregate).toEqual({ total: 78, pricedCells: 4, cellCount: 4 });
+  });
+
+  it('🔴 a registry step cell with no quote fails on its own, coded, and is not summed', async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [step('cell-boom'), comfy('seamless-pano-360')],
+    });
+    expect(result.snapshots[0]).toEqual({
+      workflowId: 'failed',
+      status: 'failed',
+      errorCode: 'step_quote_unavailable',
+      error: 'No price quote for this step: none could be obtained; try again',
+    });
+    expect(result.snapshots[1].cost).toEqual({ total: 20 });
+    expect(result.aggregate).toEqual({ total: 20, pricedCells: 1, cellCount: 2 });
+  });
+
+  it('prices each cell exactly as the SINGLE estimate prices that body', async () => {
+    const bodies = [txt('cell-c'), comfy('starter-comfy-txt2img'), step('cell-e')];
+    const batch = await caller().estimateWorkflowBatch({ blockToken: 'tok', bodies });
+    const singles = [];
+    for (const body of bodies) {
+      singles.push((await caller().estimateWorkflow({ blockToken: 'tok', body })).snapshot);
+    }
+    expect(batch.snapshots).toEqual(singles);
+    // textToImage and registered-step cells itemise the author fee (0 here: the fee is
+    // dark); comfy prices no fee, so its cost stays `{ total }` — as on the single estimate.
+    expect(batch.snapshots.map((s) => s.cost)).toEqual([
+      { total: 31, authorFee: 0 },
+      { total: 15 },
+      { total: 7, authorFee: 0, quoted: 7 },
+    ]);
+  });
+
+  it("one INVALID cell is that cell's failure; the others still price", async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      // The middle cell has no `params` — the single estimate's schema refuses it.
+      bodies: [
+        step('cell-a'),
+        { kind: 'textToImage', modelId: 7, modelVersionId: 99 },
+        txt('cell-c'),
+      ],
+    });
+    expect(result.snapshots[0].cost).toEqual({ total: 12, authorFee: 0, quoted: 12 });
+    expect(result.snapshots[2].cost).toEqual({ total: 31, authorFee: 0 });
+    expect(result.snapshots[1]).toMatchObject({ workflowId: 'failed', status: 'failed' });
+    expect(result.snapshots[1].cost).toBeUndefined();
+    // The schema's own issue list, naming the missing field.
+    expect(result.snapshots[1].error).toContain('"params"');
+    expect(result.aggregate).toEqual({ total: 43, pricedCells: 2, cellCount: 3 });
+  });
+
+  it('a cell that is not a body at all (null, a string) fails alone', async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [null, txt('cell-e'), 'not a body'],
+    });
+    expect(result.snapshots.map((s) => s.status)).toEqual(['failed', 'succeeded', 'failed']);
+    expect(result.aggregate).toEqual({ total: 7, pricedCells: 1, cellCount: 3 });
+  });
+
+  it('ENFORCES A PER-CELL RULE OF THE SINGLE ESTIMATE: a page-only body kind is refused on a model token, per cell', async () => {
+    // A MODEL-bound token. img2img (`sourceImage`) is page-only, and the single
+    // estimate refuses it with this exact message; the plain cell beside it prices.
+    mockVerifyBlockToken.mockResolvedValue(validClaims());
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [
+        txt('cell-c'),
+        txt('cell-a', {
+          sourceImage: { url: 'https://image.civitai.com/abc/def.jpeg', width: 768, height: 1024 },
+        }),
+      ],
+    });
+    expect(result.snapshots[0].cost).toEqual({ total: 31, authorFee: 0 });
+    expect(result.snapshots[1]).toEqual({
+      workflowId: 'failed',
+      status: 'failed',
+      error: 'source image (img2img) is not supported for model-bound blocks',
+    });
+    expect(result.aggregate).toEqual({ total: 31, pricedCells: 1, cellCount: 2 });
+  });
+
+  it('a refused cell has EXACTLY the shape a host builds when the single estimate throws', async () => {
+    // The same body through the SINGLE estimate, as its caller receives the throw…
+    mockVerifyBlockToken.mockResolvedValue(validClaims());
+    const body = txt('cell-a', { modelId: 8 });
+    const single: unknown = await caller()
+      .estimateWorkflow({ blockToken: 'tok', body })
+      .then(
+        () => null,
+        (err: unknown) => err
+      );
+    expect(single).toBeInstanceOf(TRPCError);
+    // …is what a host hands to `failureSnapshot`. The batch cell must equal it.
+    const result = await caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: [body] });
+    expect(result.snapshots[0]).toEqual(failureSnapshot(single));
+    expect(result.snapshots[0]).toEqual({
+      workflowId: 'failed',
+      status: 'failed',
+      error: 'modelId mismatch with token',
+    });
+  });
+
+  it('NEVER SUBMITS: every orchestrator call is a whatif, and nothing is reserved, recorded or persisted', async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [step('cell-a'), txt('cell-c'), comfy('seamless-pano-360'), step('cell-e')],
+    });
+    // The control: all four cells really ran and priced.
+    expect(result.aggregate).toEqual({ total: 70, pricedCells: 4, cellCount: 4 });
+    // Two step cells and one txt2img cell → three orchestrator calls, each a dry run.
+    expect(mockSubmitWorkflow).toHaveBeenCalledTimes(3);
+    for (const [args] of mockSubmitWorkflow.mock.calls) {
+      expect((args as { query?: unknown }).query, 'a non-whatif orchestrator submit').toEqual({
+        whatif: true,
+      });
+    }
+    // None of the submit path's money or persistence primitives ran.
+    expect(mockReserveAppSpend).not.toHaveBeenCalled();
+    expect(mockSysRedis.incrBy).not.toHaveBeenCalled();
+    expect(mockReserveDevSessionBuzz).not.toHaveBeenCalled();
+    expect(mockClaimGen).not.toHaveBeenCalled();
+    expect(mockUpsertBlockWorkflow).not.toHaveBeenCalled();
+    expect(mockRecordSpendAttribution).not.toHaveBeenCalled();
+    expect(mockAuditPromptServer).not.toHaveBeenCalled();
+  });
+
+  it('refuses a `training` cell per cell — a training estimate stores a quote record', async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [
+        {
+          // A body the single estimate's schema ACCEPTS — so the refusal below is the
+          // batch's own, not a parse failure that would have happened anyway.
+          kind: 'training',
+          items: [{ air: 'K1.jpeg', caption: 'a' }],
+          engine: 'ai-toolkit',
+          model: 'sdxl',
+          params: {
+            engine: 'ai-toolkit',
+            ecosystem: 'sdxl',
+            epochs: 5,
+            resolution: 1024,
+            lr: 0.0001,
+            textEncoderLr: null,
+            trainTextEncoder: false,
+            lrScheduler: 'cosine',
+            optimizerType: 'adamw8bit',
+            networkDim: 32,
+            networkAlpha: 16,
+            noiseOffset: null,
+            minSnrGamma: null,
+            flipAugmentation: false,
+            shuffleTokens: false,
+            keepTokens: 0,
+          },
+          triggerWord: 'mychar',
+          samplePrompts: ['mychar on a beach'],
+        },
+        txt('cell-c'),
+      ],
+    });
+    expect(result.snapshots[0]).toEqual({
+      workflowId: 'failed',
+      status: 'failed',
+      error: 'a training estimate cannot be part of a batch — estimate it on its own',
+    });
+    expect(result.snapshots[1].cost).toEqual({ total: 31, authorFee: 0 });
+    expect(result.aggregate).toEqual({ total: 31, pricedCells: 1, cellCount: 2 });
+  });
+
+  it('a server fault inside ONE cell is withheld from the block and does not fail the call', async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [txt('cell-boom'), comfy('seamless-pano-360')],
+    });
+    expect(result.snapshots[0].status).toBe('failed');
+    // The raw upstream text never reaches a third-party block; a reference does.
+    expect(result.snapshots[0].error).not.toContain('secret_internal_table');
+    expect(result.snapshots[0].error).toMatch(
+      /^An unexpected error occurred \(ref: [0-9a-f]{12}\)$/
+    );
+    expect(result.snapshots[1].cost).toEqual({ total: 20 });
+    expect(result.aggregate).toEqual({ total: 20, pricedCells: 1, cellCount: 2 });
+    // …and the full error is logged under the same reference.
+    const logged = mockLogToAxiom.mock.calls.find(
+      ([entry]) => (entry as { name?: string }).name === 'block-estimate-batch-cell-fault'
+    );
+    expect(logged?.[0]).toMatchObject({
+      message: 'pg: relation "secret_internal_table" missing',
+    });
+    expect(result.snapshots[0].error).toContain((logged?.[0] as { errorRef: string }).errorRef);
+  });
+
+  it('charges ONE catalog token for the call and the CELL COUNT to the cells bucket', async () => {
+    await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: [step('cell-a'), txt('cell-c'), comfy('seamless-pano-360')],
+    });
+    expect(mockCheckBlockCatalogRateLimit).toHaveBeenCalledTimes(1);
+    expect(mockCheckBlockCatalogRateLimit).toHaveBeenCalledWith('page_apb_grid');
+    expect(mockCheckBlockEstimateCellsRateLimit).toHaveBeenCalledTimes(1);
+    // (install, cells) — the install alone, like the catalog bucket; 3 cells.
+    expect(mockCheckBlockEstimateCellsRateLimit).toHaveBeenCalledWith('page_apb_grid', 3);
+  });
+
+  it('an EMPTY list fails the whole call before anything is charged', async () => {
+    await expect(
+      caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: [] })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockCheckBlockCatalogRateLimit).not.toHaveBeenCalled();
+    expect(mockCheckBlockEstimateCellsRateLimit).not.toHaveBeenCalled();
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('16 cells are accepted and a 17th fails the whole call', async () => {
+    const sixteen = Array.from({ length: 16 }, () => comfy('seamless-pano-360'));
+    const ok = await caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: sixteen });
+    expect(ok.aggregate).toEqual({ total: 320, pricedCells: 16, cellCount: 16 });
+
+    mockCheckBlockCatalogRateLimit.mockClear();
+    await expect(
+      caller().estimateWorkflowBatch({
+        blockToken: 'tok',
+        bodies: [...sixteen, comfy('seamless-pano-360')],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockCheckBlockCatalogRateLimit).not.toHaveBeenCalled();
+  });
+
+  it('`bodies` that is not a list fails the whole call', async () => {
+    await expect(
+      caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: txt('cell-a') as never })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('a token without the spend scope fails the whole call', async () => {
+    mockVerifyBlockToken.mockResolvedValue(gridClaims({ scopes: ['user:read:self'] }));
+    await expect(
+      caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: [txt('cell-a')] })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('an invalid token and an anonymous viewer each fail the whole call', async () => {
+    mockVerifyBlockToken.mockResolvedValue(null);
+    await expect(
+      caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: [txt('cell-a')] })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    mockVerifyBlockToken.mockResolvedValue(gridClaims({ sub: 'anon' }));
+    await expect(
+      caller().estimateWorkflowBatch({ blockToken: 'tok', bodies: [txt('cell-a')] })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'estimate requires authenticated viewer',
+    });
+    expect(mockCheckBlockEstimateCellsRateLimit).not.toHaveBeenCalled();
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('runs at most 4 cells at a time', async () => {
+    const result = await caller().estimateWorkflowBatch({
+      blockToken: 'tok',
+      bodies: Array.from({ length: 12 }, (_, i) => step(`cell-n${i}`)),
+    });
+    // The control: all twelve really priced (3 each), so the ceiling below was
+    // observed over a batch that ran, not one that failed early.
+    expect(result.aggregate).toEqual({ total: 36, pricedCells: 12, cellCount: 12 });
+    expect(mockSubmitWorkflow).toHaveBeenCalledTimes(12);
+    expect(maxInFlight).toBe(4);
+  });
+
+  it('replies at the 30 s call budget: fast cells priced, the rest "estimate timed out" in order, and no cell starts after it', async () => {
+    // Per-cell whatif durations and prices, keyed on the cell's marker. Prices are
+    // pairwise distinct so a reply in the wrong order cannot pass.
+    const delayMs: Record<string, number> = {
+      'cell-fa': 1_000,
+      'cell-sb': 60_000,
+      'cell-fc': 2_000,
+      'cell-sd': 60_000,
+      'cell-se': 60_000,
+      'cell-sf': 60_000,
+    };
+    const price: Record<string, number> = {
+      'cell-fa': 11,
+      'cell-sb': 101,
+      'cell-fc': 17,
+      'cell-sd': 103,
+      'cell-se': 107,
+      'cell-sf': 109,
+      'cell-gg': 113,
+      'cell-gh': 127,
+    };
+    const started: string[] = [];
+    mockSubmitWorkflow.mockImplementation(async (args: { body: unknown }) => {
+      const marker = /cell-[a-z0-9]+/.exec(JSON.stringify(args.body))?.[0] ?? 'unmarked';
+      started.push(marker);
+      await new Promise((resolve) => setTimeout(resolve, delayMs[marker] ?? 1_000));
+      return { id: '', status: 'succeeded', steps: [], cost: { total: price[marker] } };
+    });
+    vi.useFakeTimers();
+    try {
+      // 4 workers take fa, sb, fc, sd at t=0; fa and fc finish by 2 s and their
+      // workers take se and sf. All four slots are then held by 60 s cells, so gg
+      // and gh are still queued when the budget runs out at 30 s.
+      let reply:
+        | Awaited<ReturnType<ReturnType<typeof caller>['estimateWorkflowBatch']>>
+        | undefined;
+      const call = caller()
+        .estimateWorkflowBatch({
+          blockToken: 'tok',
+          bodies: [
+            step('cell-fa'),
+            step('cell-sb'),
+            step('cell-fc'),
+            step('cell-sd'),
+            step('cell-se'),
+            step('cell-sf'),
+            step('cell-gg'),
+            step('cell-gh'),
+          ],
+        })
+        .then((r) => {
+          reply = r;
+          return r;
+        });
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(reply, 'replied before the budget ran out').toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reply, 'no reply at the 30 s budget').toBeDefined();
+      const result = await call;
+
+      const TIMED_OUT = { workflowId: 'failed', status: 'failed', error: 'estimate timed out' };
+      expect(result.snapshots.map((s) => s.cost?.total)).toEqual([
+        11,
+        undefined,
+        17,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(result.snapshots[1]).toEqual(TIMED_OUT);
+      for (const i of [3, 4, 5, 6, 7]) expect(result.snapshots[i]).toEqual(TIMED_OUT);
+      expect(result.aggregate).toEqual({ total: 28, pricedCells: 2, cellCount: 8 });
+
+      // Let the in-flight slow cells finish. Their workers must not start the queued
+      // cells, and their late prices must not leak into the reply already sent.
+      const before = JSON.stringify(result);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(started).toEqual(['cell-fa', 'cell-sb', 'cell-fc', 'cell-sd', 'cell-se', 'cell-sf']);
+      expect(mockSubmitWorkflow).toHaveBeenCalledTimes(6);
+      expect(JSON.stringify(result)).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+/**
+ * `kind:'textToImage'` source images reach the generation input gate inside the graph build
+ * (`createBlockTextToImageStep` → `createWorkflowStepsFromGraphInput`, `inputGate` entry
+ * `appBlocks`). An own source whose scan has not finished must reach the app as the same failed
+ * snapshot `kind:'step'` and `kind:'workflow'` return (`errorCode: 'source-scan-pending'`), not as
+ * a thrown error the host turns into a code-less failure. The real gate behind that entry is driven
+ * on real rows in `block-generation-source.behavior.test.ts`; here the graph is a mock that refuses
+ * the way the gate does.
+ */
+describe("blocks workflow — kind:'textToImage' source images and the scan gate", () => {
+  const SOURCE = {
+    url: 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/ab12cd34-ef56-4a7b-8c9d-0e1f2a3b4c5d/original=true/ab12cd34-ef56-4a7b-8c9d-0e1f2a3b4c5d.jpeg',
+    width: 768,
+    height: 1024,
+  };
+  const pageClaims = () =>
+    validClaims({
+      appBlockId: 'apb_page',
+      blockInstanceId: 'page_apb_page',
+      ctx: { slotId: 'app.page', entityType: 'none' },
+    });
+  const call = (proc: 'estimateWorkflow' | 'submitWorkflow') => {
+    const caller = blocksRouter.createCaller(fakeCtx() as never);
+    const body = validBody({ sourceImages: [SOURCE] });
+    return proc === 'estimateWorkflow'
+      ? caller.estimateWorkflow({ blockToken: 'tok', body })
+      : caller.submitWorkflow({ blockToken: 'tok', body });
+  };
+
+  beforeEach(() => {
+    mockVerifyBlockToken.mockResolvedValue(pageClaims());
+    happyVersionLookup();
+    happyUser();
+    mockSubmitWorkflow.mockResolvedValue({
+      id: '',
+      status: 'succeeded',
+      cost: { total: 12 },
+      steps: [],
+    });
+  });
+
+  it.each(['estimateWorkflow', 'submitWorkflow'] as const)(
+    '%s: the graph gates the source on the appBlocks entry',
+    async (proc) => {
+      await call(proc).catch(() => undefined);
+      expect(mockCreateStepsFromGraph).toHaveBeenCalled();
+      const opts = mockCreateStepsFromGraph.mock.calls[0][0] as {
+        input: { images?: Array<{ url: string }> };
+        inputGate: unknown;
+      };
+      // The token's app: the per-app source flags are read for it inside the step builder.
+      expect(opts.inputGate).toEqual({
+        entry: 'appBlocks',
+        isApiCaller: false,
+        appBlockLog: { appBlockId: 'apb_page', stepTypes: 'textToImage' },
+      });
+      expect(opts.input.images?.map((i) => i.url)).toEqual([SOURCE.url]);
+    }
+  );
+
+  it.each(['estimateWorkflow', 'submitWorkflow'] as const)(
+    '🔴 %s: a source still being scanned is a failed snapshot with source-scan-pending, before any orchestrator call',
+    async (proc) => {
+      const { APP_SOURCE_PENDING_MESSAGE } = await import(
+        '~/server/services/generation-input-urls'
+      );
+      mockCreateStepsFromGraph.mockRejectedValue(
+        new TRPCError({ code: 'BAD_REQUEST', message: APP_SOURCE_PENDING_MESSAGE })
+      );
+      await expect(call(proc)).resolves.toEqual({
+        snapshot: {
+          workflowId: 'failed',
+          status: 'failed',
+          error: APP_SOURCE_PENDING_MESSAGE,
+          errorCode: 'source-scan-pending',
+        },
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['estimateWorkflow', 'submitWorkflow'] as const)(
+    '%s: any other source refusal still throws, unchanged',
+    async (proc) => {
+      const { GENERATION_IMAGE_UNAVAILABLE_MESSAGE } = await import(
+        '~/server/services/generation-input-urls'
+      );
+      mockCreateStepsFromGraph.mockRejectedValue(
+        new TRPCError({ code: 'BAD_REQUEST', message: GENERATION_IMAGE_UNAVAILABLE_MESSAGE })
+      );
+      await expect(call(proc)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: GENERATION_IMAGE_UNAVAILABLE_MESSAGE,
+      });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    }
+  );
+});
+
+/**
+ * `accountType` — the Buzz pool tried FIRST — on both `kind:'step'` arms, and the
+ * textToImage ESTIMATE honouring it. Asserted on the `currencies` the orchestrator
+ * receives, as LITERAL arrays (the global client mock carries the real
+ * `BuzzClientAccount` values — see src/__tests__/setup.ts).
+ *
+ * Every pick case expects an order the no-pick default CANNOT produce
+ * (`['yellow','blue']` vs Auto `['blue','yellow']`), so a path that drops the pick
+ * — hardcodes `undefined`, or quotes with its own Auto list — fails here.
+ */
+describe("accountType on kind:'step' bodies and the textToImage estimate", () => {
+  const MATURE = { domain: 'red', maxBrowsingLevel: ALL_CEILING };
+  const SFW = { domain: 'green', maxBrowsingLevel: SFW_CEILING };
+  const PICKS = [
+    { name: 'a mature app, yellow pick', rating: MATURE, pick: 'yellow', want: ['yellow', 'blue'] },
+    { name: 'an SFW app, green pick', rating: SFW, pick: 'green', want: ['green', 'blue'] },
+    { name: 'an SFW app, no pick', rating: SFW, pick: undefined, want: ['blue', 'green'] },
+    { name: 'a mature app, no pick', rating: MATURE, pick: undefined, want: ['blue', 'yellow'] },
+  ] as const;
+  const DISALLOWED = "buzz account 'yellow' is not spendable for this app's content rating";
+
+  const isWhatIf = (c: unknown[]) =>
+    (c[0] as { query?: { whatif?: boolean } } | undefined)?.query?.whatif === true;
+  const currenciesOf = (whatif: boolean) =>
+    mockSubmitWorkflow.mock.calls
+      .filter((c) => isWhatIf(c) === whatif)
+      .map((c) => (c[0] as { body: { currencies?: unknown } }).body.currencies);
+
+  function pageClaims(over: Record<string, unknown> = {}) {
+    return validClaims({
+      ctx: { entityType: 'none', slotId: 'page' },
+      appBlockId: 'apb_test',
+      buzzBudget: 50,
+      ...over,
+    });
+  }
+  function quoting(cost: number) {
+    mockSubmitWorkflow.mockImplementation(
+      async (opts: {
+        query?: { whatif?: boolean };
+        body: { steps?: Array<{ $type: string; name: string }> };
+      }) =>
+        opts?.query?.whatif === true
+          ? { id: 'wf_quote', status: 'unassigned', steps: [], cost: { total: cost } }
+          : {
+              id: 'wf_real',
+              status: 'processing',
+              steps: (opts.body.steps ?? []).map((s) => ({
+                $type: s.$type,
+                name: s.name,
+                output: {},
+              })),
+              cost: { total: cost },
+            }
+    );
+  }
+  const withPick = (b: Record<string, unknown>, pick: string | undefined) =>
+    pick === undefined ? b : { ...b, accountType: pick };
+
+  const ARMS = [
+    {
+      arm: 'registered step',
+      body: () => ({
+        kind: 'step' as const,
+        step: 'convert-image',
+        params: {
+          image: 'https://image.civitai.com/source.png',
+          output: { format: 'webp', quality: 90 },
+        },
+      }),
+    },
+    {
+      arm: 'pass-through step',
+      body: () => ({
+        kind: 'step' as const,
+        $type: 'imageBackgroundRemoval',
+        input: { prompt: 'a cat', params: { seed: 1234 } },
+        maxBuzz: 20,
+      }),
+    },
+  ] as const;
+
+  const caller = () => blocksRouter.createCaller(fakeCtx() as never);
+
+  describe.each(ARMS)('$arm', ({ body }) => {
+    it.each(PICKS)('ESTIMATE — $name quotes with $want', async ({ rating, pick, want }) => {
+      mockVerifyBlockToken.mockResolvedValue(pageClaims(rating));
+      happyUser();
+      quoting(4);
+      await caller().estimateWorkflow({
+        blockToken: 'tok',
+        body: withPick(body(), pick) as never,
+      });
+      expect(currenciesOf(true)).toEqual([want]);
+      expect(currenciesOf(false)).toEqual([]);
+    });
+
+    it.each(PICKS)(
+      'SUBMIT — $name sends $want on the quote AND the real submit',
+      async ({ rating, pick, want }) => {
+        mockVerifyBlockToken.mockResolvedValue(pageClaims(rating));
+        happyUser();
+        quoting(4);
+        const result = await caller().submitWorkflow({
+          blockToken: 'tok',
+          body: withPick(body(), pick) as never,
+        });
+        expect(result.snapshot.workflowId).toBe('wf_real');
+        expect(currenciesOf(true)).toEqual([want]);
+        expect(currenciesOf(false)).toEqual([want]);
+      }
+    );
+
+    it.each(['estimateWorkflow', 'submitWorkflow'] as const)(
+      '%s — a yellow pick on an SFW app is BAD_REQUEST before any orchestrator call',
+      async (procedure) => {
+        mockVerifyBlockToken.mockResolvedValue(pageClaims(SFW));
+        happyUser();
+        quoting(4);
+        await expect(
+          caller()[procedure]({ blockToken: 'tok', body: withPick(body(), 'yellow') as never })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: DISALLOWED });
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  // 🔴 THE ESTIMATE FIX. The textToImage estimate used `resolveBlockCurrencies(isGreen)`
+  // and ignored the pick, so it priced Auto order while the submit drained the pick
+  // first. Red before the fix: the estimate sent `['blue','yellow']`.
+  describe('textToImage — the estimate prices the order the submit drains', () => {
+    it('a mature app, yellow pick: estimate and submit both send [yellow, blue]', async () => {
+      mockVerifyBlockToken.mockResolvedValue(validClaims({ buzzBudget: 1000, ...MATURE }));
+      happyVersionLookup();
+      happyUser();
+      quoting(10);
+      await caller().estimateWorkflow({
+        blockToken: 'tok',
+        body: validBody({ accountType: 'yellow' }),
+      });
+      const estimated = currenciesOf(true);
+      expect(estimated).toEqual([['yellow', 'blue']]);
+
+      mockSubmitWorkflow.mockClear();
+      quoting(10);
+      await caller().submitWorkflow({
+        blockToken: 'tok',
+        body: validBody({ accountType: 'yellow' }),
+      });
+      expect(currenciesOf(true)).toEqual(estimated);
+      expect(currenciesOf(false)).toEqual(estimated);
+    });
+
+    it('a yellow pick on an SFW app is refused by the ESTIMATE too, with no orchestrator call', async () => {
+      mockVerifyBlockToken.mockResolvedValue(validClaims({ ...SFW }));
+      happyVersionLookup();
+      happyUser();
+      quoting(10);
+      await expect(
+        caller().estimateWorkflow({ blockToken: 'tok', body: validBody({ accountType: 'yellow' }) })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: DISALLOWED });
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('no pick: the estimate keeps the Auto order', async () => {
+      mockVerifyBlockToken.mockResolvedValue(validClaims({ ...MATURE }));
+      happyVersionLookup();
+      happyUser();
+      quoting(10);
+      await caller().estimateWorkflow({ blockToken: 'tok', body: validBody() });
+      expect(currenciesOf(true)).toEqual([['blue', 'yellow']]);
     });
   });
 });

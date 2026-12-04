@@ -1,15 +1,30 @@
 import { TRPCError } from '@trpc/server';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
-import { BLOCK_PUBLISHED_APP_ID_META_KEY } from '~/server/services/blocks/block-image-upload.service';
-import { isAllowedOutputHost } from '~/server/services/blocks/block-image-upload.logic';
+import {
+  BLOCK_POSTABLE_APP_ID_META_KEYS,
+  BLOCK_PUBLISHED_APP_ID_META_KEY,
+} from '~/server/services/blocks/block-image-upload.service';
+import {
+  isAllowedOutputHost,
+  isWithinSfwImageCeiling,
+} from '~/server/services/blocks/block-image-upload.logic';
 import { classifyGatedImageForViewer } from '~/server/services/blocks/block-gated-images.logic';
 import { assertBlockWorkflowTaggedForApp } from '~/server/services/blocks/block-workflow-access';
 import { blockWorkflowOwnedByAppUser } from '~/server/services/blocks/block-workflows.service';
-import { projectAppWorkflow } from '~/server/services/blocks/workflow.service';
 import {
+  orchestratorBlockStatus,
+  projectAppWorkflowWithPositions,
+} from '~/server/services/blocks/workflow.service';
+import {
+  pendingOutputMessage,
+  restrictedOutputMessage,
+} from '~/server/services/blocks/block-output-restriction';
+import type { BlockOutputRules } from '~/server/services/blocks/block-output-mint';
+import {
+  BLOCK_POST_APP_ID_META_KEY,
   BLOCK_POST_MAX_IMAGES,
   BLOCK_POST_MAX_TAGS,
   isTerminalBlockPostWorkflowStatus,
@@ -27,6 +42,7 @@ import {
   TagType,
 } from '~/shared/utils/prisma/enums';
 import { Availability } from '~/shared/utils/prisma/enums';
+import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 
 /**
@@ -92,6 +108,12 @@ export type BlockPostActor = {
   appBlockId: string;
   /** The viewer's resolved browsing ceiling, for the published-image clamp. */
   browsingLevel: number;
+  /**
+   * The TOKEN's output rules (`resolveBlockOutputRules(claims)`). They decide which
+   * output positions are RESTRICTED (and so refused), as the poll does; they do not
+   * change the index space, which is the stable positions of `AppWorkflow.outputs`.
+   */
+  outputCeiling: BlockOutputRules;
 };
 
 /** One resolved image, ready to be adopted or materialised. */
@@ -406,9 +428,10 @@ export async function resolveGalleryTarget(input: {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Ownership + app-tag proof for ONE workflow, returning a slot array in the SAME
- * ORDER AND OF THE SAME LENGTH as the projection `queryAppWorkflows` hands the
- * block — so the block's `imageIndexes` line up with what it saw.
+ * Ownership + app-tag proof for ONE workflow, returning one slot per OUTPUT POSITION —
+ * the same order and length as `AppWorkflow.outputs`, restricted outputs included as
+ * `{ restricted: true }` — so the block's `imageIndexes` (and persist's `imageIndex`)
+ * name the output it saw at that position, and never move when a rating lands late.
  *
  * 🔴 THE LENGTH IS THE POINT, AND IT IS WHY THIS RETURNS `| null` SLOTS RATHER
  * THAN A FILTERED LIST. `queryAppWorkflows` returns `items.map(projectAppWorkflow)`
@@ -446,7 +469,9 @@ export async function resolveOwnedWorkflowOutputs(input: {
   appBlockId: string;
   workflowId: string;
   getWorkflow: (workflowId: string) => Promise<unknown>;
-}): Promise<Array<{ url: string; width: number | null; height: number | null } | null>> {
+  /** The token's output rules — see `BlockPostActor.outputCeiling`. */
+  ceiling: BlockOutputRules;
+}): Promise<OwnedWorkflowOutputSlot[]> {
   const owned = await blockWorkflowOwnedByAppUser({
     userId: input.userId,
     appBlockId: input.appBlockId,
@@ -455,20 +480,24 @@ export async function resolveOwnedWorkflowOutputs(input: {
   if (!owned) forbidden('workflow is not in this app subqueue');
 
   const workflow = (await input.getWorkflow(input.workflowId)) as Parameters<
-    typeof projectAppWorkflow
+    typeof projectAppWorkflowWithPositions
   >[0];
   assertBlockWorkflowTaggedForApp({ tags: workflow.tags, appId: input.appId });
 
-  const projected = projectAppWorkflow(workflow);
+  // No mint: the post fetches each position's media itself.
+  const { positions } = projectAppWorkflowWithPositions(workflow, {
+    ...input.ceiling,
+    mint: null,
+  });
 
   // 🔴 TERMINALITY GATE — the invariant that makes the preview and the write
   // agree on WHICH IMAGES. A still-running workflow can gain an output between
   // the two phases, so the viewer confirms N thumbnails and gets N+1 images. This
   // refuses the GENERATOR of that divergence rather than detecting the symptom
   // afterwards: a terminal workflow's output set is frozen, so both phases must
-  // see the same set. Free — `projectAppWorkflow` already computed the status on
-  // the projection this function was reading anyway — and it binds every caller,
-  // including any future one that renders no dialog.
+  // see the same set. Free — the status is already on the workflow this function
+  // was reading anyway — and it binds every caller, including any future one that
+  // renders no dialog.
   //
   // BAD_REQUEST, not FORBIDDEN: nothing about the caller is unauthorised. The
   // workflow is simply not finished, and the message says so because the app's
@@ -476,7 +505,11 @@ export async function resolveOwnedWorkflowOutputs(input: {
   // that reads as a permission problem. See
   // `BLOCK_POST_TERMINAL_WORKFLOW_STATUSES` for which statuses count and why
   // `failed`/`expired`/`canceled` are admitted.
-  if (!isTerminalBlockPostWorkflowStatus(projected.status)) {
+  //
+  // The REAL status, not the projection's: an app is told `processing` while an
+  // output waits for its rating (`appWorkflowStatus`), but the output set is already
+  // frozen, and a rated position beside a held one is postable.
+  if (!isTerminalBlockPostWorkflowStatus(orchestratorBlockStatus(workflow))) {
     badRequest('workflow is still running — wait for it to finish before posting');
   }
 
@@ -488,7 +521,39 @@ export async function resolveOwnedWorkflowOutputs(input: {
   //
   // BLANKED IN PLACE, NOT FILTERED OUT — see the 🔴 note in the docblock. The
   // slot survives so index `n` still means the output the block saw at index `n`.
-  return projected.images.map((img) => (isAllowedOutputHost(img.url) ? img : null));
+  //
+  // 🔴 THE INDEX SPACE IS THE STABLE OUTPUT POSITIONS (`AppWorkflow.outputs`), NOT
+  // `images`. A RESTRICTED position keeps its slot as a marker with NO url, so a
+  // rating that lands after the block read the list never moves an index, and the
+  // caller refuses the position rather than reaching the next output.
+  //
+  // A PENDING position (not rated yet, and its rating could still restrict it) and a
+  // BLOCKED one are markers with no url too — refused by name, never skipped past.
+  return positions.map(({ image, output }): OwnedWorkflowOutputSlot => {
+    if ('restricted' in output) return { restricted: true };
+    if ('pending' in output) return { pending: true };
+    if ('blocked' in output) return { blocked: true };
+    return isAllowedOutputHost(image.url) ? image : null;
+  });
+}
+
+/**
+ * One output position as {@link resolveOwnedWorkflowOutputs} returns it: usable media,
+ * `{ restricted: true }` (refuse it — there is no url), or `null` (off the host
+ * allowlist).
+ */
+export type OwnedWorkflowOutputSlot =
+  | { url: string; width: number | null; height: number | null }
+  | { restricted: true }
+  | { pending: true }
+  | { blocked: true }
+  | null;
+
+/** True for a slot that carries media a block may use. */
+export function isUsableOutputSlot(
+  slot: OwnedWorkflowOutputSlot
+): slot is { url: string; width: number | null; height: number | null } {
+  return slot !== null && 'url' in slot;
 }
 
 /** The gated edge-url width used for consent thumbnails + the published-image read. */
@@ -504,12 +569,23 @@ const POST_PREVIEW_EDGE_WIDTH = 450;
  *     does NOT have this conjunct, because that read is BY DESIGN cross-user;
  *     copying it here unchanged would have let a block pull ANOTHER viewer's
  *     image of the same app into this viewer's post.
- *   - `metadata->>'blockPublishedAppId' = <token appId>` — the app may only
- *     re-use what IT published, never another app's images.
+ *   - `blockPublishedAppId` OR `blockUploadedAppId` = <token appId> — only what
+ *     THIS app published or uploaded. The uploaded key is safe here, and only
+ *     here, because the owner conjunct above binds the row to this viewer; the
+ *     cross-user gated read must never accept it.
  *   - `postId IS NULL` — an image already in a post is not adoptable. This also
  *     makes double-posting impossible without a second check.
  *   - `classifyGatedImageForViewer` — terminally `Scanned`, unflagged, and within
  *     the viewer's ceiling.
+ *
+ * 🔴 A ROW ACCEPTED ONLY THROUGH `blockUploadedAppId` IS ALSO HELD TO THE SFW
+ * CEILING, whatever the viewer's own ceiling allows. Bytes uploads are SFW-only in
+ * v1 (an operator decision); the upload's scan gate enforces it on the host reply
+ * with `isWithinSfwImageCeiling`, and this reader applies the SAME helper so a row
+ * the scan gate refused is not postable either. A row carrying the PUBLISHED key
+ * keeps the viewer clamp alone. This is the ONLY maturity check on the post path:
+ * `adoptImagesIntoPost` re-checks owner, provenance and `postId`, never maturity,
+ * and every adopted `published` id has passed through here first.
  *
  * 🔴 THE `postId IS NULL` CONJUNCT HAS A PRODUCT CONSEQUENCE THE SDK MUST
  * DOCUMENT: the app's own grid read (`blocks.getImagesByIds`) is scoped the same
@@ -561,16 +637,24 @@ export async function resolveAppPublishedImages(input: {
       tosViolation: boolean | null;
       acceptableMinor: boolean | null;
       blockedFor: string | null;
+      /** True when the PUBLISHED key matched; null/false = accepted only via the uploaded key. */
+      viaPublished: boolean | null;
     }>
   >`
     SELECT
       i."id", i."url", i."nsfwLevel", i."ingestion", i."width", i."height",
-      i."needsReview", i."poi", i."minor", i."tosViolation", i."acceptableMinor", i."blockedFor"
+      i."needsReview", i."poi", i."minor", i."tosViolation", i."acceptableMinor", i."blockedFor",
+      (i."metadata"->>(${BLOCK_PUBLISHED_APP_ID_META_KEY}::text) = ${input.appId}) AS "viaPublished"
     FROM "Image" i
     WHERE i."id" = ANY(${ids}::int[])
       AND i."userId" = ${input.userId}
       AND i."postId" IS NULL
-      AND i."metadata"->>(${BLOCK_PUBLISHED_APP_ID_META_KEY}::text) = ${input.appId}
+      AND (${Prisma.join(
+        BLOCK_POSTABLE_APP_ID_META_KEYS.map(
+          (key) => Prisma.sql`i."metadata"->>(${key}::text) = ${input.appId}`
+        ),
+        ' OR '
+      )})
   `;
 
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -604,6 +688,10 @@ export async function resolveAppPublishedImages(input: {
     // must not carry one, and this spelling refuses it without needing to know the
     // state exists. The seam test asserts every call site keeps this shape.
     if (verdict.status !== 'visible') badRequest('an image is not available to post');
+    // Uploaded-only rows: the bytes-upload SFW ceiling, on top of the viewer clamp above.
+    if (row.viaPublished !== true && !isWithinSfwImageCeiling(row.nsfwLevel)) {
+      badRequest('an image is not available to post');
+    }
     out.push({
       imageId: row.id,
       // The raw storage key never leaves the server.
@@ -657,6 +745,7 @@ export async function resolveBlockPostSources(input: {
         appBlockId: input.actor.appBlockId,
         workflowId: source.workflowId,
         getWorkflow: input.getWorkflow,
+        ceiling: input.actor.outputCeiling,
       });
       // 🔴 DID THE BLOCK NAME INDEXES, OR ASK FOR "EVERYTHING"? The two cases get
       // DIFFERENT treatment of a blanked slot below, and this is the only place
@@ -683,6 +772,16 @@ export async function resolveBlockPostSources(input: {
       if (outputs.length === 0 || outputs.every((o) => o == null)) {
         badRequest('workflow has no available outputs to post');
       }
+      // "Every available output" is not knowable while one is still being rated, so
+      // an omitted `imageIndexes` waits for the ratings rather than posting a subset.
+      if (!namedIndexes) {
+        const pending = outputs.findIndex((o) => o !== null && 'pending' in o);
+        if (pending !== -1) badRequest(pendingOutputMessage(pending));
+      }
+      // Every position unusable, and the block named none: nothing to post.
+      if (!namedIndexes && !outputs.some(isUsableOutputSlot)) {
+        badRequest('workflow has no available outputs to post');
+      }
       const selection = resolveWorkflowOutputSelection({
         requested: source.imageIndexes,
         availableCount: outputs.length,
@@ -694,6 +793,19 @@ export async function resolveBlockPostSources(input: {
       if (selection.length === 0) badRequest('no valid output indexes to post');
       for (const idx of selection) {
         const o = outputs[idx];
+        if (o && 'restricted' in o) {
+          // A NAMED restricted position is refused, never swapped for another output.
+          // An omitted `imageIndexes` means "every available output", which a
+          // restricted one is not, so it is skipped.
+          if (namedIndexes) badRequest(restrictedOutputMessage(idx));
+          continue;
+        }
+        if (o && 'pending' in o) badRequest(pendingOutputMessage(idx));
+        if (o && 'blocked' in o) {
+          // Blocked keeps its slot and the refusal a missing output always had.
+          if (namedIndexes) badRequest('workflow has no available outputs to post');
+          continue;
+        }
         if (!o) {
           // 🔴 REFUSE ONLY WHAT THE BLOCK ACTUALLY NAMED. An EXPLICIT index landing
           // on a blanked slot must refuse and never fall through to the next one:
@@ -807,20 +919,22 @@ export async function previewBlockPost(input: {
 /**
  * `Post.metadata` key carrying the publishing app's `OauthClient.id`.
  *
- * SERVER-AUTHORITATIVE BY CONSTRUCTION: no post input schema has a `metadata`
- * field (`postCreateSchema` / `postUpdateSchema` both omit it), so no client —
- * block, browser or API — can set or forge it, and the server writes it
- * unconditionally on this path so a block cannot suppress it either. The one
- * native path that mutates `Post.metadata` (`updatePost`'s anti-bump raw UPDATE)
- * uses targeted key-deletes, so adding a key here is safe.
+ * 🔴 RE-EXPORTED, NOT DECLARED HERE. The declaration moved to the pure
+ * `block-post.logic.ts` once this key gained a READER — the post-detail
+ * "Published with <app>" chip (`post-app-chip.logic.ts`). A reader cannot import
+ * this module (it would pull Prisma into a pure projection), so a constant
+ * declared here forces the reader to re-spell the literal, and a rename on the
+ * write side then kills the chip silently with nothing failing.
  *
- * Same key name and same value semantics as the `Image` precedent
- * (`BLOCK_PUBLISHED_APP_ID_META_KEY`) so ONE moderation sweep can read both.
+ * This export stays so every existing call site keeps working unchanged.
  *
- * 🔴 THE BADGE MUST RENDER FROM THIS COLUMN, NOT FROM THE COPY. A block can write
- * "made with X" into `title`/`detail` and be lying; it cannot write this.
+ * ⚠️ It is `export { <imported binding> }`, NOT `export … from …`. A bare
+ * re-export forwards the name without creating a LOCAL binding, so the write
+ * path's own `metadata: { [BLOCK_POST_APP_ID_META_KEY]: … }` below throws
+ * `ReferenceError` at runtime while typechecking clean. The suite caught it; the
+ * typechecker did not.
  */
-export const BLOCK_POST_APP_ID_META_KEY = 'blockPublishedAppId' as const;
+export { BLOCK_POST_APP_ID_META_KEY };
 
 export type CreatedBlockPost = {
   postId: number;
@@ -862,7 +976,9 @@ async function adoptImagesIntoPost(
         id,
         userId: input.userId,
         postId: null,
-        metadata: { path: [BLOCK_PUBLISHED_APP_ID_META_KEY], equals: input.appId },
+        OR: BLOCK_POSTABLE_APP_ID_META_KEYS.map((key) => ({
+          metadata: { path: [key], equals: input.appId },
+        })),
       },
       data: { postId: input.postId, index: input.startIndex + i },
     });
@@ -1003,6 +1119,9 @@ export async function writeBlockPost(input: {
 
     return created;
   });
+
+  if (input.title || input.detail)
+    scanEntityInBackground({ entityType: 'Post', entityId: post.id });
 
   return {
     postId: post.id,

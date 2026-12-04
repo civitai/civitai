@@ -16,7 +16,7 @@
  * 🔴 DEPENDENCY-FREE LEAF, DELIBERATELY. No React, no Mantine, no tRPC, no Prisma — so the
  * SERVER service can take the `ScopeGrantOrigin` type from here, both CLIENT consumers can take
  * the copy from here, and the behaviour runs in the node-env `unit` project instead of only in
- * the report-only browser tier. Same precedent as `src/shared/constants/block-effective-scopes.ts`
+ * the browser tier. Same precedent as `src/shared/constants/block-effective-scopes.ts`
  * (the shared effective-scope rule) and `src/components/Apps/appsActivityTabs.ts` (the pure tab
  * resolver). `blocks.router.ts` reaches `user-app-surface.service` exclusively through
  * `await import(...)`; a shared helper placed in that SERVICE rather than in a leaf would make
@@ -34,7 +34,10 @@
  * install counts.
  *
  *   · `install`  — the viewer has a `block_user_subscriptions` row (blanket or model-pinned).
- *   · `consent`  — no subscription, but a live (non-revoked) `app_user_scope_grants` row.
+ *   · `consent`  — no subscription, but an `app_user_scope_grants` row. ⚠️ "a LIVE (non-revoked)"
+ *                  is RETRACTED: since 4990 the grant leg no longer skips a row carrying
+ *                  `revoked_at`, so a `consent` row can be one whose grant is wholly withheld.
+ *                  This is the DEFINITION of the field, so it is the line a reader checks.
  *   · `activity` — NEITHER. The app used the viewer's account anyway: a
  *                  `block_scope_invocations` row.
  *
@@ -81,8 +84,24 @@ export function buildScopeGrantSurfaceLine(surfaces: {
     // because read:self covers public data — "nothing sensitive to consent to". Concretely: a
     // viewer opens the first-party `playable-collections`, plays with their OWN collections, it
     // reads them 37 times, and the old line told them an app had acted on their account that
-    // they never consented to — with no remedy available, since nothing in the repo writes a
-    // non-null `revoked_at`.
+    // they never consented to — with no remedy available.
+    //
+    // ⚠️ THE REASON FOR "NO REMEDY" USED TO READ *"since nothing in the repo writes a non-null
+    // `revoked_at`"* AND THAT IS RETRACTED — `revokeScopes` (`scope-grant.service.ts`) writes
+    // one whenever a viewer's revoke empties their granted set, and phase 3 puts a per-scope
+    // revoke control on both permissions surfaces. THE CONCLUSION IS UNCHANGED and now rests on
+    // the load-bearing reason: every scope in this population is CONSENT-EXEMPT, and
+    // `blocks.revokeScopes` REFUSES those by design, because `partitionByConsent` signs an exempt
+    // scope on the exempt test alone and a suppression entry for one would enforce nothing. An
+    // activity-only row also carries `scopes: []`, so `revokableScopes` — which is intersected
+    // with the displayed set — is empty and there is nothing for the new control to offer. So the
+    // sentence still must not allege a consent failure it cannot point at a fix for; only the
+    // stated mechanism was wrong.
+    //
+    // 🔴 THIS CLAUSE WAS ALREADY RETRACTED IN `__tests__/app-surface-provenance.test.ts` BY
+    // PHASE 2 AND MISSED HERE, which is the whole hazard in one example: the guard was corrected
+    // and the thing it guards was not, so a reader of this file got the false reason with a green
+    // test suite over it. Found by the intent-review lane during phase 3.
     //
     // 🔴 NO SCOPE LIST AND NO SCOPE COUNT — see `scopeGrantEmptyScopeLabel` for the measurement
     // that rules both candidate sets out. And deliberately NOT "it only read data that needs no
@@ -115,10 +134,10 @@ export function buildScopeGrantSurfaceLine(surfaces: {
 }
 
 /**
- * What `BlockScopeList` must say for a row whose `scopes` array is EMPTY, per row class.
+ * What `ScopeConsentList` must say for a row whose `scopes` array is EMPTY, per row class.
  *
  * 🔴 THE DEFAULT IS FALSE FOR AN ACTIVITY-ONLY ROW, AND THIS CHANGE MAKES THAT DEFAULT
- * REACHABLE. `BlockScopeList`'s own fallback is "This app doesn't request any permissions — it
+ * REACHABLE. The scope list's own default is "This app doesn't request any permissions — it
  * only consumes data from the host-bridge postMessage protocol." For an app that made
  * scope-gated API calls against this account, that is flatly wrong in the one direction a
  * permissions page must never be wrong in: it tells the viewer an app has no access, on the
@@ -135,9 +154,13 @@ export function buildScopeGrantSurfaceLine(surfaces: {
  *     the exact defect class #4790 existed to remove.
  *   · The INVOKED set UNDER-reports as a ceiling and is not even in the vocabulary. Of the 9
  *     distinct `(app, invoked scope)` pairs, FIVE name a scope that is NOT in that app's
- *     `approved_scopes` — and two of those spellings (`apps:storage`, `(any-token)`) appear in
- *     neither `block-scope.constants.ts` nor `SCOPE_DESCRIPTIONS`, so they would render as bare
- *     badges with an italic "(no description)". `w6-ui-dogfood` is the clean counter-example to
+ *     `approved_scopes` — and two of those spellings (`apps:storage`, `(any-token)`) were, when
+ *     measured, in neither `block-scope.constants.ts` nor `SCOPE_DESCRIPTIONS`, so they would
+ *     have rendered as bare badges with an italic "(no description)". ⚠️ `apps:storage` has
+ *     since become a real scope (the document store's base scope), so a legacy telemetry row
+ *     carrying it would now render with that scope's description — which describes the new
+ *     store, not the legacy bridge call that wrote the row. Another reason not to list invoked
+ *     scopes here. `w6-ui-dogfood` is the clean counter-example to
  *     a blanket "declared is wider": it declares ONE scope and invoked TWO.
  *
  * So there is no set to show, nothing was granted, and the row's honest content is the

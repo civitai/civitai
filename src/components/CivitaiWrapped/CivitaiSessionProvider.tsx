@@ -12,6 +12,10 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { md5 } from '~/shared/utils/md5';
 import { trpc } from '~/utils/trpc';
+import {
+  DEFAULT_EVENT_POINT_POPS,
+  type EventPointPops,
+} from '~/shared/constants/event-point-pops.constants';
 // const UserBanned = dynamic(() => import('~/components/User/UserBanned'));
 // const OnboardingModal = dynamic(() => import('~/components/Onboarding/OnboardingWizard'), {
 //   ssr: false,
@@ -20,11 +24,17 @@ import { trpc } from '~/utils/trpc';
 export function CivitaiSessionProvider({
   children,
   disableHidden,
+  showEventCosmetics,
+  eventPointPops,
 }: {
   children: React.ReactNode;
   disableHidden?: boolean;
+  /** This device's choice, from its cookie: what a signed-out viewer gets, and a fallback. */
+  showEventCosmetics?: boolean;
+  /** This device's choice, from its cookie, until the account's settings are read. */
+  eventPointPops?: EventPointPops;
 }) {
-  const { data, update, status } = useSession();
+  const { data, update } = useSession();
   const user = data?.user;
   const { allowMatureContent, region, verifiedBot } = useAppContext();
   // `AppContext.region` is optional because _app's `region` PROP is SSR-only. This CONTEXT
@@ -49,6 +59,8 @@ export function CivitaiSessionProvider({
   const settingsShowNsfw = settings?.showNsfw;
   const settingsBlurNsfw = settings?.blurNsfw;
   const settingsAutoplayGifs = settings?.autoplayGifs;
+  const settingsShowEventCosmetics = settings?.showEventCosmetics;
+  const settingsEventPointPops = settings?.eventPointPops;
 
   const sessionUser = useMemo(() => {
     if (!user) {
@@ -65,7 +77,14 @@ export function CivitaiSessionProvider({
               blurNsfw: false,
             }
           : publicContentSettings;
-      return { type: 'unauthed', settings } as UnauthedUser;
+      return {
+        type: 'unauthed',
+        settings: {
+          ...settings,
+          showEventCosmetics: showEventCosmetics ?? true,
+          eventPointPops: eventPointPops ?? DEFAULT_EVENT_POINT_POPS,
+        },
+      } as UnauthedUser;
     }
 
     const isMember = user.tier != null;
@@ -84,10 +103,18 @@ export function CivitaiSessionProvider({
         // session.user (lagging behind until the JWT cookie is refreshed).
         showNsfw: settingsShowNsfw ?? user.showNsfw,
         browsingLevel: isRestricted ? sfwBrowsingLevelsFlag : user.browsingLevel,
-        disableHidden: settingsDisableHidden ?? disableHidden ?? true,
+        // Until the viewer turns "Apply my filters" off, the tags they hid are hidden.
+        disableHidden: settingsDisableHidden ?? disableHidden ?? false,
         allowAds: settingsAllowAds ?? !isMember ? true : false,
         autoplayGifs: settingsAutoplayGifs ?? user.autoplayGifs ?? true,
         blurNsfw: settingsBlurNsfw ?? user.blurNsfw,
+        // The account's own choice once its settings are read. Before that (a degraded bootstrap)
+        // this device's cookie, so an "off" viewer gets no flash of hats.
+        showEventCosmetics: settings
+          ? settingsShowEventCosmetics ?? true
+          : showEventCosmetics ?? true,
+        eventPointPops:
+          (settings ? settingsEventPointPops : eventPointPops) ?? DEFAULT_EVENT_POINT_POPS,
       },
     };
     if (!allowMatureContent)
@@ -96,15 +123,21 @@ export function CivitaiSessionProvider({
     // data?.expires seems not used but is needed to remotely kill sessions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    user,
     data?.expires,
     allowMatureContent,
     disableHidden,
+    showEventCosmetics,
+    eventPointPops,
     isRestricted,
     settingsAllowAds,
     settingsDisableHidden,
     settingsShowNsfw,
     settingsBlurNsfw,
     settingsAutoplayGifs,
+    settingsShowEventCosmetics,
+    settingsEventPointPops,
+    settings,
     verifiedBot,
   ]);
 
@@ -152,6 +185,8 @@ type BrowsingSettings = {
   disableHidden: boolean;
   allowAds: boolean;
   autoplayGifs: boolean;
+  showEventCosmetics: boolean;
+  eventPointPops: EventPointPops;
 };
 
 const CivitaiSessionContext = createContext<AuthedUser | UnauthedUser | null>(null);
@@ -162,9 +197,39 @@ export const useCivitaiSessionContext = () => {
   return context;
 };
 
+/** The session, or `null` outside the provider, for shared UI that renders without one. */
+export const useOptionalCivitaiSessionContext = () => useContext(CivitaiSessionContext);
+
 const publicContentSettings: BrowsingSettings = {
   ...browsingModeDefaults,
   disableHidden: true,
   allowAds: true,
   autoplayGifs: true,
+  showEventCosmetics: true,
+  eventPointPops: DEFAULT_EVENT_POINT_POPS,
 };
+
+const signedOutUser: UnauthedUser = { type: 'unauthed', settings: publicContentSettings };
+
+/** A fixed signed-in session for harnesses with no auth hub (Ladle stories of author-only UI). */
+export function FixedSessionProvider({
+  user,
+  children,
+}: {
+  /** Only the fields the story's components read; the rest are absent. */
+  user: Partial<AuthedUser> & { id: number };
+  children: React.ReactNode;
+}) {
+  const value = { settings: publicContentSettings, ...user, type: 'authed' } as AuthedUser;
+  return <CivitaiSessionContext.Provider value={value}>{children}</CivitaiSessionContext.Provider>;
+}
+
+/** A fixed signed-out session for harnesses with no auth hub (Ladle). The app mounts
+ * `CivitaiSessionProvider`. */
+export function SignedOutSessionProvider({ children }: { children: React.ReactNode }) {
+  return (
+    <CivitaiSessionContext.Provider value={signedOutUser}>
+      {children}
+    </CivitaiSessionContext.Provider>
+  );
+}

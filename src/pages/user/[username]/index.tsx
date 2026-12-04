@@ -6,32 +6,62 @@ import React, { useMemo } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
+import { useMilestoneLanding } from '~/components/CreatorJourney/useMilestoneLanding';
 import {
   getAllAvailableProfileSections,
-  ProfileSectionComponent,
+  getShowcaseSectionByKey,
   shouldDisplayUserNullState,
 } from '~/components/Profile/profile.utils';
+import { ProfileSectionComponent } from '~/components/Profile/profile-section-components';
+import { CustomShowcaseSection } from '~/components/Profile/Sections/CustomShowcaseSection';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import sectionClasses from '~/components/Profile/ProfileSection.module.css';
+import clsx from 'clsx';
 
 import type { ProfileSectionSchema, ProfileSectionType } from '~/server/schema/user-profile.schema';
 import { userPageQuerySchema } from '~/server/schema/user.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
+import { parseMilestoneShareToken } from '~/shared/constants/creator-journey.constants';
 import { removeEmpty } from '~/utils/object-helpers';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ssg, ctx }) => {
+  resolver: async ({ ssg, ctx, session, features }) => {
     const { username, id } = userPageQuerySchema.parse(ctx.params);
+    let deferredSsr = false;
     if (username) {
-      await Promise.all([
-        ssg?.user.getCreator.prefetch({ username }),
-        ssg?.userProfile.get.prefetch({ username }),
-        ssg?.userProfile.overview.prefetch({ username }),
+      // `ssrSignedInSkipPrefetchUser`: `skip` keeps the profile, its overview and the milestone
+      // check, which decide the layout's NotFound, its blocked-by-them panel and every tag of its
+      // `<head>` (title, description, og:image, canonical, noindex), and leaves the creator card's
+      // `user.getCreator` to the client; the sidebar, header and sections render as a loading
+      // shell until the client has mounted (`ProfileLayout2`).
+      deferredSsr =
+        resolveSsrPrefetchCohort({ ctx, session, features, route: '/user/[username]' }) === 'skip';
+      // Prefetch under the route's own spelling, not the slugified `username`: the layout queries
+      // `router.query.username` as-is, and a lowercased key misses for `/user/JustMaier`, so the
+      // server render (and every crawler's og:image) falls back to the empty profile meta.
+      const routeUsername = ctx.params?.username as string;
+      const milestone = parseMilestoneShareToken(ctx.query.milestone);
+      const [, profile] = await Promise.all([
+        deferredSsr ? undefined : ssg?.user.getCreator.prefetch({ username: routeUsername }),
+        milestone
+          ? ssg?.userProfile.get.fetch({ username: routeUsername }).catch(() => null)
+          : ssg?.userProfile.get.prefetch({ username: routeUsername }).then(() => null),
+        ssg?.userProfile.overview.prefetch({ username: routeUsername }),
       ]);
+      // Crawlers read og:image from the server render, so whether `?milestone=` swaps it is decided here.
+      if (ssg && milestone && profile)
+        await ssg.creatorJourney.isMilestoneShareable.prefetch({
+          userId: profile.id,
+          milestone,
+        });
     }
 
     return {
-      props: removeEmpty({ id, username }),
+      // `deferredSsr` only on `skip`, so every other arm's props are exactly what they were.
+      props: removeEmpty({ id, username, ...(deferredSsr ? { deferredSsr } : {}) }),
     };
   },
 });
@@ -45,14 +75,27 @@ function ProfileOverview() {
   });
   const { data: userOverview } = trpc.userProfile.overview.useQuery({ username });
 
+  useMilestoneLanding(user);
+  const { profileShowcases, profileRedesign, music } = useFeatureFlags();
+  const showcaseSections = useMemo(
+    () => (profileShowcases ? user?.profile?.showcaseSections ?? [] : []),
+    [profileShowcases, user]
+  );
+
   const sections = useMemo(
     () =>
       !user
         ? []
         : getAllAvailableProfileSections(
-            user.profile?.profileSectionsSettings as ProfileSectionSchema[]
-          ).filter((section) => section.enabled),
-    [user]
+            user.profile?.profileSectionsSettings as ProfileSectionSchema[],
+            showcaseSections
+          ).filter(
+            (section) =>
+              section.enabled &&
+              (profileRedesign || section.key !== 'recent') &&
+              (music || section.key !== 'music')
+          ),
+    [user, showcaseSections, profileRedesign, music]
   );
 
   if (isLoading) {
@@ -70,6 +113,9 @@ function ProfileOverview() {
   const shouldDisplayUserNullStateBool = shouldDisplayUserNullState({
     overview: userOverview,
     userWithProfile: user,
+    showcaseSections,
+    withRecentSection: profileRedesign,
+    withMusicSection: !!music,
   });
 
   return (
@@ -101,27 +147,53 @@ function ProfileOverview() {
           </Stack>
         </Stack>
       ) : (
-        <Stack gap={0}>
+        <SectionsContainer panels={profileRedesign}>
           {sections.map((section) => {
-            const Section = ProfileSectionComponent[section.key as ProfileSectionType];
+            const showcase = getShowcaseSectionByKey(section.key, showcaseSections);
+            const Section = showcase
+              ? undefined
+              : ProfileSectionComponent[section.key as ProfileSectionType];
+            // Useful if we remove a section :)
+            if (!showcase && !Section) return null;
 
-            if (!Section) {
-              // Useful if we remove a section :)
-              return null;
-            }
-
-            return (
-              <Section
-                key={section.key}
-                // Keep typescript happy.
+            const content = showcase ? (
+              <CustomShowcaseSection
+                section={showcase}
                 user={{ ...user, username: user.username as string }}
               />
+            ) : (
+              Section && (
+                <Section
+                  // Keep typescript happy.
+                  user={{ ...user, username: user.username as string }}
+                />
+              )
+            );
+
+            if (!profileRedesign)
+              return <React.Fragment key={section.key}>{content}</React.Fragment>;
+
+            return (
+              <div
+                key={section.key}
+                className={clsx(
+                  sectionClasses.panelCell,
+                  section.width === 'half' && sectionClasses.panelCellHalf
+                )}
+              >
+                {content}
+              </div>
             );
           })}
-        </Stack>
+        </SectionsContainer>
       )}
     </>
   );
+}
+
+function SectionsContainer({ panels, children }: { panels: boolean; children: React.ReactNode }) {
+  if (panels) return <div className={sectionClasses.panelLayout}>{children}</div>;
+  return <Stack gap={0}>{children}</Stack>;
 }
 
 export default Page(ProfileOverview, {

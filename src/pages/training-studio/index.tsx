@@ -1,16 +1,29 @@
 import type { FC, Ref } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ParsedUrlQuery } from 'querystring';
-import { useComputedColorScheme } from '@mantine/core';
+import { Anchor, Text, useComputedColorScheme } from '@mantine/core';
+import { IconShieldOff } from '@tabler/icons-react';
+import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useRouter } from 'next/router';
 import { env } from '~/env/client';
+import { trainingStudioUrl } from '~/utils/training-studio-url';
+import { isPreview } from '~/env/other';
 import { env as serverEnv } from '~/env/server';
 import { Page } from '~/components/AppLayout/Page';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
 import { seedRawAirResource } from '~/components/form-graph/generation/raw-air-seed';
+import { checkStudioModelLive } from '~/components/Training/studio-model-live';
+import { getModelUrl } from '~/utils/string-helpers';
+import { studioPublishUrl } from '~/components/Training/studio-publish-url';
+import { checkStudioTriggerWord } from '~/components/Training/studio-trigger-word-check';
+import { SUPPORT_LINKS } from '~/components/Support/support.constants';
+import { SwitchToClassicTrainerAlert } from '~/components/Training/TrainingStudioSwitch';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { canGenerateWithEpochs } from '~/utils/training';
+import {
+  canGenerateWithEpochs,
+  enabledStudioModelFlags,
+  paidMemberHostFlag,
+} from '~/utils/training';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import { getAirEcosystem, stringifyAIR } from '~/shared/utils/air';
@@ -27,10 +40,7 @@ import { trpc } from '~/utils/trpc';
  * the studio origin.
  */
 
-const STUDIO_URL =
-  process.env.NODE_ENV === 'development'
-    ? 'http://localhost:5174'
-    : env.NEXT_PUBLIC_TRAINING_STUDIO_URL;
+const STUDIO_URL = trainingStudioUrl();
 
 type StudioLocation = { view: 'home' } | { view: 'new' } | { view: 'run'; workflowId: string };
 
@@ -43,12 +53,6 @@ const hrefFor = (loc: StudioLocation) =>
     ? '/training-studio?view=new'
     : `/training-studio?run=${encodeURIComponent(loc.workflowId)}`;
 
-const locationFromQuery = (query: ParsedUrlQuery): StudioLocation => {
-  if (typeof query.run === 'string' && query.run) return { view: 'run', workflowId: query.run };
-  if (query.view === 'new') return { view: 'new' };
-  return { view: 'home' };
-};
-
 export const getServerSideProps = createServerSideProps({
   useSession: true,
   resolver: async ({ session }) => {
@@ -57,6 +61,7 @@ export const getServerSideProps = createServerSideProps({
     return {
       props: {
         session,
+        studioUrl: isPreview ? '/training-studio' : STUDIO_URL,
         // Config rides in as props so el.host can be set the moment the element upgrades — a
         // config fetch on the critical path put ~600ms of "Waiting for a host context…" on every
         // mount. Tokens still mint per-call through /api/training-studio/host.
@@ -74,11 +79,18 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | 'prod' }) {
+function TrainingStudioEmbed({
+  orchestratorMode,
+  studioUrl,
+}: {
+  orchestratorMode: 'dev' | 'prod';
+  studioUrl: string;
+}) {
   // Browser-facing, so the PUBLIC origin — never the server's in-cluster `ORCHESTRATOR_ENDPOINT`.
   const orchestratorEndpoint = env.NEXT_PUBLIC_ORCHESTRATOR_ENDPOINT;
   const ref = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [scriptBlocked, setScriptBlocked] = useState(false);
   const [elReady, setElReady] = useState(false);
   const router = useRouter();
   const routerRef = useRef(router);
@@ -92,14 +104,20 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
   // the v2 lane ignores it — so both need BOTH flags or they would target a lane that silently
   // does nothing with the handoff.
   const features = useFeatureFlags();
-  const canGenerate = features.generationAirResources && features.formGraphGenerator;
+  const canGenerate = features.generationAirResources;
   // The host knows its domain color; the element locks its Buzz mode to it (no user toggle).
   const buzzMode: 'yellow' | 'green' = features.isGreen ? 'green' : 'yellow';
-  // Epoch generation runs off UNPUBLISHED weights, which this app gates on membership — the same
+  // Epoch generation runs off UNPUBLISHED weights, which this app gates on sign-in — the same
   // predicate as the training-results Generate button (TrainingSelectFile). Passed explicitly so
-  // the element can explain the gate instead of a non-member's click silently doing nothing.
+  // the element can explain the gate instead of a click silently doing nothing.
   const currentUser = useCurrentUser();
   const canGenerateUnpublished = canGenerateWithEpochs(currentUser);
+  const isPaidMember = paidMemberHostFlag(currentUser);
+  const enabledModelFlagsKey = enabledStudioModelFlags(features).join(',');
+  const enabledModelFlags = useMemo(
+    () => enabledModelFlagsKey.split(',').filter(Boolean),
+    [enabledModelFlagsKey]
+  );
 
   const run = typeof router.query.run === 'string' ? router.query.run : null;
   const isNew = router.query.view === 'new';
@@ -117,7 +135,7 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
     const bust = process.env.NODE_ENV === 'development' ? `?v=${Date.now()}` : '';
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = `${STUDIO_URL}/element/civitai-training-studio.css${bust}`;
+    link.href = `${studioUrl}/element/civitai-training-studio.css${bust}`;
     document.head.appendChild(link);
 
     // Reuse an already-injected module script and never remove it on cleanup: removing a module
@@ -128,11 +146,11 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
       const script = document.createElement('script');
       script.type = 'module';
       script.dataset.civitaiTrainingStudio = '';
-      script.src = `${STUDIO_URL}/element/civitai-training-studio.js${bust}`;
+      script.src = `${studioUrl}/element/civitai-training-studio.js${bust}`;
       script.onerror = () => {
         // A failed tag would satisfy the reuse lookup forever; drop it so a later mount retries.
         script.remove();
-        setError('The Training Studio is unavailable right now.');
+        setScriptBlocked(true);
       };
       document.head.appendChild(script);
     }
@@ -150,6 +168,23 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
           if (!r.ok) throw new Error(`token mint failed (${r.status})`);
           return (await r.json()).token as string;
         },
+        checkTrainingText: checkStudioTriggerWord,
+        // Every paid call, pricing a continuation, and Review's mature count are the Studio
+        // server's: this app forwards them (/api/training-studio/studio/*). The element refuses
+        // them without it.
+        studioServer: (path: string, init?: RequestInit) => {
+          if (!path.startsWith('/api/')) return Promise.reject(new Error(`Unknown route ${path}`));
+          return fetch(`/api/training-studio/studio/${path.slice('/api/'.length)}`, init);
+        },
+        // Auto-label is free: it runs on the system token here, never the user's (which would be
+        // charged). The element refuses auto-label when a host lacks these.
+        autoLabelSubmit: (
+          items: { mediaUrl: string; key: string }[],
+          mode: 'tag' | 'caption',
+          media: 'image' | 'video' | 'audio'
+        ) => utilsRef.current.client.training.studioAutoLabelSubmit.mutate({ items, mode, media }),
+        autoLabelPoll: (workflowId: string, signal?: AbortSignal) =>
+          utilsRef.current.client.training.studioAutoLabelPoll.query({ workflowId }, { signal }),
         // Without this the element has no Blue balance to compare against, and its Review step's
         // Yellow/Green spend confirmation degrades to the vaguer "up to the full price" wording.
         getBuzzBalances: async () => {
@@ -168,13 +203,27 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
             return null;
           }
         },
+        // Same status the classic trainer's TrainStatusMessage reads; the element shows the notice and
+        // disables Start when training is off. Null (e.g. the `imageTraining` flag is off) = no banner.
+        getTrainingStatus: async () => {
+          try {
+            return await utilsRef.current.training.getStatus.fetch();
+          } catch {
+            return null;
+          }
+        },
         // pricingUrl relative on purpose: the element treats it as an in-host same-tab navigation.
         config: {
           orchestratorEndpoint,
           orchestratorMode,
           buzzMode,
           canGenerateUnpublished,
+          isPaidMember,
           pricingUrl: '/pricing',
+          supportUrl: SUPPORT_LINKS.portal,
+          dataPolicyUrl: '/content/training/data-policy',
+          enabledModelFlags,
+          userId: currentUser?.id,
         },
         hrefFor,
         navigate: async (loc: StudioLocation) => {
@@ -196,12 +245,11 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
           : undefined,
         // Relative on purpose (same-tab). Not gated on canGenerate — the publish entry guards
         // muted/onboarding itself, and publishing doesn't ride the generation lanes.
-        publishUrl: (req: { workflowId: string; epoch: number }) =>
-          `/models/train/from-orchestrator?${new URLSearchParams({
-            workflowId: req.workflowId,
-            epoch: String(req.epoch),
-          })}`,
-        modelPageUrl: (req: { modelId: number }) => `/models/${req.modelId}`,
+        publishUrl: studioPublishUrl,
+        publishVersionUrl: (req: Parameters<typeof studioPublishUrl>[0]) =>
+          studioPublishUrl({ ...req, asVersion: true }),
+        modelPageUrl: (req: { modelId: number; modelVersionId?: number }) => getModelUrl(req),
+        modelLive: checkStudioModelLive,
         // The studio's Custom base: open this app's resource-select modal and hand back the picked
         // checkpoint as an AIR (the same urn:air:<eco>:checkpoint:civitai:<modelId>@<versionId>
         // shape the studio's paste input takes). Resolves null on cancel.
@@ -257,7 +305,17 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
       cancelled = true;
       link.remove();
     };
-  }, [orchestratorEndpoint, orchestratorMode, canGenerate, buzzMode, canGenerateUnpublished]);
+  }, [
+    orchestratorEndpoint,
+    orchestratorMode,
+    studioUrl,
+    canGenerate,
+    buzzMode,
+    canGenerateUnpublished,
+    isPaidMember,
+    enabledModelFlags,
+    currentUser?.id,
+  ]);
 
   // Browser navigation (and the element's own host.navigate round-trip) drives the view: the query
   // is the source of truth, pushed into the element as a property whenever it changes.
@@ -274,10 +332,62 @@ function TrainingStudioEmbed({ orchestratorMode }: { orchestratorMode: 'dev' | '
     ref.current?.classList.toggle('light', colorScheme === 'light');
   }, [elReady, colorScheme]);
 
+  const pastRunsUrl = currentUser?.username
+    ? `/user/${currentUser.username}/models?section=training`
+    : undefined;
+  const classicTrainerUrl = isNew || !pastRunsUrl ? '/models/train' : pastRunsUrl;
+
   return (
-    <div style={{ maxWidth: 1100, margin: '0 auto', padding: 24 }}>
-      {error ? <p>{error}</p> : <StudioTag ref={ref} />}
+    // The Studio's mobile sticky bar clears this inset: the footer bar while it shows, plus the
+    // footer's floating help/scroll-to-top cluster (a 36px button and its 8px margin), which
+    // stays at the viewport bottom even after the bar slides out on scroll.
+    <div className="mx-auto max-w-[1100px] p-4 [--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)] sm:p-6">
+      <SwitchToClassicTrainerAlert destination={classicTrainerUrl} pastRunsUrl={pastRunsUrl} />
+      {scriptBlocked ? (
+        <StudioScriptBlockedNotice studioUrl={studioUrl} />
+      ) : error ? (
+        <p>{error}</p>
+      ) : (
+        <StudioTag ref={ref} />
+      )}
     </div>
+  );
+}
+
+// The script's onerror can't tell an outage from a blocked request, and testers read a bare
+// "unavailable" as an outage when an ad or content blocker had dropped the studio script.
+function StudioScriptBlockedNotice({ studioUrl }: { studioUrl: string }) {
+  const studio = new URL(studioUrl, window.location.href);
+  const siteHost = window.location.hostname;
+  // Previews serve the element same-origin (studioUrl is relative): no other host to name or open.
+  const crossOrigin = studio.origin !== window.location.origin;
+
+  return (
+    <AlertWithIcon
+      icon={<IconShieldOff size={16} />}
+      iconColor="yellow"
+      color="yellow"
+      size="sm"
+      title="The Training Studio could not load"
+    >
+      {crossOrigin ? (
+        <Text size="sm">
+          An ad blocker or content blocker may be blocking it, since it loads from {studio.host}.
+          Allow {siteHost} in your blocker and reload the page, or{' '}
+          <Anchor href={studio.origin} size="sm">
+            open {studio.host} directly
+          </Anchor>
+          . If nothing is blocking it, the studio may be unavailable right now; please try again
+          later.
+        </Text>
+      ) : (
+        <Text size="sm">
+          An ad blocker or content blocker may be blocking it. Allow {siteHost} in your blocker and
+          reload the page. If nothing is blocking it, the studio may be unavailable right now;
+          please try again later.
+        </Text>
+      )}
+    </AlertWithIcon>
   );
 }
 

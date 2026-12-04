@@ -1,0 +1,72 @@
+import { Text } from '@mantine/core';
+import { IconGift, IconTree } from '@tabler/icons-react';
+import clsx from 'clsx';
+import { CosmeticSample } from '~/components/Shop/CosmeticSample';
+import { useNameplateSampleName } from './tree-farm.data';
+import type { TreeFarmGoal } from './tree-farm.types';
+import { goalProgress } from './tree-farm.utils';
+
+/**
+ * The next community-goal reward and how close the farm is to it. Sits on a dark hero or banner;
+ * the reward slot has a fixed height so a square badge, a wide background and a text nameplate
+ * all fit without a square crop.
+ */
+export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; className?: string }) {
+  const { next, fraction } = goalProgress(goal.treesShipped, goal.milestones);
+  const pct = Math.round(fraction * 100);
+  const target = next?.at ?? null;
+  const reward = next?.cosmetic ?? null;
+  const sampleName = useNameplateSampleName();
+
+  return (
+    <div
+      className={clsx(
+        'flex max-w-[480px] flex-col gap-3 rounded-2xl border border-white/20 bg-white/10 p-4 backdrop-blur-md',
+        className
+      )}
+    >
+      <div className="flex items-center gap-4">
+        <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden [&>div]:!w-auto [&_img]:max-h-16 [&_img]:w-auto [&_img]:object-contain">
+          {reward ? (
+            <CosmeticSample cosmetic={reward as never} size="md" sampleText={sampleName} />
+          ) : (
+            <IconGift size={40} aria-hidden />
+          )}
+        </div>
+        <div className="flex min-w-0 flex-col items-start gap-1">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-400 px-3 py-0.5 text-xs font-bold leading-4 text-yellow-950">
+            <IconGift size={14} aria-hidden />
+            {next ? 'Next unlock' : 'Every unlock reached'}
+          </span>
+          <Text fw={600} className="text-lg leading-tight">
+            {reward?.name ?? (next ? 'Reward coming soon' : 'Thank you, farmers')}
+          </Text>
+          <Text size="xs" c="gray.4">
+            Everyone who helped can claim it
+          </Text>
+        </div>
+      </div>
+      {next && (
+        <div
+          role="progressbar"
+          aria-label="Trees shipped toward the next unlock"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={pct}
+          className="relative h-7 overflow-hidden rounded-full border border-white/20 bg-black/40"
+        >
+          <div
+            className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-green-700 to-green-300 transition-[width] duration-700 motion-reduce:transition-none"
+            style={{ width: `${Math.max(pct, 3)}%` }}
+          />
+          <div className="relative flex h-full items-center gap-2 px-3 text-sm font-semibold [text-shadow:0_1px_2px_rgb(0_0_0/0.6)]">
+            <IconTree size={16} aria-hidden />
+            {target === null
+              ? `${goal.treesShipped} trees shipped`
+              : `${goal.treesShipped} / ${target} trees shipped`}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

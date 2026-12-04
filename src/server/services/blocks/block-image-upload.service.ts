@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { dbRead } from '~/server/db/client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import {
@@ -8,11 +9,31 @@ import {
   type BlockImageUploadScanOutcome,
 } from '~/server/services/blocks/block-image-upload.logic';
 import type { OffsiteRatingValue } from '~/shared/constants/browsingLevel.constants';
+import {
+  BLOCK_GENERATION_SOURCE_APP_ID_META_KEY,
+  BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY,
+  BLOCK_GENERATION_SOURCE_REF_META_KEY,
+  BLOCK_PUBLISHED_APP_ID_META_KEY,
+  BLOCK_SHARED_UPLOAD_APP_ID_META_KEY,
+  BLOCK_UPLOADED_APP_ID_META_KEY,
+} from '~/shared/utils/block-provenance-metadata';
+import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { PersistBlockUploadImageInput } from '~/server/schema/blocks/block-image-upload.schema';
-import { measureUploadedImage } from '~/server/services/blocks/measure-uploaded-image';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
+import { measureUploadedImageWithBytes } from '~/server/services/blocks/measure-uploaded-image';
+import { BLOCK_IMAGE_MAX_BYTES } from '~/shared/constants/block-image-upload.constants';
+import { sniffImageFormat, type ImageMagicFormat } from '~/shared/utils/image-magic-bytes';
 import type { SessionUser } from '~/types/session';
 import { uploadImageBufferToStore } from '~/utils/s3-utils';
+
+// The provenance keys live in a module with no env/S3 imports; re-exported for existing callers.
+export {
+  BLOCK_GENERATION_SOURCE_APP_ID_META_KEY,
+  BLOCK_GENERATION_SOURCE_REF_META_KEY,
+  BLOCK_POSTABLE_APP_ID_META_KEYS,
+  BLOCK_PUBLISHED_APP_ID_META_KEY,
+  BLOCK_SHARED_UPLOAD_APP_ID_META_KEY,
+  BLOCK_UPLOADED_APP_ID_META_KEY,
+} from '~/shared/utils/block-provenance-metadata';
 
 /**
  * App Blocks (Phase-2a PR-C) — server glue for the host-mediated `OPEN_IMAGE_UPLOAD`
@@ -25,13 +46,6 @@ import { uploadImageBufferToStore } from '~/utils/s3-utils';
  * The scan-gate DECISION is the pure {@link classifyBlockImageUploadScan}
  * (node-unit-tested); this module is the thin dbRead/createImage wiring around it.
  */
-
-/**
- * Hard cap on the bytes of any image this module materialises — a fetched workflow
- * output, or a user upload read back out of the store to be measured. Bounds an
- * unexpected huge blob.
- */
-const BLOCK_IMAGE_MAX_BYTES = 40 * 1024 * 1024;
 
 /**
  * Materialise a CF-uploaded image into an `Image` row owned by the caller and
@@ -51,40 +65,73 @@ const BLOCK_IMAGE_MAX_BYTES = 40 * 1024 * 1024;
 export async function persistBlockUploadImage(opts: {
   input: PersistBlockUploadImageInput;
   userId: number;
+  /**
+   * The verified token appId of the app whose host-mediated `bytes` upload this is. Stamped as
+   * {@link BLOCK_UPLOADED_APP_ID_META_KEY}, and the bytes get the server-side embedded-meta read.
+   */
+  uploadedByAppId?: string;
+  /**
+   * Verified appId a viewer-picked upload is shared with (stamped as
+   * {@link BLOCK_SHARED_UPLOAD_APP_ID_META_KEY}). Absent leaves the row private. Mutually exclusive
+   * with uploadedByAppId.
+   */
+  sharedWithAppId?: string;
 }): Promise<{ imageId: number }> {
-  const { input, userId } = opts;
-  const measured = await measureUploadedImage(input.url, {
+  const { input, userId, uploadedByAppId, sharedWithAppId } = opts;
+  if (uploadedByAppId && sharedWithAppId) {
+    throw new Error('persistBlockUploadImage: pass uploadedByAppId or sharedWithAppId, not both');
+  }
+  const blockProvenance = uploadedByAppId
+    ? { key: BLOCK_UPLOADED_APP_ID_META_KEY, appId: uploadedByAppId }
+    : sharedWithAppId
+    ? { key: BLOCK_SHARED_UPLOAD_APP_ID_META_KEY, appId: sharedWithAppId }
+    : undefined;
+  const { measured, bytes } = await measureUploadedImageWithBytes(input.url, {
     maxBytes: BLOCK_IMAGE_MAX_BYTES,
     subject: 'block images',
   });
+  // An app's bytes never pass the browser-side parse + audit an on-site upload gets, so the
+  // server runs them. The stored prompt reaches the scan like any upload's, so it can make
+  // `gateBlockUploadImage` refuse the image.
+  let meta: ImageMetaProps | undefined;
+  if (uploadedByAppId) {
+    const { readEmbeddedImageMeta } = await import('~/server/services/blocks/embedded-image-meta');
+    meta = await readEmbeddedImageMeta(bytes);
+  }
+  // The blurhash placeholder an on-site upload gets from the browser preprocessor. Computed from
+  // the same measured bytes; a failure only loses the placeholder, never the upload.
+  const { tryComputeImageBlurhash, blurhashMetadata } = await import(
+    '~/server/utils/image-blurhash'
+  );
+  const blur = await tryComputeImageBlurhash(bytes, { source: 'block-upload' });
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({
     url: input.url,
+    clientUrl: true,
     name: input.name ?? undefined,
     type: 'image',
+    meta,
+    hash: blur?.hash,
     width: measured.width,
     height: measured.height,
     mimeType: measured.mimeType,
-    // Byte size is read from `Image.metadata.size` by the image validators. The
-    // entity tag records which stored object they were measured from — a row from
-    // here is attachable as listing media, so it must carry the same evidence the
-    // listing attach gate re-checks.
-    metadata: { size: measured.sizeBytes, ...storedObjectEtagMetadata(measured.etag) },
+    // Byte size is read from `Image.metadata.size` by the image validators.
+    metadata: {
+      size: measured.sizeBytes,
+      ...blurhashMetadata(blur),
+    },
+    // A row from here is attachable as listing media, so it carries the reading the listing
+    // attach gate uses: the entity tag of the measured object, and whether it is animated
+    // (animated block images are kept; the reading lets a listing attach refuse one).
+    // Server-owned keys: `createImage` drops any copy in `metadata`.
+    storedObjectReading: { etag: measured.etag, animated: measured.animated },
+    // A server-owned provenance key: `createImage` drops any copy in `metadata`, so this
+    // argument is the only way the stamp reaches the row.
+    blockProvenance,
     userId,
   });
   return { imageId: image.id };
 }
-
-/**
- * Provenance marker stamped into `Image.metadata` on every image
- * {@link persistBlockWorkflowOutputImage} publishes — the OauthClient id of the
- * app whose workflow produced it. `blocks.getImagesByIds` scopes its cross-user
- * read to `metadata.blockPublishedAppId = <caller's appId>`, so a block can ONLY
- * read images ITS OWN app published (never another app's, nor a post-deletion-
- * orphaned bare row). Mirrors the `appListingAutogenerated` metadata-provenance
- * precedent in `app-listing-assets.service.ts`.
- */
-export const BLOCK_PUBLISHED_APP_ID_META_KEY = 'blockPublishedAppId' as const;
 
 /**
  * Max redirect hops we follow when fetching a workflow output blob. The real
@@ -95,76 +142,56 @@ export const BLOCK_PUBLISHED_APP_ID_META_KEY = 'blockPublishedAppId' as const;
  */
 const MAX_OUTPUT_REDIRECTS = 3;
 
+/** Refusal for a generation-output fetch or store that ran past its caller's deadline. */
+export const GENERATION_OUTPUT_DEADLINE_MESSAGE =
+  'the generation output took too long to save — try again';
+
+const generationOutputDeadlineError = () =>
+  new TRPCError({ code: 'TIMEOUT', message: GENERATION_OUTPUT_DEADLINE_MESSAGE });
+
+/** Throws the deadline refusal when `signal` (the caller's deadline) has fired. */
+export function throwIfGenerationOutputDeadlinePassed(signal?: AbortSignal) {
+  if (signal?.aborted) throw generationOutputDeadlineError();
+}
+
 /**
  * Is this a supported still-image by MAGIC BYTES (not by the url/extension or a
  * spoofable content-type header)? JPEG / PNG / GIF / WEBP. Returns the canonical
  * content-type so the store upload is labelled from the BYTES, not the response.
+ * This caller's rules (shared sniffer, {@link sniffImageFormat}): the 4-byte PNG
+ * prefix, GIF accepted, and nothing shorter than 12 bytes.
  */
-function sniffSupportedImage(b: Buffer): string | null {
-  if (b.length < 12) return null;
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
-  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif';
-  if (
-    b[0] === 0x52 &&
-    b[1] === 0x49 &&
-    b[2] === 0x46 &&
-    b[3] === 0x46 && // 'RIFF'
-    b[8] === 0x57 &&
-    b[9] === 0x45 &&
-    b[10] === 0x42 &&
-    b[11] === 0x50 // 'WEBP'
-  ) {
-    return 'image/webp';
-  }
-  return null;
+export function sniffSupportedImage(b: Buffer): string | null {
+  const format = sniffImageFormat(b, {
+    formats: ['jpeg', 'png', 'gif', 'webp'],
+    pngSignature: 'prefix',
+    minLength: 12,
+  });
+  return format ? SUPPORTED_IMAGE_CONTENT_TYPE[format] : null;
 }
 
-/**
- * App Blocks (Phase-1 seam) — SERVER-SIDE sibling of {@link persistBlockUploadImage}
- * whose byte source is a BLOCK-OWNED WORKFLOW OUTPUT (a raw, never-scanned
- * orchestrator URL) instead of a user file upload. Used by
- * `blocks.publishGenerationOutputs` to turn a benchmark grid's own generation
- * outputs into bare, REAL-SCANNED public `Image` rows.
- *
- * SECURITY — the whole fetch→upload→persist happens SERVER-SIDE, so neither the
- * sandboxed iframe NOR the host chrome ever handles the bytes or supplies the
- * URL: the caller (the router) resolves `imageUrl` from the ownership-verified
- * workflow (`blockWorkflowOwnedByAppUser` + the orchestrator app-tag re-read)
- * and passes it here. The iframe only ever sent a `workflowId` + `imageIndexes`,
- * so it can never inject an arbitrary blob. The fetch is HARDENED: host-
- * allowlisted ({@link isAllowedOutputHost}), redirects FOLLOWED MANUALLY up to
- * {@link MAX_OUTPUT_REDIRECTS} hops with the host re-validated against
- * {@link isAllowedOutputHost} BEFORE each hop's socket opens (a real output blob
- * 301s to a same-host content url, so we must follow it, but a redirect can never
- * reach an off-allowlist host), byte-capped ({@link BLOCK_IMAGE_MAX_BYTES}), and
- * magic-byte-validated ({@link sniffSupportedImage} — a spoofed content-type can't
- * smuggle a non-image).
- *
- * The store re-upload uses {@link uploadImageBufferToStore} (the B2 image bucket
- * the edge URL + scanner resolve, with the uuid→backend registration awaited) —
- * NOT Cloudflare Images (whose key 404s at scan time → terminal `NotFound`). The
- * row is created with `createImage` DEFAULT ingestion (NO `skipIngestion`, NEVER
- * `createStoredImage`) so it goes through the genuine NSFW scan, with NO `postId`
- * / NO `modelVersionId` — a BARE Image row, no Post / gallery / feed / reward /
- * notification — and stamped with the {@link BLOCK_PUBLISHED_APP_ID_META_KEY}
- * provenance marker so the cross-user read can scope to THIS app's images.
- * `createImage` is dynamically imported to keep the heavy `image.service` module
- * out of this service's static graph (mirrors {@link persistBlockUploadImage}).
- */
-export async function persistBlockWorkflowOutputImage(opts: {
-  imageUrl: string;
-  width: number | null;
-  height: number | null;
-  userId: number;
-  /** OauthClient id of the publishing app (the token's appId) — provenance marker. */
-  appId: string;
-}): Promise<{ imageId: number }> {
-  const { imageUrl, width, height, userId, appId } = opts;
+const SUPPORTED_IMAGE_CONTENT_TYPE: Record<ImageMagicFormat, string> = {
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+};
 
-  // HARDENED fetch of the orchestrator blob. A rejected host / failed fetch /
-  // oversize / non-image is a client-correctable upstream problem — BAD_REQUEST.
-  //
+/**
+ * Hardened fetch of a generation output blob: host-allowlisted ({@link isAllowedOutputHost}),
+ * redirects followed manually up to {@link MAX_OUTPUT_REDIRECTS} hops with the host re-validated
+ * before each socket opens, byte-capped ({@link BLOCK_IMAGE_MAX_BYTES}), and magic-byte-validated
+ * ({@link sniffSupportedImage}). A rejected host / failed fetch / oversize / non-image is a
+ * client-correctable upstream problem — BAD_REQUEST.
+ */
+export async function fetchGenerationOutputImage(
+  imageUrl: string,
+  /**
+   * The caller's deadline. Bounds every hop and the body read on top of the per-hop 60 s
+   * timeout; when it fires the fetch fails with the TIMEOUT refusal. Absent: per-hop only.
+   */
+  signal?: AbortSignal
+): Promise<{ bytes: Buffer; contentType: string }> {
   // The real output blob url 301s to a SAME-host content url, so we FOLLOW
   // redirects manually (up to MAX_OUTPUT_REDIRECTS hops) instead of the browser
   // `redirect:'error'`/`'follow'`. `redirect:'manual'` in Node/undici exposes the
@@ -176,6 +203,7 @@ export async function persistBlockWorkflowOutputImage(opts: {
   let currentUrl = imageUrl;
   let hops = 0;
   for (;;) {
+    throwIfGenerationOutputDeadlinePassed(signal);
     if (!isAllowedOutputHost(currentUrl)) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
@@ -186,9 +214,12 @@ export async function persistBlockWorkflowOutputImage(opts: {
     try {
       hopResponse = await fetch(currentUrl, {
         redirect: 'manual', // follow manually so we can re-validate each hop's host
-        signal: AbortSignal.timeout(60_000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+          : AbortSignal.timeout(60_000),
       });
     } catch {
+      throwIfGenerationOutputDeadlinePassed(signal);
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'could not fetch the generation output to publish',
@@ -239,7 +270,13 @@ export async function persistBlockWorkflowOutputImage(opts: {
   if (Number.isFinite(declaredLen) && declaredLen > BLOCK_IMAGE_MAX_BYTES) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output is too large' });
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    throwIfGenerationOutputDeadlinePassed(signal);
+    throw error;
+  }
   if (bytes.byteLength === 0 || bytes.byteLength > BLOCK_IMAGE_MAX_BYTES) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output is too large' });
   }
@@ -252,26 +289,248 @@ export async function persistBlockWorkflowOutputImage(opts: {
     });
   }
 
-  // Land the bytes in the SAME store the browser-direct upload path uses so the
-  // scanner can read them; `key` is a fresh uuid (satisfies `imageSchema.url`).
-  const { key } = await uploadImageBufferToStore(bytes, { contentType });
+  return { bytes, contentType };
+}
+
+/**
+ * A generation output's bytes, fetched by {@link fetchGenerationOutputImage} and landed in the
+ * image store, as the fields `createImage` (or `addPostImage`) takes for them. Nothing is written
+ * to the database.
+ *
+ * `width` / `height` are the orchestrator's own projection, never a caller claim. When it did not
+ * supply the pair, it is measured from the bytes: ingestion writes scan state only and never
+ * re-derives geometry, so this is the only place a missing pair can be filled (issue #3770).
+ */
+export async function stageGenerationOutputImage({
+  imageUrl,
+  width,
+  height,
+  source,
+  transform,
+  signal,
+}: {
+  imageUrl: string;
+  width: number | null;
+  height: number | null;
+  /** Names the caller in the blurhash failure log. */
+  source: string;
+  /** Rewrites the bytes before they are stored; `width` / `height` are then measured from the result. */
+  transform?: (bytes: Buffer) => Promise<Buffer>;
+  /**
+   * The caller's deadline, passed to the fetch and the store PUT. Past it nothing more is
+   * stored and the TIMEOUT refusal is thrown. Absent: unchanged behaviour.
+   */
+  signal?: AbortSignal;
+}) {
+  const fetched = await fetchGenerationOutputImage(imageUrl, signal);
+  const bytes = transform ? await transform(fetched.bytes) : fetched.bytes;
+  const contentType = transform ? sniffSupportedImage(bytes) : fetched.contentType;
+  if (!contentType)
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'generation output is not a supported image',
+    });
+
+  // The store the browser-direct upload path uses, so the scanner can read it; `key` is a fresh
+  // uuid (satisfies `imageSchema.url`).
+  throwIfGenerationOutputDeadlinePassed(signal);
+  let key: string;
+  try {
+    ({ key } = await uploadImageBufferToStore(
+      bytes,
+      signal ? { contentType, signal } : { contentType }
+    ));
+  } catch (error) {
+    throwIfGenerationOutputDeadlinePassed(signal);
+    throw error;
+  }
+
+  // The placeholder an on-site upload gets from the browser preprocessor; without it `MediaHash`
+  // draws nothing while the image loads. A failure only loses the placeholder.
+  const { tryComputeImageBlurhash, blurhashMetadata } = await import(
+    '~/server/utils/image-blurhash'
+  );
+  const blur = await tryComputeImageBlurhash(bytes, { source });
+  const useOrchestratorDims = !transform && width != null && height != null;
+
+  return {
+    url: key,
+    mimeType: contentType,
+    hash: blur?.hash,
+    width: useOrchestratorDims ? width : blur?.width,
+    height: useOrchestratorDims ? height : blur?.height,
+    metadata: { size: bytes.byteLength, ...blurhashMetadata(blur) },
+  };
+}
+
+/**
+ * App Blocks (Phase-1 seam) — SERVER-SIDE sibling of {@link persistBlockUploadImage}
+ * whose byte source is a BLOCK-OWNED WORKFLOW OUTPUT (a raw, never-scanned
+ * orchestrator URL) instead of a user file upload. Used by
+ * `blocks.publishGenerationOutputs` to turn a benchmark grid's own generation
+ * outputs into bare, REAL-SCANNED public `Image` rows.
+ *
+ * SECURITY — the whole fetch→upload→persist happens SERVER-SIDE, so neither the
+ * sandboxed iframe NOR the host chrome ever handles the bytes or supplies the
+ * URL: the caller (the router) resolves `imageUrl` from the ownership-verified
+ * workflow (`blockWorkflowOwnedByAppUser` + the orchestrator app-tag re-read)
+ * and passes it here. The iframe only ever sent a `workflowId` + `imageIndexes`,
+ * so it can never inject an arbitrary blob. The fetch is HARDENED: host-
+ * allowlisted ({@link isAllowedOutputHost}), redirects FOLLOWED MANUALLY up to
+ * {@link MAX_OUTPUT_REDIRECTS} hops with the host re-validated against
+ * {@link isAllowedOutputHost} BEFORE each hop's socket opens (a real output blob
+ * 301s to a same-host content url, so we must follow it, but a redirect can never
+ * reach an off-allowlist host), byte-capped ({@link BLOCK_IMAGE_MAX_BYTES}), and
+ * magic-byte-validated ({@link sniffSupportedImage} — a spoofed content-type can't
+ * smuggle a non-image).
+ *
+ * The store re-upload uses {@link uploadImageBufferToStore} (the B2 image bucket
+ * the edge URL + scanner resolve, with the uuid→backend registration awaited) —
+ * NOT Cloudflare Images (whose key 404s at scan time → terminal `NotFound`). The
+ * row is created with `createImage` DEFAULT ingestion (NO `skipIngestion`, NEVER
+ * `createStoredImage`) so it goes through the genuine NSFW scan, with NO `postId`
+ * / NO `modelVersionId` — a BARE Image row, no Post / gallery / feed / reward /
+ * notification — and stamped with the {@link BLOCK_PUBLISHED_APP_ID_META_KEY}
+ * provenance marker so the cross-user read can scope to THIS app's images.
+ * `createImage` is dynamically imported to keep the heavy `image.service` module
+ * out of this service's static graph (mirrors {@link persistBlockUploadImage}).
+ */
+export async function persistBlockWorkflowOutputImage(opts: {
+  imageUrl: string;
+  width: number | null;
+  height: number | null;
+  userId: number;
+  /** OauthClient id of the publishing app (the token's appId) — provenance marker. */
+  appId: string;
+}): Promise<{ imageId: number }> {
+  const { imageUrl, width, height, userId, appId } = opts;
+
+  const staged = await stageGenerationOutputImage({
+    imageUrl,
+    width,
+    height,
+    source: 'block-workflow-output',
+  });
 
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({
-    url: key,
+    url: staged.url,
     type: 'image',
-    mimeType: contentType,
-    // Server-side values from the orchestrator's own workflow projection, never a
-    // caller claim — they may be null when the orchestrator hasn't populated them.
-    // Nothing downstream re-derives them: ingestion writes scan state only, so an
-    // absent pair stays absent (issue #3770).
-    width: width ?? undefined,
-    height: height ?? undefined,
-    metadata: { size: bytes.byteLength, [BLOCK_PUBLISHED_APP_ID_META_KEY]: appId },
+    mimeType: staged.mimeType,
+    hash: staged.hash,
+    width: staged.width,
+    height: staged.height,
+    metadata: staged.metadata,
+    blockProvenance: { key: BLOCK_PUBLISHED_APP_ID_META_KEY, appId },
     userId,
     // NO postId, NO modelVersionId, NO skipIngestion → a bare, real-scanned Image row.
   });
   return { imageId: image.id };
+}
+
+/**
+ * App Blocks `PERSIST_GENERATION_SOURCE` — the PRIVATE sibling of
+ * {@link persistBlockWorkflowOutputImage}: the same server-side fetch → store → `createImage`
+ * (DEFAULT ingestion, so a REAL scan; no post), but stamped
+ * {@link BLOCK_GENERATION_SOURCE_APP_ID_META_KEY} instead of the published key, so the row is
+ * never on the app's shared grid and is not postable. The caller resolves `imageUrl` from the
+ * ownership-verified workflow; the iframe never supplies it.
+ *
+ * The bytes are fitted inside the workflow source-image bounds (`DIM_MAX`, downscaled only, aspect
+ * kept), and the returned width and height are measured from the stored bytes, because the caller
+ * hands them to the app as the source's dimension hints, which `blockSourceImageSchema` bounds to
+ * `DIM_MIN`..`DIM_MAX`. An output with a side below `DIM_MIN` is refused.
+ */
+export async function persistBlockGenerationSourceImage(opts: {
+  imageUrl: string;
+  width: number | null;
+  height: number | null;
+  userId: number;
+  /** OauthClient id of the app (the token's appId) — provenance marker. */
+  appId: string;
+  /** {@link BLOCK_GENERATION_SOURCE_REF_META_KEY}. */
+  ref: string;
+  /** The request's deadline: bounds the fetch and the store; past it no row is written. */
+  signal?: AbortSignal;
+  /** {@link BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY}: set only on the delegate route. */
+  delegateClientId?: string;
+}): Promise<{ imageId: number; url: string; width: number; height: number }> {
+  const { imageUrl, width, height, userId, appId, ref, signal } = opts;
+  let measured: { width: number; height: number } | undefined;
+  const staged = await stageGenerationOutputImage({
+    imageUrl,
+    width,
+    height,
+    source: 'block-generation-source',
+    signal,
+    transform: async (bytes) => {
+      const fitted = await fitGenerationSourceBounds(bytes);
+      measured = fitted.size;
+      return fitted.bytes;
+    },
+  });
+  if (!measured) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output has no dimensions' });
+  }
+
+  // The last point the deadline can stop the write: past it the stored object is left
+  // unreferenced (as for any refused upload) and no row is created.
+  throwIfGenerationOutputDeadlinePassed(signal);
+  const metadata = {
+    ...staged.metadata,
+    [BLOCK_GENERATION_SOURCE_REF_META_KEY]: ref,
+    ...(opts.delegateClientId
+      ? { [BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY]: opts.delegateClientId }
+      : {}),
+  };
+  const { createImage } = await import('~/server/services/image.service');
+  const image = await createImage({
+    url: staged.url,
+    type: 'image',
+    mimeType: staged.mimeType,
+    hash: staged.hash,
+    width: measured.width,
+    height: measured.height,
+    metadata,
+    blockProvenance: { key: BLOCK_GENERATION_SOURCE_APP_ID_META_KEY, appId },
+    userId,
+    // NO postId, NO modelVersionId, NO skipIngestion → a bare, real-scanned, private Image row.
+  });
+  return { imageId: image.id, url: staged.url, width: measured.width, height: measured.height };
+}
+
+/**
+ * The bytes unchanged when both sides are within `DIM_MAX`, otherwise downscaled to fit inside it
+ * (aspect kept), with the size of what is returned. Refuses a side below `DIM_MIN`.
+ */
+export async function fitGenerationSourceBounds(
+  bytes: Buffer
+): Promise<{ bytes: Buffer; size: { width: number; height: number } }> {
+  const { default: sharp } = await import('sharp');
+  const { DIM_MAX, DIM_MIN } = await import('~/server/schema/blocks/workflow.schema');
+  const { width, height } = await sharp(bytes).metadata();
+  if (!width || !height) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output has no dimensions' });
+  }
+  let out = bytes;
+  let size = { width, height };
+  if (width > DIM_MAX || height > DIM_MAX) {
+    out = await sharp(bytes)
+      .resize({ width: DIM_MAX, height: DIM_MAX, fit: 'inside', withoutEnlargement: true })
+      .toBuffer();
+    const resized = await sharp(out).metadata();
+    if (!resized.width || !resized.height) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'generation output has no dimensions' });
+    }
+    size = { width: resized.width, height: resized.height };
+  }
+  if (size.width < DIM_MIN || size.height < DIM_MIN) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `generation output is too small to use as a source (under ${DIM_MIN}px)`,
+    });
+  }
+  return { bytes: out, size };
 }
 
 /**
@@ -312,8 +571,7 @@ function throwForTerminalOutcome(outcome: BlockImageUploadScanOutcome): never {
     case 'blocked-nsfw':
       throw new TRPCError({
         code: 'BAD_REQUEST',
-        message:
-          'that image is above the safe-for-work limit for a public image — choose a SFW image',
+        message: 'that image is above the safe-for-work limit for app uploads — choose a SFW image',
       });
     case 'blocked-flagged':
       throw new TRPCError({
@@ -359,6 +617,7 @@ export async function gateBlockUploadImage(opts: {
   if (image.userId !== user.id && !user.isModerator) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You do not own this image' });
   }
+  await assertNotDealFileImages([image.id], 'used here');
 
   const outcome = classifyBlockImageUploadScan({
     ingestion: image.ingestion,

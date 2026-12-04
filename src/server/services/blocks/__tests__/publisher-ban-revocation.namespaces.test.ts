@@ -505,8 +505,9 @@ describe('canonicallyOwnedAppBlock is resolveCanonicalListingOwner, branch for b
  */
 describe('the blockInstanceId MINT-SITE ledger', () => {
   const MINT_SITE_LEDGER: Record<string, string> = {
-    'src/pages/apps/dev/[blockId].tsx':
-      'CLIENT-SIDE construction of `page_<appBlockId>` for the dev harness. For an ' +
+    'src/components/AppBlocks/DevTunnelBlockHost.tsx':
+      'CLIENT-SIDE construction of `page_<appBlockId>` for the dev harness ' +
+      '(mounted by `/apps/dev/[blockId]`). For an ' +
       'EPHEMERAL app `appBlockId` IS `ephemeral-<slug>`, so this is where ' +
       '`page_ephemeral-<slug>` is actually built — COVERED via ' +
       'listActiveDevTunnelBlockIds (an ephemeral app has no AppBlock row, so the tunnel ' +
@@ -514,7 +515,23 @@ describe('the blockInstanceId MINT-SITE ledger', () => {
       'SUBJECT-SCOPED because the slug is not unique across users.',
     'src/pages/apps/run/[slug]/[[...path]].tsx':
       'CLIENT-SIDE construction of `page_<appBlockId>` for the run surface. Same two ' +
-      'shapes and the same coverage as the dev harness above.',
+      'shapes and the same coverage as the dev harness above. ' +
+      '⚠️ THIS ONE FILE NOW SERVES TWO SURFACES — the dedicated ' +
+      '`/apps/private-run/<slug>` route was removed and the PRIVATE RUN of a ' +
+      'delisted/suspended app (served to its owner, an accepted collaborator, or a ' +
+      'moderator) is a FALLBACK inside this resolver, behind the approved-only ' +
+      '`resolvePageBlockBySlug` returning null. On that private branch the id is ONE ' +
+      'shape only and always a real `apb_…`, because it resolves exclusively through ' +
+      '`resolvePrivateRunPageBlock`, which reads the AppBlock table — so the ' +
+      '`ephemeral-<slug>` variant the public branch and the dev harness can produce is ' +
+      'unreachable there. COVERED on both branches, and reusing this namespace is the ' +
+      'REASON it was chosen rather than a new one: `revokeBlockInstancesForPublisher` ' +
+      'synthesises `page_<appBlockId>` from the banned publisher’s canonically-owned ' +
+      'blocks, so a private-run token inherits publisher-ban revocation with no new ' +
+      'code. ⚠️ That coverage is TIME-BOXED — the markers expire after ' +
+      'MAX_BLOCK_TOKEN_LIFETIME_SECONDS (14400s) — which is precisely why ' +
+      'resolvePrivateRunAccess ALSO refuses on a banned owner at MINT time for the owner ' +
+      'and editor audiences; moderators keep access by design.',
     'src/pages/api/v1/blocks/dev-token.ts':
       'The dev mint — and, unlike `block-tokens/index.ts`, it really does CONSTRUCT. ' +
       'Builds `page_pubreq_<pubreq_ULID>` for a caller-owned PENDING ' +
@@ -525,6 +542,12 @@ describe('the blockInstanceId MINT-SITE ledger', () => {
       'The MOD review preview: `page_<pubreq_ULID>`, SINGLE pubreq_, so dev-token’s ' +
       'spelling never matches it. COVERED — the writer emits both spellings from the same ' +
       'pending rows.',
+    'src/server/services/blocks/review-boot-check.service.ts':
+      'The review BOOT CHECK: `page_<pubreq_ULID>`, the SAME single-pubreq_ shape as the mod ' +
+      'review preview above, sent to the boot-check service as the BLOCK_INIT instance id of ' +
+      'the pending build it loads. No token or grant is minted for it (the check carries no ' +
+      'block token), so there is nothing to revoke; the shape is COVERED regardless, as the ' +
+      'review preview’s is.',
     'src/server/middleware/block-scope.middleware.ts':
       'Claims synthesised for a hub (OAuth) token on the block routes: `page_<appBlockId>` ' +
       'for an APPROVED AppBlock row, and for the author’s OWN dev tunnel `page_<apb_…>` ' +
@@ -534,6 +557,16 @@ describe('the blockInstanceId MINT-SITE ledger', () => {
     'src/server/services/block-registry.service.ts':
       'The SQL synthesis in listForModel: `bus_pub_ || bus.id`, `bus_view_ || bus.id`, ' +
       '`pdb_ || pdb.app_block_id`. COVERED by the subscription and app-block legs.',
+    'src/server/services/blocks/delegate-mint-handler.ts':
+      'The delegate agent mint: `page_<appBlockId>` for the one approved app the delegate ' +
+      'client is bound to, the same shape as the run surface, so COVERED the same way: ' +
+      '`revokeBlockInstancesForPublisher` synthesises it from the banned publisher’s blocks.',
+    'src/server/services/blocks/runner-mint-handler.ts':
+      'The recipe-runner mint: `rbi_<runner clientId>`, a shape the parser does not ' +
+      'recognise, so NOT COVERED by the ban markers. The token lives 180s and every token ' +
+      'carrying `mintOrigin: runner` is refused everywhere but submit, which itself refuses ' +
+      'it until the attempt ledger lands; that change has to settle how a publisher ban ' +
+      'reaches a runner run before submit admits one.',
   };
 
   // 🔴 CONSTRUCTION ONLY. The earlier form also matched `PAGE_INSTANCE_PREFIX}`, which
@@ -553,7 +586,7 @@ describe('the blockInstanceId MINT-SITE ledger', () => {
       } else if (
         // 🔴 `.tsx` TOO. This read `.endsWith('.ts')`, and the two REAL constructors of
         // `page_<appBlockId>` — which for an ephemeral app IS `page_ephemeral-<slug>` —
-        // are `src/pages/apps/dev/[blockId].tsx` and
+        // are `src/components/AppBlocks/DevTunnelBlockHost.tsx` and
         // `src/pages/apps/run/[slug]/[[...path]].tsx`. So the shape this PR went to the
         // trouble of covering was minted in a file the ledger's own population excluded:
         // a probe constructing a brand-new shape passed as a `.tsx` while the

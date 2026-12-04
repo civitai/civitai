@@ -14,16 +14,22 @@ import {
   Container,
   Title,
 } from '@mantine/core';
-import { closeModal, openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { CsamReportType } from '~/shared/utils/prisma/enums';
 import { IconExternalLink, IconPhoto } from '@tabler/icons-react';
 import { uniqBy } from 'lodash-es';
 
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import * as z from 'zod';
 import { useCsamImageSelectStore } from '~/components/Csam/useCsamImageSelect.store';
+import { CsamContextTextSelect, noContextSources } from '~/components/Csam/CsamContextTextSelect';
+import { settleShown } from '~/components/Csam/csam-shown';
 import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
-import { Form, InputCheckboxGroup, InputRadioGroup, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckboxGroup } from '~/libs/form/inputs/InputCheckboxGroup';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { withController } from '~/libs/form/hoc/withController';
 import type { CsamReportFormInput } from '~/server/schema/csam.schema';
 import {
@@ -32,6 +38,8 @@ import {
   csamReportDetails,
 } from '~/server/schema/csam.schema';
 import { getModelUrl } from '~/utils/string-helpers';
+import type { RouterOutput } from '~/types/router';
+import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
 
@@ -43,12 +51,15 @@ export function CsamDetailsForm({
   userId,
   type,
   defaultValues,
+  supplementalOf,
 }: {
   onPrevious?: () => void;
   onSuccess?: () => void;
   userId: number;
   type: CsamReportType;
   defaultValues?: CsamReportFormInput;
+  /** The sent report this one supplements. */
+  supplementalOf?: number;
 }) {
   const form = useForm({
     schema,
@@ -56,29 +67,46 @@ export function CsamDetailsForm({
     defaultValues,
   });
 
+  const imageIds = useCsamImageSelectStore.getState().getSelected(userId);
+  const [contextSources, setContextSources] = useState(noContextSources);
+  const supplemental = trpc.csam.getSupplementalPreview.useQuery(
+    { userId, imageIds, supplementalOf: supplementalOf ?? 0 },
+    { enabled: !!supplementalOf, retry: false, refetchOnMount: 'always' }
+  );
+
   const { mutate: createReport, isPending: isLoading } = trpc.csam.createReport.useMutation({
     onSuccess: () => {
-      closeModal('csam-confirm');
+      dialogStore.closeById('csam-confirm');
       onSuccess?.();
+    },
+    onError: (error) => {
+      dialogStore.closeById('csam-confirm');
+      showErrorNotification({ error, title: 'Filing the report failed', autoClose: false });
+      // Views recorded at submit can change what a supplemental report may attach.
+      if (supplementalOf) supplemental.refetch();
     },
   });
 
-  const imageIds = useCsamImageSelectStore.getState().getSelected(userId);
-
   const handleSubmit = (data: z.infer<typeof schema>) => {
-    openConfirmModal({
-      modalId: 'csam-confirm',
-      centered: true,
+    openConfirm({
+      id: 'csam-confirm',
       title: 'Confirm CSAM report',
-      children: 'Are you sure you want to report this content as CSAM?',
+      message: 'Are you sure you want to report this content as CSAM?',
       labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
       confirmProps: { loading: isLoading },
-      onConfirm: () => {
+      onConfirm: async () => {
+        // The records of what was opened and selected land before the report they describe.
+        await settleShown();
         createReport({
           type,
           imageIds: type === 'Image' ? useCsamImageSelectStore.getState().getSelected(userId) : [],
           userId,
           details: data,
+          supplementalOf,
+          ...(type === 'Image' &&
+            (contextSources.postIds.length > 0 || contextSources.commentIds.length > 0) && {
+              contextSources,
+            }),
         });
       },
     });
@@ -93,6 +121,15 @@ export function CsamDetailsForm({
         <Card>
           <Form id="csamForm" form={form} onSubmit={handleSubmit}>
             <Stack gap="xl">
+              {supplementalOf && (
+                <SupplementalPreview
+                  data={supplemental.data}
+                  isLoading={supplemental.isLoading}
+                  error={supplemental.error}
+                  onRetry={() => supplemental.refetch()}
+                  isRefetching={supplemental.isFetching}
+                />
+              )}
               <InputRadioGroup name="minorDepiction" label="Minor depiction">
                 <Radio value="real" label="Real" />
                 <Radio value="non-real" label="Non-real" />
@@ -130,13 +167,25 @@ export function CsamDetailsForm({
                   <InputModelVersionSelect name="modelVersionIds" imageIds={imageIds} />
                 </Input.Wrapper>
               )}
+              {type === 'Image' && (
+                <CsamContextTextSelect
+                  userId={userId}
+                  imageIds={imageIds}
+                  value={contextSources}
+                  onChange={setContextSources}
+                />
+              )}
               <Group justify="flex-end">
                 {onPrevious && (
                   <Button variant="default" onClick={onPrevious} disabled={isLoading}>
                     Previous
                   </Button>
                 )}
-                <Button type="submit" loading={isLoading}>
+                <Button
+                  type="submit"
+                  loading={isLoading}
+                  disabled={!!supplementalOf && !supplemental.data}
+                >
                   Submit
                 </Button>
               </Group>
@@ -223,3 +272,48 @@ function ModelVersionSelectList({
 }
 
 const InputModelVersionSelect = withController(ModelVersionSelectList);
+
+function SupplementalPreview({
+  data,
+  isLoading,
+  error,
+  onRetry,
+  isRefetching,
+}: {
+  data?: RouterOutput['csam']['getSupplementalPreview'];
+  isLoading: boolean;
+  error?: { message: string } | null;
+  onRetry: () => void;
+  isRefetching: boolean;
+}) {
+  if (isLoading)
+    return (
+      <Center>
+        <Loader size="sm" />
+      </Center>
+    );
+  if (!data)
+    return (
+      <Alert color="red" title="This supplemental report cannot be filed">
+        <Stack gap="xs" align="flex-start">
+          <Text size="sm">{error?.message}</Text>
+          <Button size="xs" variant="default" onClick={onRetry} loading={isRefetching}>
+            Check again
+          </Button>
+        </Stack>
+      </Alert>
+    );
+  const { priorReportNumbers, text } = data;
+  return (
+    <Alert color="blue" title="Supplemental report">
+      <Stack gap="xs">
+        <Text size="sm">
+          Refers to CyberTip {priorReportNumbers.map((n) => `#${n}`).join(', ')}. NCMEC receives:
+        </Text>
+        <Text size="sm" fs="italic">
+          {text}
+        </Text>
+      </Stack>
+    </Alert>
+  );
+}

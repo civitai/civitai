@@ -11,6 +11,7 @@
  */
 
 import { ModelType, type MediaType } from '@civitai/db-schema/enums';
+import { NsfwLevel } from './browsing-levels';
 import { lazy } from './lazy';
 import { isDefined } from './type-guards';
 
@@ -51,6 +52,26 @@ export type EcosystemSupport = {
   disabled?: boolean; // Defaults to false (enabled)
 };
 
+/** A default with its bounds. */
+export type Range = { min: number; max: number; default: number };
+
+/** The settings a turbo LoRA applies when it is on. */
+export type TurboSettings = { steps: Range; cfgScale: Range };
+
+/** Each preset's numbers are what the site's LoRA pages state for that ecosystem; confirm there before adding one. */
+export const TURBO_PRESETS = {
+  /** The MOSS Image DMD LoRAs, designed to run without CFG. */
+  mossDmd: {
+    steps: { min: 4, max: 8, default: 8 },
+    cfgScale: { min: 1, max: 1, default: 1 },
+  },
+  /** The Anima turbo / DMD2 LoRAs: CFG stays at 1 unless the step count goes up. */
+  animaDmd2: {
+    steps: { min: 8, max: 16, default: 12 },
+    cfgScale: { min: 1, max: 1.4, default: 1 },
+  },
+} as const satisfies Record<string, TurboSettings>;
+
 export type EcosystemSettings = {
   ecosystemId: number;
   defaults?: {
@@ -59,6 +80,11 @@ export type EcosystemSettings = {
     modelLocked?: boolean;
     /** Orchestrator engine identifier. Used for backwards compatibility with getBaseModelEngine(). */
     engine?: string;
+    /** Present only on an ecosystem whose LoRAs may be turbo variants; absent, the editor offers none. */
+    turbo?: {
+      /** Prefills a LoRA version's turbo settings; the generator uses it for a turbo LoRA whose own `recommendedSettings` are not loaded. */
+      settings: TurboSettings;
+    };
   };
 };
 
@@ -92,9 +118,10 @@ export type LicenseRecord = {
   // UI, and holds the exact string it demands. Distinct from `poweredBy`, which
   // several licences use for a liability disclaimer rather than an attribution.
   attribution?: string;
-  disableMature?: boolean;
   // License forbids commercial use (drives commercial-use override + monetization block).
   nonCommercial?: boolean;
+  // License requires derivatives to carry the same license.
+  requiresSameLicense?: boolean;
 };
 
 export type BaseModelFamilyRecord = {
@@ -113,11 +140,25 @@ export type BaseModelRecord = {
   disabled?: boolean; // Disables ALL support types (generation, training, auction, etc.)
   licenseId?: number;
   experimental?: boolean; // If true, show experimental warning in generation UI
+  // Where mature content is restricted, as the terms governing our use of this base model
+  // require. The only definition; see isMatureRestricted.
+  matureRestricted?: readonly MatureRestrictedSurface[];
 };
+
+/**
+ * - `generation`: our generator caps output below the mature levels.
+ * - `models`: models that carry mature content can't be published on the base model.
+ * - `images`: posted images at a mature level that use it are flagged and hidden.
+ */
+export type MatureRestrictedSurface = 'generation' | 'models' | 'images';
 
 // =============================================================================
 // Ecosystem Constants
 // =============================================================================
+
+/** The upscaler used when none is picked: CivitaiOfficial's copy of Remacri, so it carries no creator fee. */
+export const DEFAULT_UPSCALER = { modelId: 3022421, versionId: 3432055 } as const;
+export const DEFAULT_UPSCALER_AIR = `urn:air:other:upscaler:civitai:${DEFAULT_UPSCALER.modelId}@${DEFAULT_UPSCALER.versionId}`;
 
 export const ECO = {
   // Root ecosystems - Image models
@@ -185,6 +226,7 @@ export const ECO = {
   LTXV25: 81,
   Sora2: 43,
   Veo3: 44,
+  GeminiOmni: 98,
   SVD: 45,
   Vidu: 47,
   MiniMaxH3: 48,
@@ -195,16 +237,27 @@ export const ECO = {
   Anima: 59,
   Grok: 61,
   HappyHorse: 52,
-  // FLUX-3 ships as separate weight releases per modality (Video now, Image and
+  // FLUX-3 ships as separate weight releases per modality (Video, Image, and
   // the open-weight Dev backbone later) off a shared multimodal architecture.
   // Shared architecture is not shared weights, so each gets its own ecosystem —
   // a LoRA is trained against weights. Same reasoning as the Flux2Klein variants.
+  // `Flux3` is the Image release, not the family root; the Dev backbone needs its own key.
   Flux3Video: 79,
+  Flux3: 92,
+  Flux3Klein: 94,
+  Flux3Klein_base: 95,
+  MossImage: 96,
+  // MiniMax's image model. Its own ecosystem, not a MiniMaxH3 version: separate weights, and
+  // H3 video LoRAs do not apply to it.
+  MiniMaxH3Image: 97,
+  Fibo2: 99,
 
   // Root ecosystems - Audio models
   AceAudio: 68,
   MiniMaxMusic3: 85,
   YuE2: 87,
+  Sonilo: 91,
+  SeedAudio: 103,
 
   // Root ecosystems - 3D Model providers
   // PolyGen has been displaced twice on main merges:
@@ -225,6 +278,7 @@ export const ECO = {
 
   // Krea AI
   Krea2: 70,
+  Krea3: 93,
 
   // Microsoft
   MAI: 71,
@@ -333,11 +387,32 @@ export const ecosystems: EcosystemRecord[] = [
     parentEcosystemId: ECO.Flux2,
   },
   {
+    id: ECO.Flux3,
+    key: 'Flux3',
+    displayName: 'Flux.3',
+    familyId: 1,
+    sortOrder: 8,
+  },
+  {
+    id: ECO.Flux3Klein,
+    key: 'Flux3Klein',
+    displayName: 'Flux.3 Klein',
+    familyId: 1,
+    sortOrder: 9,
+  },
+  {
+    id: ECO.Flux3Klein_base,
+    key: 'Flux3Klein_base',
+    displayName: 'Flux.3 Klein Base',
+    familyId: 1,
+    sortOrder: 10,
+  },
+  {
     id: ECO.Flux3Video,
     key: 'Flux3Video',
     displayName: 'Flux 3 Video',
     familyId: 1,
-    sortOrder: 8,
+    sortOrder: 11,
   },
 
   // Stable Diffusion Family (familyId: 2)
@@ -563,6 +638,13 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 7,
     sortOrder: 72,
   },
+  {
+    id: ECO.GeminiOmni,
+    key: 'GeminiOmni',
+    displayName: 'Gemini Omni',
+    familyId: 7,
+    sortOrder: 73,
+  },
 
   // OpenAI Family (familyId: 8)
   {
@@ -673,6 +755,13 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 20,
     sortOrder: 150,
   },
+  {
+    id: ECO.Krea3,
+    key: 'Krea3',
+    displayName: 'Krea 3',
+    familyId: 20,
+    sortOrder: 151,
+  },
 
   // Microsoft Family (familyId: 21)
   {
@@ -694,7 +783,7 @@ export const ecosystems: EcosystemRecord[] = [
   {
     id: ECO.Ideogram,
     key: 'Ideogram',
-    displayName: 'Ideogram 4.0',
+    displayName: 'Ideogram',
     familyId: 22,
     sortOrder: 170,
   },
@@ -806,6 +895,13 @@ export const ecosystems: EcosystemRecord[] = [
     // txt2vid + img2vid (no vid2vid support currently)
   },
   {
+    id: ECO.MiniMaxH3Image,
+    key: 'MiniMaxH3Image',
+    displayName: 'MiniMax H3 Image',
+    familyId: 26,
+    sortOrder: 165,
+  },
+  {
     id: ECO.Kling,
     key: 'Kling',
     displayName: 'Kling',
@@ -873,6 +969,24 @@ export const ecosystems: EcosystemRecord[] = [
     sortOrder: 271,
   },
 
+  // OpenMOSS
+  {
+    id: ECO.MossImage,
+    key: 'MossImage',
+    displayName: 'MOSS Image',
+    familyId: 29,
+    sortOrder: 272,
+  },
+
+  // Bria AI
+  {
+    id: ECO.Fibo2,
+    key: 'Fibo2',
+    displayName: 'Fibo 2.0',
+    familyId: 30,
+    sortOrder: 273,
+  },
+
   // Audio ecosystems
   {
     id: ECO.AceAudio,
@@ -894,6 +1008,20 @@ export const ecosystems: EcosystemRecord[] = [
     key: 'YuE2',
     displayName: 'YuE2',
     sortOrder: 307,
+  },
+  {
+    id: ECO.Sonilo,
+    key: 'Sonilo',
+    displayName: 'Sonilo',
+    familyId: 28,
+    sortOrder: 308,
+  },
+  {
+    id: ECO.SeedAudio,
+    key: 'SeedAudio',
+    displayName: 'Seed Audio',
+    familyId: 12,
+    sortOrder: 309,
   },
 
   // 3D Model ecosystems
@@ -942,7 +1070,6 @@ export const ecosystemByKey = new Map(ecosystems.map((e) => [e.key, e]));
 export const MODEL3D_ECOSYSTEM_IDS = new Set<number>([
   ECO.PolyGen,
   ECO.Tripo,
-  ECO.Hunyuan3D,
   ECO.Pixal3D,
   ECO.Trellis2,
 ]);
@@ -955,27 +1082,17 @@ export const MODEL3D_ECOSYSTEM_KEYS = new Set<string>(
 /**
  * Ecosystem keys whose generation routes to Civitai-hosted GPUs/workers rather
  * than an external provider. Single source of truth for the self-hosted
- * generation toggle. Derived from the orchestrator ecosystem handlers
- * (`src/server/services/orchestrator/ecosystems/`) — grouped by the
- * `@civitai/client` input type each ecosystem produces:
- *
- *  - TextToImageInput    → SD1/2/XL, Pony, Illustrious, NoobAI, Flux1, FluxKrea,
- *                          Chroma, HiDream, PonyV7
- *  - ComfyImageGenInput  → Anima, Ernie, Lens, HiDream-O1
- *  - SdCppImageGenInput  → ZImageTurbo, ZImageBase, Qwen
- *  - Flux2KleinImageGen  → Flux2Klein_9B(_base), Flux2Klein_4B(_base)
- *  - ComfyLtx*VideoGen   → LTXV2, LTXV23, LTXV25
- *  - AceStepAudioInput   → Ace
+ * generation toggle; derived from the handlers in
+ * `src/server/services/orchestrator/form-graph/*.handler.ts`, which are authoritative for which
+ * input type each ecosystem produces.
  *
  * NOTE: lookalikes that are EXTERNAL and must NOT be listed — `Flux2` (≠ Klein),
  * `Qwen2` (≠ Qwen, FAL), `Qwen3` (≠ Qwen, Alibaba DashScope), and all `Wan*`
- * (currently FAL). Keep this in sync when an
- * ecosystem's routing changes.
+ * (currently FAL). Keep this in sync when an ecosystem's routing changes.
  */
 export const SELF_HOSTED_ECOSYSTEM_KEYS = [
-  // TextToImageInput
+  // Comfy*/Sd*CreateImageGenInput — one pair or input per family
   'SD1',
-  'SD2',
   'SDXL',
   'Pony',
   'Illustrious',
@@ -991,10 +1108,17 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   'Lens',
   'HiDream-O1',
   'Ming',
-  // SdCppImageGenInput
   'ZImageTurbo',
   'ZImageBase',
   'Qwen',
+  'Flux3Klein',
+  'Flux3Klein_base',
+  // ComfyMossImage{Sft,Base}CreateImageInput
+  'MossImage',
+  // ComfyMiniMaxH3{Create,Edit}ImageInput
+  'MiniMaxH3Image',
+  // ComfyFibo2DevCreateImageInput, ComfyFibo2EditTurboEditImageInput
+  'Fibo2',
   // Flux2KleinImageGenInput
   'Flux2Klein_9B',
   'Flux2Klein_9B_base',
@@ -1009,8 +1133,6 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   // MiniMaxMusic3Input
   'MiniMaxMusic3',
   'YuE2',
-  // Hunyuan3dComfyPolyGenInput (3D; Meshy/Tripo are FAL and stay external)
-  'Hunyuan3D',
   // Trellis2ImageTo3dComfyPolyGenInput (3D; Pixal3D + Trellis.2 are modelVersions of trellis2)
   'Pixal3D',
   'Trellis2',
@@ -1037,6 +1159,20 @@ const fullAddonTypes = [
   ModelType.LoCon,
   ModelType.VAE,
   ModelType.TextualInversion,
+];
+
+/**
+ * Everything `fullAddonTypes` has except TextualInversion, for an ecosystem whose
+ * generation endpoint carries `loras` but no `embeddings` field. Listing TI here
+ * makes it SELECTABLE and then silently undeliverable: the handler has nowhere to
+ * put it, so the image comes out without it while the metadata still credits it.
+ */
+const addonTypesWithoutEmbeddings = [
+  ModelType.Checkpoint,
+  ModelType.LORA,
+  ModelType.DoRA,
+  ModelType.LoCon,
+  ModelType.VAE,
 ];
 
 const checkpointAndLora = [ModelType.Checkpoint, ModelType.LORA];
@@ -1088,7 +1224,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.Flux2Klein_4B_base, supportType: 'generation', modelTypes: checkpointAndLora },
 
   // Chroma - full addon support
-  { ecosystemId: ECO.Chroma, supportType: 'generation', modelTypes: fullAddonTypes },
+  { ecosystemId: ECO.Chroma, supportType: 'generation', modelTypes: addonTypesWithoutEmbeddings },
   { ecosystemId: ECO.Chroma, supportType: 'training', modelTypes: loraOnly },
 
   // Qwen - checkpoint and LORA
@@ -1100,6 +1236,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Qwen 2.1 - hosted checkpoint and release-specific LoRAs
   { ecosystemId: ECO.Qwen21, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.Qwen21, supportType: 'training', modelTypes: loraOnly },
 
   // Qwen 3 - checkpoint only
   { ecosystemId: ECO.Qwen3, supportType: 'generation', modelTypes: [ModelType.Checkpoint] },
@@ -1151,11 +1288,11 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // OpenAI - checkpoint only
   { ecosystemId: ECO.OpenAI, supportType: 'generation', modelTypes: checkpointOnly },
 
-  // Imagen4 - checkpoint only
-  { ecosystemId: ECO.Imagen4, supportType: 'generation', modelTypes: checkpointOnly },
-
   // Veo3 - checkpoint only
   { ecosystemId: ECO.Veo3, supportType: 'generation', modelTypes: checkpointOnly },
+
+  // GeminiOmni - checkpoint only
+  { ecosystemId: ECO.GeminiOmni, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Grok - checkpoint only
   { ecosystemId: ECO.Grok, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1175,11 +1312,10 @@ export const ecosystemSupport: EcosystemSupport[] = [
   },
   { ecosystemId: ECO.Krea2, supportType: 'training', modelTypes: loraOnly },
 
-  // MAI - checkpoint only (Microsoft MAI-Image-2.5, locked, no LoRA support)
-  { ecosystemId: ECO.MAI, supportType: 'generation', modelTypes: checkpointOnly },
+  { ecosystemId: ECO.Krea3, supportType: 'generation', modelTypes: checkpointOnly },
 
-  // Reve - checkpoint only (Reve 2.1, locked, FAL engine, no LoRA support)
-  { ecosystemId: ECO.Reve, supportType: 'generation', modelTypes: checkpointOnly },
+  // MAI - checkpoint only (Microsoft MAI Image, locked, no LoRA support)
+  { ecosystemId: ECO.MAI, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Muse Image - checkpoint only (Meta Muse Image, locked, FAL engine, no LoRA support)
   { ecosystemId: ECO.MuseImage, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1190,12 +1326,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // Lens - checkpoint and LORA (Civitai-internal, normal + turbo variants)
   { ecosystemId: ECO.Lens, supportType: 'generation', modelTypes: checkpointAndLora },
 
-  // Sora2 - checkpoint only
-  { ecosystemId: ECO.Sora2, supportType: 'generation', modelTypes: checkpointOnly },
-
-  // Mochi - checkpoint only
-  // { ecosystemId: ECO.Mochi, supportType: 'generation', modelTypes: checkpointOnly },
-
   // Vidu - checkpoint only
   { ecosystemId: ECO.Vidu, supportType: 'generation', modelTypes: checkpointOnly },
 
@@ -1203,6 +1333,12 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // build takes no resources); LORA training is AI Toolkit only
   { ecosystemId: ECO.MiniMaxH3, supportType: 'generation', modelTypes: checkpointAndLora },
   { ecosystemId: ECO.MiniMaxH3, supportType: 'training', modelTypes: loraOnly },
+  // MiniMax H3 Image - LoRAs and creator checkpoints for generation; LORA training (AI Toolkit only)
+  { ecosystemId: ECO.MiniMaxH3Image, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.MiniMaxH3Image, supportType: 'training', modelTypes: loraOnly },
+  // Fibo 2.0 - fine-tunes and LoRAs of `dev` apply to create only; edit runs the official weights.
+  { ecosystemId: ECO.Fibo2, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.Fibo2, supportType: 'training', modelTypes: loraOnly },
 
   // Kling - checkpoint only
   { ecosystemId: ECO.Kling, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1213,6 +1349,17 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // HappyHorse - checkpoint only
   { ecosystemId: ECO.HappyHorse, supportType: 'generation', modelTypes: checkpointOnly },
 
+  // Flux.3 - checkpoint only (FLUX 3 Image, BFL via FAL, closed weights)
+  { ecosystemId: ECO.Flux3, supportType: 'generation', modelTypes: checkpointOnly },
+  // Flux.3 Klein - open weights, checkpoint and LoRA
+  { ecosystemId: ECO.Flux3Klein, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.Flux3Klein_base, supportType: 'generation', modelTypes: checkpointAndLora },
+  // MOSS Image - open weights, checkpoint and LoRA
+  {
+    ecosystemId: ECO.MossImage,
+    supportType: 'generation',
+    modelTypes: [...checkpointAndLora, ModelType.LoCon],
+  },
   // Flux 3 Video - checkpoint only (BFL via FAL, closed weights)
   { ecosystemId: ECO.Flux3Video, supportType: 'generation', modelTypes: checkpointOnly },
 
@@ -1255,6 +1402,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Ming - checkpoint and LORA; the Layer checkpoint has no backend route yet
   { ecosystemId: ECO.Ming, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.Ming, supportType: 'training', modelTypes: loraOnly },
 
   // Boogu - checkpoint and LORA (training upcoming per orchestrator)
   { ecosystemId: ECO.Boogu, supportType: 'generation', modelTypes: checkpointAndLora },
@@ -1279,17 +1427,20 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // resources the form cannot send.
   { ecosystemId: ECO.MiniMaxMusic3, supportType: 'generation', modelTypes: checkpointOnly },
   { ecosystemId: ECO.YuE2, supportType: 'generation', modelTypes: checkpointOnly },
+  { ecosystemId: ECO.YuE2, supportType: 'training', modelTypes: loraOnly },
+  { ecosystemId: ECO.Sonilo, supportType: 'generation', modelTypes: checkpointOnly },
+  // Seed Audio - remote (BytePlus API). No Civitai checkpoint, like the 3D providers.
+  { ecosystemId: ECO.SeedAudio, supportType: 'generation', modelTypes: [] },
 
   // PolyGen - remote 3D generator (Meshy via Fal). No Civitai checkpoint/LoRA;
   // entry exists so the unified generator picker can route 3D-Models workflows
   // and the dev-time `getEcosystemSupport` audit in workflows.ts stays clean.
   { ecosystemId: ECO.PolyGen, supportType: 'generation', modelTypes: [] },
 
-  // Tripo / Hunyuan3D - remote 3D generators (Fal / Comfy). Like PolyGen, no
-  // Civitai checkpoint/LoRA; entries exist so the unified generator picker can
-  // route the img2model3d workflow to these ecosystems.
+  // Tripo / Pixal3D / Trellis.2 - remote 3D generators (Fal / Comfy). Like
+  // PolyGen, no Civitai checkpoint/LoRA; entries exist so the unified generator
+  // picker can route the img2model3d workflow to these ecosystems.
   { ecosystemId: ECO.Tripo, supportType: 'generation', modelTypes: [] },
-  { ecosystemId: ECO.Hunyuan3D, supportType: 'generation', modelTypes: [] },
   { ecosystemId: ECO.Pixal3D, supportType: 'generation', modelTypes: [] },
   { ecosystemId: ECO.Trellis2, supportType: 'generation', modelTypes: [] },
 
@@ -1390,6 +1541,7 @@ export const ecosystemSettings: EcosystemSettings[] = [
     ecosystemId: ECO.Anima,
     defaults: {
       model: { id: 2945208 },
+      turbo: { settings: TURBO_PRESETS.animaDmd2 },
     },
   },
   {
@@ -1399,9 +1551,16 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.Krea3,
+    defaults: {
+      model: { id: 3405360 },
+      modelLocked: true,
+    },
+  },
+  {
     ecosystemId: ECO.Ideogram,
     defaults: {
-      model: { id: 3246186 },
+      model: { id: 3480351 },
       modelLocked: true,
     },
   },
@@ -1464,7 +1623,8 @@ export const ecosystemSettings: EcosystemSettings[] = [
   {
     ecosystemId: ECO.HyV1,
     defaults: {
-      model: { id: 1314512 },
+      // bf16, the build the orchestrator's Hunyuan engine has always run. The handler names it.
+      model: { id: 1313562 },
       modelLocked: true,
       engine: 'hunyuan',
     },
@@ -1572,13 +1732,6 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
-    ecosystemId: ECO.Mochi,
-    defaults: {
-      model: { id: 1034189 },
-      modelLocked: true,
-    },
-  },
-  {
     ecosystemId: ECO.LTXV,
     defaults: {
       model: { id: 1499827 },
@@ -1619,23 +1772,24 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.GeminiOmni,
+    defaults: {
+      model: { id: 3465115 },
+      modelLocked: true,
+      engine: 'gemini-omni',
+    },
+  },
+  {
     ecosystemId: ECO.NanoBanana,
     defaults: {
-      model: { id: 2154472 },
+      model: { id: 2436219 },
       modelLocked: true,
     },
   },
   {
     ecosystemId: ECO.OpenAI,
     defaults: {
-      model: { id: 1733399 },
-      modelLocked: true,
-    },
-  },
-  {
-    ecosystemId: ECO.Imagen4,
-    defaults: {
-      model: { id: 1889632 },
+      model: { id: 3311434 },
       modelLocked: true,
     },
   },
@@ -1672,13 +1826,6 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
-    ecosystemId: ECO.Sora2,
-    defaults: {
-      model: { id: 2320065 },
-      modelLocked: true,
-    },
-  },
-  {
     ecosystemId: ECO.Vidu,
     defaults: {
       model: { id: 2623839 },
@@ -1692,7 +1839,20 @@ export const ecosystemSettings: EcosystemSettings[] = [
       // The comfy variant, not the hosted API one: it is the version the model
       // page publishes, and the only one that takes LoRAs.
       model: { id: 3216500 },
-      modelLocked: true,
+    },
+  },
+  {
+    ecosystemId: ECO.MiniMaxH3Image,
+    defaults: {
+      model: { id: 3463368 },
+    },
+  },
+  {
+    ecosystemId: ECO.Fibo2,
+    defaults: {
+      model: { id: 3469179 },
+      // No published settings for Fibo's turbo LoRA; borrows the MOSS few-step, CFG-free band.
+      turbo: { settings: TURBO_PRESETS.mossDmd },
     },
   },
   {
@@ -1709,6 +1869,34 @@ export const ecosystemSettings: EcosystemSettings[] = [
       model: { id: 2864671 },
       modelLocked: true,
       engine: 'seedance',
+    },
+  },
+  {
+    ecosystemId: ECO.Flux3,
+    defaults: {
+      model: { id: 3376170 },
+      modelLocked: true,
+    },
+  },
+  {
+    ecosystemId: ECO.Flux3Klein,
+    defaults: {
+      model: { id: 3407486 },
+      modelLocked: true,
+    },
+  },
+  {
+    ecosystemId: ECO.Flux3Klein_base,
+    defaults: {
+      model: { id: 3407485 },
+      modelLocked: true,
+    },
+  },
+  {
+    ecosystemId: ECO.MossImage,
+    defaults: {
+      model: { id: 3409867 },
+      turbo: { settings: TURBO_PRESETS.mossDmd },
     },
   },
   {
@@ -1745,7 +1933,7 @@ export const ecosystemSettings: EcosystemSettings[] = [
   {
     ecosystemId: ECO.Other,
     defaults: {
-      model: { id: 164821 },
+      model: { id: DEFAULT_UPSCALER.versionId },
     },
   },
   {
@@ -1763,6 +1951,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.Sonilo,
+    defaults: {
+      model: { id: 3370181 },
+      modelLocked: true,
+    },
+  },
+  {
     ecosystemId: ECO.AceAudio,
     defaults: {
       model: { id: 2864949 },
@@ -1773,13 +1968,6 @@ export const ecosystemSettings: EcosystemSettings[] = [
     ecosystemId: ECO.Lens,
     defaults: {
       model: { id: 2982236 },
-      modelLocked: true,
-    },
-  },
-  {
-    ecosystemId: ECO.Reve,
-    defaults: {
-      model: { id: 3133202 },
       modelLocked: true,
     },
   },
@@ -2151,6 +2339,14 @@ export const crossEcosystemRules: CrossEcosystemRule[] = [
     modelTypes: loraOnly,
     support: 'partial',
   },
+  // Flux3 Klein has partial support for Flux3 Klein-base
+  {
+    sourceEcosystemId: ECO.Flux3Klein_base,
+    targetEcosystemId: ECO.Flux3Klein,
+    supportType: 'generation',
+    modelTypes: loraOnly,
+    support: 'partial',
+  },
 
   // ==========================================================================
   // AuraFlow ↔ PonyV7 (parent ↔ child)
@@ -2296,6 +2492,20 @@ export const BM = {
   YuE2: 106,
   Ming: 108,
   MingLayer: 109,
+  Sonilo: 110,
+  SeedAudio: 123,
+  Ideogram45: 111,
+  Flux3: 112,
+  Krea2Turbo: 113,
+  Krea3: 114,
+  Flux3Klein: 115,
+  Flux3Klein_base: 116,
+  MossImage: 117,
+  MiniMaxH3Image: 118,
+  GeminiOmni: 119,
+  Fibo2: 120,
+  Fibo2Turbo: 121,
+  Ideogram46: 122,
 } as const;
 
 // Guard against duplicate ids — `baseModelById` is keyed by id, so collisions
@@ -2317,6 +2527,12 @@ export const supportOverrides: SupportOverride[] = [
   // SD3 group - no training (redundant since all SD3 models are disabled, but kept for documentation)
   // { ecosystemId: ECO.SD3, supportType: 'training', enabled: false },
   // { ecosystemId: ECO.SD35M, supportType: 'training', enabled: false },
+  // Not licensed for on-site generation. Ideogram 4.5 and 4.6 share the ecosystem but are
+  // licensed separately, so this is per base model, never per ecosystem.
+  { baseModelId: BM.Ideogram, supportType: 'generation', disabled: true },
+  // API models with no LoRA input; the ecosystem's LoRA support is Ideogram 4.0's.
+  { baseModelId: BM.Ideogram45, supportType: 'generation', modelTypes: ['Checkpoint'] },
+  { baseModelId: BM.Ideogram46, supportType: 'generation', modelTypes: ['Checkpoint'] },
 ];
 
 // =============================================================================
@@ -2333,6 +2549,8 @@ export const licenses: LicenseRecord[] = [
     id: 2,
     name: 'SDXL 0.9 research license',
     url: 'https://github.com/Stability-AI/generative-models/blob/main/model_licenses/LICENSE-SDXL0.9',
+    notice:
+      'SDXL 0.9 is licensed under the SDXL Research License, Copyright (c) Stability AI Ltd. All Rights Reserved.',
   },
   {
     id: 3,
@@ -2341,26 +2559,27 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 4,
+    // No base model uses this since Stability relicensed SDXL Turbo to the Community License (id 9).
     name: 'Stability AI Non-Commercial Research Community License',
     url: 'https://huggingface.co/stabilityai/sdxl-turbo/blob/main/LICENSE.md',
     notice:
       'This Stability AI Model is licensed under the Stability AI Non-Commercial Research Community License, Copyright (c) Stability AI Ltd. All Rights Reserved.',
     poweredBy: 'Powered by Stability AI',
-    disableMature: true,
   },
   {
     id: 5,
+    // No base model uses this since Stability relicensed SVD to the Community License (id 9).
     name: 'Stable Video Diffusion Community License',
     url: 'https://huggingface.co/stabilityai/stable-video-diffusion-img2vid-xt/blob/main/LICENSE.md',
     notice:
       'Stable Video Diffusion is licensed under the Stable Video Diffusion Community License, Copyright (c) Stability AI Ltd. All Rights Reserved.',
     poweredBy: 'Powered by Stability AI',
-    disableMature: true,
   },
   {
     id: 6,
     name: 'Playground v2 Community License',
     url: 'https://huggingface.co/playgroundai/playground-v2-1024px-aesthetic/blob/main/LICENSE.md',
+    notice: 'Playground v2 is licensed under the Playground v2 Community License.',
   },
   {
     id: 7,
@@ -2369,12 +2588,11 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 8,
-    name: 'SAI NC RC',
+    name: 'Stability AI Non-Commercial Research Community License',
     url: 'https://huggingface.co/stabilityai/stable-cascade/blob/main/LICENSE',
     notice:
-      'Stable Cascade is licensed under the Stable Cascade Non-Commercial Community License, Copyright (c) Stability AI Ltd. All Rights Reserved.',
-    poweredBy: 'Powered by Stability AI',
-    disableMature: true,
+      'This Stability AI Model is licensed under the Stability AI Non-Commercial Research Community License, Copyright (c) Stability AI Ltd. All Rights Reserved.',
+    nonCommercial: true,
   },
   {
     id: 9,
@@ -2383,30 +2601,27 @@ export const licenses: LicenseRecord[] = [
     notice:
       'This Stability AI Model is licensed under the Stability AI Community License, Copyright (c)  Stability AI Ltd. All Rights Reserved.',
     poweredBy: 'Powered by Stability AI',
-    disableMature: true,
   },
   {
     id: 10,
     name: 'Tencent Hunyuan Community License Agreement',
     url: 'https://github.com/Tencent/HunyuanDiT/blob/main/LICENSE.txt',
     notice:
-      'Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement, Copyright © 2024 Tencent. All Rights Reserved. The trademark rights of "Tencent Hunyuan" are owned by Tencent or its affiliate.',
+      'Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement, Copyright © 2024 Tencent. All Rights Reserved. The trademark rights of “Tencent Hunyuan” are owned by Tencent or its affiliate.',
     poweredBy: 'Powered by Tencent Hunyuan',
   },
   {
     id: 11,
-    name: 'Tencent Hunyuan Video License Agreement',
+    name: 'Tencent Hunyuan Community License Agreement',
     url: 'https://huggingface.co/tencent/HunyuanVideo/blob/main/LICENSE',
     notice:
-      'Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement, Copyright © 2024 Tencent. All Rights Reserved. The trademark rights of "Tencent Hunyuan" are owned by Tencent or its affiliate.',
+      'Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement, Copyright © 2024 Tencent. All Rights Reserved. The trademark rights of “Tencent Hunyuan” are owned by Tencent or its affiliate.',
     poweredBy: 'Powered by Tencent Hunyuan',
   },
   {
     id: 12,
     name: 'Kolors License',
     url: 'https://raw.githubusercontent.com/Kwai-Kolors/Kolors/master/MODEL_LICENSE',
-    notice:
-      'Kolors is licensed under the Kolors Model License Agreement, Copyright (c) Kuaishou Technology. All Rights Reserved.',
   },
   {
     id: 13,
@@ -2418,9 +2633,10 @@ export const licenses: LicenseRecord[] = [
     name: 'FLUX.1 [dev] Non-Commercial License',
     url: 'https://huggingface.co/black-forest-labs/FLUX.1-dev/blob/main/LICENSE.md',
     notice:
-      'The FLUX.1 [dev] Model is licensed by Black Forest Labs. Inc. under the FLUX.1 [dev] Non-Commercial License. Copyright Black Forest Labs. Inc.',
+      'The FLUX.1 [dev] Model is licensed by Black Forest Labs Inc. under the FLUX.1 [dev] Non-Commercial License. Copyright Black Forest Labs Inc.',
     poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS, INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+    requiresSameLicense: true,
   },
   {
     id: 15,
@@ -2429,18 +2645,19 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 16,
-    name: 'LTX Video License',
+    name: 'LTXV Open Weights License 0.X',
     url: 'https://huggingface.co/Lightricks/LTX-Video/blob/8984fa25007f376c1a299016d0957a37a2f797bb/LTX-Video-Open-Weights-License-0.X.txt',
   },
   {
     id: 17,
-    name: 'CogVideoX License',
-    url: 'https://huggingface.co/THUDM/CogVideoX-5b/blob/main/LICENSE',
+    name: 'The CogVideoX License',
+    url: 'https://huggingface.co/zai-org/CogVideoX-5b/blob/main/LICENSE',
   },
   {
     id: 18,
-    name: 'NoobAI License',
+    name: 'Fair AI Public License 1.0-SD (NoobAI terms)',
     url: 'https://huggingface.co/Laxhar/noobai-XL-1.0/blob/main/README.md#model-license',
+    requiresSameLicense: true,
   },
   {
     id: 19,
@@ -2449,77 +2666,88 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 20,
-    name: 'OpenAI',
-    url: 'https://openai.com/policies/',
+    name: 'OpenAI Services Agreement',
+    url: 'https://openai.com/policies/services-agreement/',
   },
   {
     id: 21,
-    name: 'Imagen4',
-    url: 'https://deepmind.google/about/responsibility-safety/',
+    name: 'Gemini API Additional Terms of Service',
+    url: 'https://ai.google.dev/gemini-api/terms',
   },
   {
     id: 22,
-    name: 'Veo 3',
-    url: 'https://policies.google.com/terms',
+    name: 'Gemini API Additional Terms of Service',
+    url: 'https://ai.google.dev/gemini-api/terms',
   },
   {
     id: 23,
-    name: 'Seedream',
-    url: 'https://seed.bytedance.com/en/user-agreement',
+    name: 'BytePlus ModelArk Terms and Conditions',
+    url: 'https://docs.byteplus.com/en/docs/ModelArk/Terms_and_Conditions',
   },
   {
     id: 24,
-    name: 'Pony',
+    name: 'Pony License',
     url: 'https://purplesmart.ai/license',
+    notice: 'This Model is licensed under the Pony License. All Rights Reserved.',
+    poweredBy: 'Powered by PurpleSmartAI, INC',
+    requiresSameLicense: true,
   },
   {
     id: 25,
-    name: 'CircleStone Labs Non-Commercial License v1.0',
+    name: 'CircleStone Labs Non-Commercial License v1.2',
     url: 'https://huggingface.co/circlestone-labs/Anima/blob/main/LICENSE.md',
     notice:
       'The CircleStone Model is licensed by CircleStone Labs LLC under the CircleStone Non-Commercial License. Copyright CircleStone Labs LLC. IN NO EVENT SHALL CIRCLESTONE LABS LLC BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+    // NVIDIA Open Model License section 3.2: Anima is built on Cosmos.
+    poweredBy: 'Built on NVIDIA Cosmos',
   },
   {
     id: 26,
-    name: 'Grok',
-    url: 'https://x.ai/legal/terms-of-service',
+    name: 'xAI Terms of Service - Enterprise',
+    url: 'https://x.ai/legal/terms-of-service-enterprise',
   },
   {
     id: 27,
-    name: 'HappyHorse',
-    url: 'https://happyhorsesai.com/',
+    // Model Studio, which serves HappyHorse and the API-only Qwen 2 and 3, sells under these.
+    name: 'Alibaba Cloud International Website Product Terms of Service',
+    url: 'https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-product-terms-of-service-v-3-8-0',
   },
   {
     id: 28,
-    name: 'Krea AI Terms of Service',
+    name: 'Krea Terms of Use',
     url: 'https://www.krea.ai/terms',
   },
   {
     id: 29,
-    name: 'FLUX.2 [dev] Non-Commercial License',
-    url: 'https://huggingface.co/black-forest-labs/FLUX.2-dev/blob/main/LICENSE.md',
+    name: 'FLUX Non-Commercial License v2.1',
+    // Permalinked: `blob/main` would silently relabel these weights on a rewrite.
+    url: 'https://huggingface.co/black-forest-labs/FLUX.2-dev/blob/26afe3a78bb242c0a8bb181dcc8937bb16e5c66c/LICENSE.md',
     notice:
-      'The FLUX.2 [dev] Model is licensed by Black Forest Labs. Inc. under the FLUX.2 [dev] Non-Commercial License. Copyright Black Forest Labs. Inc.',
+      'This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Non-Commercial License. Copyright Black Forest Labs Inc.',
     poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS, INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+    nonCommercial: true,
+    requiresSameLicense: true,
   },
   {
     id: 30,
-    name: 'FLUX.2 Klein 9B Non-Commercial License',
-    url: 'https://huggingface.co/black-forest-labs/FLUX.2-klein-9B/blob/main/LICENSE.md',
+    name: 'FLUX Non-Commercial License v2.1',
+    url: 'https://huggingface.co/black-forest-labs/FLUX.2-klein-9B/blob/92196c8e11f7b6cf2b7493e037d8c5345c559216/LICENSE.md',
     notice:
-      'The FLUX.2 Klein 9B Model is licensed by Black Forest Labs. Inc. under the FLUX Non-Commercial License. Copyright Black Forest Labs. Inc.',
+      'This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Non-Commercial License. Copyright Black Forest Labs Inc.',
     poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS, INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+    nonCommercial: true,
+    requiresSameLicense: true,
   },
   {
     id: 31,
-    name: 'Alibaba Wan / Tongyi Wanxiang Terms of Service',
-    url: 'https://wan.video/',
+    name: 'Wan Terms of Service',
+    url: 'https://wan.video/policy/termsofService',
   },
   {
     id: 32,
-    name: 'ShengShu Vidu Terms of Service',
+    name: 'Vidu Terms of Service',
     url: 'https://www.vidu.com/terms',
   },
   {
@@ -2529,8 +2757,8 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 34,
-    name: 'Kuaishou Kling AI Terms of Service',
-    url: 'https://klingai.com/docs/user-policy',
+    name: 'Kling AI Terms of Service',
+    url: 'https://kling.ai/docs/user-policy',
   },
   {
     id: 35,
@@ -2539,21 +2767,21 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 36,
-    name: 'Microsoft AI Terms of Use',
-    url: 'https://www.microsoft.com/en-us/servicesagreement',
+    // Azure sells the MAI models as Foundry Models.
+    name: 'Microsoft Product Terms',
+    url: 'https://www.microsoft.com/licensing/terms/productoffering/MicrosoftAzure/MCA',
   },
   {
     id: 37,
     name: 'Ideogram Non-Commercial Model Agreement',
-    // Public blob page — the nf4 `raw` URL is gated and 401s, and their license's
-    // own cited github URL 404s. The license name links here in the UI.
-    url: 'https://huggingface.co/ideogram-ai/ideogram-4-nf4/blob/main/LICENSE.md',
-    // Section 3(iii) attribution wording; the URL lives on the linked license name
-    // above the notice, so we omit the bare URL here.
+    // Ideogram’s own ungated copy; the Hugging Face files are gated.
+    url: 'https://ideogram.ai/legal/non-commercial-model-agreement/',
+    // Section 3(iii) wording, URL included: the licence’s own link drops /blob/main/ and 404s.
     notice:
-      'Ideogram 4 is provided under and subject to the Ideogram Non-Commercial Model Agreement. All rights reserved. Copyright © Ideogram, Inc.',
-    disableMature: true,
+      'Ideogram 4 is provided under and subject to the Ideogram Non-Commercial Model Agreement available at https://github.com/ideogram-oss/ideogram4/blob/main/model_licenses/LICENSE-IDEOGRAM-4-NON-COMMERCIAL. All rights reserved. Copyright © Ideogram, Inc.',
     nonCommercial: true,
+    // Redistribution must be on terms no less restrictive.
+    requiresSameLicense: true,
   },
   {
     id: 38,
@@ -2562,8 +2790,8 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 39,
-    name: 'Black Forest Labs Terms of Service',
-    url: 'https://bfl.ai/legal/terms-of-service',
+    name: 'Black Forest Labs Developer Terms of Service',
+    url: 'https://bfl.ai/legal/developer-terms-of-service',
   },
   {
     id: 40,
@@ -2571,6 +2799,9 @@ export const licenses: LicenseRecord[] = [
     // to LTX-2.5 and later, and stricter than the Jan 2026 text the 2.x weights carry.
     name: 'LTX-2.x Community License Agreement',
     url: 'https://github.com/Lightricks/LTX-2/blob/2362161611a61154d342e02724fb8fe58efd455d/LICENSE.md',
+    notice:
+      'LTX Video 2.5 and its derivatives, including LoRAs and fine-tunes, are licensed by Lightricks Ltd. under the LTX-2.x Community License Agreement and must be redistributed under that same agreement, with a copy included. Use is subject to the use restrictions in its Attachment A. Entities with annual revenues of at least $10,000,000 must obtain a paid commercial license from Lightricks before any commercial use.',
+    requiresSameLicense: true,
   },
   {
     id: 41,
@@ -2581,12 +2812,13 @@ export const licenses: LicenseRecord[] = [
     // commit, and section III.1 obliges us to hand over a stable copy.
     url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/42ed227ee7df40d41602854ae760620d6eb651fe/LICENSE',
     notice:
-      'Generation, training and LoRA distribution on Civitai are covered by Civitai’s own license agreement with MiniMax. If you download these weights and run them yourself, your use is instead governed by the MiniMax H3 Community License Agreement, whose grant excludes the European Union, the United Kingdom, the Republic of Korea and the United States of America.',
+      'MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.',
     // Section IV.2 wants "MiniMax H3" in the product UI. The generator's model
     // header and ecosystem label both render it, so no `attribution` line is
     // needed under the generate button. "Powered by MiniMax H3" is the separate,
     // merely encouraged notice in III.3(a).
     poweredBy: 'MiniMax H3',
+    requiresSameLicense: true,
   },
   {
     id: 42,
@@ -2601,10 +2833,9 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 43,
-    // Muse Image ships API-only through fal; Meta publishes no model-specific
-    // licence, so the governing text is Meta's general AI terms.
-    name: 'Meta AI Terms of Service',
-    url: 'https://www.meta.com/legal/ai-terms/',
+    // Muse Image ships API-only, through Meta’s Model API.
+    name: 'Meta Model API Terms of Service',
+    url: 'https://dev.meta.ai/legal/terms-of-service',
   },
   {
     id: 44,
@@ -2614,10 +2845,102 @@ export const licenses: LicenseRecord[] = [
   {
     id: 45,
     name: 'Qwen Research License Agreement',
-    url: 'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE',
+    url: 'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/f52e6a529129fff6a994469561673ea45a84043d/LICENSE',
     notice:
       'Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) 2026 Hangzhou Tongyi Laboratory Technology Co., Ltd. All Rights Reserved.',
     nonCommercial: true,
+  },
+  {
+    id: 46,
+    name: 'Sonilo Terms of Service',
+    url: 'https://sonilo.com/terms',
+  },
+  {
+    id: 47,
+    name: 'Ideogram Developer API Agreement and Policy',
+    url: 'https://ideogram.ai/legal/api-tos',
+  },
+  {
+    id: 48,
+    // Separate from id 28: that is Krea's hosted-service ToS, this is the 22 Jun 2026
+    // open-weights licence the Krea 2 Raw and Turbo checkpoints ship under.
+    name: 'Krea 2 Community License Agreement',
+    // The licence link on the Hugging Face model cards, pinned to a commit.
+    url: 'https://cdn.jsdelivr.net/gh/krea-ai/krea-2@db3984fbc6e13b34c0064990fc2d95ac64d00058/assets/hf_samples/LICENSE.pdf',
+    notice:
+      'Krea 2 is licensed under the Krea 2 Community License Agreement. For more information, visit https://krea.ai/krea-2-licensing.',
+    // Section 3.1(a) binds every recipient of the model or a derivative to the Agreement.
+    requiresSameLicense: true,
+  },
+  {
+    id: 49,
+    name: 'FLUX Kommunity License',
+    url: 'https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/55d9cc2b0d33255ccd4fe1c9724bc3754de0ae96/LICENSE.md',
+    notice:
+      'This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc.',
+    poweredBy:
+      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+    nonCommercial: true,
+    requiresSameLicense: true,
+  },
+  {
+    id: 50,
+    // Id 14, flagged non-commercial for Krea and Kontext; Flux.1 D keeps id 14.
+    name: 'FLUX.1 [dev] Non-Commercial License',
+    url: 'https://huggingface.co/black-forest-labs/FLUX.1-dev/blob/main/LICENSE.md',
+    notice:
+      'The FLUX.1 [dev] Model is licensed by Black Forest Labs Inc. under the FLUX.1 [dev] Non-Commercial License. Copyright Black Forest Labs Inc.',
+    poweredBy:
+      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
+    nonCommercial: true,
+    requiresSameLicense: true,
+  },
+  {
+    id: 51,
+    // Pony Diffusion V6 XL’s card: a modified FAIPL that bars inference on paid services.
+    // Civitai holds explicit permission for commercial inference, derivatives included.
+    name: 'Fair AI Public License 1.0-SD (Pony Diffusion terms)',
+    url: 'https://civitai.com/models/257749',
+  },
+  {
+    id: 52,
+    // PolyGen is Meshy’s API, through fal.
+    name: 'Meshy Terms of Service',
+    url: 'https://www.meshy.ai/terms-of-use',
+  },
+  {
+    id: 53,
+    name: 'Tripo Terms of User Agreement',
+    url: 'https://www.tripo3d.ai/terms',
+  },
+  {
+    id: 54,
+    // v2 and v2-mini carry the 2.0 Community License, which has the same terms.
+    name: 'Tencent Hunyuan 3D 2.1 Community License Agreement',
+    url: 'https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE',
+    notice:
+      'Tencent Hunyuan 3D 2.1 is licensed under the Tencent Hunyuan 3D 2.1 Community License Agreement, Copyright © 2025 Tencent. All Rights Reserved.',
+  },
+  {
+    id: 55,
+    name: 'MiniMax-H3-Image Community License Agreement',
+    // Permalinked to the 10 Nov 2026 revision, as for id 41.
+    url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/492fd8c4eca666f1085f57e30738c1e0d86b3439/LICENSE',
+    notice:
+      'MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.',
+    // Section IV.2 wants exactly "MiniMax-H3-Image" on the UI, which the "MiniMax H3 Image"
+    // label does not match, so it is shown under the generate button.
+    attribution: 'MiniMax-H3-Image',
+    poweredBy: 'MiniMax-H3-Image',
+    requiresSameLicense: true,
+  },
+  {
+    id: 56,
+    // Civitai's own terms for Fibo on the platform, not the CC BY-NC licence of Bria's public weights.
+    name: 'FIBO 2.0 Platform License',
+    url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
+    poweredBy: 'Powered by Bria AI',
+    requiresSameLicense: true,
   },
 ];
 
@@ -2763,6 +3086,21 @@ export const ecosystemFamilies: BaseModelFamilyRecord[] = [
     name: 'inclusionAI',
     description: "inclusionAI's image generation and design models",
   },
+  {
+    id: 28,
+    name: 'Sonilo',
+    description: "Sonilo's music and sound-effect generation models",
+  },
+  {
+    id: 29,
+    name: 'OpenMOSS',
+    description: "OpenMOSS's image generation models",
+  },
+  {
+    id: 30,
+    name: 'Bria AI',
+    description: "Bria AI's image generation and editing models",
+  },
 ];
 
 export const ecosystemFamilyById = new Map(ecosystemFamilies.map((f) => [f.id, f]));
@@ -2847,7 +3185,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'Krea-trained variant of Flux optimized for creative generation',
     type: 'image',
     ecosystemId: ECO.FluxKrea,
-    licenseId: 14,
+    licenseId: 50,
   },
   {
     id: BM.Flux1Kontext,
@@ -2855,7 +3193,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'Flux variant specialized for context-aware image editing and generation',
     type: 'image',
     ecosystemId: ECO.Flux1Kontext,
-    licenseId: 14,
+    licenseId: 50,
   },
   {
     id: BM.Flux2D,
@@ -2896,6 +3234,58 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'image',
     ecosystemId: ECO.Flux2Klein_4B_base,
     licenseId: 13,
+  },
+  {
+    id: BM.Flux3,
+    name: 'Flux.3',
+    description: "Black Forest Labs' FLUX 3 image generation and editing model",
+    type: 'image',
+    ecosystemId: ECO.Flux3,
+    licenseId: 39,
+  },
+  {
+    id: BM.Flux3Klein,
+    name: 'Flux.3 Klein',
+    description: 'Flux.3 Klein 5.6 billion parameter distilled model',
+    type: 'image',
+    ecosystemId: ECO.Flux3Klein,
+    licenseId: 49,
+  },
+  {
+    id: BM.Flux3Klein_base,
+    name: 'Flux.3 Klein-base',
+    description: 'Flux.3 Klein 5.6 billion parameter base model',
+    type: 'image',
+    ecosystemId: ECO.Flux3Klein_base,
+    licenseId: 49,
+  },
+  {
+    id: BM.MossImage,
+    name: 'MOSS Image',
+    description: "OpenMOSS's 5B text-to-image model, the Base and SFT releases",
+    type: 'image',
+    ecosystemId: ECO.MossImage,
+    licenseId: 13,
+  },
+  {
+    id: BM.Fibo2,
+    name: 'Fibo 2.0',
+    description: "Bria AI's Fibo 2.0 text-to-image and image editing model",
+    type: 'image',
+    ecosystemId: ECO.Fibo2,
+    licenseId: 56,
+    matureRestricted: ['generation', 'models', 'images'],
+  },
+  {
+    id: BM.Fibo2Turbo,
+    name: 'Fibo 2.0 Turbo',
+    description: "Bria AI's Fibo 2.0 with Turbo distillation for few-step image editing",
+    type: 'image',
+    ecosystemId: ECO.Fibo2,
+    // Remove at launch.
+    hidden: true,
+    licenseId: 56,
+    matureRestricted: ['generation', 'models', 'images'],
   },
   {
     id: BM.Flux3Video,
@@ -2971,6 +3361,27 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'image',
     ecosystemId: ECO.Ideogram,
     licenseId: 37,
+    matureRestricted: ['generation', 'models', 'images'],
+  },
+  {
+    id: BM.Ideogram45,
+    name: 'Ideogram 4.5',
+    description: "Ideogram, Inc.'s text-to-image and image editing model with strong typography",
+    type: 'image',
+    ecosystemId: ECO.Ideogram,
+    hidden: true,
+    licenseId: 47,
+    matureRestricted: ['generation', 'models', 'images'],
+  },
+  {
+    id: BM.Ideogram46,
+    name: 'Ideogram 4.6',
+    description: "Ideogram, Inc.'s text-to-image and image editing model with strong typography",
+    type: 'image',
+    ecosystemId: ECO.Ideogram,
+    hidden: true,
+    licenseId: 47,
+    matureRestricted: ['generation', 'models', 'images'],
   },
 
   // Boogu
@@ -3002,6 +3413,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.Imagen4,
     hidden: true,
     licenseId: 21,
+    matureRestricted: ['generation'],
   },
 
   // Kolors
@@ -3021,7 +3433,25 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Krea AI's in-house image generation model",
     type: 'image',
     ecosystemId: ECO.Krea2,
+    licenseId: 48,
+  },
+  {
+    id: BM.Krea2Turbo,
+    name: 'Krea 2 Turbo',
+    description: 'Krea 2 with Turbo distillation for reduced steps',
+    type: 'image',
+    ecosystemId: ECO.Krea2,
+    licenseId: 48,
+  },
+  {
+    id: BM.Krea3,
+    name: 'Krea 3',
+    description: "Krea AI's image model for reference-driven generation and editing",
+    type: 'image',
+    ecosystemId: ECO.Krea3,
+    hidden: true,
     licenseId: 28,
+    matureRestricted: ['generation'],
   },
 
   // LTXV
@@ -3056,6 +3486,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'video',
     ecosystemId: ECO.LTXV25,
     licenseId: 40,
+    matureRestricted: ['generation'],
   },
 
   // Lens
@@ -3065,6 +3496,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Civitai's image generation model",
     type: 'image',
     ecosystemId: ECO.Lens,
+    licenseId: 19,
   },
 
   // Lumina
@@ -3116,6 +3548,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.NanoBanana,
     hidden: true,
     licenseId: 21,
+    matureRestricted: ['generation'],
   },
 
   // NoobAI
@@ -3203,7 +3636,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'SDXL-based model with extensive tag-based prompt support',
     type: 'image',
     ecosystemId: ECO.Pony,
-    licenseId: 1,
+    licenseId: 51,
   },
   {
     id: BM.PonyV7,
@@ -3229,7 +3662,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'Next-generation Qwen image generation model',
     type: 'image',
     ecosystemId: ECO.Qwen2,
-    licenseId: 13,
+    licenseId: 27,
   },
   {
     // The 7B 2.1 weights have their own addon compatibility. The shared Qwen
@@ -3247,7 +3680,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Alibaba's Qwen 3 image generation model",
     type: 'image',
     ecosystemId: ECO.Qwen3,
-    licenseId: 13,
+    licenseId: 27,
   },
 
   // Stable Cascade
@@ -3259,6 +3692,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.SCascade,
     hidden: true,
     licenseId: 8,
+    matureRestricted: ['generation', 'models', 'images'],
   },
 
   // SD 1.x
@@ -3284,7 +3718,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'SD 1.5 with Latent Consistency Model for faster inference',
     type: 'image',
     ecosystemId: ECO.SD1,
-    licenseId: 1,
+    licenseId: 3,
   },
   {
     id: BM.SD15Hyper,
@@ -3292,7 +3726,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'SD 1.5 with Hyper optimization for reduced steps',
     type: 'image',
     ecosystemId: ECO.SD1,
-    licenseId: 1,
+    licenseId: 3,
   },
 
   // SD 2.x
@@ -3351,6 +3785,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     disabled: true,
     experimental: true,
     licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
   {
     id: BM.SD35,
@@ -3362,6 +3797,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     disabled: true,
     experimental: true,
     licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
   {
     id: BM.SD35Large,
@@ -3373,6 +3809,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     disabled: true,
     experimental: true,
     licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
   {
     id: BM.SD35LargeTurbo,
@@ -3384,6 +3821,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     disabled: true,
     experimental: true,
     licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
   {
     id: BM.SD35Medium,
@@ -3395,6 +3833,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     disabled: true,
     experimental: true,
     licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
 
   // SDXL
@@ -3448,7 +3887,8 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.SDXL,
     hidden: true,
     disabled: true,
-    licenseId: 4,
+    licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
   {
     id: BM.SDXLDistilled,
@@ -3500,7 +3940,8 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.SVD,
     hidden: true,
     disabled: true,
-    licenseId: 5,
+    licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
   {
     id: BM.SVDXT,
@@ -3510,7 +3951,8 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.SVD,
     hidden: true,
     disabled: true,
-    licenseId: 5,
+    licenseId: 9,
+    matureRestricted: ['generation', 'models', 'images'],
   },
 
   // Sora 2
@@ -3533,6 +3975,19 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.Veo3,
     hidden: true,
     licenseId: 22,
+    matureRestricted: ['generation'],
+  },
+
+  // Gemini Omni
+  {
+    id: BM.GeminiOmni,
+    name: 'Gemini Omni',
+    description: "Google's Gemini Omni Flash video generation model",
+    type: 'video',
+    ecosystemId: ECO.GeminiOmni,
+    hidden: true,
+    licenseId: 22,
+    matureRestricted: ['generation'],
   },
 
   // Wan Video
@@ -3689,6 +4144,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.Vidu,
     hidden: true,
     licenseId: 32,
+    matureRestricted: ['generation'],
   },
 
   // MiniMax H3
@@ -3701,6 +4157,16 @@ export const baseModelRecords: BaseModelRecord[] = [
     licenseId: 41,
   },
 
+  // MiniMax H3 Image
+  {
+    id: BM.MiniMaxH3Image,
+    name: 'MiniMax H3 Image',
+    description: "MiniMax's image generation and editing model",
+    type: 'image',
+    ecosystemId: ECO.MiniMaxH3Image,
+    licenseId: 55,
+  },
+
   // Kling
   {
     id: BM.Kling,
@@ -3710,6 +4176,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.Kling,
     hidden: true,
     licenseId: 34,
+    matureRestricted: ['generation'],
   },
 
   // Seedance
@@ -3730,7 +4197,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'ACE Audio music generation model',
     type: 'audio',
     ecosystemId: ECO.AceAudio,
-    licenseId: 13,
+    licenseId: 19,
   },
 
   // MiniMax Music 3
@@ -3750,6 +4217,26 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'audio',
     ecosystemId: ECO.YuE2,
     licenseId: 44,
+  },
+
+  {
+    id: BM.Sonilo,
+    name: 'Sonilo',
+    description: "Sonilo's music and sound-effect generation model",
+    type: 'audio',
+    ecosystemId: ECO.Sonilo,
+    licenseId: 46,
+    matureRestricted: ['generation'],
+  },
+
+  // Seed Audio (BytePlus) — resource-less, so hidden from the base-model picker like the 3D providers.
+  {
+    id: BM.SeedAudio,
+    name: 'Seed Audio',
+    description: "ByteDance's speech, music and ambience generation model",
+    type: 'audio',
+    ecosystemId: ECO.SeedAudio,
+    licenseId: 23,
     hidden: true,
   },
 
@@ -3763,16 +4250,18 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'Meshy text-to-3D / image-to-3D generation (via Fal)',
     type: 'image',
     ecosystemId: ECO.PolyGen,
+    licenseId: 52,
     hidden: true,
   },
-  // Tripo / Hunyuan3D — remote image-to-3D generators. Same `type: 'image'`,
-  // resource-less, hidden-from-picker convention as PolyGen above.
+  // Tripo — remote image-to-3D generator. Same `type: 'image'`, resource-less,
+  // hidden-from-picker convention as PolyGen above.
   {
     id: BM.Tripo,
     name: 'Tripo',
     description: 'Tripo image-to-3D generation (via Fal)',
     type: 'image',
     ecosystemId: ECO.Tripo,
+    licenseId: 53,
     hidden: true,
   },
   {
@@ -3781,7 +4270,10 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'Hunyuan3D image-to-3D generation (via Comfy)',
     type: 'image',
     ecosystemId: ECO.Hunyuan3D,
+    licenseId: 54,
     hidden: true,
+    // Retired from the generator; the record stays so past Hunyuan3D images keep their base model and license.
+    disabled: true,
   },
   {
     id: BM.Pixal3D,
@@ -3789,6 +4281,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'Pixal3D image-to-3D generation (via Comfy)',
     type: 'image',
     ecosystemId: ECO.Pixal3D,
+    licenseId: 19,
     hidden: true,
   },
   {
@@ -3797,6 +4290,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: 'Trellis.2 image-to-3D generation (via Comfy)',
     type: 'image',
     ecosystemId: ECO.Trellis2,
+    licenseId: 19,
     hidden: true,
   },
 ];
@@ -3804,12 +4298,10 @@ export const baseModelRecords: BaseModelRecord[] = [
 export const baseModelById = new Map(baseModelRecords.map((m) => [m.id, m]));
 export const baseModelByName = new Map(baseModelRecords.map((m) => [m.name, m]));
 
-/** Grouped select data for base model multi-select inputs, grouped by ecosystem family */
-export const baseModelSelectData = (() => {
-  const activeModels = baseModelRecords.filter((m) => !m.hidden);
+function groupBaseModelSelectData(records: BaseModelRecord[]) {
   const groupMap = new Map<string, { value: string; label: string }[]>();
 
-  for (const model of activeModels) {
+  for (const model of records) {
     const ecosystem = ecosystemById.get(model.ecosystemId);
     const family = ecosystem?.familyId ? ecosystemFamilyById.get(ecosystem.familyId) : undefined;
     const groupName = family?.name ?? ecosystem?.displayName ?? model.name;
@@ -3819,7 +4311,18 @@ export const baseModelSelectData = (() => {
   }
 
   return Array.from(groupMap.entries()).map(([group, items]) => ({ group, items }));
-})();
+}
+
+/** Grouped select data for base model multi-select inputs, grouped by ecosystem family */
+export const baseModelSelectData = groupBaseModelSelectData(
+  baseModelRecords.filter((m) => !m.hidden)
+);
+
+/**
+ * `baseModelSelectData` plus the hidden bases, for filtering images: a hidden base has no uploads,
+ * but images made with it (generation-only bases such as Nano Banana, or retired ones) still exist.
+ */
+export const imageBaseModelSelectData = groupBaseModelSelectData(baseModelRecords);
 
 export function getEcosystem(baseModel: string) {
   const model = baseModelByName.get(baseModel);
@@ -3988,6 +4491,20 @@ export function isModelSupported(
 }
 
 /**
+ * A base model whose generation is switched off by name, whatever the resource type. Narrower than
+ * `isModelSupported`: it reads only explicit disables, so paths that skip the model-type check (a
+ * LoRA attached to a generation) can apply it without refusing types they support by design.
+ */
+export function isBaseModelGenerationDisabled(baseModelName: string): boolean {
+  const baseModel = baseModelByName.get(baseModelName);
+  if (!baseModel) return false;
+  if (baseModel.disabled) return true;
+  return supportOverrides.some(
+    (o) => o.baseModelId === baseModel.id && o.supportType === 'generation' && o.disabled
+  );
+}
+
+/**
  * Check if a base model or ecosystem supports generation for a given model type.
  * Accepts either a base model name (e.g., 'SDXL 1.0') or an ecosystem key (e.g., 'SDXL').
  */
@@ -4068,8 +4585,18 @@ export function getGenerationSupport(
 
   if (!checkpointEcosystem || !addonEcosystem) return null;
 
-  // Same ecosystem = always Full (same-ecosystem resources are inherently compatible)
-  if (checkpointEcosystemId === addonEcosystemId) return 'full';
+  // Same ecosystem is compatible only for a TYPE the ecosystem actually supports. The
+  // unconditional 'full' this replaces ran BEFORE the disabled/type checks below, which made
+  // it the one answer in this file that could contradict `isBaseModelGenerationSupported` —
+  // and `canGenerate` is built on that one. Two things came of it: a resource the picker
+  // refuses could sit in the form as a value the output rejects and nothing clears, and
+  // `blocks.router` records a fail-OPEN on a billing boundary for the literal 'Other'
+  // baseModel, which it had to re-reject by hand at the call site.
+  if (checkpointEcosystemId === addonEcosystemId) {
+    const sameSupport = getEcosystemSupport(checkpointEcosystemId, 'generation');
+    if (!sameSupport || sameSupport.disabled) return null;
+    return sameSupport.modelTypes.includes(addonModelType) ? 'full' : null;
+  }
 
   // Check if generation is supported at all
   const support = getEcosystemSupport(checkpointEcosystemId, 'generation');
@@ -4132,16 +4659,30 @@ interface ResourceLikeForCompat {
 /**
  * Check if ALL resources are compatible with a given ecosystem.
  */
+/**
+ * Whether one resource can be used for generation alongside a checkpoint of `ecosystemId`.
+ *
+ * TWO GRANULARITIES, not one fact twice. `getGenerationSupport` is keyed on ECOSYSTEM ids, so
+ * it cannot see a per-baseModel disable: SDXL Turbo carries `disabled: true` on its
+ * BaseModelRecord while the SDXL ecosystem supports every addon type. Without the
+ * `isBaseModelGenerationSupported` call an SDXL Turbo resource stays selected for a generation
+ * it can never run; without `getGenerationSupport` the cross-ecosystem rules go unread.
+ *
+ * Shared by the `every` and `filter` forms below, which stated it twice.
+ */
+function isResourceCompatibleWithEcosystem(ecosystemId: number, r: ResourceLikeForCompat): boolean {
+  if (!r.baseModel) return true;
+  const bm = baseModelByName.get(r.baseModel);
+  if (!bm) return true;
+  if (!isBaseModelGenerationSupported(r.baseModel, r.model.type as ModelType)) return false;
+  return getGenerationSupport(ecosystemId, bm.ecosystemId, r.model.type as ModelType) !== null;
+}
+
 export function areResourcesCompatible(
   ecosystemId: number,
   resources: ResourceLikeForCompat[]
 ): boolean {
-  return resources.every((r) => {
-    if (!r.baseModel) return true;
-    const bm = baseModelByName.get(r.baseModel);
-    if (!bm) return true;
-    return getGenerationSupport(ecosystemId, bm.ecosystemId, r.model.type as ModelType) !== null;
-  });
+  return resources.every((r) => isResourceCompatibleWithEcosystem(ecosystemId, r));
 }
 
 /**
@@ -4153,13 +4694,9 @@ export function filterCompatibleResources<T extends ResourceLikeForCompat & { id
   resources: T[],
   excludeIds?: Set<number>
 ): T[] {
-  return resources.filter((r) => {
-    if (excludeIds?.has(r.id)) return false;
-    if (!r.baseModel) return true;
-    const bm = baseModelByName.get(r.baseModel);
-    if (!bm) return true;
-    return getGenerationSupport(ecosystemId, bm.ecosystemId, r.model.type as ModelType) !== null;
-  });
+  return resources.filter(
+    (r) => !excludeIds?.has(r.id) && isResourceCompatibleWithEcosystem(ecosystemId, r)
+  );
 }
 
 /**
@@ -4235,6 +4772,11 @@ export function getEcosystemDefaults(
   };
 }
 
+/** The turbo numbers for an ecosystem, or undefined where turbo LoRAs are not a thing. */
+export function getEcosystemTurboSettings(ecosystemId: number): TurboSettings | undefined {
+  return getEcosystemDefaults(ecosystemId)?.turbo?.settings;
+}
+
 // =============================================================================
 // Base Model Helpers
 // =============================================================================
@@ -4244,7 +4786,7 @@ export function getEcosystemDefaults(
  * Moderators see all base models; regular users see only non-hidden ones.
  */
 export function getActiveBaseModels(isModerator?: boolean): BaseModelRecord[] {
-  return isModerator ? baseModelRecords : baseModelRecords.filter((m) => !m.hidden);
+  return baseModelRecords.filter((m) => canUseBaseModel(m.name, isModerator));
 }
 
 /**
@@ -4255,6 +4797,57 @@ export function getGenerationBaseModelRecords(): BaseModelRecord[] {
     if (m.hidden || m.disabled) return false;
     return isModelSupported(m.id, 'generation');
   });
+}
+
+export function isHiddenBaseModel(baseModel: string): boolean {
+  return !!baseModelByName.get(baseModel)?.hidden;
+}
+
+/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
+export function canUseBaseModel(baseModel: string, isModerator: boolean | undefined): boolean {
+  return !!isModerator || !isHiddenBaseModel(baseModel);
+}
+
+/** The levels a mature restriction covers. */
+export const MATURE_RESTRICTED_LEVELS: readonly number[] = [
+  NsfwLevel.R,
+  NsfwLevel.X,
+  NsfwLevel.XXX,
+];
+
+// Lowercased: a stored base-model string differing only in case must still be restricted.
+const baseModelByLowerName = new Map(baseModelRecords.map((m) => [m.name.toLowerCase(), m]));
+
+export function isMatureRestricted(
+  baseModel: string | null | undefined,
+  surface: MatureRestrictedSurface
+): boolean {
+  return (
+    !!baseModel &&
+    !!baseModelByLowerName.get(baseModel.toLowerCase())?.matureRestricted?.includes(surface)
+  );
+}
+
+export function matureRestrictedBaseModels(surface: MatureRestrictedSurface): string[] {
+  return baseModelRecords.filter((m) => m.matureRestricted?.includes(surface)).map((m) => m.name);
+}
+
+let modelLockedBaseModelSet: Set<string> | undefined;
+
+/**
+ * Whether this base model's ecosystem pins the checkpoint to its own versions.
+ *
+ * `createCheckpointGraph` rewrites a version id outside the workflow's own list back to that
+ * workflow's default, on the server parse as well as in the form, so a community checkpoint on one
+ * of these can never reach the orchestrator however it was selected. `isGenerationEligible` is the
+ * only consumer; `no-divergent-can-generate-derivation` keeps `src/` from adding another.
+ */
+export function isModelLockedBaseModel(baseModel: string): boolean {
+  return (modelLockedBaseModelSet ??= new Set(
+    baseModelRecords
+      .filter((m) => getEcosystemDefaults(m.ecosystemId)?.modelLocked)
+      .map((m) => m.name)
+  )).has(baseModel);
 }
 
 /**
@@ -4345,9 +4938,8 @@ export function getCompatibleBaseModels(
     const modelEcosystem = ecosystemById.get(model.ecosystemId);
     if (!modelEcosystem) continue;
 
-    // Check if this model's ecosystem supports the model type for generation
-    const support = getEcosystemSupport(model.ecosystemId, 'generation');
-    if (!support || support.disabled || !support.modelTypes.includes(modelType)) continue;
+    // Per base model: an override can switch one off without its ecosystem (Ideogram 4.0).
+    if (!isModelSupported(model.id, 'generation', modelType)) continue;
 
     // Get support level
     const supportLevel = getGenerationSupport(ecosystemId, model.ecosystemId, modelType);
@@ -4426,6 +5018,13 @@ export const ecosystemGroups: EcosystemGroup[] = [
     ],
     defaultEcosystemId: ECO.Flux2Klein_9B,
     sortOrder: 22,
+  },
+  {
+    id: 'Flux3Klein',
+    displayName: 'Flux.3 Klein',
+    ecosystemIds: [ECO.Flux3Klein, ECO.Flux3Klein_base],
+    defaultEcosystemId: ECO.Flux3Klein,
+    sortOrder: 23,
   },
   {
     id: 'LTXV',
@@ -4916,7 +5515,7 @@ export function getBaseModelGroup(baseModel: string): string {
   // Fall back to matching by ecosystem key directly (e.g., "NanoBanana", "OpenAI").
   // Matches the legacy base-model.constants.ts behavior where getBaseModelConfig
   // checked both `x.name === baseModel || x.group === baseModel`. Some constants
-  // (e.g. generationConfig.NanoBanana.checkpoint.baseModel = 'NanoBanana') store
+  // (e.g. a NanoBanana checkpoint whose resource baseModel is 'NanoBanana') store
   // the ecosystem key in the resource's baseModel field instead of the display
   // name, and downstream code like the form-watch subscription in
   // GenerationFormProvider relies on this lookup returning a real ecosystem key

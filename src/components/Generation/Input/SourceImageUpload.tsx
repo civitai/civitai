@@ -1,5 +1,6 @@
 import type { InputWrapperProps } from '@mantine/core';
-import { Input, CloseButton, Alert, ActionIcon, Tooltip } from '@mantine/core';
+import { Input, CloseButton, Alert, ActionIcon } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
 import { IconPalette } from '@tabler/icons-react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { DrawingEditorModal } from './DrawingEditor/DrawingEditorModal';
@@ -20,6 +21,7 @@ import { getImageDimensions } from '~/utils/image-utils';
 
 import { uniqBy } from 'lodash-es';
 import { ExifParser } from '~/utils/metadata';
+import { UNMARKED_SOURCE_IMAGE_HINT } from '~/shared/constants/mature-source.constants';
 import clsx from 'clsx';
 
 const key = 'img-uploads';
@@ -157,9 +159,7 @@ export const SourceImageUpload = forwardRef<HTMLDivElement, SourceImageUploadPro
               const meta = await parser.getMetadata();
               if (!Object.keys(meta).length && !parser.isMadeOnSite()) {
                 handleWarnOnMissingAiMetadata(
-                  <Alert color="yellow" title="We couldn't detect valid metadata in this image.">
-                    {`Outputs based on this image must be PG, PG-13, or they will be blocked and you will not be refunded.`}
-                  </Alert>
+                  <Alert color="yellow">{UNMARKED_SOURCE_IMAGE_HINT}</Alert>
                 );
               } else handleWarnOnMissingAiMetadata(null);
             }

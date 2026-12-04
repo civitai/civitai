@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
@@ -5,24 +6,39 @@ import { componentFileTypes } from '~/server/common/constants';
 import { EntityAccessPermission } from '~/server/common/enums';
 import type { BaseFileSchema, GetFilesByEntitySchema } from '~/server/schema/file.schema';
 import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.service';
-import { isPaidAccessActive } from '@civitai/buzz';
-import { getPaidAccess } from '~/server/services/paid-access.service';
-import type { LinkedComponentSettings } from '~/server/schema/model-version.schema';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
-import {
-  ModelFileVisibility,
-  ModelModifier,
-  ModelStatus,
-  ModelUsageControl,
-} from '~/shared/utils/prisma/enums';
+import { ScanResultCode } from '~/shared/utils/prisma/enums';
+import { ModelUsageControl } from '~/shared/utils/prisma/enums';
+import { canViewArticle } from '~/server/services/article-read';
+import { hasFailedScan } from '~/server/utils/failed-scan';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
+import type { ResolveAttribution } from '~/utils/resolve-attribution';
 import type { NameableFile, NameableModel, NameableVersion } from '~/utils/model-file-naming';
 import { resolveModelFileName } from '~/utils/model-file-naming';
 import { removeEmpty } from '~/utils/object-helpers';
 import { isDefined } from '~/utils/type-guards';
+import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
+import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { dbRead } from '../db/client';
+import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
+import { readModelVersionForFileViaKysely } from '~/server/services/hot-reads-5.reads';
+import {
+  downloadFileSelect,
+  readDownloadFilesViaKysely,
+} from '~/server/services/hot-reads-6.reads';
+import type { DownloadFilesWhere } from '@civitai/db-queries/hot-reads-6';
 import { hasEntityAccess } from './common.service';
+import { trainingDataShareRestricted } from './training-data-restricted.service';
+import { trainingDataServableOnHost } from '~/shared/utils/training-data-visibility';
+import {
+  getVersionEarlyAccess,
+  isModelArchived,
+  isModelDeleted,
+  isModelTakenDown,
+  isVersionPublished,
+} from '~/server/utils/model-version-gates';
 
 export const getFilesByEntity = async ({ id, ids, type }: GetFilesByEntitySchema) => {
   if (!id && (!ids || ids.length === 0)) {
@@ -40,6 +56,25 @@ export const getFilesByEntity = async ({ id, ids, type }: GetFilesByEntitySchema
   }));
 };
 
+/** File metadata only the bounty entry file check and its moderator override write. Never taken from a caller. */
+export const SERVER_FILE_METADATA_KEYS = [
+  'sha256Server',
+  'hashCheckedAt',
+  'hashAttemptedAt',
+  'hashFailCount',
+  'hashLastError',
+  'blockedReason',
+  'checkOverride',
+] as const;
+
+function callerMetadata(metadata: unknown) {
+  return Object.fromEntries(
+    Object.entries((metadata ?? {}) as Record<string, unknown>).filter(
+      ([key]) => !(SERVER_FILE_METADATA_KEYS as readonly string[]).includes(key)
+    )
+  );
+}
+
 export const updateEntityFiles = async ({
   tx,
   entityId,
@@ -55,18 +90,27 @@ export const updateEntityFiles = async ({
 }) => {
   const updatedFiles = files.filter((f) => f.id);
 
-  if (updatedFiles.length > 0) {
-    await Promise.all(
-      updatedFiles.map((file) => {
-        return tx.file.update({
-          where: { id: file.id },
-          data: {
-            ...file,
-            metadata: { ...(file.metadata ?? {}), ownRights },
-          },
-        });
-      })
-    );
+  // A file saved again at the same url keeps its check result; a new url is checked afresh. The
+  // result is read inside this UPDATE, from the row as it is written, so a moderator's change to it
+  // is never written back over; read it in an earlier statement and that guarantee is gone. The
+  // server keys must be read from `f`, the row being updated, not a joined or sub-selected copy. In
+  // id order, so two saves of one item take the row locks in the same order.
+  for (const file of [...updatedFiles].sort((a, b) => (a.id as number) - (b.id as number))) {
+    const metadata = { ...callerMetadata(file.metadata), ownRights };
+    const count = await tx.$executeRaw`
+      UPDATE "File" f
+      SET name = ${file.name}, url = ${file.url}, "sizeKB" = ${file.sizeKB},
+        metadata = ${JSON.stringify(metadata)}::jsonb || CASE
+          WHEN f.url = ${file.url} AND jsonb_typeof(f.metadata) = 'object' THEN COALESCE(
+            (SELECT jsonb_object_agg(key, value) FROM jsonb_each(f.metadata)
+              WHERE key = ANY(${[...SERVER_FILE_METADATA_KEYS]}::text[])),
+            '{}'::jsonb
+          )
+          ELSE '{}'::jsonb
+        END
+      WHERE f.id = ${file.id} AND f."entityId" = ${entityId} AND f."entityType" = ${entityType}
+    `;
+    if (count !== 1) throw throwBadRequestError('A file to update is not part of this item.');
   }
 
   // Delete any files that were removed.
@@ -91,7 +135,7 @@ export const updateEntityFiles = async ({
         ...file,
         entityId,
         entityType,
-        metadata: { ...(file.metadata ?? {}), ownRights },
+        metadata: { ...callerMetadata(file.metadata), ownRights },
       })),
     });
   }
@@ -101,10 +145,13 @@ export const getFileWithPermission = async ({
   fileId,
   userId,
   isModerator,
+  ownerView,
 }: {
   fileId: number;
   userId?: number;
   isModerator?: boolean;
+  /** The request carries the owner's view (a session or a full-scope key). */
+  ownerView: boolean;
 }) => {
   const file = await dbRead.file.findUnique({
     where: { id: fileId },
@@ -119,12 +166,23 @@ export const getFileWithPermission = async ({
         id: file.entityId,
         userId,
         isModerator,
+        ownerView,
       });
       if (!bountyEntryFiles.some((x) => x.id === fileId && !!x.url)) {
         return null;
       }
 
       return file;
+    }
+    case 'Article': {
+      const article = await dbRead.article.findUnique({
+        where: { id: file.entityId },
+        select: { availability: true, userId: true },
+      });
+      if (!article) return isModerator ? file : null;
+      return canViewArticle(article, { id: ownerViewerId(userId, ownerView), isModerator })
+        ? file
+        : null;
     }
     default:
       return file;
@@ -158,9 +216,12 @@ export const getFileForModelVersion = async ({
   fp,
   quantType,
   user,
+  poiOwnerView = true,
   noAuth,
   fileId,
   direct,
+  attribution,
+  redCapable,
 }: {
   modelVersionId: number;
   type?: ModelFileType;
@@ -174,6 +235,8 @@ export const getFileForModelVersion = async ({
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
+  /** Whether `user` reads a POI-flagged model as its owner; false for a scoped API key. */
+  poiOwnerView?: boolean;
   noAuth?: boolean;
   fileId?: number;
   /**
@@ -182,47 +245,26 @@ export const getFileForModelVersion = async ({
    * this flag is read after all of them.
    */
   direct?: boolean;
+  /**
+   * Which code path and actor this resolve is for, forwarded to the storage
+   * resolver for attribution only. Required so every caller names itself.
+   */
+  attribution: ResolveAttribution;
+  /** Whether the request's host serves mature content (`isRedCapableHost`). When false, a
+   *  Training Data file rated above PG13 or not fully rated is not-found for anyone but its owner
+   *  or a moderator. */
+  redCapable: boolean;
 }): Promise<ModelVersionFileResult> => {
-  const modelVersion = await dbRead.modelVersion.findFirst({
-    // `model: { is: {} }` requires the (required) `model` relation to exist.
-    // Without it, a ModelVersion whose `model` was hard-deleted (orphaned FK)
-    // makes Prisma throw "Inconsistent query result: Field model is required to
-    // return data, got null" at query execution → caught upstream → 500 on every
-    // download lookup for that version. With the filter the DB drops the orphan
-    // row, findFirst returns null, and we fall through to the `not-found` (404)
-    // branch below — a model-less version is genuinely not downloadable. Same
-    // class/fix as #2637 (relation-existence filter on orphaned required
-    // relations).
-    where: { id: modelVersionId, model: { is: {} } },
-    select: {
-      id: true,
-      status: true,
-      model: {
-        select: {
-          id: true,
-          name: true,
-          type: true,
-          publishedAt: true,
-          status: true,
-          userId: true,
-          mode: true,
-          nsfw: true,
-          availability: true,
-          poi: true,
-        },
-      },
-      name: true,
-      trainedWords: true,
-      createdAt: true,
-      requireAuth: true,
-      usageControl: true,
-    },
-  });
+  // The version and its model. The read's inner join drops a version whose model row was
+  // hard-deleted (an orphaned foreign key), so that version is `not-found` (404), not a 500.
+  const { kyselyRead } = await loadKyselyDb();
+  const modelVersion = await readModelVersionForFileViaKysely(kyselyRead, modelVersionId);
 
   if (!modelVersion) return { status: 'not-found' };
 
   // disablePoi - Disables downloads for POI resources.
-  if (modelVersion.model.poi && modelVersion.model.userId !== user?.id && !user?.isModerator) {
+  const poiViewer = ownerViewOrModerator(user, poiOwnerView);
+  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
     return { status: 'not-found' };
   }
 
@@ -234,32 +276,25 @@ export const getFileForModelVersion = async ({
   });
 
   // Paid-access gate now sourced from PaidAccess (mirrors the old columns during Phase 1).
-  const paidAccess = (await getPaidAccess('ModelVersion', [modelVersion.id]))[modelVersion.id];
-  const inEarlyAccess = !!paidAccess && isPaidAccessActive(paidAccess);
-  const deadline = paidAccess?.endsAt ?? undefined;
+  const { inEarlyAccess, deadline } = await getVersionEarlyAccess(modelVersion.id);
   const isDownloadable = modelVersion.usageControl === ModelUsageControl.Download;
 
-  const archived = modelVersion.model.mode === ModelModifier.Archived;
-  if (!noAuth && archived) return { status: 'archived' };
+  if (!noAuth && isModelArchived(modelVersion)) return { status: 'archived' };
 
   const isMod = user?.isModerator;
   const userId = user?.id;
   const isOwner = !!userId && modelVersion.model.userId === userId;
 
-  // A deleted model is downloadable by moderators only — no exceptions. This
+  // A deleted or taken-down model is downloadable by moderators only — no exceptions. This
   // gate runs before every other access path (owner, internal noAuth callers,
-  // and the published-state check) so a deleted (incl. DMCA-removed) model can
-  // never be served to its owner or anyone else. Owners are otherwise allowed
-  // to download their own unpublished work, but a deleted model's owner is
-  // frequently the exact party a takedown targets (the uploader).
-  const modelDeleted = modelVersion.model.status === 'Deleted';
-  if (modelDeleted && !isMod) return { status: 'not-found' };
+  // and the published-state check) so such a model can never be served to its
+  // owner or anyone else. Owners are otherwise allowed to download their own
+  // unpublished work, but the owner is frequently the exact party a takedown
+  // targets (the uploader). Both answer the same `not-found`.
+  if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !isMod)
+    return { status: 'not-found' };
 
-  const canDownload =
-    noAuth ||
-    isMod ||
-    isOwner ||
-    (modelVersion?.model?.status === 'Published' && modelVersion?.status === 'Published');
+  const canDownload = noAuth || isMod || isOwner || isVersionPublished(modelVersion);
 
   if (!canDownload) return { status: 'not-found' };
 
@@ -279,7 +314,7 @@ export const getFileForModelVersion = async ({
     !!versionAccess?.hasAccess &&
     (versionAccess.permissions & EntityAccessPermission.EarlyAccessDownload) !== 0;
   if (inEarlyAccess && !boughtDownload && !isMod && !isOwner) {
-    return { status: 'early-access', details: { deadline } };
+    return { status: 'early-access', details: { deadline, baseModel: modelVersion.baseModel } };
   }
 
   // `unauthorized` means "no session" and callers answer it with a login redirect. A signed-in user
@@ -290,33 +325,24 @@ export const getFileForModelVersion = async ({
   }
 
   // Get the correct file
-  const fileSelect = {
-    id: true,
-    url: true,
-    name: true,
-    overrideName: true,
-    type: true,
-    metadata: true,
-    hashes: { select: { hash: true }, where: { type: 'SHA256' as const } },
-  };
-
   let file: FileResult | null = null;
-  // The files `file` sits beside, so the name it gets can be made distinct from theirs.
   let versionFiles: FileResult[] = [];
+  const readFiles = (where: DownloadFilesWhere) => readDownloadFilesViaKysely(kyselyRead, where);
   if (fileId) {
     // Direct file lookup by ID — bypasses type-based resolution. Fetched as the whole version's
     // files rather than the one row so the siblings come along; it is the same single query.
-    const fileWhere: Prisma.ModelFileWhereInput = { modelVersionId };
-    if (!isOwner && !isMod) fileWhere.visibility = ModelFileVisibility.Public;
-    const found = await dbRead.modelFile.findMany({ where: fileWhere, select: fileSelect });
+    const found = await readFiles({ modelVersionId, publicOnly: !isOwner && !isMod });
     versionFiles = found as FileResult[];
     file = versionFiles.find((candidate) => candidate.id === fileId) ?? null;
   } else {
-    // Try local files on this model version first
-    const fileWhere: Prisma.ModelFileWhereInput = { modelVersionId };
-    if (type) fileWhere.type = type;
-    if (!isOwner && !isMod) fileWhere.visibility = ModelFileVisibility.Public;
-    const files = await dbRead.modelFile.findMany({ where: fileWhere, select: fileSelect });
+    // Try local files on this model version first. A replaced file is a quarantined component whose
+    // linked replacement is the fallback below, so it must not win here.
+    const files = await readFiles({
+      modelVersionId,
+      notReplaced: true,
+      type,
+      publicOnly: !isOwner && !isMod,
+    });
     versionFiles = files as FileResult[];
     const metadata = {
       ...user?.filePreferences,
@@ -329,20 +355,37 @@ export const getFileForModelVersion = async ({
     // fall back to linked components (external files on other model versions)
     if (!file && type && isComponentFileType(type)) {
       const componentType = fileTypeToComponentType(type);
-      const linked = await dbRead.recommendedResource.findFirst({
-        where: {
-          sourceId: modelVersionId,
-          settings: { path: ['isLinkedComponent'], equals: true },
-        },
-        select: { resourceId: true, settings: true },
-      });
-      const settings = linked?.settings as LinkedComponentSettings | null;
-      if (linked && settings?.componentType === componentType) {
-        // Fetch the primary 'Model' file from the linked version
+      const linked = componentType
+        ? await dbRead.recommendedResource.findFirst({
+            where: {
+              sourceId: modelVersionId,
+              AND: [
+                { settings: { path: ['isLinkedComponent'], equals: true } },
+                { settings: { path: ['componentType'], equals: componentType } },
+              ],
+            },
+            select: { resourceId: true },
+          })
+        : null;
+      // The linked version is downloaded under its own gates, as a direct download of it would be;
+      // anything but a served file serves nothing here.
+      const linkedDownload = linked
+        ? await getFileForModelVersion({
+            modelVersionId: linked.resourceId,
+            type: 'Model',
+            user,
+            poiOwnerView,
+            noAuth,
+            attribution,
+            redCapable,
+          })
+        : undefined;
+      // A storage failure stays uncacheable rather than reading as a missing file.
+      if (linkedDownload?.status === 'resolve-failed') return linkedDownload;
+      if (linked && linkedDownload?.status === 'success') {
         const linkedFile = await dbRead.modelFile.findFirst({
-          where: { modelVersionId: linked.resourceId, type: 'Model' },
-          select: fileSelect,
-          orderBy: { id: 'asc' },
+          where: { id: linkedDownload.fileId, modelVersionId: linked.resourceId },
+          select: downloadFileSelect,
         });
         if (linkedFile) {
           file = { ...linkedFile, type: type } as FileResult;
@@ -353,6 +396,39 @@ export const getFileForModelVersion = async ({
     }
   }
   if (!file) return { status: 'not-found' };
+  if (
+    file.type === 'Training Data' &&
+    !isOwner &&
+    !isMod &&
+    !trainingDataServableOnHost(
+      file.metadata as { nsfwLevel?: unknown; fullyRated?: unknown } | null,
+      redCapable
+    )
+  )
+    return { status: 'not-found' };
+  if (
+    file.type === 'Training Data' &&
+    !isOwner &&
+    !isMod &&
+    (await trainingDataShareRestricted(dbRead, modelVersionId))
+  )
+    return { status: 'not-found' };
+  // Fails closed: an unscanned or failed dataset is served only to its owner and moderators.
+  if (
+    file.type === 'Training Data' &&
+    !isOwner &&
+    !isMod &&
+    file.virusScanResult !== ScanResultCode.Success
+  )
+    return { status: 'not-found' };
+  if (!isMod && hasFailedScan(file)) return { status: 'failed-scan' };
+
+  // Named against every file on the version, not only the files this request could pick from:
+  // otherwise two files sharing an uploaded name both download under it and overwrite each other.
+  const pickedFromAll = !!fileId && (isOwner || !!isMod);
+  if (versionFiles.length && !pickedFromAll) {
+    versionFiles = (await readFiles({ modelVersionId })) as FileResult[];
+  }
 
   const filename = getDownloadFilename({
     model: modelVersion.model,
@@ -361,11 +437,17 @@ export const getFileForModelVersion = async ({
     versionFiles,
   });
   try {
-    const { url } = await resolveDownloadUrl(file.id, file.url, filename, { direct });
+    const { url, urlExpiryDate } = await resolveDownloadUrl(file.id, file.url, filename, {
+      direct,
+      ...attribution,
+    });
     return {
       status: 'success',
       url,
+      // The legacy delivery-worker path hands this back as JSON text, not a Date.
+      urlExpiresAt: new Date(urlExpiryDate),
       fileId: file.id,
+      sizeKB: file.sizeKB,
       modelId: modelVersion.model.id,
       modelVersionId,
       nsfw: modelVersion.model.nsfw,
@@ -374,9 +456,7 @@ export const getFileForModelVersion = async ({
       isDownloadable,
       // The download endpoint excludes unpublished versions from the download metric — a draft is only
       // reachable by its owner and by internal services, so anything fetching one isn't a download.
-      published:
-        modelVersion.status === ModelStatus.Published &&
-        modelVersion.model.status === ModelStatus.Published,
+      published: isVersionPublished(modelVersion),
     };
   } catch (err) {
     // Both storage-resolver and delivery-worker fallback rejected this file —
@@ -409,7 +489,7 @@ export const getFileForModelVersion = async ({
       fileUrl: file.url,
       fileType: file.type,
       userId: user?.id,
-    }).catch(() => undefined);
+    });
     return { status: 'resolve-failed' };
   }
 };
@@ -437,18 +517,23 @@ type ModelVersionFileResult =
         | 'no-access'
         | 'archived'
         | 'downloads-disabled'
+        | 'failed-scan'
         | 'error';
     }
   | {
       status: 'early-access';
       details: {
         deadline?: Date;
+        /** Lets the caller say a non-commercial version can't be bought, instead of offering a purchase. */
+        baseModel: string;
       };
     }
   | {
       status: 'success';
       url: string;
+      urlExpiresAt: Date;
       fileId: number;
+      sizeKB: number;
       modelId: number;
       modelVersionId: number;
       nsfw: boolean;
@@ -464,8 +549,11 @@ type FileResult = {
   name: string;
   overrideName?: string | null;
   metadata: Prisma.JsonValue;
+  sizeKB: number;
   hashes: {
     hash: string;
   }[];
   url: string;
+  pickleScanResult: ScanResultCode;
+  virusScanResult: ScanResultCode;
 };

@@ -1,6 +1,15 @@
 import type { TransactionNotification } from '@paddle/paddle-node-sdk';
 import { env } from '~/env/server';
-import { dbWrite } from '~/server/db/client';
+import { listUserSubscriptionRows } from '@civitai/db-queries/placement';
+import { sessionClient } from '~/server/auth/session-client';
+import { dbRead, dbWrite } from '~/server/db/client';
+import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
+import {
+  getMembershipPaymentMethod,
+  summarizePrepaidTokens,
+} from '~/shared/utils/membership-history';
+import { getPrepaidTokens } from '~/shared/utils/subscription-tokens';
+import { inStripeKeyMode, stripeKeyMode } from '~/server/utils/stripe-key-mode';
 import {
   subscriptionProductMetadataSchema,
   type GetUserSubscriptionInput,
@@ -18,6 +27,7 @@ import {
   type BuzzSpendType,
 } from '~/shared/constants/buzz.constants';
 import { upsertContact } from '~/server/integrations/freshdesk';
+import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { clickhouse } from '~/server/clickhouse/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
@@ -28,9 +38,13 @@ import {
   type MembershipTier,
 } from '~/shared/utils/subscription-tokens';
 import {
+  badStateSubscriptionStatuses,
   BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
   getBuzzMembershipPrice,
   isMembershipActive,
+  isMemberSessionTier,
+  recoverableBadSubscriptionStatuses,
+  terminalSubscriptionStatuses,
 } from '~/shared/utils/buzz-membership';
 
 // const baseUrl = getBaseUrl();
@@ -82,8 +96,11 @@ export const getPlans = async ({
     },
   });
 
+  // Before the metadata parse, which drops `live_id`.
+  const mode = stripeKeyMode(env.STRIPE_SECRET_KEY);
   // Only show the default price for a subscription product
   return products
+    .filter((product) => inStripeKeyMode(product, mode))
     .map((product) => {
       const prices = product.prices.map((x) => ({ ...x, unitAmount: x.unitAmount ?? 0 }));
       const price = prices.filter((x) => x.id === product.defaultPriceId)[0] ?? prices[0];
@@ -117,6 +134,9 @@ export const getPlans = async ({
 };
 
 export type SubscriptionPlan = Awaited<ReturnType<typeof getPlans>>[number];
+
+const getSubscriptionTier = (productMeta: SubscriptionProductMetadata | undefined) =>
+  (productMeta?.[env.TIER_METADATA_KEY as keyof SubscriptionProductMetadata] ?? 'free') as string;
 
 export const getUserSubscription = async ({
   userId,
@@ -184,18 +204,14 @@ export const getUserSubscription = async ({
         })
       : null);
 
-  // Statuses that always exclude a subscription (terminal states)
-  const terminalStatuses = ['canceled', 'incomplete_expired'];
-  // Statuses that are bad but can be recovered (show to user if includeBadState is true)
-  const recoverableBadStatuses = ['past_due', 'unpaid'];
-
   if (!subscription) return null;
 
   // Exclude terminal statuses unless includeCanceled is true
-  if (!includeCanceled && terminalStatuses.includes(subscription.status)) return null;
+  if (!includeCanceled && terminalSubscriptionStatuses.includes(subscription.status)) return null;
 
   // Exclude recoverable bad statuses unless includeBadState is true
-  if (!includeBadState && recoverableBadStatuses.includes(subscription.status)) return null;
+  if (!includeBadState && recoverableBadSubscriptionStatuses.includes(subscription.status))
+    return null;
 
   const productMeta = subscriptionProductMetadataSchema.parse(subscription.product.metadata);
 
@@ -212,10 +228,8 @@ export const getUserSubscription = async ({
       unitAmount: subscription.price.unitAmount ?? 0,
       interval: subscription.price.interval as 'month' | 'year',
     },
-    isBadState: ['incomplete', 'incomplete_expired', 'past_due', 'unpaid'].includes(
-      subscription.status
-    ),
-    tier: (productMeta?.[env.TIER_METADATA_KEY] ?? 'free') as string,
+    isBadState: badStateSubscriptionStatuses.includes(subscription.status),
+    tier: getSubscriptionTier(productMeta),
     productMeta,
     product: {
       ...subscription.product,
@@ -226,74 +240,192 @@ export const getUserSubscription = async ({
 
 export type UserSubscription = Awaited<ReturnType<typeof getUserSubscription>>;
 
+const activeSubscriptionStatuses = {
+  notIn: [...terminalSubscriptionStatuses, ...recoverableBadSubscriptionStatuses],
+};
+
+const userSubscriptionSelect = {
+  id: true,
+  status: true,
+  cancelAtPeriodEnd: true,
+  cancelAt: true,
+  canceledAt: true,
+  currentPeriodStart: true,
+  currentPeriodEnd: true,
+  createdAt: true,
+  endedAt: true,
+  metadata: true,
+  buzzType: true,
+  product: {
+    select: {
+      id: true,
+      name: true,
+      description: true,
+      metadata: true,
+      provider: true,
+      active: true,
+    },
+  },
+  price: {
+    select: {
+      id: true,
+      unitAmount: true,
+      interval: true,
+      intervalCount: true,
+      currency: true,
+      active: true,
+    },
+  },
+} satisfies Prisma.CustomerSubscriptionSelect;
+
+type UserSubscriptionRow = Prisma.CustomerSubscriptionGetPayload<{
+  select: typeof userSubscriptionSelect;
+}>;
+
+/** One subscription row as every reader sees it; null for one that no longer counts. */
+const toUserSubscription = (subscription: UserSubscriptionRow) => {
+  const productMeta = subscriptionProductMetadataSchema.parse(subscription.product.metadata);
+  const subscriptionMeta = (subscription.metadata ?? {}) as SubscriptionMetadata;
+
+  // Filter out renewalEmailSent subscriptions
+  if (subscriptionMeta.renewalEmailSent) return null;
+
+  return {
+    ...subscription,
+    price: {
+      ...subscription.price,
+      unitAmount: subscription.price.unitAmount ?? 0,
+      interval: subscription.price.interval as 'month' | 'year',
+    },
+    isBadState: badStateSubscriptionStatuses.includes(subscription.status),
+    tier: getSubscriptionTier(productMeta),
+    productMeta,
+  };
+};
+
 // Get all active subscriptions for a user
 export const getAllUserSubscriptions = async (userId: number) => {
   const subscriptions = await dbWrite.customerSubscription.findMany({
-    where: {
-      userId,
-      status: { notIn: ['canceled', 'incomplete_expired', 'past_due', 'unpaid'] },
-    },
-    select: {
-      id: true,
-      status: true,
-      cancelAtPeriodEnd: true,
-      cancelAt: true,
-      canceledAt: true,
-      currentPeriodStart: true,
-      currentPeriodEnd: true,
-      createdAt: true,
-      endedAt: true,
-      metadata: true,
-      buzzType: true,
-      product: {
-        select: {
-          id: true,
-          name: true,
-          description: true,
-          metadata: true,
-          provider: true,
-          active: true,
-        },
-      },
-      price: {
-        select: {
-          id: true,
-          unitAmount: true,
-          interval: true,
-          intervalCount: true,
-          currency: true,
-          active: true,
-        },
-      },
-    },
+    where: { userId, status: activeSubscriptionStatuses },
+    select: userSubscriptionSelect,
   });
 
-  return subscriptions
-    .map((subscription) => {
-      const productMeta = subscriptionProductMetadataSchema.parse(subscription.product.metadata);
-      const subscriptionMeta = (subscription.metadata ?? {}) as SubscriptionMetadata;
-
-      // Filter out renewalEmailSent subscriptions
-      if (subscriptionMeta.renewalEmailSent) return null;
-
-      return {
-        ...subscription,
-        price: {
-          ...subscription.price,
-          unitAmount: subscription.price.unitAmount ?? 0,
-          interval: subscription.price.interval as 'month' | 'year',
-        },
-        isBadState: ['incomplete', 'incomplete_expired', 'past_due', 'unpaid'].includes(
-          subscription.status
-        ),
-        tier: (productMeta?.[env.TIER_METADATA_KEY] ?? 'free') as string,
-        productMeta,
-      };
-    })
-    .filter((sub) => sub !== null);
+  return subscriptions.map(toUserSubscription).filter((sub) => sub !== null);
 };
 
 export type AllUserSubscriptions = Awaited<ReturnType<typeof getAllUserSubscriptions>>;
+
+const membershipHistorySelect = {
+  id: true,
+  subscriptionId: true,
+  buzzType: true,
+  productId: true,
+  status: true,
+  metadata: true,
+  cancelAtPeriodEnd: true,
+  cancelAt: true,
+  canceledAt: true,
+  startedAt: true,
+  currentPeriodStart: true,
+  currentPeriodEnd: true,
+  endedAt: true,
+  closedReason: true,
+} satisfies Prisma.CustomerSubscriptionHistorySelect;
+
+type MembershipHistoryEntry = Prisma.CustomerSubscriptionHistoryGetPayload<{
+  select: typeof membershipHistorySelect;
+}> & { key: string };
+
+const readSubscriptionHistory = async (userId: number) => {
+  try {
+    return await dbRead.customerSubscriptionHistory.findMany({
+      where: { userId },
+      select: membershipHistorySelect,
+    });
+  } catch (error) {
+    // P2021: the table's migration hasn't been applied yet; the live rows still answer.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2021') return [];
+    throw error;
+  }
+};
+
+/**
+ * Every membership the user has had, from CustomerSubscriptionHistory (kept by a trigger, since
+ * CustomerSubscription only holds each slot's current state). A live row with no open history
+ * row of its own — the trigger missed it and reconcile hasn't run yet — is shown from the live row.
+ */
+export const getUserMembershipHistory = async ({ userId }: { userId: number }) => {
+  const [history, liveSubscriptions] = await Promise.all([
+    readSubscriptionHistory(userId),
+    dbRead.customerSubscription.findMany({ where: { userId }, select: userSubscriptionSelect }),
+  ]);
+
+  // Matched on id too: a stale open row for an older subscription must not hide the live one.
+  const openSubscriptions = new Set(
+    history
+      .filter((entry) => !entry.closedReason)
+      .map((entry) => `${entry.buzzType}:${entry.subscriptionId}`)
+  );
+  const entries: MembershipHistoryEntry[] = [
+    ...history.map((entry) => ({ ...entry, key: `history-${entry.id}` })),
+    ...liveSubscriptions
+      .filter(
+        (subscription) => !openSubscriptions.has(`${subscription.buzzType}:${subscription.id}`)
+      )
+      .map((subscription) => ({
+        ...subscription,
+        id: 0,
+        key: `live-${subscription.id}`,
+        subscriptionId: subscription.id,
+        productId: subscription.product.id,
+        startedAt: subscription.createdAt,
+        closedReason: null,
+      })),
+  ];
+
+  const products = await dbRead.product.findMany({
+    where: { id: { in: [...new Set(entries.map((entry) => entry.productId))] } },
+    select: { id: true, name: true, metadata: true, provider: true },
+  });
+  const productsById = new Map(products.map((product) => [product.id, product]));
+
+  return entries
+    .map((entry) => {
+      const product = productsById.get(entry.productId);
+      const productMeta = subscriptionProductMetadataSchema.safeParse(product?.metadata ?? {});
+      return {
+        id: entry.key,
+        slot: entry.buzzType,
+        productName: product?.name ?? 'Membership',
+        tier: productMeta.success ? getSubscriptionTier(productMeta.data) : 'free',
+        paymentMethod: getMembershipPaymentMethod({
+          slot: entry.buzzType,
+          provider: product?.provider ?? '',
+          productMetadata: product?.metadata,
+          metadata: entry.metadata,
+        }),
+        status: entry.status,
+        closedReason: entry.closedReason,
+        cancelAt: entry.cancelAt,
+        cancelAtPeriodEnd: entry.cancelAtPeriodEnd,
+        canceledAt: entry.canceledAt,
+        endedAt: entry.endedAt,
+        startedAt: entry.startedAt,
+        currentPeriodStart: entry.currentPeriodStart,
+        currentPeriodEnd: entry.currentPeriodEnd,
+        prepaidTokens: summarizePrepaidTokens(
+          getPrepaidTokens({ metadata: entry.metadata as SubscriptionMetadata })
+        ),
+      };
+    })
+    .sort(
+      (a, b) =>
+        Number(!!a.closedReason) - Number(!!b.closedReason) ||
+        b.currentPeriodEnd.getTime() - a.currentPeriodEnd.getTime()
+    );
+};
+
+export type UserMembershipHistory = Awaited<ReturnType<typeof getUserMembershipHistory>>;
 
 /**
  * Get the highest tier subscription for a user
@@ -330,9 +462,57 @@ export const getHighestPaidTierSubscription = async (userId: number) =>
  * cap helpers read as free. Excludes bad-state subs (which `getHighestTierSubscription` keeps), so a user
  * mid-failed-payment can't get a gold cap on the write path while both UIs show them the free one.
  */
-export const getCapTier = async (userId: number): Promise<string | null> => {
-  const subscriptions = (await getAllUserSubscriptions(userId)).filter((s) => !s.isBadState);
-  return pickHighestTier(subscriptions)?.tier ?? null;
+export const getCapTier = async (userId: number): Promise<string | null> =>
+  capTierOf(await getAllUserSubscriptions(userId));
+
+/**
+ * `getCapTier` through Kysely, for the placement read path (`placementPriceRange`): the same rows
+ * from the primary (a cap decides a charge), the same mapping and the same bad-state exclusion.
+ */
+export const getCapTierViaKysely = async (userId: number): Promise<string | null> => {
+  const rows = (await listUserSubscriptionRows((await loadKyselyDb()).kyselyWrite, {
+    userId,
+    excludedStatuses: activeSubscriptionStatuses.notIn,
+  })) as UserSubscriptionRow[];
+  return capTierOf(rows.map(toUserSubscription).filter((sub) => sub !== null));
+};
+
+/**
+ * Whether the user is a paying or comped member: their hub session's tier, which ranks active
+ * subscriptions and a `UserMembershipOverride` together. The same value `ctx.user.tier` carries, so a
+ * gate checked here agrees with the controls the UI shows, including for another user (a collection's
+ * owner, a profile's owner). Both subscription and override writes refresh the session.
+ */
+export const isMemberTier = async (userId?: number): Promise<boolean> => {
+  if (!userId || userId <= 0) return false;
+  const user = await sessionClient.getSessionUserById(userId);
+  return isMemberSessionTier(user?.tier);
+};
+
+const capTierOf = (subscriptions: NonNullable<ReturnType<typeof toUserSubscription>>[]) =>
+  pickHighestTier(subscriptions.filter((s) => !s.isBadState))?.tier ?? null;
+
+/**
+ * `getCapTier` for many users in one query, keyed by user id: the same rows, the same mapping and
+ * the same bad-state exclusion. A user with no good-standing subscription maps to null.
+ */
+export const getCapTiers = async (userIds: number[]): Promise<Map<number, string | null>> => {
+  const ids = [...new Set(userIds)];
+  const tiers = new Map<number, string | null>(ids.map((id) => [id, null]));
+  if (!ids.length) return tiers;
+  const rows = await dbWrite.customerSubscription.findMany({
+    where: { userId: { in: ids }, status: activeSubscriptionStatuses },
+    select: { ...userSubscriptionSelect, userId: true },
+  });
+  const byUser = new Map<number, NonNullable<ReturnType<typeof toUserSubscription>>[]>();
+  for (const { userId, ...row } of rows) {
+    const subscription = toUserSubscription(row);
+    if (!subscription || subscription.isBadState) continue;
+    byUser.set(userId, [...(byUser.get(userId) ?? []), subscription]);
+  }
+  for (const [userId, subscriptions] of byUser)
+    tiers.set(userId, pickHighestTier(subscriptions)?.tier ?? null);
+  return tiers;
 };
 
 export const paddleTransactionContainsSubscriptionItem = async (data: TransactionNotification) => {
@@ -384,7 +564,8 @@ export const deliverMonthlyCosmetics = async ({
         SELECT
           "userId",
           COALESCE(pdl.id, pr.id) "productId",
-          NOW() as "createdAt"
+          NOW() as "createdAt",
+          (pr.metadata->>'buzzPurchase') IS NOT DISTINCT FROM 'true' as "buzzPurchase"
         FROM "CustomerSubscription" cs
         JOIN "Product" pr ON pr.id = cs."productId"
         JOIN "Price" p ON p.id = cs."priceId"
@@ -403,11 +584,12 @@ export const deliverMonthlyCosmetics = async ({
         AND "currentPeriodEnd" > NOW()
         AND "currentPeriodEnd"::date > NOW()::date -- Don't grant cosmetics on the expiration day
         AND pr.provider = 'Civitai'
-        AND pr.metadata->>'monthlyBuzz' IS NOT NULL
-        -- Buzz-purchased memberships buy perks, not the monthly badge. Explicit rather
-        -- than relying on them having no monthlyBuzz key, so adding one can't quietly
-        -- start granting badges.
-        AND (pr.metadata->>'buzzPurchase') IS DISTINCT FROM 'true'
+        -- Buzz-purchased memberships earn the monthly badge whether or not their product
+        -- carries a monthlyBuzz key (prod rows hold 0; the seed omits it).
+        AND (
+          pr.metadata->>'monthlyBuzz' IS NOT NULL
+          OR (pr.metadata->>'buzzPurchase') = 'true'
+        )
       )
       INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "obtainedAt", "claimKey")
       SELECT DISTINCT
@@ -424,6 +606,13 @@ export const deliverMonthlyCosmetics = async ({
         -- their badge (cron fired 10h before the window opened, then never retried).
         AND (c."availableStart" IS NULL OR p."createdAt"::date >= c."availableStart"::date)
         AND (c."availableEnd" IS NULL OR p."createdAt"::date <= c."availableEnd"::date)
+        -- Buzz memberships get the monthly badge only: a Badge with both ends of its window
+        -- set, as upsertProductBadge creates them. Anything else (the undated Supporter
+        -- Nameplate, open-ended items) would outlive a lapse before the revoke cutoff.
+        AND (
+          NOT p."buzzPurchase"
+          OR (c.type = 'Badge' AND c."availableStart" IS NOT NULL AND c."availableEnd" IS NOT NULL)
+        )
       ON CONFLICT ("userId", "cosmeticId", "claimKey") DO NOTHING;
     `;
 
@@ -477,6 +666,232 @@ export const syncFreshdeskMembership = async ({
   return { success: true, userId: user.id, tier };
 };
 
+export type BuzzMembershipRefusal = 'active-membership' | 'unavailable' | 'not-monthly';
+
+/** A refusal no retry can change: the caller may treat it as final. Any other throw is transient. */
+export class BuzzMembershipRefusedError extends Error {
+  constructor(readonly reason: BuzzMembershipRefusal, message: string) {
+    super(message);
+    this.name = 'BuzzMembershipRefusedError';
+  }
+}
+
+const MAX_BUZZ_GRANT_KEYS = 20;
+
+const grantKeysOf = (metadata: unknown): string[] => {
+  const keys = (metadata as { grantKeys?: unknown } | null)?.grantKeys;
+  return Array.isArray(keys) ? keys.filter((key): key is string => typeof key === 'string') : [];
+};
+
+type BuzzMembershipPriceRef = { priceId: string } | { tier: string };
+
+const buzzMembershipPriceSelect = {
+  id: true,
+  interval: true,
+  intervalCount: true,
+  unitAmount: true,
+  product: { select: { id: true, name: true, metadata: true, provider: true, active: true } },
+} as const;
+
+/** The monthly price of a perks-only membership, or a `BuzzMembershipRefusedError` saying why it cannot be sold. */
+const resolveBuzzMembershipPrice = async (ref: BuzzMembershipPriceRef) => {
+  const price = await dbWrite.price.findFirst({
+    where:
+      'priceId' in ref
+        ? { id: ref.priceId, active: true }
+        : {
+            active: true,
+            interval: 'month',
+            intervalCount: 1,
+            product: {
+              active: true,
+              provider: PaymentProvider.Civitai,
+              AND: [
+                { metadata: { path: ['buzzPurchase'], equals: true } },
+                { metadata: { path: ['tier'], equals: ref.tier } },
+              ],
+            },
+          },
+    select: buzzMembershipPriceSelect,
+  });
+
+  if (!price || !price.product.active)
+    throw new BuzzMembershipRefusedError('unavailable', 'Membership is not available');
+  if (price.product.provider !== PaymentProvider.Civitai)
+    throw new BuzzMembershipRefusedError(
+      'unavailable',
+      'This membership cannot be purchased with Buzz'
+    );
+  // The price is only the product pointer, but a multi-month one would still be sold short on the month path.
+  if (price.interval !== 'month' || (price.intervalCount ?? 1) !== 1)
+    throw new BuzzMembershipRefusedError(
+      'not-monthly',
+      'Memberships can only be purchased with Buzz one month at a time'
+    );
+
+  const productMeta = subscriptionProductMetadataSchema.parse(price.product.metadata);
+  if (!productMeta.buzzPurchase)
+    throw new BuzzMembershipRefusedError(
+      'unavailable',
+      'This membership cannot be purchased with Buzz'
+    );
+  if (!productMeta.tier || productMeta.tier === 'free' || productMeta.tier === 'founder')
+    throw new BuzzMembershipRefusedError(
+      'unavailable',
+      'This membership cannot be purchased with Buzz'
+    );
+  return { price, productMeta };
+};
+
+type ResolvedBuzzMembershipPrice = Awaited<ReturnType<typeof resolveBuzzMembershipPrice>>;
+
+/**
+ * Writes the membership period (one month, or `days`): the conflict re-check, the subscription row and the badge delivery, in one transaction.
+ * The user row is locked first, for every caller. With `idempotencyKey` a key already on the row answers
+ * `already`, before any refusal, so a replay is never refused and never adds a second month. The slot's
+ * stored keys survive whichever path writes it; the rest of its metadata starts over each month.
+ */
+const commitBuzzMembership = async ({
+  userId,
+  resolved: { price },
+  subscriptionId,
+  idempotencyKey,
+  days,
+}: {
+  userId: number;
+  resolved: ResolvedBuzzMembershipPrice;
+  subscriptionId: string;
+  idempotencyKey?: string;
+  /** Length of the period in days; one calendar month when absent. */
+  days?: number;
+}): Promise<{ outcome: 'granted' | 'already'; currentPeriodEnd: Date }> => {
+  const dayjs = (await import('~/shared/utils/dayjs')).default;
+  const now = dayjs.utc();
+
+  return dbWrite.$transaction(
+    async (tx) => {
+      const slot = { userId_buzzType: { userId, buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE } };
+      // Every caller takes the user row lock before the conflict check, so a Buzz purchase and a gold
+      // grant for the same user cannot both pass it. A cash subscription writes a different slot and is not
+      // serialised here; `supersedeBuzzMembershipForPaidSubscription` cleans that case up.
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+      const prior = await tx.customerSubscription.findUnique({
+        where: slot,
+        select: { metadata: true, currentPeriodEnd: true },
+      });
+      const priorKeys = grantKeysOf(prior?.metadata);
+      if (idempotencyKey && prior && priorKeys.includes(idempotencyKey))
+        return { outcome: 'already' as const, currentPeriodEnd: prior.currentPeriodEnd };
+
+      // Re-check inside the transaction: the balance check is a network round trip, so a
+      // concurrent purchase could have created a membership in the meantime.
+      const conflicting = await tx.customerSubscription.findFirst({
+        where: {
+          userId,
+          status: { notIn: terminalSubscriptionStatuses },
+          currentPeriodEnd: { gt: now.toDate() },
+        },
+        select: { id: true },
+      });
+      if (conflicting)
+        throw new BuzzMembershipRefusedError(
+          'active-membership',
+          'You already have an active membership'
+        );
+
+      // Upsert rather than insert: a repeat buyer's lapsed row still holds the
+      // (userId, BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE) slot. Nothing is deleted — the
+      // conflicting check above already proved this row carries no live benefit.
+      const currentPeriodEnd = (days ? now.add(days, 'day') : now.add(1, 'month')).toDate();
+      const grantKeys = idempotencyKey
+        ? [...priorKeys, idempotencyKey].slice(-MAX_BUZZ_GRANT_KEYS)
+        : priorKeys;
+      const period = {
+        productId: price.product.id,
+        priceId: price.id,
+        status: 'active',
+        currentPeriodStart: now.toDate(),
+        currentPeriodEnd,
+        // Never renews — buying another month is an explicit purchase.
+        cancelAtPeriodEnd: true,
+        cancelAt: null,
+        canceledAt: null,
+        endedAt: null,
+        // Only the keys carry over: a Buzz purchase must not erase the ones a gold grant stored, and any other
+        // per-period flag on the row must not leak into the new month.
+        metadata: grantKeys.length ? { grantKeys } : {},
+      };
+
+      await tx.customerSubscription.upsert({
+        where: slot,
+        create: {
+          id: subscriptionId,
+          userId,
+          buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
+          createdAt: now.toDate(),
+          ...period,
+        },
+        update: { ...period, updatedAt: now.toDate() },
+      });
+
+      // `tx` is load-bearing: the subscription row above is uncommitted, so a delivery on
+      // any other client reads no active sub and silently inserts nothing.
+      await deliverMonthlyCosmetics({ userIds: [userId], tx });
+      return { outcome: 'granted' as const, currentPeriodEnd };
+    },
+    // Same allowance as code redemption, which delivers cosmetics in its transaction too.
+    { timeout: 30000 }
+  );
+};
+
+/** After a committed grant. Also run on a replay, so a try that died before this point is repaired by the retry. */
+const afterBuzzMembershipGrant = async (userId: number) => {
+  const { invalidateSubscriptionCaches } = await import('~/server/utils/subscription.utils');
+  await invalidateSubscriptionCaches(userId);
+  // The grant is already committed, so a support-desk failure must not turn it into an error the caller retries forever.
+  await syncFreshdeskMembership({ userId }).catch(() => undefined);
+};
+
+/**
+ * Grants a perks-only membership in the Buzz-membership slot, without taking payment: the caller has already been
+ * paid in some other currency (the Knights gold shop). Same rules as `purchaseMembershipWithBuzz`: only when the
+ * user holds no membership, no monthly Buzz. It lasts `days` days, or one month when `days` is absent.
+ *
+ * With `idempotencyKey` a retry after a successful grant answers `already` and grants nothing, whatever the user's
+ * membership has become since. Refusals throw `BuzzMembershipRefusedError`; any other throw is transient and safe
+ * to retry with the same key.
+ */
+export const grantBuzzPurchaseMembership = async ({
+  userId,
+  idempotencyKey,
+  days,
+  ...ref
+}: { userId: number; idempotencyKey?: string; days?: number } & BuzzMembershipPriceRef) => {
+  if (idempotencyKey) {
+    const prior = await dbWrite.customerSubscription.findUnique({
+      where: { userId_buzzType: { userId, buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE } },
+      select: { metadata: true, currentPeriodEnd: true },
+    });
+    if (prior && grantKeysOf(prior.metadata).includes(idempotencyKey)) {
+      await afterBuzzMembershipGrant(userId);
+      return { outcome: 'already' as const, currentPeriodEnd: prior.currentPeriodEnd };
+    }
+  }
+
+  const resolved = await resolveBuzzMembershipPrice(ref);
+  const result = await commitBuzzMembership({
+    userId,
+    resolved,
+    subscriptionId: `buzz-membership:${userId}:${resolved.price.id}:${
+      idempotencyKey ?? Date.now()
+    }`,
+    idempotencyKey,
+    days,
+  });
+  await afterBuzzMembershipGrant(userId);
+  return result;
+};
+
 /**
  * Buys one month of a perks-only membership with Buzz.
  *
@@ -501,31 +916,10 @@ export const purchaseMembershipWithBuzz = async ({
   const { createBuzzTransaction, refundTransaction } = await import(
     '~/server/services/buzz.service'
   );
-  const { invalidateSubscriptionCaches } = await import('~/server/utils/subscription.utils');
   const dayjs = (await import('~/shared/utils/dayjs')).default;
 
-  const price = await dbWrite.price.findFirst({
-    where: { id: priceId, active: true },
-    select: {
-      id: true,
-      interval: true,
-      intervalCount: true,
-      unitAmount: true,
-      product: { select: { id: true, name: true, metadata: true, provider: true, active: true } },
-    },
-  });
-
-  if (!price || !price.product.active) throw new Error('Membership is not available');
-  if (price.product.provider !== PaymentProvider.Civitai)
-    throw new Error('This membership cannot be purchased with Buzz');
-  // The grant below is hard-coded to one month, so a multi-month price would be sold short.
-  if (price.interval !== 'month' || (price.intervalCount ?? 1) !== 1)
-    throw new Error('Memberships can only be purchased with Buzz one month at a time');
-
-  const productMeta = subscriptionProductMetadataSchema.parse(price.product.metadata);
-  if (!productMeta.buzzPurchase) throw new Error('This membership cannot be purchased with Buzz');
-  if (!productMeta.tier || productMeta.tier === 'free' || productMeta.tier === 'founder')
-    throw new Error('This membership cannot be purchased with Buzz');
+  const resolved = await resolveBuzzMembershipPrice({ priceId });
+  const { price, productMeta } = resolved;
 
   // Enforced at the debit rather than trusting the caller: Blue is earned, not bankable,
   // and must never buy a membership.
@@ -534,7 +928,8 @@ export const purchaseMembershipWithBuzz = async ({
 
   const existing = await getAllUserSubscriptions(userId);
   if (existing.some((s) => isMembershipActive(s)))
-    throw new Error(
+    throw new BuzzMembershipRefusedError(
+      'active-membership',
       'You already have an active membership. Let it lapse before purchasing one with Buzz.'
     );
 
@@ -564,69 +959,40 @@ export const purchaseMembershipWithBuzz = async ({
     insufficientFundsErrorMsg: `You need ${amount} Buzz to purchase this membership.`,
   });
 
+  let currentPeriodEnd: Date;
   try {
-    await dbWrite.$transaction(async (tx) => {
-      // Re-check inside the transaction: the balance check above is a network round trip,
-      // so a concurrent purchase could have created a membership in the meantime.
-      const conflicting = await tx.customerSubscription.findFirst({
-        where: {
-          userId,
-          status: { notIn: ['canceled', 'incomplete_expired'] },
-          currentPeriodEnd: { gt: now.toDate() },
-        },
-        select: { id: true },
-      });
-      if (conflicting) throw new Error('You already have an active membership');
-
-      // Upsert rather than insert: a repeat buyer's lapsed row still holds the
-      // (userId, BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE) slot. Nothing is deleted — the
-      // conflicting check above already proved this row carries no live benefit.
-      const period = {
-        productId: price.product.id,
-        priceId: price.id,
-        status: 'active',
-        currentPeriodStart: now.toDate(),
-        currentPeriodEnd: now.add(1, 'month').toDate(),
-        // Never renews — buying another month is an explicit purchase.
-        cancelAtPeriodEnd: true,
-        cancelAt: null,
-        canceledAt: null,
-        endedAt: null,
-        metadata: {},
-      };
-
-      await tx.customerSubscription.upsert({
-        where: {
-          userId_buzzType: { userId, buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE },
-        },
-        create: {
-          id: externalTransactionId,
-          userId,
-          buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
-          createdAt: now.toDate(),
-          ...period,
-        },
-        update: { ...period, updatedAt: now.toDate() },
-      });
-
-      // No deliverMonthlyCosmetics here: Buzz memberships don't earn the monthly badge.
-    });
+    ({ currentPeriodEnd } = await commitBuzzMembership({
+      userId,
+      resolved,
+      subscriptionId: externalTransactionId,
+    }));
   } catch (error) {
     if (transactionId)
       await refundTransaction(transactionId, 'Failed to purchase membership with Buzz');
     throw error;
   }
 
-  await invalidateSubscriptionCaches(userId);
-  await syncFreshdeskMembership({ userId });
+  await afterBuzzMembershipGrant(userId);
 
   return {
     tier: productMeta.tier,
     amount,
     buzzType,
-    currentPeriodEnd: now.add(1, 'month').toDate(),
+    currentPeriodEnd,
   };
 };
+
+export const liveBuzzMembershipWhere = (userId: number) => ({
+  userId,
+  buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
+  status: { notIn: terminalSubscriptionStatuses },
+});
+const endedSubscriptionData = (now: Date) => ({
+  status: 'canceled',
+  canceledAt: now,
+  endedAt: now,
+  updatedAt: now,
+});
 
 /**
  * Ends a Buzz-purchased membership because the user now has a real one.
@@ -646,12 +1012,8 @@ export const supersedeBuzzMembershipForPaidSubscription = async ({
 }) => {
   const now = new Date();
   const { count } = await dbWrite.customerSubscription.updateMany({
-    where: {
-      userId,
-      buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
-      status: { notIn: ['canceled', 'incomplete_expired'] },
-    },
-    data: { status: 'canceled', canceledAt: now, endedAt: now, updatedAt: now },
+    where: liveBuzzMembershipWhere(userId),
+    data: endedSubscriptionData(now),
   });
 
   if (!count) return { superseded: 0 };
@@ -660,6 +1022,65 @@ export const supersedeBuzzMembershipForPaidSubscription = async ({
   await invalidateSubscriptionCaches(userId);
 
   return { superseded: count };
+};
+
+/**
+ * Ends a Buzz-purchased membership on a moderator's behalf, e.g. after support refunds the Buzz.
+ *
+ * Moves no Buzz: refunding the purchase and clawing back any membership Buzz are separate steps.
+ * Cancelled rather than deleted, like `supersedeBuzzMembershipForPaidSubscription`.
+ */
+export const endBuzzMembership = async ({
+  userId,
+  moderatorId,
+}: {
+  userId: number;
+  moderatorId: number;
+}) => {
+  const { trackModActivity } = await import('~/server/services/moderator.service');
+
+  const now = new Date();
+  const ended = await dbWrite.$transaction(async (tx) => {
+    const row = await tx.customerSubscription.findFirst({
+      where: liveBuzzMembershipWhere(userId),
+      select: {
+        id: true,
+        status: true,
+        productId: true,
+        currentPeriodEnd: true,
+      },
+    });
+    if (!row) throw throwNotFoundError('This account has no Buzz-purchased membership to end.');
+
+    await tx.customerSubscription.update({
+      where: { id: row.id },
+      data: endedSubscriptionData(now),
+    });
+    await trackModActivity(
+      moderatorId,
+      { entityType: 'user', entityId: userId, activity: `endBuzzMembership:${row.productId}` },
+      tx
+    );
+
+    return row;
+  });
+
+  const { invalidateSubscriptionCaches } = await import('~/server/utils/subscription.utils');
+  await invalidateSubscriptionCaches(userId);
+  // The row is already committed: a Freshdesk failure must not report the end as failed.
+  const freshdeskSynced = await syncFreshdeskMembership({ userId }).then(
+    () => true,
+    () => false
+  );
+
+  return {
+    subscriptionId: ended.id,
+    productId: ended.productId,
+    previousStatus: ended.status,
+    currentPeriodEnd: ended.currentPeriodEnd,
+    endedAt: now,
+    freshdeskSynced,
+  };
 };
 
 export const claimPrepaidToken = async ({
@@ -1053,6 +1474,9 @@ export const unlockPrepaidTokensForDate = async ({ date }: { date: Date }) => {
     AND cs."currentPeriodEnd"::date > ${date}::date
     AND pr.provider = 'Civitai'
     AND pr.metadata->>'monthlyBuzz' IS NOT NULL
+    -- Buzz-purchased memberships never earn monthly Buzz. Their products carry
+    -- monthlyBuzz: 0 in prod, which the line above lets through.
+    AND (pr.metadata->>'buzzPurchase') IS DISTINCT FROM 'true'
   `;
 
   if (!memberships.length) {
@@ -1190,6 +1614,53 @@ const inferTierFromAmount = (amount: number, fallbackTier?: MembershipTier): Mem
   return 'bronze';
 };
 
+type LegacyPrepaidRow = {
+  date: string;
+  type: string;
+  amount: number;
+  externalTransactionId: string;
+  description: string;
+};
+
+// Legacy annual-sub-payment + migration-era reward comps (yellow account). Description-based
+// filtering for rewards happens server-side (in the caller) to keep the SQL fast.
+// The window is closed, so a user's rows never change: cache them, empty included. The window
+// is in the key, so moving it starts a fresh cache. Plain redis get/set, like the combined cache
+// below, rather than fetchThroughCache: cache-helpers builds a logger from env at import time,
+// which breaks the many tests that import this module with a partial env mock.
+const getLegacyPrepaidRows = async (userId: number): Promise<LegacyPrepaidRow[]> => {
+  if (!clickhouse) return [];
+  const cacheKey =
+    `${REDIS_KEYS.CACHES.LEGACY_PREPAID_DELIVERIES}:${userId}:${LEGACY_QUERY_START_DATE}:${LEGACY_QUERY_END_DATE}` as RedisKeyTemplateCache;
+  try {
+    const cached = await redis.get(cacheKey);
+    if (cached) return JSON.parse(cached) as LegacyPrepaidRow[];
+  } catch {
+    // Redis down — fall through to ClickHouse
+  }
+
+  const rows = await clickhouse.$query<LegacyPrepaidRow>`
+    SELECT date, type, amount, externalTransactionId, description
+    FROM buzzTransactions
+    WHERE date >= '${LEGACY_QUERY_START_DATE}'
+      AND date < '${LEGACY_QUERY_END_DATE}'
+      AND toAccountId = ${userId}
+      AND toAccountType = 'yellow'
+      AND (
+        (type = 'purchase' AND externalTransactionId LIKE 'annual-sub-payment%')
+        OR type = 'reward'
+      )
+    ORDER BY date DESC
+  `;
+
+  try {
+    await redis.set(cacheKey, JSON.stringify(rows), { EX: CacheTTL.month });
+  } catch {
+    // Redis down — result still returned
+  }
+  return rows;
+};
+
 export const getHistoricalPrepaidDeliveries = async ({
   userId,
   accountType = 'yellow',
@@ -1205,7 +1676,6 @@ export const getHistoricalPrepaidDeliveries = async ({
   //      rows from the Paddle migration era. Slow (~10s) due to the table being sorted by
   //      (date, fromAccountId, toAccountId); the date filter limits the scan. The byToAccount
   //      projection exists but can't be used with SharedReplacingMergeTree.
-  // Cache aggressively since legacy txns are historical and don't change.
   const cacheKey =
     `${REDIS_KEYS.SYSTEM.BLOCKLIST}:prepaid-deliveries:${userId}:${accountType}:v2` as RedisKeyTemplateCache;
   try {
@@ -1233,30 +1703,8 @@ export const getHistoricalPrepaidDeliveries = async ({
     ORDER BY date DESC
   `;
 
-  // Legacy annual-sub-payment + migration-era reward comps. Description-based
-  // filtering for rewards happens server-side (below) to keep the SQL fast.
   const legacyPromise =
-    accountType === 'yellow'
-      ? clickhouse.$query<{
-          date: string;
-          type: string;
-          amount: number;
-          externalTransactionId: string;
-          description: string;
-        }>`
-          SELECT date, type, amount, externalTransactionId, description
-          FROM buzzTransactions
-          WHERE date >= '${LEGACY_QUERY_START_DATE}'
-            AND date < '${LEGACY_QUERY_END_DATE}'
-            AND toAccountId = ${userId}
-            AND toAccountType = '${accountType}'
-            AND (
-              (type = 'purchase' AND externalTransactionId LIKE 'annual-sub-payment%')
-              OR type = 'reward'
-            )
-          ORDER BY date DESC
-        `
-      : Promise.resolve([] as never[]);
+    accountType === 'yellow' ? getLegacyPrepaidRows(userId) : Promise.resolve([] as never[]);
 
   const [membershipRows, legacyRows] = await Promise.all([membershipPromise, legacyPromise]);
   // Pull the YYYY-MM period out of `civitai-membership:YYYY-MM:...` or

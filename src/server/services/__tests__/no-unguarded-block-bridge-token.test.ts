@@ -173,32 +173,52 @@ const APPROVAL_PREDICATE = 'src/server/services/blocks/block-approval.service.ts
 const BLOCK_SCOPE_CONSTANTS = 'src/shared/constants/block-scope.constants.ts';
 
 /**
- * The bridge call sites, by owning procedure. `authorizeBlockBuzzRead` is the router's
- * own buzz self-read helper — it is a call SITE like any other, and the three procs behind
- * it (`getMyBuzzAccounts`, `getMyBuzzTransactions`, `getMyDailyCompensation`) reach the
- * guard through it, which is why they appear in the population ledger below but not here.
- *
- * ⚠️ Named rather than wildcarded: `getMyBuzzBalance` is a `getMyBuzz*` proc that does NOT
- * go through the helper — it calls the guard directly, which is why it is listed here in
- * its own right. A `getMyBuzz*` shorthand gets that exactly backwards in both directions.
+ * The bridge call sites, by owning procedure or router-local helper. A helper is a call
+ * SITE like any other, and the procedures behind it reach the guard through it, which is
+ * why they appear in the population ledger below but not here.
  */
 const GUARD_CALL_SITE_LEDGER = [
-  'authorizeBlockBuzzRead',
+  // The router's tRPC middleware FACTORY for the viewer-bound bridge procedures. Calling it
+  // authorizes nothing until the result is `.use()`d, and this file checks only that a
+  // procedure calls it. That the result is applied in the procedure's own chain is pinned by
+  // `no-misapplied-block-bridge-middleware.test.ts`.
+  'authorizeBlockBridgeViewer',
   // The router's own post-bridge preamble helper: `previewPostFromApp` and
   // `createPostFromApp` BOTH reach the guard through it (and through nothing
   // else), which is why they appear in the population ledger below but not here
-  // — the same shape as `authorizeBlockBuzzRead`. It is a router-local
+  // — the same shape as the consent preamble below. It is a router-local
   // `async function` on purpose: reachability is computed textually INSIDE
   // `blocks.router.ts`, so a preamble living in an imported service would read as
   // UNGUARDED.
   'authorizeBlockPostRequest',
+  // The viewer-confirmed quote consent preamble, shared by both kinds (training and the
+  // confirmed step): the generic pair `previewQuoteGrant` / `consentQuoteGrant` and the
+  // training-named delegates `previewTrainingQuote` / `consentTrainingQuote` all reach
+  // the guard through it and nothing else — the same shape as the post preamble above,
+  // and router-local for the same reason.
+  'authorizeQuotedGrantConsentRequest',
+  // The app-reactions preamble: `setReactionFromApp` and `getReactionsForApp` both reach the
+  // guard through it and nothing else — the post preamble's shape, router-local for the same
+  // reason.
+  'authorizeBlockReactionRequest',
+  // The batch-upload preamble: the three `*MediaUploadBatch*` procedures reach the guard through
+  // it and nothing else — the post preamble's shape, router-local for the same reason.
+  'authorizeMediaUploadBatchRequest',
+  // The output-unlock preamble: `previewOutputUnlock` and `unlockOutput` both reach the guard
+  // through it and nothing else, router-local for the same reason as the preambles above.
+  'authorizeOutputUnlockRequest',
   'cancelAppWorkflow',
   'cancelWorkflow',
   'estimateWorkflow',
+  'estimateWorkflowBatch',
   'getImagesByIds',
-  'getMyBuzzBalance',
-  'getMyViewer',
+  'getWorkflowMedia',
   'listMyWorkflows',
+  // PERSIST_GENERATION_SOURCE: the publish preamble, spelled inline.
+  'persistGenerationSource',
+  // A picked generation source copied into a scanned row: the same preamble minus the scope,
+  // spelled inline.
+  'persistUploadedGenerationSource',
   'pollWorkflow',
   'publishGenerationOutputs',
   'queryAppWorkflows',
@@ -220,7 +240,11 @@ const BRIDGE_INPUT_LEDGER = [
   'cancelAppWorkflow',
   'cancelWorkflow',
   'estimateWorkflow',
+  // The batch twin of `estimateWorkflow`. Its `blockToken` arrives through
+  // `blockEstimateBatchInputSchema`, imported from the workflow schema.
+  'estimateWorkflowBatch',
   'getImagesByIds',
+  'getWorkflowMedia',
   'getMyBuzzAccounts',
   'getMyBuzzBalance',
   'getMyBuzzTransactions',
@@ -235,6 +259,36 @@ const BRIDGE_INPUT_LEDGER = [
   // not the population.
   'createPostFromApp',
   'previewPostFromApp',
+  // The server half of `OPEN_IMAGE_UPLOAD { bytes }` (persist with the app's stamp); reaches the
+  // guard via `authorizeBlockPostRequest`.
+  'persistAppUploadImage',
+  // The `kind:'training'` consent halves reach the guard via
+  // `authorizeQuotedGrantConsentRequest`, above.
+  'previewTrainingQuote',
+  'consentTrainingQuote',
+  // The generic consent pair for either quote kind, via
+  // `authorizeQuotedGrantConsentRequest`, above.
+  'previewQuoteGrant',
+  'consentQuoteGrant',
+  // The step-only standing consent, through the same preamble.
+  'consentQuoteGrantStanding',
+  // The two app-reaction procedures (SET_ENTITY_REACTION / GET_ENTITY_REACTIONS), via
+  // `authorizeBlockReactionRequest`, above.
+  'setReactionFromApp',
+  'getReactionsForApp',
+  // The three steps of OPEN_MEDIA_UPLOAD_BATCH, via `authorizeMediaUploadBatchRequest`, above.
+  'startMediaUploadBatch',
+  'presignMediaUploadBatchItem',
+  'recordMediaUploadBatchItem',
+  // REQUEST_OUTPUT_UNLOCK's preview and confirmed unlock, via `authorizeOutputUnlockRequest`,
+  // above. Their `blockToken` arrives through the two unlock schemas in the workflow schema.
+  'previewOutputUnlock',
+  'unlockOutput',
+  // PERSIST_GENERATION_SOURCE (a private generation source); calls the guard directly.
+  'persistGenerationSource',
+  // A picked generation source (the upload picker, a single OPEN_MEDIA_UPLOAD image) kept as a
+  // private scanned row; calls the guard directly.
+  'persistUploadedGenerationSource',
   'publishGenerationOutputs',
   'queryAppWorkflows',
   'submitWorkflow',
@@ -1251,12 +1305,32 @@ function importMap(source: string): Map<string, { spec: string; imported: string
 
 /** `~/server/schema/buzz.schema` -> the repo-relative file that actually exists. */
 function resolveModule(spec: string): string | null {
-  if (!spec.startsWith('~/')) return null;
-  const base = path.join('src', spec.slice(2));
-  for (const candidate of [`${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')]) {
-    if (fs.existsSync(path.join(REPO_ROOT, candidate))) return candidate;
+  if (spec.startsWith('~/')) {
+    const base = path.join('src', spec.slice(2));
+    for (const candidate of [`${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')]) {
+      if (fs.existsSync(path.join(REPO_ROOT, candidate))) return candidate;
+    }
+    return null;
   }
-  return null;
+  return resolveWorkspacePackage(spec);
+}
+
+/**
+ * `@civitai/<name>[/<subpath>]` -> the file `packages/civitai-<name>/package.json` exports for
+ * it. Only a plain string export resolves; anything else stays null, so it is reported as
+ * unreadable rather than guessed.
+ */
+function resolveWorkspacePackage(spec: string): string | null {
+  const match = /^@civitai\/([a-z0-9-]+)(\/[A-Za-z0-9._/-]+)?$/.exec(spec);
+  if (!match) return null;
+  const dir = `packages/civitai-${match[1]}`;
+  const manifest = readIfPresent(`${dir}/package.json`);
+  if (manifest == null) return null;
+  const exports = (JSON.parse(manifest) as { exports?: Record<string, unknown> }).exports ?? {};
+  const target = exports[`.${match[2] ?? ''}`];
+  if (typeof target !== 'string') return null;
+  const file = path.posix.join(dir, target);
+  return fs.existsSync(path.join(REPO_ROOT, file)) ? file : null;
 }
 
 const NEXT_BINDING_RE =
@@ -1342,7 +1416,7 @@ function findDefinitionText(file: string, ident: string): string | null {
  * on unrelated changes, the fix is to teach `resolveModule` to reach those specifiers, or to
  * delete the mechanism and keep the narrowed docstrings — NOT to grow the ledger.
  *
- * THE SINGLE LIVE ENTRY, and why it is unreadable — stated exactly, because a looser reading
+ * THE FIRST LIVE ENTRY, and why it is unreadable — stated exactly, because a looser reading
  * of it is wrong in the reassuring direction. `block-scope.constants.ts` does
  * `import { TokenScope } from './token-scope.constants'`, and `resolveModule` resolves `~/`
  * specifiers ONLY, so the relative one is refused by design. Following it would not help
@@ -1358,9 +1432,17 @@ function findDefinitionText(file: string, ident: string): string | null {
  * no occurrence of `blockToken`. What the ledger contributes is not that assurance — it is
  * that the discard path is EXERCISED against the real corpus, so the limit is a measured fact
  * instead of a paragraph.
+ *
+ * THE SECOND LIVE ENTRY: `publish-request.schema.ts`'s `SLUG_REGEX` is `BLOCK_SLUG`, imported from
+ * the workspace package `@civitai/app-assistant` (one slug rule for blocks and App Assistant's app
+ * keys), which `resolveModule` does not read (it resolves `~/` specifiers only). The HUMAN judgement,
+ * read at the declaration (`packages/civitai-app-assistant/src/app-key.ts`): it is
+ * `export const BLOCK_SLUG = /^[a-z][a-z0-9-]*[a-z0-9]$/`, a RegExp literal, not a zod schema, with no
+ * occurrence of `blockToken`.
  */
 const NESTED_UNREADABLE_LEDGER = [
   `${BLOCK_SCOPE_CONSTANTS}#BLOCK_SCOPE_TO_OAUTH_BIT -> #TokenScope`,
+  'src/server/schema/blocks/publish-request.schema.ts#SLUG_REGEX -> #BLOCK_SLUG',
 ].sort();
 
 /**
@@ -1440,7 +1522,20 @@ function schemaCarriesBlockToken(
   const def = definitionText(file, ident);
   if (def == null) {
     const imported = importsOf(file).get(ident);
-    if (!imported) return null;
+    if (!imported) {
+      // A re-export shim (`export * from '<spec>'`): the declaration lives in the module it
+      // names, and is walked there, with THAT file's imports. Followed only for specifiers
+      // `resolveModule` reads (`~/` and `@civitai/*` exports), so a relative shim stays unread
+      // and is still reported, as NESTED_UNREADABLE_LEDGER describes.
+      for (const m of (readIfPresent(file) ?? '').matchAll(
+        /^export\s+\*\s+from\s+['"]([^'"]+)['"]/gm
+      )) {
+        const target = resolveModule(m[1]);
+        if (!target || definitionText(target, ident) == null) continue;
+        return schemaCarriesBlockToken(ident, target, seen, depth + 1, truncated, unreadable);
+      }
+      return null;
+    }
     const target = resolveModule(imported.spec);
     if (!target) return null;
     // A null from here propagates to THIS call's own caller, which records it if that caller
@@ -1556,7 +1651,7 @@ function bridgeInputProcs(
 
 /**
  * Module-scope helpers in `source` that reach the guard, to a fixpoint — so a proc
- * delegating to a helper that delegates to `authorizeBlockBuzzRead` still counts.
+ * delegating to a helper that delegates to another guarded helper still counts.
  *
  * 🔴 READS `chunk.code`, NOT `chunk.text` (clawgate #589, finding 2). This and
  * `procsReachingGuard` below decide the file's CENTRAL question — does a proc that takes a
@@ -1939,6 +2034,22 @@ describe('the bridge scan can actually see what it claims to', () => {
     // Reading the declaration's own VALUE back proves the slice is the right one, and is what
     // makes the fixture a used binding rather than a lint warning.
     expect(found).toContain(dollar$Fixture);
+  });
+
+  it('resolves a workspace package import through its exports map', () => {
+    expect(resolveModule('~/server/routers/blocks.router')).toBe(
+      'src/server/routers/blocks.router.ts'
+    );
+    expect(resolveModule('@civitai/shared/iso-datetime-compat')).toBe(
+      'packages/civitai-shared/src/iso-datetime-compat.ts'
+    );
+    expect(resolveModule('@civitai/shared/not-an-export')).toBeNull();
+    expect(resolveModule('@civitai/no-such-package')).toBeNull();
+    expect(resolveModule('zod')).toBeNull();
+    // Read through to the declaration: a helper with no blockToken scores false, not unreadable.
+    expect(
+      schemaCarriesBlockToken('isoDatetimeCompat', 'src/server/routers/blocks.router.ts')
+    ).toBe(false);
   });
 
   it('a parameter name colliding with the chain operand does NOT suppress the operand', () => {

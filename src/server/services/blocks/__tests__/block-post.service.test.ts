@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,6 +47,8 @@ const ACTOR = {
   appId: APP_ID,
   appBlockId: 'apb_alpha',
   browsingLevel: BROWSING,
+  // Every browsing level, so no fixture output is restricted.
+  outputCeiling: { maxBrowsingLevel: 31, serving: false },
 };
 
 /** A row shaped like the raw `Image` SELECT, scanned-clean and within the ceiling. */
@@ -339,13 +342,15 @@ describe('resolveAppPublishedImages', () => {
     // `toContain('blockPublishedAppId')` over the text alone reports a false
     // ABSENCE here for a marker that is very much being applied.
     const rawCall = dbMock.dbRead.$queryRaw.mock.calls[0];
-    const sql = (rawCall[0] as string[]).join('?');
-    const params = rawCall.slice(1);
-    expect(sql).toContain('i."userId" = ');
-    expect(sql).toContain('i."postId" IS NULL');
-    expect(sql).toContain('i."metadata"->>(');
+    // Flattened, because the provenance OR-group is a nested `Prisma.sql` fragment.
+    const flat = Prisma.sql(rawCall[0] as TemplateStringsArray, ...(rawCall.slice(1) as never[]));
+    const params = flat.values;
+    expect(flat.text).toContain('i."userId" = ');
+    expect(flat.text).toContain('i."postId" IS NULL');
+    expect(flat.text).toContain('i."metadata"->>(');
     expect(params).toContain(VIEWER_USER_ID);
     expect(params).toContain(BLOCK_POST_APP_ID_META_KEY);
+    expect(params).toContain('blockUploadedAppId');
     expect(params).toContain(APP_ID);
   });
 
@@ -368,6 +373,7 @@ describe('resolveOwnedWorkflowOutputs', () => {
             {
               url: 'https://orchestration.civitai.com/v2/blobs/a.jpg',
               available: true,
+              nsfwLevel: 'pg',
               width: 1,
               height: 1,
             },
@@ -384,6 +390,7 @@ describe('resolveOwnedWorkflowOutputs', () => {
       appBlockId: ACTOR.appBlockId,
       workflowId: WORKFLOW_ID,
       getWorkflow,
+      ceiling: ACTOR.outputCeiling,
     });
   }
 
@@ -506,10 +513,17 @@ describe('resolveOwnedWorkflowOutputs', () => {
           $type: 'textToImage',
           output: {
             images: [
-              { url: 'https://evil.example/a.jpg', available: true, width: 1, height: 1 },
+              {
+                url: 'https://evil.example/a.jpg',
+                available: true,
+                nsfwLevel: 'pg',
+                width: 1,
+                height: 1,
+              },
               {
                 url: 'https://orchestration.civitai.com/v2/blobs/ok.jpg',
                 available: true,
+                nsfwLevel: 'pg',
                 width: 1,
                 height: 1,
               },
@@ -522,7 +536,10 @@ describe('resolveOwnedWorkflowOutputs', () => {
     const out = await call(getWorkflow);
     expect(out).toHaveLength(2);
     expect(out[0]).toBeNull();
-    expect(out[1]?.url).toContain('orchestration.civitai.com');
+    // A usable slot (not `null`, not `{ restricted: true }`) carries the url.
+    expect(out[1] && 'url' in out[1] ? out[1].url : undefined).toContain(
+      'orchestration.civitai.com'
+    );
   });
 });
 
@@ -542,10 +559,17 @@ describe('an off-allowlist output REFUSES the index that named it — never subs
           $type: 'textToImage',
           output: {
             images: [
-              { url: 'https://evil.example/a.jpg', available: true, width: 1, height: 1 },
+              {
+                url: 'https://evil.example/a.jpg',
+                available: true,
+                nsfwLevel: 'pg',
+                width: 1,
+                height: 1,
+              },
               {
                 url: 'https://orchestration.civitai.com/v2/blobs/ok.jpg',
                 available: true,
+                nsfwLevel: 'pg',
                 width: 2,
                 height: 3,
               },
@@ -612,16 +636,24 @@ describe('an off-allowlist output REFUSES the index that named it — never subs
             $type: 'textToImage',
             output: {
               images: [
-                { url: 'https://evil.example/a.jpg', available: true, width: 1, height: 1 },
+                {
+                  url: 'https://evil.example/a.jpg',
+                  available: true,
+                  nsfwLevel: 'pg',
+                  width: 1,
+                  height: 1,
+                },
                 {
                   url: 'https://orchestration.civitai.com/v2/blobs/b.jpg',
                   available: true,
+                  nsfwLevel: 'pg',
                   width: 2,
                   height: 3,
                 },
                 {
                   url: 'https://orchestration.civitai.com/v2/blobs/c.jpg',
                   available: true,
+                  nsfwLevel: 'pg',
                   width: 5,
                   height: 7,
                 },
@@ -663,6 +695,7 @@ describe('an off-allowlist output REFUSES the index that named it — never subs
               images: Array.from({ length: n }, (_, i) => ({
                 url: `https://evil.example/${i}.jpg`,
                 available: true,
+                nsfwLevel: 'pg',
                 width: 1,
                 height: 1,
               })),
@@ -704,6 +737,190 @@ describe('an off-allowlist output REFUSES the index that named it — never subs
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+describe('🔴 a RESTRICTED output keeps its position, and naming it is REFUSED', () => {
+  /**
+   * `imageIndexes` are positions in `AppWorkflow.outputs`, which keeps a restricted
+   * output in its slot. Output 0 is R on a workflow whose paying pool refused mature
+   * content; output 1 is PG and is the one the block saw at index 1.
+   */
+  const RESTRICTED_URL = 'https://orchestration.civitai.com/v2/blobs/r.jpg';
+  const OK_URL = 'https://orchestration.civitai.com/v2/blobs/ok.jpg';
+  function workflowWith(firstRating: string | undefined) {
+    return {
+      status: 'succeeded',
+      allowMatureContent: false,
+      tags: [`app-block:${APP_ID}`],
+      steps: [
+        {
+          $type: 'textToImage',
+          output: {
+            images: [
+              {
+                url: RESTRICTED_URL,
+                available: true,
+                width: 7,
+                height: 9,
+                ...(firstRating ? { nsfwLevel: firstRating } : {}),
+              },
+              { url: OK_URL, available: true, width: 2, height: 3, nsfwLevel: 'pg' },
+            ],
+          },
+        },
+      ],
+    };
+  }
+
+  beforeEach(() => {
+    OWNED_WORKFLOW.mockResolvedValue(true);
+  });
+
+  it('(a) a rating that lands late never moves an index: index 1 is the same output before and after', async () => {
+    const resolve = (wf: unknown) =>
+      resolveBlockPostSources({
+        sources: [{ kind: 'workflow', workflowId: 'wf_1', imageIndexes: [1] }],
+        actor: ACTOR,
+        getWorkflow: vi.fn().mockResolvedValue(wf),
+      });
+    // Output 0 not rated yet: not restricted.
+    const before = await resolve(workflowWith(undefined));
+    // Output 0 now rated R on the restricted workflow: restricted, still in its slot.
+    const after = await resolve(workflowWith('r'));
+    expect(before).toStrictEqual([{ kind: 'workflow', url: OK_URL, width: 2, height: 3 }]);
+    expect(after).toStrictEqual(before);
+  });
+
+  it('(b) naming the restricted position is REFUSED, never resolved to another output', async () => {
+    await expectRejection(
+      resolveBlockPostSources({
+        sources: [{ kind: 'workflow', workflowId: 'wf_1', imageIndexes: [0] }],
+        actor: ACTOR,
+        getWorkflow: vi.fn().mockResolvedValue(workflowWith('r')),
+      }),
+      'BAD_REQUEST',
+      'output 0 is restricted'
+    );
+  });
+
+  describe('🔴 serving on: the post refuses what the poll restricts', () => {
+    const SERVING_ACTOR = { ...ACTOR, outputCeiling: { maxBrowsingLevel: 31, serving: true } };
+    const neverRatedVideo = () => ({
+      status: 'succeeded',
+      tags: [`app-block:${APP_ID}`],
+      steps: [
+        {
+          $type: 'videoGen',
+          name: 'block-step',
+          input: { engine: 'kling' },
+          output: { video: { id: 'v', type: 'video', url: RESTRICTED_URL, available: true } },
+        },
+      ],
+    });
+    const post = (actor: typeof ACTOR, workflow: unknown, imageIndexes: number[]) =>
+      resolveBlockPostSources({
+        sources: [{ kind: 'workflow', workflowId: 'wf_1', imageIndexes }],
+        actor,
+        getWorkflow: vi.fn().mockResolvedValue(workflow),
+      });
+
+    it('an output rated `na` is refused', async () => {
+      await expectRejection(
+        post(SERVING_ACTOR, { ...workflowWith('na'), allowMatureContent: true }, [0]),
+        'BAD_REQUEST',
+        'output 0 is restricted'
+      );
+    });
+
+    it('an unrated video from a never-rated engine is refused', async () => {
+      await expectRejection(
+        post(SERVING_ACTOR, neverRatedVideo(), [0]),
+        'BAD_REQUEST',
+        'output 0 is restricted'
+      );
+    });
+
+    it('CONTROL: the rated output beside it posts', async () => {
+      const out = await post(SERVING_ACTOR, { ...workflowWith('na'), allowMatureContent: true }, [
+        1,
+      ]);
+      expect(out).toStrictEqual([{ kind: 'workflow', url: OK_URL, width: 2, height: 3 }]);
+    });
+
+    it('with serving off the `na` output is refused too', async () => {
+      await expectRejection(
+        post(ACTOR, { ...workflowWith('na'), allowMatureContent: true }, [0]),
+        'BAD_REQUEST',
+        'output 0 is restricted'
+      );
+    });
+
+    it('CONTROL: with serving off the rated output beside it posts', async () => {
+      const out = await post(ACTOR, { ...workflowWith('na'), allowMatureContent: true }, [1]);
+      expect(out).toStrictEqual([{ kind: 'workflow', url: OK_URL, width: 2, height: 3 }]);
+    });
+  });
+
+  it('an OMITTED imageIndexes skips the restricted output and posts the rest', async () => {
+    const out = await resolveBlockPostSources({
+      sources: [{ kind: 'workflow', workflowId: 'wf_1' }],
+      actor: ACTOR,
+      getWorkflow: vi.fn().mockResolvedValue(workflowWith('r')),
+    });
+    expect(out).toStrictEqual([{ kind: 'workflow', url: OK_URL, width: 2, height: 3 }]);
+  });
+
+  it('🔴 F1: a position still being rated is refused by name, and "every output" waits for it', async () => {
+    for (const imageIndexes of [[0], undefined]) {
+      await expectRejection(
+        resolveBlockPostSources({
+          sources: [
+            { kind: 'workflow', workflowId: 'wf_1', ...(imageIndexes ? { imageIndexes } : {}) },
+          ],
+          actor: ACTOR,
+          getWorkflow: vi.fn().mockResolvedValue(workflowWith(undefined)),
+        }),
+        'BAD_REQUEST',
+        'output 0 is still being rated, try again shortly'
+      );
+    }
+  });
+
+  it('F3: a BLOCKED position keeps its slot and naming it is refused', async () => {
+    const wf = workflowWith('pg');
+    (wf.steps[0].output.images[0] as Record<string, unknown>).blockedReason = 'Moderated';
+    await expectRejection(
+      resolveBlockPostSources({
+        sources: [{ kind: 'workflow', workflowId: 'wf_1', imageIndexes: [0] }],
+        actor: ACTOR,
+        getWorkflow: vi.fn().mockResolvedValue(wf),
+      }),
+      'BAD_REQUEST',
+      'workflow has no available outputs to post'
+    );
+    const out = await resolveBlockPostSources({
+      sources: [{ kind: 'workflow', workflowId: 'wf_1', imageIndexes: [1] }],
+      actor: ACTOR,
+      getWorkflow: vi.fn().mockResolvedValue(wf),
+    });
+    expect(out).toStrictEqual([{ kind: 'workflow', url: OK_URL, width: 2, height: 3 }]);
+  });
+
+  it('resolveOwnedWorkflowOutputs marks the restricted slot with NO url', async () => {
+    const slots = await resolveOwnedWorkflowOutputs({
+      userId: VIEWER_USER_ID,
+      appId: APP_ID,
+      appBlockId: ACTOR.appBlockId,
+      workflowId: 'wf_1',
+      getWorkflow: vi.fn().mockResolvedValue(workflowWith('r')),
+      ceiling: ACTOR.outputCeiling,
+    });
+    expect(slots).toStrictEqual([
+      { restricted: true },
+      { url: OK_URL, width: 2, height: 3, nsfwLevel: 1 },
+    ]);
+    expect(JSON.stringify(slots)).not.toContain(RESTRICTED_URL);
+  });
+});
+
 describe('resolveBlockPostSources — the image cap REFUSES rather than truncating', () => {
   function workflowWith(n: number) {
     return {
@@ -716,6 +933,7 @@ describe('resolveBlockPostSources — the image cap REFUSES rather than truncati
             images: Array.from({ length: n }, (_, i) => ({
               url: `https://orchestration.civitai.com/v2/blobs/${i}.jpg`,
               available: true,
+              nsfwLevel: 'pg',
               width: 1,
               height: 1,
             })),
@@ -842,7 +1060,10 @@ describe('writeBlockPost', () => {
       id: 101,
       userId: VIEWER_USER_ID,
       postId: null,
-      metadata: { path: [BLOCK_POST_APP_ID_META_KEY], equals: APP_ID },
+      OR: [
+        { metadata: { path: ['blockPublishedAppId'], equals: APP_ID } },
+        { metadata: { path: ['blockUploadedAppId'], equals: APP_ID } },
+      ],
     });
     expect(first.data).toEqual({ postId: 5150, index: 0 });
     expect(dbMock.dbWrite.image.updateMany.mock.calls[1][0].data).toEqual({
@@ -965,6 +1186,30 @@ describe('🔴 the attribution marker is NOT client-settable — a structural cl
     );
     expect(BLOCK_POST_APP_ID_META_KEY).toBe(BLOCK_PUBLISHED_APP_ID_META_KEY);
     expect(BLOCK_POST_APP_ID_META_KEY).toBe('blockPublishedAppId');
+  });
+
+  it('the WRITER and the post-detail chip READER share one declaration', async () => {
+    // ⚠️ A READER now exists as well as the two writers above, and the ledger has
+    // to name it or a reader of the ledger concludes there are two holders when
+    // there are three.
+    //
+    // 🔴 This one is an IDENTITY, not an agreement: the post-detail "Published
+    // with <app>" chip imports the same constant out of `block-post.logic.ts`
+    // (the pure module) rather than re-spelling the literal, so the write side
+    // and the read side cannot disagree by construction. That is the whole reason
+    // the declaration lives there — a reader cannot import the SERVICE without
+    // pulling Prisma into a pure projection, and before the move it had to
+    // re-spell `'blockPublishedAppId'`, which made a rename here a silently dead
+    // chip with nothing failing.
+    const { BLOCK_POST_APP_ID_META_KEY: fromLogic } = await import(
+      '~/server/services/blocks/block-post.logic'
+    );
+    expect(BLOCK_POST_APP_ID_META_KEY).toBe(fromLogic);
+    // And the reader actually reads THAT key, not a coincidentally-equal one.
+    const { readBlockPublishedAppId } = await import(
+      '~/server/services/blocks/post-app-chip.logic'
+    );
+    expect(readBlockPublishedAppId({ [fromLogic]: 'appblk-x' })).toBe('appblk-x');
   });
 
   it('no post input schema exposes `metadata`, so no client can forge or suppress it', async () => {

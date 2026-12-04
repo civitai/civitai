@@ -1,6 +1,14 @@
+import { Prisma } from '@prisma/client';
 import { toQueueImage } from '~/server/utils/queue-image';
+import {
+  listApprovedPlacementRows,
+  listPlacementTrackRows,
+  listStickerPlacementRows,
+} from '@civitai/db-queries/placement';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { logToAxiom } from '~/server/logging/client';
+import { cosmeticCache } from '~/server/redis/caches';
 import {
   holdPlacementEscrow,
   settlePlacement,
@@ -8,8 +16,15 @@ import {
 } from '~/server/services/placement-escrow.service';
 import { createFreePlacement } from '~/server/services/free-placement.service';
 import { assertCanPlace } from '~/server/services/placement-moderation.service';
+import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
+import { onPlacementsTakenDown } from '~/server/events/points/hooks';
 import { resolvePlacementSpaceFor } from '~/server/services/placement-space.service';
 import { spendStickerUsesFor } from '~/server/services/sticker.service';
+import { sendOrnamentHung } from '~/server/events/tree-farm/live';
+import type { OrnamentHang } from '~/server/events/tree-farm/tree-farm.service';
+import { findEventTreeByImage, placeOrnament } from '~/server/events/tree-farm/tree-farm.service';
+import type { StickerPlacementRow } from '~/server/selectors/sticker-placement-row.selector';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import {
   placementImageSelect,
   publishedPlacementImageWhere,
@@ -21,6 +36,13 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
+import {
+  isStickerKeptOffImage,
+  STICKER_PLACEMENT_RATING_MASK,
+  stickerPlacementRefusal,
+} from '~/shared/constants/cosmetic-flags.constants';
+import { Flags } from '~/shared/utils/flags';
+import { isDefined } from '~/utils/type-guards';
 import type { PlacementSpaceMode, PlacementStatus } from '~/shared/utils/placement';
 import {
   PLACEMENT_QUEUE_PAGE_SIZE,
@@ -42,8 +64,16 @@ import {
   stickerMaxScale,
   stickerRemovableAt,
   STICKER_AUTO_SPACE_KEY,
+  STICKER_PLACEMENT_MIN_OPACITY,
   STICKER_PLACEMENT_QUEUE_LIMIT,
 } from '~/shared/utils/sticker-placement';
+import type { StickerTrack } from '~/shared/utils/sticker-track';
+import {
+  sampleStickerTrack,
+  stickerTrackFaintestShown,
+  stickerTrackMaxScale,
+  stickerTrackRefusal,
+} from '~/shared/utils/sticker-track';
 
 const SURFACE = 'sticker' as const;
 const TARGET_TYPE = 'image' as const;
@@ -123,26 +153,56 @@ const nextRemovableAt = (approvedAt: Date) => {
 async function loadPlaceableSticker({
   cosmeticId,
   placerId,
+  imageId,
 }: {
   cosmeticId: number;
   placerId: number;
+  imageId: number;
 }) {
   const [cosmetic] = await dbWrite.$queryRaw<
-    { id: number; createdById: number | null; owned: boolean }[]
+    {
+      id: number;
+      createdById: number | null;
+      owned: boolean;
+      flags: number;
+      imageNsfwLevel: number;
+      data: unknown;
+    }[]
   >`
-    SELECT c.id, c."createdById",
+    SELECT c.id, c."createdById", c.data,
            EXISTS (
              SELECT 1 FROM "UserCosmetic" uc
              WHERE uc."cosmeticId" = c.id AND uc."userId" = ${placerId}
-           ) AS owned
+           ) AS owned,
+           ${stickerImageEligibilityColumns(imageId)}
     FROM "Cosmetic" c
     WHERE c.id = ${cosmeticId} AND c.type = 'Sticker'::"CosmeticType"
   `;
 
   if (!cosmetic) throw throwBadRequestError('placement: that sticker no longer exists');
   if (!cosmetic.owned) throw throwAuthorizationError('placement: you do not own that sticker');
+  if (isOrnamentData(cosmetic.data)) throw throwBadRequestError('placement: ornaments go on trees');
+  if (isKeptOffRow(cosmetic)) throw throwBadRequestError(stickerPlacementRefusal(cosmetic.flags));
 
   return cosmetic;
+}
+
+/**
+ * The two columns every primary-side rating check reads, selected against
+ * `"Cosmetic" c`. One fragment so the placement and the approval cannot drift
+ * apart on what a missing image means (unrated, so refused).
+ */
+const stickerImageEligibilityColumns = (imageId: number) => Prisma.sql`
+  c.flags,
+  COALESCE((SELECT i."nsfwLevel" FROM "Image" i WHERE i.id = ${imageId}), 0) AS "imageNsfwLevel"
+`;
+
+const isKeptOffRow = (row: { flags: number; imageNsfwLevel: number }) =>
+  isStickerKeptOffImage({ cosmeticFlags: row.flags, imageNsfwLevel: row.imageNsfwLevel });
+
+function trackStartPose(track: StickerTrack) {
+  const { x, y, scale, rotation } = sampleStickerTrack(track, 0);
+  return { x, y, scale, rotation };
 }
 
 export type CreateStickerPlacement = {
@@ -154,8 +214,12 @@ export type CreateStickerPlacement = {
    * place under their name with nothing raising.
    */
   placerId: number;
+  /** From the session too. Event access lets moderators play a flagged event's preview. */
+  placerIsModerator?: boolean;
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
+  /** Movement over a video. Its pose at time zero replaces the one in `data`. */
+  track?: StickerTrack;
   /**
    * Which of the two offers the placer took. A choice, not a claim: it selects
    * the path, and the path re-decides every rule for itself under a lock. The
@@ -174,7 +238,7 @@ export type CreateStickerPlacement = {
 /**
  * A placer's optional note travels with the placement it belongs to.
  *
- * Not a `CommentV2` thread: this is one immutable line bought with the
+ * Not a comment: this is one immutable line bought with the
  * placement, and giving it the comment system's identity would give it that
  * system's edit, reply and notification behaviour — none of which anyone asked
  * for, all of which would then need their own answer to "the owner accepted the
@@ -211,11 +275,28 @@ const commentFrom = (data: { comment?: string | null }) => normalizeStickerComme
  */
 export async function createStickerPlacement({
   placerId,
+  placerIsModerator,
   imageId,
-  data,
+  data: requested,
+  track,
   free = false,
   spendType,
 }: CreateStickerPlacement) {
+  // A tree takes ornaments by its own rule only; its post space is `off`, so the paths below would refuse it.
+  const tree = await findEventTreeByImage(imageId);
+  if (tree)
+    return placeOrnament({
+      placerId,
+      placerIsModerator,
+      imageId,
+      data: requested,
+      hasTrack: !!track,
+      onHung: (hang) => sendHungOrnament(hang),
+    });
+
+  // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
+  // anything that does not know about tracks, and the size check below sees the real start.
+  const data = track ? { ...requested, ...trackStartPose(track) } : requested;
   const space = await resolvePlacementSpaceFor({
     surface: SURFACE,
     targetType: TARGET_TYPE,
@@ -232,6 +313,9 @@ export async function createStickerPlacement({
   if (space.ownerId === placerId)
     throw throwBadRequestError('placement: you cannot place a sticker on your own content');
 
+  // Above the free branch, so both creation routes scan the note they store.
+  await throwOnBlockedUserContent(commentFrom(data), { surface: 'sticker-placement' });
+
   // The creator's size limit, refused rather than clamped. Quietly shrinking a
   // sticker someone just paid for is the same shape as v1's recurring defect: a
   // rule applied as a filter where a refusal was needed. The editor also caps
@@ -242,12 +326,26 @@ export async function createStickerPlacement({
   // they were accepted at, and a creator lowering their limit is not a licence
   // to take back something already paid for.
   const maxScale = stickerMaxScale(space.settings);
-  if (data.scale > maxScale)
+  if (data.scale > maxScale || (track && stickerTrackMaxScale(track) > maxScale))
     throw throwBadRequestError(
       `placement: this creator allows stickers up to ${Math.round(
         maxScale * 100
       )}% of the image width`
     );
+
+  // A key multiplies the placer's own opacity, so the floor applies to the product. The schema
+  // checks each factor; only here are both known.
+  const faintest = track && stickerTrackFaintestShown(track);
+  if (faintest != null && faintest * (data.opacity ?? 1) < STICKER_PLACEMENT_MIN_OPACITY - 1e-9)
+    throw throwBadRequestError(
+      `placement: a shown sticker must be at least ${Math.round(
+        STICKER_PLACEMENT_MIN_OPACITY * 100
+      )}% opaque`
+    );
+
+  // Only the resolved space knows the image's type, so this cannot sit in the schema.
+  if (track && space.mediaType !== 'video')
+    throw throwBadRequestError('placement: movement can only be recorded on a video');
 
   // Everything below is the paid path: the escrow, the price, and the two
   // refusals `createFreePlacement` makes for itself under its lock. Branching
@@ -255,7 +353,7 @@ export async function createStickerPlacement({
   // offer — the alternative is a paid path with free-shaped holes in it, which
   // is the guard-versus-filter shape this feature has already shipped five
   // times.
-  if (free) return placeFreeSticker({ placerId, imageId, data, space });
+  if (free) return placeFreeSticker({ placerId, imageId, data, track, space });
 
   // Below the branch rather than above it, and not a `!free` condition: a
   // creator can open free capacity on a space they have never priced, so an
@@ -274,7 +372,7 @@ export async function createStickerPlacement({
       'placement: you already have the maximum pending placements with this creator'
     );
 
-  const sticker = await loadPlaceableSticker({ cosmeticId: data.cosmeticId, placerId });
+  const sticker = await loadPlaceableSticker({ cosmeticId: data.cosmeticId, placerId, imageId });
   await assertHasUse({ userId: placerId, cosmeticId: sticker.id });
 
   const comment = commentFrom(data);
@@ -300,6 +398,7 @@ export async function createStickerPlacement({
         ...(comment ? { comment } : {}),
         ...autoSpaceStamp(space),
       },
+      ...(track ? { track } : {}),
     },
     select: { id: true },
   });
@@ -325,7 +424,7 @@ export async function createStickerPlacement({
         message: 'could not unwind a placement whose escrow failed',
         placementId: placement.id,
         error: (settleError as Error).message,
-      }).catch(() => null)
+      })
     );
     throw error;
   }
@@ -370,14 +469,16 @@ async function placeFreeSticker({
   placerId,
   imageId,
   data,
+  track,
   space,
 }: {
   placerId: number;
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
+  track?: StickerTrack;
   space: Awaited<ReturnType<typeof resolvePlacementSpaceFor>>;
 }) {
-  const sticker = await loadPlaceableSticker({ cosmeticId: data.cosmeticId, placerId });
+  const sticker = await loadPlaceableSticker({ cosmeticId: data.cosmeticId, placerId, imageId });
   await assertHasUse({ userId: placerId, cosmeticId: sticker.id });
 
   const comment = commentFrom(data);
@@ -397,6 +498,7 @@ async function placeFreeSticker({
       ...(comment ? { comment } : {}),
       ...autoSpaceStamp(space),
     },
+    track,
   });
 
   try {
@@ -447,7 +549,7 @@ async function discardFreePlacement(placementId: number) {
       message: 'could not discard a free placement whose use spend failed',
       placementId,
       error: (error as Error).message,
-    }).catch(() => null);
+    });
   }
 }
 
@@ -495,6 +597,12 @@ export type StickerPlacementView = {
   isPending: boolean;
   /** Whether this placement carries a note the viewer may read. */
   hasComment: boolean;
+  /**
+   * Kept off this image by a moderator flag, so it is not in the approved count.
+   * Set only on a moderator's combined listing — the one listing that shows such
+   * rows — and absent everywhere else, so no other payload changes shape.
+   */
+  keptOff?: true;
 };
 
 /**
@@ -560,6 +668,7 @@ export async function getStickerPlacementDetail({
       // infer it from `amount`, which is a number rather than a fact.
       free: true,
       data: true,
+      targetId: true,
       ownerId: true,
       placerId: true,
       placer: { select: userWithCosmeticsSelect },
@@ -572,6 +681,14 @@ export async function getStickerPlacementDetail({
   // `data` is JSON, so the cosmetic id is not a relation Prisma can follow.
   const data = parseStickerPlacementData(placement.data);
   const cosmeticId = data?.cosmeticId ?? null;
+
+  if (
+    !isModerator &&
+    (
+      await keptOffPlacementIds([{ id: placement.id, targetId: placement.targetId, cosmeticId }])
+    ).has(placement.id)
+  )
+    throw throwNotFoundError('placement: that placement is not available');
 
   const isParty =
     isModerator ||
@@ -640,7 +757,61 @@ export async function getStickerPlacementDetail({
 }
 
 /**
- * Approved placements for a set of images, plus the viewer's own pending ones.
+ * Placements whose sticker a moderator has since kept off this image's rating.
+ *
+ * Hidden rather than removed: no money moves, and unflagging the sticker or
+ * re-rating the image brings them back. Only flagged stickers cost an image
+ * read, so a page with none makes no database call here.
+ */
+export async function keptOffPlacementIds(
+  rows: { id: number; targetId: number; cosmeticId: number | null }[]
+) {
+  const cosmeticIds = [...new Set(rows.map((row) => row.cosmeticId).filter(isDefined))];
+  if (!cosmeticIds.length) return new Set<number>();
+
+  // Past this pod's L1: a moderator's rating refreshes Redis at once, and hiding the sticker should
+  // not wait for another pod's L1 entry to expire.
+  const cosmetics = await cosmeticCache.fetch(cosmeticIds, { bypassLocal: true });
+  const flagged = rows.filter(
+    (row) =>
+      row.cosmeticId != null &&
+      Flags.intersects(cosmetics[row.cosmeticId]?.flags ?? 0, STICKER_PLACEMENT_RATING_MASK)
+  );
+  if (!flagged.length) return new Set<number>();
+
+  const images = await dbRead.image.findMany({
+    where: { id: { in: [...new Set(flagged.map((row) => row.targetId))] } },
+    select: { id: true, nsfwLevel: true },
+  });
+  const nsfwLevels = new Map(images.map((image) => [image.id, image.nsfwLevel]));
+
+  return new Set(
+    flagged
+      .filter((row) =>
+        isStickerKeptOffImage({
+          cosmeticFlags: cosmetics[row.cosmeticId!]?.flags ?? 0,
+          imageNsfwLevel: nsfwLevels.get(row.targetId) ?? 0,
+        })
+      )
+      .map((row) => row.id)
+  );
+}
+
+/**
+ * Everyone on the line sees a hung ornament: its row as the listing shows it to a non-party (no note
+ * text, `hasComment` only).
+ */
+export function sendHungOrnament(
+  { row, ...hang }: OrnamentHang,
+  send: typeof sendOrnamentHung = sendOrnamentHung
+) {
+  const [placement] = toStickerPlacementViews(parseRows([row]), new Set());
+  if (placement) send({ ...hang, placement });
+}
+
+/**
+ * The rows behind the listing: approved placements on these images, plus the
+ * pending ones the viewer is a party to.
  *
  * The pending row is deliberately in the same payload rather than a second call:
  * the placer sees their own submission rendered faint while it waits, and
@@ -648,55 +819,69 @@ export async function getStickerPlacementDetail({
  * ends up rendering someone else's pending placement on a page that forgot to
  * filter.
  */
-export async function getStickerPlacements({
+async function readStickerPlacementRows({
   imageIds,
   viewerId,
 }: {
   imageIds: number[];
   viewerId?: number;
-}): Promise<StickerPlacementView[]> {
-  if (!imageIds.length) return [];
+}): Promise<StickerPlacementRow[]> {
+  // A pending placement is visible to exactly two people: the one who paid for it, and the one
+  // being asked to accept it (`viewerId` as placer or owner). Without both scoped this becomes
+  // "everyone sees every pending placement", which is the feature working in reverse.
+  return (await listStickerPlacementRows((await loadKyselyDb()).kyselyRead, {
+    surface: SURFACE,
+    targetType: TARGET_TYPE,
+    targetIds: imageIds,
+    viewerId,
+  })) as StickerPlacementRow[];
+}
 
-  const rows = await dbRead.placement.findMany({
-    where: {
-      surface: SURFACE,
-      targetType: TARGET_TYPE,
-      targetId: { in: imageIds },
-      OR: [
-        { status: 'approved' },
-        // A pending placement is visible to exactly two people: the one who paid
-        // for it, and the one being asked to accept it. Without both ids scoped
-        // this becomes "everyone sees every pending placement", which is the
-        // feature working in reverse.
-        ...(viewerId
-          ? [
-              { status: 'pending' as const, placerId: viewerId },
-              { status: 'pending' as const, ownerId: viewerId },
-            ]
-          : []),
-      ],
-    },
-    select: {
-      id: true,
-      targetId: true,
-      placerId: true,
-      ownerId: true,
-      status: true,
-      amount: true,
-      // Beside `amount` rather than derived from it. Zero is what a free row
-      // carries, but it is not what makes it free — and the owner controls the
-      // copy that depends on the answer, so an inference is a wrong sentence
-      // about money rather than a missing one.
-      free: true,
-      data: true,
-      createdAt: true,
-    },
-    orderBy: { createdAt: 'asc' },
-  });
+/** Each row with its `data` parsed ONCE, for both the kept-off check and the listing. */
+function parseRows<T extends { data: Prisma.JsonValue }>(rows: T[]) {
+  return rows.map((row) => ({ row, data: parseStickerPlacementData(row.data) }));
+}
 
-  return rows.flatMap((row) => {
-    const data = parseStickerPlacementData(row.data);
-    if (!data) return [];
+const keptOffInputs = (
+  parsed: { row: { id: number; targetId: number }; data: { cosmeticId: number } | null }[]
+) =>
+  parsed.map(({ row, data }) => ({
+    id: row.id,
+    targetId: row.targetId,
+    cosmeticId: data?.cosmeticId ?? null,
+  }));
+
+/**
+ * The approved count per image: every approved row not kept off its image.
+ *
+ * The one counting rule, shared by the count-only read and the combined one, so
+ * the two cannot disagree about what a badge says. Deliberately NOT derived from
+ * the listing: a row whose `data` no longer parses is dropped from the listing
+ * but still counted, and a moderator's listing skips the kept-off filter that
+ * the count always applies. Both are long-standing behaviour the badge depends
+ * on, and a count read off the listing would change them.
+ */
+function countApprovedPlacements(
+  rows: { id: number; targetId: number; status: string }[],
+  keptOff: Set<number>
+) {
+  const counts: Record<number, number> = {};
+  for (const row of rows) {
+    if (row.status !== 'approved' || keptOff.has(row.id)) continue;
+    counts[row.targetId] = (counts[row.targetId] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function toStickerPlacementViews(
+  parsed: ReturnType<typeof parseRows<StickerPlacementRow>>,
+  keptOff: Set<number>,
+  viewerId?: number,
+  /** Rows to list but mark as kept off — a moderator's view of what `keptOff` hides. */
+  markedKeptOff: Set<number> = new Set()
+): StickerPlacementView[] {
+  return parsed.flatMap(({ row, data }) => {
+    if (!data || keptOff.has(row.id)) return [];
 
     const isParty = !!viewerId && (viewerId === row.ownerId || viewerId === row.placerId);
 
@@ -717,27 +902,129 @@ export async function getStickerPlacements({
         data: { ...data, comment: undefined, commentHidden: undefined },
         isPending: row.status === 'pending',
         hasComment: !!visibleStickerComment(data, isParty),
+        ...(markedKeptOff.has(row.id) ? { keptOff: true as const } : {}),
       },
     ];
   });
+}
+
+/**
+ * Approved placements for a set of images, plus the viewer's own pending ones.
+ *
+ * Kept for clients that predate `getStickerPlacementsAndCounts`; a deployed
+ * bundle keeps calling it for hours after a release.
+ */
+export async function getStickerPlacements({
+  imageIds,
+  viewerId,
+  isModerator = false,
+}: {
+  imageIds: number[];
+  viewerId?: number;
+  isModerator?: boolean;
+}): Promise<StickerPlacementView[]> {
+  if (!imageIds.length) return [];
+
+  const parsed = parseRows(await readStickerPlacementRows({ imageIds, viewerId }));
+  const keptOff = isModerator
+    ? new Set<number>()
+    : await keptOffPlacementIds(keptOffInputs(parsed));
+
+  return toStickerPlacementViews(parsed, keptOff, viewerId);
+}
+
+/**
+ * Every write goes through the schema, but a row that does not (a hand edit, a backfill) would
+ * break the player for everyone who opens the video, so a track that fails the rules is dropped.
+ */
+function isPlayableTrack(track: unknown) {
+  try {
+    return (
+      !!track && typeof track === 'object' && stickerTrackRefusal(track as StickerTrack) === null
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** For the detail view of one video; the listing never carries tracks. */
+export async function getStickerPlacementTracks({
+  imageId,
+  viewerId,
+  isModerator = false,
+}: {
+  imageId: number;
+  viewerId?: number;
+  isModerator?: boolean;
+}) {
+  const rows = (await listPlacementTrackRows((await loadKyselyDb()).kyselyRead, {
+    surface: SURFACE,
+    targetType: TARGET_TYPE,
+    targetId: imageId,
+    viewerId,
+  })) as { id: number; targetId: number; data: Prisma.JsonValue; track: unknown }[];
+  // Same withholding as the listing: only a moderator gets kept-off placements.
+  const keptOff = isModerator
+    ? new Set<number>()
+    : await keptOffPlacementIds(keptOffInputs(parseRows(rows)));
+  return rows
+    .filter(({ id, track }) => !keptOff.has(id) && isPlayableTrack(track))
+    .map(({ id, track }) => ({ id, track: track as StickerTrack }));
 }
 
 /** Approved placements per image, for the reaction-bar count. */
 export async function getStickerPlacementCounts(imageIds: number[]) {
   if (!imageIds.length) return {} as Record<number, number>;
 
-  const rows = await dbRead.placement.groupBy({
-    by: ['targetId'],
-    where: {
-      surface: SURFACE,
-      targetType: TARGET_TYPE,
-      targetId: { in: imageIds },
-      status: 'approved',
-    },
-    _count: { _all: true },
-  });
+  // Rows rather than a groupBy, so the count agrees with the listing about
+  // placements kept off an image by a moderator flag.
+  const rows = (await listApprovedPlacementRows((await loadKyselyDb()).kyselyRead, {
+    surface: SURFACE,
+    targetType: TARGET_TYPE,
+    targetIds: imageIds,
+  })) as { id: number; targetId: number; status: string; data: Prisma.JsonValue }[];
 
-  return Object.fromEntries(rows.map((row) => [row.targetId, row._count._all]));
+  return countApprovedPlacements(rows, await keptOffPlacementIds(keptOffInputs(parseRows(rows))));
+}
+
+/**
+ * The listing and the approved counts for the same images, from ONE read.
+ *
+ * Every surface that wants placements also wants the count, and asking for both
+ * separately cost two procedure calls and two scans of the same rows. The
+ * listing's read already returns every approved row the count would, so the
+ * count is taken from it here — under `countApprovedPlacements`, the same rule
+ * `getStickerPlacementCounts` uses, so both halves are byte-for-byte what the two
+ * separate procedures return for this viewer.
+ *
+ * The count is still viewer-independent: pending rows are in the read only for
+ * the listing, and the counting rule takes approved rows alone.
+ */
+export async function getStickerPlacementsAndCounts({
+  imageIds,
+  viewerId,
+  isModerator = false,
+}: {
+  imageIds: number[];
+  viewerId?: number;
+  isModerator?: boolean;
+}): Promise<{ placements: StickerPlacementView[]; counts: Record<number, number> }> {
+  if (!imageIds.length) return { placements: [], counts: {} };
+
+  const rows = await readStickerPlacementRows({ imageIds, viewerId });
+  const parsed = parseRows(rows);
+  const keptOff = await keptOffPlacementIds(keptOffInputs(parsed));
+
+  return {
+    // A moderator's listing skips the kept-off filter so they can act on what
+    // it hides; their COUNT does not, exactly as the separate procedures behave.
+    // Those rows are marked, so removing one does not take it off a count that
+    // never included it.
+    placements: isModerator
+      ? toStickerPlacementViews(parsed, new Set<number>(), viewerId, keptOff)
+      : toStickerPlacementViews(parsed, keptOff, viewerId),
+    counts: countApprovedPlacements(rows, keptOff),
+  };
 }
 
 /**
@@ -867,6 +1154,15 @@ export async function actOnStickerPlacement({
 
   if (action === 'remove') return removeApprovedSticker({ placement, userId, isModerator });
 
+  // The image may have been rated, or the sticker flagged, since it was placed.
+  // Nobody can approve it then, so declining it is not the owner's judgement and
+  // takes no fee — the same waiver the remix gallery gives an unshowable host.
+  const keptOff = await isPendingStickerKeptOff(placement);
+  if (action === 'approve' && keptOff)
+    throw throwBadRequestError(
+      "This sticker can no longer go on this image, so it can't be approved. Declining it costs the placer no fee."
+    );
+
   // Before the settle, so a refused note is never live for the window between
   // the two writes.
   if (action === 'approve' && hideComment !== undefined)
@@ -874,11 +1170,24 @@ export async function actOnStickerPlacement({
 
   const { settled } = await settlePlacement({
     placementId,
-    action: action === 'approve' ? 'approve' : 'decline',
+    action: action === 'approve' ? 'approve' : keptOff ? 'declineUnshowableHost' : 'decline',
     actorId: userId,
+    payout: 'background',
   });
 
   return { settled };
+}
+
+async function isPendingStickerKeptOff(placement: { targetId: number; data: unknown }) {
+  const cosmeticId = parseStickerPlacementData(placement.data)?.cosmeticId;
+  if (!cosmeticId) return false;
+
+  const [row] = await dbWrite.$queryRaw<{ flags: number; imageNsfwLevel: number }[]>`
+    SELECT ${stickerImageEligibilityColumns(placement.targetId)}
+    FROM "Cosmetic" c
+    WHERE c.id = ${cosmeticId}
+  `;
+  return !!row && isKeptOffRow(row);
 }
 
 type ActionablePlacement = {
@@ -955,6 +1264,7 @@ async function removeApprovedSticker({
       takenDownById: userId,
     },
   });
+  if (count > 0) void onPlacementsTakenDown([placement.id]);
 
   return { settled: count > 0 };
 }
@@ -1057,6 +1367,7 @@ export async function getPendingStickerPlacements({
       // kinds, so the caller needs it per row rather than per page.
       free: true,
       data: true,
+      track: true,
       createdAt: true,
       expiresAt: true,
       placer: { select: { id: true, username: true, image: true } },
@@ -1090,7 +1401,7 @@ export async function getPendingStickerPlacements({
   });
   const byId = new Map(images.map((image) => [image.id, image]));
 
-  const items = page.flatMap((row) => {
+  const items = page.flatMap(({ track, ...row }) => {
     const data = parseStickerPlacementData(row.data);
     if (!data) return [];
 
@@ -1098,6 +1409,7 @@ export async function getPendingStickerPlacements({
       {
         ...row,
         data,
+        moving: isPlayableTrack(track),
         // The image is the owner's own upload, so nothing is filtered out here.
         // Dropping the row would take the approve/decline with it and the escrow
         // would expire unanswered — withheld, not hidden.
@@ -1146,6 +1458,7 @@ export async function getMyStickerPlacements({
       // instead of reporting the zero its `amount` carries.
       free: true,
       data: true,
+      track: true,
       createdAt: true,
       expiresAt: true,
       owner: { select: { id: true, username: true, image: true } },
@@ -1167,7 +1480,7 @@ export async function getMyStickerPlacements({
     : [];
   const byId = new Map(images.map((image) => [image.id, image]));
 
-  return rows.flatMap((row) => {
+  return rows.flatMap(({ track, ...row }) => {
     const data = parseStickerPlacementData(row.data);
     if (!data) return [];
 
@@ -1175,6 +1488,7 @@ export async function getMyStickerPlacements({
       {
         ...row,
         data,
+        moving: isPlayableTrack(track),
         image: toQueueImage(byId.get(row.targetId), domainLevels, viewerLevels),
       },
     ];
@@ -1209,6 +1523,7 @@ export async function actOnStickerPlacements({
 }) {
   const failed: number[] = [];
   let settled = 0;
+  const startedAt = Date.now();
 
   for (const placementId of placementIds) {
     try {
@@ -1229,9 +1544,20 @@ export async function actOnStickerPlacements({
         placementId,
         action,
         error: (error as Error).message,
-      }).catch(() => null);
+      });
     }
   }
+
+  logToAxiom({
+    name: 'sticker-placement',
+    type: 'info',
+    message: 'owner action on placements',
+    action,
+    count: placementIds.length,
+    failed: failed.length,
+    payload: { settled },
+    durationMs: Date.now() - startedAt,
+  });
 
   return { considered: placementIds.length, settled, failed };
 }

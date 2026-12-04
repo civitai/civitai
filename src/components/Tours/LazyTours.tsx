@@ -4,7 +4,7 @@ import type { Callback, Step } from 'react-joyride';
 import Joyride, { type Props as JoyrideProps } from 'react-joyride';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { TourPopover } from '~/components/Tour/TourPopover';
-import { useTourContext } from '~/components/Tours/ToursProvider';
+import { useTourContext } from '~/components/Tours/tour-context';
 import { createTourCallback } from '~/components/Tours/joyride-callback';
 import { tourScrollBlock } from '~/components/Tours/tour-scroll';
 import { tourOverlayZIndex } from '~/shared/constants/app-layout.constants';

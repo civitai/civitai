@@ -29,12 +29,14 @@ export interface NumberMeta {
   max: number;
   step: number;
   presets?: { label: string; value: number }[];
+  /** An advisory band inside the range, painted on the slider. */
+  recommended?: { min: number; max: number };
 }
 
 /**
  * A numeric slider: lenient input snaps into range, output enforces it.
  * Near-twin of the lib's `slider` minus its `coerce`; kept separate so the
- * snap semantics stay pinned to v1's exactly.
+ * snap semantics stay pinned.
  */
 export const sliderDef = cachedFactory(function sliderDef(opts: {
   min: number;
@@ -86,7 +88,7 @@ function buildEnumDef<const T extends string | number>(opts: {
 
 /**
  * A closed option set: coerces, then REFUSES values outside the options at the
- * boundary — v1's nodes refuse, and the differential suites pin that. Still not
+ * boundary — the defs refuse rather than clamp. Still not
  * the lib's `enumOf`, which corrects to the first UNGATED option and normalises
  * trusted writes destructively; `correct` here falls back to the declared
  * default and leaves the original in intent. Don't consolidate the two without
@@ -110,15 +112,25 @@ export interface SelectMeta {
   presets?: { label: string; value: string }[];
 }
 
-/** A string select: unlike enumDef, an out-of-set value FALLS BACK to the default. */
+/**
+ * A string select: unlike enumDef, an out-of-set value FALLS BACK to the default.
+ *
+ * `aliases` maps another vocabulary's name onto an option (an image's `Euler` onto a Comfy
+ * `euler`), so a remix keeps the value instead of falling back.
+ */
 export const selectDef = cachedFactory(function selectDef(opts: {
   options: readonly string[];
   default?: string;
   presets?: { label: string; value: string }[];
+  aliases?: Readonly<Record<string, string>>;
 }) {
-  const { options } = opts;
+  const { options, aliases } = opts;
   const resolvedDefault =
     opts.default && options.includes(opts.default) ? opts.default : options[0]!;
+  const aliasOf = (val: string) => {
+    const target = aliases?.[val];
+    return target !== undefined && options.includes(target) ? target : undefined;
+  };
   return {
     input: z
       .string()
@@ -126,14 +138,18 @@ export const selectDef = cachedFactory(function selectDef(opts: {
       .transform((val) => {
         if (!val) return undefined;
         if (options.includes(val)) return val;
-        return resolvedDefault;
+        return aliasOf(val) ?? resolvedDefault;
       }),
     output: z.enum(options as [string, ...string[]]),
     default: resolvedDefault,
-    correct: (value) =>
-      options.includes(value)
-        ? undefined
-        : { value: resolvedDefault, reason: 'option_unavailable' },
+    // A remix is a trusted `store.set`, so `input` never sees it: the alias must apply here too.
+    correct: (value) => {
+      if (options.includes(value)) return undefined;
+      const target = aliasOf(value);
+      return target !== undefined
+        ? { value: target, reason: 'alias' }
+        : { value: resolvedDefault, reason: 'option_unavailable' };
+    },
     meta: { options: options.map((s) => ({ label: s, value: s })), presets: opts.presets },
   } satisfies FieldDef<string, SelectMeta>;
 });

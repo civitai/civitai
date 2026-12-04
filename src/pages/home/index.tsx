@@ -1,7 +1,9 @@
-import { Box, Button, Group, Popover, Text, Title } from '@mantine/core';
+import { Box, Button, Group, Text, Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
+import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-react';
 import React, { useEffect, useState } from 'react';
-import { AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdBanner } from '~/components/Ads/AdPlacements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -11,6 +13,7 @@ import { CosmeticShopSectionHomeBlock } from '~/components/HomeBlocks/CosmeticSh
 import { EventHomeBlock } from '~/components/HomeBlocks/EventHomeBlock';
 import { FeaturedModelVersionHomeBlock } from '~/components/HomeBlocks/FeaturedModelVersionHomeBlock';
 import { HomeBlocksSkeleton } from '~/components/HomeBlocks/HomeBlockSkeleton';
+import { homeBlockContentId } from '~/components/HomeBlocks/homeBlockContentId';
 import { FeedHomeBlock } from '~/components/HomeBlocks/FeedHomeBlock';
 import { LeaderboardsHomeBlock } from '~/components/HomeBlocks/LeaderboardsHomeBlock';
 import { SocialHomeBlock } from '~/components/HomeBlocks/SocialHomeBlock';
@@ -65,18 +68,21 @@ export function Home() {
           <BrowsingLevelProvider browsingLevel={sfwBrowsingLevelsFlag}>
             {homeBlocks.map((homeBlock, i) => {
               const showAds = i % 2 === 1 && i > 0;
+              // Placed and keyed by its own row; its content read by the id it shares with every
+              // other viewer of the block (a system block's clone reads its source's).
+              const contentId = homeBlockContentId(homeBlock);
               return (
                 <React.Fragment key={homeBlock.id}>
                   {homeBlock.type === HomeBlockType.Collection && (
                     <CollectionHomeBlock
-                      homeBlockId={homeBlock.id}
+                      homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
                     />
                   )}
                   {homeBlock.type === HomeBlockType.FeaturedCollections && (
                     <FeaturedCollectionsHomeBlock
-                      homeBlockId={homeBlock.id}
+                      homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
                     />
@@ -86,16 +92,13 @@ export function Home() {
                   )} */}
                   {homeBlock.type === HomeBlockType.Feed && (
                     <FeedHomeBlock
-                      homeBlockId={homeBlock.id}
+                      homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
                     />
                   )}
                   {homeBlock.type === HomeBlockType.Leaderboard && (
-                    <LeaderboardsHomeBlock
-                      homeBlockId={homeBlock.id}
-                      metadata={homeBlock.metadata}
-                    />
+                    <LeaderboardsHomeBlock homeBlockId={contentId} metadata={homeBlock.metadata} />
                   )}
                   {homeBlock.type === HomeBlockType.Social && (
                     <SocialHomeBlock metadata={homeBlock.metadata} />
@@ -106,17 +109,17 @@ export function Home() {
                   {homeBlock.type === HomeBlockType.CosmeticShop && (
                     <CosmeticShopSectionHomeBlock
                       metadata={homeBlock.metadata}
-                      homeBlockId={homeBlock.id}
+                      homeBlockId={contentId}
                     />
                   )}
                   {homeBlock.type === HomeBlockType.FeaturedModelVersion && (
                     <FeaturedModelVersionHomeBlock
-                      homeBlockId={homeBlock.id}
+                      homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
                     />
                   )}
-                  {showAds && <AdUnitTop className="py-3" />}
+                  {showAds && <AdBanner />}
                 </React.Fragment>
               );
             })}
@@ -256,7 +259,7 @@ export function Home() {
 }
 
 export default Page(Home, {
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   InnerLayout: FeedLayout,
   browsingLevel: publicBrowsingLevelsFlag,
 });

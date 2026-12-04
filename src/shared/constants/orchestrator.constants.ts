@@ -1,4 +1,8 @@
-import { NsfwLevel, WorkflowStatus } from '@civitai/client';
+import { NsfwLevel, WorkflowStatus } from '@civitai/orchestration-client';
+import {
+  isMatureOrchestratorNsfwLevel,
+  ORCHESTRATOR_NSFW_LEVELS,
+} from '@civitai/shared/orchestrator-nsfw-level';
 
 export const PENDING_STATUSES: WorkflowStatus[] = [
   WorkflowStatus.UNASSIGNED,
@@ -15,15 +19,8 @@ export const COMPLETE_STATUSES: WorkflowStatus[] = [
   WorkflowStatus.CANCELED,
 ];
 
-const matureNsfwLevels: NsfwLevel[] = [NsfwLevel.R, NsfwLevel.X, NsfwLevel.XXX];
 const privateGenNsfwLevels: NsfwLevel[] = [NsfwLevel.PG, NsfwLevel.PG13];
-const nsfwLevelSeverity: NsfwLevel[] = [
-  NsfwLevel.PG,
-  NsfwLevel.PG13,
-  NsfwLevel.R,
-  NsfwLevel.X,
-  NsfwLevel.XXX,
-];
+const nsfwLevelSeverity: readonly NsfwLevel[] = ORCHESTRATOR_NSFW_LEVELS;
 
 /** Most severe rated level among the inputs (unrated / 'na' ignored). */
 export function maxNsfwLevel(levels: Array<NsfwLevel | null | undefined>): NsfwLevel | undefined {
@@ -36,10 +33,20 @@ export function maxNsfwLevel(levels: Array<NsfwLevel | null | undefined>): NsfwL
   return max >= 0 ? nsfwLevelSeverity[max] : undefined;
 }
 
-export function isMature(nsfwLevel?: NsfwLevel) {
-  return nsfwLevel && matureNsfwLevels.includes(nsfwLevel);
+/** Whether a rated level is above `cap`; unrated / 'na' never exceed it. */
+export function exceedsNsfwLevel(nsfwLevel: NsfwLevel | null | undefined, cap: NsfwLevel) {
+  if (!nsfwLevel) return false;
+  const rank = nsfwLevelSeverity.indexOf(nsfwLevel);
+  const capRank = nsfwLevelSeverity.indexOf(cap);
+  return rank >= 0 && capRank >= 0 && rank > capRank;
 }
 
+export function isMature(nsfwLevel?: NsfwLevel) {
+  return isMatureOrchestratorNsfwLevel(nsfwLevel);
+}
+
+// The orchestrator writes 'na' only when the provider moderated the output itself, so no scan
+// was needed. If it ever means "scan failed", this lets unscanned private output through.
 export function isPrivateMature(nsfwLevel?: NsfwLevel) {
-  return nsfwLevel && !privateGenNsfwLevels.includes(nsfwLevel);
+  return nsfwLevel && nsfwLevel !== NsfwLevel.NA && !privateGenNsfwLevels.includes(nsfwLevel);
 }

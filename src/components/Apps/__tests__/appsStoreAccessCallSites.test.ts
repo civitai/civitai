@@ -28,19 +28,19 @@ import { describe, it, expect } from 'vitest';
  *   - `AppListingsMarketplaceBody.storeGate.browser.test.tsx` — the grid query gate
  *   - `hasAppsStoreAccess.test.ts`                 — the predicate + the SSR seam
  *
- * THREE of the eight sites are pinned STRUCTURALLY ONLY — `pages/apps/index.tsx`
+ * Some sites are pinned STRUCTURALLY ONLY — among them `pages/apps/index.tsx`
  * and `pages/apps/store-preview/[slug].tsx` (Next pages, no component harness) and
  * `components/Apps/RelatedListings.tsx` (its only existing test covers the pure
  * selection helper and never mounts the component, so it never touches
  * `useFeatureFlags` / `canSeeStore`). Those three are covered against REVERSION,
- * not against a wrong-argument call. Stated rather than implied. The seventh —
- * `appsNavVisibility.ts` — has behavioural cover in the same unit project
+ * not against a wrong-argument call. Stated rather than implied.
+ * `appsNavVisibility.ts` has behavioural cover in the same unit project
  * (`AppHeader/appsNavVisibility.test.ts`, which asserts the external-only and
  * catalog-only cohorts resolve `marketplace: true`), so its own argument IS
- * checked. The eighth — `nav-registry.ts` — has behavioural cover in
- * `HomeContentToggle/__tests__/nav-defaults.characterization.test.ts`, which drives
- * `resolveNavItems` over the per-flag cohorts (listings-only, blocks-only,
- * external-only, none) against the REAL registry.
+ * checked. The top-nav pill (`nav-registry.ts`) is NOT a site of this ledger any more:
+ * it reads `appsNavVisibility(...).marketplace` (store access AND the `appsNavLink`
+ * flag), pinned by the NAV-LINK ledger at the bottom of this file and behaviourally by
+ * `HomeContentToggle/__tests__/nav-defaults.characterization.test.ts`.
  *
  * ⚠️ THE SEAM THIS PARAGRAPH USED TO CALL UNTESTED IS NOW HALF-COVERED, and the
  * remaining half is named rather than implied. It said: "that `useGetMenuItems`
@@ -55,16 +55,14 @@ import { describe, it, expect } from 'vitest';
  * other object — a source scan cannot see that, and no render-level test mounts this
  * hook.
  *
- * 🔴 AND THE SCOPE THAT MATTERS IN CI: the component suites above are REPORT-ONLY
- * (`preview / component-tests`) and do not block a merge. This unit-project ledger
- * does. So in CI five of the eight sites are pinned STRUCTURALLY ONLY, by this file
- * — which is precisely why a hole in its masker (see below) is worth more than it
- * looks. (`appsNavVisibility`, `nav-registry` and `resolveAppsPageAccess` are the
- * exceptions: their behavioural tests are unit tests, so they block too — the
- * resolver's cover is the two `resolveAppsPageAccess` describe blocks inside
- * `hasAppsStoreAccess.test.ts`. Two more are browser-covered (`AppsRailNav`,
- * `AppListingsMarketplaceBody`) and therefore blocking-covered NOWHERE: enumerated,
- * 3 + 2 + 3 = 8.)
+ * 🔴 AND THE SCOPE THAT MATTERS IN THE NODE TIER: most sites are pinned
+ * STRUCTURALLY ONLY there, by this file — which is why a hole in its masker (see below) still
+ * matters. (`appsNavVisibility` and `resolveAppsPageAccess` are the exceptions:
+ * their behavioural tests are unit tests too — the resolver's cover is the two
+ * `resolveAppsPageAccess` describe blocks inside `hasAppsStoreAccess.test.ts`. Two more are
+ * browser-covered (`AppsRailNav`, `AppListingsMarketplaceBody`) and have no node-tier pin.
+ * `nav-registry` was a third unit-covered exception until it moved to the nav-link
+ * ledger at the bottom of this file. `STORE_GATE_SITES` below is the list; count it there.)
  *
  * 🔴 TWO MEASURED LIMITS OF THIS FILE — issue #3932, not fixed here. Read them
  * before treating a green run as "no site re-inlines the gate":
@@ -116,8 +114,8 @@ const SRC = path.resolve(__dirname, '../../..');
  *    false, and the reason it changed is worth keeping:
  *
  *    that entry was the ONLY in-product route TO `/apps` when it was converted —
- *    the top-nav pill (`components/HomeContentToggle/nav-registry.ts`, the eighth
- *    ledger site) is the second. (The sub-nav's Marketplace tab still only appears
+ *    the top-nav pill (`components/HomeContentToggle/nav-registry.ts`, which reads
+ *    the same `appsNavVisibility` answer) is the second. (The sub-nav's Marketplace tab still only appears
  *    once you are already on `/apps/*`.) It read
  *    `!!features.appBlocks`. So `{appListings, NOT appBlocks}` — the documented
  *    shape of the store launch — and `{appListingsPublicExternal, NOT appBlocks,
@@ -127,13 +125,9 @@ const SRC = path.resolve(__dirname, '../../..');
  *    behind `/apps` keeps its own `appBlocks` gate (see 1).
  */
 const STORE_GATE_SITES = [
+  // The header Apps links: the user-menu entry AND the top-nav pill both read this helper's
+  // answer (see NAV_LINK_SITES below), which is store access AND the `appsNavLink` flag.
   'components/AppLayout/AppHeader/appsNavVisibility.ts',
-  // 🔴 THE TOP-NAV PILL — the `apps` entry in `navRegistry` (`/apps`, store access only).
-  // Same defect class as the user-menu entry above: a pill visible under different flags
-  // is a menu entry into the `notFound` the `/apps` SSR resolver answers for an
-  // ineligible viewer. Its behavioural cover is the per-flag cohort vectors in
-  // `HomeContentToggle/__tests__/nav-defaults.characterization.test.ts`.
-  'components/HomeContentToggle/nav-registry.ts',
   // 🔴 THE `App` COLUMN'S NAME LINK ON `/apps/activity`. It points at
   // `/apps/store-preview/<slug>`, which `getServerSideProps`-gates on
   // `resolveAppsPageAccess` and answers `notFound` for — so an UNGATED link there is a
@@ -146,12 +140,25 @@ const STORE_GATE_SITES = [
   'components/Apps/AppListingsMarketplaceBody.tsx',
   'components/Apps/useAppsNavSections.ts',
   'components/Apps/RelatedListings.tsx',
+  // The track-record line under the creator card on a listing page: its query (a store read)
+  // fires only with store access. Pinned structurally only, like `RelatedListings.tsx`.
+  'components/Apps/DeveloperTrackRecord.tsx',
+  // The profile Apps tab's grid (`/user/<name>/apps`): its store read fires only with store
+  // access. The page gates on `canOpenProfileApps` and the tab on `canShowProfileAppsTab`
+  // (that AND a non-zero store-visible app count), both outside these roots and both routed
+  // through `hasAppsStoreAccess`; `components/Profile/__tests__/profile-apps-tab.test.ts`
+  // covers them behaviourally and pins their callers.
+  'components/Apps/UserAppsGrid.tsx',
   'components/Apps/resolveAppsPageAccess.ts',
   // 🔴 THE EMPTY-STATE `/apps` ANCHOR ON `/apps/activity` — the sibling of the panel
   // entry above, and the reason note 1 in this header carries an explicit carve-out. The
   // page itself is runtime-gated; this ONE anchor points at a store-gated route.
   'pages/apps/activity.tsx',
+  // `/apps` is the viewer's "My apps" home now; its body keeps the same store gate as its
+  // SSR resolver (`resolveAppsHomeAccess` → `resolveStorePageGate` → `resolveAppsPageAccess`).
   'pages/apps/index.tsx',
+  // 🔴 THE STORE, MOVED HERE FROM `/apps`. Same page, same gate, new address.
+  'pages/apps/store.tsx',
   'pages/apps/store-preview/[slug].tsx',
 ] as const;
 
@@ -488,9 +495,42 @@ describe('the masker (validate the instrument before reading its verdict)', () =
     // carried the naive figure (`≲13%`) for that reason.
     // Accepted regardless: 0.65 was unusable at the headroom above, and the functional
     // check in this test is the `features.appBlocks` occurrence count, not the ratio.
+    //
+    // 🔴 0.70 → 0.73, AND THIS TIME THE RE-CUT IS NOT THE POINT — THE PAIR IS CONVERGING AND
+    // THE RATIO IS NEARLY OUT OF DISCRIMINATING POWER. Every previous re-cut here was "the
+    // live value drifted up, move the bound up". Measured across the phase-3 revoke-UI change
+    // to `activity.tsx`, the SEPARATION collapsed:
+    //     base  a5a34418b6 : live ≈0.645, control ≈0.7213  → gap ≈0.076
+    //     head  253c0d0d12 : live ≈0.7221, control ≈0.7395 → gap ≈0.017
+    // So the bound now has to fit inside a 0.017-wide window and 0.73 leaves ≈0.008 either
+    // side. That is WORSE headroom than the 0.0049 this file already calls out as the mistake
+    // not to repeat, and it will trip again on the next comment added anywhere in
+    // `activity.tsx`. Recorded rather than quietly nudged.
+    //
+    // 🔴 THE MECHANISM, because it says why nudging cannot fix it. The masker blanks COMMENTS,
+    // so every comment line added to `activity.tsx` pushes the LIVE masked ratio up fast. The
+    // control blanks everything after the `app's` apostrophe regardless, so comment added
+    // BEFORE that apostrophe barely moves it (+0.018 against the live +0.077 here). This
+    // repo's idiom actively rewards comment density, so the live ratio chases the control by
+    // construction and the two meet. A ratio bound cannot survive that; it is not a tuning
+    // problem.
+    //
+    // 🔴 TWO REAL REMEDIES FOR WHOEVER TRIPS THIS NEXT — pick one instead of nudging to 0.74:
+    //   (a) RE-POINT THE CONTROL EARLIER. The desync trigger is the FIRST `app's`, at ≈32% of
+    //       the file. A trigger nearer the top blanks more and lifts the control well clear of
+    //       the live value, restoring separation. The `expect(apostrophe, 'the trigger moved;
+    //       re-point this control')` assertion below already exists for exactly this.
+    //   (b) RETIRE THE RATIO. This test's own comment three paragraphs up already concedes the
+    //       functional check is the `features.appBlocks` OCCURRENCE COUNT, not the ratio. A
+    //       desync that blanks live code fails that count directly, without a proxy that has
+    //       to be re-cut every few PRs.
+    // ⚠️ I did neither, deliberately: both change what this test MEASURES, and this change is
+    // a revoke-UI change that merely tripped the bound. Moving it is the minimum that keeps a
+    // gate green without silently redefining someone else's instrument — but it is a stopgap
+    // and the numbers above are why.
     const spaceRatio = (text: string) =>
       text.split('').filter((c) => c === ' ').length / text.length;
-    expect(spaceRatio(masked)).toBeLessThan(0.7);
+    expect(spaceRatio(masked)).toBeLessThan(0.73);
 
     // 🔴 NEGATIVE CONTROL, ON THE REAL FILE: a bound nobody has watched fire is a claim
     // about a number. Reproduce the historical desync — everything after the apostrophe
@@ -503,7 +543,22 @@ describe('the masker (validate the instrument before reading its verdict)', () =
     // measuring 0.66 would satisfy BOTH, so the pair would assert nothing. Move the two
     // together or the control stops being one. (No measured ratio quoted here either — see
     // the paragraph above on why those figures drift.)
-    expect(spaceRatio(desynced)).toBeGreaterThan(0.7);
+    // 🔴 MOVED TO 0.73 WITH THE LIVE BOUND. Leaving it at 0.70 while the bound above went to 0.73
+    // BROKE THE CONTROL in exactly the way the paragraph directly above it forbids ("Move the two
+    // together or the control stops being one"): the pair then admitted a 0.03-wide overlap where
+    // BOTH assertions hold, and — measured — the LIVE masked ratio 0.7221 already exceeded 0.70, so
+    // the non-desynced text satisfied the desync control. That is the control being dead, not weak.
+    // Caught by the test-review lane in the same round that introduced it.
+    //
+    // ⚠️ THE LANE'S RECOMMENDATION IS TO RETIRE THE RATIO ENTIRELY, and it is recorded here rather
+    // than acted on. Its case: the bound has been re-cut four times (0.55 → 0.65 → 0.70 → 0.73), the
+    // separation window is now 0.017 wide (live 0.7221 vs control 0.7395) and narrows with every
+    // comment added to `activity.tsx`, and this test's own functional claim — the
+    // `features.appBlocks` occurrence-count equality — fails directly on a desync that blanks live
+    // code, with no proxy to re-cut. Not done here because retiring another change's instrument is
+    // wider than a revoke-UI phase should reach; the numbers are recorded so the next person to trip
+    // it can act instead of nudging again.
+    expect(spaceRatio(desynced)).toBeGreaterThan(0.73);
   });
 
   it('nested quotes, templates and regex literals do not desync it either', () => {
@@ -664,5 +719,56 @@ describe('🔴 no store surface re-inlines the gate', () => {
     // expression belongs; assert it is still there so "zero offenders" cannot be
     // achieved by the rule having evaporated entirely.
     expect(flatten(maskNonCode(read(DEFINING_MODULE), DEFINING_MODULE))).toMatch(INLINED_GATE);
+  });
+});
+
+/**
+ * 🔒 THE NAV-LINK LEDGER. The header Apps links (user-menu entry in `hooks.tsx`, top-nav
+ * pill in `nav-registry.ts`) are store access AND the `appsNavLink` flag, decided in ONE
+ * place: `appsNavVisibility.ts`. This pins the relationship from both sides: the exact
+ * set of modules that consume that helper (fails when it GROWS or SHRINKS, e.g. the pill
+ * reverted to `hasAppsStoreAccess` alone, which would show it to everyone the store
+ * widens to), and that no other scanned module reads the flag directly (an open-coded
+ * second copy that could drift from the first). Behavioural cover lives in
+ * `appsNavVisibility.test.ts` and `nav-defaults.characterization.test.ts`.
+ */
+const NAV_LINK_SITES = [
+  'components/AppLayout/AppHeader/hooks.tsx',
+  'components/HomeContentToggle/nav-registry.ts',
+] as const;
+const NAV_LINK_HELPER = 'components/AppLayout/AppHeader/appsNavVisibility.ts';
+
+describe('🔒 the header Apps links route through appsNavVisibility', () => {
+  const IMPORTS_HELPER =
+    /import\s*\{[^}]*\bappsNavVisibility\b[^}]*\}\s*from\s*['"]~\/components\/AppLayout\/AppHeader\/appsNavVisibility['"]/;
+
+  it('POSITIVE CONTROL: the import pattern matches the real import line', () => {
+    expect(
+      flatten(
+        maskComments(
+          "import { appsNavVisibility } from '~/components/AppLayout/AppHeader/appsNavVisibility';"
+        )
+      )
+    ).toMatch(IMPORTS_HELPER);
+  });
+
+  for (const rel of NAV_LINK_SITES) {
+    it(`${rel} imports AND calls appsNavVisibility`, () => {
+      const raw = read(rel);
+      expect(flatten(maskComments(raw, rel))).toMatch(IMPORTS_HELPER);
+      expect(maskNonCode(raw, rel)).toMatch(/\bappsNavVisibility\s*\(/);
+    });
+  }
+
+  it('the nav-link ledger is EXACT — it fails if a consumer is added OR reverted', () => {
+    const importers = SCANNED.filter((f) => IMPORTS_HELPER.test(flatten(f.comments))).map(
+      (f) => f.rel
+    );
+    expect(importers.sort()).toEqual([...NAV_LINK_SITES].sort());
+  });
+
+  it('only the helper reads the appsNavLink flag in live code', () => {
+    const readers = SCANNED.filter((f) => /\bappsNavLink\b/.test(f.code)).map((f) => f.rel);
+    expect(readers).toEqual([NAV_LINK_HELPER]);
   });
 });

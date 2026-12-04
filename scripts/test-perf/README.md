@@ -122,8 +122,10 @@ re-bundle it. Measured while building this: a 53-file selection containing a tra
 **16 files red** with `Cannot find module '…/deps_ssr/prom-client.js'`.
 
 The price of that separation, so it is not a surprise: the traced project mints a **second full dep
-bundle** — measured at **87 MB / 44 files** under `sha1('unit-trace')`, the same file count as the
-normal suite's, built from one trivial fixture (cold 2.5s, warm 1.3s). It lands in the
+bundle** under `sha1('unit-trace')` — measured at **87 MB / 44 files**, the same file count as the
+normal suite's, built from one trivial fixture (cold 2.5s, warm 1.3s). That was before the unit
+projects pre-bundled Mantine and enabled the client optimizer (`deps/` beside `deps_ssr/`); both
+make it bigger, by an amount not re-measured. It lands in the
 `node_modules/.vite` cache the `main` branch saves. The alternative is corrupting concurrent runs,
 so this is the right trade, but it is not free.
 
@@ -151,9 +153,7 @@ of letting them exit, so the `process.on('exit')` flush this started life with n
 Vitest 4.1.11 the workflow above wrote **nothing at all** — no `.test-perf/trace/`, and
 `trace-report.mjs` answering *"run a traced suite first"*, which reads as operator error rather
 than as a dead instrument. The 15s interval did not cover it either, because "trace one file at a
-time" is a 5–10s run. `scripts/test-perf/__tests__/trace-flush.test.ts` spawns a real traced run
-and fails if no snapshot lands, so it cannot go quiet again; `TESTPERF_TRACE_DIR` redirects the
-snapshots so that test cannot clobber a trace you are reading.
+time" is a 5–10s run.
 
 **This is the tracer the graph model is validated against** (see "Rebuild the dashboard" above), so
 while it was dead that validation was unreproducible — treat any trace-vs-graph claim older than

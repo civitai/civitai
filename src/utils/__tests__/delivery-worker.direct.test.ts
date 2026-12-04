@@ -56,8 +56,8 @@ describe('the direct flag reaches the resolver', () => {
     expect(bodyOf(fetchMock)).toMatchObject({ fileId: 1, direct: true });
   });
 
-  // 🔴 The resolver gates `direct` on the internal bearer token, because /resolve
-  // is publicly reachable and `direct` spends our egress allowance. A request that
+  // 🔴 The resolver gates `direct` on the internal bearer token, because `direct`
+  // spends our egress allowance. A request that
   // carries the flag but not the credential is refused there and silently served
   // from the CDN — so asserting the body alone would pass while the feature was
   // dead in production. Pin the header.
@@ -66,14 +66,12 @@ describe('the direct flag reaches the resolver', () => {
     expect(headersOf(fetchMock).Authorization).toBe('Bearer internal-tok');
   });
 
-  // The negative control for the header: an ordinary resolve is unchanged and
-  // still sends the Basic credential. Without this, swapping every request to
-  // Bearer would pass the test above.
-  it('leaves an ordinary resolve on the Basic credential', async () => {
+  // An ordinary resolve carries the same bearer token (the resolver can require it
+  // on every resolve); what tells it apart from a direct ask is the body alone.
+  it('sends the same bearer token on an ordinary resolve', async () => {
     await getDownloadUrlByFileId(1, 'model.safetensors');
-    expect(headersOf(fetchMock).Authorization).toBe(
-      `Basic ${Buffer.from('user:pass').toString('base64')}`
-    );
+    expect(headersOf(fetchMock).Authorization).toBe('Bearer internal-tok');
+    expect(bodyOf(fetchMock)).not.toHaveProperty('direct');
   });
 
   // 🔴 Omitted, not `false`. An older resolver that does not know the field must

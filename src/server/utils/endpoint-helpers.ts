@@ -1,6 +1,7 @@
 import type { Logger } from '@civitai/next-axiom';
+import { requestVerifiedCrawler } from '~/server/utils/browsing-level';
 import { withAxiom } from '@civitai/next-axiom';
-import { legacySessionCookieName, sessionCookieName } from '@civitai/auth';
+import { hostSessionCookieName, legacySessionCookieName, sessionCookieName } from '@civitai/auth';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import dayjs from '~/shared/utils/dayjs';
@@ -11,14 +12,44 @@ import { env } from '~/env/server';
 import { dbRead } from '~/server/db/client';
 import { checkNotUpToDate } from '~/server/db/db-helpers';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
+import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import {
+  applySessionScope,
+  INSUFFICIENT_SCOPE_MESSAGE,
+  type SessionScope,
+} from '~/server/auth/session-scope';
+import { credentialLogFields, getRequestCredential } from '~/server/auth/request-credential';
+import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import { generateSecretHash } from '~/server/utils/key-generator';
 import { getAllServerHosts } from '~/server/utils/server-domain';
 import type { Partner } from '~/shared/utils/prisma/models';
-import { instrumentApiResponse } from '~/server/prom/http-errors';
-import { isClientAbortError, isDriverAuthoredMessage } from '~/server/utils/errorHandling';
+import { instrumentApiResponse, reconstructApiRoute } from '~/server/prom/http-errors';
+import { apiProfileRoute, pyroscopeArmed, withProfileRoute } from '~/server/pyroscope-labels';
+import {
+  isClientAbortError,
+  isDriverAuthoredMessage,
+  toDbUnavailableError,
+} from '~/server/utils/errorHandling';
 import { isDefined } from '~/utils/type-guards';
 import { PRIVATE_CACHE_CONTROL } from '~/server/middleware/middleware-utils';
+import { isConfiguredSecret } from '~/server/utils/configured-secret';
+import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
+import {
+  matchProbeToken,
+  matchWebhookToken,
+  type TokenMatchSlot,
+} from '~/server/utils/webhook-token';
+import {
+  recordAdminEndpointAudit,
+  type AdminAuditCredential,
+  type AdminAuditOutcome,
+} from '~/server/utils/admin-endpoint-audit';
+import { recordWebhookTokenMatch } from '~/server/prom/webhook-token.metrics';
+import { distinctAdminToken, type AdminEndpointTokenName } from '~/server/utils/admin-token';
+import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
+import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
 import { logToAxiom, buildCentralErrorLog, wasServerFaultLogged } from '~/server/logging/client';
 import {
   GENERIC_CLIENT_ERROR_BY_STATUS,
@@ -26,6 +57,52 @@ import {
   REST_ERROR_CODE,
   restErrorBody,
 } from '~/server/utils/rest-error-envelope';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
+
+/**
+ * The normalized route of the request this response belongs to, or `undefined`.
+ *
+ * 🔴 WHY THIS EXISTS. Until this was added, every line these two helpers emit
+ * carried `source:'handleEndpointError'` and NOTHING identifying the route — so a
+ * REST 500 was counted (by `instrumentApiResponse`) and logged, and still could not
+ * be attributed to an endpoint from Loki. Measured on dp-prod 2026-09-29: 10 lines
+ * in 24h reading `value "…" is out of range for type integer` (Postgres SQLSTATE
+ * 22003), every one of them `source:handleEndpointError` with no `path`, `url` or
+ * `route` field, so "which endpoint is doing this" was unanswerable. The tRPC
+ * formatter has always logged its `path`; this is the REST side of the same claim.
+ *
+ * 🔴 READS `res.req` RATHER THAN TAKING A `req` PARAMETER, deliberately.
+ * `handleEndpointError(res, e)` is called from **57 files** under `src/pages/api`
+ * (counted, not estimated); threading a second argument through all of them makes
+ * attribution depend on every current AND FUTURE caller remembering to pass it, and a
+ * caller that forgets produces exactly the un-attributable line this change exists to
+ * remove — silently, because a missing route looks identical to an underivable one.
+ * Node's
+ * `ServerResponse` exposes the request it was created for, and Next's API layer
+ * passes the same object it populated `req.query` on, so this is the real
+ * `NextApiRequest`. That makes the route a property of the HELPER, which is the
+ * only version of this that cannot be forgotten.
+ *
+ * The cast is needed because `@types/node` types `ServerResponse.req` as the base
+ * `IncomingMessage` (no `query`). `reconstructApiRoute` reads only `method`, `url`
+ * and `query`, and already tolerates a missing `url` and a missing `query`.
+ *
+ * Returns `undefined` rather than throwing or guessing when there is no request —
+ * a hand-built `res` in a unit test is the common case, and telemetry must never be
+ * able to break an error response (the same contract the `.catch`es below keep).
+ * `JSON.stringify` drops an `undefined` value, so the field is simply absent then,
+ * which is honest: absent means "not derivable", never "route unknown to us".
+ */
+function restRouteFor(res: NextApiResponse): string | undefined {
+  const req = (res as unknown as { req?: NextApiRequest }).req;
+  if (!req) return undefined;
+  try {
+    return reconstructApiRoute(req);
+  } catch {
+    return undefined;
+  }
+}
 
 // Fire-and-forget structured, cause-walked error log for a REST 500 produced by
 // `handleEndpointError`. logToAxiom's stderr write is synchronous (→ Alloy → Loki),
@@ -34,11 +111,27 @@ import {
 // un-masked `.cause` chain + severity `type:'error'` (queryable as
 // detected_level="error"); client-fault 4xx and SERVICE_UNAVAILABLE 503s are gated
 // out at the call site so they never hit the error stream.
-function logRestServerFault(e: unknown) {
+function logRestServerFault(e: unknown, res: NextApiResponse) {
   // Skip if a router/service already logged this exact fault before re-throwing.
   if (wasServerFaultLogged(e)) return;
-  logToAxiom({ ...buildCentralErrorLog(e), source: 'handleEndpointError' }, 'civitai-prod').catch(
-    () => undefined
+  // Spread CONDITIONALLY, the idiom `buildCentralErrorLog` itself uses for `code`.
+  //
+  // ⚠️ NOT because it could otherwise clobber an existing `route`: it could not. Both
+  // branches of `buildCentralErrorLog` produce a FIXED key set — `safeError` returns
+  // exactly name/message/stack/code/causeMessage/inner*, and the TRPCError branch adds
+  // code/name/message/stack/cause — so `route` can never already be present, whatever
+  // properties the error object happens to carry. (Checked, after a first draft of this
+  // comment asserted the opposite and a test written against that claim failed.)
+  //
+  // The real reason is narrower: it keeps the key ABSENT rather than present-and-
+  // undefined when no route is derivable. `logToAxiom` does not only `JSON.stringify` —
+  // it also feeds a structured sink — and an explicit `undefined` can surface there as a
+  // null field, which reads as "we looked and there is no route" instead of "not
+  // derivable". Costs nothing, so prefer the honest shape.
+  const route = restRouteFor(res);
+  logToAxiom(
+    { ...buildCentralErrorLog(e), source: 'handleEndpointError', ...(route ? { route } : null) },
+    'civitai-prod'
   );
 }
 
@@ -49,8 +142,8 @@ function logRestServerFault(e: unknown) {
  * RELOCATES the driver text rather than destroying it. But it must not land on
  * the error board, and one status makes that concrete rather than theoretical.
  *
- * 🔴 The only Prisma codes that reach **408** are `P1008` / `P2024` — connection
- * pool exhaustion. That is wave-shaped: during an incident every affected public
+ * 🔴 The only Prisma code that reaches **408** is `P1008` — an engine operation
+ * timeout (`P2024`, pool exhaustion, is a 503 with a generic message). That is wave-shaped: during an incident every affected public
  * request would add an error-severity line, on routes that previously logged
  * nothing at all. It is the same "fires in high-volume waves" property for which
  * `isRestServerFault` excludes 503 from the error stream.
@@ -64,12 +157,19 @@ function logRestServerFault(e: unknown) {
  * the uniform treatment is the point — "a genericized 4xx is logged for forensics,
  * never as an incident" is one rule rather than three.
  */
-function logRestGenericizedClientFault(e: unknown) {
+function logRestGenericizedClientFault(e: unknown, res: NextApiResponse) {
   if (wasServerFaultLogged(e)) return;
+  const route = restRouteFor(res); // conditional spread — see logRestServerFault
   logToAxiom(
-    { ...buildCentralErrorLog(e), type: 'info', level: 'info', source: 'handleEndpointError' },
+    {
+      ...buildCentralErrorLog(e),
+      type: 'info',
+      level: 'info',
+      source: 'handleEndpointError',
+      ...(route ? { route } : null),
+    },
     'civitai-prod'
-  ).catch(() => undefined);
+  );
 }
 
 /**
@@ -92,7 +192,7 @@ function logRestGenericizedClientFault(e: unknown) {
  *
  *     🔴 That used to be stated without the "usually", and as written it was
  *     FALSE — civitai#3845 investigation 3. `throwDbError` maps a large slice of
- *     Prisma codes to 4xx (P2000→400, P2025→404, P2003→409, P2024→408) while
+ *     Prisma codes to 4xx (P2000→400, P2025→404, P2003→409, P1008→408) while
  *     copying the driver's own `message` verbatim, so a 4xx body could be a raw
  *     `Invalid \`prisma.<model>.<method>()\` invocation` dump disclosing the table,
  *     the column or the constraint name. Those are now caught by a SECOND
@@ -205,7 +305,8 @@ type AxiomAPIRequest = NextApiRequest & { log: Logger };
 // `withAxiom`). Records a `civitai_app_http_errors_total` sample for any 5xx
 // response — however it's produced — by attaching one `finish` listener. Steady-
 // state cost is one listener registration + an int compare; the route
-// normalization runs only on 5xx. See src/server/prom/http-errors.ts.
+// normalization runs only on 5xx (and per request on a Pyroscope-armed pool, for the
+// profile `route` label). See src/server/prom/http-errors.ts.
 function withApiMetrics(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void | NextApiResponse>
 ) {
@@ -214,9 +315,18 @@ function withApiMetrics(
     // `await` without returning so this closure is Promise<void> — withAxiom's
     // AxiomApiHandler overload requires that, and withAxiom already discards a
     // handler's return value (same shape the 6 wrappers below rely on).
+    if (pyroscopeArmed) {
+      await withProfileRoute(
+        () => apiProfileRoute(reconstructApiRoute(req)),
+        () => handler(req, res)
+      );
+      return;
+    }
     await handler(req, res);
   });
 }
+
+const TOKEN_HEADER = 'x-webhook-token';
 
 /**
  * 🔴 EMPTY IS NOT CONFIGURED. A secret that is set but blank is refused rather than compared, and
@@ -239,17 +349,127 @@ export function TokenSecuredEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
-    if (!token || token.trim() === '') {
+    if (!isConfiguredSecret(token)) {
       res.status(503).json({ error: 'Endpoint not configured' });
       return;
     }
 
-    if (req.query.token !== token) {
+    // `x-webhook-token` is what the Knights app sends. When it is present it is the only credential
+    // read, so a wrong header is refused even if `?token=` is right.
+    const { bearer, queryToken, header } = presentedTokens(req);
+    const headerOk = header !== undefined && timingSafeEqualStrings(token, header);
+    const bearerOk = timingSafeEqualStrings(token, bearer);
+    const queryOk = timingSafeEqualStrings(token, queryToken);
+    if (header !== undefined ? !headerOk : !bearerOk && !queryOk) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
     await handler(req, res);
+  });
+}
+
+/**
+ * `Authorization: Bearer` keeps the token out of URLs and the access logs that record them;
+ * `?token=` stays accepted until every caller has moved to the header. Either one passing is
+ * enough: some callers send their own unrelated Bearer alongside `?token=`. A repeated `?token=`
+ * arrives as an array and is refused rather than read.
+ */
+function presentedTokens(req: NextApiRequest) {
+  const header = req.headers[TOKEN_HEADER];
+  return {
+    bearer: req.headers.authorization?.match(/^Bearer (.+)$/)?.[1],
+    queryToken: typeof req.query.token === 'string' ? req.query.token : undefined,
+    header: typeof header === 'string' && header !== '' ? header : undefined,
+  };
+}
+
+const MIN_HEADER_TOKEN_LENGTH = 32;
+
+function isUsableHeaderToken(token: string | undefined): token is string {
+  return (
+    isConfiguredSecret(token) && token === token.trim() && token.length >= MIN_HEADER_TOKEN_LENGTH
+  );
+}
+
+export function HeaderTokenSecuredEndpoint(
+  getToken: () => string | undefined,
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
+) {
+  return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
+    const token = getToken();
+    if (!isUsableHeaderToken(token)) {
+      res.status(503).json({ error: 'Endpoint not configured' });
+      return;
+    }
+
+    if (req.url?.includes('?') || Object.keys(req.query ?? {}).length) {
+      res.status(400).json({ error: 'This endpoint takes no query string' });
+      return;
+    }
+
+    const presented = req.headers['x-admin-token'];
+    if (typeof presented !== 'string' || !timingSafeEqualStrings(token, presented)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    await handler(req, res);
+  });
+}
+
+/**
+ * An admin endpoint with its own `x-admin-token` (`distinctAdminToken`): no webhook, probe or job
+ * token is accepted, in any position. 404 while the token is unset, too short, or equal to another
+ * token, so an unprovisioned route looks absent. Every call writes an `admin-endpoint-audit` record.
+ */
+export function AdminTokenEndpoint(
+  tokenName: AdminEndpointTokenName,
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
+  options: { audit: string }
+) {
+  return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
+    const startedAt = Date.now();
+    const adminHeader = req.headers['x-admin-token'];
+    const { bearer, queryToken, header } = presentedTokens(req);
+    const presented: AdminAuditCredential[] = [
+      ...(header !== undefined ? ['header' as const] : []),
+      ...(typeof adminHeader === 'string' && adminHeader !== '' ? ['admin-header' as const] : []),
+      ...(bearer !== undefined ? ['bearer' as const] : []),
+      ...(queryToken !== undefined ? ['query' as const] : []),
+    ];
+    let matched = false;
+    let outcome: AdminAuditOutcome = 'rejected';
+    try {
+      const token = distinctAdminToken(tokenName);
+      if (!isUsableHeaderToken(token)) {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
+      if (req.url?.includes('?') || Object.keys(req.query ?? {}).length) {
+        res.status(400).json({ error: 'This endpoint takes no query string' });
+        return;
+      }
+      if (typeof adminHeader !== 'string' || !timingSafeEqualStrings(token, adminHeader)) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      matched = true;
+      outcome = 'error';
+      await handler(req, res);
+      outcome = 'accepted';
+    } finally {
+      recordAdminEndpointAudit(req, {
+        action: options.audit,
+        slot: matched ? 'admin' : 'none',
+        presented,
+        outcome,
+        // A throw before responding escapes to Next, which answers 500.
+        status: outcome === 'error' && !res.headersSent ? 500 : res.statusCode,
+        durationMs: Date.now() - startedAt,
+      });
+    }
   });
 }
 
@@ -259,10 +479,79 @@ export function JobEndpoint(
   return TokenSecuredEndpoint(env.JOB_TOKEN, handler);
 }
 
+/**
+ * `TokenSecuredEndpoint` for the webhook token, also accepting `WEBHOOK_TOKEN_PREVIOUS` when that
+ * is set. Only `WEBHOOK_TOKEN` decides whether the endpoint is configured.
+ */
 export function WebhookEndpoint(
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
+  options: { audit?: string } = {}
+) {
+  return webhookTokenEndpoint(handler, false, options.audit);
+}
+
+/**
+ * `WebhookEndpoint` that also accepts `PROBE_TOKEN`, for /api/live, /api/ready, /api/health and
+ * /api/metrics only (pinned by webhook-endpoint-probe-token.test.ts).
+ */
+export function ProbeEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>
 ) {
-  return TokenSecuredEndpoint(env.WEBHOOK_TOKEN, handler);
+  return webhookTokenEndpoint(handler, true);
+}
+
+/** `audit` names the action in an `admin-endpoint-audit` record written for every call, 401s included. */
+function webhookTokenEndpoint(
+  handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
+  acceptProbeToken: boolean,
+  audit?: string
+) {
+  return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
+    const startedAt = Date.now();
+    let slot: TokenMatchSlot | undefined;
+    let presented: AdminAuditCredential[] = [];
+    let outcome: AdminAuditOutcome = 'rejected';
+    try {
+      if (!isConfiguredSecret(env.WEBHOOK_TOKEN)) {
+        res.status(503).json({ error: 'Endpoint not configured' });
+        return;
+      }
+
+      const { bearer, queryToken, header } = presentedTokens(req);
+      presented = [
+        ...(header !== undefined ? ['header' as const] : []),
+        ...(bearer !== undefined ? ['bearer' as const] : []),
+        ...(queryToken !== undefined ? ['query' as const] : []),
+      ];
+      // Same rule as `TokenSecuredEndpoint`: a present `x-webhook-token` is the only credential read.
+      slot =
+        header !== undefined
+          ? matchWebhookToken(header)
+          : matchWebhookToken(bearer) ??
+            matchWebhookToken(queryToken) ??
+            (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
+      if (!slot) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      recordWebhookTokenMatch(req, slot);
+
+      outcome = 'error';
+      await handler(req, res);
+      outcome = 'accepted';
+    } finally {
+      if (audit)
+        recordAdminEndpointAudit(req, {
+          action: audit,
+          slot: slot ?? 'none',
+          presented,
+          outcome,
+          // A throw before responding escapes to Next, which answers 500.
+          status: outcome === 'error' && !res.headersSent ? 500 : res.statusCode,
+          durationMs: Date.now() - startedAt,
+        });
+    }
+  });
 }
 
 const PUBLIC_CACHE_MAX_AGE = 300;
@@ -365,10 +654,10 @@ const CREDENTIALED_VARY = 'Authorization, Cookie';
  * Cookie names that can carry a session, hence make a response caller-dependent.
  *
  * 🔴 DERIVED, never spelled out. `@civitai/auth` owns the naming, and it varies
- * along two axes: the current thin-session cookie vs the legacy next-auth one
- * (both are still honoured by `getServerAuthSession`), and the `__Secure-`
- * prefix, which is applied when serving over https and dropped for http dev. All
- * four spellings are enumerated by calling the helpers with an explicit boolean,
+ * along three axes: the host-only `__Host-` session cookie, the shared thin-session
+ * cookie, and the legacy next-auth one (all still honoured by `getServerAuthSession`,
+ * whatever this app's cookie mode), plus the secure prefix, which is applied when
+ * serving over https and dropped for http dev. All five spellings are enumerated by calling the helpers with an explicit boolean,
  * rather than letting the env-derived default pick one — the guard must hold in
  * dev and prod alike, and it must not silently narrow if a deploy's env changes.
  *
@@ -379,6 +668,7 @@ const CREDENTIALED_VARY = 'Authorization, Cookie';
  */
 const SESSION_COOKIE_NAMES = Array.from(
   new Set([
+    hostSessionCookieName(true),
     sessionCookieName(true),
     sessionCookieName(false),
     legacySessionCookieName(true),
@@ -426,22 +716,7 @@ export function requestCarriesCallerCredentials(req: NextApiRequest): boolean {
     }
   }
 
-  if (hasNonEmpty((req.query as Record<string, unknown> | undefined)?.token)) return true;
-
-  // Same fallback rationale as the raw `Cookie` header above: `req.query` is
-  // Next's parse, and `getServerAuthSession` reads `req.url` directly, so the two
-  // reads must both be covered or the predicate can silently narrow.
-  const queryString = req.url?.split('?')[1];
-  if (queryString && hasNonEmpty(new URLSearchParams(queryString).get('token'))) return true;
-
-  return false;
-}
-
-/** Truthy for a non-empty string, or an array containing one. */
-function hasNonEmpty(value: unknown): boolean {
-  if (typeof value === 'string') return value.length > 0;
-  if (Array.isArray(value)) return value.some((v) => typeof v === 'string' && v.length > 0);
-  return false;
+  return requestCarriesQueryToken(req);
 }
 
 export function PublicEndpoint(
@@ -469,6 +744,7 @@ export function PublicEndpoint(
     // client still got its 200, at the cost of a thrown exception per preflight.
     // A preflight carries no body, so it needs no cache directive at all.
     if (addCorsHeaders(req, res, allowedMethods)) return;
+    if (await refusePreviewApiRequest(req, res)) return;
 
     // 🔴 `public, s-maxage` is a claim that ANY caller may be served this exact
     // body. Several routes on this wrapper resolve the session themselves and
@@ -478,8 +754,8 @@ export function PublicEndpoint(
     // claim instead of asserting it unconditionally.
     //
     // The fallback is the platform default rather than nothing. `apiCacheMiddleware`
-    // already sets exactly this string, but its matcher covers only `/api/trpc/*`,
-    // `/api/v1/*` and `/api/testing/*` (verified in `src/proxy.ts`) — and this
+    // already sets exactly this string, but it covers only `/api/v1/*` (`/api/trpc/*`
+    // is outside the proxy matcher in `src/proxy.ts`; that route sets it itself) — and this
     // wrapper is used well outside those prefixes (`/api/user/*`, `/api/generation/*`,
     // `/api/track/*`, `/api/download/*`, `/api/internal/*`). Relying on the proxy
     // would leave those with no `Cache-Control` at all, which is a weaker
@@ -489,20 +765,30 @@ export function PublicEndpoint(
     // are not flushed until it responds, and last write wins. That is what keeps
     // the `no-store` error arms (`handleEndpointError`, and the 503 sheds in
     // `v1/images`/`v1/users`) authoritative.
-    if (credentialed) res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
+    // A verified crawler's answer can differ from a signed-out visitor's at the same URL.
+    if (credentialed || requestVerifiedCrawler(req) !== null)
+      res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
     else addPublicCacheHeaders(req, res, maxAge);
 
     await handler(req, res);
   });
 }
 
+/**
+ * `scope`: the token scope a bearer credential needs (`SessionScope`). Short of it, `AuthedEndpoint`
+ * answers 403 and `MixedAuthEndpoint` serves the request as anonymous.
+ */
+type EndpointAuthOptions = { allowBanned?: boolean; scope?: SessionScope };
+
 export function AuthedEndpoint(
   handler: (
     req: AxiomAPIRequest,
     res: NextApiResponse,
-    user: SessionUser
+    user: SessionUser,
+    session: Session
   ) => Promise<void | NextApiResponse>,
-  allowedMethods: string[] = ['GET']
+  allowedMethods: string[] = ['GET'],
+  { allowBanned = false, scope }: EndpointAuthOptions = {}
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const shouldStop = addCorsHeaders(req, res, allowedMethods, { allowCredentials: true });
@@ -510,10 +796,23 @@ export function AuthedEndpoint(
 
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
-    const session = await getServerAuthSession({ req, res });
+    // allowBanned uses are pinned by authed-endpoint-ban-gate.test.ts.
+    const session = allowBanned
+      ? await getServerAuthSession({ req, res, scope: 'defer' }).then((raw) => {
+          const resolved = applySessionScope(req, raw, scope);
+          if (!resolved.insufficient) return resolved.session;
+          res.status(403).json({ error: INSUFFICIENT_SCOPE_MESSAGE });
+          return false as const;
+        })
+      : await getApiAuthSession(
+          { req, res },
+          { whenBanned: 'refuse', scope, insufficient: 'refuse' }
+        );
+    if (session === false) return;
     if (!session?.user) return res.status(401).json({ error: 'Unauthorized' });
-    await handler(req, res, session.user);
+    await handler(req, res, session.user, session);
   });
 }
 
@@ -523,7 +822,8 @@ export function MixedAuthEndpoint(
     res: NextApiResponse,
     user: Session['user'] | undefined
   ) => Promise<void | NextApiResponse>,
-  allowedMethods: string[] = ['GET']
+  allowedMethods: string[] = ['GET'],
+  { allowBanned = false, scope }: EndpointAuthOptions = {}
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     // Same two properties as `PublicEndpoint`, for the same reasons — see the
@@ -539,7 +839,7 @@ export function MixedAuthEndpoint(
     //     so it also runs before any session work.
     //  2. **The credentialed arm now states a header.** It previously stated
     //     nothing and left the response to `apiCacheMiddleware`, whose matcher
-    //     covers `/api/v1/*` and `/api/trpc/*` only. Two of the twelve routes on
+    //     covers `/api/v1/*` only. Two of the twelve routes on
     //     this wrapper sit outside that: `/api/auth/freshdesk`, which answered
     //     with no `Cache-Control` at all, and
     //     `/api/blocks/screenshot/[appBlockId]/[file]`, whose 200 arm sets its
@@ -555,11 +855,18 @@ export function MixedAuthEndpoint(
     // Below the preflight: an OPTIONS is never in `allowedMethods`, and a 405 fails it.
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
-    if (credentialed) res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
+    if (credentialed || requestVerifiedCrawler(req) !== null)
+      res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
     else addPublicCacheHeaders(req, res);
 
-    const session = await getServerAuthSession({ req, res });
+    // Acts as the signed-in user, so a banned session is refused rather than served as anonymous.
+    // allowBanned uses are pinned by authed-endpoint-ban-gate.test.ts.
+    const session = allowBanned
+      ? await getServerAuthSession({ req, res, scope })
+      : await getApiAuthSession({ req, res }, { whenBanned: 'refuse', scope });
+    if (session === false) return;
 
     if (!!req.query?.etag && req.query.etag !== '') {
       const isNotUpToDate = await checkNotUpToDate(
@@ -604,9 +911,12 @@ export function PartnerEndpoint(
 
 export function ModEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse, user: SessionUser) => Promise<void>,
-  allowedMethods: string[] = ['GET']
+  allowedMethods: string[] = ['GET'],
+  /** `noStore`: `private, no-store` on every answer, this wrapper's own refusals included. */
+  { noStore = false }: { noStore?: boolean } = {}
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
+    if (noStore) res.setHeader('cache-control', 'private, no-store');
     if (!req.method || !allowedMethods.includes(req.method)) {
       res.setHeader('Allow', allowedMethods);
       return res.status(405).json({ error: 'Method not allowed' });
@@ -615,9 +925,26 @@ export function ModEndpoint(
     const session = await getServerAuthSession({ req, res });
     if (!session || !session.user?.isModerator || !!session.user.bannedAt)
       return res.status(401).json({ error: 'Unauthorized' });
+    if (!requireFullScopeSession(req, res)) return;
 
     await handler(req, res, session.user);
   });
+}
+
+/**
+ * A 429 carrying retry metadata: `Retry-After` plus the envelope with `rateLimit`. `message`
+ * (and the legacy `error`) stay the refusal's own prose, so a consumer that only reads text
+ * sees what it saw before.
+ */
+export function sendRestRateLimited(
+  res: NextApiResponse,
+  message: string,
+  rateLimit: RateLimitMeta
+) {
+  res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
+  return noStore(res)
+    .status(429)
+    .json({ ...restErrorBody(REST_ERROR_CODE.TOO_MANY_REQUESTS, message), rateLimit });
 }
 
 export function handleEndpointError(res: NextApiResponse, e: unknown) {
@@ -629,6 +956,13 @@ export function handleEndpointError(res: NextApiResponse, e: unknown) {
     if (!res.headersSent) noStore(res).status(499).end();
     return;
   }
+  // An unreachable database answers the same retryable 503 (generic message, re-map logged) as the
+  // tRPC path's `mapDbUnavailable`, whether or not the handler wrapped the driver error.
+  const dbUnavailable = toDbUnavailableError(
+    e instanceof TRPCError ? e : new TRPCError({ code: 'INTERNAL_SERVER_ERROR', cause: e }),
+    restRouteFor(res)
+  );
+  if (dbUnavailable) e = dbUnavailable;
   if (e instanceof TRPCError) {
     const apiError = e as TRPCError;
     const status = getHTTPStatusCodeFromError(apiError);
@@ -657,7 +991,7 @@ export function handleEndpointError(res: NextApiResponse, e: unknown) {
     // The un-redacted error is fully preserved by `logRestServerFault` above —
     // this genericizes the RESPONSE only, never the LOG.
     if (isRestServerFault(status)) {
-      logRestServerFault(apiError);
+      logRestServerFault(apiError, res);
       return noStore(res)
         .status(status)
         .json(restErrorBody(REST_ERROR_CODE.INTERNAL_SERVER_ERROR, GENERIC_SERVER_ERROR_MESSAGE));
@@ -688,9 +1022,11 @@ export function handleEndpointError(res: NextApiResponse, e: unknown) {
     // enforced the exclusion, which was false. The map's key set is.
     const generic = GENERIC_CLIENT_ERROR_BY_STATUS[status];
     if (generic && isDriverAuthoredMessage(apiError.message, apiError)) {
-      logRestGenericizedClientFault(apiError);
+      logRestGenericizedClientFault(apiError, res);
       return noStore(res).status(status).json(restErrorBody(generic.code, generic.message));
     }
+    const rateLimit = rateLimitMetaOf(apiError);
+    if (rateLimit) return sendRestRateLimited(res, apiError.message, rateLimit);
     // ── CLIENT FEEDBACK (4xx) + 503 — passed through BYTE-IDENTICALLY ──────────
     // Older Zod-validation TRPCErrors stuff a JSON-encoded issue array into
     // `message`; many newer call sites (incl. `withMeili`'s
@@ -715,7 +1051,7 @@ export function handleEndpointError(res: NextApiResponse, e: unknown) {
     // find one such silent 500). Emit the structured, cause-walked `_axiom` error
     // log (name + message + stack, un-masked cause) so the next one is attributable
     // from Loki the normal way. safeError keeps it PII-light (primitive fields only).
-    logRestServerFault(error);
+    logRestServerFault(error, res);
     // 🔴 civitai#3845 — do NOT put `error.message` (or any other driver-derived
     // text) in this body. `handleEndpointError` is the shared 500 chokepoint for
     // 14 REST routes — 10 on the public `/api/v1` surface, plus 3 `mod/*` and
@@ -743,10 +1079,38 @@ export function OrchestratorEndpoint(
     user: SessionUser,
     token: string
   ) => Promise<void | NextApiResponse>,
-  allowedMethods: string[] = ['GET']
+  allowedMethods: string[],
+  requiredScope: bigint
 ) {
-  return AuthedEndpoint(async (req, res, user) => {
-    const token = await getOrchestratorToken(user.id, { req, res });
+  const scoped = async (req: AxiomAPIRequest, res: NextApiResponse, user: SessionUser) => {
+    // A cookie session and any full-scope credential pass; any other must carry requiredScope.
+    const credential = getRequestCredential(req);
+    if (
+      credential.tokenScope !== TokenScope.Full &&
+      !hasScope(credential.tokenScope, requiredScope)
+    ) {
+      // No user, key or IP.
+      logToAxiom({
+        name: 'orchestrator-endpoint-scope-refused',
+        type: 'info',
+        route: req.url?.split('?')[0],
+        requiredScope: Number(requiredScope),
+        ...credentialLogFields(credential),
+      });
+      return res
+        .status(403)
+        .json({ error: 'Your API key does not have the required scope for this action' });
+    }
+    let token: string;
+    try {
+      token = await getOrchestratorToken(user.id, { req, res });
+    } catch (error) {
+      // The mint reads the ban from the primary, so it can refuse a session whose cached user predates the ban.
+      if (error instanceof TRPCError && error.code === 'FORBIDDEN')
+        return res.status(403).json({ error: error.message });
+      throw error;
+    }
     return await handler(req, res, user, token);
-  }, allowedMethods);
+  };
+  return AuthedEndpoint(scoped, allowedMethods, { scope: { scope: requiredScope } });
 }

@@ -10,7 +10,6 @@ import type {
   DetailsFailedRecurringBid,
   DetailsWonAuction,
 } from '~/server/notifications/auction.notifications';
-import { modelVersionResourceCache } from '~/server/redis/caches';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { modelsSearchIndex } from '~/server/search-index';
 import {
@@ -25,21 +24,16 @@ import {
   createBuzzTransaction,
   createMultiAccountBuzzTransaction,
   refundMultiAccountTransaction,
-  refundTransaction,
 } from '~/server/services/buzz.service';
-import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
+import { refundTransactionOnce } from '~/server/services/buzz-prefix-refund';
+import { bustFeaturedModelsHomeBlockCache } from '~/server/services/home-block-cache.service';
 import { resourceDataCache } from '~/server/redis/resource-data.redis';
 import { bustFeaturedModelsCache, getTopWeeklyEarners } from '~/server/services/model.service';
 import { createNotification } from '~/server/services/notification.service';
 import { bustOrchestratorModelCache } from '~/server/services/orchestrator/models';
 import { withRetries } from '~/server/utils/errorHandling';
-import {
-  AuctionType,
-  BuzzAccountType,
-  HomeBlockType,
-  ModelStatus,
-  ModelType,
-} from '~/shared/utils/prisma/enums';
+import { AuctionType, BuzzAccountType, ModelStatus, ModelType } from '~/shared/utils/prisma/enums';
+import { stopsCreatorEarnings } from '~/server/common/constants';
 import { createLogger } from '~/utils/logging';
 import { isDefined } from '~/utils/type-guards';
 import { commaDelimitedStringArray } from '~/utils/zod-helpers';
@@ -92,7 +86,7 @@ export const handleAuctions = createJob(jobName, '1 0 * * *', async ({ req }) =>
     }
     if (steps.includes('3')) {
       log('Running step 3');
-      await createRecurringBids(now);
+      await _createRecurringBids(now);
       log('-----------');
     }
     if (steps.includes('4')) {
@@ -120,7 +114,7 @@ export const handleAuctions = createJob(jobName, '1 0 * * *', async ({ req }) =>
       }
 
       if (currentStep <= 2) {
-        await createRecurringBids(now);
+        await _createRecurringBids(now);
         await dbKV.set(kvKey, 3);
         log('-----------');
       }
@@ -143,7 +137,7 @@ export const handleAuctions = createJob(jobName, '1 0 * * *', async ({ req }) =>
         message: error.message,
         stack: error.stack,
         cause: error.cause,
-      }).catch();
+      });
       throw error;
     }
   }
@@ -168,6 +162,22 @@ const cleanOldCollectionItems = async (now: Dayjs) => {
   log(oldIds.length, 'busted old cache');
 };
 
+// A version can't win once it's unpublished, or once it's on a base model that can't be promoted for
+// Buzz; both can change after the bid was placed.
+export const _ineligibleModelVersionIds = async (entityIds: number[]) => {
+  const ineligible = new Set<number>();
+  if (!entityIds.length) return ineligible;
+  const versions = await dbWrite.modelVersion.findMany({
+    where: { id: { in: entityIds } },
+    select: { id: true, status: true, baseModel: true },
+  });
+  for (const mv of versions) {
+    if (mv.status !== ModelStatus.Published || stopsCreatorEarnings(mv.baseModel))
+      ineligible.add(mv.id);
+  }
+  return ineligible;
+};
+
 const handlePreviousAuctions = async (now: Dayjs, runWinners = true, runLosers = true) => {
   // Get the bids from previous auctions
   const allAuctionsWithBids = await _fetchAuctionsWithBids(now);
@@ -183,20 +193,13 @@ const handlePreviousAuctions = async (now: Dayjs, runWinners = true, runLosers =
     if (auctionRow.bids.length > 0) {
       const sortedBids = prepareBids(auctionRow, true);
 
-      // Disqualify bids on non-Published ModelVersions so they get refunded as losers
-      const ineligibleEntityIds = new Set<number>();
-      if (auctionRow.auctionBase.type === AuctionType.Model) {
-        const entityIds = [...new Set(sortedBids.map((b) => b.entityId))];
-        if (entityIds.length) {
-          const ineligible = await dbWrite.modelVersion.findMany({
-            where: { id: { in: entityIds }, status: { not: ModelStatus.Published } },
-            select: { id: true },
-          });
-          for (const mv of ineligible) ineligibleEntityIds.add(mv.id);
-          if (ineligibleEntityIds.size) {
-            log('disqualified non-Published entity ids', [...ineligibleEntityIds].join(','));
-          }
-        }
+      // Disqualified bids are refunded as losers.
+      const ineligibleEntityIds =
+        auctionRow.auctionBase.type === AuctionType.Model
+          ? await _ineligibleModelVersionIds([...new Set(sortedBids.map((b) => b.entityId))])
+          : new Set<number>();
+      if (ineligibleEntityIds.size) {
+        log('disqualified entity ids', [...ineligibleEntityIds].join(','));
       }
 
       const { winners, losers } = sortedBids.reduce(
@@ -259,8 +262,8 @@ const handlePreviousAuctions = async (now: Dayjs, runWinners = true, runLosers =
         name: 'handle-auctions',
         type: 'error',
         message: `Error running winners`,
-        data: { auctionId: auctionRow.id },
-      }).catch();
+        payload: { auctionId: auctionRow.id },
+      });
     }
   }
 };
@@ -307,7 +310,7 @@ const _fetchAuctionsWithBids = async (now: Dayjs) => {
 };
 
 const TOP_EARNER_LIMIT = 20;
-const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: WinnerType[]) => {
+export const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: WinnerType[]) => {
   const winnerIds = winners.map((w) => w.entityId);
   const entityNames = Object.fromEntries(winnerIds.map((w) => [w, null as string | null]));
 
@@ -333,7 +336,7 @@ const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: WinnerT
         error: err.message,
         cause: err.cause,
         stack: err.stack,
-      }).catch();
+      });
       return false;
     }
 
@@ -363,6 +366,9 @@ const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: WinnerT
     modelVersionData.forEach((md) => {
       entityNames[md.id] = md.model.name;
     });
+
+    // Busted below, outside the try: a Redis fault must not report the coverage write as failed.
+    let coverageDropouts: { model_id: number; version_id: number }[] = [];
 
     if (!auctionRow.auctionBase.ecosystem) {
       // update checkpoint coverage
@@ -403,20 +409,23 @@ const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: WinnerT
           // Delta sync instead of TRUNCATE + INSERT: TRUNCATE isn't propagated
           // by every replication setup, which left stale "covered" rows on the
           // DataPacket replica.
-          await dbWrite.$transaction([
+          const [, removed] = await dbWrite.$transaction([
             dbWrite.$executeRaw`
               INSERT INTO "CoveredCheckpoint" ("model_id", "version_id")
               SELECT * FROM UNNEST(${modelIds}::int[], ${versionIds}::int[]) AS t(model_id, version_id)
               ON CONFLICT DO NOTHING
             `,
-            dbWrite.$executeRaw`
+            dbWrite.$queryRaw<{ model_id: number; version_id: number }[]>`
               DELETE FROM "CoveredCheckpoint" cc
               WHERE NOT EXISTS (
                 SELECT 1 FROM UNNEST(${modelIds}::int[], ${versionIds}::int[]) AS t(model_id, version_id)
                 WHERE t.model_id = cc.model_id AND t.version_id = cc.version_id
               )
+              RETURNING cc.model_id, cc.version_id
             `,
           ]);
+
+          coverageDropouts = removed;
         }
       } catch (error) {
         const err = error as Error;
@@ -428,30 +437,36 @@ const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: WinnerT
           error: err.message,
           cause: err.cause,
           stack: err.stack,
-        }).catch();
+        });
 
         return false;
       }
     }
 
     // Clear related caches
+    // Dropouts as well as winners: a version that left the set keeps a stale `canGenerate` in the
+    // index, which renders a generate button the submit then refuses.
+    const coverageModelIds = [
+      ...new Set([
+        ...winners
+          .map((w) => modelVersionData.find((mv) => mv.id === w.entityId)?.modelId)
+          .filter(isDefined),
+        ...coverageDropouts.map((d) => d.model_id),
+      ]),
+    ];
     await modelsSearchIndex.updateSync(
-      winners
-        .map((w) => {
-          const winMatch = modelVersionData.find((mv) => mv.id === w.entityId);
-          return winMatch
-            ? { id: winMatch.modelId, action: SearchIndexUpdateQueueAction.Update }
-            : undefined;
-        })
-        .filter(isDefined)
+      coverageModelIds.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
     );
     await bustFeaturedModelsCache();
-    await homeBlockCacheBust(HomeBlockType.FeaturedModelVersion, 'default');
-    await resourceDataCache.bust(winnerIds);
-    await modelVersionResourceCache.refresh(winnerIds);
-    await bustOrchestratorModelCache(winnerIds);
+    await bustFeaturedModelsHomeBlockCache();
+    // Dropouts need the winners' invalidation: the set also takes top weekly earners, so a version
+    // leaves with no auction event of its own, and unbusted the orchestrator keeps serving it as
+    // covered until its entry expires.
+    const coverageChanged = [...winnerIds, ...coverageDropouts.map((d) => d.version_id)];
+    await resourceDataCache.bust(coverageChanged);
+    await bustOrchestratorModelCache(coverageChanged);
 
-    log('busted cache', winnerIds.length);
+    log('busted cache', coverageChanged.length);
   }
 
   // Send notifications to each auction's contributing winners
@@ -474,7 +489,7 @@ const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: WinnerT
   return true;
 };
 
-const _refundLosersForAuction = async (auctionRow: AuctionRow, losers: WinnerType[]) => {
+export const _refundLosersForAuction = async (auctionRow: AuctionRow, losers: WinnerType[]) => {
   const loserEntities = losers.map((l) => l.entityId);
 
   // Log diagnostic information for manual reruns
@@ -516,7 +531,7 @@ const _refundLosersForAuction = async (auctionRow: AuctionRow, losers: WinnerTyp
 
                 transactionId = res.refundedTransactions[0]?.originalTransactionId ?? null;
               } else {
-                const res = await refundTransaction(tid, 'Lost bid.', {
+                const res = await refundTransactionOnce(tid, 'Lost bid.', {
                   bidId: lostBid.id,
                   auctionId: lostBid.auctionId,
                 });
@@ -530,11 +545,11 @@ const _refundLosersForAuction = async (auctionRow: AuctionRow, losers: WinnerTyp
                 name: 'handle-auctions',
                 type: 'error',
                 message: `Failed to refund bid`,
-                data: { tid },
+                payload: { tid },
                 error: err.message,
                 cause: err.cause,
                 stack: err.stack,
-              }).catch();
+              });
               return { transactionId: null };
             }
           });
@@ -544,11 +559,11 @@ const _refundLosersForAuction = async (auctionRow: AuctionRow, losers: WinnerTyp
             name: 'handle-auctions',
             type: 'error',
             message: `Failed to run refund`,
-            data: { tid },
+            payload: { tid },
             error: err.message,
             cause: err.cause,
             stack: err.stack,
-          }).catch();
+          });
 
           return { transactionId: null };
         }
@@ -559,8 +574,8 @@ const _refundLosersForAuction = async (auctionRow: AuctionRow, losers: WinnerTyp
         name: 'handle-auctions',
         type: 'warning',
         message: `Failed to refund user for lost bid`,
-        data: { lostBid },
-      }).catch();
+        payload: { lostBid },
+      });
     } else {
       // Mark refunded
       refundedBidIds.push(lostBid.id);
@@ -574,7 +589,7 @@ const _refundLosersForAuction = async (auctionRow: AuctionRow, losers: WinnerTyp
   });
 };
 
-const createRecurringBids = async (now: Dayjs) => {
+export const _createRecurringBids = async (now: Dayjs) => {
   // Insert recurring bids today's auction
   const recurringBids = await dbWrite.bidRecurring.findMany({
     where: {
@@ -627,7 +642,7 @@ const createRecurringBids = async (now: Dayjs) => {
             type: 'warning',
             message: `Failed to find auction for recurring bid`,
             data: { recurringBid },
-          }).catch();
+          });
           continue;
         }
 
@@ -648,16 +663,20 @@ const createRecurringBids = async (now: Dayjs) => {
           continue;
         }
 
-        // If green accountType, re-validate safety before charging
-        if (
-          recurringBid.accountType === 'green' &&
-          recurringBid.auctionBase.type === AuctionType.Model
-        ) {
+        if (recurringBid.auctionBase.type === AuctionType.Model) {
           const mv = await dbWrite.modelVersion.findFirst({
             where: { id: recurringBid.entityId },
-            select: { model: { select: { nsfw: true, poi: true, minor: true } } },
+            select: { baseModel: true, model: { select: { nsfw: true, poi: true, minor: true } } },
           });
-          if (!mv || mv.model.nsfw || mv.model.poi || mv.model.minor) {
+          if (mv && stopsCreatorEarnings(mv.baseModel)) {
+            log(`Skipping recurring bid ${recurringBid.id}: not commercially available`);
+            continue;
+          }
+          // If green accountType, re-validate safety before charging
+          if (
+            recurringBid.accountType === 'green' &&
+            (!mv || mv.model.nsfw || mv.model.poi || mv.model.minor)
+          ) {
             log(`Skipping recurring bid ${recurringBid.id}: model not allowed on green`);
             continue;
           }
@@ -691,7 +710,7 @@ const createRecurringBids = async (now: Dayjs) => {
             type: 'warning',
             message: `Failed to charge user for recurring bid`,
             data: { recurringBid },
-          }).catch();
+          });
 
           await createNotification({
             userId: recurringBid.userId,
@@ -728,7 +747,7 @@ const createRecurringBids = async (now: Dayjs) => {
           error: err.message,
           cause: err.cause,
           stack: err.stack,
-        }).catch();
+        });
       }
     }
   }

@@ -17,10 +17,11 @@ import {
  * `pricesAuthorFee` classifications, so routing the gates through it alters
  * nothing today. What it buys is a single place where a future ceiling decision
  * can be made KNOWING WHICH GATE IS ASKING — and that distinction is a money
- * question, because the four gates are not interchangeable:
+ * question, because the submit gates are not interchangeable:
  *
- *   - two of them add the per-generation author fee into the value they compare;
- *   - two do not, and on the pass-through path the value that clears the gate is
+ *   - the txt2img and registry-step gates add the per-generation author fee into the
+ *     value they compare;
+ *   - the others do not, and on the post-paid paths the value that clears the gate is
  *     the value reserved and the value the terminal settle BILLS.
  *
  * A ceiling raised above what the app's manifest declared is therefore spendable
@@ -62,9 +63,9 @@ import {
  * cannot hide one.
  *
  * ── WHY THIS FILE LIVES HERE ────────────────────────────────────────────────
- * `no-lint-rules-script-drift` scans only `src/server/services/__tests__` for
- * only this `no-*.test.ts` name shape. A guard of this class parked beside the
- * module it protects is invisible to that ratchet and is not run by the fast
+ * `docs/dev/convention-guards.md` lists only `src/server/services/__tests__` guards
+ * of this `no-*.test.ts` name shape. A guard of this class parked beside the
+ * module it protects is missing from that list and is not run by the fast
  * `pnpm run test:lint-rules` selector — it would surface only in a full unit
  * suite, minutes later, in a file nobody was looking at.
  */
@@ -117,6 +118,25 @@ const ALLOWED_FORMS: AllowedForm[] = [
       'is the read every gate is routed through.',
   },
   {
+    name: 'the consent-strip clear',
+    // `revoked.has(CONSENT_SPEND_SCOPE) && claims.buzzBudget !== undefined` plus the
+    // `buzzBudget: undefined` it writes — one condition and one assignment, both in
+    // `applyRevocations`.
+    re: /claims\.buzzBudget\s*!==\s*undefined/g,
+    files: ['server/services/blocks/consent-revocation.service.ts'],
+    count: 1,
+    why:
+      'The per-scope consent REVOKE, not a gate. When a viewer withdraws `ai:write:budgeted` the ' +
+      'strip removes the scope from the token, and the per-call ceiling has to go with it — ' +
+      'otherwise the claims still advertise a budget for a permission that will now 403, and ' +
+      "`enforceContextBinding`'s spend case treats a positive `buzzBudget` AS that scope's " +
+      'binding. It compares the claim against NO price, so it cannot be a site where a ceiling ' +
+      'decision is skipped; it only ever CLEARS. It lives in `applyRevocations` rather than at ' +
+      'the two token seams precisely so neither can forget it — the first cut cleared it on REST ' +
+      'and not on the bridge, leaving `blocks.getMyViewer` publishing a ceiling for a stripped ' +
+      'scope.',
+  },
+  {
     name: 'the single mint-site write',
     re: /claims\.buzzBudget\s*=\s*input\.buzzBudget;/g,
     files: ['server/services/block-token.service.ts'],
@@ -163,11 +183,13 @@ function walk(dir: string, out: string[] = []): string[] {
 
 const rel = (f: string) => path.relative(SRC, f).split(path.sep).join('/');
 const sourceFiles = walk(SRC);
+const corpus = sourceFiles.map((f) => ({
+  file: rel(f),
+  code: blankComments(readFileSync(f, 'utf8')),
+}));
 
 /** `<file, comment-blanked source>` for every file that names the claim at all. */
-const scanned = sourceFiles
-  .map((f) => ({ file: rel(f), code: blankComments(readFileSync(f, 'utf8')) }))
-  .filter((f) => f.code.includes(CLAIM));
+const scanned = corpus.filter((f) => f.code.includes(CLAIM));
 
 /**
  * Remove every ALLOWED occurrence from a file, preserving offsets, and return
@@ -215,8 +237,8 @@ function perCallBudgetSites(code: string): string[] {
   return sites;
 }
 
-const callSitesByFile = sourceFiles
-  .map((f) => ({ file: rel(f), sites: perCallBudgetSites(blankComments(readFileSync(f, 'utf8'))) }))
+const callSitesByFile = corpus
+  .map((f) => ({ file: f.file, sites: perCallBudgetSites(f.code) }))
   .filter((f) => f.sites.length > 0);
 
 describe('the instrument itself', () => {
@@ -316,7 +338,7 @@ describe('no production code reads the per-call budget claim outside the allowed
   });
 });
 
-describe('the four submit gates are routed through one helper', () => {
+describe('every submit gate is routed through one helper', () => {
   const sites = callSitesByFile.flatMap((f) => f.sites);
 
   it('every call site declares which kind of gate it is', () => {
@@ -334,9 +356,25 @@ describe('the four submit gates are routed through one helper', () => {
 
     // txt2img submit and the registry step price a fee; customComfy/recipe and
     // the pass-through step do not. Adding a gate means deciding which it is.
-    expect(pricing).toHaveLength(2);
-    expect(feeFree).toHaveLength(2);
-    expect(sites).toHaveLength(4);
+    //
+    // The viewer-confirmed quote grants add TWO fee-free sites, neither a further copy
+    // of the comparison: `quotedGrantTokenGate` — the ONE token gate both kinds
+    // (training, confirmed step) share — reads the helper for its 0 REFUSAL (no budget /
+    // editor private run) and for the "is this price ABOVE the budget" test that decides
+    // whether a confirmed-step quote is granted at all; and `blockQuoteGrantRefusal` in
+    // the middleware routes through it before either confirmed ceiling
+    // (`blockTrainingRunCeiling`, `blockConfirmedStepCeiling`) grants anything. Both are
+    // pinned to their owners in the tests below.
+    //
+    // `kind:'workflow'` adds one fee-pricing site, its submit gate.
+    //
+    // Two ESTIMATES read the budget too, to flag a price their submit is certain to
+    // refuse (`overBudget`): the pass-through step (fee-free) and `kind:'workflow'`
+    // (fee-pricing). They gate nothing; each must classify itself exactly as its
+    // submit twin's gate does, which the next test pins by name.
+    expect(pricing).toHaveLength(4);
+    expect(feeFree).toHaveLength(5);
+    expect(sites).toHaveLength(9);
   });
 
   it('the fee-pricing population agrees with the RESERVING fee call sites', () => {
@@ -437,7 +475,7 @@ describe('the four submit gates are routed through one helper', () => {
       ).toBe(byName);
     }
 
-    expect(reserving).toHaveLength(2);
+    expect(reserving).toHaveLength(3);
 
     // 🔴 THE SET, NOT THE COUNT — AND THE COUNT WAS WALKABLE BY A SWAP. This read
     // `count(/pricesAuthorFee:\s*true\b/) === reserving.length`, i.e. 2 === 2.
@@ -464,8 +502,26 @@ describe('the four submit gates are routed through one helper', () => {
     for (const { owner } of feePricingGates) {
       expect(owner, 'a pricesAuthorFee gate sits at module scope').not.toBe('<module scope>');
     }
+    // An ESTIMATE's budget read gates nothing and reserves nothing: it discloses whether
+    // its submit's gate would refuse the price (`overBudget`). So it is not a gate of the
+    // relationship below; it must instead carry the SAME classification as the gate of
+    // the submit it predicts, or it compares the price against a different number.
+    const estimateReads = feePricingGates.filter((g) => g.owner.startsWith('estimate'));
     expect(
-      feePricingGates
+      Object.fromEntries(estimateReads.map((g) => [g.owner, g.prices])),
+      'an estimate reads the budget that is not one of the two known over-budget flags'
+    ).toEqual({ estimateMultiStepWorkflow: true, estimatePassThroughStepWorkflow: false });
+    for (const read of estimateReads) {
+      const twin = `submit${read.owner.slice('estimate'.length)}`;
+      const twinGates = feePricingGates.filter((g) => g.owner === twin);
+      expect(twinGates, `${read.owner} has no submit twin named ${twin}`).toHaveLength(1);
+      expect(read.prices, `${read.owner} classifies its budget read unlike ${twin}'s gate`).toBe(
+        twinGates[0].prices
+      );
+    }
+    const gates = feePricingGates.filter((g) => !g.owner.startsWith('estimate'));
+    expect(
+      gates
         .filter((g) => g.prices)
         .map((g) => g.owner)
         .sort(),
@@ -474,14 +530,74 @@ describe('the four submit gates are routed through one helper', () => {
         'ceiling decision made about the wrong money.'
     ).toEqual([...reserving].sort());
     // …and the false half is named too, so a gate that simply LOST its flag is
-    // red rather than silently leaving the true-set correct. These are the two
-    // post-paid paths: no pre-submit `cost.base`, so no fee can be priced on them.
+    // red rather than silently leaving the true-set correct. None of these can
+    // price a fee into the number it compares or shows.
     expect(
-      feePricingGates
+      gates
         .filter((g) => !g.prices)
         .map((g) => g.owner)
         .sort(),
       'a fee-free submit gate is missing, or one gained a fee quote without flipping its flag'
-    ).toEqual(['submitCustomComfyWorkflow', 'submitPassThroughStepWorkflow']);
+    ).toEqual([
+      'quotedGrantTokenGate',
+      'submitCustomComfyWorkflow',
+      'submitPassThroughStepWorkflow',
+    ]);
+  });
+
+  it('the raised ceilings are granted through ONE check, and each is gated in ONE place', () => {
+    // 🔴 THE RELATIONSHIP the viewer-confirmed quote grants rest on: the only ceilings
+    // that may exceed the token's per-call budget are `blockTrainingRunCeiling`
+    // (`kind:'training'`) and `blockConfirmedStepCeiling` (a confirmed pass-through
+    // step). Both live beside `blockPerCallBudget`, both check the grant through the ONE
+    // shared `blockQuoteGrantRefusal` — which is the only one of them that calls
+    // `blockPerCallBudget` — and exactly one submit path consults each. A second
+    // consumer, a ceiling that open-codes its own copy of the check, or a submit that
+    // compares against something else, moves one of these.
+    const router = blankComments(
+      readFileSync(path.join(SRC, 'server/routers/blocks.router.ts'), 'utf8')
+    );
+    const ownersOf = (fn: string) =>
+      [...router.matchAll(new RegExp(`${fn}\\(`, 'g'))].map((m) => enclosingDecl(router, m.index));
+    expect(ownersOf('blockTrainingRunCeiling')).toEqual(['submitTrainingWorkflow']);
+    expect(ownersOf('blockConfirmedStepCeiling')).toEqual([
+      'submitConfirmedPassThroughStepWorkflow',
+    ]);
+    // The router never consults the shared check directly — only through a ceiling.
+    expect(ownersOf('blockQuoteGrantRefusal')).toEqual([]);
+
+    const mw = blankComments(
+      readFileSync(path.join(SRC, 'server/middleware/block-scope.middleware.ts'), 'utf8')
+    );
+    const bodyOf = (fn: string) => {
+      const at = mw.indexOf(`export function ${fn}(`);
+      expect(at, `${fn} not found in the middleware`).toBeGreaterThan(-1);
+      return mw.slice(at, mw.indexOf('\n}\n', at));
+    };
+    expect(perCallBudgetSites(bodyOf('blockQuoteGrantRefusal'))).toEqual([
+      'blockPerCallBudget(claims, { pricesAuthorFee: false })',
+    ]);
+    for (const ceiling of ['blockTrainingRunCeiling', 'blockConfirmedStepCeiling']) {
+      const body = bodyOf(ceiling);
+      // Routes through the shared check, and does NOT carry its own budget read.
+      expect(body, `${ceiling} must check the grant via blockQuoteGrantRefusal`).toContain(
+        'blockQuoteGrantRefusal(claims, quote, subjectUserId)'
+      );
+      expect(perCallBudgetSites(body), `${ceiling} open-codes a budget read`).toEqual([]);
+    }
+
+    // Every OTHER production file is free of them — the grants have no second reader.
+    const readers = corpus
+      .filter((f) =>
+        /blockTrainingRunCeiling\(|blockConfirmedStepCeiling\(|blockQuoteGrantRefusal\(/.test(
+          f.code
+        )
+      )
+      .map((f) => f.file)
+      .sort();
+    expect(readers).toEqual([
+      'server/middleware/block-scope.middleware.ts',
+      'server/routers/blocks.router.ts',
+    ]);
   });
 });

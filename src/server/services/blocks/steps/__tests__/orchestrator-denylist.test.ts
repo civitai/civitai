@@ -3,8 +3,15 @@ import {
   PLATFORM_INTERNAL_STEP_TYPES,
   PlatformInternalStepTypeError,
   assertStepTypeAllowed,
+  foldStepTypeCase,
   isPlatformInternalStepType,
+  isTrainingStepTypeIgnoringCase,
 } from '~/server/services/blocks/steps/orchestrator-denylist';
+import {
+  canonicalTrainingStepType,
+  isTrainingStepType,
+} from '~/server/services/blocks/steps/output';
+import { foldCase } from '~/server/services/blocks/workflow-graph';
 import { assertStepInvariants, listRegisteredSteps } from '~/server/services/blocks/steps';
 
 /**
@@ -35,6 +42,11 @@ describe('orchestrator denylist — the predicate', () => {
     expect(() => assertStepTypeAllowed('xGuardModeration')).toThrow(PlatformInternalStepTypeError);
   });
 
+  it('refuses the prompt moderation classifier, in any casing', () => {
+    expect(() => assertStepTypeAllowed('promptModeration')).toThrow(PlatformInternalStepTypeError);
+    expect(() => assertStepTypeAllowed('PromptModeration')).toThrow(PlatformInternalStepTypeError);
+  });
+
   it('prefixes the caller-supplied context when given one', () => {
     expect(() => assertStepTypeAllowed('modelHash', "block step 'x'")).toThrow(
       /block step 'x': orchestrator step type 'modelHash' is platform-internal/
@@ -57,8 +69,31 @@ describe('orchestrator denylist — the predicate', () => {
     expect(isPlatformInternalStepType('chatCompletion')).toBe(false);
   });
 
+  // A raw comfy graph, under either `$type`, is denied on the app-reachable arms; the
+  // platform's own steps of both types are built without passing through this guard.
+  it('refuses a raw comfy or customComfy step, in any casing', () => {
+    for (const t of ['comfy', 'Comfy', 'COMFY', 'customComfy', 'CustomComfy', 'CUSTOMCOMFY']) {
+      expect(isPlatformInternalStepType(t)).toBe(true);
+      expect(() => assertStepTypeAllowed(t)).toThrow(PlatformInternalStepTypeError);
+    }
+  });
+
+  it('refuses a $type that is not ASCII letters and digits', () => {
+    for (const t of [
+      'cu\u017ftomComfy',
+      'custom Comfy',
+      'customComfy\u200b',
+      '\uff43omfy',
+      'x_guard_moderation',
+      'xGuard-Moderation',
+      'a.b',
+    ]) {
+      expect(() => assertStepTypeAllowed(t)).toThrow(PlatformInternalStepTypeError);
+    }
+  });
+
   it('allows an ordinary generation type', () => {
-    expect(() => assertStepTypeAllowed('textToImage')).not.toThrow();
+    expect(() => assertStepTypeAllowed('imageGen')).not.toThrow();
     expect(() => assertStepTypeAllowed('videoGen')).not.toThrow();
   });
 
@@ -103,15 +138,19 @@ describe('orchestrator denylist — the predicate', () => {
    */
   it('denies exactly this set — every entry pinned', () => {
     expect([...PLATFORM_INTERNAL_STEP_TYPES].sort()).toEqual([
+      'comfy',
       'comfyNodepackSnapshot',
+      'customComfy',
       'imageScanning',
       'mediaHash',
       'modelClamScan',
       'modelHash',
       'modelParseMetadata',
       'modelPickleScan',
+      'promptModeration',
       'qwenImageBench',
       'shieldstralModeration',
+      'textToImage',
       'webScrape',
       'webSearch',
       'xGuardModeration',
@@ -130,11 +169,11 @@ describe('orchestrator denylist — the predicate', () => {
   it('the exported denylist cannot be mutated to un-deny a type', () => {
     expect(Object.isFrozen(PLATFORM_INTERNAL_STEP_TYPES)).toBe(true);
     expect(() => {
-      (PLATFORM_INTERNAL_STEP_TYPES as string[]).push('textToImage');
+      (PLATFORM_INTERNAL_STEP_TYPES as string[]).push('imageGen');
     }).toThrow(TypeError);
     // and the guard is unmoved by the attempt
     expect(isPlatformInternalStepType('xGuardModeration')).toBe(true);
-    expect(isPlatformInternalStepType('textToImage')).toBe(false);
+    expect(isPlatformInternalStepType('imageGen')).toBe(false);
   });
 });
 
@@ -227,7 +266,7 @@ describe('orchestrator denylist — case normalization', () => {
    * type — without this, `() => true` would satisfy every assertion above.
    */
   it('still allows a non-denylisted type in any casing (negative control)', () => {
-    for (const t of ['textToImage', 'TEXTTOIMAGE', 'imageBackgroundRemoval', 'chatCompletion']) {
+    for (const t of ['imageGen', 'IMAGEGEN', 'imageBackgroundRemoval', 'chatCompletion']) {
       expect(isPlatformInternalStepType(t)).toBe(false);
       expect(() => assertStepTypeAllowed(t)).not.toThrow();
     }
@@ -246,6 +285,38 @@ describe('orchestrator denylist — case normalization', () => {
       expect(e).toBeInstanceOf(PlatformInternalStepTypeError);
       expect((e as PlatformInternalStepTypeError).stepType).toBe('XGuardModeration');
       expect((e as Error).message).toContain('XGuardModeration');
+    }
+  });
+});
+
+describe('isTrainingStepTypeIgnoringCase', () => {
+  it.each(['training', 'Training', 'TRAINING', 'imageResourceTraining', 'IMAGERESOURCETRAINING'])(
+    'matches %s',
+    (t) => {
+      expect(isTrainingStepTypeIgnoringCase(t)).toBe(true);
+    }
+  );
+
+  it.each(['trainingPreview', 'train', 'polyGen', '', ' training'])('does not match %j', (t) => {
+    expect(isTrainingStepTypeIgnoringCase(t)).toBe(false);
+  });
+
+  it('uses the SAME fold as the denylist, and the exact predicate is unchanged', () => {
+    expect(foldStepTypeCase('XGuardModeration')).toBe('xguardmoderation');
+    expect(isPlatformInternalStepType('XGUARDMODERATION')).toBe(true);
+    // `isTrainingStepType` stays an exact type guard; a returned `$type` is folded first.
+    expect(isTrainingStepType('training')).toBe(true);
+    expect(isTrainingStepType('Training')).toBe(false);
+    expect(canonicalTrainingStepType('Training')).toBe('training');
+    expect(canonicalTrainingStepType('IMAGERESOURCETRAINING')).toBe('imageResourceTraining');
+    expect(canonicalTrainingStepType('imageGen')).toBeNull();
+  });
+
+  it('🔴 folds exactly as the workflow graph does, including ı and ſ', () => {
+    expect(foldCase('ſ')).toBe('s');
+    expect(foldCase('ı')).toBe('i');
+    for (const text of ['XGuardModeration', 'ſ', 'ı', 'tranſcode', 'fıelds', 'İ']) {
+      expect(foldStepTypeCase(text)).toBe(foldCase(text));
     }
   });
 });

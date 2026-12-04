@@ -1,7 +1,15 @@
 import type { AutocompleteProps } from '@mantine/core';
-import { Group, Select, Text } from '@mantine/core';
+import { Group, Select } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
-import { instantMeiliSearch } from '@meilisearch/instant-meilisearch';
+import { useDialogContext } from '~/components/Dialog/DialogProvider';
+import { createInstantMeiliSearch } from '~/components/Search/site-search-client';
+import {
+  createOwnerImageSearch,
+  withSemanticImageSearch,
+  type OwnerImageUser,
+} from '~/components/Search/semanticImageSearchClient';
+import { withSemanticArticleSearch } from '~/components/Search/semanticArticleSearchClient';
+import { withSemanticComicSearch } from '~/components/Search/semanticComicSearchClient';
 import { withUserHydration } from '~/components/Search/userHydration';
 import { IconChevronDown } from '@tabler/icons-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -19,9 +27,8 @@ import type { ReverseSearchIndexKey, SearchIndexKey } from '~/components/Search/
 import { reverseSearchIndexMap, searchIndexMap } from '~/components/Search/search.types';
 
 import type { SearchIndexDataMap } from '~/components/Search/search.utils2';
-import { useHitsTransformed } from '~/components/Search/search.utils2';
+import { useHitsTransformed, useInfiniteHitsTransformed } from '~/components/Search/search.utils2';
 import { IndexToLabel } from '~/components/Search/useSearchState';
-import { env } from '~/env/client';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { IMAGES_SEARCH_INDEX, TOOLS_SEARCH_INDEX } from '~/server/common/constants';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
@@ -33,27 +40,80 @@ import {
   useCarriedSearchText,
 } from '~/components/Search/useCarriedSearchText';
 import { BrowsingLevelFilter } from './CustomSearchComponents';
+import { withSearchBrowsingScope } from '~/components/Search/SearchBrowsingScope';
+import { buildMinorExclusionFilter } from '~/components/Search/search-filters';
+import { useBrowsingLevelContext } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
+import { isDefined } from '~/utils/type-guards';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
-import { emptySearchClient } from '~/components/Search/emptySearchClient';
-import { IMAGE_SEARCH_MAINTENANCE_MESSAGE } from '~/components/Search/ImageSearchMaintenance';
+import { resolveSearchTarget } from '~/components/Search/search-target';
 import classes from './QuickSearchDropdown.module.scss';
 import { truncate } from 'lodash-es';
-
-// Sentinel option value for the "image search is in maintenance" dropdown item. Not a numeric id,
-// so `hitIds`/`onHits` filter it out and `onItemSelected` is never called with it.
-const IMAGE_SEARCH_MAINTENANCE_VALUE = '__image-search-maintenance__';
+import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
+import { searchHitName } from '~/shared/utils/model-sfw-face';
 
 // Wrapped so a Meili outage degrades this dropdown to an empty result set
 // instead of an uncaught `MeiliSearchCommunicationError`. Fails quietly (no
 // banner) — the header quick-search just shows nothing during a blip.
 const meilisearch = withUserHydration(
+  createResilientSearchClient(createInstantMeiliSearch({ primaryKey: 'id' }))
+);
+// The semantic search is flag-protected on the server: without `imageSearch` it rejects (except an
+// owner's search of their own images), and the resilient wrapper turns that into an empty dropdown.
+const semanticMeilisearch = withUserHydration(
   createResilientSearchClient(
-    instantMeiliSearch(env.NEXT_PUBLIC_SEARCH_HOST as string, env.NEXT_PUBLIC_SEARCH_CLIENT_KEY, {
-      primaryKey: 'id',
-    })
+    withSemanticComicSearch(
+      withSemanticArticleSearch(
+        withSemanticImageSearch(createInstantMeiliSearch({ primaryKey: 'id' }))
+      )
+    )
   )
 );
+
+// An owner-scoped Images search (the showcase picker), with or without `imageSearch`.
+const createOwnerImagesClient = (getUser: () => OwnerImageUser | undefined) =>
+  withUserHydration(
+    createResilientSearchClient(
+      withSemanticImageSearch(
+        createInstantMeiliSearch({ primaryKey: 'id' }),
+        createOwnerImageSearch({ getUser })
+      )
+    )
+  );
+
+// Caps the option list's scroll area at the room left in the window, so its last row stays
+// reachable. Mantine's `size: true` would cap the outer dropdown instead and clip the scroll area.
+// Cleared on close: Combobox keeps the closed dropdown mounted (display: none) and reuses it, and
+// `flip` measures it at its current height, so a stale small value would keep it cramped.
+const MAX_DROPDOWN_HEIGHT = 300;
+const AVAILABLE_HEIGHT_VAR = '--quick-search-available-height';
+const viewportMiddlewares = (floatingRef: React.MutableRefObject<HTMLElement | null>) => ({
+  flip: true,
+  shift: true,
+  size: {
+    padding: 8,
+    apply({
+      availableHeight,
+      elements,
+    }: {
+      availableHeight: number;
+      elements: { floating: HTMLElement };
+    }) {
+      floatingRef.current = elements.floating;
+      const style = getComputedStyle(elements.floating);
+      const chrome = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce(
+        (sum, key) => sum + (parseFloat(style[key as keyof CSSStyleDeclaration] as string) || 0),
+        0
+      );
+      elements.floating.style.setProperty(
+        AVAILABLE_HEIGHT_VAR,
+        `${Math.max(availableHeight - chrome, 0)}px`
+      );
+    },
+  },
+});
 
 // TODO: These styles were taken from the original SearchBar component. We should probably migrate that searchbar to use this component.
 // const useStyles = createStyles((theme) => ({
@@ -146,6 +206,11 @@ export type QuickSearchDropdownProps = Omit<AutocompleteProps, 'data'> & {
   placeholder?: string;
   disableInitialSearch?: boolean;
   /**
+   * Scopes the Images search to this username's images. The semantic image search ignores the
+   * `filters` string, so the scope goes as a `user.username` facet, which it applies server-side.
+   */
+  imageOwner?: string;
+  /**
    * The ids currently on offer, whenever that set changes. OPTIONAL and inert by default.
    *
    * Exists so a caller whose selection GRANTS something can screen the candidates against the
@@ -156,15 +221,30 @@ export type QuickSearchDropdownProps = Omit<AutocompleteProps, 'data'> & {
   onHits?: (ids: number[]) => void;
 };
 
-export const QuickSearchDropdown = ({
+const QuickSearchDropdownInner = ({
   filters,
   dropdownItemLimit = 5,
   startingIndex,
   disableInitialSearch,
   showIndexSelect = true,
+  imageOwner,
   ...props
 }: QuickSearchDropdownProps) => {
   const features = useFeatureFlags();
+  const { settings: addons } = useBrowsingSettingsAddons();
+  const currentUser = useCurrentUser();
+  const currentUserId = currentUser?.id;
+  const currentUsername = currentUser?.username;
+  const currentUserImage = currentUser?.image;
+  const ownerImagesSearch = useMemo(
+    () =>
+      createOwnerImagesClient(() =>
+        currentUserId
+          ? { id: currentUserId, username: currentUsername, image: currentUserImage }
+          : undefined
+      ),
+    [currentUserId, currentUsername, currentUserImage]
+  );
   // The target is clamped to `supportedIndexes` — the set the CALLER declared, which is not
   // necessarily the set the selector offers: the offered list below narrows it further by feature
   // flag, and this fallback does not. A bare `models` fallback would leave the component searching
@@ -176,7 +256,14 @@ export const QuickSearchDropdown = ({
   // deselect one: Mantine's single-select is deselectable, so `onChange` can hand the change
   // handler `null`, and a bare `'models'` fallback would then move a `supportedIndexes={['users']}`
   // picker onto the models index.
-  const fallbackIndex = startingIndex ?? props.supportedIndexes?.[0] ?? 'models';
+  //
+  // The default goes through `resolveSearchTarget`; it substitutes Models only if
+  // `supportedIndexes` includes it, so the clamp above holds.
+  const fallbackIndex = resolveSearchTarget(
+    startingIndex ?? props.supportedIndexes?.[0] ?? 'models',
+    features,
+    props.supportedIndexes
+  );
   const [targetIndex, setTargetIndex] = useState<SearchIndexKey>(fallbackIndex);
   const handleTargetChange = (value: SearchIndexKey | null) => {
     setTargetIndex(value ?? fallbackIndex);
@@ -186,10 +273,15 @@ export const QuickSearchDropdown = ({
   const carriedSearchText = useRef('');
 
   const indexName = searchIndexMap[targetIndex];
-
-  // Images stays selectable while image search is retired, but the images_v6 index is gone — so
-  // swap to a client that returns nothing (no request to the deleted index) and show a notice.
-  const imageSearchMaintenance = targetIndex === 'images' && !features.imageSearch;
+  const indexFilters = [
+    filters,
+    buildMinorExclusionFilter({ targetIndex, addons, currentUser }),
+  ].filter(isDefined);
+  const ownerScopedImages = !!imageOwner && indexName === IMAGES_SEARCH_INDEX;
+  const facetFilters = useMemo(
+    () => (ownerScopedImages ? [`user.username:${imageOwner}`] : undefined),
+    [ownerScopedImages, imageOwner]
+  );
 
   // The options the selector OFFERS: what the caller declared, narrowed by feature flag. Computed
   // once here because the render below reads it twice — as `data`, and in the `value` expression
@@ -198,11 +290,13 @@ export const QuickSearchDropdown = ({
   // Not the same set as the one `fallbackIndex` above falls back into: that one stops at
   // `supportedIndexes` and is deliberately NOT narrowed by flag, so a flag-disabled
   // `startingIndex` reaches `targetIndex` and the `value` expression blanks the label rather than
-  // the fallback rewriting the target.
+  // the fallback rewriting the target (except `resolveSearchTarget`'s `imageSearch` rewrite).
   const enabledTargets = (props.supportedIndexes ?? [])
     .filter(
       (value) =>
-        (features.imageSearchEntry ? true : searchIndexMap[value] !== IMAGES_SEARCH_INDEX) &&
+        (features.imageSearch || imageOwner
+          ? true
+          : searchIndexMap[value] !== IMAGES_SEARCH_INDEX) &&
         (features.toolSearch ? true : searchIndexMap[value] !== TOOLS_SEARCH_INDEX) &&
         (features.articles ? true : value !== 'articles')
     )
@@ -268,10 +362,13 @@ export const QuickSearchDropdown = ({
         // render body, before the children that own `filters` have re-rendered.
         key={indexName}
         searchClient={
-          imageSearchMaintenance
-            ? emptySearchClient
-            : disableInitialSearch
+          disableInitialSearch
             ? searchClient
+            : ownerScopedImages
+            ? ownerImagesSearch
+            : // With an owner scope, the other tabs stay on Meili: the semantic searches ignore `filters`.
+            features.imageSearch && !imageOwner
+            ? semanticMeilisearch
             : meilisearch
         }
         indexName={indexName}
@@ -279,23 +376,62 @@ export const QuickSearchDropdown = ({
       >
         <BrowsingLevelFilter
           indexKey={targetIndex}
-          filters={filters}
+          filters={indexFilters}
+          facetFilters={facetFilters}
           hitsPerPage={dropdownItemLimit}
         />
 
         <QuickSearchDropdownContent
           {...props}
           indexName={targetIndex}
+          ownerPicker={ownerScopedImages}
           dropdownItemLimit={dropdownItemLimit}
           carriedSearchText={carriedSearchText}
-          imageSearchMaintenance={imageSearchMaintenance}
         />
       </InstantSearch>
     </Group>
   );
 };
 
-function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
+export const QuickSearchDropdown = withSearchBrowsingScope(QuickSearchDropdownInner);
+
+type QuickSearchDropdownContentProps<TIndex extends SearchIndexKey> = QuickSearchDropdownProps & {
+  indexName: TIndex;
+  ownerPicker?: boolean;
+  carriedSearchText: React.MutableRefObject<string>;
+};
+
+function QuickSearchDropdownContent<TIndex extends SearchIndexKey>(
+  props: QuickSearchDropdownContentProps<TIndex>
+) {
+  return props.ownerPicker ? <OwnerPickerOptions {...props} /> : <FirstPageOptions {...props} />;
+}
+
+function FirstPageOptions<TIndex extends SearchIndexKey>(
+  props: QuickSearchDropdownContentProps<TIndex>
+) {
+  const { hits, results } = useHitsTransformed<TIndex>();
+  return <QuickSearchDropdownOptions {...props} hits={hits} searchResults={results} />;
+}
+
+function OwnerPickerOptions<TIndex extends SearchIndexKey>(
+  props: QuickSearchDropdownContentProps<TIndex>
+) {
+  const { hits, results, showMore, isLastPage } = useInfiniteHitsTransformed<TIndex>();
+  return (
+    <QuickSearchDropdownOptions
+      {...props}
+      hits={hits}
+      searchResults={results}
+      onListEnd={isLastPage ? undefined : showMore}
+    />
+  );
+}
+
+function QuickSearchDropdownOptions<TIndex extends SearchIndexKey>({
+  hits,
+  searchResults: results,
+  onListEnd,
   indexName: indexNameProp,
   onItemSelected,
   filters,
@@ -304,19 +440,26 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
   placeholder,
   onHits,
   carriedSearchText,
-  imageSearchMaintenance,
+  ownerPicker,
   ...autocompleteProps
-}: QuickSearchDropdownProps & {
-  indexName: TIndex;
-  carriedSearchText: React.MutableRefObject<string>;
-  imageSearchMaintenance: boolean;
+}: QuickSearchDropdownContentProps<TIndex> & {
+  hits: ReturnType<typeof useHitsTransformed<TIndex>>['hits'];
+  searchResults: ReturnType<typeof useHitsTransformed<TIndex>>['results'];
+  onListEnd?: () => void;
 }) {
   // const currentUser = useCurrentUser();
+  const { browsingLevel: viewerLevel } = useBrowsingSettingsAddons();
+  const { blurLevels } = useBrowsingLevelContext();
   const { query, refine: setQuery, isSearchStalled } = useSearchBox();
-  const { hits, results } = useHitsTransformed<TIndex>();
   const [search, setSearch] = useCarriedSearchText(carriedSearchText, query);
   const [debouncedSearch] = useDebouncedValue(search, 300);
   const isSubmittingOptionRef = useRef(false);
+  const showSfwFace = useShowsSfwFace();
+  // The dropdown portals at Mantine's popover z-index (300), but a registry dialog stacked on
+  // another sits at 300 + index and would cover it.
+  const dialogZIndex = useDialogContext().zIndex;
+  const floatingRef = useRef<HTMLElement | null>(null);
+  const middlewares = useMemo(() => viewportMiddlewares(floatingRef), []);
 
   const indexName = results?.index
     ? reverseSearchIndexMap[results.index as ReverseSearchIndexKey]
@@ -331,9 +474,6 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
   });
 
   const items = useMemo(() => {
-    if (imageSearchMaintenance) {
-      return [{ hit: null as any, value: IMAGE_SEARCH_MAINTENANCE_VALUE, label: 'Maintenance' }];
-    }
     const items = filtered.map((hit) => ({
       // key: String(hit.id),
       hit,
@@ -342,7 +482,7 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
         'prompt' in hit
           ? truncate(hit.prompt, { length: 50 })
           : 'name' in hit
-          ? hit.name
+          ? searchHitName(hit, showSfwFace)
           : 'title' in hit
           ? hit.title
           : 'username' in hit
@@ -350,7 +490,7 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
           : '',
     }));
     return items;
-  }, [filtered, imageSearchMaintenance]);
+  }, [filtered, showSfwFace]);
 
   // Report what is on offer. Keyed on the joined id list rather than on `items`, whose identity
   // changes on every re-render of the memo's inputs — re-firing on an unchanged set would make a
@@ -378,38 +518,28 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
 
   const renderOption = useCallback<NonNullable<AutocompleteProps['renderOption']>>(
     ({ option }) => {
-      if (option.value === IMAGE_SEARCH_MAINTENANCE_VALUE) {
-        return (
-          <Text size="sm" ta="center">
-            {IMAGE_SEARCH_MAINTENANCE_MESSAGE}
-          </Text>
-        );
-      }
       const item = getItemFromValue(option.value);
       if (!item) return null;
 
       const RenderItem = IndexRenderItem[indexName] ?? ModelSearchItem;
-      return <RenderItem {...item} />;
+      const pickerRow = ownerPicker && indexName === 'images';
+      return <RenderItem {...item} {...(pickerRow && { pickerRow, viewerLevel, blurLevels })} />;
     },
-    [getItemFromValue, indexName]
+    [getItemFromValue, indexName, ownerPicker, viewerLevel, blurLevels]
   );
 
   useEffect(() => {
-    // Image search is retired and its index deleted — never send a query to it.
-    if (imageSearchMaintenance) return;
-
     // Only set the query when the debounced search changes
     // and user didn't select from the list
     if (!shouldRefineSearchQuery(debouncedSearch, query)) return;
 
     setQuery(debouncedSearch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedSearch, query, imageSearchMaintenance]);
+  }, [debouncedSearch, query]);
 
   // Covers both halves of the wait: the 300ms debounce before the query is even sent, and the
   // request itself. `isSearchStalled` alone leaves the first 300ms looking like a dead input.
-  const loading =
-    !imageSearchMaintenance && search.length > 0 && (search !== query || isSearchStalled);
+  const loading = search.length > 0 && (search !== query || isSearchStalled);
 
   return (
     <ClearableAutoComplete
@@ -417,7 +547,7 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
       classNames={classes}
       placeholder={placeholder ?? 'Search Civitai'}
       type="search"
-      maxDropdownHeight={300}
+      maxDropdownHeight={`min(${MAX_DROPDOWN_HEIGHT}px, var(${AVAILABLE_HEIGHT_VAR}, ${MAX_DROPDOWN_HEIGHT}px))`}
       // TODO: Mantine7
       // nothingFound={
       //   !hits.length ? (
@@ -445,7 +575,6 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
       onClear={() => setSearch('')}
       // onBlur={() => (!isMobile ? onClear?.() : undefined)}
       onOptionSubmit={(value) => {
-        if (value === IMAGE_SEARCH_MAINTENANCE_VALUE) return;
         const item = getItemFromValue(value);
         if (item) {
           // Set flag before calling onItemSelected to prevent onChange from overwriting
@@ -463,11 +592,21 @@ function QuickSearchDropdownContent<TIndex extends SearchIndexKey>({
         }
       }}
       renderOption={renderOption}
+      scrollAreaProps={onListEnd ? { onBottomReached: onListEnd } : undefined}
       // prevent default filtering behavior
       filter={({ options }) => options}
       clearable={query.length > 0}
       loading={loading}
       {...autocompleteProps}
+      comboboxProps={{
+        zIndex: dialogZIndex ? dialogZIndex + 1 : undefined,
+        middlewares,
+        ...autocompleteProps.comboboxProps,
+      }}
+      onDropdownClose={() => {
+        floatingRef.current?.style.removeProperty(AVAILABLE_HEIGHT_VAR);
+        autocompleteProps.onDropdownClose?.();
+      }}
     />
   );
 }

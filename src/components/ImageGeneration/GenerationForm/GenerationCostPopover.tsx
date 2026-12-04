@@ -1,11 +1,14 @@
-import type { TransactionInfo, WorkflowCost } from '@civitai/client';
+import type { TransactionInfo, WorkflowCost } from '@civitai/orchestration-client';
 import type { PopoverProps } from '@mantine/core';
-import { Anchor, Group, Loader, NumberInput, Popover, Text } from '@mantine/core';
-import { openModal } from '@mantine/modals';
+import { Anchor, Group, Loader, NumberInput, Text, UnstyledButton } from '@mantine/core';
+import { Tooltip } from '~/components/MantineOverlays';
+import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
 import { IconInfoCircle } from '@tabler/icons-react';
 import React, { useEffect, useState } from 'react';
+import type { RefundSummary } from '~/components/ImageGeneration/refund-summary';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
+import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { useTipStore } from '~/store/tip.store';
 import classes from './GenerationCostPopover.module.scss';
@@ -17,7 +20,7 @@ import { useGenerationFormStore } from '~/store/generation-form.store';
 import { startCase } from 'lodash-es';
 import { formatToLeastDecimals } from '~/utils/number-helpers';
 import { parseAIRSafe } from '~/shared/utils/air';
-import { getModelUrl } from '~/utils/string-helpers';
+import { capitalize, getModelUrl } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 
 const getEmojiByValue = (value: number) => {
@@ -36,10 +39,12 @@ export function GenerationCostPopover({
   hideCivitaiTip,
   variant = 'info-circle',
   transactions,
+  refund,
   ...popoverProps
 }: Omit<PopoverProps, 'children'> & Props) {
+  const [opened, setOpened] = useState(false);
   const totalCost = workflowCost.total ?? 0;
-  const disabled = totalCost > 0 ? popoverProps.disabled : true;
+  const disabled = totalCost > 0 || refund ? popoverProps.disabled : true;
 
   // Use the user-selected buzz type for the cost badge color
   const availableBuzzTypes = useAvailableBuzz(['blue']);
@@ -56,38 +61,48 @@ export function GenerationCostPopover({
       : selectedType;
 
   return (
-    <Popover shadow="md" {...popoverProps} withinPortal>
-      <Popover.Target>
-        {variant === 'info-circle' ? (
-          <div className="flex cursor-pointer items-center gap-1">
-            <Text span c="yellow.7" size="sm">
-              Breakdown
-            </Text>
-            <Text span c="yellow.7" size="sm">
-              <IconInfoCircle size="16" stroke={2.5} />
-            </Text>
-          </div>
-        ) : (
-          <CurrencyBadge
-            unitAmount={totalCost}
-            currency={Currency.BUZZ}
-            size="xs"
-            className="cursor-pointer"
-            type={mainBuzzAccountType as BuzzSpendType}
-          />
-        )}
-      </Popover.Target>
-      <Popover.Dropdown p={0}>
-        <GenerationCostPopoverDetail
-          workflowCost={workflowCost}
-          readOnly={readOnly}
-          disabled={disabled}
-          hideCreatorTip={hideCreatorTip}
-          hideCivitaiTip={hideCivitaiTip}
-          buzzAccountType={mainBuzzAccountType as BuzzSpendType}
-        />
-      </Popover.Dropdown>
-    </Popover>
+    <PopoverOrSheet
+      opened={opened}
+      onClose={() => setOpened(false)}
+      title="Cost"
+      popoverProps={{ shadow: 'md', ...popoverProps }}
+      dropdownProps={{ p: 0 }}
+      target={
+        <UnstyledButton onClick={() => setOpened((o) => !o)} disabled={disabled}>
+          {variant === 'info-circle' ? (
+            <div className="flex cursor-pointer items-center gap-1">
+              <Text span c="yellow.7" size="sm">
+                Breakdown
+              </Text>
+              <Text span c="yellow.7" size="sm">
+                <IconInfoCircle size="16" stroke={2.5} />
+              </Text>
+            </div>
+          ) : (
+            <Tooltip label={refund?.text} disabled={!refund} withinPortal>
+              <CurrencyBadge
+                unitAmount={refund ? refund.net : totalCost}
+                currency={Currency.BUZZ}
+                size="xs"
+                className="cursor-pointer"
+                type={mainBuzzAccountType as BuzzSpendType}
+              />
+            </Tooltip>
+          )}
+        </UnstyledButton>
+      }
+    >
+      <GenerationCostPopoverDetail
+        workflowCost={workflowCost}
+        readOnly={readOnly}
+        disabled={disabled}
+        hideCreatorTip={hideCreatorTip}
+        hideCivitaiTip={hideCivitaiTip}
+        buzzAccountType={mainBuzzAccountType as BuzzSpendType}
+        transactions={transactions}
+        refund={refund}
+      />
+    </PopoverOrSheet>
   );
 }
 
@@ -202,13 +217,16 @@ function BuzzValue({ amount, type }: { amount: number | string; type?: BuzzSpend
   );
 }
 
-function GenerationCostPopoverDetail({
+export function GenerationCostPopoverDetail({
   workflowCost,
   readOnly,
   hideCreatorTip,
   hideCivitaiTip,
   buzzAccountType,
-}: Props) {
+  transactions,
+  refund,
+  withTotal = true,
+}: Props & { withTotal?: boolean }) {
   const { creatorTip, civitaiTip } = useTipStore((state) => ({
     creatorTip: state.creatorTip * 100,
     civitaiTip: state.civitaiTip * 100,
@@ -228,7 +246,7 @@ function GenerationCostPopoverDetail({
     e.preventDefault();
     e.stopPropagation();
 
-    openModal({
+    openContentDialog({
       title: 'Generation Cost Breakdown',
       centered: true,
       children: <BreakdownExplanation />,
@@ -249,8 +267,11 @@ function GenerationCostPopoverDetail({
   const licensingFees = Object.values(workflowCost.fees ?? {}).reduce((sum, fee) => sum + fee, 0);
   const hasAdditionalFees = fixedFees.length > 0 || licensingFees > 0;
 
+  // A hidden creator tip is not charged, so it must not reach the total either.
   const creatorTipAmount = readOnly
     ? workflowCost.tips?.creators ?? 0
+    : hideCreatorTip
+    ? 0
     : Math.ceil((baseCost * creatorTip) / 100);
   const civitaiTipAmount = readOnly
     ? workflowCost.tips?.civitai ?? 0
@@ -272,7 +293,12 @@ function GenerationCostPopoverDetail({
     <div className={classes.table}>
       <div className={classes.header}>
         <span>Generation Cost Breakdown</span>
-        <LegacyActionIcon variant="subtle" radius="xl" onClick={handleShowExplanationClick}>
+        <LegacyActionIcon
+          variant="subtle"
+          radius="xl"
+          aria-label="How the cost is calculated"
+          onClick={handleShowExplanationClick}
+        >
           <IconInfoCircle size={18} />
         </LegacyActionIcon>
       </div>
@@ -313,7 +339,7 @@ function GenerationCostPopoverDetail({
                     onClick={(e: React.MouseEvent) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      openModal({
+                      openContentDialog({
                         title: 'Licensing Fees',
                         centered: true,
                         children: (
@@ -364,13 +390,55 @@ function GenerationCostPopoverDetail({
         </>
       )}
 
-      <CostRow
-        variant="total"
-        label="Total"
-        value={<BuzzValue amount={grandTotal} type={buzzAccountType} />}
-      />
+      {withTotal && (
+        <CostRow
+          variant="total"
+          label="Total"
+          value={<BuzzValue amount={grandTotal} type={buzzAccountType} />}
+        />
+      )}
+
+      {refund && (
+        <>
+          <CostRow
+            label="Refunded"
+            value={<BuzzValue amount={refund.amount} type={buzzAccountType} />}
+          />
+          <CostRow
+            variant="total"
+            label="Charged"
+            value={<BuzzValue amount={refund.net} type={buzzAccountType} />}
+          />
+        </>
+      )}
+
+      {!!transactions?.length && (
+        <>
+          <SectionHeader>Paid With</SectionHeader>
+          {transactions.map((transaction, i) => {
+            const type = transactionBuzzType(transaction.accountType);
+            const refunded = transaction.type !== 'debit';
+            return (
+              <CostRow
+                key={transaction.id ?? i}
+                label={`${capitalize(type)} Buzz${refunded ? ' (refunded)' : ''}`}
+                value={
+                  <span className={refunded ? 'text-green-6' : undefined}>
+                    <BuzzValue amount={transaction.amount} type={type} />
+                  </span>
+                }
+              />
+            );
+          })}
+        </>
+      )}
     </div>
   );
+}
+
+/** The Buzz a transaction moved, as the badges name it: anything not yellow or green is blue. */
+function transactionBuzzType(accountType: string): BuzzSpendType {
+  return accountType === 'yellow' || accountType === 'green' ? accountType : 'blue';
 }
 
 function BreakdownExplanation() {
@@ -452,8 +520,8 @@ function LicensingFeeDetail({
     <div className="flex flex-col gap-3">
       <Text size="sm" c="dimmed">
         Some resources charge a licensing fee set by their creator, paid to them each time you
-        generate an image with the resource. The amounts below are per image — your total scales with
-        the number of images you generate.
+        generate an image with the resource. The amounts below are per image — your total scales
+        with the number of images you generate.
       </Text>
       {isLoading ? (
         <div className="flex justify-center p-4">
@@ -519,4 +587,6 @@ type Props = {
   variant?: 'info-circle' | 'badge';
   buzzAccountType?: BuzzSpendType;
   transactions?: TransactionInfo[];
+  /** Failed workflow that was refunded: the badge shows `refund.net` and the popover itemises it. */
+  refund?: RefundSummary | null;
 };

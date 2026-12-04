@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
 import { TRPCError } from '@trpc/server';
 import sharp from 'sharp';
 
@@ -22,6 +23,18 @@ import type {
   SubmitExternalListingInput,
 } from '~/server/schema/blocks/offsite-listing.schema';
 import type * as S3Utils from '~/utils/s3-utils';
+import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+// Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
+// refusal overrides the stub.
+vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppDeveloperTermsService>()),
+  hasAcceptedAppDeveloperTerms: vi.fn(async () => true),
+  assertAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertAcceptedAppDeveloperTermsTrpc: vi.fn(async () => undefined),
+  assertOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertListingOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+}));
 
 /**
  * App Store Listings (W13 P3a) — off-site submission SERVICE tests (design B1).
@@ -79,6 +92,8 @@ const { mockCreateImage } = vi.hoisted(() => ({
 
 const { mockRead, mockWrite, ids } = vi.hoisted(() => {
   const makeClient = () => ({
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
+    $executeRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => 0),
     appListing: {
       findUnique: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
       create: vi.fn(async (args: { data: unknown }) => args.data),
@@ -127,7 +142,23 @@ const { mockNotify } = vi.hoisted(() => ({ mockNotify: vi.fn(async () => undefin
 // itself, and the sharp decode inside it, run for real against real bytes.
 const { mockS3Send } = vi.hoisted(() => ({ mockS3Send: vi.fn() }));
 
+// The guard reads the blocklist table, which this file's db fake does not model.
+vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  throwOnBlockedUserContent: vi.fn(async () => undefined),
+}));
+
 vi.mock('~/server/db/client', () => ({ dbRead: mockRead, dbWrite: mockWrite }));
+
+// The post-commit history write is a seam: these suites pin what each go-live HANDS it;
+// `app-listing-rating.test.ts` pins that it writes one event only when the value changed.
+const { recordRatingChange } = vi.hoisted(() => ({
+  recordRatingChange: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+}));
+vi.mock('~/server/services/blocks/app-listing-rating', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppListingRating>()),
+  recordListingRatingChangeAfterCommit: (...a: unknown[]) => recordRatingChange(...a),
+}));
 vi.mock('~/server/services/image.service', () => ({ createImage: mockCreateImage }));
 vi.mock('~/server/utils/app-block-ids', () => ({
   newAppListingId: () => `apl_test_${++ids.n}`,
@@ -200,10 +231,10 @@ const CALLER = 42;
 const OTHER = 99;
 const CLIENT_ID = 'oauth-client-1';
 // Ceiling generous enough for the tests' requestedScopes (0 by default → subset of any).
-const CEILING = 0xffff;
+const CEILING = 0xffffn;
 
 function ownedClient(
-  overrides: Partial<{ id: string; userId: number; allowedScopes: number }> = {}
+  overrides: Partial<{ id: string; userId: number; allowedScopes: bigint }> = {}
 ) {
   return { id: CLIENT_ID, userId: CALLER, allowedScopes: CEILING, ...overrides };
 }
@@ -216,7 +247,7 @@ const validInput: SubmitExternalListingInput = {
   // Merged model: every external app links its own OAuth client. A zero requested-scope
   // mask + empty justifications is the minimal valid disclosure.
   connectClientId: CLIENT_ID,
-  requestedScopes: 0,
+  requestedScopes: 0n,
   scopeJustifications: {},
 };
 
@@ -284,7 +315,8 @@ describe('submitExternalListing', () => {
       connectClientId: CLIENT_ID,
       // SERVER-DERIVED from the client's allowedScopes (CEILING), not the input's
       // requestedScopes:0. The disclosed set is always the client's allowed set.
-      connectRequestedScopes: CEILING,
+      // The int4 column holds it as a number.
+      connectRequestedScopes: Number(CEILING),
       connectScopeJustifications: {},
       appBlockId: null,
       contentRating: 'g',
@@ -315,6 +347,17 @@ describe('submitExternalListing', () => {
     };
     expect(listingData.externalUrl).toBeNull();
     expect(listingData.connectClientId).toBe(CLIENT_ID);
+  });
+
+  it('App Developer Terms not accepted: refused before any write', async () => {
+    const terms = await import('~/server/services/blocks/app-developer-terms.service');
+    vi.mocked(terms.assertAcceptedAppDeveloperTermsTrpc).mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Accept the App Developer Terms' })
+    );
+    await expect(
+      submitExternalListing({ input: validInput, userId: CALLER })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockWrite.$transaction).not.toHaveBeenCalled();
   });
 
   it('REQUIRES an OAuth client: a missing client → NOT_FOUND, no write', async () => {
@@ -399,11 +442,22 @@ describe('submitExternalListing', () => {
 
   it('per-user pending cap: AT the cap → TOO_MANY_REQUESTS, no write', async () => {
     mockRead.appListingPublishRequest.count.mockResolvedValue(MAX_PENDING_OFFSITE_SUBMISSIONS);
-    await expect(
-      submitExternalListing({ input: validInput, userId: CALLER })
-    ).rejects.toMatchObject({
+    const refused = await submitExternalListing({ input: validInput, userId: CALLER }).catch(
+      (e: unknown) => e
+    );
+    expect(refused).toMatchObject({
       code: 'TOO_MANY_REQUESTS',
       message: expect.stringContaining('pending'),
+    });
+    // A standing product allowance: its counts, and no window or reset time.
+    expect(rateLimitMetaOf(refused)).toEqual({
+      retryAfterSeconds: 3600,
+      retryAt: expect.any(String),
+      id: 'apps.offsite-pending',
+      kind: 'product',
+      limit: 10,
+      used: 10,
+      remaining: 0,
     });
     // The count is scoped to the caller's pending offsite requests (on the replica).
     expect(mockRead.appListingPublishRequest.count).toHaveBeenCalledWith({
@@ -722,6 +776,8 @@ function stageApproveScenario(listing: {
     name: 'Cool App',
     slug: 'cool-app',
     revisionOfId: null,
+    // What the author declared; the approve replaces it with the derived rating.
+    contentRating: 'pg',
     // 🔴 `kind` is REQUIRED in this fixture, not decoration. The go-live actionability
     // gate is off-site-only, so a row without a `kind` makes that gate a silent no-op
     // and every approve test would pass with the guard deleted. Off-site is what this
@@ -859,7 +915,13 @@ describe('approveExternalRequest', () => {
       expect.objectContaining({
         type: 'app-listing-approved',
         userId: CALLER,
-        details: expect.objectContaining({ slug: 'cool-app', listingId: 'apl_1' }),
+        // The approved request (its reviewer is the byline) and the note; never the reviewer id.
+        attribution: { kind: 'moderator', requestId: 'alpr_1' },
+        details: expect.objectContaining({
+          slug: 'cool-app',
+          listingId: 'apl_1',
+          approvalNote: 'looks good',
+        }),
       })
     );
   });
@@ -1147,6 +1209,7 @@ describe('approveExternalRequest', () => {
   });
 
   it('TOCTOU: the guarded request flip matches 0 rows (concurrent withdraw) → NOT_PENDING, listing NOT flipped', async () => {
+    recordRatingChange.mockClear();
     stageApproveScenario({ iconId: 1, coverId: 2, screenshotCount: 1 });
     // Inside the tx, the request updateMany loses the race → count 0.
     mockWrite.appListingPublishRequest.updateMany.mockResolvedValue({ count: 0 });
@@ -1156,6 +1219,7 @@ describe('approveExternalRequest', () => {
     // The tx opened + the request flip ran, but we bailed BEFORE the listing flip.
     expect(mockWrite.$transaction).toHaveBeenCalledTimes(1);
     expect(mockWrite.appListing.updateMany).not.toHaveBeenCalled();
+    expect(recordRatingChange).not.toHaveBeenCalled();
   });
 
   it('mod SELF-APPROVE is ALLOWED (v1): reviewer == submitter succeeds (no self-approve block)', async () => {
@@ -1198,6 +1262,7 @@ describe('approveExternalRequest', () => {
   }
 
   it('DERIVES the rating from the assets max nsfwLevel (icon PG, cover PG13, screenshot R → r)', async () => {
+    recordRatingChange.mockClear();
     stageApproveScenario({ iconId: 1, coverId: 2, screenshotCount: 1 });
     stagePrimaryAssetLevels([
       { id: 1, nsfwLevel: 1 }, // icon PG
@@ -1206,6 +1271,14 @@ describe('approveExternalRequest', () => {
     ]);
     await approveExternalRequest({ publishRequestId: 'alpr_1', reviewerUserId: MOD });
     expect(ratingStampedOnFlip()).toBe('r');
+    expect(recordRatingChange).toHaveBeenCalledTimes(1);
+    expect(recordRatingChange).toHaveBeenCalledWith({
+      appListingId: 'apl_1',
+      slug: 'cool-app',
+      before: 'pg',
+      after: 'r',
+      actorUserId: MOD,
+    });
   });
 
   it('a mod override ABOVE the derived rating is HONOURED (derived r, override x → x)', async () => {
@@ -1362,6 +1435,7 @@ describe('rejectExternalRequest', () => {
       expect.objectContaining({
         type: 'app-listing-rejected',
         userId: CALLER,
+        attribution: { kind: 'moderator', requestId: 'alpr_1' },
         details: expect.objectContaining({ slug: 'cool-app', reason: REASON }),
       })
     );
@@ -1475,14 +1549,13 @@ describe('persistListingAssetImage (scan invariant)', () => {
     expect('skipIngestion' in arg && arg.skipIngestion === true).toBe(false);
     // Sanity: the persisted row carries the byte size the P1 validator reads.
     expect(arg).toMatchObject({ url: persistInput.url, type: 'image', userId: CALLER });
-    // Sanity: the persisted row carries the byte size the P1 validator reads, PLUS
-    // the store's tag for the object those measurements came from — the evidence the
+    // Sanity: the persisted row carries the byte size the P1 validator reads, and — through
+    // createImage's server-owned `storedObjectReading`, never `metadata` — the store's tag for
+    // the object those measurements came from plus its animation reading: the evidence the
     // attach gate re-checks so a row cannot outlive the bytes it describes.
     const bytes = await flatPng(512, 512);
-    expect(arg.metadata).toEqual({
-      size: bytes.byteLength,
-      storedEtag: etagOf(bytes).replaceAll('"', ''),
-    });
+    expect(arg.metadata).toEqual({ size: bytes.byteLength });
+    expect(arg.storedObjectReading).toEqual({ etag: etagOf(bytes), animated: false });
   });
 
   it('binds the owner to the caller even for a different user id', async () => {
@@ -1493,8 +1566,9 @@ describe('persistListingAssetImage (scan invariant)', () => {
   });
 
   /**
-   * A backend that reports no tag records NOTHING rather than a null entry, so the
-   * attach gate reads one representation of "no evidence". The persist itself is
+   * A backend that reports no tag passes a null etag, which records NOTHING rather than a
+   * null entry (`storedObjectEtagMetadata`), so the attach gate reads one representation of
+   * "no evidence". The persist itself is
    * unaffected — an unverifiable row is still a perfectly good row.
    */
   it('records no tag at all when the store returns none', async () => {
@@ -1506,6 +1580,7 @@ describe('persistListingAssetImage (scan invariant)', () => {
 
     const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
     expect(arg.metadata).toEqual({ size: (await flatPng(512, 512)).byteLength });
+    expect(arg.storedObjectReading).toEqual({ etag: null, animated: false });
   });
 });
 

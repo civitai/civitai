@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join, relative, sep } from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
 
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { stripComments, stripCommentsAndStrings } from '../../../../../test/strip-comments';
@@ -17,6 +18,18 @@ import { bustCacheTag } from '~/server/utils/cache-helpers';
 // the factory is an `import()` type annotation, which `consistent-type-imports` forbids.
 import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import { APP_LISTING_CATALOG_TAG } from '~/server/services/blocks/app-listing-cache.constants';
+import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import type * as ListingEditImpersonation from '~/server/services/blocks/app-listing-edit-impersonation.service';
+// Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
+// refusal overrides the stub.
+vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppDeveloperTermsService>()),
+  hasAcceptedAppDeveloperTerms: vi.fn(async () => true),
+  assertAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertAcceptedAppDeveloperTermsTrpc: vi.fn(async () => undefined),
+  assertOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertListingOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+}));
 
 /**
  * W13 — ONSITE listing-media revision CONSOLIDATION service tests.
@@ -48,6 +61,8 @@ import { APP_LISTING_CATALOG_TAG } from '~/server/services/blocks/app-listing-ca
 
 const { mockRead, mockWrite, seq } = vi.hoisted(() => {
   const makeClient = () => ({
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
+    $executeRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => 0),
     appListing: {
       findUnique: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
       findFirst: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
@@ -86,6 +101,16 @@ const { mockRead, mockWrite, seq } = vi.hoisted(() => {
 const { mockNotify } = vi.hoisted(() => ({ mockNotify: vi.fn(async () => undefined) }));
 
 vi.mock('~/server/db/client', () => ({ dbRead: mockRead, dbWrite: mockWrite }));
+
+// The post-commit history write is a seam: these suites pin what each go-live HANDS it;
+// `app-listing-rating.test.ts` pins that it writes one event only when the value changed.
+const { recordRatingChange } = vi.hoisted(() => ({
+  recordRatingChange: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+}));
+vi.mock('~/server/services/blocks/app-listing-rating', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppListingRating>()),
+  recordListingRatingChangeAfterCommit: (...a: unknown[]) => recordRatingChange(...a),
+}));
 /**
  * 🔴 PARTIAL mock — spread the REAL module and override ONE export.
  *
@@ -100,6 +125,20 @@ vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof CacheHelpers>()),
   bustCacheTag: vi.fn(async () => undefined),
 }));
+// The listing-edit impersonation check is its own module (pinned in its own suite); here only
+// its two seams: submit STARTS it, and the queue ATTACHES its summary.
+const { mockStartEditCheck, mockQueueChecks } = vi.hoisted(() => ({
+  mockStartEditCheck: vi.fn(async (_id: string): Promise<string> => 'started'),
+  mockQueueChecks: vi.fn(async (_rows: unknown): Promise<Map<string, unknown>> => new Map()),
+}));
+vi.mock(
+  '~/server/services/blocks/app-listing-edit-impersonation.service',
+  async (importOriginal) => ({
+    ...(await importOriginal<typeof ListingEditImpersonation>()),
+    startListingEditImpersonationCheck: (id: string) => mockStartEditCheck(id),
+    listingEditQueueChecks: (rows: unknown) => mockQueueChecks(rows),
+  })
+);
 vi.mock('~/server/services/blocks/app-listing-notify', () => ({
   notifyAppListingOwner: mockNotify,
 }));
@@ -153,6 +192,8 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async (cb: (tx: unknown) => Promise<unknown>) => cb(mockWrite));
   mockNotify.mockReset().mockResolvedValue(undefined);
+  mockStartEditCheck.mockReset().mockResolvedValue('started');
+  mockQueueChecks.mockReset().mockResolvedValue(new Map());
 });
 
 // ---------------------------------------------------------------------------
@@ -238,6 +279,12 @@ describe('approveExternalRequest — ONSITE media revision is ASSETS-ONLY (cap-a
     expect(copy.data).not.toHaveProperty('description');
     expect(copy.data).not.toHaveProperty('category');
     expect(copy.data).not.toHaveProperty('contentRating');
+  });
+
+  it('an on-site media revision hands the history nothing — it writes no rating', async () => {
+    stageRevisionApprove('onsite');
+    await approveExternalRequest({ publishRequestId: 'alpr_r', reviewerUserId: MOD });
+    expect(recordRatingChange).not.toHaveBeenCalled();
   });
 
   it('does NOT derive/raise contentRating from the shadow assets (resolveApprovalContentRating skipped → no nsfwLevel read)', async () => {
@@ -532,6 +579,163 @@ describe('mod queue procs — widened to kind IN (onsite, offsite), each row car
     );
     expect(selects).toHaveLength(3);
     for (const select of selects) expect(select.revisionOfId).toBe(true);
+  });
+
+  it('🔴 every mod queue projects the listing MEDIA + METRIC and the row carries them', async () => {
+    // The Plays and icon columns exist on all three tabs, so the projection has to be on
+    // all three procs: a field present in one payload and absent in another renders an em
+    // dash that reads as data rather than as a missing join.
+    mockRead.appListingPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'a',
+        kind: 'onsite',
+        slug: 'x',
+        status: 'pending',
+        appListingId: 'apl_s',
+        appListing: {
+          kind: 'onsite',
+          icon: { url: 'icon-uuid' },
+          cover: { url: 'cover-uuid' },
+          metric: { openCount: 318 },
+        },
+      },
+    ]);
+    for (const proc of [
+      listPendingOffsiteRequests,
+      listApprovedOffsiteRequests,
+      listRejectedOffsiteRequests,
+    ]) {
+      const res = await proc({});
+      const row = res.items[0] as {
+        playCount: number | null;
+        iconUrl: string | null;
+        coverUrl: string | null;
+        appListing: Record<string, unknown> | null;
+      };
+      expect(row.playCount).toBe(318);
+      // CDN-transformed, not the raw `Image.url`.
+      expect(row.iconUrl).toContain('icon-uuid');
+      expect(row.coverUrl).toContain('cover-uuid');
+      // The three derived relations are stripped. ⚠️ A DENYLIST, so these assertions cannot
+      // see another key added to the select — that is what the exact select key-set
+      // assertion below is for.
+      for (const stripped of ['icon', 'cover', 'metric']) {
+        expect(row.appListing, `appListing.${stripped} must not ship`).not.toHaveProperty(stripped);
+      }
+    }
+    const selects = mockRead.appListingPublishRequest.findMany.mock.calls.map(
+      (c) =>
+        (c[0] as { select: { appListing: { select: Record<string, unknown> } } }).select.appListing
+          .select
+    );
+    expect(selects).toHaveLength(3);
+    for (const select of selects) {
+      // `id` + `nsfwLevel` for the review's click-to-reveal (`reviewMedia`) — moderator-only.
+      expect(select.icon).toEqual({
+        select: { id: true, url: true, nsfwLevel: true, type: true },
+      });
+      expect(select.cover).toEqual({
+        select: { id: true, url: true, nsfwLevel: true, type: true },
+      });
+      expect(select.metric).toEqual({ select: { openCount: true } });
+      // The LISTING's kind — what `cardOpenCount` discriminates on.
+      expect(select.kind).toBe(true);
+      /**
+       * 🔴 THE EXACT KEY SET, BECAUSE THE PAYLOAD STRIP IS A DENYLIST. The row-level
+       * assertions above name the three relations that are removed, which a select gaining
+       * another key satisfies — that key would then ship to the browser with nothing
+       * reading on it. Pinning the
+       * select is what turns a widening into a decision. This queue adds `kind`, `icon`,
+       * `cover` and `metric`; the rest is `submissionSelect`'s.
+       *
+       * ⚠️ SCOPED TO THE NESTED `appListing` SELECT. A column added to `submissionSelect`'s
+       * TOP level (beside `id`, `slug`, `changelog`) also ships with nothing reading on it,
+       * and no arm here sees that half.
+       */
+      expect(Object.keys(select).sort()).toEqual([
+        'category',
+        'connectClient',
+        'connectClientId',
+        'connectRequestedScopes',
+        'connectScopeJustifications',
+        'contentRating',
+        'cover',
+        'externalUrl',
+        'icon',
+        'kind',
+        'metric',
+        'name',
+        'revisionOfId',
+        'status',
+      ]);
+    }
+  });
+
+  it('🔴 an OFF-SITE listing reads NULL plays, not the literal 0 its column carries', async () => {
+    /**
+     * 🔴 THE CANONICAL RULE, AND THIS QUEUE IS THE ONE PLACE BOTH KINDS MEET.
+     * `app_listing_metrics.open_count` is `NOT NULL DEFAULT 0`, so an off-site listing
+     * carries a literal `0` — and rendering it would claim "nobody has ever used this app"
+     * about an app whose CTA is an external anchor nothing on-platform can count.
+     * `cardOpenCount` returns `null` there.
+     */
+    mockRead.appListingPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'off',
+        kind: 'offsite',
+        slug: 'ext',
+        status: 'pending',
+        appListingId: 'apl_o',
+        appListing: { kind: 'offsite', metric: { openCount: 0 } },
+      },
+      {
+        id: 'on',
+        kind: 'onsite',
+        slug: 'hosted',
+        status: 'pending',
+        appListingId: 'apl_h',
+        appListing: { kind: 'onsite', metric: { openCount: 0 } },
+      },
+    ]);
+    const res = await listPendingOffsiteRequests({});
+    expect(res.items[0].playCount, 'an off-site count is UNMEASURABLE, not zero').toBeNull();
+    // POSITIVE CONTROL on the same page: an on-site listing nobody has opened is a real 0.
+    expect(res.items[1].playCount, 'an on-site zero is a genuine zero').toBe(0);
+  });
+
+  it('a row with NO backing listing projects nulls rather than throwing', async () => {
+    // A rejected/withdrawn row whose listing was deleted has `appListing: null`, and that
+    // is the shape a naive `listing.metric.openCount` would 500 on.
+    mockRead.appListingPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'a',
+        kind: 'offsite',
+        slug: 'x',
+        status: 'rejected',
+        appListingId: null,
+        appListing: null,
+      },
+    ]);
+    const res = await listRejectedOffsiteRequests({});
+    expect(res.items[0]).toMatchObject({ playCount: null, iconUrl: null, coverUrl: null });
+    expect(res.items[0].appListing).toBeNull();
+  });
+
+  it('an on-site listing with no METRIC ROW is a genuine zero, not unknown', async () => {
+    // The other half of the canonical rule: a missing metric row means "no plays recorded
+    // yet" ⇒ 0. Over-nulling here is what `cardOpenCount` warns about in capitals.
+    mockRead.appListingPublishRequest.findMany.mockResolvedValue([
+      {
+        id: 'a',
+        kind: 'onsite',
+        slug: 'x',
+        status: 'pending',
+        appListingId: 'apl_a',
+        appListing: { kind: 'onsite', metric: null },
+      },
+    ]);
+    const res = await listPendingOffsiteRequests({});
+    expect(res.items[0].playCount).toBe(0);
   });
 
   it('listApprovedOffsiteRequests + listRejectedOffsiteRequests both widen the kind filter', async () => {
@@ -868,5 +1072,78 @@ describe('the shape of a kind:onsite AppListingPublishRequest minted by submitLi
     // The public PARENT slug is denormalized so the queue reads the live slug.
     expect(created.slug).toBe('my-app');
     expect(created.status).toBe('pending');
+    // 🔴 …and the listing-edit impersonation check is started for exactly that request.
+    expect(mockStartEditCheck).toHaveBeenCalledTimes(1);
+    expect(mockStartEditCheck).toHaveBeenCalledWith(created.id);
+  });
+
+  it('a failing impersonation-check start never fails the submit', async () => {
+    mockRead.appListing.findUnique.mockResolvedValue({
+      id: 'apl_shadow',
+      kind: 'onsite',
+      status: 'draft',
+      userId: CALLER,
+      revisionOfId: 'apl_parent',
+      externalUrl: null,
+      iconId: 99,
+      coverId: 88,
+      revisionOf: { slug: 'my-app', status: 'approved' },
+    });
+    mockWrite.appListingScreenshot.count.mockResolvedValue(1);
+    mockStartEditCheck.mockRejectedValue(new Error('boom'));
+    await expect(
+      submitListingRevision({ shadowId: 'apl_shadow', userId: CALLER })
+    ).resolves.toMatchObject({ shadowId: 'apl_shadow' });
+  });
+});
+
+describe('listPendingOffsiteRequests — the listing-edit impersonation summary', () => {
+  const rows = [
+    {
+      id: 'a',
+      kind: 'onsite',
+      slug: 'x',
+      status: 'pending',
+      appListingId: 'apl_s',
+      appListing: {},
+    },
+    {
+      id: 'b',
+      kind: 'offsite',
+      slug: 'y',
+      status: 'pending',
+      appListingId: 'apl_o',
+      appListing: {},
+    },
+  ];
+
+  it('🔴 attaches each row its summary (null where there is none)', async () => {
+    mockRead.appListingPublishRequest.findMany.mockResolvedValue(rows);
+    const summary = { status: 'complete', flagging: 1, titles: ['t'] };
+    mockQueueChecks.mockResolvedValue(new Map([['a', summary]]));
+    const res = await listPendingOffsiteRequests({});
+    expect(mockQueueChecks).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'a', appListingId: 'apl_s' }),
+      expect.objectContaining({ id: 'b', appListingId: 'apl_o' }),
+    ]);
+    expect(
+      res.items.map((r: { id: string; listingEditCheck?: unknown }) => [r.id, r.listingEditCheck])
+    ).toEqual([
+      ['a', summary],
+      ['b', null],
+    ]);
+  });
+
+  it('🔴 a failed summary read leaves the queue items intact', async () => {
+    mockRead.appListingPublishRequest.findMany.mockResolvedValue(rows);
+    mockQueueChecks.mockRejectedValue(new Error('kv down'));
+    const res = await listPendingOffsiteRequests({});
+    expect(res.items.map((r: { id: string; kind: string }) => [r.id, r.kind])).toEqual([
+      ['a', 'onsite'],
+      ['b', 'offsite'],
+    ]);
+    expect(
+      res.items.every((r: { listingEditCheck?: unknown }) => r.listingEditCheck === null)
+    ).toBe(true);
   });
 });

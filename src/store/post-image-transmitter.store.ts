@@ -1,8 +1,15 @@
-import pLimit from 'p-limit';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { isOrchestratorUrl } from '~/server/common/constants';
-import { fetchBlob, fetchBlobAsFile } from '~/utils/file-utils';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
+import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
+import { MEDIA_TYPE, getMimeTypeFromExt } from '~/shared/constants/mime-types';
+import { fetchBlobAsFile, MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
+import {
+  fetchMediaFiles,
+  ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE,
+  reportFetchFailure,
+} from '~/utils/fetch-media-files';
 import { isDefined } from '~/utils/type-guards';
 
 type DataProps = {
@@ -10,6 +17,10 @@ type DataProps = {
   meta?: Record<string, unknown>;
   /** The generation this output came from — lets the server verify its provenance. */
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
+  /** A song is posted as audio even when its blob is a video (an ACE song with a cover). */
+  mediaType?: 'audio';
+  audioMetadata?: SongDetails;
 };
 
 export const useOrchestratorUrlStore = create<{
@@ -33,33 +44,44 @@ export const useOrchestratorUrlStore = create<{
   }))
 );
 
+export { ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE };
+
+function fileNameOf(url: string) {
+  // Last path segment without query or fragment, cut to one extension.
+  const name = url
+    .substring(url.lastIndexOf('/') + 1)
+    .split('?')[0]
+    .split('#')[0];
+  return name.match(/^([^.]+\.[a-zA-Z0-9]{2,5})/)?.[1] ?? name;
+}
+
 export const orchestratorMediaTransmitter = {
   setUrls: useOrchestratorUrlStore.getState().setData,
+  /** One failed fetch drops only that item; `failedCount` lets the caller say so. */
   getFiles: async (key: string) => {
     const data = useOrchestratorUrlStore.getState().getData(key) ?? [];
-    const limit = pLimit(Infinity);
-    return await Promise.all(
-      data.map(({ url, meta, generationWorkflowId }) =>
-        limit(async () => {
-          const blob = await fetchBlob(url);
-          if (!blob) return;
-          const lastIndex = url.lastIndexOf('/');
-          let name = url.substring(lastIndex + 1);
-          // Clean filename by removing query parameters and fragments
-          name = name.split('?')[0].split('#')[0];
-          // Extract only the filename with one extension to avoid duplicated extensions
-          const extensionMatch = name.match(/^([^.]+\.[a-zA-Z0-9]{2,5})/);
-          if (extensionMatch) {
-            name = extensionMatch[1];
-          }
-          return {
-            file: new File([blob], name, { type: blob.type }),
-            meta,
-            generationWorkflowId,
-          };
-        })
-      )
-    ).then((data) => data.filter(isDefined));
+    return fetchMediaFiles(data, {
+      getUrl: (item) => item.url,
+      toFile: (
+        { url, meta, generationWorkflowId, generatedOutput, mediaType, audioMetadata },
+        blob
+      ) => {
+        const name = fileNameOf(url);
+        // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
+        const type =
+          mediaType === 'audio' && !MEDIA_TYPE[blob.type]
+            ? getMimeTypeFromExt(name.split('.').pop() ?? '') ?? blob.type
+            : blob.type;
+        return {
+          file: new File([blob], name, { type }),
+          meta,
+          generationWorkflowId,
+          generatedOutput,
+          mediaType,
+          audioMetadata,
+        };
+      },
+    });
   },
 };
 
@@ -79,20 +101,35 @@ export const useExternalMetaStore = create<{
 
 function MediaDropzoneData() {
   const dictionary: Record<string, Record<string, unknown>> = {};
+  const outputs: Record<string, GeneratedOutputRef> = {};
 
-  function setData(url: string, data: Record<string, unknown>) {
+  function setData(
+    url: string,
+    data: Record<string, unknown>,
+    generatedOutput?: GeneratedOutputRef
+  ) {
     dictionary[url] = data;
+    if (generatedOutput) outputs[url] = generatedOutput;
+    else delete outputs[url];
   }
 
   async function getData(url: string, options?: { allowExternalUrl?: boolean }) {
     const { allowExternalUrl } = options ?? {};
     const data = dictionary[url] ?? {};
+    const generatedOutput = outputs[url];
     delete dictionary[url];
+    delete outputs[url];
     if (!allowExternalUrl && !isOrchestratorUrl(url)) return;
     const filename = url.substring(url.lastIndexOf('/')).split('?')[0];
-    const file = await fetchBlobAsFile(url, filename);
+    // Callers expect undefined on failure (drag-and-drop doesn't catch), so report and absorb it.
+    const file = await fetchBlobAsFile(url, filename, {
+      idleTimeoutMs: MEDIA_IDLE_TIMEOUT_MS,
+    }).catch((e: unknown) => {
+      reportFetchFailure(url, e);
+      return null;
+    });
     if (!file) return;
-    return { file, data };
+    return { file, data, generatedOutput };
   }
 
   async function getAllData(options?: { allowExternalUrl?: boolean }) {

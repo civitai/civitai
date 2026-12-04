@@ -1,12 +1,16 @@
 import { TRPCError } from '@trpc/server';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { Prisma } from '@prisma/client';
 import { protectedProcedure, router } from '~/server/trpc';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
+import { revokeRunnerAuthorizations } from '@civitai/db-queries/recipe-runner';
+import { markRunnerClientRevoked } from '~/server/services/blocks/runner-submit.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { logOAuthEvent } from '~/server/oauth/audit-log';
 import { buzzLimitSchema, type BuzzLimit } from '~/server/schema/api-key.schema';
 import { bustBuzzLimitCache, deleteAuthSubject } from '~/server/http/orchestrator/api-key-spend';
-import { invalidateCivitaiUser } from '~/server/services/orchestrator/civitai';
+import { revokeCivitaiUserTokens } from '~/server/services/orchestrator/civitai';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import * as z from 'zod';
 
@@ -37,7 +41,7 @@ export const oauthConsentRouter = router({
         description: consent.client.description,
         logoUrl: consent.client.logoUrl,
         isVerified: consent.client.isVerified,
-        scope: consent.scope,
+        scope: Number(consent.scope),
         buzzLimit: consent.buzzLimit as BuzzLimit | null,
         authorizedAt: consent.createdAt,
       }));
@@ -47,7 +51,7 @@ export const oauthConsentRouter = router({
   // the consent so it persists across access-token rotations — refresh-issued
   // tokens for the same consent inherit it automatically.
   setBuzzLimit: protectedProcedure
-    .meta({ requiredScope: TokenScope.UserWrite })
+    .meta({ requiredScope: TokenScope.UserWrite, requireFullUserCredential: true })
     .input(
       z.object({
         clientId: z.string(),
@@ -55,22 +59,7 @@ export const oauthConsentRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      // Self-modify guard: an OAuth-issued token must not be able to raise or
-      // clear the limit on the consent it was issued under. Session auth is
-      // unaffected.
-      const subject = (
-        ctx as unknown as {
-          subject?: { type: string; id: number | string } | null;
-        }
-      ).subject;
-      if (subject && subject.type === 'oauth' && subject.id === input.clientId) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message:
-            'An OAuth token cannot modify its own consent spend limit. Use a different key or session auth.',
-        });
-      }
-
+      assertNotImpersonating(ctx, "Spend limits can't be changed while impersonating");
       const consent = await dbWrite.oauthConsent.findUnique({
         where: { userId_clientId: { userId: ctx.user.id, clientId: input.clientId } },
         select: { id: true },
@@ -95,7 +84,7 @@ export const oauthConsentRouter = router({
           type: 'oauth.bust-cache.failed',
           message: `bust-cache failed for oauth client ${input.clientId} user ${ctx.user.id}`,
           error: safeError(err),
-        }).catch(() => {});
+        });
       }
 
       // Audit trail in ClickHouse `actions`. Fire-and-forget.
@@ -109,20 +98,33 @@ export const oauthConsentRouter = router({
             viaSubject: (ctx as unknown as { subject?: unknown }).subject ?? null,
           },
         })
-        .catch(() => {});
+        .catch(() => undefined);
 
       return { success: true, buzzLimit: input.buzzLimit };
     }),
 
   // Revoke access for a connected app (delete all tokens + consent)
   revokeApp: protectedProcedure
-    .meta({ requiredScope: TokenScope.UserWrite })
+    .meta({ requiredScope: TokenScope.UserWrite, requireFullUserCredential: true })
     .input(z.object({ clientId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const consent = await dbWrite.oauthConsent.findUnique({
         where: { userId_clientId: { userId: ctx.user.id, clientId: input.clientId } },
       });
       if (!consent) throw new TRPCError({ code: 'NOT_FOUND' });
+
+      // A runner client loses the runs the user authorized. First, so a failure here changes
+      // nothing and a retry runs every step.
+      await revokeRunnerAuthorizations(kyselyWrite, {
+        userId: ctx.user.id,
+        clientId: input.clientId,
+        reason: 'disconnected',
+      });
+      // Refuses runner submits with a token minted at or before now. Best-effort: a submit checks the
+      // authorizations revoked above first.
+      await markRunnerClientRevoked(ctx.user.id, input.clientId).catch((error) =>
+        logToAxiom({ name: 'runner-revoke-marker', type: 'error', error: safeError(error) })
+      );
 
       // Delete all tokens for this client+user
       await dbWrite.apiKey.deleteMany({
@@ -148,12 +150,22 @@ export const oauthConsentRouter = router({
           type: 'oauth.delete-subject.failed',
           message: `delete-subject failed for oauth client ${input.clientId} user ${ctx.user.id}`,
           error: safeError(err),
-        }).catch(() => {});
+        });
       });
 
-      // Expire the revoked tokens in the orchestrator's auth cache so they
-      // stop authenticating immediately instead of lingering until TTL.
-      await invalidateCivitaiUser({ userId: ctx.user.id });
+      // Expire the revoked tokens in the orchestrator's auth cache.
+      await revokeCivitaiUserTokens({ userId: ctx.user.id });
+
+      // Last, after the tokens, consent and auth cache are gone, so neither a slow nor a failed
+      // withdraw delays or blocks revoking access. `null` = it failed; the client tells the user
+      // to withdraw the items from account settings instead.
+      const catalogItemsWithdrawn = await import(
+        '~/server/services/blocks/oauth-consent-sync.service'
+      )
+        .then(({ withdrawCatalogItemsOnConsentRevoke }) =>
+          withdrawCatalogItemsOnConsentRevoke({ userId: ctx.user.id, clientId: input.clientId })
+        )
+        .catch(() => null);
 
       logOAuthEvent({
         type: 'authorization.denied',
@@ -162,7 +174,7 @@ export const oauthConsentRouter = router({
         metadata: { action: 'revoked_by_user' },
       });
 
-      return { success: true };
+      return { success: true, catalogItemsWithdrawn };
     }),
 
   // (the limit-set audit fire is added on `setBuzzLimit` below)

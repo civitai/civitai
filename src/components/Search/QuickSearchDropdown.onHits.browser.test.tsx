@@ -25,8 +25,7 @@ const HITS = vi.hoisted(() => [
 
 // The transport. Nothing here talks to Meilisearch; `useHitsTransformed` is where results would
 // have arrived from, so it is the one seam that has to be faked.
-// `NEXT_PUBLIC_SEARCH_HOST` is unset in the component environment, and both this module and
-// `search.client` build a client from it at IMPORT time — which throws before any test runs.
+// Both this module and `search.client` build a client at IMPORT time; faked so none can send.
 vi.mock('@meilisearch/instant-meilisearch', () => ({
   instantMeiliSearch: () => ({ search: async () => ({ results: [] }) }),
 }));
@@ -69,6 +68,15 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   // Every flag on. The index selector is hidden here, so nothing branches on a specific one.
   return { ...actual, useFeatureFlags: () => new Proxy({}, { get: () => true }) };
+});
+// The harness has no tRPC client or session, and the search scope reads both.
+vi.mock('~/providers/BrowsingSettingsAddonsProvider', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return { ...actual, BrowsingSettingsAddonsProvider: (props: any) => props.children };
+});
+vi.mock('~/hooks/useCurrentUser', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return { ...actual, useCurrentUser: () => null };
 });
 vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', () => ({
   useApplyHiddenPreferences: ({ data }: { data: unknown[] }) => ({ items: data }),

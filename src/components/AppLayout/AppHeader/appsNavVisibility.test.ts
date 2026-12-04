@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import type { AppsNavFeatureFlags } from '~/components/AppLayout/AppHeader/appsNavVisibility';
 import { appsNavVisibility } from '~/components/AppLayout/AppHeader/appsNavVisibility';
 
-// #3907 invariant: `marketplace` is true exactly when the STORE is visible
-// (`hasAppsStoreAccess` = appListings || appBlocks || appListingsPublicExternal).
-// It used to read `appBlocks` alone, which hid the store from cohorts that could
-// load it.
+// #3907 invariant: for a viewer holding the `appsNavLink` flag, `marketplace` is true
+// exactly when the STORE is visible (`hasAppsStoreAccess` = appListings || appBlocks ||
+// appListingsPublicExternal). It used to read `appBlocks` alone, which hid the store from
+// cohorts that could load it. The cases below that are about the store half hold
+// `appsNavLink: true` so they isolate that half; the flag's own half is the last block.
 //
 // 🔴 THE SECOND BOOLEAN (`getStarted`) IS GONE, AND ITS CASES ARE NOT MERELY DELETED —
 // they are re-expressed below as the assertion that the get-started flag has NO effect
@@ -24,7 +26,7 @@ describe('appsNavVisibility — the store-gated marketplace entry', () => {
   });
 
   it('shows it for a moderator (store flag on)', () => {
-    expect(appsNavVisibility({ appBlocks: true }).marketplace).toBe(true);
+    expect(appsNavVisibility({ appsNavLink: true, appBlocks: true }).marketplace).toBe(true);
   });
 
   it('treats undefined flags as off (default-deny on missing flags)', () => {
@@ -42,8 +44,16 @@ describe('appsNavVisibility — the store-gated marketplace entry', () => {
    */
   it('🔴 appBlocksGetStarted changes NOTHING about this helper', () => {
     for (const store of [false, true]) {
-      const off = appsNavVisibility({ appBlocks: store, appBlocksGetStarted: false } as never);
-      const on = appsNavVisibility({ appBlocks: store, appBlocksGetStarted: true } as never);
+      const off = appsNavVisibility({
+        appsNavLink: true,
+        appBlocks: store,
+        appBlocksGetStarted: false,
+      } as never);
+      const on = appsNavVisibility({
+        appsNavLink: true,
+        appBlocks: store,
+        appBlocksGetStarted: true,
+      } as never);
       expect(on, `store=${store}`).toEqual(off);
       // …and the value it agrees on is the STORE answer, not a constant. Without this the
       // equality above would hold for a helper that returned `{ marketplace: false }`
@@ -65,6 +75,7 @@ describe('appsNavVisibility — the store-gated marketplace entry', () => {
   describe('🔴 #3907 — the entry follows STORE visibility, not the block runtime', () => {
     it('EXTERNAL-ONLY cohort (appListingsPublicExternal alone) sees the entry', () => {
       const nav = appsNavVisibility({
+        appsNavLink: true,
         appBlocks: false,
         appListings: false,
         appListingsPublicExternal: true,
@@ -73,7 +84,7 @@ describe('appsNavVisibility — the store-gated marketplace entry', () => {
     });
 
     it('CATALOG-ONLY cohort (appListings alone) sees the entry', () => {
-      const nav = appsNavVisibility({ appBlocks: false, appListings: true });
+      const nav = appsNavVisibility({ appsNavLink: true, appBlocks: false, appListings: true });
       expect(nav.marketplace).toBe(true);
     });
 
@@ -81,6 +92,7 @@ describe('appsNavVisibility — the store-gated marketplace entry', () => {
       // The negative control for the two above: without it, a mutation that made
       // `marketplace` unconditionally true would pass both.
       const nav = appsNavVisibility({
+        appsNavLink: true,
         appBlocks: false,
         appListings: false,
         appListingsPublicExternal: false,
@@ -97,9 +109,52 @@ describe('appsNavVisibility — the store-gated marketplace entry', () => {
    * surfaces (which live in their own modules and gate on `appBlocks` alone).
    */
   it('the marketplace entry is decided WITHOUT requiring the block runtime', () => {
-    const catalogOnly = appsNavVisibility({ appListings: true, appBlocks: false });
-    const runtimeOnly = appsNavVisibility({ appListings: false, appBlocks: true });
+    const catalogOnly = appsNavVisibility({
+      appsNavLink: true,
+      appListings: true,
+      appBlocks: false,
+    });
+    const runtimeOnly = appsNavVisibility({
+      appsNavLink: true,
+      appListings: false,
+      appBlocks: true,
+    });
     expect(catalogOnly.marketplace).toBe(true);
     expect(runtimeOnly.marketplace).toBe(true);
+  });
+
+  /**
+   * 🔴 THE LINK HAS ITS OWN FLAG. Store access is meant to widen past the cohort that
+   * gets the header link, so store access alone must NOT show it, and the flag alone
+   * must not show it either (that would be a link into the `/apps` 404). Each store
+   * flag is checked on its own so a link gated on one store term fails here.
+   */
+  describe('the appsNavLink flag', () => {
+    const STORE_FLAGS = ['appListings', 'appBlocks', 'appListingsPublicExternal'] as const;
+
+    it.each(STORE_FLAGS)('store access via %s WITHOUT appsNavLink: no link', (flag) => {
+      expect(appsNavVisibility({ [flag]: true } as AppsNavFeatureFlags).marketplace).toBe(false);
+      expect(
+        appsNavVisibility({ [flag]: true, appsNavLink: false } as AppsNavFeatureFlags).marketplace
+      ).toBe(false);
+    });
+
+    it.each(STORE_FLAGS)('appsNavLink + store access via %s: link', (flag) => {
+      expect(
+        appsNavVisibility({ [flag]: true, appsNavLink: true } as AppsNavFeatureFlags).marketplace
+      ).toBe(true);
+    });
+
+    it('appsNavLink WITHOUT store access: no link (it never points at a page that 404s)', () => {
+      expect(appsNavVisibility({ appsNavLink: true }).marketplace).toBe(false);
+      expect(
+        appsNavVisibility({
+          appsNavLink: true,
+          appBlocks: false,
+          appListings: false,
+          appListingsPublicExternal: false,
+        }).marketplace
+      ).toBe(false);
+    });
   });
 });

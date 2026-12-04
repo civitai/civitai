@@ -5,10 +5,13 @@ import {
   assistantToggleableFeatures,
   AutoplayGifsToggle,
   EarlyAdopterToggle,
+  FitPostImagesToggle,
   HideBlueBuzzToggle,
+  HideFromReactionListsToggle,
   ModelFileFormatSelect,
   ModelPrecisionSelect,
   ModelQuantTypeSelect,
+  ShowMysteryBoxesToggle,
   StickerMotionToggle,
   SwipeGalleryCardsToggle,
   ToggleableFeatures,
@@ -82,6 +85,12 @@ export function PreferencesPane() {
         </SettingsSection>
       )}
 
+      <SettingsSection title="Privacy">
+        <SettingRow block>
+          <HideFromReactionListsToggle />
+        </SettingRow>
+      </SettingsSection>
+
       <SettingsSection title="Features">
         {otherToggleableFeatures.map((feature) => (
           <SettingRow block key={feature.key}>
@@ -91,6 +100,14 @@ export function PreferencesPane() {
         {flags.buzz && (
           <SettingRow block>
             <HideBlueBuzzToggle />
+          </SettingRow>
+        )}
+        <SettingRow block>
+          <FitPostImagesToggle />
+        </SettingRow>
+        {flags.mysteryBox && (
+          <SettingRow block>
+            <ShowMysteryBoxesToggle />
           </SettingRow>
         )}
         <SettingRow block>

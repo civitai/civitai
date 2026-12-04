@@ -1,4 +1,4 @@
-import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
+import { appsNavVisibility } from '~/components/AppLayout/AppHeader/appsNavVisibility';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { NavKey } from '~/shared/constants/nav.constants';
 
@@ -43,6 +43,11 @@ export type NavRegistryEntry = {
   classes?: string[];
 };
 
+/** `FeatureAccess` carries only the flags that are ON, so a gate reading an off flag returns
+ *  `undefined` — which `?? true` would treat as "ungated" and show to everyone. */
+export const isNavEntryVisible = (entry: NavRegistryEntry, ctx: NavGateContext) =>
+  entry.visible ? !!entry.visible(ctx) : true;
+
 const authed = (ctx: NavGateContext) => ctx.isAuthed;
 
 /**
@@ -50,14 +55,15 @@ const authed = (ctx: NavGateContext) => ctx.isAuthed;
  * queries that used to decide placement by viewport width; `defaultHidden` replaces the two
  * account-settings switches.
  *
- * `posts` and `events` are `hidden` because that is what every user sees today: their flags are
- * `default: false`, so a user who never opened account settings has never seen those tabs.
+ * `posts` is `hidden` because that is what every user sees today: its flag was `default: false`, so
+ * a user who never opened account settings has never seen that tab.
  */
 export const navRegistry: NavRegistryEntry[] = [
   { key: 'home', url: '/', defaultGroup: 'bar', locked: true },
   { key: 'models', url: '/models', defaultGroup: 'bar' },
   { key: 'images', url: '/images', defaultGroup: 'bar' },
   { key: 'videos', url: '/videos', defaultGroup: 'bar' },
+  { key: 'music', url: '/music', defaultGroup: 'bar', visible: (ctx) => ctx.features.music },
   {
     key: '3d-models',
     url: '/3d-models',
@@ -67,10 +73,8 @@ export const navRegistry: NavRegistryEntry[] = [
   },
   { key: 'hubs', url: '/hubs', defaultGroup: 'bar', visible: (ctx) => ctx.features.userHubs },
   /**
-   * `posts` and `events` carry NO gate. Their flags still exist and still seed a placement for
-   * users who had them on, but placement is the config's job now — gating the rows would filter
-   * them out of the customization modal for the default-off majority, leaving no way to turn them
-   * on at all once the account switches retire.
+   * `posts` carries NO gate: gating it would filter it out of the customization modal for the
+   * default-off majority, leaving no way to turn it on.
    */
   { key: 'posts', url: '/posts', defaultGroup: 'bar', defaultHidden: true },
   {
@@ -87,6 +91,12 @@ export const navRegistry: NavRegistryEntry[] = [
     new: new Date('2026-03-01'),
   },
   {
+    key: 'storylines',
+    url: '/storylines',
+    defaultGroup: 'more',
+    visible: (ctx) => ctx.features.storylines,
+  },
+  {
     key: 'bounties',
     url: '/bounties',
     defaultGroup: 'more',
@@ -95,21 +105,27 @@ export const navRegistry: NavRegistryEntry[] = [
   {
     key: 'challenges',
     url: '/challenges',
-    defaultGroup: 'bar',
+    defaultGroup: 'more',
     visible: (ctx) => ctx.features.challengePlatform,
+  },
+  {
+    key: 'crucibles',
+    url: '/crucibles',
+    defaultGroup: 'bar',
+    visible: (ctx) => ctx.features.crucible,
   },
   {
     key: 'apps',
     url: '/apps',
     defaultGroup: 'bar',
-    // The `/apps` page's own SSR gate restated as a viewer fact — a pill visible under
-    // different flags is a menu entry into the `notFound` `resolveAppsPageAccess` answers
-    // for an ineligible viewer (the #3907/#4668 defect class). Registered in the
-    // store-gate call-site ledger (`appsStoreAccessCallSites.test.ts`).
-    visible: (ctx) => hasAppsStoreAccess(ctx.features),
+    // The same answer as the user-menu Apps entry: the `appsNavLink` flag AND the `/apps`
+    // page's own store gate. Store access alone does not show the pill (the store can be
+    // wider than the header links), and the flag alone cannot point it at the `notFound`
+    // `resolveAppsPageAccess` answers for an ineligible viewer (#3907/#4668). Pinned by the
+    // nav-link ledger in `appsStoreAccessCallSites.test.ts`.
+    visible: (ctx) => appsNavVisibility(ctx.features).marketplace,
     new: new Date('2026-10-01'),
   },
-  { key: 'events', url: '/events', defaultGroup: 'bar', defaultHidden: true },
   { key: 'updates', url: '/changelog', defaultGroup: 'bar' },
   {
     key: 'shop',
@@ -117,6 +133,13 @@ export const navRegistry: NavRegistryEntry[] = [
     defaultGroup: 'bar',
     visible: (ctx) => ctx.features.cosmeticShop,
     classes: ['tabRainbow'],
+  },
+  {
+    key: 'services',
+    url: '/services',
+    defaultGroup: 'more',
+    // Mirrors the SSR gate in `src/pages/services/index.tsx`; change both together.
+    visible: (ctx) => !!ctx.features.creatorShop && !!ctx.features.creatorServices,
   },
 
   /**

@@ -1,7 +1,45 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ManifestSubmitValidation from '~/server/services/blocks/manifest-submit-validation';
+// Submit-time deep manifest validation is pinned in publish-request.submitValidation.test.ts;
+// this file's fixtures are not full manifests, so that seam is a no-op here (approve's own
+// validator is untouched).
+const { mockRevokeOrchestratorTokens } = vi.hoisted(() => ({
+  mockRevokeOrchestratorTokens: vi.fn(async (_a: { userId: number }) => undefined),
+}));
+vi.mock('~/server/services/orchestrator/civitai', () => ({
+  revokeCivitaiUserTokens: mockRevokeOrchestratorTokens,
+}));
+vi.mock('~/server/services/blocks/manifest-submit-validation', async (importOriginal) => ({
+  ...(await importOriginal<typeof ManifestSubmitValidation>()),
+  assertManifestValidAtSubmit: vi.fn(async () => undefined),
+}));
+import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
+import type * as ForgejoService from '~/server/services/blocks/forgejo.service';
+import type * as ReviewAutodeployService from '~/server/services/blocks/review-autodeploy.service';
+import type * as PublishRequestFinalise from '~/server/services/blocks/publish-request-finalise.service';
+import type * as AppBlockNotify from '~/server/services/blocks/app-block-notify';
+import type * as LiveUnpublish from '~/server/services/blocks/live-unpublish.service';
+import type * as AppListingService from '~/server/services/blocks/app-listing.service';
 import JSZip from 'jszip';
 
 import { NsfwLevel } from '~/server/common/enums';
+import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
+import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
+import {
+  MODERATOR_HIDDEN_PENDING_WHERE,
+  MODERATOR_VISIBLE_PENDING_WHERE,
+} from '~/shared/constants/app-review-build-gate';
+// Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
+// refusal overrides the stub.
+vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppDeveloperTermsService>()),
+  hasAcceptedAppDeveloperTerms: vi.fn(async () => true),
+  assertAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertAcceptedAppDeveloperTermsTrpc: vi.fn(async () => undefined),
+  assertOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+  assertListingOwnerAcceptedAppDeveloperTerms: vi.fn(async () => undefined),
+}));
 
 /**
  * Orchestration coverage for the W1 publish-request service. The existing
@@ -67,13 +105,26 @@ const {
       // `findUnique` added: recordPendingFromPush resolves the app owner's
       // userId via dbRead.appBlock.findUnique({ app: { userId } }).
       appBlock: { findFirst: vi.fn(), findUnique: vi.fn() },
+      // submitVersion's owner gate: resolveAppAccess looks an editor's seat up here.
+      // `findMany`: /apps/mine (`listMyAppListings`) reads a user's accepted seats here.
+      appCollaborator: { findFirst: vi.fn(), findMany: vi.fn<DelegateMock>(async () => []) },
+      // /apps/mine's batched asset-scan read (`loadListingAssetScansBatch`).
+      appListingScreenshot: { findMany: vi.fn<DelegateMock>(async () => []) },
+      image: { findMany: vi.fn<DelegateMock>(async () => []) },
       // Added 2026-05-28 for C-2 fix: approveRequest now reads the
       // OauthClient row after a P2002 collision to recover the existing
       // client on retry.
       oauthClient: { findUnique: vi.fn() },
       // W13 auto-create-on-approve: approveRequest checks for an existing onsite
       // AppListing (idempotency, keyed on appBlockId) before creating one.
-      appListing: { findUnique: vi.fn(), findFirst: vi.fn<DelegateMock>(async () => null) },
+      // `findMany` added: the three mod-queue list procs batch-read each page's slugs'
+      // store listings for the Plays + icon/cover columns. Defaults to none, which is the
+      // "app has no listing yet" case every row then projects as null.
+      appListing: {
+        findUnique: vi.fn(),
+        findFirst: vi.fn<DelegateMock>(async () => null),
+        findMany: vi.fn<DelegateMock>(async () => []),
+      },
       // Fix #1 (onsite): withdrawRequest probes the listing's latest mod event to
       // decide whether a reset withdraw closes the listing. Null → no reset in flight.
       appListingModerationEvent: { findFirst: vi.fn<DelegateMock>(async () => null) },
@@ -82,8 +133,15 @@ const {
       // `pending` with an `AppListingPublishRequest` and no block request. Null → no
       // listing-side review, i.e. the mod-reset case this suite's assertions describe.
       appListingPublishRequest: { findFirst: vi.fn<DelegateMock>(async () => null) },
+      // listApprovedRequests reads each failed row's latest build attempt.
+      appBlockBuildAttempt: { findMany: vi.fn<DelegateMock>(async () => []) },
     },
     mockDbWrite: {
+      // The push ledger (app-block-push-ledger.service): a row written, no pusher problem found.
+      $executeRaw: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
+      $queryRaw: vi.fn(async () => []),
+      // approveRequest records the run its trigger started (the stale-run guard's key).
+      appBlockBuildAttempt: { create: vi.fn<DelegateMock>(async () => ({ id: 1 })) },
       // `updateMany` added (no-trust-on-push fix): approveRequest now supersedes
       // any stray pending review request the git-push webhook may have parked for
       // the slug while racing the approve commit.
@@ -99,6 +157,8 @@ const {
         updateMany: vi.fn(),
         findUnique: vi.fn(),
         findFirst: vi.fn(),
+        // The storage-migration history (`loadStorageMigrationBaseline`, on the PRIMARY).
+        findMany: vi.fn<DelegateMock>(async () => []),
       },
       // `findUnique` added (W13 auto-create-on-approve): approveRequest re-reads
       // the freshly-approved AppBlock's own columns off the PRIMARY to map it into
@@ -112,12 +172,19 @@ const {
         update: vi.fn(),
         updateMany: vi.fn(),
         findUnique: vi.fn(),
+        // The enforced manifest (`loadStorageMigrationBaseline`, on the PRIMARY): none.
+        findFirst: vi.fn<DelegateMock>(async () => null),
       },
       // `update` added 2026-06-02 (audit A1 fix): approveRequest now re-caps
       // the app-block OauthClient's allowedScopes to the manifest-derived
       // ceiling + forces grants:[] on the subsequent-version + P2002-retry
       // paths.
-      oauthClient: { create: vi.fn(), update: vi.fn() },
+      oauthClient: {
+        create: vi.fn(),
+        update: vi.fn(),
+        // The ceiling a late hold puts back, read on the primary before step (3).
+        findUnique: vi.fn<DelegateMock>(async () => ({ allowedScopes: 33554431n })),
+      },
       // W13 auto-create-on-approve: approveRequest mints the onsite AppListing
       // (idempotent skip-if-exists, P2002-tolerant) right after the AppBlock row
       // exists so the app appears on the /apps grid without a manual backfill.
@@ -146,6 +213,8 @@ const {
       // post-hoist (below) to run its callback against this same write mock.
       appListingModerationEvent: { create: vi.fn<DelegateMock>(async () => ({})) },
       $transaction: vi.fn(),
+      $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
+      $executeRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => 0),
     },
     mockS3Send: vi.fn(),
     mockBundleBuffer: { current: null as Buffer | null },
@@ -164,6 +233,9 @@ const {
       // setCommitStatus added (no-trust-on-push fix): approveRequest now drives
       // the build trigger itself + pends/marks the commit status.
       setCommitStatus: vi.fn(),
+      // ensureApprovalTag: approveRequest tags the approved commit (best-effort).
+      // The provenance describe at the end of this file swaps in the REAL one.
+      ensureApprovalTag: vi.fn(),
       reviewRepoUrl: vi.fn((slug: string) => `https://forgejo.example/civitai-apps-review/${slug}`),
       // repoCommitUrl — used by the list payloads' pushCommitUrl (links a
       // push-originated review to the canonical repo at the pushed sha).
@@ -204,9 +276,61 @@ const {
   async (cb: (tx: unknown) => Promise<unknown>) => cb(mockDbWrite)
 );
 
+vi.mock('~/server/notifications/client', () => ({
+  notifications: { createNotification: vi.fn(async () => undefined) },
+}));
+
+// What follows a NEW pending request (moderator alert + automatic preview) is its own module,
+// pinned in review-autodeploy.service.test.ts; here only WHEN it is called, and that a throw from
+// it cannot fail the push.
+const { mockOnNewPendingSubmission, mockDeleteReviewResources } = vi.hoisted(() => ({
+  mockOnNewPendingSubmission: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+  mockDeleteReviewResources: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+}));
+// Calls through, so every approve here still runs the real final step (holds check included);
+// the spy proves approveRequest reaches it.
+vi.mock('~/server/services/blocks/publish-request-finalise.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof PublishRequestFinalise>();
+  return { ...actual, finaliseOnsiteApprove: vi.fn(actual.finaliseOnsiteApprove) };
+});
+const finaliseMock = async () =>
+  vi.mocked(
+    (await import('~/server/services/blocks/publish-request-finalise.service'))
+      .finaliseOnsiteApprove
+  );
+
+vi.mock('~/server/services/blocks/app-listing.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppListingService>()),
+  bustAppListingCatalogCache: vi.fn(async () => undefined),
+}));
+vi.mock('~/server/services/blocks/live-unpublish.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof LiveUnpublish>()),
+  takeDownLiveApp: vi.fn(async () => ({})),
+}));
+// Calls through; the late-hold approve test proves the developer is not told.
+vi.mock('~/server/services/blocks/app-block-notify', async (importOriginal) => {
+  const actual = await importOriginal<typeof AppBlockNotify>();
+  return { ...actual, notifyAppBlockSubmitter: vi.fn(actual.notifyAppBlockSubmitter) };
+});
+
+vi.mock('~/server/services/blocks/review-autodeploy.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof ReviewAutodeployService>()),
+  onNewPendingSubmission: (...a: unknown[]) => mockOnNewPendingSubmission(...a),
+}));
+
 vi.mock('~/server/db/client', () => ({
   dbRead: mockDbRead,
   dbWrite: mockDbWrite,
+}));
+
+// The post-commit history write is a seam: these suites pin what each go-live HANDS it;
+// `app-listing-rating.test.ts` pins that it writes one event only when the value changed.
+const { recordRatingChange } = vi.hoisted(() => ({
+  recordRatingChange: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+}));
+vi.mock('~/server/services/blocks/app-listing-rating', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppListingRating>()),
+  recordListingRatingChangeAfterCommit: (...a: unknown[]) => recordRatingChange(...a),
 }));
 
 vi.mock('~/utils/bundle-s3', () => ({
@@ -225,6 +349,8 @@ vi.mock('~/server/services/blocks/forgejo.service', () => mockForgejo);
 // triggers builds). Mock the resolved absolute id the service sees.
 vi.mock('~/server/services/blocks/apps-pipeline.service', () => ({
   triggerBuild: mockTriggerBuild,
+  // A superseded request's review preview is torn down by label (teardownReviewForRequest).
+  deleteReviewResources: (...a: unknown[]) => mockDeleteReviewResources(...a),
 }));
 
 // approveRequest does `await import('~/server/services/apps/storage-provision.service')`
@@ -251,6 +377,9 @@ const _publishEnvOverrides: Record<string, unknown> = {
   FORGEJO_ADMIN_TOKEN: 'tok-test',
   FORGEJO_WEBHOOK_SECRET: 'sec-test',
   APPS_DOMAIN: 'civit.ai',
+  // Read by the REAL forgejo.service the provenance describe at the end of this file runs.
+  FORGEJO_API_TIMEOUT_MS: 15000,
+  FORGEJO_COMMIT_TIMEOUT_MS: 120000,
   BUNDLE_S3_ENDPOINT: 'http://minio.test',
   BUNDLE_S3_BUCKET: 'app-block-bundles',
   BUNDLE_S3_ACCESS_KEY_ID: 'key',
@@ -268,6 +397,12 @@ vi.mock('~/env/server', () => ({
 
 // ---- helpers ---------------------------------------------------------------
 
+/** The request's decision writes: approve and reject are compare-and-set `updateMany`s on `pending`. */
+const decisionWrites = (status: 'approved' | 'rejected') =>
+  mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.filter(
+    (c: unknown[]) => (c[0] as { data?: { status?: string } } | undefined)?.data?.status === status
+  ) as unknown as [{ where: Record<string, unknown>; data: Record<string, unknown> }][];
+
 const MANIFEST_PATH = 'block.manifest.json';
 
 async function makeBundle(files: Record<string, string | Buffer>): Promise<Buffer> {
@@ -281,7 +416,8 @@ async function makeBundle(files: Record<string, string | Buffer>): Promise<Buffe
 function manifest(over: Record<string, unknown> = {}) {
   // Default shape covers the minimum fields BlockManifestValidator requires
   // (so approveRequest's H-4 pre-validation accepts the manifest by default
-  // and individual tests opt into invalid shapes via `over`).
+  // and individual tests opt into invalid shapes via `over`). That includes a
+  // surface (`page`), which the submission validator requires.
   return {
     blockId: 'hello',
     version: '0.1.0',
@@ -295,6 +431,7 @@ function manifest(over: Record<string, unknown> = {}) {
       resizable: true,
       sandbox: 'allow-scripts',
     },
+    page: { path: '/', title: 'Hello World' },
     ...over,
   };
 }
@@ -305,6 +442,21 @@ async function makeValidBundle(over: Record<string, unknown> = {}): Promise<Buff
     'index.html': '<!doctype html><html><body>hi</body></html>',
     Dockerfile: 'FROM node:20',
   });
+}
+
+// Max-length tagline and valid repository URL, each wrapped in heavy whitespace.
+const TRIM_TAGLINE = 'Pitch: ' + 'abcdefghij'.repeat(13) + 'xyz';
+const TRIM_REPO = 'https://github.com/example-org/hello';
+const PAD = ` \t\n${' '.repeat(600)}\n\t `;
+const paddedStrings = () => ({
+  tagline: `${PAD}${TRIM_TAGLINE}${PAD}`,
+  repository: `${PAD}${TRIM_REPO}${PAD}`,
+});
+function expectTrimmedStrings(stored: unknown) {
+  expect(TRIM_TAGLINE).toHaveLength(140);
+  const m = stored as { tagline?: unknown; repository?: unknown };
+  expect(m.tagline).toBe(TRIM_TAGLINE);
+  expect(m.repository).toBe(TRIM_REPO);
 }
 
 beforeEach(() => {
@@ -337,14 +489,31 @@ beforeEach(() => {
   // (The reset loop above strips implementations, so these would otherwise
   // return undefined and break `await`/`.catch()` chains in the service.)
   mockForgejo.setCommitStatus.mockResolvedValue(undefined);
+  mockForgejo.ensureApprovalTag.mockResolvedValue({ status: 'created', tag: 'v0.1.0' });
   mockTriggerBuild.mockClear();
   mockTriggerBuild.mockResolvedValue({ name: 'pipelinerun-mock' });
   // W4 storage-provision-on-approve default: provision() resolves cleanly. Tests
   // that exercise the failure path override with mockRejectedValueOnce.
   mockProvision.mockReset();
   mockProvision.mockResolvedValue(undefined);
-  mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+  // A decision (approve, reject) is a compare-and-set on the row still `pending`: it matches the
+  // pending fixture row. Every other request write matches nothing unless a test says otherwise.
+  mockDbWrite.appBlockPublishRequest.updateMany.mockImplementation((async (a: {
+    data?: { status?: string };
+  }) => ({
+    count: a?.data?.status === 'approved' || a?.data?.status === 'rejected' ? 1 : 0,
+  })) as never);
   mockDbWrite.appBlock.update.mockResolvedValue(undefined);
+  // approveRequest finalises the request and the block in one transaction.
+  (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+    async (cb: (tx: unknown) => Promise<unknown>) =>
+      cb({
+        ...mockDbWrite,
+        $queryRaw: async () => [],
+        $executeRaw: async () => 0,
+        $executeRawUnsafe: async () => 0,
+      })
+  );
   // W13 category-on-approve default: the no-clobber category `updateMany` is a
   // no-op unless a test opts in (the default manifest declares no category).
   mockDbWrite.appBlock.updateMany.mockResolvedValue({ count: 0 });
@@ -406,6 +575,58 @@ beforeEach(() => {
 // ---- submitVersion ---------------------------------------------------------
 
 describe('submitVersion', () => {
+  /**
+   * 🔴 MODULE-GRAPH LINT at submit: a no-build bundle whose page imports a module the app server
+   * would not send as JavaScript is REFUSED before the upload or the insert, naming the file.
+   * The same bundle importing a `.mjs` module is accepted (control).
+   */
+  describe('the module-graph lint', () => {
+    const bundleImporting = (target: string) =>
+      makeBundle({
+        [MANIFEST_PATH]: JSON.stringify(manifest()),
+        'index.html': '<!doctype html><script type="module" src="./main.js"></script>',
+        'main.js': `import './${target}';`,
+        [target]: 'export {}',
+      });
+    const s3Puts = () =>
+      mockS3Send.mock.calls.filter((c) => c[0].constructor.name === 'PutObjectCommand');
+
+    it('🔴 a page importing ./x.ts is refused before the upload, naming the file', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      await expect(
+        submitVersion({ bundleBuffer: await bundleImporting('x.ts'), submittedByUserId: 42 })
+      ).rejects.toThrow(
+        'This bundle\'s JavaScript would not load in the browser: main.js imports "./x.ts" (x.ts), but the app server sends only .js and .mjs files as JavaScript, so the browser will not run it.'
+      );
+      expect(s3Puts()).toHaveLength(0);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('🔴 the block starter shape (package.json, no buildCommand, /src/main.ts) is accepted: the platform builds it', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      const bundleBuffer = await makeBundle({
+        [MANIFEST_PATH]: JSON.stringify(manifest()),
+        'package.json': JSON.stringify({
+          name: 'starter',
+          type: 'module',
+          scripts: { build: 'vite build' },
+        }),
+        'index.html': '<!doctype html><script type="module" src="/src/main.ts"></script>',
+        'src/main.ts':
+          "import '@civitai/sdk/safe-storage';\nimport { startBlock } from './block.js';",
+        'src/block.ts': 'export function startBlock(): void {}',
+      });
+      await submitVersion({ bundleBuffer, submittedByUserId: 42 });
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+    });
+
+    it('control: the same bundle importing ./x.mjs is accepted', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      await submitVersion({ bundleBuffer: await bundleImporting('x.mjs'), submittedByUserId: 42 });
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+    });
+  });
+
   it('happy path — first version inserts a pending row with computed diffs', async () => {
     const { submitVersion } = await import('../publish-request.service');
     const buf = await makeValidBundle();
@@ -438,9 +659,126 @@ describe('submitVersion', () => {
     expect(putCalls).toHaveLength(1);
   });
 
+  /**
+   * The existing app for the slug, owned (its OauthClient's userId) by `ownerUserId`, with its
+   * listing's collaborator rows: the seat lookup answers as the database would, by every field the
+   * query names (so a query that stops filtering on status sees a pending seat).
+   */
+  const existingAppOwnedBy = (
+    ownerUserId: number,
+    seats: { userId: number; status: string }[] = []
+  ) => {
+    mockDbRead.appBlock.findFirst.mockResolvedValue({
+      id: 'apb_existing',
+      appId: 'oc_existing',
+      app: { userId: ownerUserId },
+    });
+    mockDbRead.appBlock.findUnique.mockResolvedValue({
+      id: 'apb_existing',
+      app: { userId: ownerUserId },
+      appListing: { id: 'apl_existing' },
+    });
+    const rows = seats.map((seat) => ({ appListingId: 'apl_existing', ...seat }));
+    mockDbRead.appCollaborator.findFirst.mockImplementation(
+      async ({ where }: { where: Record<string, unknown> }) =>
+        rows.find((row) =>
+          Object.entries(where).every(
+            ([key, value]) => (row as Record<string, unknown>)[key] === value
+          )
+        ) ?? null
+    );
+  };
+
+  it('lets an ACCEPTED editor of the app queue a version of it', async () => {
+    const { submitVersion } = await import('../publish-request.service');
+    existingAppOwnedBy(7, [{ userId: 42, status: 'accepted' }]);
+    const buf = await makeValidBundle();
+    await submitVersion({ bundleBuffer: buf, submittedByUserId: 42, submitterIsModerator: false });
+    expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+    expect(mockDbWrite.appBlockPublishRequest.create.mock.calls[0][0].data.appBlockId).toBe(
+      'apb_existing'
+    );
+  });
+
+  it('🔴 refuses an accepted editor while the OWNER has not accepted the App Developer Terms, inserting nothing', async () => {
+    const terms = await import('~/server/services/blocks/app-developer-terms.service');
+    vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(
+      async (userId) => userId !== 7
+    );
+    try {
+      const { submitVersion } = await import('../publish-request.service');
+      existingAppOwnedBy(7, [{ userId: 42, status: 'accepted' }]);
+      const buf = await makeValidBundle();
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 42, submitterIsModerator: false })
+      ).rejects.toThrow("The app's owner has not accepted the current App Developer Terms yet.");
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(async () => true);
+    }
+  });
+
+  it("checks the listing's canonical owner, not the block's, when the two differ", async () => {
+    // An off-site listing backed by a block: its owner is the listing column (8), which a
+    // transfer moves while the block's OauthClient (7) stays put.
+    const terms = await import('~/server/services/blocks/app-developer-terms.service');
+    vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(
+      async (userId) => userId !== 8
+    );
+    mockDbRead.appListing.findUnique.mockImplementation(async (args: { where: unknown }) =>
+      JSON.stringify(args.where) === JSON.stringify({ appBlockId: 'apb_existing' })
+        ? { kind: 'offsite', userId: 8 }
+        : null
+    );
+    try {
+      const { submitVersion } = await import('../publish-request.service');
+      existingAppOwnedBy(7, [{ userId: 42, status: 'accepted' }]);
+      const buf = await makeValidBundle();
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 42, submitterIsModerator: false })
+      ).rejects.toThrow("The app's owner has not accepted the current App Developer Terms yet.");
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(async () => true);
+    }
+  });
+
+  it.each(['pending', 'declined'])(
+    '🔴 refuses a collaborator whose seat is %s, as any non-owner',
+    async (status) => {
+      const { submitVersion } = await import('../publish-request.service');
+      existingAppOwnedBy(7, [{ userId: 42, status }]);
+      const buf = await makeValidBundle();
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 42, submitterIsModerator: false })
+      ).rejects.toThrow('app hello is owned by another user; choose a different blockId');
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    }
+  );
+
+  it('🔴 refuses a version of an existing app from a non-owner, inserting nothing and saying nothing of pending state', async () => {
+    const { submitVersion } = await import('../publish-request.service');
+    existingAppOwnedBy(7);
+    const buf = await makeValidBundle();
+    await expect(
+      submitVersion({ bundleBuffer: buf, submittedByUserId: 42, submitterIsModerator: false })
+    ).rejects.toThrow('app hello is owned by another user; choose a different blockId');
+    expect(mockDbRead.appBlockPublishRequest.findFirst).not.toHaveBeenCalled();
+    expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('lets a moderator queue a version of an app someone else owns', async () => {
+    const { submitVersion } = await import('../publish-request.service');
+    existingAppOwnedBy(7);
+    const buf = await makeValidBundle();
+    await submitVersion({ bundleBuffer: buf, submittedByUserId: 42, submitterIsModerator: true });
+    expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+  });
+
   it('happy path — subsequent version links to existing AppBlock', async () => {
     const { submitVersion } = await import('../publish-request.service');
-    mockDbRead.appBlock.findFirst.mockResolvedValue({ id: 'apb_existing', appId: 'oc_existing' });
+    // The submitter owns the app.
+    existingAppOwnedBy(42);
     // Pretend prior approved publish_request exists with a stored file map.
     const priorFiles = [
       { path: 'Dockerfile', sha256: 'oldhash', sizeBytes: 100 },
@@ -569,6 +907,19 @@ describe('submitVersion', () => {
     }
   });
 
+  it('stores a padded tagline/repository trimmed in the publish_request row', async () => {
+    const { submitVersion } = await import('../publish-request.service');
+    const buf = await makeValidBundle(paddedStrings());
+    const result = await submitVersion({
+      bundleBuffer: buf,
+      submittedByUserId: 42,
+      submitterIsModerator: false,
+    });
+    expect(result.publishRequestId).toBeDefined();
+    expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    expectTrimmedStrings(persistedManifest());
+  });
+
   it('leaves an already-canonical iframe.src unchanged', async () => {
     const { submitVersion } = await import('../publish-request.service');
     const buf = await makeValidBundle({
@@ -579,23 +930,179 @@ describe('submitVersion', () => {
     expect(persistedManifest().iframe.src).toBe('https://hello.civit.ai/');
   });
 
-  it('rejects same-user resubmit with a self-withdrawable error wording', async () => {
-    const { submitVersion } = await import('../publish-request.service');
-    mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue({
-      id: 'pubreq_existing',
+  // RESUBMIT REPLACES: the author's own version waiting for review (whatever its build state) is
+  // replaced by their new submit — only once the new one passed every check, right before the
+  // review repo moves. The replace is a compare-and-set in a transaction (`replaceOwnPendingRequest`,
+  // pinned against real SQL in publish-request-holds.pglite.test.ts); here, where it sits in the
+  // submit and what the submit does around it.
+  describe("a resubmit over the author's own version in review", () => {
+    const ownPending = {
+      id: 'pubreq_old',
       submittedByUserId: 42,
-    });
-    const buf = await makeValidBundle();
-    await expect(
-      submitVersion({
-        bundleBuffer: buf,
+      fileSummary: {},
+      version: '0.1.0',
+      // A version whose review build PASSED: before this change only a build-failed one was
+      // replaced, and this one was refused ("withdraw it first").
+      deployState: 'preview-live',
+      ...VERIFIED_REVIEW_BUILD,
+    };
+    const sqlOf = (c: unknown[]) => (c[0] as readonly string[]).join('?');
+    const txExec = vi.fn<(...a: unknown[]) => Promise<number>>();
+    const txQuery = vi.fn<(...a: unknown[]) => Promise<unknown[]>>();
+    /** The replace's transaction, as the database answers it. */
+    function wireReplaceTx({
+      replaced = 1,
+      claimRunning = false,
+      statusNow = 'pending',
+    }: { replaced?: number; claimRunning?: boolean; statusNow?: string } = {}) {
+      txExec.mockReset();
+      txQuery.mockReset();
+      txExec.mockImplementation(async (...a) =>
+        sqlOf(a).includes("SET status = 'withdrawn'") ? replaced : 0
+      );
+      txQuery.mockImplementation(async (...a) => {
+        const sql = sqlOf(a);
+        if (sql.includes('app_publish_request_approve_claims'))
+          return claimRunning ? [{ n: 1 }] : [];
+        if (sql.includes('SELECT status FROM app_block_publish_requests'))
+          return [{ status: statusNow }];
+        return [];
+      });
+      (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+        async (cb: (tx: unknown) => Promise<unknown>) =>
+          cb({ ...mockDbWrite, $queryRaw: txQuery, $executeRaw: txExec })
+      );
+    }
+    const replaceWrites = () => txExec.mock.calls.filter((c) => sqlOf(c).includes("'withdrawn'"));
+    const markWrites = () =>
+      (mockDbWrite.$executeRaw as ReturnType<typeof vi.fn>).mock.calls.filter((c: unknown[]) =>
+        sqlOf(c).includes('file_summary ||')
+      );
+    const submit = async () =>
+      (await import('../publish-request.service')).submitVersion({
+        bundleBuffer: await makeValidBundle(),
         submittedByUserId: 42,
-      })
-    ).rejects.toThrow(
-      /you already have a pending submission for slug .* \(pubreq_existing\); withdraw it first with `civitai app withdraw pubreq_existing` before resubmitting/
-    );
-    expect(mockS3Send).not.toHaveBeenCalled();
-    expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+        submitterIsModerator: false,
+      });
+
+    it('🔴 replaces the author’s own version that passed its build: after the checks, before the review repo moves and the request is created', async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(ownPending);
+      wireReplaceTx();
+      const result = await submit();
+      expect(replaceWrites()).toHaveLength(1);
+      // Compare-and-set on the version, the slug and the submitter.
+      expect(replaceWrites()[0]!.slice(1)).toEqual(['pubreq_old', 'hello', 42]);
+      const replacedAt =
+        txExec.mock.invocationCallOrder[txExec.mock.calls.indexOf(replaceWrites()[0]!)]!;
+      expect(replacedAt).toBeLessThan(mockForgejo.commitFiles.mock.invocationCallOrder[0]!);
+      expect(replacedAt).toBeLessThan(
+        mockDbWrite.appBlockPublishRequest.create.mock.invocationCallOrder[0]!
+      );
+      // The answer names what it replaced, and the replaced row then names the new submission.
+      expect(result.replaced).toEqual({ publishRequestId: 'pubreq_old', version: '0.1.0' });
+      expect(markWrites()).toHaveLength(1);
+      expect(markWrites()[0]).toContain(
+        JSON.stringify({ publishRequestId: result.publishRequestId, version: '0.1.0' })
+      );
+      expect(markWrites()[0]).toContain('pubreq_old');
+    });
+
+    it('🔴 a resubmit refused by a check leaves the version in review untouched', async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(ownPending);
+      wireReplaceTx();
+      const { assertManifestValidAtSubmit } = await import(
+        '~/server/services/blocks/manifest-submit-validation'
+      );
+      vi.mocked(assertManifestValidAtSubmit).mockRejectedValueOnce(new Error('manifest refused'));
+      await expect(submit()).rejects.toThrow('manifest refused');
+      expect(replaceWrites()).toHaveLength(0);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    });
+
+    it('a resubmit refused by the bundle store (the last step before the replace) leaves it untouched too', async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(ownPending);
+      wireReplaceTx();
+      mockS3Send.mockRejectedValue(new Error('bundle store unavailable'));
+      await expect(submit()).rejects.toThrow();
+      expect(replaceWrites()).toHaveLength(0);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('🔴 a moderator approving it right now: refused, nothing replaced, the review repo untouched', async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(ownPending);
+      wireReplaceTx({ claimRunning: true });
+      await expect(submit()).rejects.toBeInstanceOf(ReplaceDuringApproveError);
+      expect(replaceWrites()).toHaveLength(0);
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('approved or rejected a moment earlier: nothing replaced, and the submit goes in', async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(ownPending);
+      wireReplaceTx({ replaced: 0, statusNow: 'approved' });
+      const result = await submit();
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+      expect(result.replaced).toBeUndefined();
+      expect(markWrites()).toHaveLength(0);
+    });
+
+    it("🔴 CONTROL: another author's version in review is never replaced", async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue({
+        ...ownPending,
+        submittedByUserId: 7,
+      });
+      wireReplaceTx();
+      await expect(submit()).rejects.toThrow(/already has a pending submission from another user/);
+      expect(replaceWrites()).toHaveLength(0);
+    });
+
+    it("🔴 CONTROL: a staff submit on the owner's behalf in review is never replaced by the owner", async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue({
+        ...ownPending,
+        submittedByUserId: 7,
+        fileSummary: {
+          onBehalf: { ownerUserId: 42, platformUpdateId: 'apu_1', staffUserId: 7 },
+        },
+      });
+      wireReplaceTx();
+      await expect(submit()).rejects.toThrow();
+      expect(replaceWrites()).toHaveLength(0);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('🔴 a first version keeps its draft listing: the submit reuses it, deletes nothing and mints no second one', async () => {
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(ownPending);
+      // A first version: no app row yet, and the author's own pre-approval draft for the slug.
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockDbRead.appListing.findFirst.mockResolvedValue({
+        id: 'apl_draft',
+        kind: 'onsite',
+        status: 'draft',
+        appBlockId: null,
+        userId: 42,
+      });
+      wireReplaceTx();
+      const result = await submit();
+      expect(result.replaced).toEqual({ publishRequestId: 'pubreq_old', version: '0.1.0' });
+      expect(mockDbWrite.appListing.create).not.toHaveBeenCalled();
+      // No listing write of any kind (a withdraw would delete the draft).
+      expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('🔴 a later version leaves the live listing as it is', async () => {
+      existingAppOwnedBy(42);
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(ownPending);
+      wireReplaceTx();
+      const result = await submit();
+      expect(result.replaced).toEqual({ publishRequestId: 'pubreq_old', version: '0.1.0' });
+      expect(mockDbWrite.appListing.create).not.toHaveBeenCalled();
+      expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+      // The new request is filed against the existing app.
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ appBlockId: 'apb_existing' }) })
+      );
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -772,11 +1279,304 @@ describe('submitVersion', () => {
       })
     ).rejects.toThrow(/connection reset/);
   });
+
+  // -------------------------------------------------------------------------
+  // 🔴 WARN AT SUBMIT (operator ruling 2026-10-30). The submit still succeeds — the
+  // developer can add art while it waits — but its result carries the store listing's
+  // readiness, so the App Assistant card and the CLI can say what a moderator will refuse on.
+  // -------------------------------------------------------------------------
+  describe('listing readiness in the submit result', () => {
+    /** One listing row, answering only the lookup `which` names. */
+    const listingRow = (over: Record<string, unknown> = {}) => ({
+      id: 'apl_ready_1',
+      kind: 'onsite',
+      status: 'draft',
+      iconId: null,
+      coverId: null,
+      description: 'Rolls prompts.',
+      tagline: 'Random prompts',
+      category: 'utility',
+      contentRating: 'g',
+      _count: { screenshots: 0 },
+      ...over,
+    });
+    /** Answers with only the columns the lookup SELECTS, so a dropped column is seen. */
+    const answer = (which: 'draft' | 'live' | 'reset', row: Record<string, unknown>) =>
+      mockDbWrite.appListing.findFirst.mockImplementation(
+        async (args: { where?: Record<string, unknown>; select?: Record<string, unknown> }) => {
+          const w = args?.where ?? {};
+          const hit =
+            (which === 'draft' && w.status === 'draft' && w.appBlockId === null) ||
+            (which === 'live' && w.appBlockId === 'apb_existing' && w.status === undefined) ||
+            (which === 'reset' && w.appBlockId === 'apb_existing' && w.status === 'pending');
+          if (!hit) return null;
+          const select = args?.select;
+          return select ? Object.fromEntries(Object.entries(row).filter(([k]) => select[k])) : row;
+        }
+      );
+
+    it('🔴 a FIRST version whose draft has no icon or cover: approval blocked, next step in plain words, every problem listed', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      answer('draft', listingRow());
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+      });
+
+      // The submit itself went through.
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+      expect(result.listing).toEqual({
+        approvalBlocked: true,
+        missing: ['icon', 'cover'],
+        nextStep:
+          "Add an icon and a cover on your listing's Media tab before a moderator can approve it.",
+        problems: [
+          {
+            code: 'missing-icon',
+            label: 'Missing icon (required before publishing)',
+            severity: 'blocking',
+          },
+          {
+            code: 'missing-cover',
+            label: 'Missing cover image (required before publishing)',
+            severity: 'blocking',
+          },
+          {
+            code: 'no-screenshots',
+            label: 'No screenshots (recommended, optional)',
+            severity: 'advisory',
+          },
+        ],
+      });
+    });
+
+    it('🔴 names only what is missing: a draft with an icon but no cover', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      answer('draft', listingRow({ iconId: 71, _count: { screenshots: 2 } }));
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+      });
+      expect(result.listing).toMatchObject({
+        approvalBlocked: true,
+        missing: ['cover'],
+        nextStep: "Add a cover on your listing's Media tab before a moderator can approve it.",
+      });
+      expect(result.listing!.problems.map((p) => p.code)).toEqual(['missing-cover']);
+    });
+
+    it('a draft with both: not blocked, no next step', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      answer('draft', listingRow({ iconId: 71, coverId: 73, _count: { screenshots: 1 } }));
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+      });
+      expect(result.listing).toEqual({
+        approvalBlocked: false,
+        missing: [],
+        nextStep: null,
+        problems: [],
+      });
+    });
+
+    it('an UPDATE to an app with a live listing that has both: not blocked (the normal update path)', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      existingAppOwnedBy(42);
+      answer('live', listingRow({ status: 'approved', iconId: 81, coverId: 83 }));
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle({ version: '0.2.0' }),
+        submittedByUserId: 42,
+      });
+      expect(result.listing).toMatchObject({ approvalBlocked: false, missing: [], nextStep: null });
+    });
+
+    it('an UPDATE to a live listing that went live art-less is reported, but NOT as blocking approval (the version approve does not publish it)', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      existingAppOwnedBy(42);
+      answer('live', listingRow({ status: 'approved', coverId: 83 }));
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle({ version: '0.2.0' }),
+        submittedByUserId: 42,
+      });
+      expect(result.listing).toMatchObject({
+        approvalBlocked: false,
+        missing: ['icon'],
+        nextStep: null,
+      });
+      expect(result.listing!.problems.map((p) => p.code)).toContain('missing-icon');
+    });
+
+    it('🔴 an UPDATE whose listing a moderator RESET (pending, art-less) is NOT blocked — resets are exempt', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      existingAppOwnedBy(42);
+      answer('reset', listingRow({ status: 'pending', coverId: 83 }));
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle({ version: '0.2.0' }),
+        submittedByUserId: 42,
+      });
+      expect(result.listing).toMatchObject({
+        approvalBlocked: false,
+        missing: ['icon'],
+        nextStep: null,
+      });
+    });
+
+    it('🔴 no listing row at all: icon and cover reported missing with a next step, not null', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      // Every listing lookup answers nothing: a draft create that failed, or an app whose
+      // listing was never minted. The approve's legacy create then mints one with no art.
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+      });
+      expect(result.listing).toEqual({
+        approvalBlocked: false,
+        missing: ['icon', 'cover'],
+        nextStep:
+          "Your app has no store listing yet. Once it is approved, add an icon and a cover on its listing's Media tab.",
+        problems: [
+          {
+            code: 'missing-icon',
+            label: 'Missing icon (required before publishing)',
+            severity: 'blocking',
+          },
+          {
+            code: 'missing-cover',
+            label: 'Missing cover image (required before publishing)',
+            severity: 'blocking',
+          },
+        ],
+      });
+    });
+
+    it('🔴 an UPDATE to an app with no on-site listing row: null, not the first-version "no store listing yet" step', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      // The app is already live, so "once it is approved" would be wrong, and listMyPublishRequests
+      // reports no problems for a keyed request with no on-site listing.
+      existingAppOwnedBy(42);
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle({ version: '0.2.0' }),
+        submittedByUserId: 42,
+      });
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+      expect(result.listing).toBeNull();
+    });
+
+    it('🔴 reports the same problems /apps/mine shows for the same listing, blocked and scanning media included', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      const { listMyAppListings } = await import('../app-access.service');
+      const row = listingRow({ iconId: 7, coverId: 9, _count: { screenshots: 1 } });
+      answer('draft', row);
+      const shots = async () => [{ appListingId: 'apl_ready_1', imageId: 31 }];
+      const images = async (args: { where?: { id?: { in?: number[] } } }) =>
+        [
+          { id: 7, ingestion: 'Blocked', nsfwLevel: null },
+          { id: 9, ingestion: 'Pending', nsfwLevel: null },
+          { id: 31, ingestion: 'Scanned', nsfwLevel: null },
+        ].filter((i) => args?.where?.id?.in?.includes(i.id) ?? true);
+      // Both reads see the same assets: the submit reads the primary, /apps/mine the replica.
+      mockDbWrite.appListingScreenshot.findMany.mockImplementation(shots);
+      mockDbWrite.image.findMany.mockImplementation(images);
+      mockDbRead.appListingScreenshot.findMany.mockImplementation(shots);
+      mockDbRead.image.findMany.mockImplementation(images);
+
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+      });
+      // The same row as /apps/mine reads it: its access probe and its hydrate.
+      mockDbRead.appListing.findMany.mockResolvedValue([
+        { ...row, slug: 'hello', name: 'Hello World', appBlockId: null, appBlock: null },
+      ]);
+      const mine = await listMyAppListings({ userId: 42 });
+
+      expect(mine.map((m) => m.appListingId)).toEqual(['apl_ready_1']);
+      expect(mine[0].problems).toEqual([
+        {
+          code: 'blocked-media',
+          label: 'Replace the blocked icon before it can publish',
+          severity: 'blocking',
+        },
+        { code: 'scanning-media', label: 'Cover is still being scanned', severity: 'advisory' },
+      ]);
+      expect(result.listing!.problems).toEqual(mine[0].problems);
+    });
+
+    it('a failing readiness read never fails the submit (listing: null)', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbWrite.appListing.findFirst.mockRejectedValue(new Error('replica went away'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const result = await submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+        });
+        expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledOnce();
+        expect(result.listing).toBeNull();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
 });
 
 // ---- withdrawRequest -------------------------------------------------------
 
+/**
+ * The suite's beforeEach strips `$transaction`'s implementation, so a callback would never run.
+ * Run it on the write mock, so a write made inside a transaction is recorded like any other.
+ */
+function runTransactionsOnWriteMock() {
+  (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(async (arg: unknown) =>
+    typeof arg === 'function'
+      ? (arg as (tx: unknown) => Promise<unknown>)(mockDbWrite)
+      : Promise.all(arg as unknown[])
+  );
+}
+
+/** Raw statements that WRITE the review-holds table, on either client (tx runs on the write mock). */
+function holdWrites(): string[] {
+  return [mockDbWrite, mockDbRead]
+    .flatMap((c) =>
+      ['$executeRaw', '$executeRawUnsafe', '$queryRaw', '$queryRawUnsafe'].flatMap((m) => {
+        const fn = (c as unknown as Record<string, { mock?: { calls: unknown[][] } } | undefined>)[
+          m
+        ];
+        return (fn?.mock?.calls ?? []).map((call) =>
+          Array.isArray(call[0]) ? (call[0] as string[]).join('?') : String(call[0])
+        );
+      })
+    )
+    .filter((sql) => /app_publish_request_holds/.test(sql) && /\b(UPDATE|DELETE)\b/i.test(sql));
+}
+
 describe('withdrawRequest', () => {
+  it('holdWrites sees a hold cleared through a transaction (negative control)', async () => {
+    runTransactionsOnWriteMock();
+    const { clearHold } = await import('../publish-request-holds.service');
+    (mockDbWrite.$executeRaw as ReturnType<typeof vi.fn>).mockResolvedValue(1);
+    await (mockDbWrite.$transaction as (cb: (tx: unknown) => Promise<unknown>) => Promise<unknown>)(
+      (tx) => clearHold(tx as never, { holdId: 7, actorUserId: 1, reason: 'check finished, clean' })
+    ).catch(() => undefined);
+    expect(holdWrites()).not.toEqual([]);
+  });
+
+  it('🔴 a developer withdrawing their request never lifts a moderator hold on the app', async () => {
+    runTransactionsOnWriteMock();
+    const { withdrawRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: 'pubreq_x',
+      slug: 'held-app',
+      status: 'pending',
+      submittedByUserId: 42,
+    });
+    mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
+    await withdrawRequest({ publishRequestId: 'pubreq_x', userId: 42 });
+    expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalled();
+    expect(holdWrites()).toEqual([]);
+  });
+
   it('moves pending → withdrawn for the owner via a status-guarded updateMany', async () => {
     const { withdrawRequest } = await import('../publish-request.service');
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
@@ -795,6 +1595,32 @@ describe('withdrawRequest', () => {
     });
     // The unconditional single-row update path must be gone.
     expect(mockDbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+  });
+
+  // A withdraw while a moderator's approve holds the app's claim would leave the approve
+  // half-applied (it has written outside its transaction): refused, nothing written.
+  it('🔴 refused while a moderator is approving the version, writing nothing', async () => {
+    const { withdrawRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: 'pubreq_x',
+      status: 'pending',
+      submittedByUserId: 42,
+      slug: 'hello',
+    });
+    mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
+    (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+      async (cb: (tx: unknown) => Promise<unknown>) =>
+        cb({
+          ...mockDbWrite,
+          $queryRaw: async (strings: readonly string[]) =>
+            strings.join('?').includes('app_publish_request_approve_claims') ? [{ n: 1 }] : [],
+          $executeRaw: async () => 0,
+        })
+    );
+    await expect(withdrawRequest({ publishRequestId: 'pubreq_x', userId: 42 })).rejects.toThrow(
+      /a moderator is approving this version right now/
+    );
+    expect(mockDbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('is idempotent on already-withdrawn (no write at all)', async () => {
@@ -1141,7 +1967,7 @@ describe('listPendingRequests', () => {
       manifest: {},
       fileSummary: {},
       manifestDiffSummary: {},
-      submittedBy: { id: 1, username: 'dev', image: null },
+      submittedBy: { id: 1, username: 'dev', deletedAt: null, image: null },
       ...over,
     };
   }
@@ -1158,7 +1984,33 @@ describe('listPendingRequests', () => {
     // findMany should have been called with orderBy submittedAt asc.
     const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
     expect(arg.orderBy).toEqual({ submittedAt: 'asc' });
-    expect(arg.where).toEqual({ status: 'pending' });
+    // Pending, AND what the build gate lets moderators see (its own suite pins which rows).
+    expect(arg.where).toEqual({ status: 'pending', ...MODERATOR_VISIBLE_PENDING_WHERE });
+  });
+
+  it("the 'unverified' view lists what the build gate keeps out of the queue", async () => {
+    const { listPendingRequests } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    await listPendingRequests({ view: 'unverified' });
+    const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
+    expect(arg.where).toEqual({ status: 'pending', ...MODERATOR_HIDDEN_PENDING_WHERE });
+  });
+
+  it('each row carries its build gate, from the stored preview columns', async () => {
+    const { listPendingRequests } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      row({ id: 'pubreq_live', deployState: 'preview-live', deployDetail: null }),
+      row({ id: 'pubreq_none', deployState: null, deployDetail: null }),
+      row({ id: 'pubreq_old', deployState: 'preview-failed', deployDetail: '{}' }),
+    ]);
+    const result = await listPendingRequests({});
+    expect(result.items.map((r: { id: string; buildGate: string }) => [r.id, r.buildGate])).toEqual(
+      [
+        ['pubreq_live', 'verified'],
+        ['pubreq_none', 'awaiting-build'],
+        ['pubreq_old', 'needs-attention'],
+      ]
+    );
   });
 
   it('paginates using cursor', async () => {
@@ -1204,6 +2056,52 @@ describe('listPendingRequests', () => {
 
 // ---- listApprovedRequests --------------------------------------------------
 
+describe('listApprovedRequests — build signals on failed rows', () => {
+  it('attaches the latest attempt’s step + class to a FAILED row only, never the excerpt', async () => {
+    const { listApprovedRequests } = await import('../publish-request.service');
+    const updated = new Date('2026-10-08T19:00:00Z');
+    const base = {
+      appBlockId: 'apb_1',
+      slug: 'hello',
+      version: '0.1.0',
+      submittedAt: new Date('2026-05-27T10:00:00Z'),
+      reviewedAt: new Date('2026-05-28T12:00:00Z'),
+      approvalNotes: null,
+      bundleSizeBytes: 1n,
+      bundleSha256: 'abc',
+      manifest: {},
+      fileSummary: {},
+      manifestDiffSummary: {},
+      submittedBy: { id: 1, username: 'dev', deletedAt: null, image: null },
+      reviewedBy: { id: 999, username: 'mod', deletedAt: null, image: null },
+      deployUpdatedAt: updated,
+    };
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      { ...base, id: 'pubreq_failed', deployState: 'failed' },
+      { ...base, id: 'pubreq_live', deployState: 'live' },
+    ]);
+    mockDbRead.appBlockBuildAttempt.findMany.mockResolvedValueOnce([
+      {
+        publishRequestId: 'pubreq_failed',
+        failedStep: 'scan',
+        failureClass: 'unknown',
+        createdAt: new Date(updated.getTime() + 5),
+      },
+    ]);
+    const result = await listApprovedRequests({});
+    expect(
+      result.items.map((r: { id: string; buildSignals: unknown }) => [r.id, r.buildSignals])
+    ).toEqual([
+      ['pubreq_failed', { failedStep: 'scan', failureClass: 'unknown' }],
+      ['pubreq_live', null],
+    ]);
+    expect(
+      mockDbRead.appBlockBuildAttempt.findMany.mock.calls.at(-1)?.[0].where.publishRequestId
+    ).toEqual({ in: ['pubreq_failed'] });
+    for (const item of result.items) expect(item).not.toHaveProperty('deployDetail');
+  });
+});
+
 describe('listApprovedRequests', () => {
   function row(over: Record<string, unknown> = {}) {
     return {
@@ -1219,8 +2117,8 @@ describe('listApprovedRequests', () => {
       manifest: {},
       fileSummary: {},
       manifestDiffSummary: {},
-      submittedBy: { id: 1, username: 'dev', image: null },
-      reviewedBy: { id: 999, username: 'mod', image: null },
+      submittedBy: { id: 1, username: 'dev', deletedAt: null, image: null },
+      reviewedBy: { id: 999, username: 'mod', deletedAt: null, image: null },
       ...over,
     };
   }
@@ -1251,12 +2149,29 @@ describe('listApprovedRequests', () => {
     mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
       row({
         approvalNotes: 'reviewed the iframe sandbox flags, looks good',
-        reviewedBy: { id: 999, username: 'modzilla', image: null },
+        reviewedBy: { id: 999, username: 'modzilla', deletedAt: null, image: null },
       }),
     ]);
     const result = await listApprovedRequests({});
     expect(result.items[0].approvalNotes).toBe('reviewed the iframe sandbox flags, looks good');
-    expect(result.items[0].reviewedBy).toEqual({ id: 999, username: 'modzilla', image: null });
+    expect(result.items[0].reviewedBy).toEqual({
+      id: 999,
+      username: 'modzilla',
+      deletedAt: null,
+      image: null,
+    });
+  });
+
+  it('🔴 does NOT select deployDetail — moderators get the structured state, never the excerpt', async () => {
+    const { listApprovedRequests } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    await listApprovedRequests({});
+    const select = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0].select;
+    expect(select.deployDetail).toBeUndefined();
+    // Positive control: the lifecycle fields the Approved tab DOES render are still selected,
+    // so the assertion above is about deployDetail rather than an empty select.
+    expect(select.deployState).toBe(true);
+    expect(select.deployUpdatedAt).toBe(true);
   });
 
   it('paginates with cursor — uses cursor + skip:1 + take=limit+1', async () => {
@@ -1308,8 +2223,8 @@ describe('listRejectedRequests', () => {
       manifest: {},
       fileSummary: {},
       manifestDiffSummary: {},
-      submittedBy: { id: 1, username: 'dev', image: null },
-      reviewedBy: { id: 999, username: 'mod', image: null },
+      submittedBy: { id: 1, username: 'dev', deletedAt: null, image: null },
+      reviewedBy: { id: 999, username: 'mod', deletedAt: null, image: null },
       ...over,
     };
   }
@@ -1340,14 +2255,19 @@ describe('listRejectedRequests', () => {
     mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
       row({
         rejectionReason: 'iframe.src origin must match the OauthClient allowedOrigin',
-        reviewedBy: { id: 999, username: 'modzilla', image: null },
+        reviewedBy: { id: 999, username: 'modzilla', deletedAt: null, image: null },
       }),
     ]);
     const result = await listRejectedRequests({});
     expect(result.items[0].rejectionReason).toBe(
       'iframe.src origin must match the OauthClient allowedOrigin'
     );
-    expect(result.items[0].reviewedBy).toEqual({ id: 999, username: 'modzilla', image: null });
+    expect(result.items[0].reviewedBy).toEqual({
+      id: 999,
+      username: 'modzilla',
+      deletedAt: null,
+      image: null,
+    });
   });
 
   it('paginates with cursor — uses cursor + skip:1 + take=limit+1', async () => {
@@ -1384,6 +2304,13 @@ describe('listRejectedRequests', () => {
 
 // ---- approveRequest --------------------------------------------------------
 
+const claimReleases = () =>
+  mockDbWrite.$executeRaw.mock.calls.filter(
+    (c: unknown[]) =>
+      Array.isArray(c[0]) &&
+      (c[0] as string[]).join('?').includes('DELETE FROM app_publish_request_approve_claims')
+  ).length;
+
 describe('approveRequest', () => {
   function pendingRequest(over: Record<string, unknown> = {}) {
     return {
@@ -1395,6 +2322,8 @@ describe('approveRequest', () => {
       bundleKey: 'bundles/sha.zip',
       submittedByUserId: 42,
       appBlockId: null,
+      // The build gate: its review build passed (approveRequest refuses otherwise).
+      ...VERIFIED_REVIEW_BUILD,
       ...over,
     };
   }
@@ -1415,8 +2344,184 @@ describe('approveRequest', () => {
     mockForgejo.commitFiles.mockResolvedValue({ sha: 'commit_sha_abc' });
   });
 
+  it.each(['my--app', 'a---b'])(
+    'refuses a first version of %s before creating the OAuth client, repo or app block',
+    async (slug) => {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest({ slug }));
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+
+      await expect(
+        approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+      ).rejects.toThrow(
+        `Cannot approve: blockId "${slug}" must not contain consecutive hyphens ("--"): app storage treats a run of hyphens as a single separator, so it could share storage with another app. Use single hyphens.`
+      );
+      expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+      expect(mockForgejo.createRepoFromTemplate).not.toHaveBeenCalled();
+      expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a first version with a reserved blockId before creating the OAuth client, repo or app block', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRequest({ slug: 'review-0123456789abcdef' })
+    );
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+    mockBundleBuffer.current = await makeValidBundle();
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(
+      'Cannot approve: blockId "review-0123456789abcdef" is reserved: ids starting with "review-"'
+    );
+    expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+    expect(mockForgejo.createRepoFromTemplate).not.toHaveBeenCalled();
+    expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['my-app', 'ab-c-d', 'plainapp'])('approves a first version of %s', async (slug) => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest({ slug }));
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+    mockBundleBuffer.current = await makeValidBundle();
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).resolves.toMatchObject({ isFirstVersion: true });
+    expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
+  });
+
+  // approveRequest resets the request's deploy state (clearing its detail) before it tears the
+  // preview down, so the teardown must use the detail read before that write: the preview's sha
+  // and serving mode. The DB fake below clears the detail once the 'building' write lands, as the
+  // real row does.
+  it('approving a request with a shared-server preview unpublishes THAT preview', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    const PREVIEW_SHA = 'b'.repeat(40);
+    let reset = false;
+    mockDbWrite.appBlockPublishRequest.updateMany.mockImplementation((async (a: {
+      data?: { deployState?: string };
+    }) => {
+      if (a?.data?.deployState === 'building') reset = true;
+      return { count: 1 };
+    }) as never);
+    mockDbRead.appBlockPublishRequest.findUnique.mockImplementation((async () =>
+      pendingRequest(
+        reset
+          ? { deployState: 'building', deployDetail: null }
+          : {
+              deployState: 'preview-live',
+              deployDetail: JSON.stringify({ sha: PREVIEW_SHA, sharedServer: true }),
+            }
+      )) as never);
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+    mockBundleBuffer.current = await makeValidBundle();
+    mockDeleteReviewResources.mockClear();
+
+    await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+    await vi.waitFor(() => expect(mockDeleteReviewResources).toHaveBeenCalled(), {
+      timeout: 15_000,
+    });
+    expect(reset).toBe(true);
+    expect(mockDeleteReviewResources).toHaveBeenCalledWith({
+      slug: 'hello',
+      sha: PREVIEW_SHA,
+      publishRequestId: 'pubreq_1',
+      sharedServer: true,
+    });
+  });
+
+  it('approves a new version of an EXISTING app whose blockId contains consecutive hyphens', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRequest({ slug: 'old--name' })
+    );
+    mockDbRead.appBlock.findFirst.mockResolvedValue({
+      id: 'apb_legacy',
+      appId: 'oc_legacy',
+      repoUrl: 'https://forgejo.example/civitai-apps/old--name',
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://old--name.civit.ai'] },
+    });
+    mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).resolves.toMatchObject({ isFirstVersion: false, appBlockId: 'apb_legacy' });
+  });
+
+  it('🔴 a hold placed after the claim expired leaves the held version unbuilt and unannounced', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    const finalise = await finaliseMock();
+    const notify = vi.mocked(
+      (await import('~/server/services/blocks/app-block-notify')).notifyAppBlockSubmitter
+    );
+    const takeDown = vi.mocked(
+      (await import('~/server/services/blocks/live-unpublish.service')).takeDownLiveApp
+    );
+    takeDown.mockClear();
+    const bust = vi.mocked(
+      (await import('~/server/services/blocks/app-listing.service')).bustAppListingCatalogCache
+    );
+    bust.mockClear();
+    finalise.mockClear();
+    notify.mockClear();
+    mockTriggerBuild.mockClear();
+    finalise.mockImplementationOnce(async () => ({
+      lateHoldIds: [7],
+      revokedTokens: { clientId: 'appblk-hello', userIds: [5] },
+    }));
+    mockRevokeOrchestratorTokens.mockClear();
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+    mockBundleBuffer.current = await makeValidBundle();
+
+    const result = await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+
+    expect(finalise).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
+    expect(mockTriggerBuild).not.toHaveBeenCalled();
+    expect(result.lateHoldIds).toEqual([7]);
+    // The previous version stops serving on the subdomain too.
+    expect(takeDown).toHaveBeenCalledWith('hello', { awaitMs: 20_000 });
+    // The put-back listing is not served from a stale catalog cache.
+    expect(bust).toHaveBeenCalled();
+    // The tokens the late hold revoked are dropped from the orchestrator's auth cache too.
+    expect(mockRevokeOrchestratorTokens).toHaveBeenCalledWith({ userId: 5 });
+    // ...before the takedown wait, not after it.
+    expect(mockRevokeOrchestratorTokens.mock.invocationCallOrder[0]).toBeLessThan(
+      takeDown.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('a late hold whose takedown is unconfirmed hands the moderator the note', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    const finalise = await finaliseMock();
+    const takeDown = vi.mocked(
+      (await import('~/server/services/blocks/live-unpublish.service')).takeDownLiveApp
+    );
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+    mockBundleBuffer.current = await makeValidBundle();
+
+    finalise.mockImplementationOnce(async () => ({ lateHoldIds: [7], revokedTokens: null }));
+    takeDown.mockResolvedValueOnce({ liveNote: 'hello may still be served on its subdomain: x' });
+    const noted = await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+    expect(noted.liveNote).toBe('hello may still be served on its subdomain: x');
+
+    finalise.mockImplementationOnce(async () => ({ lateHoldIds: [7], revokedTokens: null }));
+    takeDown.mockRejectedValueOnce(new Error('boom'));
+    const thrown = await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+    expect(thrown.liveNote).toBe(
+      'hello may still be served on its subdomain: its live takedown could not be started'
+    );
+  });
+
   it('first-version happy path wires the 4 external systems in order', async () => {
     const { approveRequest } = await import('../publish-request.service');
+    const finalise = await finaliseMock();
+    finalise.mockClear();
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
     mockDbRead.appBlock.findFirst.mockResolvedValue(null);
     mockBundleBuffer.current = await makeValidBundle();
@@ -1430,13 +2535,25 @@ describe('approveRequest', () => {
     expect(result.isFirstVersion).toBe(true);
     expect(result.forgejoCommitSha).toBe('commit_sha_abc');
 
+    // 🔴 The approved flip goes through the final hold check, never around it.
+    expect(finalise).toHaveBeenCalledTimes(1);
+    expect(finalise).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        publishRequestId: 'pubreq_1',
+        reviewerUserId: 999,
+        forgejoCommitSha: 'commit_sha_abc',
+        holdDecision: expect.objectContaining({ slug: 'hello' }),
+      })
+    );
+
     // Order of operations checks
     expect(mockDbWrite.oauthClient.create).toHaveBeenCalledOnce();
     expect(mockForgejo.createRepoFromTemplate).toHaveBeenCalledOnce();
     expect(mockForgejo.ensurePushWebhook).toHaveBeenCalledOnce();
     expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
     expect(mockForgejo.commitFiles).toHaveBeenCalledOnce();
-    expect(mockDbWrite.appBlockPublishRequest.update).toHaveBeenCalledOnce();
+    expect(decisionWrites('approved')).toHaveLength(1);
 
     // no-trust-on-push: the FIRST DEPLOY is unaffected, but the build is now
     // triggered by approveRequest itself (the git-push webhook no longer
@@ -1452,6 +2569,14 @@ describe('approveRequest', () => {
     expect(mockTriggerBuild).toHaveBeenCalledWith(
       expect.objectContaining({ slug: 'hello', sha: 'commit_sha_abc' })
     );
+    // The approve commit is on the push ledger as a platform push, so the next request's pusher
+    // check starts its window here.
+    const ledgerRows = mockDbWrite.$executeRaw.mock.calls.filter(([strings]) =>
+      String((strings as TemplateStringsArray).join('?')).includes('app_block_pushes')
+    );
+    expect(ledgerRows.map(([, ...values]) => values)).toEqual([
+      ['hello', null, 'commit_sha_abc', null],
+    ]);
     // Any stray pending review request the webhook may have parked for the slug
     // while racing this approve is superseded (withdrawn).
     expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
@@ -1459,6 +2584,27 @@ describe('approveRequest', () => {
         where: expect.objectContaining({ slug: 'hello', status: 'pending' }),
         data: { status: 'withdrawn' },
       })
+    );
+
+    // The run the trigger started is recorded (the stale-run guard's key) BEFORE the
+    // 'building' write, under the run name the trigger returned.
+    expect(mockDbWrite.appBlockBuildAttempt.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        publishRequestId: 'pubreq_1',
+        slug: 'hello',
+        sha: 'commit_sha_abc',
+        runId: 'pipelinerun-mock',
+        mode: 'build',
+        status: 'triggered',
+      }),
+      select: { id: true },
+    });
+    const buildingWrite = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.findIndex(
+      (c: unknown[]) =>
+        (c[0] as { data?: { deployState?: string } }).data?.deployState === 'building'
+    );
+    expect(mockDbWrite.appBlockBuildAttempt.create.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDbWrite.appBlockPublishRequest.updateMany.mock.invocationCallOrder[buildingWrite]
     );
 
     // Phase 2: after triggerBuild succeeds, the approved request is marked
@@ -1484,7 +2630,7 @@ describe('approveRequest', () => {
     // allowedScopes is the manifest-derived ceiling — for the default
     // zero-scope manifest that's 0, NOT TokenScope.Full (33554431).
     expect(ocArg.grants).toEqual([]);
-    expect(ocArg.allowedScopes).toBe(0);
+    expect(ocArg.allowedScopes).toBe(0n);
 
     // commitFiles received the bundle contents with replaceAllFiles=true.
     const commitArg = mockForgejo.commitFiles.mock.calls[0][0];
@@ -1515,6 +2661,78 @@ describe('approveRequest', () => {
     expect((abArg.manifest as any).iframe.src).toBe('https://hello.civit.ai/');
   });
 
+  it('🔴 refuses to approve while the app owner has not accepted the App Developer Terms; nothing ships', async () => {
+    const terms = await import('~/server/services/blocks/app-developer-terms.service');
+    vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(
+      async (userId) => userId !== 7
+    );
+    try {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue({
+        id: 'apb_existing',
+        appId: 'oc_existing',
+        repoUrl: 'https://forgejo.example/civitai-apps/hello',
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'], userId: 7 },
+      });
+      await expect(
+        approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+      ).rejects.toThrow("The app's owner has not accepted the current App Developer Terms yet.");
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      expect(mockDbWrite.appBlock.update).not.toHaveBeenCalled();
+      expect(mockDbWrite.oauthClient.update).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(async () => true);
+    }
+  });
+
+  it("approve checks the listing's canonical owner, not the block's, when the two differ", async () => {
+    const terms = await import('~/server/services/blocks/app-developer-terms.service');
+    vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(
+      async (userId) => userId !== 8
+    );
+    mockDbRead.appListing.findUnique.mockImplementation(async (args: { where: unknown }) =>
+      JSON.stringify(args.where) === JSON.stringify({ appBlockId: 'apb_existing' })
+        ? { kind: 'offsite', userId: 8 }
+        : null
+    );
+    try {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue({
+        id: 'apb_existing',
+        appId: 'oc_existing',
+        repoUrl: 'https://forgejo.example/civitai-apps/hello',
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'], userId: 7 },
+      });
+      await expect(
+        approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+      ).rejects.toThrow("The app's owner has not accepted the current App Developer Terms yet.");
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(async () => true);
+    }
+  });
+
+  it('a first version, with no app yet, checks the submitter; nothing ships', async () => {
+    const terms = await import('~/server/services/blocks/app-developer-terms.service');
+    vi.mocked(terms.hasAcceptedAppDeveloperTerms)
+      .mockClear()
+      .mockImplementation(async (userId) => userId !== 42);
+    try {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      await expect(
+        approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+      ).rejects.toThrow("The app's owner has not accepted the current App Developer Terms yet.");
+      expect(terms.hasAcceptedAppDeveloperTerms).toHaveBeenCalledWith(42);
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(terms.hasAcceptedAppDeveloperTerms).mockImplementation(async () => true);
+    }
+  });
+
   it('🔴 W13 onsite reset re-approve (SUBSEQUENT-version): restores the listing AND UN-SUSPENDS the block', async () => {
     // The real reset scenario: the block ALREADY exists (isFirstVersion=false), so the
     // approve takes the subsequent-version `appBlock.update` branch — which refreshes
@@ -1527,7 +2745,7 @@ describe('approveRequest', () => {
       id: 'apb_existing',
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
-      app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
     // The reset listing flip matches one row (listing WAS pending) → reset re-approve.
@@ -1567,12 +2785,13 @@ describe('approveRequest', () => {
       id: 'apb_existing',
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
-      app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
     // The reset listing exists + is pending (found by id), but its icon is still
     // scanning (the shared wrapper re-reads icon/cover by id, then the scan gate).
-    mockDbWrite.appListing.findFirst.mockResolvedValue({ id: 'apl_reset' });
+    // icon + cover set: the publish floor every go-live checks up front.
+    mockDbWrite.appListing.findFirst.mockResolvedValue({ id: 'apl_reset', iconId: 1, coverId: 2 });
     mockDbWrite.appListing.findUnique.mockResolvedValue({ iconId: 1, coverId: 2 });
     mockDbWrite.image.findMany.mockImplementation(
       async (args: { where?: { id?: { in?: number[] } } }) =>
@@ -1615,11 +2834,12 @@ describe('approveRequest', () => {
       id: 'apb_existing',
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
-      app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
     // The reset listing exists (found by id) with all-Scanned icon+cover → gate passes.
-    mockDbWrite.appListing.findFirst.mockResolvedValue({ id: 'apl_reset' });
+    // icon + cover set: the publish floor every go-live checks up front.
+    mockDbWrite.appListing.findFirst.mockResolvedValue({ id: 'apl_reset', iconId: 1, coverId: 2 });
     mockDbWrite.appListing.findUnique.mockResolvedValue({ iconId: 1, coverId: 2 });
     // Re-stage the clean image impl (clearAllMocks doesn't reset a prior test's impl).
     mockDbWrite.image.findMany.mockImplementation(
@@ -1669,7 +2889,7 @@ describe('approveRequest', () => {
   // fails the control rather than passing it.
   // -------------------------------------------------------------------------
   const wireResetListingLookup = (opts: { openListingReview: boolean }) => {
-    const row = { id: 'apl_reset', contentRating: 'g' };
+    const row = { id: 'apl_reset', contentRating: 'g', iconId: 1, coverId: 2 };
     // What sits on `AppListing.publishRequests` for the fake row.
     const requests: Record<string, unknown>[] = opts.openListingReview
       ? [{ status: 'pending', kind: 'onsite' }]
@@ -1701,7 +2921,11 @@ describe('approveRequest', () => {
       return { count: hit ? 1 : 0 };
     });
     // Scan-clean + rating-floor reads for the arm where the lookup DOES find the row.
-    mockDbWrite.appListing.findUnique.mockResolvedValue({ iconId: 1, coverId: 2, contentRating: 'g' });
+    mockDbWrite.appListing.findUnique.mockResolvedValue({
+      iconId: 1,
+      coverId: 2,
+      contentRating: 'g',
+    });
     mockDbWrite.appListingScreenshot.findMany.mockResolvedValue([]);
     mockDbWrite.image.findMany.mockImplementation(
       async (args: { where?: { id?: { in?: number[] } } }) =>
@@ -1720,7 +2944,7 @@ describe('approveRequest', () => {
       id: 'apb_existing',
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
-      app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
   };
@@ -1768,7 +2992,9 @@ describe('approveRequest', () => {
 
     expect(flippedRows).toHaveLength(1);
     expect(flippedRows[0]).toMatchObject({ data: { status: 'approved' } });
-    expect(unsuspendCall()).toEqual([{ where: { id: 'apb_existing', status: 'suspended' }, data: { status: 'approved' } }]);
+    expect(unsuspendCall()).toEqual([
+      { where: { id: 'apb_existing', status: 'suspended' }, data: { status: 'approved' } },
+    ]);
   });
 
   it('🔴 the reset restore FLOORS contentRating at the media-derived rating (raise-only)', async () => {
@@ -1786,15 +3012,23 @@ describe('approveRequest', () => {
     // a mutant that echoed the declared value, or read the icon instead of the cover,
     // produces a different answer than the one asserted.
     const { approveRequest } = await import('../publish-request.service');
+    recordRatingChange.mockClear();
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
     mockDbRead.appBlock.findFirst.mockResolvedValue({
       id: 'apb_existing',
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
-      app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
-    mockDbWrite.appListing.findFirst.mockResolvedValue({ id: 'apl_reset', contentRating: 'g' });
+    // Answer ONLY the (3b-reset) probe. Answering the (3b-transition) draft probe as well
+    // would run that branch too, and its hand-off to the history would stand in for this one.
+    mockDbWrite.appListing.findFirst.mockImplementation(
+      async (args: { where?: { status?: string } }) =>
+        args?.where?.status === 'pending'
+          ? { id: 'apl_reset', contentRating: 'g', iconId: 1, coverId: 2 }
+          : null
+    );
     mockDbWrite.appListing.findUnique.mockResolvedValue({
       iconId: 1,
       coverId: 2,
@@ -1824,6 +3058,14 @@ describe('approveRequest', () => {
         data: { status: 'approved', contentRating: 'x' },
       })
     );
+    expect(recordRatingChange).toHaveBeenCalledTimes(1);
+    expect(recordRatingChange).toHaveBeenCalledWith({
+      appListingId: 'apl_reset',
+      slug: 'hello',
+      before: 'g',
+      after: 'x',
+      actorUserId: 999,
+    });
   });
 
   it('the reset restore floor is RAISE-ONLY — tame media never lowers a mature rating', async () => {
@@ -1833,10 +3075,15 @@ describe('approveRequest', () => {
       id: 'apb_existing',
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
-      app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
-    mockDbWrite.appListing.findFirst.mockResolvedValue({ id: 'apl_reset', contentRating: 'r' });
+    mockDbWrite.appListing.findFirst.mockResolvedValue({
+      id: 'apl_reset',
+      contentRating: 'r',
+      iconId: 1,
+      coverId: 2,
+    });
     mockDbWrite.appListing.findUnique.mockResolvedValue({
       iconId: 1,
       coverId: 2,
@@ -1872,7 +3119,7 @@ describe('approveRequest', () => {
       id: 'apb_existing',
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
-      app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
     // Listing flip matches 0 rows (not a reset) → the block un-suspend is skipped.
@@ -1963,9 +3210,10 @@ describe('approveRequest', () => {
       })
     );
     // The publish_request is finalised approved.
-    const reqUpdate = mockDbWrite.appBlockPublishRequest.update.mock.calls.find(
+    const reqUpdate = mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.find(
       (c: any[]) => c[0]?.where?.id === 'pubreq_1'
     );
+    expect(reqUpdate?.[0]?.where?.status).toBe('pending');
     expect(reqUpdate?.[0]?.data?.status).toBe('approved');
   });
 
@@ -2027,13 +3275,155 @@ describe('approveRequest', () => {
     });
 
     const ocArg = mockDbWrite.oauthClient.create.mock.calls[0][0].data;
-    expect(ocArg.allowedScopes).toBe(5);
-    expect(ocArg.allowedScopes).not.toBe(33554431);
+    expect(ocArg.allowedScopes).toBe(5n);
+    expect(ocArg.allowedScopes).not.toBe(33554431n);
     expect(ocArg.grants).toEqual([]);
+  });
+
+  it('🔴 a review hold that appears after the first check refuses at the approve claim: nothing is written and no build starts', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+    mockDbRead.appBlock.findFirst.mockResolvedValue({
+      id: 'apb_existing',
+      appId: 'oc_existing',
+      repoUrl: 'https://forgejo.example/civitai-apps/hello',
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
+    });
+    mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
+    const hold = {
+      id: 7,
+      slug: 'hello',
+      placedByUserId: 1,
+      placedByUsername: 'mod',
+      placedByLabel: 'code-check',
+      reason: 'security check still running',
+    };
+    // The early check (on dbWrite) sees no hold; the final one, inside the transaction, does.
+    (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+      async (cb: (tx: unknown) => Promise<unknown>) =>
+        cb({
+          ...mockDbWrite,
+          $queryRaw: async (strings: unknown) =>
+            Array.isArray(strings) && strings.join('?').includes('FROM app_publish_request_holds')
+              ? [hold]
+              : [],
+          $executeRaw: async () => 0,
+          $executeRawUnsafe: async () => 0,
+        })
+    );
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(/open review hold/);
+    // Refused at the claim, before the approve's first write.
+    expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
+    expect(mockDbWrite.appBlock.update).not.toHaveBeenCalled();
+    expect(mockDbWrite.oauthClient.update).not.toHaveBeenCalled();
+    expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
+    expect(mockTriggerBuild).not.toHaveBeenCalled();
+  });
+
+  it('an override approves, and its reason is never written to the developer-visible approval notes', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+    mockDbRead.appBlock.findFirst.mockResolvedValue({
+      id: 'apb_existing',
+      appId: 'oc_existing',
+      repoUrl: 'https://forgejo.example/civitai-apps/hello',
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
+    });
+    mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
+    const hold = {
+      id: 7,
+      slug: 'hello',
+      placedByUserId: 1,
+      placedByUsername: 'mod',
+      placedByLabel: 'code-check',
+      reason: 'security check still running',
+    };
+    const holdsRead = async (strings: unknown) =>
+      Array.isArray(strings) && strings.join('?').includes('FROM app_publish_request_holds')
+        ? [hold]
+        : [];
+    mockDbWrite.$queryRaw.mockImplementation(holdsRead as never);
+    const executed: string[] = [];
+    (mockDbWrite.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+      async (cb: (tx: unknown) => Promise<unknown>) =>
+        cb({
+          ...mockDbWrite,
+          $queryRaw: holdsRead,
+          $executeRaw: async (strings: unknown) => {
+            if (Array.isArray(strings)) executed.push(strings.join('?'));
+            return 1;
+          },
+          $executeRawUnsafe: async () => 0,
+        })
+    );
+    const OVERRIDE = 'override text the developer must not see';
+
+    await approveRequest({
+      publishRequestId: 'pubreq_1',
+      reviewerUserId: 999,
+      approvalNotes: 'Reviewed.',
+      holdOverrideReason: OVERRIDE,
+      holdOverrideIds: [7],
+    });
+
+    expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ approvalNotes: 'Reviewed.' }) })
+    );
+    expect(JSON.stringify(mockDbWrite.appBlockPublishRequest.updateMany.mock.calls)).not.toContain(
+      OVERRIDE
+    );
+    expect(executed.some((sql) => sql.includes("cleared_kind = 'overridden'"))).toBe(true);
+    expect(executed.some((sql) => sql.includes('INSERT INTO "ModActivity"'))).toBe(true);
+    expect(claimReleases()).toBe(1);
+  });
+
+  it('🔴 an approve that fails after taking its claim releases it', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+    mockDbRead.appBlock.findFirst.mockResolvedValue({
+      id: 'apb_existing',
+      appId: 'oc_existing',
+      repoUrl: 'https://forgejo.example/civitai-apps/hello',
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
+    });
+    mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
+    mockForgejo.commitFiles.mockRejectedValueOnce(new Error('forgejo down'));
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(/forgejo down/);
+    expect(claimReleases()).toBe(1);
+  });
+
+  it('🔴 refuses a subsequent version before any write when its OAuth ceiling cannot be read', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+    mockDbRead.appBlock.findFirst.mockResolvedValue({
+      id: 'apb_existing',
+      appId: 'oc_existing',
+      repoUrl: 'https://forgejo.example/civitai-apps/hello',
+      app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
+    });
+    mockDbWrite.oauthClient.findUnique.mockResolvedValueOnce(null);
+    mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
+    mockForgejo.commitFiles.mockClear();
+    mockDbWrite.appBlock.update.mockClear();
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(/could not read the OAuth client/);
+    expect(mockDbWrite.appBlock.update).not.toHaveBeenCalled();
+    expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
   });
 
   it('subsequent-version happy path skips OauthClient + repo create', async () => {
     const { approveRequest } = await import('../publish-request.service');
+    const finalise = await finaliseMock();
+    finalise.mockClear();
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
     mockDbRead.appBlock.findFirst.mockResolvedValue({
       id: 'apb_existing',
@@ -2042,11 +3432,35 @@ describe('approveRequest', () => {
       // H-4 fix path: approveRequest's pre-validation reads the
       // existing OauthClient context off this relation.
       app: {
-        allowedScopes: 33554431,
+        allowedScopes: 33554431n,
         allowedOrigins: ['https://hello.civit.ai'],
       },
     });
     mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0' });
+    const prior = {
+      manifest: { blockId: 'hello', version: '0.1.0' },
+      version: '0.1.0',
+      approvedScopes: ['old:scope'],
+      contentRating: 'pg',
+      renderMode: 'iframe',
+      trustTier: 'unverified',
+    };
+    mockDbWrite.appBlock.findUnique.mockResolvedValueOnce(prior);
+    const listingBefore = {
+      id: 'al_hello',
+      kind: 'onsite',
+      status: 'approved',
+      contentRating: 'pg',
+      name: 'Hello',
+      tagline: null,
+      description: null,
+      category: null,
+      sourceRepoUrl: null,
+      appBlockId: 'apb_existing',
+    };
+    mockDbWrite.appListing.findUnique.mockImplementation(async (args: unknown) =>
+      (args as { where: { slug?: string } }).where.slug === 'hello' ? listingBefore : null
+    );
 
     const result = await approveRequest({
       publishRequestId: 'pubreq_1',
@@ -2055,6 +3469,37 @@ describe('approveRequest', () => {
 
     expect(result.isFirstVersion).toBe(false);
     expect(result.appBlockId).toBe('apb_existing');
+    // 🔴 What the app ran under before this approve reaches the final step, for a late hold.
+    expect(finalise).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        priorVersion: { block: prior, oauthClientId: 'oc_existing', allowedScopes: 33554431n },
+      })
+    );
+    // 🔴 The store listing as it was before the approve reaches it too.
+    expect(finalise).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        priorListing: expect.objectContaining({
+          id: 'al_hello',
+          name: 'Hello',
+          status: 'approved',
+        }),
+      })
+    );
+    mockDbWrite.appListing.findUnique.mockImplementation(async () => null);
+
+    // 🔴 The approved flip goes through the final hold check, never around it.
+    expect(finalise).toHaveBeenCalledTimes(1);
+    expect(finalise).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        publishRequestId: 'pubreq_1',
+        reviewerUserId: 999,
+        forgejoCommitSha: 'commit_sha_abc',
+        holdDecision: expect.objectContaining({ slug: 'hello' }),
+      })
+    );
 
     expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(mockForgejo.createRepoFromTemplate).not.toHaveBeenCalled();
@@ -2085,7 +3530,99 @@ describe('approveRequest', () => {
     const ocUpdateArg = mockDbWrite.oauthClient.update.mock.calls[0][0];
     expect(ocUpdateArg.where).toEqual({ id: 'oc_existing' });
     expect(ocUpdateArg.data.grants).toEqual([]);
-    expect(ocUpdateArg.data.allowedScopes).toBe(0);
+    expect(ocUpdateArg.data.allowedScopes).toBe(0n);
+  });
+
+  // An operator-granted AppDataRead bit (1n << 32n) maps to no manifest scope, so re-deriving the
+  // ceiling from the manifest alone would drop it on every approve. Fixture bits are pairwise
+  // distinct: the manifest derives 4n (models:read:self) | 1n (user:read:self) = 5n; the client also
+  // holds 8n (a bit the manifest no longer declares) and AppsRead 2147483648n (an opt-in bit that is
+  // NOT operator-preserved), both of which must still be dropped.
+  describe('re-deriving an existing app-block client keeps an operator-granted AppDataRead bit', () => {
+    const scopes = ['models:read:self', 'user:read:self'];
+
+    async function approveSubsequentWithClientScopes(allowedScopes: bigint) {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+        pendingRequest({ manifest: manifest({ version: '0.2.0', scopes }) })
+      );
+      mockDbRead.appBlock.findFirst.mockResolvedValue({
+        id: 'apb_existing',
+        appId: 'appblk-hello',
+        repoUrl: 'https://forgejo.example/civitai-apps/hello',
+        // The replica copy never holds bit 32, so only the primary read below can keep it:
+        // 2147483648n (AppsRead) | 8n | 1n.
+        app: { allowedScopes: 2147483657n, allowedOrigins: ['https://hello.civit.ai'] },
+      });
+      // The ceiling approve reads on the primary before re-capping it.
+      mockDbWrite.oauthClient.findUnique.mockResolvedValueOnce({ allowedScopes });
+      mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0', scopes });
+
+      await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+
+      expect(mockDbWrite.oauthClient.update).toHaveBeenCalledOnce();
+      const arg = mockDbWrite.oauthClient.update.mock.calls[0][0];
+      expect(arg.where).toEqual({ id: 'appblk-hello' });
+      expect(arg.data.grants).toEqual([]);
+      return arg.data.allowedScopes;
+    }
+
+    it('a subsequent version keeps the bit the client holds; stale bits still follow the manifest', async () => {
+      // 4294967296n (AppDataRead) | 2147483648n (AppsRead) | 8n
+      expect(await approveSubsequentWithClientScopes(6442450952n)).toBe(4294967301n);
+    });
+
+    it('a subsequent version does not grant the bit to a client without it', async () => {
+      // 2147483648n (AppsRead) | 8n | 1n
+      expect(await approveSubsequentWithClientScopes(2147483657n)).toBe(5n);
+    });
+
+    async function approveFirstVersionRetryWithClientScopes(allowedScopes: bigint) {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+        pendingRequest({ manifest: manifest({ scopes }) })
+      );
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle({ scopes });
+      // The deterministic client id already exists (an earlier attempt created it).
+      const p2002 = Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+      mockDbWrite.oauthClient.create.mockRejectedValueOnce(p2002);
+      mockDbWrite.oauthClient.findUnique.mockResolvedValueOnce({
+        id: 'appblk-hello',
+        allowedScopes,
+      });
+
+      await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+
+      expect(mockDbWrite.oauthClient.update).toHaveBeenCalledOnce();
+      const arg = mockDbWrite.oauthClient.update.mock.calls[0][0];
+      expect(arg.where).toEqual({ id: 'appblk-hello' });
+      expect(arg.data.grants).toEqual([]);
+      return arg.data.allowedScopes;
+    }
+
+    it('a first-version retry onto an existing client keeps the bit it holds', async () => {
+      expect(await approveFirstVersionRetryWithClientScopes(6442450952n)).toBe(4294967301n);
+    });
+
+    it('a first-version retry onto an existing client without the bit does not grant it', async () => {
+      expect(await approveFirstVersionRetryWithClientScopes(2147483657n)).toBe(5n);
+    });
+  });
+
+  // The validator here is the real one, so the padded manifest is accepted, not refused.
+  it('writes a padded tagline/repository trimmed into app_blocks.manifest', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRequest({ manifest: manifest(paddedStrings()) })
+    );
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+    mockBundleBuffer.current = await makeValidBundle(paddedStrings());
+
+    await approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+
+    expect(mockDbWrite.appBlock.create).toHaveBeenCalledTimes(1);
+    expectTrimmedStrings(mockDbWrite.appBlock.create.mock.calls[0][0].data.manifest);
   });
 
   // ---- C1: trust-tier self-escalation (the most security-critical contract) ----
@@ -2163,7 +3700,7 @@ describe('approveRequest', () => {
         appId: 'oc_existing',
         repoUrl: 'https://forgejo.example/civitai-apps/hello',
         trustTier: 'verified',
-        app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
       });
       mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0', trustTier: 'internal' });
 
@@ -2190,7 +3727,7 @@ describe('approveRequest', () => {
         appId: 'oc_existing',
         repoUrl: 'https://forgejo.example/civitai-apps/hello',
         trustTier: 'unverified',
-        app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
       });
       mockBundleBuffer.current = await makeValidBundle({ version: '0.2.0', trustTier: 'internal' });
 
@@ -2220,7 +3757,7 @@ describe('approveRequest', () => {
     // OauthClient INSERT succeeded; AppBlock + publishRequest update did NOT.
     expect(mockDbWrite.oauthClient.create).toHaveBeenCalledOnce();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
-    expect(mockDbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
   });
 
   // C-2 regression — failure at step 4 (AppBlock INSERT) leaves OC + repo + webhook orphaned.
@@ -2238,7 +3775,7 @@ describe('approveRequest', () => {
     expect(mockForgejo.createRepoFromTemplate).toHaveBeenCalledOnce();
     expect(mockForgejo.ensurePushWebhook).toHaveBeenCalledOnce();
     expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
-    expect(mockDbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
   });
 
   // C-2 regression — failure at step 6 (commitFiles) leaves the AppBlock with
@@ -2256,7 +3793,7 @@ describe('approveRequest', () => {
 
     // AppBlock was created BEFORE commitFiles; the publish_request update did NOT happen.
     expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
-    expect(mockDbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
   });
 
   // H-3 regression — Forgejo 404 on multi-file commit (the route may not be
@@ -2284,6 +3821,116 @@ describe('approveRequest', () => {
       approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
     ).rejects.toThrow(/cannot approve a request in status approved/);
     expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 🔴 THE REVIEW BOOT CHECK at approve (`checkReviewGatesBeforeApprove`, read on the primary):
+   * refused on the app's boot-check HOLD (survives teardown and rebuild; end to end in
+   * review-boot-check-hold.pglite.test.ts) OR on an enforced failure RECORDED on the request's
+   * current preview detail (covers a hold write that failed). One written override reason passes
+   * both, so neither is a hard block.
+   */
+  describe('the review boot check at approve', () => {
+    const bootHold = {
+      id: 11,
+      slug: 'hello',
+      publishRequestId: 'pubreq_1',
+      requestKind: 'onsite',
+      placedByUserId: -1,
+      placedByUsername: 'civitai',
+      placedByLabel: 'Boot check',
+      reason:
+        'The app loaded but never sent BLOCK_READY within 10s (first error: TypeError: boom). A build of this app that passes the boot check clears this hold',
+    };
+    const DETAIL_REFUSAL =
+      'The boot check found that this build never finishes loading (no BLOCK_READY). To approve anyway, give an override reason.';
+    /** The primary's answers: the app's open holds, and the request's current preview columns. */
+    const primary = (
+      holds: unknown[],
+      preview: { deployState: string | null; bootCheck?: unknown }
+    ) =>
+      mockDbWrite.$queryRaw.mockImplementation((async (strings: unknown) => {
+        const sql = Array.isArray(strings) ? strings.join('?') : '';
+        if (sql.includes('FROM app_publish_request_holds')) return holds;
+        if (sql.includes('FROM app_block_publish_requests'))
+          return [
+            {
+              deployState: preview.deployState,
+              deployDetail:
+                preview.bootCheck === undefined
+                  ? null
+                  : JSON.stringify({ sha: 'b'.repeat(40), bootCheck: preview.bootCheck }),
+            },
+          ];
+        return [];
+      }) as never);
+    const approveFixture = async () => {
+      // The replica row carries nothing: the gate must read the primary.
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+        // A verified build, no preview: the boot check's own gate is what these cases exercise.
+        pendingRequest({ deployState: null })
+      );
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+      mockForgejo.commitFiles.mockRejectedValue(new Error('SENTINEL: past the gate'));
+    };
+
+    it('🔴 an open boot-check hold refuses approve, before anything is committed', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await approveFixture();
+      primary([bootHold], { deployState: null });
+      await expect(
+        approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+      ).rejects.toThrow(
+        'This app has 1 open review hold: Boot check (civitai): The app loaded but never sent BLOCK_READY within 10s (first error: TypeError: boom). A build of this app that passes the boot check clears this hold. Clear them, or approve with an override reason.'
+      );
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+      expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+    });
+
+    it('🔴 no hold (its write failed) but an enforced failure recorded on the primary: refused', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await approveFixture();
+      primary([], {
+        deployState: 'preview-failed',
+        bootCheck: { result: 'failed', mode: 'enforce' },
+      });
+      await expect(
+        approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+      ).rejects.toThrow(DETAIL_REFUSAL);
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    });
+
+    it('🔴 the same recorded failure WITH an override reason passes (never a hard block)', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await approveFixture();
+      primary([], {
+        deployState: 'preview-failed',
+        bootCheck: { result: 'failed', mode: 'enforce' },
+      });
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          holdOverrideReason: 'checked by hand, the app loads fine',
+          holdOverrideIds: [],
+        })
+      ).rejects.toThrow('SENTINEL: past the gate');
+    });
+
+    it.each([
+      ['shadow + failed', 'preview-failed', { result: 'failed', mode: 'shadow' }],
+      ['enforce + unavailable', 'preview-live', { result: 'unavailable', mode: 'enforce' }],
+      ['enforce + passed', 'preview-live', { result: 'passed', mode: 'enforce' }],
+      ['a torn-down preview (no detail)', null, undefined],
+    ])('%s, no hold: not refused (reaches the commit)', async (_label, deployState, bootCheck) => {
+      const { approveRequest } = await import('../publish-request.service');
+      await approveFixture();
+      primary([], { deployState, bootCheck });
+      await expect(
+        approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+      ).rejects.toThrow('SENTINEL: past the gate');
+    });
   });
 
   it('rejects when the request id does not exist', async () => {
@@ -2325,7 +3972,7 @@ describe('approveRequest', () => {
     const p2002 = Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
     mockDbWrite.oauthClient.create.mockRejectedValueOnce(p2002);
     // The post-P2002 lookup returns the row from approver-1.
-    mockDbRead.oauthClient.findUnique.mockResolvedValueOnce({ id: 'appblk-hello' });
+    mockDbWrite.oauthClient.findUnique.mockResolvedValueOnce({ id: 'appblk-hello' });
     // AppBlock.create for the second approver also hits the (appId,blockId)
     // unique constraint and falls through to findFirst.
     mockDbWrite.appBlock.create.mockRejectedValueOnce(p2002);
@@ -2336,7 +3983,7 @@ describe('approveRequest', () => {
     // materialized (the second was caught + recovered).
     expect(mockDbWrite.oauthClient.create).toHaveBeenCalledTimes(2);
     expect(mockDbWrite.appBlock.create).toHaveBeenCalledTimes(2);
-    expect(mockDbRead.oauthClient.findUnique).toHaveBeenCalled();
+    expect(mockDbWrite.oauthClient.findUnique).toHaveBeenCalled();
     // The second approver UPDATEs the existing AppBlock (refreshes manifest)
     // instead of inserting a new one — converges to a consistent state.
     expect(mockDbWrite.appBlock.update).toHaveBeenCalled();
@@ -2365,7 +4012,7 @@ describe('approveRequest', () => {
     mockDbRead.appBlock.findFirst.mockResolvedValue(null);
     const p2002 = Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
     mockDbWrite.oauthClient.create.mockRejectedValueOnce(p2002);
-    mockDbRead.oauthClient.findUnique.mockResolvedValueOnce({ id: 'appblk-hello' });
+    mockDbWrite.oauthClient.findUnique.mockResolvedValueOnce({ id: 'appblk-hello' });
 
     const result = await approveRequest({
       publishRequestId: 'pubreq_1',
@@ -2379,7 +4026,7 @@ describe('approveRequest', () => {
     expect(mockDbWrite.oauthClient.create).toHaveBeenCalledTimes(2);
     expect(mockDbWrite.appBlock.create).toHaveBeenCalledTimes(1);
     expect(mockForgejo.commitFiles).toHaveBeenCalledTimes(1);
-    expect(mockDbWrite.appBlockPublishRequest.update).toHaveBeenCalledTimes(1);
+    expect(decisionWrites('approved')).toHaveLength(1);
   });
 
   // C-3 fix verification — the DB-level UNIQUE on app_blocks(block_id)
@@ -2470,7 +4117,7 @@ describe('approveRequest', () => {
       appId: 'oc_existing',
       repoUrl: 'https://forgejo.example/civitai-apps/hello',
       app: {
-        allowedScopes: 33554431,
+        allowedScopes: 33554431n,
         allowedOrigins: ['https://hello.civit.ai'],
       },
     });
@@ -2481,7 +4128,7 @@ describe('approveRequest', () => {
 
     // Defense in depth: NO writes to any of the four external systems.
     expect(mockDbWrite.appBlock.update).not.toHaveBeenCalled();
-    expect(mockDbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
     expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
     expect(mockS3Send).not.toHaveBeenCalled();
   });
@@ -2516,7 +4163,7 @@ describe('approveRequest', () => {
     expect(mockForgejo.ensurePushWebhook).not.toHaveBeenCalled();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
     expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
-    expect(mockDbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
   });
 
   // ---- W13: onsite AppListing auto-create-on-approve ----------------------
@@ -2587,7 +4234,7 @@ describe('approveRequest', () => {
         id: 'apb_existing',
         appId: 'oc_existing',
         repoUrl: 'https://forgejo.example/civitai-apps/hello',
-        app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
       });
       // A listing already exists (minted on the first approve; a mod may since
       // have set category/featured). The guard must never CREATE a second one —
@@ -2641,7 +4288,7 @@ describe('approveRequest', () => {
         id: 'apb_existing',
         appId: 'oc_existing',
         repoUrl: 'https://forgejo.example/civitai-apps/hello',
-        app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
       });
       // No listing yet (app approved BEFORE this feature; never backfilled).
       mockDbRead.appListing.findUnique.mockResolvedValue(null);
@@ -2694,7 +4341,7 @@ describe('approveRequest', () => {
       // all still ran.
       expect(result.forgejoCommitSha).toBe('commit_sha_abc');
       expect(mockForgejo.commitFiles).toHaveBeenCalledOnce();
-      expect(mockDbWrite.appBlockPublishRequest.update).toHaveBeenCalledOnce();
+      expect(decisionWrites('approved')).toHaveLength(1);
       expect(mockTriggerBuild).toHaveBeenCalledOnce();
     });
 
@@ -2720,7 +4367,7 @@ describe('approveRequest', () => {
       expect(result.forgejoCommitSha).toBe('commit_sha_abc');
       expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
       expect(mockForgejo.commitFiles).toHaveBeenCalledOnce();
-      expect(mockDbWrite.appBlockPublishRequest.update).toHaveBeenCalledOnce();
+      expect(decisionWrites('approved')).toHaveLength(1);
       expect(mockTriggerBuild).toHaveBeenCalledOnce();
     });
 
@@ -2744,7 +4391,7 @@ describe('approveRequest', () => {
       expect(result.isFirstVersion).toBe(true);
       expect(result.forgejoCommitSha).toBe('commit_sha_abc');
       expect(mockTriggerBuild).toHaveBeenCalledOnce();
-      expect(mockDbWrite.appBlockPublishRequest.update).toHaveBeenCalledOnce();
+      expect(decisionWrites('approved')).toHaveLength(1);
     });
 
     it('tx-boundary: listing is created once and survives a mid-flow commit failure without duplication on re-approve (retry convergence)', async () => {
@@ -2770,7 +4417,7 @@ describe('approveRequest', () => {
         .mockResolvedValueOnce({ id: 'apb_first' }); // AppBlock.create P2002 recovery
       const p2002 = Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
       mockDbWrite.oauthClient.create.mockRejectedValueOnce(p2002);
-      mockDbRead.oauthClient.findUnique.mockResolvedValueOnce({ id: 'appblk-hello' });
+      mockDbWrite.oauthClient.findUnique.mockResolvedValueOnce({ id: 'appblk-hello' });
       mockDbWrite.appBlock.create.mockRejectedValueOnce(p2002);
       mockDbRead.appListing.findUnique.mockResolvedValue({ id: 'apl_test_1' }); // now exists
 
@@ -2856,7 +4503,7 @@ describe('approveRequest', () => {
         id: 'apb_existing',
         appId: 'oc_existing',
         repoUrl: 'https://forgejo.example/civitai-apps/hello',
-        app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
       });
       // …but the row already carries the moderator's curated 'utility'. Use the
       // transition case (no prior listing) so a listing IS minted and we can
@@ -3073,7 +4720,7 @@ describe('approveRequest', () => {
       expect(result.forgejoCommitSha).toBe('commit_sha_abc');
       expect(mockDbWrite.appBlock.create).toHaveBeenCalledOnce();
       expect(mockForgejo.commitFiles).toHaveBeenCalledOnce();
-      expect(mockDbWrite.appBlockPublishRequest.update).toHaveBeenCalledOnce();
+      expect(decisionWrites('approved')).toHaveLength(1);
       expect(mockTriggerBuild).toHaveBeenCalledOnce();
     });
 
@@ -3088,7 +4735,7 @@ describe('approveRequest', () => {
         id: 'apb_existing',
         appId: 'oc_existing',
         repoUrl: 'https://forgejo.example/civitai-apps/hello',
-        app: { allowedScopes: 33554431, allowedOrigins: ['https://hello.civit.ai'] },
+        app: { allowedScopes: 33554431n, allowedOrigins: ['https://hello.civit.ai'] },
       });
       mockBundleBuffer.current = await makeValidBundle({
         version: '0.2.0',
@@ -3108,6 +4755,54 @@ describe('approveRequest', () => {
 // ---- rejectRequest ---------------------------------------------------------
 
 describe('rejectRequest', () => {
+  it('🔴 rejecting a request leaves the app review holds open', async () => {
+    runTransactionsOnWriteMock();
+    const { rejectRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: 'pubreq_x',
+      slug: 'held-app',
+      status: 'pending',
+    });
+    await rejectRequest({
+      publishRequestId: 'pubreq_x',
+      reviewerUserId: 999,
+      rejectionReason: 'manifest contentRating mismatch',
+    });
+    expect(decisionWrites('rejected')).toHaveLength(1);
+    expect(holdWrites()).toEqual([]);
+  });
+
+  // RESUBMIT REPLACES: its author replaced (or withdrew) the version after the moderator's page
+  // read it. The reject's write is a compare-and-set on `pending`: nothing follows it.
+  it('🔴 a version no longer pending (replaced meanwhile) is not rejected: refused, no notice, no teardown', async () => {
+    const { rejectRequest } = await import('../publish-request.service');
+    const { notifications } = await import('~/server/notifications/client');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: 'pubreq_x',
+      status: 'pending',
+      deployState: 'preview-live',
+      slug: 'hello',
+      version: '0.1.0',
+      manifest: { name: 'Hello' },
+      submittedByUserId: 42,
+      fileSummary: {},
+    });
+    mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+    mockDeleteReviewResources.mockClear();
+    vi.mocked(notifications.createNotification).mockClear();
+    await expect(
+      rejectRequest({
+        publishRequestId: 'pubreq_x',
+        reviewerUserId: 999,
+        rejectionReason: 'manifest contentRating mismatch',
+      })
+    ).rejects.toThrow(/no longer waiting for review/);
+    expect(decisionWrites('rejected')[0]![0].where).toEqual({ id: 'pubreq_x', status: 'pending' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(vi.mocked(notifications.createNotification)).not.toHaveBeenCalled();
+    expect(mockDeleteReviewResources).not.toHaveBeenCalled();
+  });
+
   it('happy path moves pending → rejected with reason', async () => {
     const { rejectRequest } = await import('../publish-request.service');
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
@@ -3119,7 +4814,7 @@ describe('rejectRequest', () => {
       reviewerUserId: 999,
       rejectionReason: 'manifest contentRating mismatch — please file as adult',
     });
-    const updateArg = mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0];
+    const updateArg = decisionWrites('rejected')[0]![0];
     expect(updateArg.data.status).toBe('rejected');
     expect(updateArg.data.reviewedByUserId).toBe(999);
     expect(updateArg.data.rejectionReason).toBe(
@@ -3139,7 +4834,7 @@ describe('rejectRequest', () => {
       reviewerUserId: 999,
       rejectionReason: '   short but valid here   ',
     });
-    const updateArg = mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0];
+    const updateArg = decisionWrites('rejected')[0]![0];
     expect(updateArg.data.rejectionReason).toBe('short but valid here');
   });
 
@@ -3246,6 +4941,34 @@ describe('backfillPublishRequest', () => {
     expect(createArg.submittedByUserId).toBe(42);
     expect(createArg.reviewedByUserId).toBe(999);
     expect(createArg.forgejoCommitSha).toBe('sha_in_repo');
+  });
+
+  it('stores a padded tagline/repository from the repo manifest trimmed', async () => {
+    const { backfillPublishRequest } = await import('../publish-request.service');
+    mockDbRead.appBlock.findFirst.mockResolvedValue({
+      id: 'apb_existing',
+      appId: 'oc_existing',
+      manifest: manifest(),
+      version: '0.1.0',
+      currentVersionSha: 'sha_in_repo',
+      app: { userId: 42 },
+    });
+    mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(null);
+    mockForgejo.listRepoTreeAtRef.mockResolvedValue(
+      new Map([
+        ['block.manifest.json', 'blob1'],
+        ['index.html', 'blob2'],
+      ])
+    );
+    mockForgejo.getBlobContent.mockImplementation(async (_slug: string, sha: string) => {
+      if (sha === 'blob1') return Buffer.from(JSON.stringify(manifest(paddedStrings())));
+      return Buffer.from('<!doctype html>');
+    });
+
+    await backfillPublishRequest({ slug: 'hello', reviewerUserId: 999 });
+
+    expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    expectTrimmedStrings(mockDbWrite.appBlockPublishRequest.create.mock.calls[0][0].data.manifest);
   });
 
   it('idempotent: re-running with the same Forgejo HEAD returns the existing row', async () => {
@@ -3362,6 +5085,69 @@ describe('reconstructBundleFromForgejo', () => {
   });
 });
 
+// ---- readRequestBundle -----------------------------------------------------
+//
+// The one reader of a publish request's bytes (approve, the review screenshots and diff, the
+// pending-bundle load). A wrong branch here ships or shows the wrong version's code.
+
+describe('readRequestBundle', () => {
+  const s3Gets = () =>
+    mockS3Send.mock.calls
+      .map((c) => c[0])
+      .filter((cmd) => cmd?.constructor?.name === 'GetObjectCommand')
+      .map((cmd) => (cmd as { input: { Key?: string } }).input.Key);
+
+  it('a ZIP submit reads its stored object, even when the row also carries a sha', async () => {
+    const { readRequestBundle } = await import('../publish-request.service');
+    const stored = Buffer.from('stored-zip-bytes');
+    mockBundleBuffer.current = stored;
+
+    const buf = await readRequestBundle({
+      id: 'pubreq_zip',
+      slug: 'zip-app',
+      bundleKey: 'bundles/abc.zip',
+      forgejoCommitSha: 'sha-should-not-be-read',
+    });
+
+    expect(buf.equals(stored)).toBe(true);
+    expect(s3Gets()).toEqual(['bundles/abc.zip']);
+    expect(mockForgejo.listRepoTreeAtRef).not.toHaveBeenCalled();
+  });
+
+  it('a push submit rebuilds the repo at its exact sha', async () => {
+    const { readRequestBundle } = await import('../publish-request.service');
+    mockForgejo.listRepoTreeAtRef.mockResolvedValue(new Map([['index.html', 'blobH']]));
+    mockForgejo.getBlobContent.mockResolvedValue(Buffer.from('<p>pushed</p>'));
+
+    const buf = await readRequestBundle({
+      id: 'pubreq_push',
+      slug: 'push-app',
+      bundleKey: '',
+      forgejoCommitSha: 'pushsha456',
+    });
+
+    expect(mockForgejo.listRepoTreeAtRef).toHaveBeenCalledWith('push-app', 'pushsha456');
+    const zip = await JSZip.loadAsync(buf);
+    expect(await zip.file('index.html')?.async('string')).toBe('<p>pushed</p>');
+    expect(s3Gets()).toEqual([]);
+  });
+
+  it('a row with neither pointer throws and reads nothing', async () => {
+    const { readRequestBundle } = await import('../publish-request.service');
+
+    await expect(
+      readRequestBundle({
+        id: 'pubreq_none',
+        slug: 'none-app',
+        bundleKey: '',
+        forgejoCommitSha: null,
+      })
+    ).rejects.toThrow('publish request pubreq_none has neither a bundle nor a forgejo commit');
+    expect(s3Gets()).toEqual([]);
+    expect(mockForgejo.listRepoTreeAtRef).not.toHaveBeenCalled();
+  });
+});
+
 // ---- recordPendingFromPush -------------------------------------------------
 //
 // The no-trust-on-push recorder: a direct git push OR the web manifest editor
@@ -3391,10 +5177,139 @@ describe('recordPendingFromPush', () => {
     mockForgejo.listRepoTreeAtRef.mockResolvedValue(new Map());
     mockForgejo.getBlobContent.mockResolvedValue(Buffer.from(''));
     mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+    // The supersede read: no other pending request for the slug.
+    mockDbWrite.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    mockOnNewPendingSubmission.mockReset();
+    mockOnNewPendingSubmission.mockResolvedValue(undefined);
+    mockDeleteReviewResources.mockClear();
   }
+
+  /** Let the fire-and-forget follow-ups (dynamic import → call) settle. */
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it('a NEW pending request announces itself once (moderator alert + automatic preview), attributed to the owner', async () => {
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    stubEnrichForgejoNoop();
+    mockDbWrite.appBlockPublishRequest.findFirst.mockResolvedValueOnce(null);
+    mockDbRead.appBlock.findUnique.mockResolvedValue({ app: { userId: 777 } });
+    mockDbWrite.appBlockPublishRequest.create.mockResolvedValue(undefined);
+
+    const res = await recordPendingFromPush(pushArgs);
+    await flush();
+
+    expect(mockOnNewPendingSubmission).toHaveBeenCalledTimes(1);
+    expect(mockOnNewPendingSubmission).toHaveBeenCalledWith({
+      publishRequestId: res.publishRequestId,
+      slug: 'hello',
+      version: '0.1.0',
+      appName: 'Hello World',
+      submittedByUserId: 777,
+      origin: 'push',
+    });
+  });
+
+  it('stores a padded tagline/repository trimmed on a new pending request', async () => {
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    stubEnrichForgejoNoop();
+    mockDbWrite.appBlockPublishRequest.findFirst.mockResolvedValueOnce(null);
+    mockDbRead.appBlock.findUnique.mockResolvedValue({ app: { userId: 777 } });
+    mockDbWrite.appBlockPublishRequest.create.mockResolvedValue(undefined);
+
+    await recordPendingFromPush({ ...pushArgs, manifest: manifest(paddedStrings()) });
+    await flush();
+
+    expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+    expectTrimmedStrings(mockDbWrite.appBlockPublishRequest.create.mock.calls[0][0].data.manifest);
+  });
+
+  it('stores a padded tagline/repository trimmed on a same-sha refresh', async () => {
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    stubEnrichForgejoNoop();
+    mockDbRead.appBlock.findUnique.mockResolvedValueOnce({ app: { userId: 7 } });
+    mockDbWrite.appBlockPublishRequest.findFirst.mockResolvedValueOnce({
+      id: 'pubreq_existing_sha',
+    });
+    mockDbWrite.appBlockPublishRequest.update.mockResolvedValue(undefined);
+
+    await recordPendingFromPush({ ...pushArgs, manifest: manifest(paddedStrings()) });
+    await flush();
+
+    expect(mockDbWrite.appBlockPublishRequest.update).toHaveBeenCalledTimes(1);
+    expectTrimmedStrings(mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0].data.manifest);
+  });
+
+  it('a refresh of an already-pending sha announces nothing (one alert per new request)', async () => {
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    stubEnrichForgejoNoop();
+    mockDbRead.appBlock.findUnique.mockResolvedValueOnce({ app: { userId: 7 } });
+    mockDbWrite.appBlockPublishRequest.findFirst.mockResolvedValueOnce({
+      id: 'pubreq_existing_sha',
+    });
+    mockDbWrite.appBlockPublishRequest.update.mockResolvedValue(undefined);
+
+    await recordPendingFromPush(pushArgs);
+    await flush();
+
+    expect(mockOnNewPendingSubmission).not.toHaveBeenCalled();
+  });
+
+  it('a throw from the follow-ups cannot fail the push', async () => {
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    stubEnrichForgejoNoop();
+    mockOnNewPendingSubmission.mockImplementation(() => {
+      throw new Error('discord down');
+    });
+    mockDbWrite.appBlockPublishRequest.findFirst.mockResolvedValueOnce(null);
+    mockDbRead.appBlock.findUnique.mockResolvedValue({ app: { userId: 777 } });
+    mockDbWrite.appBlockPublishRequest.create.mockResolvedValue(undefined);
+
+    await expect(recordPendingFromPush(pushArgs)).resolves.toMatchObject({
+      publishRequestId: expect.stringMatching(/^pubreq_/),
+    });
+    await flush();
+    expect(mockOnNewPendingSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it('superseding a pending request tears down ITS review preview (and only a request that had one)', async () => {
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    stubEnrichForgejoNoop();
+    const OLD_SHA = 'f'.repeat(40);
+    mockDbWrite.appBlockPublishRequest.findFirst.mockResolvedValueOnce(null);
+    mockDbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'pubreq_old_preview', deployState: 'preview-live' },
+      { id: 'pubreq_old_none', deployState: null },
+    ]);
+    // teardownReviewForRequest re-reads each request it tears down.
+    mockDbRead.appBlockPublishRequest.findUnique.mockImplementation(
+      async (args: { where: { id: string } }) =>
+        args.where.id === 'pubreq_old_preview'
+          ? {
+              slug: 'hello',
+              deployState: 'preview-live',
+              deployDetail: JSON.stringify({ sha: OLD_SHA }),
+            }
+          : { slug: 'hello', deployState: null, deployDetail: null }
+    );
+    mockDbRead.appBlock.findUnique.mockResolvedValue({ app: { userId: 777 } });
+    mockDbWrite.appBlockPublishRequest.create.mockResolvedValue(undefined);
+
+    await recordPendingFromPush(pushArgs);
+    await vi.waitFor(() => expect(mockDeleteReviewResources).toHaveBeenCalled(), {
+      timeout: 15_000,
+    });
+    await flush();
+
+    expect(mockDeleteReviewResources).toHaveBeenCalledTimes(1);
+    expect(mockDeleteReviewResources).toHaveBeenCalledWith({
+      slug: 'hello',
+      sha: OLD_SHA,
+      publishRequestId: 'pubreq_old_preview',
+    });
+  });
 
   it('(a) existingForSha refresh path — updates the existing (slug,sha) pending row, no create', async () => {
     const { recordPendingFromPush } = await import('../publish-request.service');
+    mockDbRead.appBlock.findUnique.mockResolvedValueOnce({ app: { userId: 7 } });
     // A pending row for THIS exact (slug, sha) already exists → refresh + done.
     mockDbWrite.appBlockPublishRequest.findFirst.mockResolvedValueOnce({
       id: 'pubreq_existing_sha',
@@ -3416,9 +5331,9 @@ describe('recordPendingFromPush', () => {
       })
     );
     expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
-    // No supersede, no owner lookup — the early-return short-circuits them.
+    // No supersede: the early-return short-circuits it. The owner IS looked up first, because the
+    // App Developer Terms gate (keyed on the owner) must cover a refresh too.
     expect(mockDbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
-    expect(mockDbRead.appBlock.findUnique).not.toHaveBeenCalled();
   });
 
   it('(b) supersede-then-create happy path — no existing row → supersedes other pending, then creates', async () => {
@@ -3551,5 +5466,243 @@ describe('recordPendingFromPush', () => {
     // Did NOT fall through to the P2002 winner re-read (only the existingForSha
     // findFirst ran).
     expect(mockDbWrite.appBlockPublishRequest.findFirst).toHaveBeenCalledOnce();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P1-A provenance: the approve commit's trailers and its version tag, with
+// Forgejo mocked at the HTTP BOUNDARY. `commitFiles` and `ensureApprovalTag`
+// are the real implementations here (the rest of the harness above is
+// unchanged), so the assertions read the exact request bodies Forgejo receives.
+// ---------------------------------------------------------------------------
+describe('approveRequest — provenance trailers and version tag (Forgejo over HTTP)', () => {
+  const SOURCE = 'c'.repeat(40);
+  const PUSHED = 'd'.repeat(40);
+  const NEW_SHA = 'e'.repeat(40);
+  const OTHER_SHA = 'f'.repeat(40);
+
+  type Call = { method: string; path: string; body: any };
+  let calls: Call[];
+  let tags: Map<string, string>;
+  let failContents: boolean;
+  let failTags: boolean;
+
+  /** A Forgejo that models one empty-tree repo, the contents API and tags (409 on an existing name). */
+  function forgejoFetch() {
+    return vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const path = url.pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ method, path, body });
+      const json = (status: number, payload: unknown) =>
+        new Response(JSON.stringify(payload), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      const repo = '/api/v1/repos/civitai-apps/hello';
+      if (method === 'GET' && path === `${repo}/branches/main`)
+        return json(200, { commit: { id: 'head_sha' } });
+      if (method === 'GET' && path.startsWith(`${repo}/git/trees/`))
+        return json(200, { tree: [], truncated: false, total_count: 0 });
+      if (method === 'POST' && path === `${repo}/contents`) {
+        if (failContents) return json(500, { message: 'boom' });
+        return json(201, { commit: { sha: NEW_SHA } });
+      }
+      if (path.startsWith(`${repo}/tags`)) {
+        if (failTags) return json(503, { message: 'tags down' });
+        if (method === 'GET') {
+          const name = decodeURIComponent(path.slice(`${repo}/tags/`.length));
+          const sha = tags.get(name);
+          return sha
+            ? json(200, { name, id: 'tagobj', commit: { sha } })
+            : json(404, { message: 'not found' });
+        }
+        if (method === 'POST') {
+          if (tags.has(body.tag_name)) return json(409, { message: 'exists' });
+          tags.set(body.tag_name, body.target);
+          return json(201, { name: body.tag_name, commit: { sha: body.target } });
+        }
+      }
+      throw new Error(`unmodelled Forgejo call ${method} ${path}`);
+    });
+  }
+
+  const posts = (suffix: string) =>
+    calls.filter((c) => c.method === 'POST' && c.path.endsWith(suffix));
+
+  function pending(over: Record<string, unknown> = {}) {
+    return {
+      id: 'pubreq_1',
+      status: 'pending',
+      slug: 'hello',
+      version: '0.1.0',
+      manifest: manifest({ repository: 'https://github.com/someone/hello' }),
+      bundleKey: 'bundles/sha.zip',
+      forgejoCommitSha: null,
+      sourceCommit: SOURCE,
+      sourceDirty: false,
+      submittedByUserId: 42,
+      appBlockId: null,
+      ...VERIFIED_REVIEW_BUILD,
+      ...over,
+    };
+  }
+
+  beforeEach(async () => {
+    calls = [];
+    tags = new Map();
+    failContents = false;
+    failTags = false;
+    vi.stubGlobal('fetch', forgejoFetch());
+    const real = await vi.importActual<typeof ForgejoService>('../forgejo.service');
+    mockForgejo.commitFiles.mockImplementation(real.commitFiles);
+    mockForgejo.ensureApprovalTag.mockImplementation(real.ensureApprovalTag);
+    mockForgejo.createRepoFromTemplate.mockResolvedValue({
+      id: 1,
+      name: 'hello',
+      full_name: 'civitai-apps/hello',
+      html_url: 'https://forgejo.example/civitai-apps/hello',
+      clone_url: 'https://forgejo.example/civitai-apps/hello.git',
+      ssh_url: 'git@forgejo.example:civitai-apps/hello.git',
+      default_branch: 'main',
+    });
+    mockForgejo.ensurePushWebhook.mockResolvedValue(undefined);
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+    mockBundleBuffer.current = await makeValidBundle({
+      repository: 'https://github.com/someone/hello',
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const approve = async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    return approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+  };
+
+  it('🔴 zip approve: the commit carries the trailers, then v<version> is tagged on the returned sha', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pending());
+    await expect(approve()).resolves.toMatchObject({ forgejoCommitSha: NEW_SHA });
+
+    const message =
+      'Approved publish request pubreq_1 — hello v0.1.0\n\n' +
+      'Publish-Request: pubreq_1\n' +
+      'App-Version: 0.1.0\n' +
+      `Source-Commit: ${SOURCE}\n` +
+      'Source-Dirty: false\n' +
+      'Source-Repo: https://github.com/someone/hello\n';
+    const [commit] = posts('/contents');
+    expect(commit.body.message).toBe(message);
+
+    const tagPosts = posts('/tags');
+    expect(tagPosts.map((c) => c.body)).toEqual([{ tag_name: 'v0.1.0', target: NEW_SHA, message }]);
+    // Commit first, then the tag (the tag targets the sha the commit returned).
+    expect(calls.indexOf(commit)).toBeLessThan(calls.indexOf(tagPosts[0]));
+    expect(tags.get('v0.1.0')).toBe(NEW_SHA);
+  });
+
+  it('🔴 push-path approve: Pushed-Commit (never Source-Commit) and the tag targets the NEW snapshot', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pending({ bundleKey: '', forgejoCommitSha: PUSHED, sourceCommit: null, sourceDirty: null })
+    );
+    mockBundleBuffer.current = null;
+    mockForgejo.listRepoTreeAtRef.mockResolvedValue(
+      new Map([
+        ['block.manifest.json', 'blobM'],
+        ['index.html', 'blobH'],
+      ])
+    );
+    mockForgejo.getBlobContent.mockImplementation(async (_slug: string, sha: string) =>
+      sha === 'blobM'
+        ? Buffer.from(JSON.stringify(manifest({ repository: 'https://github.com/someone/hello' })))
+        : Buffer.from('<!doctype html><html><body>pushed</body></html>')
+    );
+
+    await expect(approve()).resolves.toMatchObject({ forgejoCommitSha: NEW_SHA });
+    const [commit] = posts('/contents');
+    expect(commit.body.message).toBe(
+      'Approved publish request pubreq_1 — hello v0.1.0\n\n' +
+        'Publish-Request: pubreq_1\n' +
+        'App-Version: 0.1.0\n' +
+        `Pushed-Commit: ${PUSHED}\n` +
+        'Source-Repo: https://github.com/someone/hello\n'
+    );
+    expect(posts('/tags').map((c) => [c.body.tag_name, c.body.target])).toEqual([
+      ['v0.1.0', NEW_SHA],
+    ]);
+  });
+
+  it("🔴 a reset-to-pending clone of a push-approved request does NOT call the platform's own commit Pushed-Commit", async () => {
+    // reset-to-pending copies the approved row (bundleKey '', forgejoCommitSha = the previous
+    // APPROVE snapshot) into a new pending request; another approved request holds that sha.
+    const PREV_SNAPSHOT = PUSHED;
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pending({
+        id: 'pubreq_1',
+        bundleKey: '',
+        forgejoCommitSha: PREV_SNAPSHOT,
+        sourceCommit: null,
+        sourceDirty: null,
+      })
+    );
+    mockDbRead.appBlockPublishRequest.findFirst.mockImplementation((async (a: {
+      where?: Record<string, unknown>;
+    }) =>
+      a?.where?.status === 'approved' && a?.where?.forgejoCommitSha === PREV_SNAPSHOT
+        ? { id: 'pubreq_prev' }
+        : null) as never);
+    mockBundleBuffer.current = null;
+    mockForgejo.listRepoTreeAtRef.mockResolvedValue(new Map([['block.manifest.json', 'blobM']]));
+    mockForgejo.getBlobContent.mockResolvedValue(Buffer.from(JSON.stringify(manifest())));
+
+    await expect(approve()).resolves.toMatchObject({ forgejoCommitSha: NEW_SHA });
+    const [commit] = posts('/contents');
+    expect(commit.body.message).toBe(
+      'Approved publish request pubreq_1 — hello v0.1.0\n\n' +
+        'Publish-Request: pubreq_1\n' +
+        'App-Version: 0.1.0\n' +
+        'Source-Repo: https://github.com/someone/hello\n'
+    );
+  });
+
+  it('invariant guard: a tag already on the approved sha is left alone (re-delivery), approve succeeds', async () => {
+    tags.set('v0.1.0', NEW_SHA);
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pending());
+    await expect(approve()).resolves.toMatchObject({ forgejoCommitSha: NEW_SHA });
+    expect(posts('/tags')).toEqual([]);
+  });
+
+  it('invariant guard: v<version> on ANOTHER sha (same-version re-submit) is not moved; the approval gets approved-<id>', async () => {
+    tags.set('v0.1.0', OTHER_SHA);
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pending());
+    await expect(approve()).resolves.toMatchObject({ forgejoCommitSha: NEW_SHA });
+    expect(posts('/tags').map((c) => [c.body.tag_name, c.body.target])).toEqual([
+      ['approved-pubreq_1', NEW_SHA],
+    ]);
+    expect(tags.get('v0.1.0')).toBe(OTHER_SHA);
+  });
+
+  it('invariant guard: a tag API outage never fails the approve or keeps the build from starting', async () => {
+    failTags = true;
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pending());
+    await expect(approve()).resolves.toMatchObject({ forgejoCommitSha: NEW_SHA });
+    expect(mockDbWrite.appBlock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ currentVersionSha: NEW_SHA }) })
+    );
+    expect(decisionWrites('approved')).toHaveLength(1);
+    expect(mockTriggerBuild).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: 'hello', sha: NEW_SHA })
+    );
+  });
+
+  it('invariant guard: when the commit fails no tag is attempted', async () => {
+    failContents = true;
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pending());
+    await expect(approve()).rejects.toThrow(/Forgejo 500/);
+    expect(calls.filter((c) => c.path.includes('/tags'))).toEqual([]);
+    expect(mockTriggerBuild).not.toHaveBeenCalled();
   });
 });

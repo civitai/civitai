@@ -27,7 +27,10 @@ export const resetToDraftWithoutRequirements = createJob(
         -- requirement doesn't apply. Their training sample images getting
         -- moderation-blocked would otherwise empty the auto-created post and
         -- silently unpublish a privately-published trained LoRA.
-        AND m."availability" != 'Private'::"Availability";
+        AND m."availability" != 'Private'::"Availability"
+        -- Official models have no owner showcase post by design (e.g. the default
+        -- upscaler). The no-files branch still sweeps them: a fileless one can't serve.
+        AND m."isOfficial" = false;
     `;
 
     if (modelVersionsWithoutPosts.length) {
@@ -99,7 +102,7 @@ export const resetToDraftWithoutRequirements = createJob(
     // and cascade-deletes the model with its versions, files and training data, so a
     // model this sweep flips to Draft would arrive with its 30-day grace period
     // already spent and be destroyable on the next run. The Unpublished branch is
-    // bumped too: the backfill in src/pages/api/admin/temp/backfill-swept-trained-models.ts
+    // bumped too: the backfill in src/server/api-routes/admin/temp/backfill-swept-trained-models.ts
     // later flips those rows to Draft, and a stale clock carried forward lands in
     // exactly the same hole.
     //

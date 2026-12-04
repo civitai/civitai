@@ -1,14 +1,18 @@
 import { useRouter } from 'next/router';
+import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes';
+import { resolveAdState } from '~/components/Ads/ad-state';
+import { overrideGoogleUsStatesLink } from '~/components/Ads/google-cmp';
 import Script from 'next/script';
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { adUnitsLoaded } from '~/components/Ads/ads.utils';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
-import { IsClient } from '~/components/IsClient/IsClient';
-import { useSignalContext } from '~/components/Signals/SignalsProvider';
+import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
+import { env } from '~/env/client';
+import { outwardTrafficAllowed } from '~/env/local-origin';
 import { isDev } from '~/env/other';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
+import { useIsClient } from '~/providers/IsClientProvider';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { isBraveBrowser } from '~/utils/device-helpers';
@@ -17,47 +21,23 @@ declare global {
   interface Window {
     __tcfapi: (...args: any[]) => void;
     googletag: any;
-    adngin: any;
+    _hbdbrk?: unknown[];
   }
 }
 
-const adEngineLoaders = {
-  production: 'https://cdn.snigelweb.com/adengine/civitai.com/loader.js',
-  staging: 'https://staging-cdn.snigelweb.com/adengine/civitai.com/loader.js',
-};
+/** Google's stock snippet: adds the `googlefcPresent` iframe its consent tag looks for. */
+const GOOGLE_CMP_PRESENT_SNIPPET = `(function(){function s(){if(!window.frames['googlefcPresent']){if(document.body){var i=document.createElement('iframe');i.style='width:0;height:0;border:none;z-index:-1000;left:-1000px;top:-1000px;';i.style.display='none';i.name='googlefcPresent';document.body.appendChild(i);}else{setTimeout(s,0);}}}s();})();`;
 
-type AdEngine = keyof typeof adEngineLoaders;
+let sparteoTagLoaded = false;
+const GATED_RELOAD_KEY = 'civitai:gated-reload';
 
-export const AD_ENGINE_PARAM = 'adengine';
-const AD_ENGINE_SESSION_KEY = 'civitai:adengine';
-
-/** Sticky for the tab, so the switch survives navigation and full reloads without re-appending the
- *  param. `?adengine=production` clears it; the loader installs a global, so this is read once per
- *  page load rather than tracked per-route — a second loader would fight the first. */
-function resolveAdEngine(): AdEngine {
-  if (typeof window === 'undefined') return 'production';
-  const requested = new URLSearchParams(window.location.search).get(AD_ENGINE_PARAM);
-  const engine: AdEngine | null =
-    requested === 'staging' || requested === 'production' ? requested : null;
-  try {
-    if (engine) sessionStorage.setItem(AD_ENGINE_SESSION_KEY, engine);
-    return (engine ?? sessionStorage.getItem(AD_ENGINE_SESSION_KEY)) === 'staging'
-      ? 'staging'
-      : 'production';
-  } catch {
-    return engine ?? 'production';
-  }
-}
-
-const AdsContext = createContext<{
-  ready: boolean;
-  consent: boolean;
+export const AdsContext = createContext<{
   adsBlocked?: boolean;
   adsEnabled: boolean;
+  /** The ad tag may load: analytics reports an ad view only then. */
+  adTagAllowed: boolean;
   useDirectAds: boolean;
-  adEngine: AdEngine;
   username?: string;
-  isMember: boolean;
 } | null>(null);
 
 export function useAdsContext() {
@@ -67,22 +47,21 @@ export function useAdsContext() {
 }
 
 const useAdProviderStore = create<{
-  ready: boolean;
   adsBlocked?: boolean;
-  consent: boolean;
   browserBlocked: boolean;
   gateBlocked: boolean;
+  noAdPage: boolean;
+  pageNsfwLevel?: number;
 }>(() => ({
-  ready: false,
   // Tri-state: undefined = detection pending, false = confirmed serving (loader onLoad / direct-ad
   // probe success), true = confirmed blocked (onError / probe failure). We can't know ads are
   // blocked without attempting to load them, so while pending we render the empty reserved ad slot
   // and hold the SupportUs fallback until a block is actually confirmed. Defaulting to true showed
-  // the fallback during the pending window — a flash for the ~95% of users who aren't blocked.
+  // the fallback during the pending window — a flash for every user who isn't blocked.
   adsBlocked: undefined,
-  consent: true,
   browserBlocked: false,
   gateBlocked: false,
+  noAdPage: false,
 }));
 
 /** Covers client-side navigation; SSR uses the `gated` prop, which lands before first paint. */
@@ -94,12 +73,35 @@ export function useAdGate(blocked: boolean) {
   }, [blocked]);
 }
 
-const blockedUrls: string[] = [
-  '/collections/6503138',
-  '/collections/7514194',
-  '/collections/7514211',
-  '/moderator',
-];
+/**
+ * Rendered by a page whose content must carry no ads (POI, minor, a collection that hides ads): our
+ * placements already hide there, and this asks Sparteo's tag, which places its own formats, for none.
+ */
+export function NoAdsOnPage() {
+  useIsomorphicLayoutEffect(() => {
+    useAdProviderStore.setState({ noAdPage: true });
+    return () => useAdProviderStore.setState({ noAdPage: false });
+  }, []);
+  return null;
+}
+
+/**
+ * The rating of the content a page shows, sent with direct ad requests alongside the viewer's
+ * browsing level (the ad server combines the two). Set by `Gated`; a store rather than context
+ * because the adhesive footer renders outside the page tree. Layout effect, so it lands before
+ * any ad unit's first request.
+ */
+export function useSetAdPageNsfwLevel(nsfwLevel: number) {
+  useIsomorphicLayoutEffect(() => {
+    if (!nsfwLevel) return;
+    useAdProviderStore.setState({ pageNsfwLevel: nsfwLevel });
+    return () => useAdProviderStore.setState({ pageNsfwLevel: undefined });
+  }, [nsfwLevel]);
+}
+
+export function useAdPageNsfwLevel() {
+  return useAdProviderStore((state) => state.pageNsfwLevel);
+}
 
 export function AdsProvider({
   children,
@@ -110,210 +112,175 @@ export function AdsProvider({
    *  server-render an ad slot and flash it before hydration. */
   gated?: boolean;
 }) {
+  const ads = useAdState(gated);
+
+  useBrowserBlockDetection();
+  useRequestsRouteReload(ads.adsEnabled || ads.consentTag);
+  useDirectAdsProbe(ads.directAdsProbe);
+  useGatedPageReload(ads.gatedPage, ads.path);
+  useSparteoPageVars(ads.sparteoTag, ads.pageType, ads.path, ads.noAdPage);
+
+  return (
+    <AdsContext.Provider
+      value={{
+        adsBlocked: ads.adsBlocked,
+        adsEnabled: ads.showAds,
+        adTagAllowed: ads.adTagAllowed,
+        useDirectAds: ads.useDirectAds,
+        username: ads.username,
+      }}
+    >
+      {children}
+      {ads.consentTag && (
+        <>
+          {/* Google's consent prompt (Privacy & messaging). It can't ride in on Google's ad library:
+              Sparteo loads that only once its CMP check settles, so the prompt must already be here. */}
+          <Script
+            id="google-cmp"
+            src="https://fundingchoicesmessages.google.com/i/pub-9119132954787076?ers=1"
+          />
+          <Script
+            id="google-cmp-present"
+            dangerouslySetInnerHTML={{ __html: GOOGLE_CMP_PRESENT_SNIPPET }}
+          />
+          <PrivacyUiDetector />
+        </>
+      )}
+      {/* Waits only for CIPA consent. Under GDPR the tag holds bidding itself until the CMP answers
+          and passes the consent string on. */}
+      {ads.sparteoTag && (
+        <Script
+          id="sparteo-tag"
+          data-cfasync="false"
+          src="https://www.flashb.id/universal/f812656a-2eb5-5363-b9fb-90c27d71eb79.js"
+          onLoad={() => {
+            sparteoTagLoaded = true;
+            useAdProviderStore.setState({ adsBlocked: false });
+          }}
+          onError={() => useAdProviderStore.setState({ adsBlocked: true })}
+        />
+      )}
+    </AdsContext.Provider>
+  );
+}
+
+function useAdState(gated: boolean) {
   const router = useRouter();
-  const ready = useAdProviderStore((state) => state.ready);
   const adsBlocked = useAdProviderStore((state) => state.adsBlocked);
-  const consent = useAdProviderStore((state) => state.consent);
   const browserBlocked = useAdProviderStore((state) => state.browserBlocked);
   const gateBlocked = useAdProviderStore((state) => state.gateBlocked);
+  const noAdPage = useAdProviderStore((state) => state.noAdPage);
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
-  const { allowed: consentAllowed } = useThirdPartyConsent();
-  const [adEngine] = useState(resolveAdEngine);
-
-  // derived value from browsingMode and nsfwOverride
-  const isMember = currentUser?.isMember ?? false;
+  const consent = useThirdPartyConsent();
   const allowAds = useBrowsingSettings((x) => x.allowAds);
-  // .com (isGreen) → Snigel programmatic ads. .red (isRed) → CivitaiAdUnit direct ads only.
-  // adsEnabled is domain-agnostic; useDirectAds chooses which ad system to render.
+  // A client-only `<Gated>` sets `gateBlocked` in a layout effect below the provider, after this
+  // render; waiting for the client commit keeps the tag off a page it gates.
+  const mounted = useIsClient();
   const useDirectAds = features.isRed;
-  // Some browsers (e.g. Brave) cosmetic-filter our ad elements even when the
-  // Snigel loader succeeds, so `onError` never fires and we can't rely on
-  // `adsBlocked` alone. Disable ads entirely when the browser is known to
-  // silently block — no Snigel script, no interleaved slots.
-  // Also gated on CIPA consent: in regions where consent is required, the Snigel
-  // loader (and the prebid/ad-tech cascade behind it) cannot fire until accepted.
-  const adsEnabled = isDev
-    ? false
-    : !browserBlocked &&
-      consentAllowed &&
-      (allowAds || !isMember) &&
-      !blockedUrls.some((url) => router.asPath.includes(url)) &&
-      !router.asPath.split('?')[0].endsWith('/edit');
 
-  function handleLoadedError() {
-    useAdProviderStore.setState({ adsBlocked: true });
-  }
+  return {
+    ...resolveAdState({
+      outwardTrafficAllowed: outwardTrafficAllowed(
+        env.NEXT_PUBLIC_CIVITAI_LINK,
+        env.NEXT_PUBLIC_LOCAL_ADS_ENABLED
+      ),
+      browserBlocked,
+      isMember: currentUser?.isMember ?? false,
+      allowAds,
+      adFreeRoute: isAdFreeRoute(router.pathname, router.asPath),
+      consent: {
+        required: consent.required,
+        allowed: consent.allowed,
+        rejected: consent.consent === 'rejected',
+      },
+      useDirectAds,
+      gated: gated || gateBlocked,
+      mounted,
+    }),
+    // Hidden elements count as blocked, so .com shows support-us.
+    adsBlocked: browserBlocked || adsBlocked,
+    useDirectAds,
+    username: currentUser?.username,
+    noAdPage,
+    path: router.asPath.split('?')[0],
+    pageType: router.pathname.split('/')[1] || 'home',
+  };
+}
 
-  function handleLoaded() {
-    useAdProviderStore.setState({ adsBlocked: false });
-  }
+function PrivacyUiDetector() {
+  // A layout effect runs before next/script's effect injects Google's tag, which reads the override.
+  useIsomorphicLayoutEffect(overrideGoogleUsStatesLink, []);
+  useEffect(() => detectPrivacyUi(), []);
+  return null;
+}
 
-  // For direct ads (.red), probe the ad server to detect adblockers.
-  // Snigel's onLoad/onError callbacks don't fire since the script isn't loaded.
+/** Some browsers (e.g. Brave) cosmetic-filter our ad elements even though the tag loads, so `onError`
+ *  never fires and `adsBlocked` alone can't be trusted. They get no tag once detection settles, and
+ *  .com shows support-us. */
+function useBrowserBlockDetection() {
   useEffect(() => {
-    if (!useDirectAds || !adsEnabled) return;
+    // Shared with the web-push failure message — see `isBraveBrowser`.
+    isBraveBrowser().then((isBrave) => {
+      if (isBrave) useAdProviderStore.setState({ browserBlocked: true });
+    });
+  }, []);
+}
+
+/** Ad scripts loaded on an earlier page keep running after a client-side route change. A request page
+ *  holds contact details or a case link, so reaching one that way reloads it without them. */
+function useRequestsRouteReload(scriptsLoaded: boolean) {
+  const router = useRouter();
+  const adsLoadedBefore = useRef(false);
+  useEffect(() => {
+    if (scriptsLoaded) adsLoadedBefore.current = true;
+  }, [scriptsLoaded]);
+  useEffect(() => {
+    if (adsLoadedBefore.current && isRequestsRoute(router.pathname, router.asPath))
+      window.location.reload();
+  }, [router.pathname, router.asPath]);
+}
+
+function useDirectAdsProbe(enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
     const url = isDev ? 'http://localhost:5173' : 'https://advertising.civitai.com';
     fetch(`${url}/api/v1/serve?placement=probe&name=footer&container=1531&browsingLevel=1`, {
       credentials: 'include',
     })
       .then(() => useAdProviderStore.setState({ adsBlocked: false }))
       .catch(() => useAdProviderStore.setState({ adsBlocked: true }));
-  }, [useDirectAds, adsEnabled]);
-
-  useEffect(() => {
-    // Shared with the web-push failure message — see `isBraveBrowser`. This used to open-code the
-    // same detection with no rejection handling, which left an unhandled rejection on any Brave
-    // build whose `isBrave()` rejects.
-    isBraveBrowser().then((isBrave) => {
-      if (isBrave) useAdProviderStore.setState({ browserBlocked: true });
-    });
-  }, []);
-
-  useEffect(() => {
-    function callback() {
-      // check for cmp consent
-      window.__tcfapi('addEventListener', 2, function (tcData: any, success: boolean) {
-        if (['tcloaded', 'useractioncomplete'].includes(tcData.eventStatus)) {
-          window.__tcfapi('removeEventListener', 2, null, tcData.listenerId);
-          // AdConsent finished asking for consent, do something that is dependend on user consent ...
-          if (!success) useAdProviderStore.setState({ consent: false });
-          else useAdProviderStore.setState({ ready: true });
-        }
-      });
-
-      window.googletag.cmd.push(function () {
-        window.googletag.pubads().addEventListener('impressionViewable', function (event: any) {
-          const slot = event.slot;
-          const adUnit = slot.getAdUnitPath()?.split('/')?.reverse()?.[0];
-          if (adUnit) dispatchEvent(new CustomEvent('civitai-ad-impression', { detail: adUnit }));
-        });
-      });
-    }
-
-    window.addEventListener('adnginLoaderReady', callback);
-    return () => {
-      window.removeEventListener('adnginLoaderReady', callback);
-    };
-  }, []);
-
-  return (
-    <AdsContext.Provider
-      value={{
-        ready,
-        adsBlocked,
-        consent,
-        // Gated here rather than on the local `adsEnabled` so the Snigel loader still mounts
-        // (it's inert without a slot, and it drives the CMP handshake that sets `ready`), and
-        // so the adhesive footer — rendered outside the page tree — is covered too.
-        adsEnabled: adsEnabled && !((gated || gateBlocked) && !useDirectAds),
-        useDirectAds,
-        adEngine,
-        username: currentUser?.username,
-        isMember,
-      }}
-    >
-      {children}
-      {adsEnabled && !useDirectAds && isDev && (
-        <Script
-          id="snigel-ads-domain-spoof"
-          data-cfasync="false"
-          type="text/javascript"
-          dangerouslySetInnerHTML={{
-            __html: `
-                // Spoofing domain to 'civitai.com' --> ONLY FOR TESTING PURPOSES.
-                // This is required when the test environment domain differs from the production domain.
-                window.addEventListener("adnginLoaderReady", function () {
-                  adngin.queue.push(function () {
-                    googletag.cmd.push(function () {
-                      googletag.pubads().set("page_url", "civitai.com");
-                    });
-                  });
-                });
-              `,
-          }}
-        />
-      )}
-      {adsEnabled && !useDirectAds && (
-        <Script
-          id="snigel-config"
-          data-cfasync="false"
-          type="text/javascript"
-          dangerouslySetInnerHTML={{
-            __html: `
-
-                window.snigelPubConf = {
-                  "adengine": {
-                    "activeAdUnits": ["incontent_1", "outstream", "side_1", "side_2", "side_3", "top", "adhesive"]
-                  }
-                }
-              `,
-          }}
-        />
-      )}
-      {adsEnabled && !useDirectAds && (
-        <Script
-          defer
-          src={adEngineLoaders[adEngine]}
-          onError={handleLoadedError}
-          onLoad={handleLoaded}
-        />
-      )}
-      {/* Client-gated: the engine is resolved from sessionStorage, which SSR can't see. */}
-      <IsClient>
-        {adEngine === 'staging' && (
-          <div className="pointer-events-none fixed bottom-2 left-2 z-50 rounded bg-red-6 px-2 py-1 text-xs font-bold uppercase text-white">
-            Snigel staging ad engine
-          </div>
-        )}
-      </IsClient>
-      {/* Cleanup old ad tags */}
-      {adsEnabled && !useDirectAds && (
-        <Script
-          id="ad-cleanup"
-          type="text/javascript"
-          dangerouslySetInnerHTML={{
-            __html: `
-                // GPT
-                window.googletag = window.googletag || {cmd: []};
-                googletag.cmd.push(function() {
-                  googletag.pubads().disableInitialLoad();
-                  googletag.pubads().enableSingleRequest();
-                  googletag.enableServices();
-                });
-
-                // adsense
-                (window.adsbygoogle = window.adsbygoogle || []).pauseAdRequests = 1
-              `,
-          }}
-        />
-      )}
-      {adsEnabled && !useDirectAds && <ImpressionTracker />}
-    </AdsContext.Provider>
-  );
+  }, [enabled]);
 }
 
-function ImpressionTracker() {
-  const currentUser = useCurrentUser();
-  const { worker } = useSignalContext();
-
+/**
+ * A loaded tag keeps running across client-side navigation, so a gated page reached that way reloads
+ * without it. Once per visit to a path: a page gated only after its data loads would otherwise loop.
+ * Leaving for another page ends the visit, so coming back reloads again.
+ */
+function useGatedPageReload(gatedPage: boolean, path: string) {
   useEffect(() => {
-    const listener = ((e: CustomEvent) => {
-      const adUnit = e.detail;
-      adUnitsLoaded[adUnit] = true;
-      if (worker && currentUser) {
-        worker.send('recordAdImpression', {
-          userId: currentUser.id,
-          adId: adUnit,
-        });
+    try {
+      const reloadedPath = sessionStorage.getItem(GATED_RELOAD_KEY);
+      if (!gatedPage) {
+        if (reloadedPath && reloadedPath !== path) sessionStorage.removeItem(GATED_RELOAD_KEY);
+        return;
       }
-    }) as EventListener;
+      if (!sparteoTagLoaded || reloadedPath === path) return;
+      sessionStorage.setItem(GATED_RELOAD_KEY, path);
+    } catch {
+      return;
+    }
+    window.location.reload();
+  }, [gatedPage, path]);
+}
 
-    window.addEventListener('civitai-ad-impression', listener);
-    return () => {
-      window.removeEventListener('civitai-ad-impression', listener);
-    };
-  }, [worker, currentUser]);
-
-  return null;
+/** Sparteo asks a single-page app to push `_vars` on every route change. */
+function useSparteoPageVars(enabled: boolean, pageType: string, path: string, noAdPage: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    window._hbdbrk = window._hbdbrk || [];
+    // Sparteo's docs set `no_ad` only to true; other pages leave it out.
+    window._hbdbrk.push(['_vars', { page_type: pageType, ...(noAdPage && { no_ad: true }) }]);
+  }, [enabled, pageType, path, noAdPage]);
 }

@@ -1,4 +1,6 @@
 import { backend, navigate } from '$lib/host';
+import type { DatasetItem } from '$lib/data/trainingRows';
+import { trainingBlobKey } from '$lib/train-core';
 
 export interface ReuseItem {
   air: string;
@@ -8,10 +10,18 @@ export interface ReuseItem {
    *  download EVERY dataset image up front, which read as an indefinite "Loading…" on any large or
    *  slow dataset; the `air` is what trains, so the hand-off must never wait on previews. */
   workflowId: string;
+  /** Set on an edit run's items: its pair layout path (`DatasetItem.path`). */
+  path?: string;
+  /** A starting image the run also rendered samples from: the URL it sent then, which a new run's
+   *  samples and helpers can send again. */
+  url?: string;
+  /** How many times the run trained this blob, when more than once (per-image repeats). */
+  repeats?: number;
 }
 
 /** Dev-preview stand-ins are plain fetchable URLs; anything blob-backed needs the authenticated
- *  fetch through the seam (`backend().datasetBlob`). */
+ *  fetch through the seam (`backend().datasetBlob`). A stand-in never shows a rating badge: the
+ *  rating only exists as the orchestrator's `X-NSFW-Level` on a blob fetch. */
 export function directDatasetUrl(air: string): string | null {
   const isAbsolute = air.startsWith('http://') || air.startsWith('https://');
   return isAbsolute && !air.includes('/v2/consumer/blobs/') && !air.includes('civitai')
@@ -19,17 +29,55 @@ export function directDatasetUrl(air: string): string | null {
     : null;
 }
 
-export function toReuseItems(
-  dataset: { air: string; caption: string }[],
+/** A blob-backed item's bytes as a local object URL for its preview ('' when they can't be read),
+ *  with the blob's scan rating when the orchestrator sent one. */
+export function blobPreview(
+  air: string,
   workflowId: string
-): ReuseItem[] {
-  return dataset.map((item, i) => ({
-    air: item.air,
-    caption: item.caption,
-    name: `image ${i + 1}`,
-    workflowId,
-  }));
+): Promise<{ url: string; nsfwLevel?: string }> {
+  return backend()
+    .datasetBlob(air, workflowId)
+    .then(({ blob, nsfwLevel }) => ({ url: URL.createObjectURL(blob), nsfwLevel }))
+    .catch(() => ({ url: '' }));
 }
+
+export function toReuseItems(
+  dataset: DatasetItem[],
+  workflowId: string,
+  sampleImages: string[] = []
+): ReuseItem[] {
+  const sampleUrls = new Map(sampleImages.map((url) => [trainingBlobKey(url), url]));
+  if (!isPairDataset(dataset)) return foldRepeats(dataset, workflowId);
+  return dataset.map((item, i) => {
+    const url = item.path ? sampleUrls.get(trainingBlobKey(item.air)) : undefined;
+    return {
+      air: item.air,
+      caption: item.caption,
+      name: item.path ?? `image ${i + 1}`,
+      workflowId,
+      ...(item.path ? { path: item.path } : {}),
+      ...(url ? { url } : {}),
+    };
+  });
+}
+
+/** A repeated image went out as one copy per repeat (`expandRepeats`); fold them back into one item. */
+function foldRepeats(dataset: DatasetItem[], workflowId: string): ReuseItem[] {
+  const byKey = new Map<string, ReuseItem>();
+  dataset.forEach((item, i) => {
+    const key = trainingBlobKey(item.air);
+    const have = byKey.get(key);
+    if (have) have.repeats = (have.repeats ?? 1) + 1;
+    else
+      byKey.set(key, { air: item.air, caption: item.caption, name: `image ${i + 1}`, workflowId });
+  });
+  return [...byKey.values()];
+}
+
+/** An edit run's dataset: pairs placed by path, which only the edit Data step can take. A repeat
+ *  copy's path (`repeat_…`) is not a pair. */
+export const isPairDataset = (dataset: { path?: string }[]) =>
+  dataset.some((i) => /^(control_1|main)\//.test(i.path ?? ''));
 
 /** Store the dataset for the new-flow hand-off and navigate there (the Select→Data flow pre-fills it). */
 export function handoffReuse(items: ReuseItem[]) {
@@ -40,7 +88,7 @@ export function handoffReuse(items: ReuseItem[]) {
 /** Remix: fetch a run's dataset and start a new training pre-loaded with it (reuse the blob airs — no
  *  re-upload). Throws a user-facing message when the run has no reusable dataset so callers can show it. */
 export async function remixFromRun(workflowId: string): Promise<void> {
-  const dataset = await backend().getRunDataset(workflowId);
+  const { dataset, sourceImages } = await backend().getRunDetail(workflowId);
   if (dataset.length === 0) throw new Error("This run's data can't be reused.");
-  handoffReuse(toReuseItems(dataset, workflowId));
+  handoffReuse(toReuseItems(dataset, workflowId, sourceImages));
 }

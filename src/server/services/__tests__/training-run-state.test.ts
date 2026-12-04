@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as OrchestratorToken from '~/server/orchestrator/get-orchestrator-token';
 import type * as Workflows from '~/server/services/orchestrator/workflows';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
 
 /**
@@ -25,7 +24,10 @@ vi.mock('~/server/orchestrator/get-orchestrator-token', async (importOriginal) =
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { getTrainingRunState } from '~/server/services/orchestrator/training/training-state';
+import {
+  getTrainingRunState,
+  resolveTrainingRun,
+} from '~/server/services/orchestrator/training/training-state';
 
 // Declared on dbWrite alone. The canonical mock keeps dbRead and dbWrite distinct, so this also
 // pins that the service reads through the write connection — the TOASTed-metadata workaround.
@@ -59,9 +61,11 @@ function dbVersion({
   files?: unknown[];
 } = {}) {
   return {
+    id: 1,
     trainingStatus,
+    trainingDetails: { baseModel: 'pony' },
     meta,
-    model: { userId: OWNER },
+    model: { userId: OWNER, name: 'My Model' },
     files: files ?? [
       {
         id: FILE_ID,
@@ -116,6 +120,40 @@ describe('getTrainingRunState', () => {
     ]);
   });
 
+  // The download endpoints resolve an epoch by the number this screen shows, so the live list has
+  // to carry the same numbering the stored copy does.
+  it("numbers a continuation's live epochs past the source run", async () => {
+    mockFindFirst.mockResolvedValue(
+      dbVersion({ trainingResults: { ...storedResults, epochOffset: 10, epochs: [] } })
+    );
+    mockGetWorkflow.mockResolvedValue(
+      liveWorkflow([{ epochNumber: 1, blobUrl: 'live-e1', blobSize: 10 }])
+    );
+
+    const state = await getTrainingRunState({
+      modelVersionId: 1,
+      userId: OWNER,
+      isModerator: false,
+      ctx,
+    });
+
+    expect(state.trainingResults?.epochs.map((e) => e.epochNumber)).toEqual([11]);
+  });
+
+  it('returns the parts a download names its files from', async () => {
+    mockFindFirst.mockResolvedValue(dbVersion());
+    mockGetWorkflow.mockResolvedValue(liveWorkflow([]));
+
+    const { run } = await resolveTrainingRun({
+      modelVersionId: 1,
+      userId: OWNER,
+      isModerator: false,
+      ctx,
+    });
+
+    expect(run).toEqual({ modelName: 'My Model', versionId: 1, architecture: 'pony' });
+  });
+
   it('falls back to the stored copy when the workflow is past retention', async () => {
     mockFindFirst.mockResolvedValue(dbVersion());
     mockGetWorkflow.mockRejectedValue(new Error('not found'));
@@ -130,7 +168,41 @@ describe('getTrainingRunState', () => {
     expect(state.source).toBe('stored');
     expect(state.trainingStatus).toBe(TrainingStatus.Processing);
     expect(state.trainingResults?.epochs[0].modelUrl).toBe('stored-e1');
-    expect(loggingMock.logToAxiom).toHaveBeenCalled();
+  });
+
+  // A moderator can set Paused by hand, so only the live step says a paused run awaits review.
+  it('marks a run held for review by its live workflow', async () => {
+    mockFindFirst.mockResolvedValue(dbVersion());
+    const wf = liveWorkflow([]);
+    wf.status = 'processing';
+    wf.steps[0].output = { ...wf.steps[0].output, moderationStatus: 'underReview' } as never;
+    mockGetWorkflow.mockResolvedValue(wf);
+
+    const state = await getTrainingRunState({
+      modelVersionId: 1,
+      userId: OWNER,
+      isModerator: false,
+      ctx,
+    });
+
+    expect(state.trainingStatus).toBe(TrainingStatus.Paused);
+    expect(state.trainingResults?.heldForReview).toBe(true);
+  });
+
+  it('drops a stale stored marker when the live workflow is no longer holding the run', async () => {
+    mockFindFirst.mockResolvedValue(
+      dbVersion({ trainingResults: { ...storedResults, heldForReview: true } })
+    );
+    mockGetWorkflow.mockResolvedValue(liveWorkflow([]));
+
+    const state = await getTrainingRunState({
+      modelVersionId: 1,
+      userId: OWNER,
+      isModerator: false,
+      ctx,
+    });
+
+    expect(state.trainingResults?.heldForReview).toBeUndefined();
   });
 
   it('recovers a run whose stored results were lost, via the workflow id on the version', async () => {

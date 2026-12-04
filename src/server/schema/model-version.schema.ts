@@ -1,14 +1,23 @@
-import { v4 as uuidv4 } from 'uuid';
+import { aiToolkitOptionSchema } from '@civitai/shared/training-options';
 import type { ModelVersionTerms, RightsAffirmation } from '@civitai/buzz';
+import type { BaseModelAttestation } from '~/shared/constants/base-model-attestation.constants';
 import { MAX_LICENSING_FEE, maxLicensingFeeCeiling } from '@civitai/buzz';
 import * as z from 'zod';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
+import {
+  LORA_STRENGTH_BOUNDS,
+  TURBO_VARIANT_MODEL_TYPES,
+} from '~/shared/constants/generation.constants';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import { constants } from '~/server/common/constants';
-import { imageSchema } from '~/server/schema/image.schema';
+import { imageInputSchema } from '~/server/schema/image.schema';
 import { modelFileSchema } from '~/server/schema/model-file.schema';
 import type { ModelMeta } from '~/server/schema/model.schema';
+import {
+  metricVisibilityChoicesSchema,
+  metricVisibilityMetaFromChoices,
+} from '~/server/utils/model-metric-privacy';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import { CSS_COLOR, DEFAULT_ALLOWED_ATTRIBUTES } from '~/utils/html-sanitize-helpers';
 import {
@@ -24,6 +33,8 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { isAir } from '~/utils/string-helpers';
 import {
+  aiToolkitLrSchedulerTypes,
+  aiToolkitOptimizerTypes,
   engineTypes,
   loraTypes,
   lrSchedulerTypes,
@@ -40,7 +51,7 @@ export const recipeModelSchema = z.object({
 
 export type RecipeInput = z.infer<typeof recipeSchema>;
 export const recipeSchema = z.object({
-  id: z.string().default(uuidv4()),
+  id: z.string().default(() => crypto.randomUUID()),
   type: z.enum(['sum', 'diff']),
   modelA: recipeModelSchema,
   modelB: recipeModelSchema,
@@ -73,13 +84,21 @@ export const trainingDetailsBaseModelsLtx2 = ['ltx2'] as const;
 export const trainingDetailsBaseModelsLtx23 = ['ltx23'] as const;
 export const trainingDetailsBaseModelsLtx25 = ['ltx25'] as const;
 export const trainingDetailsBaseModelsMiniMaxH3 = ['minimaxh3'] as const;
+export const trainingDetailsBaseModelsMiniMaxH3Image = ['minimaxh3image'] as const;
 export const trainingDetailsBaseModelsErnie = ['ernie'] as const;
 export const trainingDetailsBaseModelsHiDreamO1 = ['hidream_o1'] as const;
+export const trainingDetailsBaseModelsQwen21 = ['qwen21'] as const;
+export const trainingDetailsBaseModelsFibo2 = ['fibo2'] as const;
+export const trainingDetailsBaseModelsMing = ['ming'] as const;
+export const trainingDetailsBaseModelsYue2 = ['yue2'] as const;
 export const trainingDetailsBaseModelsAnima = ['anima'] as const;
 export const trainingDetailsBaseModelsBoogu = ['boogu'] as const;
 export const trainingDetailsBaseModelsKrea2 = ['krea2'] as const;
 export const trainingDetailsBaseModelsMageFlow = ['mageflow'] as const;
 export const trainingDetailsBaseModelsIdeogram4 = ['ideogram4'] as const;
+export const trainingDetailsBaseModelsMossImage = ['mossimage_base', 'mossimage_sft'] as const;
+export const trainingDetailsBaseModelsFlux3Klein = ['flux3klein'] as const;
+export const trainingDetailsBaseModelsNoobAI = ['noobai_eps', 'noobai_vpred'] as const;
 export const trainingDetailsBaseModelsAcestep15 = ['acestep_15'] as const;
 export const trainingDetailsBaseModelsAcestep15Xl = [
   'acestep_15_xl_base',
@@ -99,10 +118,17 @@ const trainingDetailsBaseModelsImage = [
   ...trainingDetailsBaseModelsErnie,
   ...trainingDetailsBaseModelsHiDreamO1,
   ...trainingDetailsBaseModelsAnima,
+  ...trainingDetailsBaseModelsMing,
+  ...trainingDetailsBaseModelsQwen21,
+  ...trainingDetailsBaseModelsFibo2,
   ...trainingDetailsBaseModelsBoogu,
   ...trainingDetailsBaseModelsKrea2,
   ...trainingDetailsBaseModelsMageFlow,
   ...trainingDetailsBaseModelsIdeogram4,
+  ...trainingDetailsBaseModelsMossImage,
+  ...trainingDetailsBaseModelsFlux3Klein,
+  ...trainingDetailsBaseModelsNoobAI,
+  ...trainingDetailsBaseModelsMiniMaxH3Image,
 ] as const;
 const trainingDetailsBaseModelsVideo = [
   ...trainingDetailsBaseModelsHunyuan,
@@ -114,6 +140,7 @@ const trainingDetailsBaseModelsVideo = [
 ] as const;
 const trainingDetailsBaseModelsAudio = [
   ...trainingDetailsBaseModelsAcestep15,
+  ...trainingDetailsBaseModelsYue2,
   ...trainingDetailsBaseModelsAcestep15Xl,
 ] as const;
 
@@ -139,6 +166,7 @@ export const baseModelToTraningDetailsBaseModelMap: Partial<
 
 // Kohya-style training parameters (used by frontend and as legacy format)
 export const trainingDetailsParams = z.object({
+  ...aiToolkitOptionSchema.shape,
   unetLR: z.number(),
   textEncoderLR: z.number(),
   optimizerType: z.enum(optimizerTypes),
@@ -175,7 +203,8 @@ export const trainingDetailsParams = z.object({
 export type TrainingDetailsParams = z.infer<typeof trainingDetailsParams>;
 
 // AI Toolkit training parameters (alternate format for database storage)
-const aiToolkitTrainingDetailsParams = z.object({
+export const aiToolkitTrainingDetailsParams = z.object({
+  ...aiToolkitOptionSchema.shape,
   engine: z.literal('ai-toolkit'),
   ecosystem: z.string(),
   modelVariant: z.string().optional(),
@@ -193,19 +222,8 @@ const aiToolkitTrainingDetailsParams = z.object({
   lr: z.number(),
   textEncoderLr: z.number().nullable(),
   trainTextEncoder: z.boolean(),
-  lrScheduler: z.enum(['constant', 'constant_with_warmup', 'cosine', 'linear', 'step']),
-  optimizerType: z.enum([
-    'adamw',
-    'adamw8bit',
-    'adam8bit',
-    'lion',
-    'lion8bit',
-    'adafactor',
-    'adagrad',
-    'prodigy',
-    'prodigy8bit',
-    'automagic',
-  ]),
+  lrScheduler: z.enum(aiToolkitLrSchedulerTypes),
+  optimizerType: z.enum(aiToolkitOptimizerTypes),
   networkDim: z.number().nullable(),
   networkAlpha: z.number().nullable(),
   noiseOffset: z.number().nullable(),
@@ -217,12 +235,24 @@ const aiToolkitTrainingDetailsParams = z.object({
   maxTrainEpochs: z.number().nullable().optional(),
 });
 
+export const studioKohyaTrainingDetailsParams = trainingDetailsParams.extend({
+  engine: z.literal('kohya'),
+  optimizerType: z.enum([...optimizerTypes, 'AdamW', 'AdamW8bit', 'Lion', 'Lion8bit']),
+  lrScheduler: z.enum([...lrSchedulerTypes, 'constant_with_warmup', 'polynomial']),
+  seed: z.number().int().optional(),
+  fp8Base: z.boolean().optional(),
+  blocksToSwap: z.number().int().optional(),
+  vParameterization: z.boolean().optional(),
+  zeroTerminalSnr: z.boolean().optional(),
+});
+
 // Union type for database storage - supports both formats
 export const trainingDetailsParamsUnion = z.discriminatedUnion('engine', [
   trainingDetailsParams.extend({
-    engine: z.enum(['kohya', 'rapid', 'flux2-dev', 'flux2-dev-edit', 'musubi'] as const),
+    engine: z.enum(['rapid', 'flux2-dev', 'flux2-dev-edit', 'musubi'] as const),
   }),
   aiToolkitTrainingDetailsParams,
+  studioKohyaTrainingDetailsParams,
 ]);
 export type TrainingDetailsParamsUnion = z.infer<typeof trainingDetailsParamsUnion>;
 
@@ -243,6 +273,10 @@ export const audioSampleOverrideSchema = z.object({
   steps: z.number().int().min(1).max(200).optional(),
   cfg: z.number().min(0).max(20).optional(),
 });
+export const yue2SampleOverrideSchema = audioSampleOverrideSchema
+  .pick({ lyrics: true, duration: true, steps: true })
+  .extend({ steps: z.number().int().min(1).max(100).optional() });
+
 export type AudioSampleOverrideSchema = z.infer<typeof audioSampleOverrideSchema>;
 
 export type TrainingDetailsObj = z.infer<typeof trainingDetailsObj>;
@@ -290,13 +324,14 @@ export const modelVersionUpsertSchema = z.object({
   baseModel: baseModelSchema,
   baseModelType: z.enum(constants.baseModelTypes).nullish(),
   description: getSanitizedStringSchema({
+    allowTables: true,
     allowedTags: ['div', 'strong', 'p', 'em', 'u', 's', 'a', 'br', 'ul', 'ol', 'li', 'code', 'pre'],
     stripEmpty: true,
   }).nullish(),
   steps: z.coerce.number().min(0).nullish(),
   epochs: z.coerce.number().min(0).max(100000).nullish(),
   images: z
-    .array(imageSchema)
+    .array(imageInputSchema)
     .min(1, 'At least one example image must be uploaded')
     .max(20, 'You can only upload up to 20 images'),
   trainedWords: z.array(z.string()),
@@ -306,11 +341,54 @@ export const modelVersionUpsertSchema = z.object({
   // recipe: z.array(recipeSchema).optional(),
 });
 
+// A cleared number input submits '', which `z.coerce.number()` would read as 0.
+const blankToUndefined = (value: unknown) => (value === '' || value === null ? undefined : value);
+const rangeNumber = z.preprocess(blankToUndefined, z.coerce.number());
+
+/** A recommended value and the advisory band around it; the generator paints the band on the slider. */
+export const recommendedRangeSchema = z
+  .object({ min: rangeNumber, max: rangeNumber, default: rangeNumber })
+  .refine((r) => r.min <= r.max, { error: 'Min must not exceed max', path: ['min'] })
+  .refine((r) => r.min <= r.default && r.default <= r.max, {
+    error: 'Default must be within min and max',
+    path: ['default'],
+  });
+
+/** A checkpoint's generation settings. */
+export const recommendedGenerationSettingsSchema = z.object({
+  /** The LoRA the generator's Turbo toggle starts on with this checkpoint, over the family's default. */
+  turboLora: z
+    .object({
+      id: z.number().int().positive(),
+      /** Over the LoRA's own default strength. */
+      strength: z.coerce
+        .number()
+        .min(LORA_STRENGTH_BOUNDS.min)
+        .max(LORA_STRENGTH_BOUNDS.max)
+        .nullish(),
+    })
+    .nullish(),
+});
+
+/**
+ * A LoRA's turbo block. Its presence marks the version as a turbo variant, so both ranges are
+ * required: the generator applies them whole when the LoRA is on.
+ */
+export const turboSettingsSchema = z.object({
+  steps: recommendedRangeSchema,
+  cfgScale: recommendedRangeSchema,
+});
+
+/** The model types a turbo block may be saved on. */
+export { TURBO_VARIANT_MODEL_TYPES };
+
 export type RecommendedSettingsSchema = z.infer<typeof recommendedSettingsSchema>;
 export const recommendedSettingsSchema = z.object({
   minStrength: z.coerce.number().nullish(),
   maxStrength: z.coerce.number().nullish(),
   strength: z.coerce.number().nullish(),
+  generation: recommendedGenerationSettingsSchema.nullish(),
+  turbo: turboSettingsSchema.nullish(),
 });
 
 export const linkedComponentSettingsSchema = z.object({
@@ -453,6 +531,7 @@ export const modelVersionUpsertSchema2 = z.object({
   baseModel: baseModelSchema,
   baseModelType: z.enum(constants.baseModelTypes).nullish(),
   description: getSanitizedStringSchema({
+    allowTables: true,
     // `div` is the blurb wrapper and is already in this narrowed list; `data-id` on it comes from
     // the app-wide attribute defaults. `span` is here for what goes INSIDE a blurb — the colour
     // span, and mentions. `allowBlurbs` is an attribute STRIP toggle, not a tag admission, so it
@@ -480,10 +559,9 @@ export const modelVersionUpsertSchema2 = z.object({
     // `data-type` + `data-id` are exactly what a mention carries, so a mention span survives here
     // and gets a real hover card. Parity with every other rich-text surface, not a new exposure.
     // `style` is admitted for a blurb's text colour and bounded by `allowedStyles` below to the
-    // `color` property alone — STRICTER than the other blurb surfaces, which take the app-wide
-    // `span: [... 'style']` with no property allowlist at all. Without it a blurb's colour is
-    // stripped here and nowhere else, which is the silent per-surface divergence this whole
-    // paragraph exists to prevent.
+    // `color` property alone, narrower than the app-wide SPAN_ALLOWED_STYLES. Without it a blurb's
+    // color is stripped here and nowhere else, which is the silent per-surface divergence this
+    // whole paragraph exists to prevent.
     allowedAttributes: {
       ...DEFAULT_ALLOWED_ATTRIBUTES,
       span: ['data-type', 'data-id', 'style'],
@@ -520,6 +598,8 @@ export const modelVersionUpsertSchema2 = z.object({
   paidAccess: modelVersionPaidAccessInputSchema.nullish(),
   donationGoal: donationGoalInputSchema.nullish(),
   rightsAffirmed: rightsAffirmedSchema,
+  /** The creator's attestation for base models that require one; see base-model-attestation.constants. */
+  baseModelAttested: z.boolean().optional(),
   earlyAccessGoalConfig: z
     .object({
       unitAmount: z.number(),
@@ -541,7 +621,11 @@ export const modelVersionUpsertSchema2 = z.object({
       hideBuzz: z.boolean().nullish(),
       hideDownloads: z.boolean().nullish(),
       hideGenerations: z.boolean().nullish(),
+      metricVisibility: metricVisibilityChoicesSchema.optional(),
     })
+    .transform(({ metricVisibility, ...val }) =>
+      metricVisibility ? { ...val, ...metricVisibilityMetaFromChoices(metricVisibility) } : val
+    )
     .optional(),
 });
 
@@ -560,7 +644,8 @@ export type LicensingSourceRejection =
   | 'not-a-root'
   | 'base-model-mismatch'
   | 'model-not-found'
-  | 'model-type-mismatch';
+  | 'model-type-mismatch'
+  | 'restricted-root';
 
 export type GetLicensingRootsSchema = z.infer<typeof getLicensingRootsSchema>;
 export const getLicensingRootsSchema = z.object({
@@ -602,6 +687,7 @@ export type ModelVersionMeta = ModelMeta & {
   generationAlias?: GenerationAlias;
   /** Recorded the first time this version was monetized. See resolveRightsAffirmation. */
   rightsAffirmation?: RightsAffirmation;
+  baseModelAttestation?: BaseModelAttestation;
 };
 
 export type PublishVersionInput = z.infer<typeof publishVersionSchema>;
@@ -658,11 +744,6 @@ export const modelVersionEarlyAccessPurchase = z.object({
   payWithBlue: z.boolean().optional(),
 });
 
-export type GetModelVersionsPopularityInput = z.infer<typeof getModelVersionsPopularityInput>;
-export const getModelVersionsPopularityInput = z.object({
-  ids: z.array(z.number()),
-});
-
 export type GetModelVersionsByIdsInput = z.infer<typeof getModelVersionsByIdsInput>;
 export const getModelVersionsByIdsInput = z.object({
   ids: z.array(z.number()).max(50),
@@ -691,4 +772,11 @@ export const mergeVersionsSchema = z.object({
     )
     .optional(),
   appendDescriptions: z.boolean().default(false),
+});
+
+export type RevokeUserEarlyAccessInput = z.infer<typeof revokeUserEarlyAccessSchema>;
+export const revokeUserEarlyAccessSchema = z.object({
+  userId: z.number().int().positive(),
+  modelVersionId: z.number().int().positive(),
+  reason: z.string().trim().min(1).max(500),
 });

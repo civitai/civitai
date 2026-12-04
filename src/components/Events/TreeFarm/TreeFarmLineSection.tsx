@@ -1,0 +1,82 @@
+import { Text } from '@mantine/core';
+import { IconTruckDelivery } from '@tabler/icons-react';
+import clsx from 'clsx';
+import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
+import { IconTree } from '@tabler/icons-react';
+import { useEffect } from 'react';
+import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
+import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
+import styles from './TreeFarm.module.scss';
+import { TreeFarmMeter } from './TreeFarmMeter';
+import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
+import { TreeFarmTreeImage } from './TreeFarmTreeImage';
+import { useNow } from './tree-farm.data';
+import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
+import { useTreeFarmImagesStore } from './tree-farm.store';
+import type { TreeFarmTree } from './tree-farm.types';
+import { TREE_CAPACITY } from './tree-farm.types';
+import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
+
+export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
+  const now = useNow(trees.some((t) => t.status === 'full'));
+  useRefreshAfterHang(trees);
+  const mark = useTreeFarmImagesStore((s) => s.mark);
+  // Trees are unpublished drafts, so the placement space only accepts them once the client says so.
+  useEffect(() => trees.forEach((t) => mark(t.imageId)), [trees, mark]);
+  return (
+    <section id="the-line" className="flex scroll-mt-20 flex-col gap-4" aria-label="The line">
+      <EventSectionHeading
+        icon={IconTree}
+        color="green"
+        title="The line"
+        subtitle="Three trees, 20 ornaments each. A full tree ships to the feed."
+      />
+      <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
+        <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
+          {trees.map((tree) => (
+            <TreeCard key={tree.treeId} tree={tree} now={now} />
+          ))}
+        </div>
+      </StickerPlacementBatchProvider>
+    </section>
+  );
+}
+
+function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
+  const seconds = secondsUntil(tree.shipsAt, now);
+  const full = tree.status === 'full';
+  return (
+    <div
+      id={treeElementId(tree)}
+      className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}
+    >
+      <div className="relative">
+        <TreeFarmTreeImage
+          tree={tree}
+          width={450}
+          alt={`Tree ${tree.slot + 1}`}
+          className="block h-auto w-full rounded-xl"
+        />
+        <ImageStickerOverlay imageId={tree.imageId} alwaysShow />
+        {full && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/60">
+            <IconTruckDelivery size={32} />
+            <Text fw={800}>Shipping {seconds != null ? formatCountdown(seconds) : ''}</Text>
+          </div>
+        )}
+      </div>
+      <div>
+        <div className="mb-1 flex items-baseline justify-between">
+          <Text size="sm" fw={700}>
+            Tree {tree.slot + 1}
+          </Text>
+          <Text size="sm" fw={800} aria-label={`${tree.ornaments} of ${TREE_CAPACITY} ornaments`}>
+            {tree.ornaments}/{TREE_CAPACITY}
+          </Text>
+        </div>
+        <TreeFarmMeter fraction={treeFill(tree)} label={`Tree ${tree.slot + 1} fill`} />
+      </div>
+      <TreeFarmOrnamentTray tree={tree} />
+    </div>
+  );
+}

@@ -1,12 +1,28 @@
-import { Alert, Badge, Button, FileInput, Group, Image, Loader, Modal, Stack, Text } from '@mantine/core';
+import {
+  Alert,
+  Badge,
+  Button,
+  FileInput,
+  Group,
+  Image,
+  Loader,
+  Modal,
+  Stack,
+  Text,
+} from '@mantine/core';
 import { IconAlertTriangle, IconCheck, IconPhoto, IconUpload } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
+import { UnreadablePickAlert } from '~/components/ImageUpload/UnreadablePickAlert';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { nextPollDelay } from '~/components/Apps/assetPolling';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
+import { constants } from '~/server/common/constants';
 import type { OffsiteRatingValue } from '~/shared/constants/browsingLevel.constants';
+import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
+import { IMAGE_PREP_ERROR, ImagePrepError, prepStage } from '~/shared/utils/canvas-utils';
 import { trpc } from '~/utils/trpc';
+import { reportUnreadablePick, snapshotPick } from '~/utils/unreadable-pick';
 
 /**
  * App Blocks (Phase-2a PR-C) — the host modal behind PageBlockHost's
@@ -44,6 +60,10 @@ export type BlockUploadedImageInfo = {
   url: string;
 };
 
+/** Shown for shared and unshared uploads alike: the server scans and SFW-gates both. */
+const SCAN_COPY =
+  'Civitai scans every image you upload here, shared or not, so it must be safe-for-work.';
+
 type UploadStatus = 'idle' | 'uploading' | 'scanning' | 'ready' | 'error';
 
 async function readImageDimensions(file: File): Promise<{ width: number; height: number }> {
@@ -58,28 +78,36 @@ async function readImageDimensions(file: File): Promise<{ width: number; height:
 export default function BlockImageUploadModal({
   onResolved,
   onAccepted,
+  share,
 }: {
   /** Called ONCE with the moderated result when a clean+SFW+unflagged image lands.
    *  BLOCKING mode only (ignored when `onAccepted` is provided). */
-  onResolved: (result: BlockUploadedImageInfo) => void;
+  onResolved: (result: BlockUploadedImageInfo, meta: { shared: boolean }) => void;
   /** ASYNC (non-blocking) mode. When provided, the modal resolves EARLY — the
    *  instant the image is persisted (imageId known) — with a pending handle and
    *  closes, SKIPPING the in-modal poll gate. The scan verdict is streamed later
    *  by a host-mounted poller. The `url` is the author's OWN just-uploaded edge
    *  URL (unguessable UUID key), for author preview only. */
-  onAccepted?: (handle: { imageId: number; url: string }) => void;
+  onAccepted?: (handle: { imageId: number; url: string; shared: boolean }) => void;
+  /** Present ONLY when the app asked to share this upload (`OPEN_IMAGE_UPLOAD { share: true }`).
+   *  The modal tells the viewer, before they pick, that the image will be visible to the app's
+   *  other viewers, and sends `share` + the block token with the persist so the server stamps
+   *  the row with that app's verified id (`blockSharedUploadAppId`). Absent ⇒ a private, unstamped
+   *  upload, and the dialog says it is kept private. */
+  share?: { blockToken: string; appName: string };
 }) {
   const dialog = useDialogContext();
   const { uploadToCF } = useCFImageUpload();
   const [status, setStatus] = useState<UploadStatus>('idle');
   const [message, setMessage] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [unreadablePick, setUnreadablePick] = useState(false);
 
   const persistMutation = trpc.blockImageUpload.persist.useMutation();
   const gateMutation = trpc.blockImageUpload.gate.useMutation();
 
-  // Guard against a resolved poll landing after the modal unmounts / a new upload
-  // supersedes it (epoch bump) — and clean up the object-URL preview + timer.
+  // Guard against a resolved poll landing after the modal closes / a new upload
+  // supersedes it (epoch bump) — and clean up the timer, and the object-URL preview on unmount.
   const epochRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -90,14 +118,22 @@ export default function BlockImageUploadModal({
       timerRef.current = null;
     }
   }
+  // Closed, not unmounted: a closed dialog stays mounted through its exit transition.
+  useEffect(() => {
+    if (!dialog.opened) return;
+    return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the live epoch counter, not a DOM node
+      epochRef.current++;
+      clearTimer();
+    };
+  }, [dialog.opened]);
   useEffect(() => {
     return () => {
-      clearTimer();
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     };
   }, []);
 
-  async function pollGate(imageId: number, attempt: number, epoch: number) {
+  async function pollGate(imageId: number, shared: boolean, attempt: number, epoch: number) {
     let ready: BlockUploadedImageInfo | null = null;
     try {
       const res = await gateMutation.mutateAsync({ imageId });
@@ -122,7 +158,7 @@ export default function BlockImageUploadModal({
       clearTimer();
       setStatus('ready');
       setMessage(null);
-      onResolved(ready);
+      onResolved(ready, { shared });
       dialog.onClose();
       return;
     }
@@ -135,30 +171,52 @@ export default function BlockImageUploadModal({
       return;
     }
     setStatus('scanning');
-    timerRef.current = setTimeout(() => void pollGate(imageId, attempt + 1, epoch), delayMs);
+    timerRef.current = setTimeout(
+      () => void pollGate(imageId, shared, attempt + 1, epoch),
+      delayMs
+    );
   }
 
-  async function handleFile(file: File | null) {
-    if (!file) return;
+  function showPreview(file: File | null) {
+    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+    objectUrlRef.current = file ? URL.createObjectURL(file) : null;
+    setPreviewUrl(objectUrlRef.current);
+  }
+
+  async function handleFile(picked: File | null) {
+    if (!picked) return;
     clearTimer();
     const epoch = ++epochRef.current;
-    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
-    const localPreview = URL.createObjectURL(file);
-    objectUrlRef.current = localPreview;
-    setPreviewUrl(localPreview);
     setStatus('uploading');
     setMessage(null);
+    setUnreadablePick(false);
+
+    // A photo-picker File can be unreadable, or turn unreadable after its first read (#5746), so
+    // every stage, the preview included, reads an in-memory copy taken now.
+    const { file, error } = await snapshotPick(picked, {
+      maxBytes: constants.mediaUpload.maxImageFileSize,
+    });
+    if (epoch !== epochRef.current) return;
+    if (error) {
+      reportUnreadablePick(picked, 'app-block-display-upload');
+      showPreview(null);
+      setStatus('idle');
+      setUnreadablePick(true);
+      return;
+    }
+    showPreview(file);
     try {
-      const { width, height } = await readImageDimensions(file);
+      const { width, height } = await prepStage('decode', () => readImageDimensions(file));
       const uploaded = await uploadToCF(file);
       if (epoch !== epochRef.current) return;
-      const { imageId } = await persistMutation.mutateAsync({
+      const { imageId, shared } = await persistMutation.mutateAsync({
         url: uploaded.id,
         name: file.name,
         width,
         height,
         mimeType: file.type || undefined,
         sizeBytes: file.size,
+        ...(share ? { share: true, blockToken: share.blockToken } : {}),
       });
       if (epoch !== epochRef.current) return;
       // ASYNC (non-blocking) mode: the caller wants the modal to resolve the
@@ -168,16 +226,16 @@ export default function BlockImageUploadModal({
       // CF key), hand back the pending handle, and close — SKIP the poll gate.
       if (onAccepted) {
         const url = getEdgeUrl(uploaded.id, { width: 1200 });
-        onAccepted({ imageId, url });
+        onAccepted({ imageId, url, shared });
         dialog.onClose();
         return;
       }
-      await pollGate(imageId, 0, epoch);
+      await pollGate(imageId, shared, 0, epoch);
     } catch (err) {
       if (epoch !== epochRef.current) return;
       clearTimer();
       setStatus('error');
-      setMessage((err as Error).message);
+      setMessage(err instanceof ImagePrepError ? IMAGE_PREP_ERROR : (err as Error).message);
     }
   }
 
@@ -188,10 +246,22 @@ export default function BlockImageUploadModal({
       <Stack gap="md">
         <Alert color="blue" variant="light" icon={<IconPhoto size={16} />}>
           <Text size="sm">
-            This image is <strong>public</strong>, so it&apos;s scanned and must be
-            safe-for-work. Upload a PNG, JPEG or WebP.
+            {/* Unshared only: a shared upload's visibility is the share notice below. */}
+            {!share && (
+              <>
+                This image is kept <strong>private</strong>: Civitai won&apos;t show it to other
+                people using this app.{' '}
+              </>
+            )}
+            {SCAN_COPY} Upload a PNG, JPEG or WebP.
           </Text>
         </Alert>
+
+        {share && (
+          <Text size="sm" data-testid="block-image-upload-share-notice">
+            {shareNoticeCopy(share.appName)}
+          </Text>
+        )}
 
         {previewUrl && (
           <Image
@@ -211,7 +281,7 @@ export default function BlockImageUploadModal({
         <FileInput
           label="Image"
           placeholder="Select an image"
-          accept="image/png,image/jpeg,image/webp"
+          accept={IMAGE_MIME_TYPE.join(',')}
           clearable
           disabled={busy}
           leftSection={<IconUpload size={16} />}
@@ -219,6 +289,14 @@ export default function BlockImageUploadModal({
           onChange={(f: File | null) => void handleFile(f)}
           data-testid="block-image-upload-file-input"
         />
+
+        {unreadablePick && (
+          <UnreadablePickAlert
+            accept={IMAGE_MIME_TYPE}
+            disabled={busy}
+            onFiles={([file]) => void handleFile(file)}
+          />
+        )}
 
         {message && (
           <Text size="xs" c={status === 'error' ? 'red' : 'dimmed'}>
@@ -234,6 +312,11 @@ export default function BlockImageUploadModal({
       </Stack>
     </Modal>
   );
+}
+
+/** What the viewer is told before picking a file the app will share. */
+export function shareNoticeCopy(appName: string) {
+  return `This image will be visible to other viewers of ${appName} once Civitai has scanned it.`;
 }
 
 function StatusBadge({ status }: { status: UploadStatus }) {

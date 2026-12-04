@@ -1,7 +1,10 @@
 import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
-import { canAccess } from '$lib/server/access';
+import { denied } from '$lib/server/access';
+import { holdsCsamReview } from '$lib/server/held-media';
+import { withheldAccountRefusal, withheldRefusal } from '$lib/server/retracted-media';
+import type { PermissionId } from '$lib/permissions';
 import { parseForm, parseIdList, parseQuery, checkboxField } from '$lib/server/query';
 import { BULK_SOURCES, REMOVED_FILTERS } from './sources';
 import { DEFAULT_LIMIT, MAX_LIMIT, MAX_OFFSET } from './limits';
@@ -16,6 +19,8 @@ import {
 import { sendModNotification } from '$lib/server/moderation-memory.service';
 import {
   countImagesForUser,
+  capturesSkippedNote,
+  reviewImagesSkippedNote,
   getBatchOwners,
   getImagesByIds,
   getImagesForCollection,
@@ -26,8 +31,10 @@ import {
   countBlockedImages,
   removeImagesWithFollowUps,
   type BulkBatch,
+  withholdBatchMedia,
 } from '$lib/server/bulk-image.service';
 import { imageFlagValueSchema, splitImageFlagValue } from '$lib/image-flags';
+import { HELD_FOLLOW_UPS_NOTE, heldRemovalMessage } from '$lib/server/removal-hold';
 
 // `source` + `q` in the URL so a moderator can hand a colleague the exact batch they are looking at.
 // `limit` and `offset` ride along for the same reason — a page of a 40k-image account is as much a
@@ -48,11 +55,21 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   const { source, q, limit, offset, removed } = parseQuery(url, querySchema);
   const window = { limit, offset, removed };
   // Reaching the page is an investigation permission; removing content is not.
-  const canAct = canAccess(locals.user, '/users');
+  const canAct = !!locals.grants['image.moderate'];
+  const canStrike = !!locals.grants['user.strike'];
 
   // Every branch below returns these, including `wide` — this page is one image grid whatever the
   // source resolved to, and a sixth early return that forgot it would render the grid capped.
-  const shell = { source, q, limit, offset, removed: removed ?? null, canAct, wide: true };
+  const shell = {
+    source,
+    q,
+    limit,
+    offset,
+    removed: removed ?? null,
+    canAct,
+    canStrike,
+    wide: true,
+  };
 
   if (!q)
     return {
@@ -68,7 +85,9 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   // column from a spreadsheet arrives that way, so both separators are accepted.
   if (source === 'imageIds') {
     const ids = parseIdList(q.replace(/[\s\n]+/g, ','));
-    const batch = await getImagesByIds(ids, window);
+    const batch = await withholdBatchMedia(await getImagesByIds(ids, window), {
+      csamReview: holdsCsamReview(locals.user),
+    });
     const ownerIds = [...new Set(batch.items.map((i) => i.userId))];
     const owners = [...(await usersByIds(ownerIds))].map(([id, u]) => ({ id, ...u }));
     return {
@@ -105,7 +124,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
       subjectImageTotal: null,
     };
 
-  const batch: BulkBatch =
+  const read: BulkBatch =
     source === 'post'
       ? await getImagesForPost(id, window)
       : source === 'model'
@@ -115,6 +134,9 @@ export const load: PageServerLoad = async ({ url, locals }) => {
       : source === 'collection'
       ? await getImagesForCollection(id, window)
       : await getImagesForUser(id, window, source === 'userRemoved');
+  const batch = await withholdBatchMedia(read, {
+    csamReview: holdsCsamReview(locals.user),
+  });
 
   // Whose content this batch actually is. A model's images belong to whoever posted them, which is
   // often not the model's owner — so a removal here can touch accounts the moderator did not look up.
@@ -137,6 +159,14 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 };
 
 const actionFail = (message: string) => fail(400, { error: message });
+/** A batch with an image withheld from this moderator (`withheldRefusal`) is refused whole. */
+const refuseWithheld = async (user: App.Locals['user'], imageIds: number[]) => {
+  const error = await withheldRefusal(user, imageIds);
+  return error ? fail(403, { error }) : null;
+};
+// The action grants every page that makes these writes checks — User Reports, the report queues, Image
+// Lookup — so a selection here is no way round them.
+const refuse = (id: PermissionId) => fail(403, { error: denied(id) });
 
 const idsSchema = z.object({
   imageIds: z
@@ -148,7 +178,7 @@ const idsSchema = z.object({
 
 export const actions: Actions = {
   remove: async ({ request, locals }) => {
-    if (!canAccess(locals.user, '/users')) return actionFail('Not permitted.');
+    if (!locals.grants['image.moderate']) return refuse('image.moderate');
     const input = parseForm(
       idsSchema.extend({
         reason: z.string().trim().max(500).optional(),
@@ -161,30 +191,50 @@ export const actions: Actions = {
       await request.formData()
     );
     if (typeof input === 'string') return actionFail(input);
+    const withheldRemove = await refuseWithheld(locals.user, input.imageIds);
+    if (withheldRemove) return withheldRemove;
+    // Striking the owners rides on the removal, so it needs the strike grant as a strike does anywhere.
+    if (input.strikeOwners && !locals.grants['user.strike']) return refuse('user.strike');
 
-    const result = await removeImagesWithFollowUps({ ...input, moderatorId: locals.user.id });
+    const result = await removeImagesWithFollowUps({
+      ...input,
+      moderatorId: locals.user.id,
+      canConfirmReRemoval: !!locals.grants['image.removal.confirm'],
+    });
     if (!result.ok) return actionFail(result.error);
 
     const flagWarning =
       result.flag && !result.flag.applied
         ? `The ${result.flag.flag} flag was NOT applied: ${result.flag.error}`
         : undefined;
-    const strikeWarning = result.struck?.error
-      ? `Struck ${result.struck.struck} of ${result.struck.owners} owners: ${result.struck.error}`
-      : undefined;
+    const strikeWarning =
+      [
+        result.struck?.error
+          ? `Struck ${result.struck.struck} of ${result.struck.owners} owners: ${result.struck.error}`
+          : '',
+        capturesSkippedNote(result.struck?.capturesSkipped ?? 0),
+        reviewImagesSkippedNote(result.struck?.reviewImagesSkipped ?? 0),
+      ]
+        .filter(Boolean)
+        .join(' ') || undefined;
 
     return {
       success: true,
       removed: result.removed,
       alreadyBlocked: result.alreadyBlocked,
       struck: result.struck?.struck,
+      held: result.held.length
+        ? `${heldRemovalMessage(result.held)}${
+            input.strikeOwners || input.alsoFlag ? ` ${HELD_FOLLOW_UPS_NOTE}` : ''
+          }`
+        : undefined,
       // Both halves are reported, and the strike one wins the single warning slot: a missing flag is
       // recoverable from this screen, an unissued strike is not. A removal that changed nothing is
       // last, because it is the only one of the three that is not a partial failure of the action.
       warning:
         strikeWarning ??
         flagWarning ??
-        (result.removed - result.alreadyBlocked === 0
+        (result.removed - result.alreadyBlocked === 0 && !result.held.length
           ? 'Nothing changed — every image submitted was already blocked.'
           : undefined),
     };
@@ -193,7 +243,7 @@ export const actions: Actions = {
   // Retool's image-only account nuke. Unlike every other action here it is NOT scoped to the ids on
   // screen — the endpoint takes the account and blocks everything it owns, however many pages that is.
   removeAllForUser: async ({ request, locals }) => {
-    if (!canAccess(locals.user, '/users')) return actionFail('Not permitted.');
+    if (!locals.grants['image.moderate']) return refuse('image.moderate');
     const input = parseForm(
       z.object({
         userId: z.coerce.number().int().positive().max(MAX_INT4),
@@ -212,6 +262,8 @@ export const actions: Actions = {
     const expected = account.username ?? String(input.userId);
     if (input.confirm.toLowerCase() !== expected.toLowerCase())
       return actionFail(`Type ${expected} exactly to confirm — nothing was removed.`);
+    const withheld = await withheldAccountRefusal(locals.user, input.userId);
+    if (withheld) return fail(403, { error: withheld });
 
     const result = await removeAllImagesForUser({
       userId: input.userId,
@@ -224,15 +276,18 @@ export const actions: Actions = {
   },
 
   restore: async ({ request, locals }) => {
-    if (!canAccess(locals.user, '/users')) return actionFail('Not permitted.');
+    if (!locals.grants['image.moderate']) return refuse('image.moderate');
     const input = parseForm(idsSchema, await request.formData());
     if (typeof input === 'string') return actionFail(input);
+    const withheldRestore = await refuseWithheld(locals.user, input.imageIds);
+    if (withheldRestore) return withheldRestore;
 
     const blocked = await countBlockedImages(input.imageIds);
 
     const result = await restoreImages({
       imageIds: input.imageIds,
       moderatorId: locals.user.id,
+      csamReview: holdsCsamReview(locals.user),
     });
     if (!result.ok) return actionFail(result.error);
     return { success: true, restored: result.count, wasBlocked: blocked };
@@ -241,7 +296,7 @@ export const actions: Actions = {
   // Retool's TogglePoIMakeSureToEdit. It hardcoded poi/true; both are choices here, so a flag set in
   // error can be cleared from the same screen.
   setFlag: async ({ request, locals }) => {
-    if (!canAccess(locals.user, '/users')) return actionFail('Not permitted.');
+    if (!locals.grants['image.moderate']) return refuse('image.moderate');
     const input = parseForm(
       // A submit button carries one name/value pair, so the flag and the direction share a field.
       idsSchema.extend({
@@ -250,28 +305,36 @@ export const actions: Actions = {
       await request.formData()
     );
     if (typeof input === 'string') return actionFail(input);
+    const withheldFlag = await refuseWithheld(locals.user, input.imageIds);
+    if (withheldFlag) return withheldFlag;
 
     const result = await setImageFlag({
       ...splitImageFlagValue(input.flagValue),
       imageIds: input.imageIds,
       moderatorId: locals.user.id,
+      csamReview: holdsCsamReview(locals.user),
     });
     if (!result.ok) return actionFail(result.error);
-    return { success: true, flagged: input.imageIds.length };
+    return { success: true, flagged: result.count };
   },
 
   // Retool's GetBulkRemoveImageUserIdsForNotifs + SendNotification2: one message per affected ACCOUNT.
   // Notifying per image would send a 300-image removal as 300 notifications to 40 people.
   notifyOwners: async ({ request, locals }) => {
-    if (!canAccess(locals.user, '/users')) return actionFail('Not permitted.');
+    if (!locals.grants['user.strike']) return refuse('user.strike');
     const input = parseForm(
       idsSchema.extend({ message: z.string().trim().min(1).max(1000) }),
       await request.formData()
     );
     if (typeof input === 'string') return actionFail(input);
 
-    const owners = await getBatchOwners(input.imageIds);
-    if (!owners.length) return actionFail('Those images have no resolvable owners.');
+    const { owners, capturesSkipped } = await getBatchOwners(input.imageIds);
+    if (!owners.length)
+      return actionFail(
+        capturesSkipped
+          ? capturesSkippedNote(capturesSkipped)
+          : 'Those images have no resolvable owners.'
+      );
 
     const results = await Promise.all(
       owners.map((userId) =>
@@ -286,7 +349,13 @@ export const actions: Actions = {
       notified: owners.length - failed,
       // A partial failure is reported rather than swallowed: the moderator has to know which of the
       // affected accounts were actually told.
-      warning: failed ? `${failed} of ${owners.length} owners could not be notified.` : undefined,
+      warning:
+        [
+          failed ? `${failed} of ${owners.length} owners could not be notified.` : '',
+          capturesSkippedNote(capturesSkipped),
+        ]
+          .filter(Boolean)
+          .join(' ') || undefined,
     };
   },
 };
