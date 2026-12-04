@@ -68,10 +68,7 @@ type RawStep = { $type?: string; name?: string; status?: string; output?: unknow
 // wdTagging only ever returned general tags; the other categories would write tags no image had before.
 const INGESTED_TAG_CATEGORIES = new Set(['general']);
 
-// The client package predates these fields.
-type ScanningOutput = ImageScanningOutput & { blockedReason?: string | null; ratingV2?: unknown };
-
-function readScan(output: ScanningOutput, workflowId: string): ImageScanningResult {
+function readScan(output: ImageScanningOutput, workflowId: string): ImageScanningResult {
   const { tagging, jointAgeClassification } = output;
   // An unmapped level ('na', or one added upstream) would write a rating with no NSFW level.
   // Not "invalid media…": classifyImageScanFailure reads that as permanent, and this is recoverable.
@@ -138,14 +135,16 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   )?.hashes?.perceptual;
 
   const single = steps.find((step) => step.$type === 'imageScanning')?.output;
-  if (single) return { ...readScan(single as ScanningOutput, workflowId), perceptualHash };
+  if (single) return { ...readScan(single as ImageScanningOutput, workflowId), perceptualHash };
 
   const frames = framesOfType(steps, 'imageScanning') as RawStep[];
   if (!frames.length || !frames.every((frame) => frame.output))
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
 
   return {
-    ...combineFrames(frames.map((frame) => readScan(frame.output as ScanningOutput, workflowId))),
+    ...combineFrames(
+      frames.map((frame) => readScan(frame.output as ImageScanningOutput, workflowId))
+    ),
     perceptualHash,
   };
 }

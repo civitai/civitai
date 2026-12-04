@@ -148,15 +148,20 @@ const modes = branch('nanoBananaMode', (ext: NanoBananaModeExt) => nanoBananaMod
 
 export const nanoBanana = defineGraph<FamilyExt>({ scope: familyScope })
   .field('images', img2imgImages({ max: 7 }))
-  .field('model', ({ _ext }) =>
-    checkpointDef({
+  .field('model', ({ _ext }) => {
+    // Standard (Gemini 2.5 Flash) only creates; the orchestrator retired its edit operation.
+    const edits = !_ext.workflow.startsWith('txt');
+    return checkpointDef({
       ecosystem: _ext.ecosystem,
       workflow: _ext.workflow,
       ext: _ext,
-      versions: { options: nanoBananaModeVersionOptions },
-      defaultModelId: nanoBananaVersionIds.standard,
-    })
-  )
+      versions: {
+        options: edits
+          ? nanoBananaModeVersionOptions.filter((o) => o.value !== nanoBananaVersionIds.standard)
+          : nanoBananaModeVersionOptions,
+      },
+    });
+  })
   .use(modes)
   // negativePrompt exists only in pro mode; its in-branch snippet
   // registration never fires
