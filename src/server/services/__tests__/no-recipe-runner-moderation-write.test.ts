@@ -41,7 +41,8 @@ const SCANNED: Record<string, { tables: string[]; imports: string[] }> = {
     imports: ['~/server/services/blocks/recipe-runs.origin-sig'],
   },
   'src/server/services/blocks/recipe-runs.origin-sig.ts': {
-    tables: [],
+    // `advanced` is the seq upsert's CTE, not a table.
+    tables: ['RecipeRunSeq', 'advanced'],
     imports: ['~/server/registry-adapter/release'],
   },
   'src/server/registry-adapter/release.ts': {

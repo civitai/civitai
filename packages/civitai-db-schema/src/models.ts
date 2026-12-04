@@ -7858,6 +7858,13 @@ export interface KnightsShopPurchase {
   grantedAt: Date | null;
 }
 
+export interface RecipeRunSeq {
+  urn: string;
+  seq: Decimal;
+  rev: string;
+  updatedAt: Date;
+}
+
 type JsonValue = string | number | boolean | { [key in string]?: JsonValue } | Array<JsonValue> | null;
 
 type Decimal = { valueOf(): string };
