@@ -155,7 +155,6 @@ export function useSkyBlend(): SkyBlend {
   return sky;
 }
 
-/** The name a nameplate reward is previewed on: the viewer's own, else a placeholder. */
 export function useNameplateSampleName() {
   return useCurrentUser()?.username || 'Your name';
 }

@@ -47,7 +47,7 @@ export const CosmeticSample = ({
    * viewport is fetched immediately.
    */
   lazy?: boolean;
-  /** What a nameplate is drawn on. */
+  /** NamePlate only. */
   sampleText?: string;
 }) => {
   const values = cosmeticSampleSizeMap[size];
