@@ -265,10 +265,10 @@ function ModelVersionDetailsContent({
     earnedAmount: version.rank?.earnedAmountAllTime ?? 0,
   });
 
-  // We'll use this flag mainly to let the owner know of the status, but the `isDownloadable` flag determines whether this user can download or not.
+  // `isDownloadable` decides whether this viewer can download; `downloadsDisabled` is what the notice
+  // below reports (to the owner and moderators, who can still download).
   const downloadsDisabled =
     !!version?.usageControl && version?.usageControl !== ModelUsageControl.Download;
-  const hideDownload = !isDownloadable || downloadsDisabled;
 
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
@@ -279,6 +279,11 @@ function ModelVersionDetailsContent({
 
   const isOwner = model.user?.id === user?.id;
   const isOwnerOrMod = isOwner || user?.isModerator;
+  const { hideDownload, notice: generationOnlyNotice } = getDownloadAvailability({
+    isDownloadable,
+    downloadsDisabled,
+    isOwner,
+  });
   // Non-commercial bases can't be bought or charged a fee, so no price, fee or sale is shown. The
   // lock stays for a viewer without access: the file endpoint still refuses them.
   const isNonCommercial = isNonCommercialBaseModel(version.baseModel);
@@ -1122,9 +1127,11 @@ function ModelVersionDetailsContent({
             <ModelModerationCard modelId={model.id} versionFlags={version.flags} />
           )}
           {/* Download-related alert */}
-          {hideDownload && (
+          {generationOnlyNotice && (
             <AlertWithIcon color="blue" iconColor="blue" icon={<IconBrush size={16} />} size="sm">
-              {isDownloadable && !isLoadingAccess ? (
+              {generationOnlyNotice === 'moderator' ? (
+                <Text>Generation-Only: other users can&apos;t download this model.</Text>
+              ) : generationOnlyNotice === 'owner' && !isLoadingAccess ? (
                 <Text>
                   You&apos;ve set this model to Generation-Only. Other users will not be able to
                   download this model. Click{' '}
