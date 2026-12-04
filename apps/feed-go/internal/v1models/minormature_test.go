@@ -190,8 +190,8 @@ func TestServeListNsfwMinorImagesPG13Only(t *testing.T) {
 	}
 }
 
-// showcaseFilter on its own, past the cache read's minor rule: at every level under the R+ addon
-// minor rule it keeps a PG-13 minor-flagged image and drops an R or unrated one.
+// showcaseFilter on its own, past the cache read's minor rule: at browsing.AllLevels under the R+
+// addon minor rule it keeps a PG-13 minor-flagged image and drops an R or unrated one.
 func TestShowcaseFilterMinorByImageLevel(t *testing.T) {
 	w := newTestWorld()
 	d := w.deps(t)
