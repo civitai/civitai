@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clientCredentials, failedStepDetail, redact } from '../minor-embed';
+import { clientCredentials, failedStepDetail, failedWorkflowDetail, redact } from '../minor-embed';
 
 // Desk, 2026-12-04: the run uses a service client whose tokens live 15 minutes, so it must re-mint itself.
 const opts = {
@@ -91,5 +91,18 @@ describe('failedStepDetail', () => {
     expect(detail).toBe(
       '{"status":"failed","reason":"download failed for <url> (<path>)","output":{}}'
     );
+  });
+});
+
+describe('failedWorkflowDetail', () => {
+  // Desk, 2026-12-04: a failure reason may sit on the workflow rather than the step.
+  it('keeps workflow-level errors and drops the steps and any path', () => {
+    const detail = failedWorkflowDetail({
+      id: 'wf-1',
+      status: 'failed',
+      steps: [{ name: '1', input: { imageUrl: 'https://edge.example/k/x.jpeg' } }],
+      errors: ['no currency for bucket/key/x.jpeg'],
+    } as Parameters<typeof failedWorkflowDetail>[0]);
+    expect(detail).toBe('{"id":"wf-1","status":"failed","errors":["no currency for <path>"]}');
   });
 });

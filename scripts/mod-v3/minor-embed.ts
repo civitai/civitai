@@ -183,11 +183,20 @@ export function failedStepDetail(step: Step | undefined) {
   if (!step) return 'no step in the workflow';
   const { input: _input, name: _name, output, ...rest } = step;
   const kept = output ? { ...rest, output: { ...output, embedding: undefined } } : rest;
-  // Anything path-like goes too, so no part of a media url or key reaches the log.
-  return redact(kept)
+  return scrubbed(kept);
+}
+
+/** A workflow's own fields (its steps dropped), for when a step failed and the reason may sit on the workflow. */
+export function failedWorkflowDetail(wf: Workflow) {
+  const { steps: _steps, ...rest } = wf;
+  return scrubbed(rest);
+}
+
+// Anything path-like goes too, so no part of a media url or key reaches the log.
+const scrubbed = (value: unknown) =>
+  redact(value)
     .replace(/[^\s"',:()]*\/[^\s"',()]*/g, '<path>')
     .slice(0, 500);
-}
 
 async function main() {
   const setsPath = arg('--sets');
@@ -372,6 +381,7 @@ async function main() {
           if (detailed++ < 10) console.error(`step ${id} not ok: ${failedStepDetail(step)}`);
         }
       }
+      if (detailed) console.error(`workflow ${wf.id} detail: ${failedWorkflowDetail(wf)}`);
       appendFileSync(idPath, Buffer.from(Int32Array.from(okIds).buffer));
       appendFileSync(vecPath, Buffer.from(Float32Array.from(vecs).buffer));
       if (failed) appendFileSync(failPath, failed);
