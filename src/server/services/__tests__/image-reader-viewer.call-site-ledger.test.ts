@@ -59,7 +59,7 @@ function scannedSites(): Record<string, number> {
       const start = m.index ?? 0;
       const end = text.slice(start).search(/\bFROM\b|`/);
       const projection = text.slice(start, end === -1 ? undefined : start + end);
-      for (const _ of projection.matchAll(PROJECTED))
+      for (let hits = [...projection.matchAll(PROJECTED)].length; hits > 0; hits--)
         add(`${file}#${enclosingDeclaration(text, start)}`);
     }
   }
