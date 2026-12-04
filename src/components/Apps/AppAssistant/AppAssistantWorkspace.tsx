@@ -581,8 +581,15 @@ export function AppAssistantWorkspace({
     enabled: workOnApp,
     sandboxes,
     hibernate,
-    sleeping: hibernate ? sleepingList.data : undefined,
-    open: (app) => openRef.current(app),
+    // The records as civitai has them NOW: an arrival never creates a copy over a sleeping one.
+    readSleeping: async () => {
+      try {
+        return await trpcVanilla.appHibernation.listMine.query();
+      } catch {
+        return null;
+      }
+    },
+    wake: (app) => wakeRef.current(app),
     startPaused: (sandbox) => startPausedRef.current(sandbox),
     onOpened: (sandbox, fresh) => {
       if (fresh) newChatFor.current = sandbox.name;
@@ -2108,12 +2115,7 @@ export function AppAssistantWorkspace({
         retry={fork.retry}
         retrying={fork.retrying}
       />
-      <WorkStatus
-        creating={work.creating}
-        problem={work.problem}
-        retry={work.retry}
-        retrying={work.retrying}
-      />
+      <WorkStatus creating={work.creating} problem={work.problem} retry={work.retry} />
       {work.arrival && active?.app === work.arrival.app && (
         <WorkArrivalCard arrival={work.arrival} />
       )}

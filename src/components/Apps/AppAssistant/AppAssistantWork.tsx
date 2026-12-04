@@ -19,8 +19,10 @@ import {
   WORK_SECRETS_NOTE,
   WORK_TARGET_MISSING_MESSAGE,
   WORK_TOO_LARGE_MESSAGE,
+  WORK_CHECK_FAILED,
   workLoadedPrompt,
   workNoticeText,
+  workPausedNote,
 } from '~/shared/constants/app-work.constants';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -31,11 +33,12 @@ import { trpc } from '~/utils/trpc';
  * the page is unchanged.
  *
  *   1. Read the work target (`appListings.getWorkTarget`): the team's newest submit.
- *   2. Once the app list (and, with app hibernate, the sleeping list) has loaded:
+ *   2. Once the app list has loaded, from fresh reads of it and (app hibernate) of the sleeping
+ *      records, again on every Try again:
  *      (a) the app is in the workspace → open it, starting it if it is paused (the page's start);
  *          no new chat, no seed;
- *      (b) it is asleep → the page's one start (`startOrWakeApp`) wakes it, `.env*` included;
- *          never a seed over a sleeping record;
+ *      (b) it is asleep → woken from its record, `.env*` included; never a seed over a sleeping
+ *          record, and the sleeping records are read FRESH before any copy is created;
  *      (c) otherwise → `appListings.startWork` builds the seed and the app is CREATED WITH IT, a
  *          new chat opens with a card: "Loaded v0.1.3 (in review). What do you want to change?"
  *   3. Nothing is sent, and no Buzz is spent, until the user types.
@@ -57,6 +60,8 @@ export type WorkArrival = {
   version: string;
   state: 'live' | 'in-review';
   notice: WorkTarget['notice'];
+  /** A fresh copy: the app that was running, which creating it paused. */
+  paused?: string | null;
 };
 
 /** The slug in the page's address, when it is one. */
@@ -87,22 +92,37 @@ export interface AppWorkOptions {
   sandboxes: SandboxesState;
   /** App hibernate is on: a sleeping app is woken, never seeded over. */
   hibernate: boolean;
-  /** The user's sleeping apps; `undefined` while not yet read. Ignored with hibernate off. */
-  sleeping: ReadonlyArray<{ app: string }> | undefined;
-  /** The page's one start of an app (`startOrWakeApp` with hibernate on). */
-  open: (app: string) => Promise<{ sandbox: Sandbox }>;
+  /**
+   * The user's sleeping records as civitai has them NOW (app hibernate), read fresh before any
+   * copy is created; `null` when they cannot be read, and then nothing is created.
+   */
+  readSleeping: () => Promise<ReadonlyArray<{ app: string }> | null>;
+  /**
+   * Wakes the app from its sleeping record (the page's wake, `.env*` included). Called only once a
+   * fresh read found the record; a failure creates nothing in its place.
+   */
+  wake: (app: string) => Promise<{ sandbox: Sandbox }>;
   /** The page's start for a PAUSED app the user asked for (the paused notice's Start). */
   startPaused: (sandbox: Sandbox) => void;
   /** The app is open (`fresh`: just created with its files — the page starts a new chat). */
   onOpened: (sandbox: Sandbox, fresh: boolean) => void;
 }
 
+/** A server refusal (tRPC error with a code) is in the user's words already; anything else is not. */
+function serverRefusal(error: unknown): WorkProblem {
+  const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
+  const message = error instanceof Error ? error.message : '';
+  if (typeof code === 'string' && message)
+    return { kind: 'message', message, retry: code === 'SERVICE_UNAVAILABLE' };
+  return { kind: 'message', message: WORK_CREATE_FAILED_MESSAGE, retry: true };
+}
+
 export function useAppWork({
   enabled,
   sandboxes,
   hibernate,
-  sleeping,
-  open,
+  readSleeping,
+  wake,
   startPaused,
   onOpened,
 }: AppWorkOptions) {
@@ -116,11 +136,31 @@ export function useAppWork({
 
   const handled = useRef(new Set<string>());
   const [creating, setCreating] = useState(false);
-  const [problem, setProblem] = useState<(WorkProblem & { slug: string }) | null>(null);
+  /** `deleteName`: an EMPTY sandbox a seeded create left (`seed_lost`), deleted before a retry. */
+  const [problem, setProblem] = useState<
+    (WorkProblem & { slug: string; deleteName?: string | null }) | null
+  >(null);
   const [arrival, setArrival] = useState<WorkArrival | null>(null);
-  // Read through refs inside the effect: the callbacks and mutations are new on every render.
-  const deps = useRef({ sandboxes, open, startPaused, onOpened, startWork: startWork.mutateAsync });
-  deps.current = { sandboxes, open, startPaused, onOpened, startWork: startWork.mutateAsync };
+  // Read through refs: the callbacks and mutations are new on every render.
+  const deps = useRef({
+    sandboxes,
+    hibernate,
+    readSleeping,
+    wake,
+    startPaused,
+    onOpened,
+    startWork: startWork.mutateAsync,
+  });
+  deps.current = {
+    sandboxes,
+    hibernate,
+    readSleeping,
+    wake,
+    startPaused,
+    onOpened,
+    startWork: startWork.mutateAsync,
+  };
+  const targetRef = useRef<WorkTarget | null>(null);
 
   /** Drop `?work=` from the address, so a reload does not load the app again. */
   const clearQuery = useCallback(() => {
@@ -131,115 +171,122 @@ export function useAppWork({
     void router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
   }, [router]);
 
-  /** Path (c): build the seed and create the app with it. */
-  const load = useCallback(async (slug: string, deleteName: string | null) => {
+  /**
+   * The whole decision, from FRESH reads, on an arrival and again on every Try again: (a) a copy
+   * in the workspace opens; (b) a sleeping one is woken; (c) only when the app list AND the
+   * sleeping records, both read just now, hold no copy is one created from the seed. A list that
+   * cannot be read creates nothing.
+   */
+  const run = useCallback(async (slug: string, t: WorkTarget, deleteName: string | null) => {
     const d = deps.current;
+    const fail = (p: WorkProblem, del: string | null = null) =>
+      setProblem({ slug, ...p, deleteName: del });
     setProblem(null);
     setCreating(true);
     try {
       if (deleteName) await d.sandboxes.remove.mutateAsync(deleteName);
-      const result = await d.startWork({ slug });
-      d.sandboxes.seed.mutate(
-        { app: result.slug, seed: result.seed },
-        {
-          onSuccess: ({ sandbox }) => {
-            setCreating(false);
-            setArrival({
-              app: result.slug,
-              fresh: true,
-              version: result.version,
-              state: result.state,
-              notice: result.notice,
-            });
-            deps.current.onOpened(sandbox, true);
-          },
-          onError: (error) => {
-            setCreating(false);
-            // Made meanwhile (another tab, a double load): open it.
-            if (error instanceof SandboxApiError && error.code === 'already_exists') {
-              void deps.current.sandboxes.list.refetch().then(({ data: fresh }) => {
-                const found = fresh?.find((s) => s.app === result.slug);
-                if (found) deps.current.onOpened(found, false);
-                else
-                  setProblem({
-                    slug,
-                    kind: 'message',
-                    message: WORK_CREATE_FAILED_MESSAGE,
-                    retry: true,
-                  });
-              });
-              return;
-            }
-            setProblem({ slug, ...seedProblem(error) });
-          },
+      const shown = { app: t.slug, version: t.version, state: t.state, notice: t.notice };
+      const listed = await d.sandboxes.list.refetch();
+      const list = listed.data;
+      if (listed.isError || !list) return fail(serverRefusal(null));
+      // (a) In the workspace: open it as it is, starting it if it is paused.
+      const existing = list.find((s) => s.app === t.slug);
+      if (existing) {
+        setArrival({ ...shown, fresh: false });
+        d.onOpened(existing, false);
+        if (existing.state === 'suspended') d.startPaused(existing);
+        return;
+      }
+      const sleeping = d.hibernate ? await d.readSleeping() : [];
+      if (sleeping === null)
+        return fail({ kind: 'message', message: WORK_CHECK_FAILED, retry: true });
+      // (b) Asleep: woken from its record (its `.env*` with it). Never seeded over, and a wake
+      // that fails leaves the record as it is.
+      if (sleeping.some((s) => s.app === t.slug)) {
+        try {
+          const { sandbox } = await d.wake(t.slug);
+          setArrival({ ...shown, fresh: false });
+          d.onOpened(sandbox, false);
+        } catch (error) {
+          fail(seedProblem(error));
         }
+        return;
+      }
+      // (c) No copy anywhere: a copy from the seed. Creating it pauses the app that runs.
+      const paused = list.find((s) => s.state === 'running')?.app ?? null;
+      let result: Awaited<ReturnType<typeof d.startWork>>;
+      try {
+        result = await d.startWork({ slug });
+      } catch (error) {
+        return fail(serverRefusal(error));
+      }
+      await new Promise<void>((resolve) =>
+        d.sandboxes.seed.mutate(
+          { app: result.slug, seed: result.seed },
+          {
+            onSuccess: ({ sandbox }) => {
+              setArrival({
+                app: result.slug,
+                fresh: true,
+                version: result.version,
+                state: result.state,
+                notice: result.notice,
+                paused,
+              });
+              deps.current.onOpened(sandbox, true);
+              resolve();
+            },
+            onError: (error) => {
+              // Made meanwhile (another tab, a double load): open it.
+              if (error instanceof SandboxApiError && error.code === 'already_exists') {
+                void deps.current.sandboxes.list
+                  .refetch()
+                  .then(({ data: fresh }) => {
+                    const found = fresh?.find((s) => s.app === result.slug);
+                    if (found) deps.current.onOpened(found, false);
+                    else fail(serverRefusal(null));
+                  })
+                  .finally(resolve);
+                return;
+              }
+              // A create the service did not seed made an EMPTY app: Try again deletes it first.
+              const empty =
+                error instanceof SandboxSeedNotAppliedError ? error.sandbox?.name ?? null : null;
+              fail(seedProblem(error), empty);
+              resolve();
+            },
+          }
+        )
       );
-    } catch (error) {
+    } finally {
       setCreating(false);
-      // The server's refusal is already in the user's words (rate limit, too large, not found).
-      const message = error instanceof Error && error.message ? error.message : null;
-      setProblem(
-        message
-          ? { slug, kind: 'message', message, retry: false }
-          : { slug, kind: 'message', message: WORK_CREATE_FAILED_MESSAGE, retry: true }
-      );
     }
   }, []);
 
   const list = sandboxes.list.data;
-  const sleepingReady = !hibernate || sleeping !== undefined;
   useEffect(() => {
     if (!workSlug || handled.current.has(workSlug)) return;
-    if (!target.isFetched || !list || !sleepingReady) return;
+    if (!target.isFetched || !list) return;
     handled.current.add(workSlug);
     clearQuery();
     const t = target.data ?? null;
+    targetRef.current = t;
     if (!t) return setProblem({ slug: workSlug, kind: 'missing' });
-    const shown = { app: t.slug, version: t.version, state: t.state, notice: t.notice };
-    // (a) In the workspace: open it as it is, starting it if it is paused.
-    const existing = list.find((s) => s.app === t.slug);
-    if (existing) {
-      setArrival({ ...shown, fresh: false });
-      deps.current.onOpened(existing, false);
-      if (existing.state === 'suspended') deps.current.startPaused(existing);
-      return;
-    }
-    // (b) Asleep: the page's one start wakes it (its `.env*` with it). Never seeded over.
-    if (hibernate && sleeping?.some((s) => s.app === t.slug)) {
-      setCreating(true);
-      void deps.current
-        .open(t.slug)
-        .then(({ sandbox }) => {
-          setArrival({ ...shown, fresh: false });
-          deps.current.onOpened(sandbox, false);
-        })
-        .catch((error: unknown) => setProblem({ slug: workSlug, ...seedProblem(error) }))
-        .finally(() => setCreating(false));
-      return;
-    }
-    // (c) Not in the workspace: a copy from the seed.
-    void load(workSlug, null);
-  }, [
-    workSlug,
-    target.isFetched,
-    target.data,
-    list,
-    sleepingReady,
-    hibernate,
-    sleeping,
-    clearQuery,
-    load,
-  ]);
+    void run(workSlug, t, null);
+  }, [workSlug, target.isFetched, target.data, list, clearQuery, run]);
 
   const retryable = problem?.kind === 'message' && problem.retry;
-  const retrySlug = problem?.slug ?? null;
+  const retryWith = problem && targetRef.current ? { ...problem, t: targetRef.current } : null;
   return {
     /** The address names an app this page has not handled yet: nothing else may pick the app. */
     claimsActiveApp: !!workSlug && !handled.current.has(workSlug),
     creating,
     problem: problem as WorkProblem | null,
-    retry: retryable && retrySlug ? () => void load(retrySlug, null) : null,
-    retrying: creating,
+    /** Try again: the whole decision again, from fresh reads (never straight to a create). */
+    retry:
+      retryable && retryWith
+        ? () => void run(retryWith.slug, retryWith.t, retryWith.deleteName ?? null)
+        : null,
     arrival,
     dismissArrival: useCallback(() => setArrival(null), []),
   };
@@ -250,8 +297,7 @@ export function WorkStatus({
   creating,
   problem,
   retry,
-  retrying,
-}: Pick<ReturnType<typeof useAppWork>, 'creating' | 'problem' | 'retry' | 'retrying'>) {
+}: Pick<ReturnType<typeof useAppWork>, 'creating' | 'problem' | 'retry'>) {
   if (creating)
     return (
       <Group gap="xs" data-testid="app-work-loading">
@@ -272,7 +318,6 @@ export function WorkStatus({
             variant="light"
             color="red"
             className="min-h-11"
-            loading={retrying}
             onClick={retry}
           >
             {FORK_TRY_AGAIN_LABEL}
@@ -297,6 +342,11 @@ export function WorkArrivalCard({ arrival }: { arrival: WorkArrival }) {
         {notice && (
           <Text size="sm" c="dimmed" data-testid="app-work-notice">
             {notice}
+          </Text>
+        )}
+        {arrival.fresh && arrival.paused && arrival.paused !== arrival.app && (
+          <Text size="xs" c="dimmed">
+            {workPausedNote(arrival.paused)}
           </Text>
         )}
         {arrival.fresh && (

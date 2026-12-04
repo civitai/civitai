@@ -87,3 +87,10 @@ export const WORK_LOADING_MESSAGE = 'Loading your app’s code…';
 export const WORK_TARGET_MISSING_MESSAGE = 'This app isn’t available to work on.';
 /** The copy could not be made (any reason but the keep-limit). */
 export const WORK_CREATE_FAILED_MESSAGE = 'Your app’s code couldn’t be loaded. Try again.';
+/** The sleeping apps could not be read, so no copy was made (it might sleep there). */
+export const WORK_CHECK_FAILED =
+  'Your sleeping apps couldn’t be checked, so nothing was loaded. Try again.';
+/** Creating a copy paused the app that was running (one runs at a time). */
+export function workPausedNote(app: string): string {
+  return `${app} was paused: one app runs at a time.`;
+}
