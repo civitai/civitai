@@ -41,7 +41,8 @@ beforeAll(async () => {
   await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
   await holder.db.exec(`INSERT INTO "User" (id) VALUES (${OWNER}), (${OTHER});
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
-      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());`);
+      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS "ModerationRule" (id int PRIMARY KEY, action text NOT NULL);`);
   const raw = pgliteRaw(holder.db);
   dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
   dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
