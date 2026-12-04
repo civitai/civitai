@@ -3,10 +3,11 @@ import type { SourcesSettings } from '$lib/server/knights/sources-config.service
 import {
   changeCount,
   changedSettingLabels,
-  changedKillSwitchLabels,
+  changedKillSwitches,
   changeSummary,
   gameFormData,
   killSwitchChanged,
+  killSwitchConfirmText,
   maxOpenCustom,
   numberCustom,
   numberDefault,
@@ -283,16 +284,52 @@ describe('custom badges follow the value in effect', () => {
   });
 });
 
-describe('changedKillSwitchLabels', () => {
-  it('names only the kill switches that changed', () => {
+describe('changedKillSwitches', () => {
+  it('names only the kill switches that changed, with the direction each one turns', () => {
     const seed = settings();
     const draft = seedDraft(seed);
-    expect(changedKillSwitchLabels(seed, draft)).toEqual([]);
+    expect(changedKillSwitches(seed, draft)).toEqual([]);
     draft.toggles.signalsDisabled = true;
-    expect(changedKillSwitchLabels(seed, draft)).toEqual(['Live updates']);
+    expect(changedKillSwitches(seed, draft)).toEqual([{ label: 'Live updates', on: false }]);
     draft.toggles.shopDisabled = true;
     draft.toggles.apprenticeSmites = false;
-    expect(changedKillSwitchLabels(seed, draft)).toEqual(['Shop', 'Live updates']);
+    expect(changedKillSwitches(seed, draft)).toEqual([
+      { label: 'Shop', on: false },
+      { label: 'Live updates', on: false },
+    ]);
+  });
+
+  it('a reset turns the switch to the default it shows', () => {
+    const seed = settings({ game: { conversionDisabled: true } });
+    const draft = seedDraft(seed);
+    draft.toggles.conversionDisabled = undefined;
+    expect(changedKillSwitches(seed, draft)).toEqual([
+      { label: 'Gold to Buzz conversion', on: true },
+    ]);
+  });
+});
+
+describe('killSwitchConfirmText', () => {
+  it('states the direction of one switch', () => {
+    expect(killSwitchConfirmText([{ label: 'Live updates', on: false }])).toBe(
+      'Turns Live updates off for every player.'
+    );
+  });
+
+  it('lists each of several switches with its own direction', () => {
+    expect(
+      killSwitchConfirmText([
+        { label: 'Shop', on: false },
+        { label: 'Live updates', on: true },
+      ])
+    ).toBe('Turns Shop off and Live updates on for every player.');
+    expect(
+      killSwitchConfirmText([
+        { label: 'Shop', on: false },
+        { label: 'Gold to Buzz conversion', on: true },
+        { label: 'Live updates', on: false },
+      ])
+    ).toBe('Turns Shop off, Gold to Buzz conversion on and Live updates off for every player.');
   });
 });
 

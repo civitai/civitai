@@ -12,6 +12,14 @@ import * as z from 'zod';
  */
 export const NEW_ORDER_VOTE_LIMIT_DEFAULTS = { perMinute: 40, perHour: 600, perDay: 3000 } as const;
 
+export const NEW_ORDER_VOTE_LIMIT_KEYS = ['perMinute', 'perHour', 'perDay'] as const;
+
+export const NEW_ORDER_VOTE_LIMIT_LABELS: Record<NewOrderVoteLimitKey, string> = {
+  perMinute: 'Votes per minute',
+  perHour: 'Votes per hour',
+  perDay: 'Votes per day',
+};
+
 export const NEW_ORDER_ABUSE_DETECTION_DEFAULTS = {
   minTotalRatings: 10,
   havingDominantPct: 10,
@@ -29,7 +37,8 @@ export const NEW_ORDER_AUTO_SMITE_DEFAULT = false;
  */
 export const NEW_ORDER_SMITE_MAX_UNIQUE_RATINGS_LIMIT = 2;
 
-export type NewOrderVoteLimits = { perMinute: number; perHour: number; perDay: number };
+export type NewOrderVoteLimitKey = (typeof NEW_ORDER_VOTE_LIMIT_KEYS)[number];
+export type NewOrderVoteLimits = Record<NewOrderVoteLimitKey, number>;
 export type NewOrderAbuseDetection = {
   -readonly [K in keyof typeof NEW_ORDER_ABUSE_DETECTION_DEFAULTS]: number;
 };
@@ -82,10 +91,12 @@ export const newOrderAbuseDetectionValid = (key: NewOrderAbuseDetectionKey, valu
   Number.isFinite(value) &&
   abuseDetectionShape[key].safeParse(value).success;
 
-const isLimit = (value: unknown): value is number =>
+/** A usable vote limit: a whole number of at least 1. */
+export const isLimit = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1;
 
-const asObject = (value: unknown): Record<string, unknown> =>
+/** A shallow copy of a plain object; anything else (null, an array, a scalar) reads as empty. */
+export const asObject = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? { ...(value as Record<string, unknown>) }
     : {};
@@ -105,7 +116,7 @@ export function mergeNewOrderConfig(
     if (patch[key] === undefined) continue;
     merged[key] = { ...asObject(stored[key]), ...patch[key] };
   }
-  for (const key of ['perMinute', 'perHour', 'perDay'] as const)
+  for (const key of NEW_ORDER_VOTE_LIMIT_KEYS)
     if (!isLimit(merged[key])) merged[key] = NEW_ORDER_VOTE_LIMIT_DEFAULTS[key];
   return merged as Record<string, unknown> & NewOrderVoteLimits;
 }

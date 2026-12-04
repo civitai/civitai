@@ -48,7 +48,11 @@
             <Tooltip.Trigger>
               {#snippet child({ props })}
                 <!-- A button, so keyboard users can reach the tooltip; it does nothing on click. -->
-                <button {...props} type="button" class="inline-flex">
+                <button
+                  {...props}
+                  type="button"
+                  class="inline-flex min-h-6 items-center rounded-4xl outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
                   <Badge variant={custom ? 'secondary' : 'outline'}>{badge}</Badge>
                 </button>
               {/snippet}

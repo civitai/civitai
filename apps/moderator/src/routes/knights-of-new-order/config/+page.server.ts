@@ -17,6 +17,7 @@ import {
   saveVoteLimitsConfig,
 } from '$lib/server/knights/vote-limits-config.service';
 import { parseGameForm } from './game-form';
+import { cleanInt } from './number-text';
 import { percentToRate } from './rates';
 import { parseVoteLimitsForm } from './vote-limits-form';
 
@@ -43,7 +44,7 @@ const sourcesForm = z.object({
     .optional()
     .transform((text, ctx) => {
       if (text === undefined || text.trim() === '') return undefined;
-      const trimmed = text.trim().replaceAll(',', '');
+      const trimmed = cleanInt(text);
       if (!/^\d+$/.test(trimmed)) {
         ctx.addIssue({ code: 'custom', message: 'The open-item cap must be a whole number.' });
         return z.NEVER;

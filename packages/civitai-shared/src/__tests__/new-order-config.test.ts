@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asObject,
+  isLimit,
   mergeNewOrderConfig,
   NEW_ORDER_ABUSE_DETECTION_DEFAULTS,
   NEW_ORDER_SMITE_MAX_UNIQUE_RATINGS_LIMIT,
   NEW_ORDER_VOTE_LIMIT_DEFAULTS,
+  NEW_ORDER_VOTE_LIMIT_KEYS,
   newOrderConfigPatchSchema,
 } from '../new-order-config';
 
@@ -88,5 +91,25 @@ describe('mergeNewOrderConfig', () => {
     const stored = { perMinute: 40, abuseDetection: { minTotalRatings: 100 } };
     mergeNewOrderConfig(stored, { abuseDetection: { minTotalRatings: 50 } });
     expect(stored).toEqual({ perMinute: 40, abuseDetection: { minTotalRatings: 100 } });
+  });
+});
+
+describe('vote-limit rule', () => {
+  it('lists every limit the defaults carry', () => {
+    expect([...NEW_ORDER_VOTE_LIMIT_KEYS].sort()).toEqual(
+      Object.keys(NEW_ORDER_VOTE_LIMIT_DEFAULTS).sort()
+    );
+  });
+
+  it('accepts only whole numbers of at least 1', () => {
+    expect(isLimit(1)).toBe(true);
+    expect(isLimit(3000)).toBe(true);
+    for (const value of [0, -1, 1.5, '40', null, undefined, Number.NaN])
+      expect(isLimit(value)).toBe(false);
+  });
+
+  it('reads only plain objects', () => {
+    expect(asObject({ perMinute: 5 })).toEqual({ perMinute: 5 });
+    for (const value of [null, undefined, [1], 'x', 3]) expect(asObject(value)).toEqual({});
   });
 });

@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { invalidateAll } from '$app/navigation';
-  import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Card from '@civitai/ui/components/ui/card/index.js';
   import { Separator } from '@civitai/ui/components/ui/separator/index.js';
   import { Switch } from '@civitai/ui/components/ui/switch/index.js';
@@ -11,9 +10,10 @@
   import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
   import {
     changeCount,
-    changedKillSwitchLabels,
+    changedKillSwitches,
     changedSettingLabels,
     gameFormData,
+    killSwitchConfirmText,
     MAX_OPEN_DEFAULT,
     MAX_OPEN_LABEL,
     NUMBER_ROWS,
@@ -41,7 +41,8 @@
   import ConfirmSaveDialog from './ConfirmSaveDialog.svelte';
   import { editable } from './editable.svelte';
   import NumberInput from './NumberInput.svelte';
-  import { postAction } from './post-action';
+  import { postForResult } from './post-action';
+  import SaveActions from './SaveActions.svelte';
   import SettingRow from './SettingRow.svelte';
 
   let {
@@ -79,8 +80,8 @@
     ),
   } as Record<string, string | null>);
   const invalid = $derived(Object.values(errors).filter(Boolean).length);
-  const killSwitchLabels = $derived(changedKillSwitchLabels(seed, draft));
-  const needsConfirm = $derived(killSwitchLabels.length > 0 || startsFilling(seed, draft));
+  const killSwitches = $derived(changedKillSwitches(seed, draft));
+  const needsConfirm = $derived(killSwitches.length > 0 || startsFilling(seed, draft));
 
   const SKILL_CHECKS: KnightsGameSettingKey[] = [
     'inquisitorQueue',
@@ -103,16 +104,7 @@
     try {
       for (const [action, name, body] of steps) {
         if (!body) continue;
-        let reason: string | null = null;
-        try {
-          const result = await postAction(action, body);
-          if (result.type === 'failure')
-            reason = String(result.data?.error ?? 'The settings could not be saved. Try again.');
-          else if (result.type !== 'success')
-            reason = 'The settings could not be saved. Nothing was changed; try again.';
-        } catch {
-          reason = 'The settings could not be saved. Check your connection and try again.';
-        }
+        const reason = await postForResult(action, body, 'settings');
         if (reason !== null) {
           error = saveError(saved, name, reason);
           if (saved.length > 0) {
@@ -334,32 +326,22 @@
     >
       <div class="min-w-0 flex-1">
         <p class="text-sm font-medium text-dark-0">
-          {count} unsaved {count === 1 ? 'change' : 'changes'} to the settings above: {changedLabels.join(', ')}
+          {count} unsaved {count === 1 ? 'change' : 'changes'}: {changedLabels.join(', ')}
         </p>
-        {#if invalid}
-          <p class="text-xs text-red-300">Fix {invalid === 1 ? 'the field' : `${invalid} fields`} marked above to save.</p>
-        {/if}
         {#if error}<ErrorAlert message={error} />{/if}
       </div>
-      <div class="flex gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={submitting} onclick={discard} data-touch-target>
-          Discard
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          disabled={submitting || invalid > 0}
-          onclick={() => (needsConfirm ? (confirmOpen = true) : save(false))}
-          data-touch-target
-        >
-          {submitting ? 'Saving…' : `Save ${count} ${count === 1 ? 'change' : 'changes'}`}
-        </Button>
-      </div>
+      <SaveActions
+        {count}
+        {invalid}
+        {submitting}
+        onsave={() => (needsConfirm ? (confirmOpen = true) : save(false))}
+        ondiscard={discard}
+      />
     </div>
   {/if}
 </div>
 
 <ConfirmSaveDialog bind:open={confirmOpen} onconfirm={() => save(true)}>
-  {#if killSwitchLabels.length > 0}This changes {killSwitchLabels.join(', ')} for every player.{/if}
+  {#if killSwitches.length > 0}{killSwitchConfirmText(killSwitches)}{/if}
   {#if startsFilling(seed, draft)}Turning the sources on starts filling the queue.{/if}
 </ConfirmSaveDialog>

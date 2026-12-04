@@ -12,6 +12,9 @@ export type ConfigChange<T> = {
   after: T | null;
 };
 
+/** A config save's result: `changed` is false when the save matched what was stored and wrote nothing. */
+export type SaveOutcome = { ok: true; changed: boolean } | { ok: false; error: string };
+
 export const configAuditActivity = (entity: ConfigAuditEntity, before: unknown, after: unknown) =>
   `${entity.activity} ${JSON.stringify({ before, after })}`;
 

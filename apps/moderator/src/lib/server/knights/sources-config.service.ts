@@ -14,7 +14,12 @@ import {
 import { dbRead } from '../db';
 import { recordModActivity } from '../mod-activity';
 import { getSysRedis } from '../redis';
-import { configAuditActivity, getLastConfigChange, type ConfigChange } from './config-audit';
+import {
+  configAuditActivity,
+  getLastConfigChange,
+  type ConfigChange,
+  type SaveOutcome,
+} from './config-audit';
 import { countInquisitorQueue } from './inquisitor.service';
 
 /** One audit stream for the one key: `ModActivity` rows with this entity pair, newest first. */
@@ -29,8 +34,6 @@ export type SourcesSettings = {
 };
 
 export type SourcesChange = ConfigChange<KnightsSourcesConfig>;
-
-export type SaveOutcome = { ok: true; changed: boolean } | { ok: false; error: string };
 
 export async function getSourcesSettings(): Promise<SourcesSettings> {
   const raw = await getSysRedis().get(REDIS_SYS_KEYS.SYSTEM.KNIGHTS_V2_SOURCES);

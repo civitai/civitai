@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { VoteLimitsSettings } from '$lib/server/knights/vote-limits-config.service';
+import { NEW_ORDER_VOTE_LIMIT_DEFAULTS } from '@civitai/shared/new-order-config';
 import {
+  changedLimitLabels,
+  limitCustom,
   limitDefault,
+  limitValue,
+  resetLimit,
   seedVoteLimits,
   voteLimitsChangeCount,
   voteLimitsErrors,
@@ -76,5 +81,48 @@ describe('voteLimitsSummary', () => {
       'Votes per minute: 40; Votes per hour: 600; Votes per day: 3,000'
     );
     expect(voteLimitsSummary(fields, fields)).toBe('No change');
+  });
+});
+
+describe('limitValue', () => {
+  it('reads a whole number of at least 1, trimmed and without thousands separators', () => {
+    expect(limitValue(' 5,000 ')).toBe(5000);
+    expect(limitValue('1')).toBe(1);
+  });
+
+  it.each(['', '0', '1.5', '-3', 'abc'])('refuses %j', (text) => {
+    expect(limitValue(text)).toBeNull();
+  });
+});
+
+describe('changedLimitLabels', () => {
+  it('names the changed limits in row order', () => {
+    const seed = settings();
+    const draft = seedVoteLimits(seed);
+    expect(changedLimitLabels(seed, draft)).toEqual([]);
+    draft.limits.perDay = '5,000';
+    draft.limits.perMinute = '50';
+    draft.limits.perHour = ' 600 ';
+    expect(changedLimitLabels(seed, draft)).toEqual(['Votes per minute', 'Votes per day']);
+  });
+});
+
+describe('limitCustom and resetLimit', () => {
+  it('a limit is Custom until it is reset to the shared default', () => {
+    const seed = settings({
+      limits: { ...NEW_ORDER_VOTE_LIMIT_DEFAULTS, perHour: 900 },
+    });
+    const draft = seedVoteLimits(seed);
+    expect(limitCustom(draft, 'perMinute')).toBe(false);
+    expect(limitCustom(draft, 'perHour')).toBe(true);
+    resetLimit(draft, 'perHour');
+    expect(draft.limits.perHour).toBe(String(NEW_ORDER_VOTE_LIMIT_DEFAULTS.perHour));
+    expect(limitCustom(draft, 'perHour')).toBe(false);
+  });
+
+  it('a default typed with a thousands separator is not Custom', () => {
+    const draft = seedVoteLimits(settings());
+    draft.limits.perDay = '3,000';
+    expect(limitCustom(draft, 'perDay')).toBe(false);
   });
 });

@@ -4,6 +4,7 @@
   import * as Card from '@civitai/ui/components/ui/card/index.js';
   import { Switch } from '@civitai/ui/components/ui/switch/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
+  import SettingRow from './SettingRow.svelte';
 
   let { on }: { on: boolean } = $props();
 
@@ -27,7 +28,6 @@
       bind:this={form}
       method="POST"
       action="?/tagReview"
-      class="flex items-center justify-between gap-4"
       use:enhance={() => {
         submitting = true;
         const wanted = checked;
@@ -47,20 +47,24 @@
         };
       }}
     >
-      <label for="mod-tag-review" class="text-sm text-dark-0">
-        {checked ? 'On' : 'Off'}
-      </label>
       <input type="hidden" name="modTagReview" value={checked ? 'on' : 'off'} />
-      <Switch
+      <SettingRow
         id="mod-tag-review"
-        bind:checked
-        disabled={submitting}
-        onCheckedChange={async () => {
-          // The hidden input must show the new value before the form posts it.
-          await tick();
-          form.requestSubmit();
-        }}
-      />
+        label="Paladin tag review"
+        description="Saves as soon as you flip it, separately from the other settings."
+      >
+        <Switch
+          id="mod-tag-review"
+          aria-labelledby="mod-tag-review-label"
+          bind:checked
+          disabled={submitting}
+          onCheckedChange={async () => {
+            // The hidden input must show the new value before the form posts it.
+            await tick();
+            form.requestSubmit();
+          }}
+        />
+      </SettingRow>
     </form>
   </Card.Content>
 </Card.Root>

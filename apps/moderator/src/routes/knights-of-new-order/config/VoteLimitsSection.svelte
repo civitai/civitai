@@ -1,24 +1,25 @@
 <script lang="ts">
   import { invalidateAll } from '$app/navigation';
-  import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Card from '@civitai/ui/components/ui/card/index.js';
   import { Separator } from '@civitai/ui/components/ui/separator/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
-  import { NEW_ORDER_VOTE_LIMIT_DEFAULTS } from '@civitai/shared/new-order-config';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import type { ConfigChange } from '$lib/server/knights/config-audit';
   import type { VoteLimitsSettings } from '$lib/server/knights/vote-limits-config.service';
   import { editable } from './editable.svelte';
   import NumberInput from './NumberInput.svelte';
-  import { postAction } from './post-action';
+  import { postForResult } from './post-action';
   import RecentChanges from './RecentChanges.svelte';
+  import SaveActions from './SaveActions.svelte';
   import SettingRow from './SettingRow.svelte';
   import {
+    changedLimitLabels,
     LIMIT_KEYS,
     LIMIT_ROWS,
+    limitCustom,
     limitDefault,
+    resetLimit,
     seedVoteLimits,
-    voteLimitsChangeCount,
     voteLimitsErrors,
     voteLimitsFormData,
     voteLimitsSummary,
@@ -41,7 +42,8 @@
   let submitting = $state(false);
   let error = $state<string | null>(null);
 
-  const count = $derived(seed && draft ? voteLimitsChangeCount(seed, draft) : 0);
+  const changedLabels = $derived(seed && draft ? changedLimitLabels(seed, draft) : []);
+  const count = $derived(changedLabels.length);
   const errors = $derived(draft ? voteLimitsErrors(draft) : null);
   const invalid = $derived(errors ? Object.values(errors).filter(Boolean).length : 0);
 
@@ -50,21 +52,14 @@
     submitting = true;
     error = null;
     try {
-      const result = await postAction('voteLimits', voteLimitsFormData(draft));
-      if (result.type === 'failure') {
-        error = String(result.data?.error ?? 'The vote limits could not be saved. Try again.');
-        return;
-      }
-      if (result.type !== 'success') {
-        error = 'The vote limits could not be saved. Nothing was changed; try again.';
-        return;
-      }
+      error = await postForResult('voteLimits', voteLimitsFormData(draft), 'vote limits');
+      if (error !== null) return;
       toast.success('Saved');
       await invalidateAll();
       // Also clears the draft when the stored JSON came back byte-identical, so the seed did not move.
       if (seed) draft = editable(seedVoteLimits(seed));
     } catch {
-      error = 'The vote limits could not be saved. Check your connection and try again.';
+      error = 'The vote limits were saved, but the page could not reload them. Reload to see them.';
     } finally {
       submitting = false;
     }
@@ -82,12 +77,12 @@
       id="vl-{key}"
       label={LIMIT_ROWS[key].label}
       description={LIMIT_ROWS[key].description}
-      custom={draft.limits[key].trim().replaceAll(',', '') !== String(NEW_ORDER_VOTE_LIMIT_DEFAULTS[key])}
+      custom={limitCustom(draft, key)}
       defaultValue={limitDefault(key)}
       defaultHint="Knights uses this while none is saved."
       error={errors[key]}
       onreset={() => {
-        if (draft) draft.limits[key] = String(NEW_ORDER_VOTE_LIMIT_DEFAULTS[key]);
+        if (draft) resetLimit(draft, key);
       }}
     >
       <NumberInput
@@ -130,35 +125,15 @@
   <Card.Footer class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
     <div class="min-w-0 flex-1">
       <RecentChanges {lastChange} summary={voteLimitsSummary} />
-      {#if invalid}
-        <p class="text-xs text-red-300">
-          Fix {invalid === 1 ? 'the field' : `${invalid} fields`} marked above to save.
+      {#if count > 0}
+        <p class="text-sm font-medium text-dark-0">
+          {count} unsaved {count === 1 ? 'change' : 'changes'}: {changedLabels.join(', ')}
         </p>
       {/if}
       {#if error}<ErrorAlert message={error} />{/if}
     </div>
     {#if count > 0}
-      <div class="flex gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={submitting}
-          onclick={discard}
-          data-touch-target
-        >
-          Discard
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          disabled={submitting || invalid > 0 || !seed}
-          onclick={save}
-          data-touch-target
-        >
-          {submitting ? 'Saving…' : `Save ${count} ${count === 1 ? 'change' : 'changes'}`}
-        </Button>
-      </div>
+      <SaveActions {count} {invalid} {submitting} onsave={save} ondiscard={discard} />
     {/if}
   </Card.Footer>
 </Card.Root>

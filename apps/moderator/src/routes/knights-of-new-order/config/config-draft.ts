@@ -10,6 +10,7 @@ import {
 } from '@civitai/shared/new-order';
 import type { SourcesSettings } from '$lib/server/knights/sources-config.service';
 import { chooseToggle, CONFIRM_FIELD, defaultField, toggleSubmission } from './game-form';
+import { cleanInt } from './number-text';
 import { percentToRate, rateToPercent } from './rates';
 
 export type NumberKey = {
@@ -175,7 +176,7 @@ const yesNoChange = (settings: SourcesSettings, draft: Draft): 'on' | 'off' | 'd
 
 /** What the cap box would post: the typed text, or null when blank or unchanged (a blank box keeps the stored cap). */
 const maxOpenChange = (settings: SourcesSettings, draft: Draft): string | null => {
-  const trimmed = draft.sources.maxOpen.trim().replaceAll(',', '');
+  const trimmed = cleanInt(draft.sources.maxOpen);
   const saved = settings.config.maxOpen;
   return trimmed === '' || trimmed === (saved === undefined ? '' : String(saved)) ? null : trimmed;
 };
@@ -251,7 +252,7 @@ export function gameFormData(
 
 /** Blank keeps the stored cap; anything else must be a whole number (commas allowed). */
 export const maxOpenError = (text: string): string | null => {
-  const trimmed = text.trim().replaceAll(',', '');
+  const trimmed = cleanInt(text);
   if (trimmed === '') return null;
   return /^\d+$/.test(trimmed) && Number(trimmed) <= KNIGHTS_SOURCES_MAX_OPEN_LIMIT
     ? null
@@ -264,14 +265,30 @@ export const percentError = (text: string, required: boolean): string | null => 
   return percentToRate(trimmed) === null ? 'Enter 0 to 100.' : null;
 };
 
-/** The labels of the kill switches this draft changes, for the confirmation. */
-export const changedKillSwitchLabels = (settings: SourcesSettings, draft: Draft): string[] =>
+export type KillSwitchChange = {
+  label: string;
+  /** Whether the feature runs after the save. */ on: boolean;
+};
+
+/** The kill switches this draft changes, each with the way it turns, for the confirmation. */
+export const changedKillSwitches = (settings: SourcesSettings, draft: Draft): KillSwitchChange[] =>
   KILL_SWITCHES.filter(
     (key) => toggleSubmission(settings.config.game?.[key], draft.toggles[key]) !== null
-  ).map((key) => KNIGHTS_GAME_SETTINGS[key].label);
+  ).map((key) => ({
+    label: KNIGHTS_GAME_SETTINGS[key].label,
+    on: toggleShown(key, draft.toggles[key]),
+  }));
 
 export const killSwitchChanged = (settings: SourcesSettings, draft: Draft) =>
-  changedKillSwitchLabels(settings, draft).length > 0;
+  changedKillSwitches(settings, draft).length > 0;
+
+/** "Turns Shop off and Live updates on for every player." */
+export function killSwitchConfirmText(changes: KillSwitchChange[]): string {
+  const parts = changes.map(({ label, on }) => `${label} ${onOff(on).toLowerCase()}`);
+  const list =
+    parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  return `Turns ${list} for every player.`;
+}
 
 /** A failed save's message: after an earlier step succeeded, it says what was saved and what was not. */
 export const saveError = (saved: string[], failed: string, reason: string): string =>
