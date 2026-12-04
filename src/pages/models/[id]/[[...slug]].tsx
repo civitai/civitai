@@ -231,8 +231,8 @@ export const getServerSideProps = createServerSideProps({
         modelVersionId,
         userId: session?.user?.id,
         isModerator: session?.user?.isModerator,
-      })
-    ).catch(nullIfNotFound(ctx.res));
+      }).catch(nullIfNotFound(ctx.res))
+    );
     const modelVersionIdParsed = modelVersionId ?? version?.id;
 
     if (!modelVersionIdParsed && !session?.user?.isModerator) {
@@ -247,12 +247,13 @@ export const getServerSideProps = createServerSideProps({
         };
       }
 
+      const user = session.user;
       const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
         hasEntityAccess({
           entityIds: [version?.model.id],
           entityType: 'Model',
-          userId: session.user.id,
-          isModerator: session.user.isModerator,
+          userId: user.id,
+          isModerator: user.isModerator,
         })
       );
 
@@ -271,12 +272,13 @@ export const getServerSideProps = createServerSideProps({
         };
       }
 
+      const user = session.user;
       const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
         hasEntityAccess({
           entityIds: [version.id],
           entityType: 'ModelVersion',
-          userId: session.user.id,
-          isModerator: session.user.isModerator,
+          userId: user.id,
+          isModerator: user.isModerator,
         })
       );
 

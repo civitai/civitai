@@ -99,13 +99,13 @@ export const getServerSideProps = createServerSideProps({
       modelVersionId,
       requested: modelVersionId
         ? await withSsrServiceSpan('getDefaultModelVersion', () =>
-            getDefaultModelVersion({ modelId, modelVersionId })
-          ).catch(nullIfNotFound(ctx.res))
+            getDefaultModelVersion({ modelId, modelVersionId }).catch(nullIfNotFound(ctx.res))
+          )
         : null,
       loadFallback: () =>
         withSsrServiceSpan('getDefaultModelVersion', () =>
-          getDefaultModelVersion({ modelId })
-        ).catch(nullIfNotFound(ctx.res)),
+          getDefaultModelVersion({ modelId }).catch(nullIfNotFound(ctx.res))
+        ),
     });
     if (decision.type === 'notFound') return { notFound: true };
     if (decision.type === 'redirect') {
