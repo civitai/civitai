@@ -35,6 +35,7 @@ import {
 } from '~/components/Search/semanticImageSearchClient';
 import { withSemanticArticleSearch } from '~/components/Search/semanticArticleSearchClient';
 import { withSemanticComicSearch } from '~/components/Search/semanticComicSearchClient';
+import { withSongSearch } from '~/components/Search/songSearchClient';
 import { withUserHydration } from '~/components/Search/userHydration';
 import { createResilientSearchClient } from '~/components/Search/resilientSearchClient';
 import {
@@ -82,6 +83,7 @@ import {
 import { useFeedSearchSync } from '~/components/AutocompleteSearch/useFeedSearchSync';
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
+import { SongsSearchItem } from '~/components/AutocompleteSearch/renderItems/songs';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { SearchPolicyMessage } from '~/components/Search/SearchRefusalNotice';
 
@@ -129,21 +131,23 @@ type Props = Omit<AutocompleteProps, 'data' | 'onSubmit'> & {
 // never reaches `useInstantSearch().status`, so we can't key off that).
 const searchClient: InstantSearchProps['searchClient'] = withUserHydration(
   createResilientSearchClient(
-    withSemanticComicSearch(
-      withSemanticArticleSearch(
-        withSemanticImageSearch({
-          ...meilisearch,
-          search(requests) {
-            // Prevent making a request if there is no query
-            // @see https://www.algolia.com/doc/guides/building-search-ui/going-further/conditional-requests/react/#detecting-empty-search-requests
-            // @see https://github.com/algolia/react-instantsearch/issues/1111#issuecomment-496132977
-            if (requests.every(({ params }) => !params?.query)) {
-              return Promise.resolve(emptyMeiliResults(requests));
-            }
+    withSongSearch(
+      withSemanticComicSearch(
+        withSemanticArticleSearch(
+          withSemanticImageSearch({
+            ...meilisearch,
+            search(requests) {
+              // Prevent making a request if there is no query
+              // @see https://www.algolia.com/doc/guides/building-search-ui/going-further/conditional-requests/react/#detecting-empty-search-requests
+              // @see https://github.com/algolia/react-instantsearch/issues/1111#issuecomment-496132977
+              if (requests.every(({ params }) => !params?.query)) {
+                return Promise.resolve(emptyMeiliResults(requests));
+              }
 
-            return meilisearch.search(requests);
-          },
-        })
+              return meilisearch.search(requests);
+            },
+          })
+        )
       )
     ),
     {
@@ -168,6 +172,7 @@ const targetData = [
   { value: 'bounties', label: 'Bounties' },
   { value: 'tools', label: 'Tools' },
   { value: 'comics', label: 'Comics' },
+  { value: 'songs', label: 'Songs' },
 ] as const;
 
 const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref) => {
@@ -231,7 +236,8 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
       (features.bounties ? true : value !== 'bounties') &&
       (features.articles ? true : value !== 'articles') &&
       (features.toolSearch ? true : value !== 'tools') &&
-      (features.comicSearch ? true : value !== 'comics')
+      (features.comicSearch ? true : value !== 'comics') &&
+      (features.music ? true : value !== 'songs')
   );
 
   return (
@@ -505,7 +511,7 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
           : 'name' in hit
           ? searchHitName(hit, showSfwFace)
           : 'title' in hit
-          ? hit.title
+          ? hit.title ?? ''
           : 'username' in hit
           ? hit.username
           : '',
@@ -748,6 +754,8 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         return `/${indexName}/${slugit(hit.name)}`;
       case 'comics':
         return `/comics/${hit.id as number}`;
+      case 'songs':
+        return `/images/${hit.id as number}`;
       case 'models':
       default:
         return `/${indexName}/${hit.id as number}/${slugit(
@@ -912,4 +920,5 @@ const IndexRenderItem: Record<SearchIndexKey, React.ComponentType<any>> = {
   bounties: BountiesSearchItem,
   tools: ToolSearchItem,
   comics: ComicsSearchItem,
+  songs: SongsSearchItem,
 };

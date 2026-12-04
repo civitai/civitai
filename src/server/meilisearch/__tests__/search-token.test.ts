@@ -7,6 +7,7 @@ import {
   COLLECTIONS_SEARCH_INDEX,
   COMICS_SEARCH_INDEX,
   MODELS_SEARCH_INDEX,
+  SONGS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import {
   BROWSER_SEARCH_INDEXES,
@@ -378,5 +379,17 @@ describe('collections: searched through /api/search only', () => {
       { id: 7 },
     ])
       expect(Object.keys(buildSearchRules(viewer, []))).not.toContain(COLLECTIONS_SEARCH_INDEX);
+  });
+});
+
+// A pin, not a red-first test: songs reach the browser only through image.searchSongsAsYouType, so
+// a songs request the bar's adapter misses fails closed on the token path.
+describe('the songs index', () => {
+  it('is granted to no browser token', () => {
+    expect(BROWSER_SEARCH_INDEXES).not.toContain(SONGS_SEARCH_INDEX);
+    const rules = buildSearchRules({ id: 7, isModerator: true, browsingLevelCap: null }, []);
+    expect(Object.keys(rules)).not.toContain(SONGS_SEARCH_INDEX);
+    // Control: the same rules do grant the site's searchable indexes.
+    expect(Object.keys(rules)).toContain(MODELS_SEARCH_INDEX);
   });
 });
