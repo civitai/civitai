@@ -39,8 +39,15 @@ const v3Deps = (): V3SweepDeps => ({
 });
 dbMock.dbWrite.$executeRaw.mockImplementation(((...a: Parameters<Raw['executeRaw']>) =>
   pgliteRaw(holder.db).executeRaw(...a)) as never);
-dbMock.dbWrite.$queryRaw.mockImplementation(((...a: Parameters<Raw['queryRaw']>) =>
-  pgliteRaw(holder.db).queryRaw(...a)) as never);
+// Image-subject page queries this test has run. A page loop that stops advancing its cursor fails at the
+// cap with a named error instead of looping forever and hanging the file.
+const pages = { run: 0 };
+const PAGE_CAP = 50;
+dbMock.dbWrite.$queryRaw.mockImplementation(((...a: Parameters<Raw['queryRaw']>) => {
+  if (String(a[0]).includes('WITH reported_images') && ++pages.run > PAGE_CAP)
+    throw new Error(`image subject page query ran over ${PAGE_CAP} times`);
+  return pgliteRaw(holder.db).queryRaw(...a);
+}) as never);
 
 const {
   sweepExcludedRecords,
@@ -123,6 +130,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   holder.ch = null;
+  pages.run = 0;
   await holder.db.exec(
     `TRUNCATE "AppealDecisionRecord", "Image", "CsamReport", training_labels, label_store.subject,
        label_store.change, "ModActivity", "User" RESTART IDENTITY CASCADE`
@@ -743,26 +751,11 @@ describe('sweepLabelStore', () => {
     await image(122);
     await image(123, { blockedFor: 'CSAM' });
     for (const id of [121, 122, 123]) await judged(id);
-    const pageQueries = () =>
-      dbMock.dbWrite.$queryRaw.mock.calls.filter(([sql]) =>
-        String((sql as unknown as string[]).join?.('') ?? sql).includes('WITH reported_images')
-      ).length;
-    const before = pageQueries();
-    const real = dbMock.dbWrite.$queryRaw.getMockImplementation()!;
-    // A page query that stops advancing its cursor fails here instead of looping forever.
-    dbMock.dbWrite.$queryRaw.mockImplementation(((...a: Parameters<typeof real>) => {
-      if (pageQueries() - before > 10) throw new Error('page query ran over 10 times');
-      return real(...a);
-    }) as never);
 
-    try {
-      expect(await sweepLabelStore(1)).toBe(2);
-      expect(await excludedIds()).toEqual([121, 123]);
-      // Three full pages of one, then the empty page that ends the loop.
-      expect(pageQueries() - before).toBe(4);
-    } finally {
-      dbMock.dbWrite.$queryRaw.mockImplementation(real);
-    }
+    expect(await sweepLabelStore(1)).toBe(2);
+    expect(await excludedIds()).toEqual([121, 123]);
+    // Three full pages of one, then the empty page that ends the loop.
+    expect(pages.run).toBe(4);
   });
 });
 

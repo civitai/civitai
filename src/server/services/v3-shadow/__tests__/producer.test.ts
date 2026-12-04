@@ -121,6 +121,23 @@ describe('admit', () => {
     const { deps } = fakes({ evalScript });
     expect(await defineV3Producer(DEF, deps).admit(SUBJECT)).toEqual({ ok: false, reason });
   });
+
+  it('refuses a script answer it does not know, as the budget being unavailable', async () => {
+    const { deps } = fakes({ evalScript: async () => 7 });
+    expect(await defineV3Producer(DEF, deps).admit(SUBJECT)).toEqual({
+      ok: false,
+      reason: 'budget_unavailable',
+    });
+  });
+
+  // A negative spend would give budget back and raise the day's cap.
+  it.each([-1, 1.5, Number.NaN])('throws on a spend of %s, reserving nothing', async (spend) => {
+    const { deps, calls } = fakes();
+    await expect(defineV3Producer(DEF, deps).admit({ ...SUBJECT, spend })).rejects.toThrow(
+      /whole non-negative/
+    );
+    expect(calls.eval).toEqual([]);
+  });
 });
 
 describe('write', () => {
