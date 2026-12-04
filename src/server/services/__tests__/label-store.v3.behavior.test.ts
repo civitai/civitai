@@ -45,7 +45,7 @@ beforeAll(async () => {
       "minorByScan" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false,
       "nsfwLevel" integer NOT NULL DEFAULT 1, "moderatorNsfwLevel" integer);
     CREATE TABLE "ComicProject" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
-      "tosViolation" boolean NOT NULL DEFAULT false);
+      "tosViolation" boolean NOT NULL DEFAULT false, "status" text NOT NULL DEFAULT 'Active');
     CREATE TABLE "Model3D" ("id" integer PRIMARY KEY, "userId" integer NOT NULL,
       "minor" boolean NOT NULL DEFAULT false, "poi" boolean NOT NULL DEFAULT false,
       "tosViolation" boolean NOT NULL DEFAULT false, "deletedAt" timestamp);
@@ -684,6 +684,11 @@ describe('v3_text_held', () => {
       'crucible_text',
       `UPDATE "Crucible" SET "takenDownAt" = now()`,
       `INSERT INTO "Crucible" VALUES (5, ${OWNER})`,
+    ],
+    [
+      'comic_text',
+      `UPDATE "ComicProject" SET "status" = 'Deleted'`,
+      `INSERT INTO "ComicProject" VALUES (5, ${OWNER})`,
     ],
     [
       'model_text',

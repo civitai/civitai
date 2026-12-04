@@ -445,7 +445,8 @@ BEGIN
         -- The title scan's rating is 0 until it runs; a moderator's rating stands in for it.
         AND (e."nsfwLevel" <> 0 OR e."moderatorNsfwLevel" IS NOT NULL));
   ELSIF p_subject_type = 'comic_text' THEN
-    v_clean := EXISTS (SELECT 1 FROM public."ComicProject" e WHERE e."id" = v_id AND e."tosViolation" IS FALSE);
+    v_clean := EXISTS (SELECT 1 FROM public."ComicProject" e
+      WHERE e."id" = v_id AND e."tosViolation" IS FALSE AND e."status"::text <> 'Deleted');
   ELSIF p_subject_type = 'model3d_text' THEN
     v_clean := EXISTS (SELECT 1 FROM public."Model3D" e
       WHERE e."id" = v_id AND e."minor" IS FALSE AND e."poi" IS FALSE AND e."tosViolation" IS FALSE
