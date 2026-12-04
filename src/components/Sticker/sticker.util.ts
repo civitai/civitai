@@ -154,11 +154,6 @@ export const draftedCosmeticIds = (drafts: { cosmeticId: number }[]) =>
   drafts.map((draft) => draft.cosmeticId);
 
 /**
- * One request per 100 distinct ids for a whole surface, rather than one per
- * rendered sticker — tRPC request batching sits behind a feature flag that is off
- * by default, so per-component queries would be per-component HTTP requests.
- */
-/**
  * The artwork for `ids`, from what the current queries returned plus anything an
  * earlier key already resolved (recorded into `seen`). A list that grows by one
  * is a new key with no data until it lands, and every sticker drawn off this map
@@ -180,6 +175,11 @@ export function keepResolvedStickers(
   return map;
 }
 
+/**
+ * One request per 100 distinct ids for a whole surface, rather than one per
+ * rendered sticker — tRPC request batching sits behind a feature flag that is off
+ * by default, so per-component queries would be per-component HTTP requests.
+ */
 export function useStickerCosmetics(ids: number[]) {
   const chunks = useMemo(
     () => chunkIds(ids, STICKER_FETCH_CHUNK),

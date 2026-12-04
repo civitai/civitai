@@ -57,9 +57,8 @@ const lineHasTree = (line: unknown, treeId: number) =>
 
 /**
  * Applies a hung push to the cached line and tree placements, and returns it, or null when it is
- * not this event's or not on a tree any cached line shows. The viewer's own hang from another tab
- * also calls `refreshMine`: only the tab that hung it ran the mutation, so this one still offers
- * the ornament as ready to hang.
+ * not this event's or not on a tree any cached line shows. Any hang by the viewer calls
+ * `refreshMine`, since a second tab never ran the mutation that marks the ornament as used today.
  */
 export function applyHungPush(
   queryClient: QueryClient,

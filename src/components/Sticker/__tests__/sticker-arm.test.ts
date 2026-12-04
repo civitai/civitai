@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { nextArmed } from '~/components/Sticker/ImageStickerOverlay';
+import { nextArmed } from '~/components/Sticker/sticker-arm';
 
 describe('nextArmed', () => {
   test('by default, leaving the screen disarms so coming back replays the reveal', () => {

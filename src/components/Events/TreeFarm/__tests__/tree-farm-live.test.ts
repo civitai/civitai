@@ -118,4 +118,34 @@ describe('applyHungPush', () => {
     });
     expect(cached?.trees[0].ornaments).toBe(5);
   });
+
+  it('adds the placement to a cached tree placements query, so the ornament draws', () => {
+    const client = withLine();
+    const key = [
+      ...getQueryKey(trpc.placement.getStickerPlacementsAndCounts),
+      { input: { imageIds: [10] }, type: 'query' },
+    ];
+    client.setQueryData<StickerPlacementBundle>(key, { placements: [], counts: {} });
+    applyHungPush(client, push(), { viewerId: undefined, refreshMine: () => undefined });
+    expect(client.getQueryData<StickerPlacementBundle>(key)).toEqual({
+      placements: [placement],
+      counts: { 10: 1 },
+    });
+  });
+
+  it('drops a hang on a tree no cached line shows, and writes nothing', () => {
+    const client = withLine();
+    const key = [
+      ...getQueryKey(trpc.placement.getStickerPlacementsAndCounts),
+      { input: { imageIds: [10] }, type: 'query' },
+    ];
+    client.setQueryData<StickerPlacementBundle>(key, { placements: [], counts: {} });
+    expect(
+      applyHungPush(client, push({ treeId: 99 }), {
+        viewerId: undefined,
+        refreshMine: () => undefined,
+      })
+    ).toBeNull();
+    expect(client.getQueryData<StickerPlacementBundle>(key)?.placements).toEqual([]);
+  });
 });

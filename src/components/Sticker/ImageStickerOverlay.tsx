@@ -12,22 +12,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import { stickersRevealed, useStickerRevealStore } from '~/store/sticker-reveal.store';
 import { useStickerHistoryStep } from '~/store/sticker-history.store';
-
-/**
- * How much of the slide has to be on screen before its stickers start arriving.
- *
- * Most of it, not a sliver: the reveal is worth watching from the moment the
- * slide is the thing you are looking at, and starting it mid-transition spends
- * it on a strip of image sliding past.
- */
-const ARM_AT = 0.6;
-
-/** Armed after the observer reports `ratio` on screen; with `revealOnce`, leaving never disarms. */
-export function nextArmed(armed: boolean, ratio: number, revealOnce: boolean) {
-  if (ratio >= ARM_AT) return true;
-  if (ratio === 0 && !revealOnce) return false;
-  return armed;
-}
+import { ARM_AT, nextArmed } from '~/components/Sticker/sticker-arm';
 
 /**
  * The overlay for one image: placed stickers, and the one being positioned.
@@ -86,9 +71,9 @@ export function ImageStickerOverlay({
   // Mounting is not the same event as being looked at: the carousel keeps the
   // slide either side mounted, so an overlay that armed on mount would play its
   // whole reveal off-screen and be settled before anyone swiped to it. Arming on
-  // intersection — and disarming when the slide leaves — is what makes "every
-  // time they become visible" true for arriving at a slide, going next, and
-  // coming back.
+  // intersection — and, unless `revealOnce`, disarming when the slide leaves — is
+  // what makes "every time they become visible" true for arriving at a slide,
+  // going next, and coming back.
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!surfaceEl || (revealOnce && armed)) return;
@@ -104,7 +89,8 @@ export function ImageStickerOverlay({
     const observer = new IntersectionObserver(
       ([entry]) => {
         // Two thresholds rather than one, and it keeps observing after the
-        // first: leaving the screen disarms, so coming back reveals again.
+        // first: leaving the screen disarms (not with `revealOnce`, which stops
+        // observing once armed), so coming back reveals again.
         // Without that, arriving at a slide a second time showed the stickers
         // already settled — the carousel keeps the slide either side mounted,
         // so stepping right and back again never remounts anything, and a
