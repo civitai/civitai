@@ -30,17 +30,18 @@ import (
 // here) on every public route, serve mode only; feed_unavailable (the app's 503 for a failed feed
 // call, written here) on the public image.getInfinite route only; not_found (Node's 404 written here)
 // on the public single-model route only; fixed_answer (a Node answer written here without computing
-// one) on every public route, serve mode only. home-block has a public route and no shadow, so no
-// shadow series.
+// one) on every public route, serve mode only. home-block, resource-select and remix-gallery-cards have
+// a public route and no shadow, so no shadow series.
 func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// serve: 8 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
-	// - served_empty on as-posts, v1-models-id, site-search and home-block; shadow: 8 endpoints x the
-	// same 4, + v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked
-	// on the 7 public routes that answer it (serve only; site-search hands it back); + feed_unavailable
-	// on infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 8 public
-	// routes (serve only; site-search's is the profanity refusal).
+	// serve: 10 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
+	// - served_empty on as-posts, v1-models-id, site-search, home-block, resource-select and
+	// remix-gallery-cards; shadow: 8 endpoints x the same 4, + v1-models-id served_cached, - served_empty
+	// on as-posts and site-search; + region_blocked on the 9 public routes that answer it (serve only;
+	// site-search hands it back); + feed_unavailable on infinite (serve only); + not_found on
+	// v1-models-id (serve only); + fixed_answer on the 10 public routes (serve only; site-search's is the
+	// profanity refusal).
 	if n := testutil.CollectAndCount(m.Requests); n != 10*4+1-6+8*4+1-2+9+1+1+10 {
 		t.Fatalf("feed_go_requests_total has %d series at construction, want 87", n)
 	}
