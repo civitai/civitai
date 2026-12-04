@@ -389,7 +389,7 @@ export async function prepareModelVersionResponse(
           .filter((file) => file.visibility === ModelFileVisibility.Public && listed(file))
           .map(({ hashes, url, visibility, metadata, modelVersionId, ...file }) => ({
             ...file,
-            // The face check never read a creator's override; `name` is the served one.
+            // Under a served face, `name` is the file's only name.
             ...(served.models.has(modelId) ? { overrideName: null } : {}),
             metadata: reduceToBasicFileMetadata(metadata),
             hashes: hashesAsObject(hashes),

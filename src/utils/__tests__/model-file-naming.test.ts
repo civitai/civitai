@@ -662,15 +662,13 @@ describe('servedModelFileName', () => {
     expect(servedModelFileName(spoofed, served({ neutral: true }))).toBe('LoRA');
   });
 
-  it("names a .com-face model's file from the face, not the creator's override", () => {
-    const named = servedModelFileName(naming, served({ name: 'Safe title' }));
-    expect(named).not.toContain('Red title');
-    expect(named).toBe(
-      servedModelFileName(
-        { ...naming, file: { ...naming.file, overrideName: null } },
-        served({ name: 'Safe title' })
-      )
+  it("serves a .com-face model's file without the creator's override", () => {
+    const overridden = { ...naming, file: { ...naming.file, overrideName: 'Creator Pick' } };
+    // Without an override, the uploaded name is what the file is served as.
+    expect(servedModelFileName(overridden, served({ name: 'Safe title' }))).toBe(
+      'red_title_v1.safetensors'
     );
+    expect(servedModelFileName(overridden, served({}))).toBe('Creator Pick');
   });
 
   it('control: a model served under its stored names keeps the stored file name', () => {

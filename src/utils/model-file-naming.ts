@@ -332,9 +332,8 @@ export function sanitizeOverrideName(value: string | null | undefined, storedNam
 
 /**
  * `resolveModelFileName` for a reader `served` names models for: a neutral model's file is named
- * by its type alone, as `neutralVersionText` names it. A model served under its .com face drops
- * the creator's override, which the face check never read, and takes the name a file without one
- * gets, built against the face title.
+ * by its type alone, as `neutralVersionText` names it. A model served under its .com face serves
+ * its file under the name a file without an override gets, built against the face title.
  */
 export function servedModelFileName(
   { modelId, ...naming }: Parameters<typeof resolveModelFileName>[0] & { modelId: number },
