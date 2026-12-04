@@ -469,3 +469,62 @@ CREATE TABLE "StorylineChapter" (
   depth         integer NOT NULL,
   "removedAt"   timestamp(3)
 );
+
+-- source: commentv3.getSection's image visibility (assertImageVisibleToViewer's statement,
+-- internal/commentv3/visibility.go): the postless image's article and bounty gates, the report-listed
+-- rule and the service-deal copies.
+CREATE TYPE "ArticleStatus" AS ENUM ('Draft', 'Published', 'Unpublished', 'UnpublishedViolation', 'Processing');
+CREATE TYPE "ArticleIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked', 'Error', 'Rescan');
+
+CREATE TABLE "Article" (
+  id            integer PRIMARY KEY,
+  "coverId"     integer UNIQUE,
+  "bannerId"    integer UNIQUE,
+  "publishedAt" timestamp(3),
+  ingestion     "ArticleIngestionStatus" NOT NULL DEFAULT 'Pending',
+  "userId"      integer NOT NULL,
+  availability  "Availability" NOT NULL DEFAULT 'Public',
+  status        "ArticleStatus" NOT NULL DEFAULT 'Draft'
+);
+
+CREATE TABLE "ImageConnection" (
+  "imageId"    integer NOT NULL,
+  "entityId"   integer NOT NULL,
+  "entityType" text NOT NULL,
+  PRIMARY KEY ("imageId", "entityType", "entityId")
+);
+
+CREATE TABLE "Bounty" (
+  id           integer PRIMARY KEY,
+  "userId"     integer,
+  availability "Availability" NOT NULL DEFAULT 'Public'
+);
+
+CREATE TABLE "BountyEntry" (
+  id         integer PRIMARY KEY,
+  "userId"   integer,
+  "bountyId" integer NOT NULL
+);
+
+CREATE TABLE "CsamReport" (
+  id       integer PRIMARY KEY,
+  "userId" integer,
+  images   jsonb NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE "ServiceDealFileEntry" (
+  id        integer PRIMARY KEY,
+  "imageId" integer,
+  "scanKey" text
+);
+
+CREATE TABLE "ServiceDealFile" (
+  id        integer PRIMARY KEY,
+  "imageId" integer,
+  "scanKey" text
+);
+
+CREATE TABLE "ServiceDealReviewImage" (
+  "reviewId" integer NOT NULL,
+  "imageId"  integer NOT NULL UNIQUE
+);

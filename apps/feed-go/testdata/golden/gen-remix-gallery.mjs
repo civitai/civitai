@@ -436,4 +436,16 @@ for (const spec of specs) {
   };
   writeFileSync(join(OUT, `${spec.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
 }
+// The hosts cache's write-back (FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK): what createCachedObject's fetch
+// writes for a looked-up miss (cached-array.ts: `{ ...result, cachedAt }` for a found id, `{ [idKey]: id,
+// notFound: true, cachedAt }` for one the lookup did not find, each SET NX with EX = the ttl), packed by
+// msgpackr. remixgallery's TestHostsWriteBack holds feed-go's bytes to these.
+mkdirSync(join(OUT, 'writes'), { recursive: true });
+const WRITTEN_AT = '2026-12-03T12:00:00.123Z';
+const writes = [
+  { id: 300, value: { hostId: 300, cachedAt: { $date: WRITTEN_AT } } },
+  { id: 400, value: { hostId: 400, notFound: true, cachedAt: { $date: WRITTEN_AT } } },
+].map(({ id, value }) => ({ key: `${HOSTS_KEY}:${id}`, ex: 86400, nx: true, value, packed: packMarked(value) }));
+writeFileSync(join(OUT, 'writes', 'hosts.json'), JSON.stringify({ writtenAt: WRITTEN_AT, writes }, null, 2) + '\n');
+
 console.log(`wrote ${specs.length} fixtures to ${OUT}`);

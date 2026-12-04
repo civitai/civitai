@@ -3,8 +3,9 @@ import type * as FliptClient from '~/server/flipt/client';
 
 // `image-metrics-ssr-guard` on the image page's metric read, through getImageMetricsObject with
 // the REAL MetricService over a fake ClickHouse client: only process boundaries are mocked.
-// Both flags are ON throughout (image-metrics-swr is on in production), so a cached flag read
-// never decides a case.
+// All three flags are ON throughout (image-metrics-swr is on in production), so a cached flag read
+// never decides a case. Flag-off cases live in image-metrics-anon-guard-off.test.ts and
+// image-metrics-anon-guard-needs-ssr-guard.test.ts.
 
 vi.hoisted(() => {
   // The event-engine logger is on at DEBUG under NODE_ENV=test and reads its level once, at import.
@@ -58,6 +59,7 @@ import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 const FLAGS: Record<string, boolean> = {
   'image-metrics-ssr-guard': true,
   'image-metrics-swr': true,
+  'image-metrics-anon-guard': true,
 };
 // The schema defaults: 150ms for the server render, 3000ms otherwise, 4 server-render reads.
 const SSR_MAX_CONCURRENT = 4;
@@ -194,5 +196,67 @@ describe('image-metrics-ssr-guard on the image page metric read', () => {
     expect((await read(301, ssrSignedIn))[301]?.reactionLike).toBe(3);
     await vi.waitFor(() => expect(ch.query).toHaveBeenCalledTimes(1), { timeout: 5_000 });
     expect(ch.query.mock.calls[0][0].query).toContain('301');
+  });
+});
+
+describe('image-metrics-anon-guard on the image page client read', () => {
+  const anonPageRead = { guard: { mode: 'fill' as const, anonymous: true, pageClientRead: true } };
+  const signedInPageRead = {
+    guard: { mode: 'fill' as const, anonymous: false, pageClientRead: true },
+  };
+  // `image.getStats`: the browser's fill-in, which must keep reading ClickHouse.
+  const anonFillIn = fill;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    globalThis.__civitaiImageMetricsGuard = undefined;
+    Object.assign(ch.state, { behaviour: 'answer', delayMs: 0, signals: [] });
+    staleHashes.clear();
+    isFliptSyncMock.mockImplementation((key: string) => FLAGS[key] ?? null);
+    redisMock.redis.hGetAll.mockImplementation(async (key: string) => staleHashes.get(key) ?? {});
+    redisMock.redis.get.mockResolvedValue(null);
+    redisMock.redis.eval.mockResolvedValue(1);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetEnv();
+  });
+
+  it('a signed-out client read of a cold id answers unknown without querying ClickHouse', async () => {
+    const value = await read(400, anonPageRead);
+
+    expect(value[400]).toBeUndefined();
+    expect(ch.query).not.toHaveBeenCalled();
+  });
+
+  it('a signed-out client read serves a cached id and queues no refresh for it', async () => {
+    stale(401);
+
+    expect((await read(401, anonPageRead))[401]?.reactionLike).toBe(3);
+    // The refresher batches for 1s before it runs.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(ch.query).not.toHaveBeenCalled();
+  });
+
+  it('a signed-out client read leaves an entry past the max-staleness bound unknown, for the fill-in', async () => {
+    // 7h old: past SWR_MAX_STALE_SECONDS (6h), so its refreshes are not landing.
+    staleHashes.set('metrics:Image:404', {
+      Like: '3',
+      _populatedAt: String(Math.floor(Date.now() / 1000) - 7 * 3_600),
+    });
+
+    expect((await read(404, anonPageRead))[404]).toBeUndefined();
+    expect(ch.query).not.toHaveBeenCalled();
+  });
+
+  it('a signed-in client read still reads ClickHouse', async () => {
+    expect((await read(402, signedInPageRead))[402]?.reactionLike).toBe(11);
+    expect(ch.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("the browser's fill-in still reads ClickHouse for a signed-out viewer", async () => {
+    expect((await read(403, anonFillIn))[403]?.reactionLike).toBe(11);
+    expect(ch.query).toHaveBeenCalledTimes(1);
   });
 });

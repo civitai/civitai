@@ -39,10 +39,6 @@ export function workRateLimitedMessage(hourly: number, daily: number): string {
   return `You can load an app’s code up to ${limits.join(' and ')}. Try again later.`;
 }
 
-// ---------------------------------------------------------------------------
-// The App Assistant page (`/apps/build?work=<slug>`).
-// ---------------------------------------------------------------------------
-
 /** A version's label: `v0.1.2 (live)` or `v0.1.3 (in review)`. */
 export function workVersionLabel(version: string, state: 'live' | 'in-review'): string {
   return `v${version} (${state === 'live' ? 'live' : 'in review'})`;
@@ -85,7 +81,7 @@ export function workNoticeText(
 export const WORK_LOADING_MESSAGE = 'Loading your app’s code…';
 /** No target for this user (not on the team, gone, or the feature is off for them). */
 export const WORK_TARGET_MISSING_MESSAGE = 'This app isn’t available to work on.';
-/** The copy could not be made (any reason but the keep-limit). */
+/** The fallback for a load that failed without a sentence of its own. */
 export const WORK_CREATE_FAILED_MESSAGE = 'Your app’s code couldn’t be loaded. Try again.';
 /** The sleeping apps could not be read, so no copy was made (it might sleep there). */
 export const WORK_CHECK_FAILED =
@@ -94,3 +90,38 @@ export const WORK_CHECK_FAILED =
 export function workPausedNote(app: string): string {
   return `${app} was paused: one app runs at a time.`;
 }
+
+/** The drift notice on a `?work=` arrival at a copy that no longer holds the target's source. */
+export function workDriftNotice(version: string, state: 'live' | 'in-review'): string {
+  return `Your workspace differs from ${workVersionLabel(version, state)}.`;
+}
+/** The reset button: replace the workspace copy with the target version. */
+export function workResetLabel(version: string): string {
+  return `Load v${version} instead`;
+}
+/** What the reset does first, said beside its button. */
+export function workResetNote(app: string): string {
+  return `You confirm first, and your workspace downloads as ${app}.zip before anything is deleted.`;
+}
+/** The reset's confirmation: its whole cost, including what the download leaves out. */
+export function workResetConfirmTitle(version: string): string {
+  return `Replace your workspace with v${version}?`;
+}
+export function workResetConfirmMessage(app: string, version: string): string {
+  return `Your workspace downloads as ${app}.zip, then this copy is deleted and v${version} loads in its place. The download leaves out .env files, keys, logs and caches: anything only there is lost. This cannot be undone.`;
+}
+export const WORK_RESET_CONFIRM_LABEL = 'Download and replace';
+/** The app also sleeps as a copy this one was not woken from: the reset will not touch either. */
+export const WORK_RESET_HAS_SLEEPING_COPY =
+  'This app also has a sleeping copy this one wasn’t woken from, which may hold work this one doesn’t, so nothing was changed.';
+/** The workspace changed between the export and the confirm (a reply still writing): stopped. */
+export const WORK_RESET_CHANGED =
+  'Your workspace changed while you were deciding, so nothing was deleted. Your download is from before the change; press again to replace it.';
+/** The sleeping apps could not be read before the reset: nothing was changed. */
+export const WORK_RESET_CHECK_FAILED =
+  'Your sleeping apps couldn’t be checked, so nothing was changed. Try again.';
+/** The reset's first export, before the confirm, failed: nothing was deleted. */
+export const WORK_RESET_EXPORT_FAILED =
+  'Your workspace couldn’t be downloaded first, so nothing was changed.';
+/** The reset stopped after the download, before the copy was replaced. */
+export const WORK_RESET_FAILED = 'The workspace couldn’t be replaced, so it was left as it is.';

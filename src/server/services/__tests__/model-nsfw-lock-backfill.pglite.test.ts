@@ -23,7 +23,6 @@ const updateModelNsfwLevels = vi.fn();
 /** The entity-change log's attribution the profanity bucket reads; set per test below. */
 const readProfanityAttribution = vi.fn<() => Promise<Attribution>>();
 const effects = {
-  bustPublicModelResponseCache: vi.fn(),
   readProfanityAttribution,
   scanModelText,
   updateModelNsfwLevels,
@@ -645,7 +644,6 @@ describe('model nsfw lock backfill: profanity locks', () => {
     scanModelText.mockReset();
     readProfanityAttribution.mockReset();
     readProfanityAttribution.mockResolvedValue(ATTR);
-    effects.bustPublicModelResponseCache.mockClear();
     updateModelNsfwLevels.mockClear();
     scanModelText.mockResolvedValue('submitted');
   });
@@ -750,8 +748,6 @@ describe('model nsfw lock backfill: profanity locks', () => {
         effects
       );
       expect(result).toMatchObject({ changed: [ELIGIBLE], skippedRatingChanged: { count: 0 } });
-      expect(effects.bustPublicModelResponseCache).toHaveBeenCalledTimes(1);
-      expect(effects.bustPublicModelResponseCache).toHaveBeenCalledWith([ELIGIBLE]);
       const after = await row(ELIGIBLE);
       expect(after.nsfw).toBe(true);
       expect(after.lockedProperties).toEqual(['nsfw']);
@@ -780,7 +776,6 @@ describe('model nsfw lock backfill: profanity locks', () => {
         skippedRatingChanged: { count: 1, ids: [ELIGIBLE] },
       });
       // Nothing changed, so no cache is busted; a later page of the pass skips the bucket-wide count.
-      expect(effects.bustPublicModelResponseCache).not.toHaveBeenCalled();
       const later = await runBackfill(
         backfillSchema.parse({
           bucket: PROFANITY,
@@ -881,8 +876,6 @@ describe('model nsfw lock backfill: profanity locks', () => {
         ratingRestored: [],
         ratingRestoredCount: 0,
       });
-      expect(effects.bustPublicModelResponseCache).toHaveBeenCalledTimes(1);
-      expect(effects.bustPublicModelResponseCache).toHaveBeenCalledWith(result.changed);
       for (const id of PROFANITY_ELIGIBLE)
         expect(await scanOf(id)).toMatchObject({ status: 'submitted' });
     });

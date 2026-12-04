@@ -1,4 +1,4 @@
-import { Alert, Button, Collapse, Divider, Group, Stack, Text, Title } from '@mantine/core';
+import { Box, Button, Collapse, Divider, Group, Stack, Text, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconArrowRight, IconChevronDown, IconPlus, IconTerminal2 } from '@tabler/icons-react';
 import Link from 'next/link';
@@ -300,26 +300,22 @@ export function AppsBuildBody() {
   return <AppsBuildPitch onRequest={() => track('request_access', 'pitch')} />;
 }
 
-/** State A's content — the recruiting copy and the Request access panel. */
+/**
+ * State A's content — the recruiting copy with the Request access panel as the hero's call to
+ * action, above the fold. Capped at a readable measure: the page itself takes the full container
+ * (see the note in `pages/apps/build.tsx`), and a full-width hero line is unreadable on a wide
+ * screen.
+ */
 function AppsBuildPitch({ onRequest }: { onRequest: () => void }) {
   return (
-    <Stack gap="xl" data-testid="apps-build-pitch">
-      <GetStartedBody />
-      <Alert
-        color="blue"
-        variant="light"
-        title="You don't need to be a developer"
-        data-testid="apps-build-request-access"
-      >
-        <Stack gap="sm" align="flex-start">
-          <Text size="sm">
-            You don&apos;t need to be a developer to build an app: describe what you want and the
-            App Assistant builds it with you. Request access and tell us what you&apos;d like to
-            make.
-          </Text>
-          <AppAccessRequestPanel onRequest={onRequest} />
-        </Stack>
-      </Alert>
+    <Stack gap="xl" maw={960} data-testid="apps-build-pitch">
+      <GetStartedBody
+        cta={
+          <Box w="100%" data-testid="apps-build-request-access">
+            <AppAccessRequestPanel onRequest={onRequest} />
+          </Box>
+        }
+      />
     </Stack>
   );
 }
@@ -349,7 +345,7 @@ export function AppsBuildRequestView() {
  * "what you get" marketing above their app table every visit, but the agent prompt is the
  * thing they come back for — so it lives on, collapsed, below the list. Collapsed by default
  * and cheap: `GetStartedBody` is not mounted here at all, so the workbench does not pay for
- * the hero image. (The manual CLI steps that used to sit beside the card here were removed
+ * the pitch. (The manual CLI steps that used to sit beside the card here were removed
  * from `/apps/build` entirely.)
  *
  * 🔴 THE AGENT CARD IS MOUNTED HERE WITH `animated={false}`, AND "CHEAP" IS WHY. Mantine's

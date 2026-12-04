@@ -68,19 +68,37 @@ export function orderOrnaments<T extends { hungToday: boolean }>(ornaments: T[])
   return [...ornaments.filter((o) => !o.hungToday), ...ornaments.filter((o) => o.hungToday)];
 }
 
-/** The ornament "Hang" drops: the starter first, else any other not yet hung today. */
-export function nextOrnament(mine: {
-  starterCosmeticId: number | null;
-  ornaments: { cosmeticId: number; hungToday: boolean }[];
-}): number | null {
-  const ready = mine.ornaments.filter((o) => !o.hungToday);
-  return (
-    (ready.find((o) => o.cosmeticId === mine.starterCosmeticId) ?? ready[0])?.cosmeticId ?? null
-  );
-}
-
 /** The server sends a url only inside the domain ceiling; the viewer's own band is a mark to apply. */
 export const canShowTreeImage = (image: { viewable: boolean; withinViewerLevel?: boolean }) =>
   image.viewable && image.withinViewerLevel === true;
 
 export const firstOpenTree = (trees: TreeFarmTree[]) => trees.find((t) => t.status === 'line');
+
+/** The ornament tiers, lowest first; the shelf lists them in this order. */
+const ORNAMENT_TIERS = ['common', 'uncommon', 'rare', 'legendary'] as const;
+
+/**
+ * Items for sale grouped by the tier on their cosmetic, lowest tier first, each group cheapest
+ * first. A tier outside the four, or none, goes last so an item is never hidden by a typo.
+ */
+export function groupByOrnamentTier<
+  T extends { id: number; unitAmount: number; cosmetic?: { data: unknown } | null }
+>(items: T[]): { tier: string; rank: number; items: T[] }[] {
+  const tierOf = (item: T) => {
+    const tier = (item.cosmetic?.data as { tier?: unknown } | null | undefined)?.tier;
+    return typeof tier === 'string' ? tier.toLowerCase() : '';
+  };
+  const rank = (tier: string) => {
+    const i = ORNAMENT_TIERS.indexOf(tier as (typeof ORNAMENT_TIERS)[number]);
+    return i === -1 ? ORNAMENT_TIERS.length : i;
+  };
+  const groups = new Map<string, T[]>();
+  for (const item of items) groups.set(tierOf(item), [...(groups.get(tierOf(item)) ?? []), item]);
+  return [...groups.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([tier, list]) => ({
+      tier,
+      rank: rank(tier),
+      items: [...list].sort((a, b) => a.unitAmount - b.unitAmount || a.id - b.id),
+    }));
+}

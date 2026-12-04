@@ -103,6 +103,12 @@ import { FreeUpSlotCard } from '~/components/Apps/AppAssistant/FreeUpSlotCard';
 import { createBrowserListingMediaDeps } from '~/components/Apps/AppAssistant/listingMedia';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { lineageOf, rememberLineage } from '~/components/Apps/AppAssistant/sleepLineage';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import {
+  WORK_RESET_CONFIRM_LABEL,
+  workResetConfirmMessage,
+  workResetConfirmTitle,
+} from '~/shared/constants/app-work.constants';
 import {
   AppActionError,
   SleepingAppRow,
@@ -296,6 +302,15 @@ async function fetchWakeSeed(app: string) {
       error instanceof Error ? error.message : 'No wake seed',
       code === 'NOT_FOUND' ? 'not_found' : code === 'CONFLICT' ? 'changed' : 'unavailable'
     );
+  }
+}
+
+/** App hibernate: the user's sleeping records as civitai has them NOW; `null` when unreadable. */
+async function readSleepingNow() {
+  try {
+    return await trpcVanilla.appHibernation.listMine.query();
+  } catch {
+    return null;
   }
 }
 
@@ -559,13 +574,8 @@ export function AppAssistantWorkspace({
       // Right after an open had to create: the records as civitai has them NOW (the list here can
       // be as stale as the app list was). Unreadable, the last list answers.
       hasRecord: async (key, { fresh }) => {
-        if (!fresh) return cached(key);
-        try {
-          const records = await trpcVanilla.appHibernation.listMine.query();
-          return records.some((s) => s.app === key);
-        } catch {
-          return cached(key);
-        }
+        const records = fresh ? await readSleepingNow() : null;
+        return records ? records.some((s) => s.app === key) : cached(key);
       },
     });
   };
@@ -573,22 +583,62 @@ export function AppAssistantWorkspace({
     Promise.reject(new WakeSeedError('Not ready', 'unavailable'))
   );
 
-  // "WORK ON THIS APP" — `?work=<slug>`: the team's copy of the app is opened (started if paused,
-  // woken if asleep) or created with its files, and a fresh one gets a new chat. See
-  // `AppAssistantWork`. `startByHand` is defined further down, so it is reached through a ref.
+  // "Work on this app" (`useAppWork`): `startByHand` is defined further down, so it is reached
+  // through a ref.
   const startPausedRef = useRef<(sandbox: Sandbox) => void>(() => undefined);
+  // The drift check's export and the reset's delete, defined further down with the page's own.
+  const workExportRef = useRef<(sandbox: Sandbox) => Promise<Blob>>(() =>
+    Promise.reject(new AppExportError(EXPORT_FAILED, 'failed'))
+  );
+  const workRemoveRef = useRef<(name: string) => Promise<unknown>>(() =>
+    Promise.reject(new Error('Not ready'))
+  );
   const work = useAppWork({
+    active,
+    exportApp: (sandbox) => workExportRef.current(sandbox),
+    saveExport: (blob, app) => saveBlob(blob, exportFileName(app)),
+    removeApp: (name) => workRemoveRef.current(name),
+    // The app's sleeping record against the copy the reset would replace, read now. Only the
+    // record this browser woke THAT copy from goes with it (the lineage rule `forgetSleepingOf`
+    // follows); any other record may be the app's only real copy, and stops the reset.
+    sleepingRecordFor: async (copy) => {
+      const records = await readSleepingNow();
+      if (!records) return null;
+      const record = records.find((s) => s.app === copy.app);
+      if (!record) return { kind: 'none' };
+      return lineageOf(userIdRef.current, copy.name) === record.sha256
+        ? { kind: 'woken-from', sha256: record.sha256 }
+        : { kind: 'other' };
+    },
+    forgetSleeping: async (app, sha256) => {
+      await trpcVanilla.appHibernation.deleteMine.mutate({ app, sha256 });
+      void trpcUtils.current.appHibernation.listMine.invalidate();
+    },
+    confirmReset: ({ app, version, onConfirm }) =>
+      new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (value: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        openConfirm({
+          title: workResetConfirmTitle(version),
+          message: <Text size="sm">{workResetConfirmMessage(app, version)}</Text>,
+          labels: { confirm: WORK_RESET_CONFIRM_LABEL, cancel: 'Keep my workspace' },
+          confirmProps: { color: 'red' },
+          onConfirm: () => {
+            onConfirm();
+            settle(true);
+          },
+          onCancel: () => settle(false),
+          onClose: () => settle(false),
+        });
+      }),
     enabled: workOnApp,
     sandboxes,
     hibernate,
-    // The records as civitai has them NOW: an arrival never creates a copy over a sleeping one.
-    readSleeping: async () => {
-      try {
-        return await trpcVanilla.appHibernation.listMine.query();
-      } catch {
-        return null;
-      }
-    },
+    readSleeping: readSleepingNow,
     wake: (app) => wakeRef.current(app),
     startPaused: (sandbox) => startPausedRef.current(sandbox),
     onOpened: (sandbox, fresh) => {
@@ -1536,7 +1586,6 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
-      // And the "Work on this app" card.
       dismissWorkArrival();
       // A sent submit is told to the reply to this message, and to an edit of it, not after.
       submittedRef.current = heldSubmitAfterSend(submittedRef.current, edit);
@@ -1648,6 +1697,19 @@ export function AppAssistantWorkspace({
   removeRef.current = sandboxes.remove.mutateAsync;
   const onRemovedRef = useRef(onRemoved);
   onRemovedRef.current = onRemoved;
+  // "Work on this app": the drift check's and the reset's export (started first if it is paused),
+  // and the reset's delete, as the page's own Export and Delete do them.
+  workExportRef.current = async (target: Sandbox) => {
+    if (!sandboxClient) throw new AppExportError(EXPORT_GONE, 'gone');
+    return exportAppZip({
+      client: sandboxClient,
+      sandbox: target,
+      start: startApp,
+      discard: (gone) => removeRef.current(gone).then(() => onRemovedRef.current(gone)),
+    });
+  };
+  workRemoveRef.current = (name: string) =>
+    removeRef.current(name).then(() => onRemovedRef.current(name));
   // The bundle a Submit for review press sends: the app's export (started first if it is paused).
   prepareSubmitRef.current = async (name: string) => {
     const target = live.current.apps?.find((s) => s.name === name);
@@ -2117,7 +2179,13 @@ export function AppAssistantWorkspace({
       />
       <WorkStatus creating={work.creating} problem={work.problem} retry={work.retry} />
       {work.arrival && active?.app === work.arrival.app && (
-        <WorkArrivalCard arrival={work.arrival} />
+        <WorkArrivalCard
+          arrival={work.arrival}
+          drift={work.drift}
+          reset={work.reset}
+          resetting={work.resetting}
+          resetError={work.resetError}
+        />
       )}
       {fork.setup && active?.app === fork.setup.app && (
         <ForkSetupCard

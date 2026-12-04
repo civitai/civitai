@@ -36,6 +36,8 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
 
 const { placeOrnament } = await import('~/server/events/tree-farm/tree-farm.service');
 const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
+const { createStickerPlacement } = await import('~/server/services/sticker-placement.service');
+const { SignalMessages } = await import('~/server/common/enums');
 const { TREE_CAPACITY, TREE_FARM_2026_EVENT: EVENT } = await import(
   '~/shared/constants/treefarm2026.constants'
 );
@@ -176,22 +178,39 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
   const reasons = (outcomes: PromiseSettledResult<unknown>[]) =>
     outcomes.flatMap((o) => (o.status === 'rejected' ? [(o.reason as Error).message] : []));
   const count = async (q: string) => Number((await sql.query(q)).rows[0].n);
+  const hung: { placementId: number; ornaments: number; full: boolean; shipsAt: Date | null }[] =
+    [];
   const hang = (placerId: number, imageId: number) =>
     placeOrnament({
       placerId,
       imageId,
       data: { ...pose, cosmeticId: ORNAMENT },
       hasTrack: false,
+      onHung: ({ row, ornaments, full, shipsAt }) =>
+        void hung.push({ placementId: row.id, ornaments, full, shipsAt }),
     });
 
   it(`takes exactly one when ${PLAYERS} players race for the last slot`, async () => {
     const imageId = await treeWith(0, TREE_CAPACITY - 1);
 
+    hung.length = 0;
     const outcomes = await Promise.allSettled(
       Array.from({ length: PLAYERS }, (_, i) => hang(i + 1, imageId))
     );
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    // The live push: once, for the committed hang only, filling the tree with its ship time.
+    const winner = outcomes.find((o) => o.status === 'fulfilled') as PromiseFulfilledResult<{
+      placementId: number;
+    }>;
+    expect(hung).toEqual([
+      {
+        placementId: winner.value.placementId,
+        ornaments: TREE_CAPACITY,
+        full: true,
+        shipsAt: expect.any(Date),
+      },
+    ]);
     // Refused by the rule, not by a lock timeout or a pool error that would also leave one winner.
     expect(reasons(outcomes)).toEqual(
       Array(PLAYERS - 1).fill(expect.stringMatching(/This tree is full|loading onto the truck/))
@@ -202,6 +221,53 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
       )
     ).toBe(TREE_CAPACITY);
     expect((await sql.query(`SELECT status FROM "EventTree"`)).rows[0].status).toBe('full');
+  });
+
+  it('keeps a committed hang when its live push throws', async () => {
+    const imageId = await treeWith(0, 0);
+
+    const placed = await placeOrnament({
+      placerId: 1,
+      imageId,
+      data: { ...pose, cosmeticId: ORNAMENT },
+      hasTrack: false,
+      onHung: () => {
+        throw new Error('signals down');
+      },
+    });
+
+    expect(placed).toMatchObject({ status: 'approved', ornaments: 1 });
+    expect(
+      await count(`SELECT count(*) AS n FROM "Placement" WHERE id = ${placed.placementId}`)
+    ).toBe(1);
+  });
+
+  it('pushes a hang placed through createStickerPlacement to the line, once', async () => {
+    const imageId = await treeWith(0, 0);
+    const sent = vi.fn<(url: string) => Promise<Response>>(
+      async () => new Response(null, { status: 200 })
+    );
+    vi.stubGlobal('fetch', sent);
+    try {
+      const place = () =>
+        createStickerPlacement({
+          placerId: 1,
+          imageId,
+          data: { ...pose, cosmeticId: ORNAMENT },
+          spendType: 'yellow',
+        });
+      await place();
+      // The same ornament again today is refused, and a refused hang pushes nothing.
+      await expect(place()).rejects.toThrow("You've already hung that ornament today");
+
+      await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(sent.mock.calls.map(([url]) => url)).toEqual([
+        expect.stringMatching(new RegExp(`/signals/${SignalMessages.TreeFarmHung}$`)),
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('lets one player hang one ornament once a day, even on two trees at once', async () => {

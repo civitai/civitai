@@ -113,6 +113,10 @@ const featureFlags = createFeatureFlags({
   // gallery feed; its own flag, so each can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/image.getInfinite`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   feedGoTransportInfinite: { availability: [], fliptKey: 'feed-go-transport-infinite' },
+  // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
+  // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
+  // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportHomeBlock: { availability: [], fliptKey: 'feed-go-transport-home-block' },
   // Sends `placement.getRemixGalleryCardSummaries` (signed in) to `/api/trpc-go`, as the feed flags
   // do; its own flag. Enable only once the edge routes `/api/trpc-go/placement.getRemixGalleryCardSummaries`
   // to the Go feed service and it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
@@ -123,6 +127,14 @@ const featureFlags = createFeatureFlags({
   feedGoTransportResourceSelect: {
     availability: [],
     fliptKey: 'feed-go-transport-resource-select',
+  },
+  // Sends `commentv3.getSection` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/commentv3.getSection` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_COMMENT_SECTION). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportCommentSection: {
+    availability: [],
+    fliptKey: 'feed-go-transport-comment-section',
   },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two

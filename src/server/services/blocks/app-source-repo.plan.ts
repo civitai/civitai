@@ -8,7 +8,7 @@
 import { createHash } from 'crypto';
 import { platformUpdatePathShapeRefusal } from '@civitai/shared/platform-update-path';
 import { MAX_FILES_IN_BUNDLE } from '~/server/schema/blocks/publish-request.schema';
-import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
+import { forkSeedExclusionReason } from '~/shared/utils/fork-seed-exclusions';
 import type { FileOperation } from '~/server/services/blocks/forgejo.service';
 import { cliLeavesOut } from '~/shared/utils/app-bundle-paths';
 
