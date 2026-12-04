@@ -1,8 +1,9 @@
 import type {
   AceStepAudioStepTemplateWritable,
   ChatCompletionStepTemplateWritable,
-  ComfyStepTemplateWritable,
+  ImageFaceFixStepTemplateWritable,
   ImageGenStepTemplateWritable,
+  ImageUpscalerStepTemplateWritable,
   MiniMaxMusic3StepTemplateWritable,
   Model3dPreviewStepTemplateWritable,
   PolyGenStepTemplateWritable,
@@ -16,7 +17,8 @@ import type {
 } from '@civitai/orchestration-client';
 
 export type StepInput =
-  | ComfyStepTemplateWritable
+  | ImageFaceFixStepTemplateWritable
+  | ImageUpscalerStepTemplateWritable
   | ImageGenStepTemplateWritable
   | VideoGenStepTemplateWritable
   | VideoInterpolationStepTemplateWritable

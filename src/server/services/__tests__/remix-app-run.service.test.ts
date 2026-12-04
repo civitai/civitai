@@ -15,6 +15,7 @@ import type * as Registry from '~/server/services/remix-app-registry.service';
  * Harness shape from `orchestration-new.submit-reply-coverage.test.ts`.
  */
 
+type FakeBlob = { url: string; available?: boolean; nsfwLevel?: string; [field: string]: unknown };
 type FakeWorkflow = {
   id: string;
   status: string;
@@ -24,15 +25,12 @@ type FakeWorkflow = {
   allowMatureContent?: boolean;
   externalId?: string;
   createdAt: string;
-  /** As the orchestrator returns them: `$type` decides whether images sit under `images` or `blobs`. */
+  /** As the orchestrator returns them: `$type` decides whether images sit under `images` or `blob`. */
   steps: {
     $type?: string;
     name?: string;
     status?: string;
-    output?: Record<
-      string,
-      { url: string; available?: boolean; nsfwLevel?: string; [field: string]: unknown }[]
-    >;
+    output?: Record<string, FakeBlob[] | FakeBlob>;
   }[];
   cost: { total: number };
 };
@@ -485,7 +483,7 @@ function finish(
 ) {
   const workflow = h.workflows.find((w) => w.id === workflowId)!;
   workflow.status = 'succeeded';
-  // An imageGen step's blobs carry their size; a comfy step's (the upscaler's) never do.
+  // An imageGen step's blobs carry their size; the upscaler's are left unsized here.
   const sized = !workflow.tags.includes('img2img:upscale');
   const blobs = urls.map((url) => ({
     url,
@@ -493,12 +491,10 @@ function finish(
     nsfwLevel: nsfwLevel[url],
     ...(sized && !unsized.includes(url) ? { width: 1024, height: 1536 } : {}),
   }));
-  workflow.steps = [
-    // img2img:upscale runs as a comfy step, whose output is `blobs`, not `images`.
-    workflow.tags.includes('img2img:upscale')
-      ? { $type: 'comfy', output: { blobs: blobs.map((b) => ({ ...b, type: 'image' })) } }
-      : { $type: 'imageGen', output: { images: blobs } },
-  ];
+  // img2img:upscale runs one imageUpscaler step per image, each with a single `blob`.
+  workflow.steps = workflow.tags.includes('img2img:upscale')
+    ? blobs.map((b) => ({ $type: 'imageUpscaler', output: { blob: { ...b, type: 'image' } } }))
+    : [{ $type: 'imageGen', output: { images: blobs } }];
 }
 
 /** A pick-then-edit run stopped at its pick, with four takes. */
@@ -539,7 +535,7 @@ beforeEach(() => {
   h.submitWorkflow.mockImplementation(
     async ({ body, query }: { body: Record<string, unknown>; query?: { whatif?: boolean } }) => {
       if (query?.whatif) {
-        const upscale = JSON.stringify(body).includes('upscale');
+        const upscale = JSON.stringify(body).includes('imageUpscaler');
         return { cost: { total: upscale ? h.upscalePrice : h.price }, steps: [] };
       }
       const existing = h.workflows.find((w) => w.externalId && w.externalId === body.externalId);
@@ -878,7 +874,7 @@ describe('remix app runs', () => {
       finish(submits()[1].id, [blob('pg'), blob('unrated')], { [blob('pg')]: 'pg' });
       expect(await advanceRemixRun({ runId, caller: viewer })).toMatchObject({ status: 'running' });
 
-      submits()[1].steps[0].output!.images[1].nsfwLevel = 'pg13';
+      (submits()[1].steps[0].output!.images as FakeBlob[])[1].nsfwLevel = 'pg13';
       expect(urls(await advanceRemixRun({ runId, caller: viewer }))).toEqual([
         blob('pg'),
         blob('unrated'),
@@ -1183,9 +1179,17 @@ describe('Pick of four', () => {
     // The priced body is the upscaler run on the picked take. Graph values nested under `input`
     // would validate as an empty form and price the default model instead, silently.
     const [[{ body }]] = whatIfs().slice(-1) as [[{ body: unknown }]];
-    const priced = JSON.stringify(body);
-    expect(priced).toContain('ImageUpscaleWithModel');
-    expect(priced).toContain(takes[2]);
+    expect((body as { steps: unknown[] }).steps).toEqual([
+      expect.objectContaining({
+        $type: 'imageUpscaler',
+        input: expect.objectContaining({
+          engine: 'comfy',
+          image: takes[2],
+          scale: 2,
+          model: expect.stringMatching(/@3432055$/),
+        }),
+      }),
+    ]);
     expect(submits()).toHaveLength(1);
   });
 
@@ -1247,7 +1251,7 @@ describe('Pick of four', () => {
     );
   });
 
-  it('ends an upscaled pick done and postable, from the comfy step the upscale graph returns', async () => {
+  it('ends an upscaled pick done and postable, from the upscaler step the upscale graph returns', async () => {
     const { runId } = await atFinish('nonce-p4-upscaled');
     await advanceRemixRun({
       runId,
@@ -1258,24 +1262,22 @@ describe('Pick of four', () => {
     const upscale = submits()[1];
     const upscaled = blob('upscaled');
     upscale.status = 'succeeded';
-    // As the orchestrator returns img2img:upscale: one comfy step, its image under `blobs`.
+    // As the orchestrator returns img2img:upscale: one imageUpscaler step, its image under `blob`.
     upscale.steps = [
       {
-        $type: 'comfy',
+        $type: 'imageUpscaler',
         name: '0',
         status: 'succeeded',
         output: {
-          blobs: [
-            {
-              type: 'image',
-              id: 'upscaled.jpeg',
-              available: true,
-              url: upscaled,
-              nsfwLevel: 'pg',
-              width: 2048,
-              height: 2048,
-            },
-          ],
+          blob: {
+            type: 'image',
+            id: 'upscaled.jpeg',
+            available: true,
+            url: upscaled,
+            nsfwLevel: 'pg',
+            width: 2048,
+            height: 2048,
+          },
         },
       },
     ];
@@ -2186,13 +2188,12 @@ describe('a user app', () => {
         expect(submitted).toEqual(expect.arrayContaining(sizesOf(whatIfs().at(-1))));
       };
       const sizeBlobs = (workflow: (typeof h.workflows)[number], size?: object) => {
-        for (const step of workflow.steps!)
-          for (const out of (step.output as unknown as { blobs: Record<string, unknown>[] })
-            .blobs) {
-            delete out.width;
-            delete out.height;
-            Object.assign(out, size);
-          }
+        for (const step of workflow.steps!) {
+          const out = (step.output as unknown as { blob: Record<string, unknown> }).blob;
+          delete out.width;
+          delete out.height;
+          Object.assign(out, size);
+        }
       };
       beforeEach(async () => {
         serve(shrinksRow());
@@ -2213,7 +2214,7 @@ describe('a user app', () => {
       });
 
       const upscaleWhatIfs = () =>
-        whatIfs().filter((call) => JSON.stringify(call).includes('ImageUpscaleWithModel'));
+        whatIfs().filter((call) => JSON.stringify(call).includes('imageUpscaler'));
 
       it("of a user app is priced at its ask's options at the size the host knows", async () => {
         const row = shrinksRow();
@@ -2320,7 +2321,7 @@ describe('a user app', () => {
       const { runId } = await startOn(SOURCE_ID);
       const workflow = h.workflows[h.workflows.length - 1];
       finish(workflow.id, [blob('huge')]);
-      const [image] = workflow.steps![0].output!.images;
+      const [image] = workflow.steps![0].output!.images as FakeBlob[];
       Object.assign(image, { width: 2.5, height: 200_000 });
       await expect(advanceRemixRun({ runId, caller: flagOn() })).resolves.toMatchObject({
         status: 'done',

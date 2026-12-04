@@ -3459,12 +3459,9 @@ describe('blocks.submitWorkflow', () => {
     expect(String(stamped).split(':')[0]).toBe('textToImage');
   });
 
-  // 🔴 THE PLATFORM-BUILT comfy PATH STAYS OPEN. `comfy` is on the pass-through
-  // denylist (a block may not submit a RAW comfy graph), but img2img/hires on an
-  // SD-family checkpoint is BUILT as a `comfy` step by the generation graph
-  // (`createComfyInput`). That step reaches `submitWorkflow` without passing the
-  // denylist, so this native submit must still go through with `$type: 'comfy'`.
-  it("native kind:'textToImage' that the graph builds as a comfy step is still submitted", async () => {
+  // 🔴 Graph-built steps skip the pass-through denylist: a native submit must go through even
+  // when the step is typed 'comfy'.
+  it("native kind:'textToImage' submits a graph-built step even when typed comfy", async () => {
     mockVerifyBlockToken.mockResolvedValue(
       validClaims({
         buzzBudget: 1000,
@@ -12075,8 +12072,7 @@ describe("pass-through bridge (kind: 'step' with a bare $type)", () => {
 
     // 🔴 A RAW comfy GRAPH IS REFUSED, under `$type: 'comfy'` or `'customComfy'`.
     // `workflow.service` delivers a comfy step's `output.blobs` as media and this arm
-    // runs no prompt audit. Platform-built comfy steps (`kind: 'textToImage'`,
-    // `kind: 'customComfy'`) do not pass this guard.
+    // runs no prompt audit. `kind: 'customComfy'` builds its own step and does not pass this guard.
     it.each(['comfy', 'Comfy', 'customComfy', 'CustomComfy'])(
       'refuses a raw `%s` step on submit AND estimate, before the orchestrator or any reservation',
       async (t) => {
