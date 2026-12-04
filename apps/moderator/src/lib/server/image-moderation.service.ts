@@ -618,7 +618,7 @@ async function acceptImageUnder(
       activity: updated.wasMinor && !updated.minor ? 'clearMinor' : 'minorQueueAccept',
     });
 
-  // The rule Block keeps its pHash blocklisted, so a re-upload of the same image is blocked again.
+  // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist.
   await applyAcceptSideEffects(
     updated.ruleBlocked ? { pHash: null, postId: img.postId } : img,
     imageId,

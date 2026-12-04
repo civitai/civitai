@@ -1594,7 +1594,7 @@ export async function handleUnblockImages({
       // The unblock SQL above can rewrite "minor", which no trigger watches.
       queueDocumentsForImageMinorChanges({ minorImageIds: liftedIds }),
       deleteImagTagsForReviewByImageIds(liftedIds),
-      // The rule Block keeps its pHash blocklisted, so a re-upload of the same image is blocked again.
+      // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist.
       bulkRemoveBlockedImages(
         lifted
           .filter(({ id }) => !ruleBlockedIds.has(id))
