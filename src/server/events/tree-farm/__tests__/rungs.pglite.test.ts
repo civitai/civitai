@@ -247,17 +247,22 @@ describe('openReachedRungs', () => {
   });
 });
 
-// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04 by Justin on the Tree Farm round-2
-// card, docs/features/holiday-tree-farm.md "Community goal milestones"): players see the next
-// milestone in full, and later rungs by name and cosmetic type only. A later rung's target, cosmetic
-// id or claim link in a response is the failure, not a cosmetic one; do not widen these reads further.
+// Decision (2026-12-01, civitai/civitai#11208; widened 2026-12-04, docs/features/holiday-tree-farm.md
+// "Community goal milestones"): players see the next milestone in full, and later rungs by id, name
+// and cosmetic type only. A later rung's target or cosmetic id (which its claim link carries) in a
+// response is the failure, not a cosmetic one; do not widen these reads further.
 describe('only the next milestone leaves the server in full', () => {
   const hidden = TREE_FARM_MILESTONES.slice(2);
   const hiddenTargets = AT.slice(2, TREE_FARM_MILESTONES.length);
 
   it('getGoal and getMyMilestones carry the opened rung and the next one; later rungs by name only', async () => {
     await setTargets(TARGETS);
-    await h.pg.query(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE id = $1`, [idOf(4)]);
+    const [garland, frame, background, lastBadge] = hidden;
+    await h.pg.query(`UPDATE "Cosmetic" SET type = 'ProfileBackground' WHERE name = $1`, [
+      background.cosmeticName,
+    ]);
+    // A rung whose cosmetic row is missing still shows by name, with no type.
+    await h.pg.query(`DELETE FROM "Cosmetic" WHERE name = $1`, [lastBadge.cosmeticName]);
     shipped(60);
     await openReachedRungs(60, AFTER_START);
 
@@ -266,13 +271,12 @@ describe('only the next milestone leaves the server in full', () => {
       [FIRST.id, AT[0], true],
       [SECOND.id, AT[1], false],
     ]);
-    expect(goal.lockedMilestones).toEqual(
-      hidden.map((rung, i) => ({
-        id: rung.id,
-        name: rung.cosmeticName,
-        type: i + 2 === 4 ? 'ProfileBackground' : 'BadgeCosmetic',
-      }))
-    );
+    expect(goal.lockedMilestones).toEqual([
+      { id: garland.id, name: garland.cosmeticName, type: 'BadgeCosmetic' },
+      { id: frame.id, name: frame.cosmeticName, type: 'BadgeCosmetic' },
+      { id: background.id, name: background.cosmeticName, type: 'ProfileBackground' },
+      { id: lastBadge.id, name: lastBadge.cosmeticName, type: null },
+    ]);
     const mine = await getMyTreeFarmMilestones(PARTICIPANT);
     expect(mine.map((m) => m.id)).toEqual([FIRST.id, SECOND.id]);
 

@@ -284,7 +284,7 @@ const nextRungIndex = (rungs: Rung[]) => rungs.findIndex((r) => !hasOpened(r.cos
 
 /**
  * The rungs players see in full: every opened rung and the next one. A later rung's target and
- * reward never leave the server; getTreeFarmGoal sends only its name and cosmetic type.
+ * reward never leave the server; getTreeFarmGoal sends only its id, name and cosmetic type.
  */
 export function revealedRungs(rungs: Rung[]) {
   const next = nextRungIndex(rungs);
@@ -571,7 +571,7 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
-    /** Rungs past the next one: name and cosmetic type, for a shaped placeholder. No target or art. */
+    /** Rungs past the next one: id, name and cosmetic type, for a shaped placeholder. No target or art. */
     lockedMilestones: all.slice(rungs.length).map(({ rung, cosmetic }) => ({
       id: rung.id,
       name: rung.cosmeticName,
