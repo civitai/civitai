@@ -286,12 +286,13 @@ export const getFileWithPermission = async ({
 // `modelVersion/<versionId>/…` for a training checkpoint. Matched at any segment, so a bucket left
 // in front of the key by an unrecognised host still matches.
 const MODEL_KEY =
-  /(?:^|\/)((?:model\/([1-9]\d*)|([1-9]\d*)\/model|modelVersion\/([1-9]\d*))\/[^/].*)$/;
+  /(?:^|\/)((?:model\/([1-9]\d*)|([1-9]\d*)\/model|modelVersion\/([1-9]\d*))\/[^/].*)$/s;
 // Any upload, `<type>/<userId>/…` (`<userId>/<type>/…` before 2023-08): other model files (VAEs,
 // configs, training data) are uploaded as `default` like attachments are.
 const TYPES = Object.values(UploadType).join('|');
 const UPLOAD_KEY = new RegExp(
-  `(?:^|/)((?:(?:${TYPES})/([1-9]\\d*)|([1-9]\\d*)/(?:${TYPES})|modelVersion/([1-9]\\d*))/[^/].*)$`
+  `(?:^|/)((?:(?:${TYPES})/([1-9]\\d*)|([1-9]\\d*)/(?:${TYPES})|modelVersion/([1-9]\\d*))/[^/].*)$`,
+  's'
 );
 
 /** The storage keys the delivery worker would try for `url`, as `getDownloadUrl` derives them. */
@@ -301,9 +302,8 @@ function deliveryKeys(url: string) {
 }
 
 /**
- * Whether every reading of `url`'s key names the same path as the one matched here. The delivery
- * worker is outside this repo, so a key it might resolve differently (a `.`/`..` or empty segment,
- * a `\`, or a separator that a further decode would add) is refused rather than matched.
+ * Whether `url`'s key reads as the same path raw, decoded and decoded again, with no `.`/`..`,
+ * empty or `\` segment.
  */
 function deliveryKeyIsCanonical(url: string) {
   const [decoded, raw] = deliveryKeys(url);
