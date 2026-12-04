@@ -3,7 +3,7 @@ import { dbRead } from '~/server/db/client';
 import type { ProfileImage } from '~/server/selectors/image.selector';
 import { getBasicDataForUsers, getProfilePicturesForUsers } from '~/server/services/user.service';
 import { getMetricExcludedUserIds } from '~/server/services/metric-excluded-users.service';
-import { BlockedReason } from '~/server/common/enums';
+import { isOwnerExemptBlock } from '~/shared/utils/image-blocked';
 import { imageReactionListedToViewer } from '~/server/services/reaction-privacy.service';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
@@ -36,10 +36,10 @@ export function safeProfilePicture(picture: ProfileImage | null | undefined) {
     : null;
 }
 
-// AiNotVerified is blocked but not removed: the owner fixes it by adding metadata, so they keep the list.
+// An owner-exempt block (AiNotVerified) is not a removal: the owner fixes it by adding metadata, so they keep the list.
 // Creator Studio's `imageAudienceListable` / `ownsListableContent` apply the same rule.
 export function hidesReactors(image: { ingestion: string; blockedFor: string | null }) {
-  return image.ingestion === 'Blocked' && image.blockedFor !== BlockedReason.AiNotVerified;
+  return image.ingestion === 'Blocked' && !isOwnerExemptBlock(image.blockedFor);
 }
 
 /**

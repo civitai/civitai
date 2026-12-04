@@ -354,7 +354,9 @@ export const getArticles = async ({
   forceHidePrivate?: boolean;
 }) => {
   const userId = sessionUser?.id;
-  const isModerator = sessionUser?.isModerator ?? false;
+  // The moderator view is the credential's (`asModerator`), not `sessionUser`'s.
+  const isModerator = asModerator;
+  const viewer = sessionUser && { id: sessionUser.id, isModerator };
   const includeCosmetics = !!include?.includes('cosmetics');
   try {
     const take = limit + 1;
@@ -712,16 +714,13 @@ export const getArticles = async ({
         // This take prio over mod status just so mods can see the same as users.
         if (hidePrivateArticles && a.availability === Availability.Private) return false;
         // Whatever filter is set, a private article is only listed for its owner and staff.
-        return canViewArticle(a, sessionUser);
+        return canViewArticle(a, viewer);
       })
       .map(({ tags, user, userCosmetics, cursorV, storedCoverId, ...article }) => {
         const { profilePictureId, ...u } = user;
         const profilePicture = profilePictures.find((p) => p.id === profilePictureId) ?? null;
         const cover = coverImages.find((x) => x.id === article.coverId);
-        const viewable = isArticleImageViewable(
-          cover,
-          articleImageViewer(sessionUser, article.userId)
-        )
+        const viewable = isArticleImageViewable(cover, articleImageViewer(viewer, article.userId))
           ? cover
           : undefined;
         // Nor does its author get a cover whose block refuses them the media (`ownerMediaAllowed`).
