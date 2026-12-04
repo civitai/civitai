@@ -66,7 +66,7 @@ type Step = {
   status?: string;
   output?: { embedding?: number[]; precision?: string };
 };
-type Workflow = {
+export type Workflow = {
   id?: string;
   status?: string;
   steps?: Step[];
@@ -74,6 +74,23 @@ type Workflow = {
   transactions?: unknown;
   callbacks?: unknown[];
 };
+
+const nonEmpty = (v: unknown) =>
+  Array.isArray(v)
+    ? v.length > 0
+    : !!v && Object.keys(v as object).length > 0 && JSON.stringify(v) !== '{"list":[]}';
+
+/** A workflow's currencies, transactions and callbacks when any is non-empty (the run then stops, exit 4), else null. */
+export function moneyOrCallbacks(wf: Workflow) {
+  const stored = {
+    currencies: wf.currencies ?? [],
+    transactions: wf.transactions ?? [],
+    callbacks: wf.callbacks ?? [],
+  };
+  return nonEmpty(stored.currencies) || nonEmpty(stored.transactions) || nonEmpty(stored.callbacks)
+    ? stored
+    : null;
+}
 
 /** The ids to embed: unique, sorted, from the rows of `only` sets (every row without it). */
 export function embedIds(csv: string, { only, expect }: { only?: string[]; expect?: number } = {}) {
@@ -160,23 +177,10 @@ async function main() {
   if (typeof sent !== 'number' || !Number.isFinite(sent) || sent < 0)
     throw new Error('sent.json is unreadable: refusing to run without a cap');
   let workflows = 0;
-  const nonEmpty = (v: unknown) =>
-    Array.isArray(v)
-      ? v.length > 0
-      : !!v && Object.keys(v as object).length > 0 && JSON.stringify(v) !== '{"list":[]}';
   /** Stops on any money or callback on a workflow, read on the submit and again once terminal. */
   const carriesMoney = (wf: Workflow, when: string) => {
-    const stored = {
-      currencies: wf.currencies ?? [],
-      transactions: wf.transactions ?? [],
-      callbacks: wf.callbacks ?? [],
-    };
-    if (
-      !nonEmpty(stored.currencies) &&
-      !nonEmpty(stored.transactions) &&
-      !nonEmpty(stored.callbacks)
-    )
-      return false;
+    const stored = moneyOrCallbacks(wf);
+    if (!stored) return false;
     console.error(
       `workflow ${wf.id} ${when} carries money or callbacks: ${redact(stored)}. STOPPED`
     );
