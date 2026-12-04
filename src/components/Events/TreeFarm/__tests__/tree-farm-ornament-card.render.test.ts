@@ -9,13 +9,13 @@ const act = (React as unknown as { act: (cb: () => unknown) => Promise<void> }).
 
 import { TreeFarmOrnamentCard } from '../TreeFarmOrnamentCard';
 
-const ornament = (hungToday: boolean, tier: string | null = null) => ({
+const ornament = (hungToday: boolean) => ({
   cosmeticId: 1,
   name: 'Red Bauble',
   url: null,
   shape: 'bauble',
   color: 'red',
-  tier,
+  tier: null,
   hungToday,
 });
 
