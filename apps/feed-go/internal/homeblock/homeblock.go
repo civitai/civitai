@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -22,7 +21,6 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
-	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
 // Querier reads the replica.
@@ -383,7 +381,7 @@ func (d *Deps) resolveSource(ctx context.Context, sourceID int) (jspack.Obj, err
 		return nil, fallback.New("home-block-source-stale")
 	}
 	source, _ := byID.Get(strconv.Itoa(sourceID))
-	if !truthy(source) {
+	if !jspack.Truthy(source) {
 		return nil, fallback.New("home-block-source-miss")
 	}
 	metadata, isObj := source.(jspack.Obj)
@@ -456,90 +454,17 @@ outer:
 	return jspack.Order(out)
 }
 
-// truthy is JS truthiness of a decoded value.
-func truthy(v any) bool {
-	switch t := v.(type) {
-	case nil, jspack.Undefined:
-		return false
-	case bool:
-		return t
-	case float64:
-		return t != 0 && !math.IsNaN(t)
-	case string:
-		return t != ""
-	}
-	return true
-}
-
-// plainString reports whether s is UTF-8 holding neither U+2028 nor U+2029: a string the superjson
-// writer here writes byte for byte as JSON.stringify does.
-func plainString(s string) bool {
-	return utf8.ValidString(s) && !strings.ContainsAny(s, "\u2028\u2029")
-}
-
 // errValue is the `home-block-value` fallback.
 func errValue(format string, args ...any) error {
 	return fallback.Newf("home-block-value", format, args...)
 }
 
-// wireValue is v (jspack's: Decode, FromJSON) as the superjson writer takes it, for the values this
-// service writes exactly as superjson.serialize does: objects in their member order, arrays, strings,
-// booleans, null, finite numbers, `undefined` (null plus its annotation) and Dates (their ISO string
-// plus a Date annotation). Anything else is `home-block-value`:
-//
-//   - a NaN, an infinity or -0: superjson writes each as a string with a `number` annotation, which the
-//     writer here does not;
-//   - a Date with nanoseconds below a millisecond (msgpackr never writes one; JS truncates it), or
-//     outside the years toISOString writes with four digits;
-//   - a msgpack bin (msgpackr reads a Buffer), or an int64 / uint64 (jspack.BigInt: msgpackr reads a
-//     BigInt, which superjson writes as a string with a `bigint` annotation);
-//   - a `__proto__` member: JS assigns it as the prototype in superjson's walk, so it leaves the answer;
-//   - a string or member name that is not UTF-8 (msgpackr's form of a lone surrogate), or that holds
-//     U+2028 or U+2029, which JSON.stringify writes raw and the writer here escapes.
+// wireValue is v (jspack's: Decode, FromJSON) as the superjson writer takes it (jspack.Wire), or the
+// `home-block-value` fallback naming what jspack.Wire refused.
 func wireValue(v any) (any, error) {
-	switch t := v.(type) {
-	case nil, bool:
-		return t, nil
-	case string:
-		if !plainString(t) {
-			return nil, errValue("a string")
-		}
-		return t, nil
-	case float64:
-		if math.IsNaN(t) || math.IsInf(t, 0) || (t == 0 && math.Signbit(t)) {
-			return nil, errValue("%v", t)
-		}
-		return t, nil
-	case time.Time:
-		if t.Nanosecond()%int(time.Millisecond) != 0 || t.Year() < 0 || t.Year() > 9999 {
-			return nil, errValue("a Date")
-		}
-		return t, nil
-	case jspack.Undefined:
-		return superjson.Undefined{}, nil
-	case jspack.Obj:
-		out := make(superjson.Object, 0, len(t))
-		for _, kv := range t {
-			if kv.K == "__proto__" || !plainString(kv.K) {
-				return nil, errValue("a member name")
-			}
-			w, err := wireValue(kv.V)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, superjson.Field{Key: kv.K, Val: w})
-		}
-		return out, nil
-	case []any:
-		out := make([]any, len(t))
-		for i, e := range t {
-			w, err := wireValue(e)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = w
-		}
-		return out, nil
+	w, err := jspack.Wire(v)
+	if err != nil {
+		return nil, errValue("%s", err.Error())
 	}
-	return nil, errValue("%T", v)
+	return w, nil
 }

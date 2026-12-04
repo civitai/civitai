@@ -20,6 +20,7 @@ import { useSetProfileBackground } from '~/components/Profile/SetAsBackground';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import { ProfileSection, ProfileSectionPreview } from '~/components/Profile/ProfileSection';
 import { getRecentTileLayout } from '~/components/Profile/Sections/recent-section.utils';
+import { PROFILE_IMAGE_MEDIA_TYPES } from '~/components/Profile/profile.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ArticleSort, ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
@@ -38,6 +39,7 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
       period: MetricTimeframe.AllTime,
       limit: 1,
       userId: user.id,
+      types: PROFILE_IMAGE_MEDIA_TYPES,
       withMeta: false,
       include: ['profilePictures', 'cosmetics'],
       browsingLevel,

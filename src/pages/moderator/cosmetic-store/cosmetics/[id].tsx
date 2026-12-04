@@ -255,7 +255,7 @@ function CosmeticForm({
         </Stack>
         <Stack gap="sm">
           <Paper withBorder p="sm" radius="md">
-            <CosmeticPreview cosmetic={draft} />
+            <CosmeticPreview cosmetic={draft} sidebarSizingGuide />
           </Paper>
           <Text size="sm" fw={500}>
             Stored data

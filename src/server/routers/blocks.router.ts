@@ -15308,9 +15308,7 @@ async function estimateMultiStepWorkflow(opts: {
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      // `quoted` is the whole workflow's GENERATION quote, without the fee. Here it
-      // is always `total - authorFee` (no floor); carried so the pass-through,
-      // registered-step and workflow estimates share one shape (operator decision).
+      // quoted: the workflow's generation quote, without the fee (== total - authorFee; no floor on this kind).
       cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz, quoted: quote.quotedBuzz },
       ...estimateBudgetFields(shownBuzz, workflowCeiling),
     },
