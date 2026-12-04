@@ -266,6 +266,42 @@ describe("orchestrator.mintRemixProvenance on the owner's unpublished image", ()
     if (result.ok) expect(verifyProvenance(result.token, OWNER, 'mint')).toEqual([1]);
   });
 
+  // The moderator view comes from the credential, as on image.get: a moderator user on a scoped key
+  // reads the image as a plain user would.
+  const moderatorViewAsked = async (credential: object) => {
+    const asked: unknown[] = [];
+    vi.mocked(getOrchestratorToken).mockResolvedValueOnce('token');
+    vi.mocked(getImage).mockImplementationOnce((async (args: { isModerator?: boolean }) => {
+      asked.push(args.isModerator);
+      return { id: 1 };
+    }) as never);
+    await caller(VIEWER, {
+      ...credential,
+      user: {
+        id: VIEWER,
+        isModerator: true,
+        onboarding: OnboardingSteps.Buzz,
+        emailVerified: new Date('2020-01-01'),
+        muted: false,
+        bannedAt: null,
+        showNsfw: true,
+      },
+    })
+      .mintRemixProvenance({ imageId: 1 })
+      .catch(() => undefined);
+    return asked;
+  };
+
+  it('🔴 asks for a plain view for a moderator on a scoped AI-services key', async () => {
+    expect(await moderatorViewAsked({ ...key, tokenScope: TokenScope.AIServicesRead })).toEqual([
+      false,
+    ]);
+  });
+
+  it('asks for the moderator view on a session (control)', async () => {
+    expect(await moderatorViewAsked({})).toEqual([true]);
+  });
+
   it('refuses the owner on a scoped AI-services key', async () => {
     await seed({ post: { '"publishedAt"': 'NULL' } });
     expect(await mintRemix({ ...key, tokenScope: TokenScope.AIServicesRead })).toEqual({

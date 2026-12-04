@@ -6,6 +6,7 @@ import { skyBlendAt } from '~/shared/utils/north-pole-time';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { ImageSort } from '~/server/common/enums';
 import { showErrorNotification } from '~/utils/notifications';
+import { refreshHeldCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import { trpc } from '~/utils/trpc';
 import type {
   SkyBlend,
@@ -124,16 +125,11 @@ export function useTreeFarmShipped() {
   };
 }
 
-// The hang draft draws the ornament's art from user.getCosmetics.
-export const afterStarterClaimed = (utils: {
-  treeFarm: { getMine: { invalidate: () => Promise<void> } };
-  user: { getCosmetics: { invalidate: () => Promise<void> } };
-}) => Promise.all([utils.treeFarm.getMine.invalidate(), utils.user.getCosmetics.invalidate()]);
-
 export function useClaimStarter() {
   const utils = trpc.useUtils();
   const mutation = trpc.treeFarm.claimStarter.useMutation({
-    onSuccess: () => afterStarterClaimed(utils),
+    // The hang draft draws the ornament's art from user.getCosmetics.
+    onSuccess: () => refreshHeldCosmetics(utils),
     onError: (error) =>
       showErrorNotification({
         title: 'Unable to keep that ornament',

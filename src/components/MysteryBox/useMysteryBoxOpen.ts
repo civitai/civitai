@@ -1,12 +1,18 @@
 import { useReducedMotion } from '@mantine/hooks';
 import { useEffect, useRef, useState } from 'react';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
+import { refreshHeldCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import type {
   MysteryBoxOpenResult,
   MysteryBoxSource,
   MysteryBoxView,
 } from '~/components/MysteryBox/mystery-box.utils';
-import { afterHeldOpen, afterOpen, boxEventOf } from '~/components/MysteryBox/mystery-box.utils';
+import {
+  afterHeldOpen,
+  afterOpen,
+  boxEventOf,
+  boxNoun,
+} from '~/components/MysteryBox/mystery-box.utils';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -109,7 +115,10 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     }
     addToUnopenedCount(-1);
     void utils.mysteryBox.getOpenings.invalidate();
-    if (event) {
+    void refreshHeldCosmetics(utils);
+    // Hat lists are not in refreshHeldCosmetics, but a held hat box still opens after its event,
+    // and the client never refetches those lists on its own (staleTime: Infinity).
+    if (event && boxNoun(view, event) === 'hat') {
       void utils.event.getMyHats.invalidate({ event });
       void utils.hatTurf.getMyStickerHats.invalidate({ event });
     }

@@ -390,6 +390,15 @@ const SPECS = [
       return record;
     },
   },
+  // A page's in-process prefetch for a signed-out visitor (the model page's creator card, input
+  // `{ id }`): no session, so no moderator: the same entry, the same mask. feed-go's public route hands
+  // it back (signed-out answers are edge-cached in Node); its SSR serve endpoint serves it (§26.5).
+  {
+    name: 'signed-out',
+    input: { id: 101 },
+    viewer: null,
+    rows: { user: FULL, stats: FULL_STATS },
+  },
   // The system user: null, before anything is read.
   { name: 'system-user', input: { id: -1, authed: true }, viewer: signedIn(7), rows: {} },
   // What feed-go hands back (its tests assert the reason): a moderator sees both moderator-only
@@ -412,13 +421,15 @@ const SPECS = [
 
 async function run(spec, store, queries) {
   current = { spec, store, cacheReads: [], db: recordingDb(queries) };
-  const ctx = {
-    user: {
-      id: spec.viewer.id,
-      username: `user${spec.viewer.id}`,
-      isModerator: spec.viewer.isModerator,
-    },
-  };
+  const ctx = spec.viewer
+    ? {
+        user: {
+          id: spec.viewer.id,
+          username: `user${spec.viewer.id}`,
+          isModerator: spec.viewer.isModerator,
+        },
+      }
+    : {};
   const parsed = getUserByUsernameSchema.parse(spec.input);
   try {
     return {
