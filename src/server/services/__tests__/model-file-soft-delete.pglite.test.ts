@@ -20,9 +20,7 @@ import {
   getRecentTrainingData,
 } from '~/server/services/model-file.service';
 
-// An owner's delete of Training Data hides the row from every owner and public read, keeps it for
-// moderators, and the purge job removes it 30 days later. Run against Postgres, so a dropped
-// `deletedAt` filter or a widened purge predicate fails here.
+// Run against Postgres so a dropped `deletedAt` filter or a widened purge predicate fails here.
 
 const SCHEMA = `
   CREATE TYPE "ModelStatus" AS ENUM ('Draft', 'Training', 'Published', 'Deleted');

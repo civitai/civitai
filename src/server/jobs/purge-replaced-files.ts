@@ -7,7 +7,7 @@ import { createJob } from '~/server/jobs/job';
 import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
 
 const GRACE_DAYS = 30;
-/** Deleted files purged per run; the rest wait for the next night. */
+/** Per-run cap; the remainder waits for the next run. */
 const DELETED_PURGE_LIMIT = 1000;
 
 const logJob = (data: MixedObject) =>
@@ -69,7 +69,7 @@ export function buildReplacedFilesQuery(): Prisma.Sql {
 
 type DeletedRow = { id: number; url: string; dataPurged: boolean };
 
-/** Removes Training Data an owner deleted more than GRACE_DAYS ago: its object, then its row. */
+/** Deletes each row's object, then the row. The caller selects which rows are due. */
 export async function processDeletedFiles(rows: DeletedRow[]) {
   let purged = 0;
   let failed = 0;
@@ -78,8 +78,8 @@ export async function processDeletedFiles(rows: DeletedRow[]) {
     try {
       if (!dataPurged) {
         const outcome = await deleteModelFileObject(url, id);
-        // `still-referenced`: another file owns the object too, so it stays and only this row goes,
-        // as an immediate delete did. Any other skip leaves both for the next run.
+        // still-referenced: another file owns the object, so keep it and drop only this row.
+        // Any other skip leaves both for the next run.
         if (!outcome.deleted && outcome.reason !== 'still-referenced') {
           skipped += 1;
           logJob({

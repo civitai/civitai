@@ -249,7 +249,6 @@ export async function updateFile({
   const modelFile = await dbWrite.modelFile.findUnique({
     where: {
       id,
-      // A file its owner deleted is gone for them; moderators can still reach it.
       deletedAt: isModerator ? undefined : null,
       modelVersion: { model: !isModerator ? { userId } : undefined },
     },
@@ -654,8 +653,8 @@ export async function deleteFile({
     );
   }
 
-  // An owner's Training Data delete only stamps deletedAt: moderators can still audit the dataset
-  // until purge-replaced-files removes the row and its object.
+  // Soft for an owner's Training Data so moderators can still audit it; purge-replaced-files
+  // removes it later.
   const softDelete = isTrainingFile && !isModerator;
   const rows = await dbWrite.$queryRaw<{ modelVersionId: number; modelId: number; url: string }[]>`
     ${

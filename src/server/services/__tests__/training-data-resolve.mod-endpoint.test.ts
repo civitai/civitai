@@ -130,7 +130,8 @@ describe('trainingData.resolve', () => {
   });
 });
 
-// Against Postgres, so a `deletedAt` filter added to this read would fail here.
+// resolve is a moderator read and must still see owner-deleted files; Postgres, so an added
+// `deletedAt` filter fails here.
 describe('trainingData.resolve on a file its owner deleted', () => {
   let h: Awaited<ReturnType<typeof startPglitePrisma>>;
   beforeAll(async () => {

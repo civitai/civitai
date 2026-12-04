@@ -4634,7 +4634,7 @@ export type ModelFile = {
   dataPurged: Generated<boolean>;
   replacedAt: Timestamp | null;
   /**
-   * Set when the owner deletes a Training Data file; hidden from all but moderators until purged.
+   * Set when the owner deletes a Training Data file; NULL means live.
    */
   deletedAt: Timestamp | null;
 };
