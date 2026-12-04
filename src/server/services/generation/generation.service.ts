@@ -1153,8 +1153,10 @@ export async function setWeightsLocked({
     SELECT "modelId", flags FROM updated
   `);
   if (!updated) throw throwNotFoundError(`No model version with id ${id}`);
-  await bustMvCache(id, updated.modelId);
+  // The locked key set first: the flag is committed, and a failing version-cache bust must not leave
+  // the old set in use.
   await bustWeightsLockedStorageKeys();
+  await bustMvCache(id, updated.modelId);
   return { id, weightsLocked: isWeightsLocked(updated.flags) };
 }
 

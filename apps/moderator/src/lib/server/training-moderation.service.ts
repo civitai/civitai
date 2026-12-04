@@ -1,5 +1,6 @@
 import { env } from '$env/dynamic/private';
 import { sql } from '@civitai/db/kysely';
+import { isWeightsLocked } from '@civitai/shared';
 import { dbRead, dbWrite } from './db';
 import {
   getManagerWorkflow,
@@ -558,6 +559,7 @@ export async function getTrainingVersionDetail(
       'm.name as modelName',
       'u.id as userId',
       'u.username',
+      'mv.flags',
       // The version's own link, else its model's (a draft made before versions carried one).
       sql<
         string | null
@@ -569,8 +571,20 @@ export async function getTrainingVersionDetail(
     .executeTakeFirst();
   if (!version) return null;
 
-  const trainingResults = await getTrainingResults(versionId);
-  const { linkedStudioWorkflowId, ...rest } = version;
+  const stored = await getTrainingResults(versionId);
+  const { linkedStudioWorkflowId, flags, ...rest } = version;
+  // A weights-locked version's epoch urls reach no one, moderators included.
+  const trainingResults =
+    stored && isWeightsLocked(flags)
+      ? {
+          ...stored,
+          epochs: stored.epochs?.map((epoch) => {
+            if (!epoch || typeof epoch !== 'object') return epoch;
+            const { modelUrl: _modelUrl, ...kept } = epoch as Record<string, unknown>;
+            return kept;
+          }),
+        }
+      : stored;
 
   return {
     ...rest,

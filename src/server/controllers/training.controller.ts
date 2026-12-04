@@ -81,13 +81,13 @@ export const getModelData = async ({ input, ctx }: { input: GetByIdInput; ctx: C
     if (!model || (!ctx.user?.isModerator && ctx.user?.id !== model.userId))
       throw throwNotFoundError(`No model with id ${input.id}`);
     const { userId: _ownerId, mode: _mode, ...rest } = model;
-    // A weights-locked version's epoch urls reach no one, moderators included. `flags` is read for
-    // that alone and kept out of the response.
+    // `flags` is read only for the weights lock below and kept out of the response.
+    const lockedVersionIds = new Set(
+      rest.modelVersions.filter((v) => isWeightsLocked(v.flags)).map((v) => v.id)
+    );
     const modelData = {
       ...rest,
-      modelVersions: rest.modelVersions.map(({ flags, ...v }) =>
-        isWeightsLocked(flags) ? { ...v, files: withoutEpochUrls(v.files) } : v
-      ),
+      modelVersions: rest.modelVersions.map(({ flags: _flags, ...v }) => v),
     };
 
     // TODO(replica-toast): overlay is a workaround — the data-packet logical subscriber drops
@@ -107,11 +107,20 @@ export const getModelData = async ({ input, ctx }: { input: GetByIdInput; ctx: C
       }
     }
 
-    if (ctx.user?.isModerator) return modelData;
+    // After the overlay, which rewrites the metadata: a weights-locked version's epoch urls reach no
+    // one, moderators included.
+    const lockedData = {
+      ...modelData,
+      modelVersions: modelData.modelVersions.map((v) =>
+        lockedVersionIds.has(v.id) ? { ...v, files: withoutEpochUrls(v.files) } : v
+      ),
+    };
+
+    if (ctx.user?.isModerator) return lockedData;
     const withheld = isModelDeletedOrTakenDown(model);
     return {
-      ...modelData,
-      modelVersions: modelData.modelVersions.map((v) => ({
+      ...lockedData,
+      modelVersions: lockedData.modelVersions.map((v) => ({
         ...v,
         files: withheld
           ? withoutEpochUrls(trainingDataOwnerView(v.files))

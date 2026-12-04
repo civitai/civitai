@@ -255,6 +255,7 @@ import {
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   isModelDeleted,
   isModelTakenDown,
@@ -483,6 +484,7 @@ export const getModelHandler = async ({
       const isDownloadable = version.usageControl === ModelUsageControl.Download || isOwner;
       const canDownload =
         isDownloadable &&
+        !isVersionWeightsLocked(version) &&
         model.mode !== ModelModifier.Archived &&
         entityAccessForVersion?.hasAccess &&
         (!paidAccessGated ||
@@ -561,8 +563,10 @@ export const getModelHandler = async ({
         canGenerate,
         // Raw flags are mod-only — they also carry payout/licensing state that
         // isn't public. `...version` spreads the real value in, so overwrite it
-        // for everyone else.
-        flags: ctx.user?.isModerator ? version.flags : undefined,
+        // for everyone else, who get only the weights-lock bit the page explains.
+        flags: ctx.user?.isModerator
+          ? version.flags
+          : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
         // A weights-locked version's epoch urls reach no one, its owner and moderators included.
         files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files) as Array<

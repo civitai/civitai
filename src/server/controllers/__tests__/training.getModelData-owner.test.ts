@@ -170,10 +170,13 @@ describe('training.getModelData on a weights-locked version', () => {
     ['a moderator', { id: 1, isModerator: true }],
   ])('withholds the epoch urls from %s, and returns no flags', async (_who, user) => {
     const model = JSON.parse(JSON.stringify(MODEL));
-    model.modelVersions[0].files[0].metadata = {
+    const metadata = {
       selectedEpochUrl: EPOCH_URL,
       trainingResults: { version: 2, epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
     };
+    model.modelVersions[0].files[0].metadata = metadata;
+    // The replica-toast overlay re-reads the metadata from the primary, epoch urls included.
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue([{ id: 100, metadata }] as never);
     // The flags come back only when the read selects them, as in prod.
     getModel.mockImplementation((async (args: {
       select?: { modelVersions?: { select?: { flags?: boolean } } };

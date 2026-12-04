@@ -9,7 +9,10 @@ import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constan
  */
 
 import { createFile } from '~/server/services/model-file.service';
-import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
+import {
+  bustWeightsLockedStorageKeys,
+  isWeightsLockedStorageKey,
+} from '~/server/services/weights-lock.service';
 
 const VERSION = 5;
 const OLD = 'https://bucket.example.invalid/modelVersion/5/old.safetensors';
@@ -63,5 +66,25 @@ describe('a file added to a weights-locked version', () => {
     await isWeightsLockedStorageKey(OLD);
 
     expect(dbMock.dbRead.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a lock change during a refresh of the cached set', () => {
+  it('is not undone by the refresh that read the set before it', async () => {
+    // A refresh reads the set before the lock commits, and writes it after.
+    let finishStaleRead!: () => void;
+    dbMock.dbRead.$queryRaw.mockImplementationOnce((() => {
+      const before = stored.map((url) => ({ url }));
+      return new Promise((resolve) => (finishStaleRead = () => resolve(before)));
+    }) as never);
+    const staleRefresh = isWeightsLockedStorageKey(NEW);
+    await vi.waitFor(() => expect(finishStaleRead).toBeDefined());
+
+    stored.push(NEW);
+    await bustWeightsLockedStorageKeys();
+    finishStaleRead();
+    expect(await staleRefresh).toBe(false);
+
+    expect(await isWeightsLockedStorageKey(NEW)).toBe(true);
   });
 });
