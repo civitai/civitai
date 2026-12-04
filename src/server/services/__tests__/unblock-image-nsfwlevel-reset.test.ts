@@ -450,7 +450,7 @@ describe('handleUnblockImages and a row the unblock put under its rule Block', (
 });
 
 describe('handleUnblockImages and a rule-Blocked row sharing a pHash with a restored one', () => {
-  it('keeps the shared hash on the blocklist and takes the restored row off by its own hash', async () => {
+  it('keeps a hash a kept row shares on the blocklist and lifts the unshared restored hash', async () => {
     vi.clearAllMocks();
     capturedClickhouse.length = 0;
     vi.mocked(createNotification).mockResolvedValue(undefined as never);

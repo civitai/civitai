@@ -1051,8 +1051,8 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
         )
       ).rows[0];
     const ruleNotices = () =>
-      createNotification.mock.calls
-        .map(([input]) => (input as { key: string }).key)
+      (createNotification.mock.calls as unknown as [{ key: string }][])
+        .map(([input]) => input.key)
         .filter((key) => key.startsWith('image-block:'));
 
     it('an unblock of a live row out of another review applies the Block and tells the owner', async () => {
@@ -1135,7 +1135,9 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       expect(refundTransaction).not.toHaveBeenCalled();
       expect(sendEmail).not.toHaveBeenCalled();
       expect(
-        createNotification.mock.calls.map(([input]) => (input as { key: string }).key)
+        (createNotification.mock.calls as unknown as [{ key: string }][]).map(
+          ([input]) => input.key
+        )
       ).toEqual([`image-block:${APPEALED}`]);
     });
 
@@ -1257,6 +1259,36 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
       ingestion: 'Scanned',
       metadata: KEPT,
     });
+  });
+
+  // The appeal's second lift must not re-block what the moderator's unblock just restored: under a
+  // Block rule it reproduces the first lift (live, rule keys and the recorded minor review kept).
+  it('an unblock that settles a pending appeal under a Block rule leaves the row live', async () => {
+    await holder.db.query(`DELETE FROM "Appeal" WHERE "entityId" = $1 AND status <> 'Pending'`, [
+      APPEALED,
+    ]);
+    await graceBlocked(APPEALED, 'minor');
+    await holder.db.query(
+      `UPDATE "Image" SET "needsReview" = 'appeal',
+         metadata = jsonb_set(metadata, '{ruleId}', to_jsonb($2::int)) WHERE id = $1`,
+      [APPEALED, BLOCK]
+    );
+    await handleUnblockImages({ csamReview: true, ids: [APPEALED], moderatorId: 2 } as never);
+    const appeal = await holder.db.query<{ status: string }>(
+      `SELECT status FROM "Appeal" WHERE "entityId" = $1`,
+      [APPEALED]
+    );
+    expect(appeal.rows).toEqual([{ status: 'Approved' }]);
+    expect(await row(APPEALED)).toEqual({
+      needsReview: 'minor',
+      ingestion: 'Scanned',
+      metadata: { ruleId: BLOCK, ruleReason: 'held', keep: 1 },
+    });
+    expect(
+      (createNotification.mock.calls as unknown as [{ key: string }][])
+        .map(([input]) => input.key)
+        .filter((key) => key.startsWith('image-block:'))
+    ).toEqual([]);
   });
 
   // The appellant is told the image gets one more review before it shows, and the log says so beside

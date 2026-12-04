@@ -772,6 +772,33 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     expect(await row()).toEqual({ needsReview: review, ingestion: 'Scanned', metadata: KEPT });
   });
 
+  // The approval must not re-block what the moderator's restore just put back: under a Block rule it
+  // keeps the row as the restore left it (live, rule keys and the recorded minor review kept). A
+  // restore out of the appeal queue settles the appeal itself, so this one is out of another review.
+  it('an approval after a restore under a Block rule leaves the row live', async () => {
+    await graceBlocked('minor');
+    await db.query(
+      `UPDATE "Image" SET metadata = jsonb_set(metadata, '{ruleId}', to_jsonb($2::int)) WHERE id = $1`,
+      [IMAGE_ID, BLOCK]
+    );
+    vi.mocked(notifyImageRuleBlocked).mockClear();
+    await acceptImage({ csamReview: true, imageId: IMAGE_ID, userId: 2, restoreRemoved: true });
+    const unblocked = {
+      needsReview: 'minor',
+      ingestion: 'Scanned',
+      metadata: { ...KEPT, ruleId: BLOCK },
+    };
+    expect(await row()).toEqual(unblocked);
+    await approve();
+    expect(await row()).toEqual(unblocked);
+    const appeal = await db.query<{ status: string }>(
+      `SELECT status FROM "Appeal" WHERE "entityId" = $1`,
+      [IMAGE_ID]
+    );
+    expect(appeal.rows).toEqual([{ status: 'Approved' }]);
+    expect(vi.mocked(notifyImageRuleBlocked)).not.toHaveBeenCalled();
+  });
+
   // The appellant is told the image gets one more review before it shows, and the log says so beside
   // the approval. Delete these and an appellant whose image stays hidden reads "restored".
   describe('the appellant of an approval the Hold keeps is told it gets one more review', () => {

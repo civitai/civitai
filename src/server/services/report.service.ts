@@ -5,14 +5,14 @@ import { randomUUID } from 'crypto';
 import { MERGE_PERMISSION_REPORT_REASON } from '@civitai/shared/merge-permission';
 import { NO_REPORT_REWARD_KEY, reportersWithoutReward } from '@civitai/shared/report-reward';
 import {
-  liftedBlockedForSql,
-  liftedIngestionSql,
+  appealLiftedBlockedForSql,
+  appealLiftedIngestionSql,
   liftedMetadataSql,
   appealLiftedNeedsReviewSql,
   reviewKeyAfterSql,
   csamBlockedSql,
-  liftedNsfwLevelSql,
-  liftedNsfwLevelLockedSql,
+  appealLiftedNsfwLevelSql,
+  appealLiftedNsfwLevelLockedSql,
   liftKeptBlockedSql,
   liftAppliedRuleBlockSql,
   liftableByUnblockSql,
@@ -2086,10 +2086,10 @@ export async function settleResolvedAppeals(
             ? await dbWrite.$queryRaw<Written[]>`
                 UPDATE "Image"
                 SET "needsReview" = ${reviewKeyAfterSql('human', appealLiftedNeedsReviewSql)},
-                    "blockedFor" = ${liftedBlockedForSql},
-                    "nsfwLevel" = ${liftedNsfwLevelSql},
-                    "nsfwLevelLocked" = ${liftedNsfwLevelLockedSql},
-                    ingestion = ${liftedIngestionSql},
+                    "blockedFor" = ${appealLiftedBlockedForSql},
+                    "nsfwLevel" = ${appealLiftedNsfwLevelSql},
+                    "nsfwLevelLocked" = ${appealLiftedNsfwLevelLockedSql},
+                    ingestion = ${appealLiftedIngestionSql},
                     "metadata" = ${liftedMetadataSql}
                 WHERE id = ${appeal.entityId}
                   AND ${liftableByUnblockSql}
@@ -2149,7 +2149,8 @@ export async function settleResolvedAppeals(
             // Even while the owner is deleted: an account restore never revisits the blocklist.
             // An approved appeal means the block was wrong — drop the pHash from the
             // blocked-hash set so re-uploads of the same image aren't auto-blocked (parity
-            // with handleUnblockImages). A hash with a live CSAM entry stays blocked.
+            // with handleUnblockImages). A hash with a live CSAM entry stays blocked. A reopened
+            // approval left the row under its rule Block, so its hash stays.
             if (updated.pHash != null)
               await bulkRemoveBlockedImages([updated.pHash], {
                 step: 'appeal-approve',
@@ -2198,7 +2199,7 @@ export async function settleResolvedAppeals(
         name: 'appeal-approval-not-restored',
         appealId: appeal.id,
         imageId: appeal.entityId,
-        ...(appliedRuleBlock ? { ruleBlocked: true, ruleId } : {}),
+        payload: appliedRuleBlock ? { ruleBlocked: true, ruleId } : {},
         ...(failure ? { revertFailed: failure } : {}),
       });
       // Best-effort: the appeal is already reopened.
@@ -2211,8 +2212,7 @@ export async function settleResolvedAppeals(
           logToAxiom({
             type: 'error',
             name: 'appeal-reopened-activity-failed',
-            appealId: appeal.id,
-            imageId: appeal.entityId,
+            payload: { appealId: appeal.id, imageId: appeal.entityId },
             error: e.message,
           })
         );

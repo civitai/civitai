@@ -97,6 +97,10 @@ export type RuleHoldLift = { settlesAppeal?: boolean };
 
 const textList = (values: readonly string[]) => values.map((value) => `'${value}'`).join(', ');
 
+/** The live row's reviews an approved appeal leaves in place under a Block rule: the Hold's own, and
+ *  any that ranks above it. */
+const APPEAL_KEEPS_UNDER_BLOCK_RULE = [RULE_HOLD_REVIEW, ...KEPT_ABOVE_RULE_HOLD];
+
 /**
  * Whether a lift of the "Image" row aliased `image` (an alias, or `"Image"`) leaves it under its
  * rule's Hold: it carries the keys of a rule whose current action is Hold, and the review being
@@ -115,17 +119,17 @@ export function ruleHoldKeptSql(
     AND `;
   const live = `${i}.ingestion::text <> 'Blocked'`;
   // A rule tightened to Block after it held the row: a Blocked row the rule did not block, and an
-  // approved appeal on a row the Hold's own review already keeps, go back under that review.
+  // approved appeal on a live row under the Hold's own review or one above it, stay under review.
   const underBlockRule = settlesAppeal
     ? `((NOT ${live} AND NOT ${blockedByRuleSql(i)})
-      OR (${live} AND ${i}."needsReview" = '${RULE_HOLD_REVIEW}'))`
+      OR (${live} AND ${i}."needsReview" IN (${textList(APPEAL_KEEPS_UNDER_BLOCK_RULE)})))`
     : `(NOT ${live} AND NOT ${blockedByRuleSql(i)})`;
   return `(${ownReview}(${ruleActionSql(i, 'Hold')}
     OR (${ruleActionSql(i, 'Block')} AND ${underBlockRule})))`;
 }
 
 /** The "Image" row `i` carries the keys of a rule whose current action is `action`. Reads the rule's
- *  action only, not `enabled`, as the rule-block check does. */
+ *  action only, not `enabled`. */
 function ruleActionSql(i: string, action: 'Hold' | 'Block'): string {
   return `(jsonb_typeof(${i}."metadata") = 'object'
     AND EXISTS (SELECT 1 FROM "ModerationRule" hold_rule
@@ -147,11 +151,22 @@ function blockedByRuleSql(i: string): string {
  * Whether a lift of the "Image" row aliased `image` applies its rule's Block instead: the row is live,
  * carries the keys of a rule whose current action is Block, and the review being cleared is not the
  * rule's own. A moderator approving the rule's own review decided on the image, so that still lifts.
+ * An approved appeal (`settlesAppeal`) clears no review, so a live row under one that ranks above the
+ * Hold keeps it: an unblock that settles a pending appeal restored that row, and its second lift must
+ * not block it again.
  */
-export function ruleBlockAppliedSql(image: string): string {
+export function ruleBlockAppliedSql(
+  image: string,
+  { settlesAppeal = false }: RuleHoldLift = {}
+): string {
   const i = imageAlias(image);
+  const notKept = settlesAppeal
+    ? `(${i}."needsReview" IS NULL OR ${i}."needsReview" NOT IN (${textList(
+        APPEAL_KEEPS_UNDER_BLOCK_RULE
+      )}))`
+    : `${i}."needsReview" IS DISTINCT FROM '${RULE_HOLD_REVIEW}'`;
   return `(${i}.ingestion::text <> 'Blocked'
-    AND ${i}."needsReview" IS DISTINCT FROM '${RULE_HOLD_REVIEW}'
+    AND ${notKept}
     AND ${ruleActionSql(i, 'Block')})`;
 }
 
@@ -159,7 +174,8 @@ export function ruleBlockAppliedSql(image: string): string {
  *  kept or its Block applied. */
 export function liftedRuleKeysSql(image: string, lift: RuleHoldLift = {}): string {
   return `(CASE WHEN ${ruleHoldKeptSql(image, lift)} OR ${ruleBlockAppliedSql(
-    image
+    image,
+    lift
   )} THEN ARRAY[]::text[]
     ELSE ARRAY['ruleId', 'ruleReason']::text[] END)`;
 }
