@@ -2,6 +2,7 @@ import { Text } from '@mantine/core';
 import { IconGift, IconTree } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
+import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
 
@@ -15,6 +16,7 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
   const pct = Math.round(fraction * 100);
   const target = next?.at ?? null;
   const reward = next?.cosmetic ?? null;
+  const sampleName = useNameplateSampleName();
 
   return (
     <div
@@ -26,7 +28,7 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
       <div className="flex items-center gap-4">
         <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden [&>div]:!w-auto [&_img]:max-h-16 [&_img]:w-auto [&_img]:object-contain">
           {reward ? (
-            <CosmeticSample cosmetic={reward as never} size="md" />
+            <CosmeticSample cosmetic={reward as never} size="md" sampleText={sampleName} />
           ) : (
             <IconGift size={40} aria-hidden />
           )}

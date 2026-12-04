@@ -9,6 +9,7 @@ import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
+import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal, TreeFarmMilestone, TreeFarmMyMilestone } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
 
@@ -153,6 +154,7 @@ function MilestoneRow({
 }) {
   const claimable = signedIn && !!state?.claimable && state.cosmeticId != null;
   const toGo = m.at === null ? null : Math.max(0, m.at - treesShipped);
+  const sampleName = useNameplateSampleName();
   return (
     <div
       className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
@@ -160,7 +162,7 @@ function MilestoneRow({
     >
       <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden [&>div]:!w-auto [&_img]:max-h-16 [&_img]:w-auto [&_img]:object-contain">
         {m.cosmetic ? (
-          <CosmeticSample cosmetic={m.cosmetic as never} size="md" />
+          <CosmeticSample cosmetic={m.cosmetic as never} size="md" sampleText={sampleName} />
         ) : (
           <IconGift size={32} aria-hidden />
         )}
