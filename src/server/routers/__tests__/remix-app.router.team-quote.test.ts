@@ -4,9 +4,9 @@ import type * as RemixAppService from '~/server/services/remix-app.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const h = vi.hoisted(() => ({
-  quoteTeamRemix: vi.fn<(args: { getToken: () => Promise<string> }) => Promise<null>>(
-    async () => null
-  ),
+  quoteTeamRemix: vi.fn<
+    (args: { getToken: () => Promise<string>; caller: { moderatorView: boolean } }) => Promise<null>
+  >(async () => null),
   getToken: vi.fn(async () => 'orch-token'),
   startRemixRun: vi.fn(async () => ({ status: 'running' })),
   advanceRemixRun: vi.fn(async () => ({ status: 'running' })),

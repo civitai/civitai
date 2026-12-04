@@ -219,7 +219,7 @@ describe('orchestrator.mintPromptProvenance', () => {
       apiKeyType: 'User',
       subject: { type: 'apiKey', id: 7 },
       tokenScope: TokenScope.AIServicesRead,
-    };
+    } as const;
     expect(withModeratorRightsFor(systemMod, scoped)?.isModerator).toBe(true);
     await seed({ post: { '"publishedAt"': 'NULL' } });
     expect((await mint(systemMod.id, 1, {}, true)).ok).toBe(true);
@@ -283,7 +283,7 @@ describe("orchestrator.mintRemixProvenance on the owner's unpublished image", ()
         (error: { code?: string }) => ({ ok: false as const, code: error.code })
       );
   };
-  const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } };
+  const key = { apiKeyId: 7, apiKeyType: 'User', subject: { type: 'apiKey', id: 7 } } as const;
 
   it('mints for the owner on a full-access key', async () => {
     await seed({ post: { '"publishedAt"': 'NULL' } });
