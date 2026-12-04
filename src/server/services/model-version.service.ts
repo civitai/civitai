@@ -3844,6 +3844,7 @@ export const mergeVersions = async ({
         const mergedVersionIds = [targetVersionId, ...sourceVersionIds];
         const inMerge = {
           modelVersionId: { in: mergedVersionIds },
+          deletedAt: null,
           modelVersion: { modelId, model: { userId } },
         } satisfies Prisma.ModelFileWhereInput;
         const files = await tx.modelFile.findMany({
