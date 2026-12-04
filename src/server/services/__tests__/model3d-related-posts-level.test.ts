@@ -151,6 +151,7 @@ const page = (
     input: { model3dId: MODEL3D, limit: extra.limit ?? 12, cursor: extra.cursor },
     user: user as never,
     browsingLevel: level,
+    asModerator: !!user?.isModerator,
   });
 const listed = async (...args: Parameters<typeof page>) =>
   (await page(...args)).items.map((p) => ({ id: p.id, cover: p.images[0]?.nsfwLevel ?? null }));

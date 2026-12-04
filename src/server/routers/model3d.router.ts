@@ -229,6 +229,7 @@ export const model3dRouter = router({
         user: ctx.user,
         browsingLevel: relatedPostsBrowsingLevel(ctx, input.browsingLevel),
         asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
 

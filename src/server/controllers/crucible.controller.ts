@@ -96,7 +96,7 @@ export const getInfiniteCruciblesHandler = async ({
     input,
     select: crucibleListSelect,
     excludedUserIds,
-    isModerator: ctx.user?.isModerator ?? false,
+    isModerator: actsAsModerator(ctx),
     viewerId: ctx.user?.id,
     isGreen: !!ctx.features?.isGreen,
     ownRowsExempt: isSessionOrFullUserKey(ctx),
@@ -200,7 +200,7 @@ export const getCrucibleEntriesHandler = async ({
     ...input,
     userId: ctx.user?.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: !!ctx.user?.isModerator,
+    isModerator: actsAsModerator(ctx),
     seesEntrants: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
@@ -218,7 +218,7 @@ export const getRequiredModelsHandler = async ({
     browsingLevel: input.browsingLevel,
     viewer: {
       viewerId: ctx.user?.id,
-      isModerator: !!ctx.user?.isModerator,
+      isModerator: actsAsModerator(ctx),
       isGreen: !!ctx.features?.isGreen,
       blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
     },

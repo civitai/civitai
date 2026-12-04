@@ -1744,6 +1744,7 @@ export const getModel3DRelatedPosts = async ({
   user,
   browsingLevel = publicBrowsingLevelsFlag,
   asOwner = false,
+  asModerator = false,
 }: {
   input: GetModel3DRelatedPostsInput;
   user?: SessionUser | null;
@@ -1751,10 +1752,12 @@ export const getModel3DRelatedPosts = async ({
   browsingLevel?: number;
   /** `isSessionOrFullUserKey(ctx)`: the viewer's own cover is shown under a review hold. */
   asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: every post, and a cover under a minor hold. */
+  asModerator?: boolean;
 }) => {
   try {
     const { model3dId, limit, cursor } = input;
-    const isModerator = !!user?.isModerator;
+    const isModerator = asModerator;
 
     const model3d = await dbRead.model3D.findUnique({
       where: { id: model3dId },

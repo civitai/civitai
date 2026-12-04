@@ -100,3 +100,15 @@ describe("model3d's owner view follows the credential", () => {
     expect(ownerViewOf(unpublish.mock.calls[0])).toBe(asOwner);
   });
 });
+
+describe("model3d.getRelatedPosts's moderator view follows the credential", () => {
+  const mod = { id: 8, isModerator: true, onboarding: 0xffff };
+
+  it.each([
+    ['a session', SESSION, true],
+    ['an app token', APP_TOKEN, false],
+  ] as const)('on %s', async (_, credential, asModerator) => {
+    await caller(mod, true, credential).getRelatedPosts({ model3dId: 1 });
+    expect((related.mock.calls[0][0] as { asModerator: boolean }).asModerator).toBe(asModerator);
+  });
+});
