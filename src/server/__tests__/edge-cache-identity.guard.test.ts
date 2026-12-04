@@ -879,19 +879,6 @@ describe('parsing primitives (instrument validation)', () => {
     });
   });
 
-  it('article.getCivitaiNews is derived as opted-out while generationDataRequiresLogin varies it', () => {
-    // Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
-    // Its answer depends on whether the caller is signed in only while the flag is on, and the
-    // middleware skips the shared cache exactly then. Renaming or removing it fails here.
-    const derived = deriveEdgeCachedProcedures().all.find(
-      (d) => d.path === 'article.getCivitaiNews'
-    );
-    expect({ found: !!derived, optOut: derived?.optOut }).toEqual({
-      found: true,
-      optOut: 'skipEdgeCacheWhileGenerationDataGated (skip gated on ctx identity)',
-    });
-  });
-
   it('the real user router is derived as opted-out, not as risky', () => {
     // Binds the opt-out to the live tree: if getCreator's skipEdgeCacheForModerators is removed or
     // renamed, this fails here rather than silently re-listing the procedure.

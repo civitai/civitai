@@ -303,13 +303,13 @@ describe('article reads with generationDataRequiresLogin', () => {
   });
 
   it.each([
-    ['ON, signed out', undefined, true, null, true],
-    ['ON, signed in', member, true, META, true],
-    ['OFF, signed out', undefined, false, META, false],
-    ['OFF, signed in', member, false, META, false],
+    ['ON, signed out', undefined, true],
+    ['ON, signed in', member, true],
+    ['OFF, signed out', undefined, false],
+    ['OFF, signed in', member, false],
   ] as const)(
-    'getCivitaiNews, %s (kept out of the shared cache while the flag is on)',
-    async (_l, user, flagOn, meta, skip) => {
+    'getCivitaiNews, %s: no cover meta for anyone, and the answer stays shareable',
+    async (_l, user, flagOn) => {
       const cache = {
         browserTTL: 60,
         edgeTTL: 60,
@@ -318,8 +318,9 @@ describe('article reads with generationDataRequiresLogin', () => {
         skip: false,
       };
       const news = await gatedCaller(user, flagOn, cache).getCivitaiNews();
-      expect(news.articles[0].coverImage?.meta).toEqual(meta);
-      expect(cache.skip).toBe(skip);
+      expect(news.articles[0].coverImage?.meta).toBeNull();
+      expect(news.articles[0].coverImage?.url).toBe('cover');
+      expect(cache.skip).toBe(false);
     }
   );
 });

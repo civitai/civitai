@@ -298,8 +298,6 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
         imageForViewer(
           {
             ...image,
-            // `generationDataRequiresLogin`: no prompt or settings for a signed-out viewer; the
-            // carousel shows no prompt popover for an image without meta.
             meta: (metaWithheld ? null : image?.meta ?? {}) as ImageMetaProps,
             metadata: image?.metadata as MixedObject,
           },

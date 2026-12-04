@@ -44,8 +44,6 @@ export function ImageResources({ imageId }: { imageId: number }) {
     defaultValue: false,
   });
 
-  // `generationDataRequiresLogin`: the resources used are generation data, which a signed-out
-  // viewer is shown a sign-in prompt for instead of a request the server would refuse.
   const signInRequired = useGenerationDataSignInRequired();
   const { data, isLoading } = trpc.image.getResources.useQuery(
     { id: imageId },

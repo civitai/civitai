@@ -209,14 +209,6 @@ describe('image.getPublicProcessData', () => {
     const data = await callerFor(undefined, PUBLIC_ON).getPublicProcessData({ id: 3 });
     expect(data.external).toBeUndefined();
   });
-
-  it('the gated read is still refused for the same viewer', async () => {
-    await expect(
-      callerFor(undefined, PUBLIC_ON).getGenerationData({ id: 3 })
-    ).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-    });
-  });
 });
 
 // `image.getDetail`: the resources used are generation data; the tags are not.

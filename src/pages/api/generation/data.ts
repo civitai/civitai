@@ -46,9 +46,8 @@ export default PublicEndpoint(
       if (!queryInput.success) return res.status(400).json({ message: queryInput.error.message });
 
       const features = getFeatureFlagsLazy({ user: session?.user, req });
-      // `generationDataRequiresLogin`: an image's or video's generation data is refused to a
-      // signed-out caller before anything is read. The 401 is `no-store` (`handleEndpointError`),
-      // so it never reaches the shared cache that a signed-out 200 from this route can.
+      // The 401 is `no-store` (`handleEndpointError`), so it never reaches the shared cache that a
+      // signed-out 200 from this route can.
       if (isMediaGenerationDataType(queryInput.data.type))
         assertGenerationDataAccess({ user: session?.user, features });
       const queryResult = await getGenerationData({

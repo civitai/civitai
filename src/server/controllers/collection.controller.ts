@@ -200,7 +200,6 @@ export const getAllCollectionsInfiniteHandler = async ({
             ? imageForViewer(
                 {
                   ...omit(item.image, 'tosViolation'),
-                  // `generationDataRequiresLogin`: no prompt or settings for a signed-out viewer.
                   meta: metaWithheld ? null : (item.image.meta as ImageMetaProps | null),
                   tags: item.image.tags.map((t) => t.tag),
                 },

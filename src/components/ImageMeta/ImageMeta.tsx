@@ -101,7 +101,6 @@ export function ImageMeta({
   }, [meta]);
 
   // TODO.optimize - can we get this data higher up?
-  // `generationDataRequiresLogin`: no resources request for a signed-out viewer, who is refused it.
   const signInRequired = useGenerationDataSignInRequired();
   const { data = [] } = trpc.image.getResources.useQuery(
     { id: imageId as number },

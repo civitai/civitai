@@ -1,8 +1,4 @@
-/**
- * `generationDataRequiresLogin` for code outside React (the generator store). Its own module, with no
- * imports, so FeatureFlagsProvider can set it from the viewer's flags without pulling the store's
- * graph into everything that renders the provider. Off until the provider sets it.
- */
+// No imports: keeps FeatureFlagsProvider from pulling the generator store's graph into every page.
 let enabled = false;
 
 export function setGenerationDataRequiresLogin(value: boolean) {

@@ -170,8 +170,7 @@ export const imageRouter = router({
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
       });
-      // `generationDataRequiresLogin`: the resources used are generation data; tags are not. One
-      // return type either way, with `resources` absent when withheld.
+      // One return type either way, with `resources` absent when withheld.
       const { resources, ...rest } = detail;
       const answer: typeof rest & { resources?: typeof resources } = generationDataSignInRequired({
         signedIn: !!ctx.user,
@@ -281,7 +280,6 @@ export const imageRouter = router({
     //   })
     // )
     .query(({ input, ctx }) => {
-      // `generationDataRequiresLogin`: a signed-out viewer is refused before anything is read.
       assertGenerationDataAccess(ctx);
       return getImageGenerationData({ id: input.id, viewer: ctx });
     }),

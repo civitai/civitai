@@ -851,8 +851,7 @@ export async function getPublicComicForReader({
       earlyAccessConfig: eaConfig,
       earlyAccessEndsAt: ch.earlyAccessEndsAt,
       panelCount: ch.panels.length,
-      // Strip panels server-side for locked EA chapters (security). `generationDataRequiresLogin`:
-      // no panel prompt for a signed-out viewer.
+      // Strip panels server-side for locked EA chapters (security).
       panels: isLocked
         ? []
         : promptWithheld

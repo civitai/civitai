@@ -256,8 +256,6 @@ export function MetadataExtractionPanel() {
   }, [file, isLocalVideo]);
 
   // --- Server-side path: fetch generation data by media ID (on-site drops) ---
-  // With `generationDataRequiresLogin` on, a signed-out viewer is shown a sign-in prompt instead of
-  // a request the server would refuse.
   const mediaSignInRequired = !!droppedMedia && generationDataSignIn;
   const { data: serverData, isFetching: isFetchingServerData } =
     trpc.generation.getGenerationData.useQuery(

@@ -65,10 +65,7 @@ import { throwAuthorizationError, throwNotFoundError } from '~/server/utils/erro
 import { articleRegionGate, articleRegionReaderOf } from '~/server/utils/article-region';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
-import {
-  generationDataGateActive,
-  generationDataSignInRequired,
-} from '~/shared/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { getCaller } from '~/server/routers/remix-app.router';
 import {
   keepArticleReframe,
@@ -102,17 +99,6 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
   });
 });
 
-/**
- * `generationDataRequiresLogin`: while the flag is on, an edge-cached read whose answer depends on
- * whether the caller is signed in skips the shared cache. Changed in place, as
- * `keepAnswerOutOfEdgeCache` does: the response headers are built from the request's own cache
- * settings, so a copy would leave a signed-out answer edge-cached.
- */
-const skipEdgeCacheWhileGenerationDataGated = middleware(({ ctx, next }) => {
-  if (!ctx.cache || !generationDataGateActive(ctx.features)) return next();
-  return next({ ctx: { ...ctx, cache: Object.assign(ctx.cache, { skip: true }) } });
-});
-
 export const articleRouter = router({
   getInfinite: publicProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
@@ -143,14 +129,11 @@ export const articleRouter = router({
     }),
   getCivitaiNews: publicProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
-    // Before `edgeCacheIt`, which reads `skip` first: while the flag is on, the answer depends on
-    // whether the caller is signed in, so it is kept out of the shared cache.
-    .use(skipEdgeCacheWhileGenerationDataGated)
     .use(edgeCacheIt({ ttl: CacheTTL.sm }))
-    .query(async ({ ctx }) => {
+    // No cover `meta` (prompt, settings) for anyone: the newsroom renders only the cover image,
+    // and this answer is edge-cached for every caller (civitai/civitai#11617).
+    .query(async () => {
       const news = await getCivitaiNews();
-      if (!generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features }))
-        return news;
       return {
         ...news,
         articles: news.articles.map((article) =>
@@ -200,8 +183,6 @@ export const articleRouter = router({
       const gate = articleRegionGate(article, articleRegionReaderOf(ctx));
       if (gate.withheld) throw throwNotFoundError(`No article with id ${input.id}`);
       if (gate.regionDependent) keepAnswerOutOfEdgeCache(ctx);
-      // `generationDataRequiresLogin`: no cover or banner prompt or settings for a signed-out
-      // viewer.
       const withheld = generationDataSignInRequired({
         signedIn: !!ctx.user,
         features: ctx.features,
