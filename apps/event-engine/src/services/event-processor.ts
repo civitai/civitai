@@ -440,7 +440,7 @@ export class EventProcessor {
         if (this.excludedUsers.has(enriched.userId)) {
           excludedUsersMetrics.skipped.inc({ operation: 'signal' });
         } else {
-          void metricSignals.sendDelta(enriched as CacheUpdate);
+          metricSignals.sendDeltaDetached(enriched as CacheUpdate);
         }
       },
       outboxRemove: async (id: number) => {

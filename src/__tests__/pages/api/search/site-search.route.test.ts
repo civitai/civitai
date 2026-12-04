@@ -282,6 +282,92 @@ describe('POST /api/search/multi-search', () => {
   );
 });
 
+describe('search keys mid-rotation (SEARCH_TOKEN_API_KEY_NEXT)', () => {
+  const query = { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: '' }] };
+  const sentKeys = () =>
+    fetchMock.mock.calls.map(([, init]) => init.headers.Authorization.replace('Bearer ', ''));
+
+  /** The backend accepts only the `known` keys and answers any other with `refusal`. */
+  const backendKnows = (known: string[], refusal = { status: 403, code: 'invalid_api_key' }) =>
+    fetchMock.mockImplementation(async (_url: string, init: { headers: Record<string, string> }) =>
+      known.includes(init.headers.Authorization.replace('Bearer ', ''))
+        ? new Response(JSON.stringify({ results: [{ indexUid: MODELS_SEARCH_INDEX, hits: [] }] }))
+        : new Response(JSON.stringify({ code: refusal.code }), { status: refusal.status })
+    );
+
+  it.each([401, 403])(
+    'a key the backend no longer knows (%i) is resent once with the other key, which then holds',
+    async (refusedStatus) => {
+      const [current, next] = [`route-old-${refusedStatus}`, `route-new-${refusedStatus}`];
+      setEnv({ SEARCH_TOKEN_API_KEY: current, SEARCH_TOKEN_API_KEY_NEXT: next });
+      backendKnows([next], { status: refusedStatus, code: 'invalid_api_key' });
+
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect(sentKeys()).toEqual([current, next, next]);
+
+      // A rollback to the old master: the pair goes back the same way.
+      backendKnows([current], { status: refusedStatus, code: 'invalid_api_key' });
+      fetchMock.mockClear();
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect((await post(['multi-search'], query)).status).toBe(200);
+      expect(sentKeys()).toEqual([next, current, current]);
+    }
+  );
+
+  it.each([
+    [500, 'internal', 503],
+    [404, 'index_not_found', 404],
+    [403, 'invalid_search_filter', 502],
+    [401, 'missing_authorization_header', 502],
+  ])('a %i %s is not resent', async (upstreamStatus, code, answered) => {
+    setEnv({
+      SEARCH_TOKEN_API_KEY: `route-old-${code}`,
+      SEARCH_TOKEN_API_KEY_NEXT: `route-new-${code}`,
+    });
+    backendKnows([], { status: upstreamStatus, code });
+    expect((await post(['multi-search'], query)).status).toBe(answered);
+    expect(sentKeys()).toEqual([`route-old-${code}`]);
+  });
+
+  it('without a next key, a refused key is not resent', async () => {
+    setEnv({ SEARCH_TOKEN_API_KEY: 'route-only', SEARCH_TOKEN_API_KEY_NEXT: undefined });
+    backendKnows([]);
+    expect((await post(['multi-search'], query)).status).toBe(502);
+    expect(sentKeys()).toEqual(['route-only']);
+  });
+
+  it('a resend answered with a 5xx does not switch the pair', async () => {
+    setEnv({ SEARCH_TOKEN_API_KEY: 'route-old-5xx', SEARCH_TOKEN_API_KEY_NEXT: 'route-new-5xx' });
+    fetchMock.mockImplementation(async (_url: string, init: { headers: Record<string, string> }) =>
+      init.headers.Authorization === 'Bearer route-new-5xx'
+        ? new Response(JSON.stringify({ code: 'internal' }), { status: 500 })
+        : new Response(JSON.stringify({ code: 'invalid_api_key' }), { status: 403 })
+    );
+    expect((await post(['multi-search'], query)).status).toBe(503);
+    expect((await post(['multi-search'], query)).status).toBe(503);
+    expect(sentKeys()).toEqual([
+      'route-old-5xx',
+      'route-new-5xx',
+      'route-old-5xx',
+      'route-new-5xx',
+    ]);
+  });
+
+  it('a backend that refuses both keys leaves the pair on the current key', async () => {
+    setEnv({ SEARCH_TOKEN_API_KEY: 'route-old-both', SEARCH_TOKEN_API_KEY_NEXT: 'route-new-both' });
+    backendKnows([]);
+    expect((await post(['multi-search'], query)).status).toBe(502);
+    expect((await post(['multi-search'], query)).status).toBe(502);
+    expect(sentKeys()).toEqual([
+      'route-old-both',
+      'route-new-both',
+      'route-old-both',
+      'route-new-both',
+    ]);
+  });
+});
+
 describe('search backend unavailable', () => {
   const query = { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] };
 
@@ -427,9 +513,7 @@ describe('SEARCH_INTERNAL_HOST fallback to the public host', () => {
   });
 
   it('a connection error on the internal host is retried once on the public host', async () => {
-    fetchMock
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce(ok());
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValueOnce(ok());
     const { status } = await post(['multi-search'], multi);
     expect(status).toBe(200);
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
@@ -481,18 +565,16 @@ describe('SEARCH_INTERNAL_HOST fallback to the public host', () => {
   });
 
   it('the public retry keeps the full bound: a 1.5 s answer from it is served', async () => {
-    fetchMock
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockImplementationOnce(
-        (_url: string, init: RequestInit) =>
-          new Promise((resolve, reject) => {
-            const t = setTimeout(() => resolve(ok()), 1_500);
-            init.signal?.addEventListener('abort', () => {
-              clearTimeout(t);
-              reject(init.signal?.reason);
-            });
-          })
-      );
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')).mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve(ok()), 1_500);
+          init.signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            reject(init.signal?.reason);
+          });
+        })
+    );
     const { status } = await post(['multi-search'], multi);
     expect(status).toBe(200);
     expect(await calls()).toEqual({ 'internal/error': 1, 'public/ok': 1 });
@@ -728,6 +810,43 @@ describe('collection covers for a signed-in viewer where the site caps nothing',
     expect(
       await search({ id: 7, isModerator: true, showNsfw: true, browsingLevel: NsfwLevel.PG })
     ).toEqual(cover);
+  });
+});
+
+describe('a request with no Host', () => {
+  const modelName = async (headers: Record<string, string | undefined>) => {
+    mockGetServerAuthSession.mockResolvedValue({
+      user: {
+        id: 42,
+        isModerator: false,
+        showNsfw: true,
+        browsingLevel: NsfwLevel.PG | NsfwLevel.R,
+      },
+    });
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              { indexUid: MODELS_SEARCH_INDEX, hits: [{ id: 9, name: 'Red', sfwName: 'Com' }] },
+            ],
+          })
+        )
+    );
+    const { body } = await post(
+      ['multi-search'],
+      { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] },
+      headers as Record<string, string>
+    );
+    return body.results[0].hits[0].name;
+  };
+
+  it("gets the PG face, not the signed-in viewer's saved R level", async () => {
+    expect(await modelName({ host: undefined })).toBe('Com');
+  });
+
+  it('control: the same viewer on a host keeps the saved level', async () => {
+    expect(await modelName({})).toBe('Red');
   });
 });
 

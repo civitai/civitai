@@ -145,10 +145,10 @@ export function createSiteSearchHandler(
         browsingLevelCap,
         signedIn: !!user,
         isModerator,
-        viewerBrowsingLevel: getRequestBrowsingLevel({ features, user }),
+        viewerBrowsingLevel: getRequestBrowsingLevel({ features, user, req }),
       }),
       showSfwFace: !Flags.intersects(
-        getRequestBrowsingLevel({ features, user }),
+        getRequestBrowsingLevel({ features, user, req }),
         nsfwBrowsingLevelsFlag
       ),
     };

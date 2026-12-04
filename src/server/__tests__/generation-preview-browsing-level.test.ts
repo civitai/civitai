@@ -51,21 +51,24 @@ describe('getRequestBrowsingLevel', () => {
       getRequestBrowsingLevel({
         features: { canViewNsfw } as Parameters<typeof getRequestBrowsingLevel>[0]['features'],
         user: user ?? undefined,
+        req: { headers: { host: 'example.test' } },
       } as Parameters<typeof getRequestBrowsingLevel>[0])
     ).toBe(expected);
   });
 
   it('an unresolved flag (sparse undefined) is treated as the SFW domain', () => {
     expect(
-      getRequestBrowsingLevel({ features: {}, user: nsfwUser } as unknown as Parameters<
-        typeof getRequestBrowsingLevel
-      >[0])
+      getRequestBrowsingLevel({
+        features: {},
+        user: nsfwUser,
+        req: { headers: { host: 'example.test' } },
+      } as unknown as Parameters<typeof getRequestBrowsingLevel>[0])
     ).toBe(SFW);
   });
 });
 
 function makeReq(query: Record<string, string>) {
-  return { method: 'GET', headers: {}, query } as unknown as NextApiRequest;
+  return { method: 'GET', headers: { host: 'example.test' }, query } as unknown as NextApiRequest;
 }
 function makeRes() {
   const res = {

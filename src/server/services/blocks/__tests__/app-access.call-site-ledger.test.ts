@@ -105,6 +105,19 @@ const GATE_LEDGER: Record<string, string> = {
     "repo's owner never had is NOT bound, so a squatter's block owner cannot reach it. " +
     'creationGate uses the same assertAppEditAccess before a repo may be created for a ' +
     'slug that has a block. Pinned in app-source-repo.service.test.ts.',
+  'src/server/services/blocks/app-work-target.service.ts':
+    'resolveWorkTarget is THE gate on "Work on this app" (getWorkTarget, and the work seed ' +
+    'and drift read that go through it): owner | ACCEPTED collaborator via resolveListingAccess, ' +
+    'the people who can already submit a version (mayShipAppVersion). NO mod bypass. Anyone ' +
+    'else, an off-site listing and a missing one all answer the same null, so a pending ' +
+    "version's existence never reaches them; a first version in review (no block yet) opens " +
+    'for its submitter only. Pinned in app-work-target.service.pglite.test.ts.',
+  'src/server/services/blocks/app-source-publish.service.ts':
+    "resolveTarget gates publishing an app's source view on the app block's OWNER " +
+    '(`app.userId`, not banned) ONLY: no collaborator, by the operator decision that only ' +
+    'the owner makes code public; unpublish and the takedown lift also admit a moderator ' +
+    '(actsAsModerator), so a takedown never needs the owner. Read on the primary (dbWrite). ' +
+    'Pinned in app-source-publish.service.test.ts.',
   'src/server/services/blocks/app-platform-update.service.ts':
     'appForOwner gates the OWNER half of staff platform updates (listPending, verifyCommit, ' +
     'resolve) on assertAppEditAccess: owner | ACCEPTED collaborator, the same cell as the ' +
@@ -232,6 +245,13 @@ const GATE_LEDGER: Record<string, string> = {
     'deliberately rather than re-decided. The OWNER-BANNED refusal applies to owner and ' +
     'editor only; moderators keep access to a banned publisher app by design, because ' +
     'reviewing what a banned publisher shipped is the job.',
+  'src/server/services/blocks/page-run-visibility.service.ts':
+    'THE LISTING-LEVEL RUN GATE (pageAppRunVisibleTo), shared by the /apps/run SSR and the ' +
+    'page-token mint. It asks resolveAppAccess only after the viewer floor has refused a ' +
+    'restricted level, so the app OWNER and an ACCEPTED collaborator can run their own ' +
+    'private, moderators-only or testers-only app, the same audience blocks.getAppDetail ' +
+    'admits. It grants RUN of an already-APPROVED block only (both callers resolve ' +
+    'approved-only first), so it widens nothing the private-run predicate decides.',
   'src/server/services/blocks/offsite-moderation.service.ts':
     'loadOwnedListingInTx (unpublish/republish own listing) and ' +
     'listMyListingModerationEvents are NOT widened: unpublishing a live listing and ' +

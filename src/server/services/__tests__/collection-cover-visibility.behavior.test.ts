@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
 import { Prisma } from '@prisma/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -227,8 +228,8 @@ beforeAll(async () => {
   `;
   holder.db = new PGlite();
   holder.replica = new PGlite();
-  await holder.db.exec(schema + rows);
-  await holder.replica.exec(schema);
+  await holder.db.exec(schema + WITHHELD_RULE_TABLES_SQL + rows);
+  await holder.replica.exec(schema + WITHHELD_RULE_TABLES_SQL);
 });
 
 const servable = async (imageId: number, viewer?: { id?: number; isModerator?: boolean }) =>

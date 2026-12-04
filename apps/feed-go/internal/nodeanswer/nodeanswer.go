@@ -156,6 +156,18 @@ const (
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"
+	// InfiniteInputNull: image.getInfinite's BAD_REQUEST to an input holding a JSON null its schema
+	// refuses (every key but the coerced booleans; a level key only where nothing is capped), this
+	// service's message. FEED_GO_INFINITE_NULL_PARITY.
+	InfiniteInputNull Kind = "infinite-input-null"
+	// InfiniteKeyScope: image.getInfinite's 403 FORBIDDEN to an API key that holds neither TokenScope.Full
+	// nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_INFINITE_SERVE_CREDENTIAL.
+	InfiniteKeyScope Kind = "infinite-key-scope"
+	// GetAllKeyScope: model.getAll's 403 FORBIDDEN to an API key that holds neither TokenScope.Full nor
+	// ModelsRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_GETALL_SERVE_CREDENTIAL.
+	GetAllKeyScope Kind = "getall-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).

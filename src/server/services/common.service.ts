@@ -334,6 +334,22 @@ export const entityOwnership = async ({
   }));
 };
 
+export type AvailabilityVersionChange = {
+  id: number;
+  modelId: number;
+  name: string;
+  from: Availability;
+  to: Availability;
+};
+
+type VersionAvailabilityRow = Omit<AvailabilityVersionChange, 'from' | 'to'> & {
+  availability: Availability;
+};
+
+/**
+ * On a Model, the Model trigger carries a real change of availability on to its versions; returns
+ * the versions it moved.
+ */
 export const entityAvailabilityUpdate = async ({
   entityType,
   entityIds,
@@ -342,31 +358,48 @@ export const entityAvailabilityUpdate = async ({
   entityType: SupportedAvailabilityResources;
   entityIds: number[];
   availability: Availability;
-}) => {
-  if (entityIds.length === 0) {
-    return;
-  }
+}): Promise<AvailabilityVersionChange[]> => {
+  if (entityIds.length === 0) return [];
 
   const update = `
     UPDATE "${entityType}" t
     SET "availability" = '${availability}'::"Availability",
       "updatedAt" = NOW()
     WHERE t.id IN (${entityIds.join(', ')})`;
-  if (entityType !== 'Model' || availability === Availability.Private) {
+  if (entityType !== 'Model') {
     await dbWrite.$executeRawUnsafe(update);
-    return;
+    return [];
   }
 
   const { applyHeldVerdictLeavingPrivate, finishHeldVerdictApply } = await import(
     '~/server/services/text-scan/actions/model-nsfw'
   );
-  const applied = await dbWrite.$transaction(async (tx) => {
+  const { changed, applied } = await dbWrite.$transaction(async (tx) => {
+    // Locked so no other write moves a version between the two reads: the Model rows first, the
+    // trigger's order. Writers that lock a version first (deleting one) can still deadlock with it.
+    // NO KEY, as the other writers lock, so inserts referencing these rows are not blocked.
+    await tx.$queryRaw`
+      SELECT id FROM "Model" WHERE id IN (${Prisma.join(entityIds)}) ORDER BY id FOR NO KEY UPDATE`;
+    const versionsNow = () => tx.$queryRaw<VersionAvailabilityRow[]>`
+      SELECT id, "modelId", name, availability FROM "ModelVersion"
+      WHERE "modelId" IN (${Prisma.join(entityIds)})
+      ORDER BY id
+      FOR NO KEY UPDATE`;
+    const before = new Map((await versionsNow()).map((v) => [v.id, v.availability]));
     await tx.$executeRawUnsafe(update);
-    const ids: number[] = [];
-    for (const id of entityIds) if (await applyHeldVerdictLeavingPrivate(tx, id)) ids.push(id);
-    return ids;
+    const changed = (await versionsNow()).flatMap(({ availability: to, ...version }) => {
+      const from = before.get(version.id);
+      return from && from !== to ? [{ ...version, from, to }] : [];
+    });
+
+    const applied: number[] = [];
+    if (availability !== Availability.Private)
+      for (const id of entityIds)
+        if (await applyHeldVerdictLeavingPrivate(tx, id)) applied.push(id);
+    return { changed, applied };
   });
   for (const id of applied) await finishHeldVerdictApply(id);
+  return changed;
 };
 
 export type EntityAccessWithKey = {

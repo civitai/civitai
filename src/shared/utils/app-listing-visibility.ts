@@ -319,11 +319,12 @@ export function visibilitiesVisibleToForStatus(
  *    unreviewed `draft`/`pending` listing as far as `moderators` — the review-sandbox
  *    audience — and no further.
  *
- * ⚠️ RESTRICTING AN APPROVED LISTING IS DISCOVERY-ONLY, and the UI copy has to say so. The
- * run route gates on the backing BLOCK's status and never consults this column, so a
- * restricted approved listing is hidden from the store while anyone holding the slug can
- * still open the app. That is a real and useful behaviour — unlisting — but it is not
- * access control, and `private` here does not mean "nobody can open it".
+ * ⚠️ THE RUN PATH APPLIES THE LEVEL TOO, BUT NOT THROUGH THIS FUNCTION. The `/apps/run`
+ * page and the page-token mint refuse a viewer whose cohort the level excludes
+ * (`pageAppRunVisibleTo`, built on {@link viewerSeesListingVisibility}), admitting
+ * moderators and the app's owner and collaborators at every level. They gate on the backing
+ * BLOCK's status rather than the listing's, so they do not take this function's status rules.
+ * An OFF-SITE listing's destination is an external URL, which no level can close.
  *
  * 🔴 AND IT IS STILL AN `AND` WITH THE SURFACE GATE. This predicate never sees the surface
  * scope; the caller applies both. See {@link viewerSeesListingVisibility}.
@@ -365,9 +366,8 @@ export type RestrictedListingAudience = Exclude<AppListingVisibility, 'public'>;
  *     store's own read gate uses, so there is no second rule here to drift from it. A tester
  *     looking at a `testers` listing learns nothing they could not infer from seeing it.
  *
- * `private` admits no cohort, so it reaches only the owner and moderators: a `private`
- * listing stays openable by URL (it is a discoverability setting, not access control), and
- * an anonymous holder of that URL must not be told how it is restricted.
+ * `private` admits no cohort, so it reaches only the owner and moderators: an anonymous
+ * holder of the listing's URL must not be told how it is restricted.
  *
  * 🔴 THE COHORT ARM RE-CHECKS THE LEVEL EVEN WHEN THE CALLER HAS ALREADY ADMITTED THE ROW.
  * The store grid's id page is cached and the level is read live, so a page cached before an

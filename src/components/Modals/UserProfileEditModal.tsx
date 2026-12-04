@@ -42,7 +42,11 @@ import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
-import { pageThemeOrNull, profileReactionsOpacityMin } from '~/server/schema/user-profile.schema';
+import {
+  pageThemeColors,
+  pageThemeOrNull,
+  profileReactionsOpacityMin,
+} from '~/server/schema/user-profile.schema';
 import type { ProfilePageTheme } from '~/server/schema/user-profile.schema';
 import type {
   ProfileSectionSchema,
@@ -172,13 +176,23 @@ const chipProps: Partial<ChipProps> = {
 type FormDataSchema = z.infer<typeof schema>;
 
 const comFields = ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage', 'sfwPageTheme'];
-export default function UserProfileEditModal() {
+// `customizerPanels` is typed against this, so a renamed or unknown tab value fails typecheck.
+type CustomizerTab = 'profile' | 'links' | 'page' | 'sidebar' | 'sections' | 'showcase';
+
+export type UserProfileEditModalProps = {
+  /** Customizer tab to open on (profile redesign only). */
+  initialTab?: CustomizerTab;
+};
+
+export default function UserProfileEditModal({
+  initialTab = 'profile',
+}: UserProfileEditModalProps = {}) {
   const dialog = useDialogContext();
 
   const utils = trpc.useUtils();
   const currentUser = useCurrentUser();
   const featureFlags = useFeatureFlags();
-  const [customizerTab, setCustomizerTab] = useState('profile');
+  const [customizerTab, setCustomizerTab] = useState<string>(initialTab);
   const [pageSite, setPageSite] = useState<'all' | 'com'>('all');
 
   const { data: leaderboards = [], isLoading: loadingLeaderboards } =
@@ -1057,7 +1071,7 @@ export default function UserProfileEditModal() {
     </>
   );
 
-  const customizerPanels: ProfileCustomizerPanel[] = [
+  const customizerPanels: (ProfileCustomizerPanel & { value: CustomizerTab })[] = [
     {
       value: 'profile',
       label: 'Profile',
@@ -1109,7 +1123,7 @@ export default function UserProfileEditModal() {
     ...(redesign
       ? [
           {
-            value: 'sidebar',
+            value: 'sidebar' as const,
             label: 'Sidebar',
             fields: ['sidebarBackground'],
             content: sidebarGroup,
@@ -1119,7 +1133,7 @@ export default function UserProfileEditModal() {
     ...(!!user?.profile
       ? [
           {
-            value: 'sections',
+            value: 'sections' as const,
             label: 'Page sections',
             fields: ['profileSectionsSettings'],
             content: sectionsGroup,
@@ -1129,7 +1143,7 @@ export default function UserProfileEditModal() {
     ...(!!displayShowcase
       ? [
           {
-            value: 'showcase',
+            value: 'showcase' as const,
             label: 'Showcase items',
             fields: ['showcaseItems'],
             content: showcaseGroup,
@@ -1305,7 +1319,6 @@ function PageCustomizationFields() {
   );
 }
 
-/** The reaction boxes under the images in the profile's feeds, see-through over the page background. */
 function ReactionsOpacityField() {
   const form = useFormContext<FormDataSchema>();
   const pageTheme = form.watch('pageTheme');
@@ -1394,7 +1407,9 @@ function SfwColorFields() {
       <Switch
         label="Different colours on civitai.com"
         checked={sfwPageTheme != null}
-        onChange={(e) => set(e.currentTarget.checked ? form.getValues('pageTheme') ?? {} : null)}
+        onChange={(e) =>
+          set(e.currentTarget.checked ? pageThemeColors(form.getValues('pageTheme') ?? {}) : null)
+        }
       />
       {sfwPageTheme != null && (
         <>

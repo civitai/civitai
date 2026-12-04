@@ -96,6 +96,11 @@ func TestDecodeEnvelopeMatchesTheAppsBoundary(t *testing.T) {
 		{"meta a number", `{"json":{"limit":2},"meta":5}`, nil},
 		{"annotation an empty array", `{"json":{"limit":2},"meta":{"values":{"limit":[]}}}`, nil},
 		{"annotation with children", `{"json":{"limit":2},"meta":{"values":{"limit":["undefined",{"x":["Date"]}]}}}`, nil},
+		// A nested undefined over a value that is not null: the app reads undefined there ([1, undefined],
+		// a 400 for a required entry), this service would read the value.
+		{"a nested undefined over a number", `{"json":{"tags":[1,2]},"meta":{"values":{"tags.1":["undefined"]}}}`, nil},
+		{"a nested undefined over an object member", `{"json":{"a":{"b":5}},"meta":{"values":{"a.b":["undefined"]}}}`, nil},
+		{"a nested undefined over a list", `{"json":{"a":{"b":[]}},"meta":{"values":{"a.b":["undefined"]}}}`, nil},
 
 		// Accepted.
 		{"json with meta", `{"json":{"limit":2,"cursor":null},"meta":{"values":{"cursor":["undefined"]},"v":1}}`, map[string]any{"limit": two}},
@@ -110,6 +115,13 @@ func TestDecodeEnvelopeMatchesTheAppsBoundary(t *testing.T) {
 		{"Meta in another case is not read", `{"json":{"limit":2},"Meta":{"values":{"limit":["undefined"]}}}`, map[string]any{"limit": two}},
 		{"Values in another case is not read", `{"json":{"limit":2},"meta":{"Values":{"limit":["undefined"]}}}`, map[string]any{"limit": two}},
 		{"an undefined annotation removes its key", `{"json":{"limit":2},"meta":{"values":{"limit":["undefined"]}}}`, map[string]any{}},
+		// A nested undefined over the null superjson writes for it: read as before (the null kept).
+		{"a nested undefined over its null", `{"json":{"tags":[1,null]},"meta":{"values":{"tags.1":["undefined"]}}}`, map[string]any{"tags": []any{json.Number("1"), nil}}},
+		{"a nested undefined over a null member", `{"json":{"a":{"b":null}},"meta":{"values":{"a.b":["undefined"]}}}`, map[string]any{"a": map[string]any{"b": nil}}},
+		{"a nested undefined whose path does not resolve", `{"json":{"limit":2},"meta":{"values":{"a.b":["undefined"]}}}`, map[string]any{"limit": two}},
+		{"a nested undefined past a list's end", `{"json":{"tags":[1]},"meta":{"values":{"tags.3":["undefined"]}}}`, map[string]any{"tags": []any{json.Number("1")}}},
+		{"a nested undefined through a scalar", `{"json":{"limit":2},"meta":{"values":{"limit.x":["undefined"]}}}`, map[string]any{"limit": two}},
+		{"a top-level key holding a dot", `{"json":{"a.b":2},"meta":{"values":{"a.b":["undefined"]}}}`, map[string]any{}},
 	} {
 		got, err := DecodeEnvelope([]byte(c.raw))
 		if c.want == nil {

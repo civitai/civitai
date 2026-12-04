@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/searchkey"
 )
 
 // The text search of `GET /api/v1/models` (DESIGN.md §16.11): a truthy `query` asks the models search
@@ -221,9 +224,11 @@ type ModelSearcher interface {
 type MeiliClient struct {
 	// base is SEARCH_HOST as meilisearch-js resolves it: `http://` added when no protocol is given, a
 	// trailing slash added.
-	base   *url.URL
-	apiKey string
-	http   *http.Client
+	base *url.URL
+	// keys is SEARCH_API_KEY, with its next value while the backend's keys are rotated
+	// (SetNextAPIKey).
+	keys *searchkey.Pair
+	http *http.Client
 	// slots holds one token per search call in flight (SearchConcurrency).
 	slots   chan struct{}
 	circuit *circuit
@@ -263,14 +268,22 @@ func NewMeiliClient(host, apiKey string, timeout time.Duration) (*MeiliClient, e
 	// close) a new connection per call.
 	tr.MaxIdleConnsPerHost = SearchConcurrency
 	c := &MeiliClient{
-		base:   u,
-		apiKey: apiKey,
-		http:   &http.Client{Transport: tr, Timeout: timeout},
-		slots:  make(chan struct{}, SearchConcurrency),
-		now:    time.Now,
+		base:  u,
+		keys:  searchkey.New("search", apiKey, "", nil),
+		http:  &http.Client{Transport: tr, Timeout: timeout},
+		slots: make(chan struct{}, SearchConcurrency),
+		now:   time.Now,
 	}
 	c.SetCircuit(0, 0, 0)
 	return c, nil
+}
+
+// SetNextAPIKey sets the value the client's key takes once the backend's master key is rotated
+// (SEARCH_API_KEY_NEXT; "" = none). Set, a call the backend refuses with `invalid_api_key` is resent
+// once with the other key, and the client keeps the key the backend accepts (searchkey.Pair), logging
+// each switch to log. Call it before the client is used.
+func (c *MeiliClient) SetNextAPIKey(next string, log *slog.Logger) {
+	c.keys = searchkey.New("search", c.keys.Key(), next, log)
 }
 
 // SetCircuit sets the circuit's trip threshold, window and cooldown (MEILI_CIRCUIT_TRIP_THRESHOLD,
@@ -332,31 +345,75 @@ func (c *MeiliClient) search(ctx context.Context, req SearchRequest) ([]int, err
 	if err != nil {
 		return nil, err
 	}
-	target := c.base.ResolveReference(&url.URL{Path: "indexes/" + req.Index + "/search"})
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
+	target := c.base.ResolveReference(&url.URL{Path: "indexes/" + req.Index + "/search"}).String()
+	raw, err := c.call(ctx, target, body, maxSearchResponse)
 	if err != nil {
 		return nil, err
 	}
+	return parseSearchHits(raw)
+}
+
+// call is one search call's POST, re-sent once with the next key while the keys are rotated: the 2xx
+// body (at most max bytes), else an error.
+func (c *MeiliClient) call(ctx context.Context, target string, body []byte, max int) ([]byte, error) {
+	key := c.keys.Key()
+	status, raw, err := c.post(ctx, target, body, key, max)
+	if err != nil {
+		return nil, err
+	}
+	if retry, ok := c.keys.RetryKey(key, status, raw); ok {
+		if status, raw, err = c.post(ctx, target, body, retry, max); err != nil {
+			return nil, err
+		}
+		c.keys.Resent(retry, status, raw)
+	}
+	if status < 200 || status > 299 {
+		return nil, fmt.Errorf("search: status %d", status)
+	}
+	if len(raw) > max {
+		return nil, errors.New("search: response too large")
+	}
+	return raw, nil
+}
+
+// MaxRawSearchResponse caps the bytes SearchRaw reads: a resource picker page carries every hit's full
+// document (about 2.4 MB for 50 models, measured 2026-12-03), and the pages served are at most 100 hits
+// (about 5 MB); a larger answer is an error, which the caller hands back.
+const MaxRawSearchResponse = 16 << 20
+
+// SearchRaw POSTs body to index's search endpoint and returns the response body as the backend wrote
+// it (at most MaxRawSearchResponse bytes), for a caller that reads the whole documents: the resource
+// picker's call (withMeiliResourceSelect). That call is not the model search's, so it takes neither
+// this client's circuit nor a SearchConcurrency slot; Node puts it on a limiter of its own
+// (MEILI_RESOURCE_SELECT_CONCURRENCY, 500 by default) with a 10 s timeout and no circuit. Here the
+// caller's serve slot bounds the calls in flight, and the client's timeout (at most MaxSearchTimeout)
+// and the request budget bound each one: a slower search is handed back and Node runs it again.
+func (c *MeiliClient) SearchRaw(ctx context.Context, index string, body []byte) ([]byte, error) {
+	target := c.base.ResolveReference(&url.URL{Path: "indexes/" + index + "/search"}).String()
+	return c.call(ctx, target, body, MaxRawSearchResponse)
+}
+
+// post is one call of search's, with apiKey as its bearer key: the status and up to max+1 bytes of the
+// body.
+func (c *MeiliClient) post(ctx context.Context, target string, body []byte, apiKey string, max int) (int, []byte, error) {
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
 	hr.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		hr.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if apiKey != "" {
+		hr.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	res, err := c.http.Do(hr) //nolint:gosec // G704: the configured search host, not a request-derived URL
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxSearchResponse+1))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, int64(max)+1))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return nil, fmt.Errorf("search: status %d", res.StatusCode)
-	}
-	if len(raw) > maxSearchResponse {
-		return nil, errors.New("search: response too large")
-	}
-	return parseSearchHits(raw)
+	return res.StatusCode, raw, nil
 }
 
 // parseSearchHits reads the hits' ids from a search response body.

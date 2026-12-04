@@ -662,6 +662,26 @@ describe('a held shield', () => {
     expect(await shields(1)).toBe(0);
   });
 
+  it('is spent once for a paced player: the answer refused by the pace leaves no row to grade', async () => {
+    await seedPlayer(pg, 1, 'Templar');
+    await holdShields(1, 2);
+    const limits = [{ windowSeconds: 60, max: 1 }];
+    const paced = (referenceId: number) =>
+      answerHiddenCheck(
+        db,
+        { userId: 1, referenceId, answer: '2' },
+        { now: () => NOW, voteLimits: limits }
+      );
+    expect(await paced(await reference(10, '16'))).toEqual({ status: 'recorded' });
+    expect(await paced(await reference(11, '16'))).toMatchObject({ status: 'limited' });
+
+    await settle(minutes(31));
+
+    expect((await vote(1)).map((v) => v.consequence)).toEqual(['shielded']);
+    expect(await shields(1)).toBe(1);
+    expect(await smites(1)).toEqual([]);
+  });
+
   it('smites as before when no shield is held', async () => {
     await seedPlayer(pg, 1);
     await holdShields(1, 0);

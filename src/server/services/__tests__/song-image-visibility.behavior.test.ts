@@ -1,4 +1,5 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -131,6 +132,7 @@ beforeAll(async () => {
       (${SONG}, ${OWNER}, 1, 2, 'audio'),
       (${STRANGERS_SONG}, ${STRANGER}, 2, 0, 'audio');
   `);
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
     async (first: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) => {
       const sql = Array.isArray(first)
@@ -479,7 +481,7 @@ describe('the by-id song reader (getVisibleSongIds)', () => {
   beforeAll(async () => {
     await db.exec(`
       CREATE TYPE "UserEngagementType" AS ENUM ('Follow', 'Hide', 'Block');
-      CREATE TABLE "User" (id int PRIMARY KEY, username text);
+      ALTER TABLE "User" ADD COLUMN IF NOT EXISTS username text;
       CREATE TABLE "UserEngagement" (
         "userId" int, "targetUserId" int, type "UserEngagementType", "createdAt" timestamp
       );

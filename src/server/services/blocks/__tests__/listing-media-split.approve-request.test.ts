@@ -6,6 +6,7 @@ import type * as AppListingRating from '~/server/services/blocks/app-listing-rat
 import type { ListingMediaSplitDecision } from '~/shared/utils/listing-media-split';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -230,6 +231,7 @@ beforeEach(async () => {
     submittedByUserId: 4242,
     appBlockId: 'apb_1',
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   });
   db.read.appBlock.findFirst.mockResolvedValue({
     id: 'apb_1',
@@ -574,6 +576,7 @@ describe('the version rating sync', () => {
       submittedByUserId: 4242,
       appBlockId: 'apb_1',
       deployState: null,
+      ...VERIFIED_REVIEW_BUILD,
     });
     db.read.appBlock.findFirst.mockResolvedValue({
       id: 'apb_1',

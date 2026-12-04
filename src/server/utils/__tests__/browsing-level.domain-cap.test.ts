@@ -5,6 +5,7 @@ import {
   clampRequestBrowsingLevels,
   clampToDomainCap,
   domainBrowsingLevelCap,
+  getRequestBrowsingLevel,
   requestDomainBrowsingLevelCap,
 } from '~/server/utils/browsing-level';
 import {
@@ -58,6 +59,32 @@ describe('requestDomainBrowsingLevelCap', () => {
 
   it('caps nothing for the same viewer once the request names its host', () => {
     expect(requestDomainBrowsingLevelCap(signedInMature({ host: 'civitai.red' }))).toBeUndefined();
+  });
+});
+
+describe('getRequestBrowsingLevel', () => {
+  type LevelCtx = Parameters<typeof getRequestBrowsingLevel>[0];
+  // PG|R|X: equal to no shared flag constant, so a saved level served is visible as itself.
+  const saved = NsfwLevel.PG | NsfwLevel.R | NsfwLevel.X;
+  const signedInMature = (req: LevelCtx['req']) =>
+    ({
+      user: { id: 1, showNsfw: true, browsingLevel: saved },
+      features: { canViewNsfw: true },
+      req,
+    } as unknown as LevelCtx);
+
+  it("gives a signed-in request with no Host PG, not the viewer's saved level", () => {
+    expect(getRequestBrowsingLevel(signedInMature({ headers: {} }))).toBe(publicBrowsingLevelsFlag);
+  });
+
+  it('gives a call with no req PG', () => {
+    expect(getRequestBrowsingLevel(signedInMature(undefined))).toBe(publicBrowsingLevelsFlag);
+  });
+
+  it('serves the saved level once the request names its host', () => {
+    expect(getRequestBrowsingLevel(signedInMature({ headers: { host: 'civitai.red' } }))).toBe(
+      saved
+    );
   });
 });
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A stand-in for the SignalR hub connection: the WebSocket is the process boundary.
 type Deferred = { resolve: () => void; reject: (error: Error) => void };
@@ -52,9 +52,13 @@ vi.mock('$env/dynamic/public', () => ({
 const flush = () => new Promise((done) => setTimeout(done, 0));
 
 let signals: typeof import('./signals');
+// The tab, for its visibility; a new one per test, so no earlier test's listener hears its events.
+let page: EventTarget & { visibilityState: string };
 
 beforeEach(async () => {
   vi.resetModules();
+  page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  vi.stubGlobal('document', page);
   Object.assign(hub.state, {
     state: 'Disconnected',
     invokes: [],
@@ -197,5 +201,94 @@ describe('signalsAt', () => {
       connected: false,
       subscribed: false,
     });
+  });
+});
+
+// Rule and interval: TOPIC_EXPIRY_MS in signals.ts.
+describe('topic keep-alive', () => {
+  const subscribes = (topic: string) =>
+    hub.state.invokes.filter((c) => c.method === 'subscribe' && c.topic === topic).length;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('subscribes again to every joined topic before the hub expires it', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    signals.joinTopic('knights-queue:Templar');
+    await open();
+    await answer('subscribe', 'knights-queue:Knight');
+    await answer('subscribe', 'knights-queue:Templar');
+
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(2);
+    expect(subscribes('knights-queue:Templar')).toBe(2);
+  });
+
+  it('does not pile a renewal onto a subscribe the hub has not answered yet', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(1);
+  });
+
+  it('gives up on a subscribe the hub never answers once it is older than the expiry', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(1);
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(2);
+  });
+
+  it('renews on the next tick after the hub refuses a subscribe', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+    hub.state.invokes[0].call.reject(new Error('no'));
+    await flush();
+
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(2);
+  });
+
+  it('stops counting a topic as subscribed once its last confirmation is older than the expiry', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+    await answer('subscribe', 'knights-queue:Knight');
+
+    hub.state.state = 'Reconnecting'; // no renewal goes out, so none can be confirmed
+    vi.advanceTimersByTime(89_000);
+    hub.state.state = 'Connected';
+    expect(signals.signalsAt(['knights-queue:Knight']).subscribed).toBe(true);
+    vi.advanceTimersByTime(2_000);
+    expect(signals.signalsAt(['knights-queue:Knight']).subscribed).toBe(false);
+  });
+
+  it('keeps a renewed topic subscribed past the first expiry', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+    await answer('subscribe', 'knights-queue:Knight');
+
+    vi.advanceTimersByTime(50_000);
+    await answer('subscribe', 'knights-queue:Knight');
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(3);
+    expect(signals.signalsAt(['knights-queue:Knight']).subscribed).toBe(true);
+  });
+
+  it('subscribes again at once when a hidden tab is shown, since hidden tabs throttle the timer', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+    await answer('subscribe', 'knights-queue:Knight');
+
+    page.visibilityState = 'hidden';
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(subscribes('knights-queue:Knight')).toBe(1);
+    page.visibilityState = 'visible';
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(subscribes('knights-queue:Knight')).toBe(2);
   });
 });

@@ -6815,6 +6815,11 @@ export type Track = {
    * One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
    */
   genre: string | null;
+  /**
+   * The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
+   * audioPeaks step. Empty until a viewer's request has measured them.
+   */
+  peaks: Generated<number[]>;
 };
 export type TrackLyrics = {
   imageId: number;

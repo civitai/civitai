@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import {
   checkUserNotificationsHandler,
@@ -82,6 +83,7 @@ import {
   verifyEmailChangeSchema,
   validateEmailTokenSchema,
   getUserSearchHydrationSchema,
+  toggleBookmarkedSongSchema,
 } from '~/server/schema/user.schema';
 import {
   cosmeticStatus,
@@ -89,10 +91,12 @@ import {
   getUserArticleEngagements,
   getUserBookmarkedArticles,
   getUserBookmarkedModels,
+  getUserBookmarkedSongs,
   getUserBountyEngagements,
   removeAllContent,
   requestAdToken,
   toggleBookmarkedArticle,
+  toggleBookmarkedSong,
   updateContentSettings,
   updateUserById,
 } from '~/server/services/user.service';
@@ -128,6 +132,7 @@ import { getUsageLimits, USAGE_LIMITS_SCOPES } from '~/server/services/usage-lim
 import { getActiveLimits } from '~/server/utils/active-rate-limits';
 import { userCreatorEdgeTag } from '~/server/services/user-creator.service';
 import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { credentialViews } from '~/server/auth/full-user-credential';
 
 export const userRouter = router({
   getCreator: publicProcedure
@@ -257,13 +262,7 @@ export const userRouter = router({
   requestEmailChange: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .input(requestEmailChangeSchema)
-    .use(
-      rateLimit({
-        limit: 2,
-        period: 24 * 60 * 60,
-        errorMessage: 'You can only request 2 email changes per day. Please try again tomorrow.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.email-changes')))
     .mutation(async ({ input, ctx }) => {
       return requestEmailChange(ctx.user.id, input.newEmail);
     }),
@@ -271,14 +270,7 @@ export const userRouter = router({
   // the ones `guardedProcedure` now refuses.
   resendEmailVerification: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .use(
-      rateLimit({
-        limit: 3,
-        period: 60 * 60,
-        errorMessage:
-          'You can only request 3 verification emails per hour. Please try again later.',
-      })
-    )
+    .use(rateLimit(usageLimits('account.verification-emails')))
     .mutation(async ({ ctx }) => {
       return sendEmailVerification(ctx.user.id);
     }),
@@ -329,11 +321,7 @@ export const userRouter = router({
     // — or completing the other three steps — never meets it.
     .use(
       rateLimit(
-        {
-          limit: 10,
-          period: 60 * 60,
-          errorMessage: 'Too many attempts. Please wait a few minutes and try again.',
-        },
+        usageLimits('account.onboarding-profile'),
         (input: UserOnboardingSchema) => input.step === OnboardingSteps.Profile
       )
     )
@@ -369,6 +357,15 @@ export const userRouter = router({
   getBookmarkedModels: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBookmarkedModels({ userId: ctx.user.id })),
+  getBookmarkedSongs: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .query(({ ctx }) =>
+      getUserBookmarkedSongs({
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+      })
+    ),
   getBountyEngagement: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBountyEngagements({ userId: ctx.user.id })),
@@ -384,6 +381,19 @@ export const userRouter = router({
         articleId: input.id,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
+      })
+    ),
+  toggleBookmarkedSong: verifiedProcedure
+    .meta({ requiredScope: TokenScope.SocialWrite })
+    .input(toggleBookmarkedSongSchema)
+    .mutation(({ ctx, input }) =>
+      toggleBookmarkedSong({
+        songId: input.id,
+        setTo: input.setTo,
+        userId: ctx.user.id,
+        isModerator: ctx.user.isModerator,
+        canUseMusic: ctx.features.music,
+        ownerView: credentialViews(ctx).asOwner,
       })
     ),
   toggleBountyEngagement: verifiedProcedure

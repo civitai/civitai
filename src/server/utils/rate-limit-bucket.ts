@@ -86,6 +86,10 @@ export const FAIL_CLOSED_RATE_LIMIT_SCOPES: readonly string[] = [
   // Each upload is a scan and an embed paid by the site; its global daily cap must not degrade open.
   'imageSearchUpload',
   'training',
+  // claimByKey grants Buzz for a merch order.
+  'merch',
+  // Each watermark check is a workflow the site's system account pays Buzz for.
+  'isThisAi',
 ];
 
 /** Routers whose rate-limited procedures use the per-process fallback count. See above. */
@@ -507,6 +511,12 @@ export async function claimRateLimitAttempt({
   user: SessionUser | undefined;
   req: NextApiRequest;
 }): Promise<RateLimitClaim> {
+  // The entries are listed on /api/v1/me/limits from their own bucket: counting elsewhere would
+  // show a row that never moves.
+  if (isUsageLimitRef(rules) && rules.bucketKey && rules.bucketKey !== keyName)
+    throw new Error(
+      `claimRateLimitAttempt: ${keyName} is not the entries' bucket ${rules.bucketKey}`
+    );
   // Preview shares a dev DB with a few CI smoke accounts; daily quotas exhaust across PR runs (civitai#2592).
   if (user?.isModerator || isDev || isTest || isPreview) return noClaim();
 

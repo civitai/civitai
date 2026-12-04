@@ -50,7 +50,8 @@ export async function resolveHiddenPreferenceExclusions(ctx: Pick<Context, 'user
 
 export const OWNER_VIEW_REQUIRED =
   'Reading your moderation state needs a signed-in session or a full-access API key';
-/** FORBIDDEN unless `ownerOrModeratorViewer` resolves a viewer: scoped keys are refused. */
+/** FORBIDDEN unless `ownerOrModeratorViewer` resolves a viewer: a scoped key is refused unless its
+ *  caller is a moderator whose rights the key kept. */
 export const ownerViewOnly = middleware(({ ctx, next }) => {
   if (!ownerOrModeratorViewer(ctx))
     throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_VIEW_REQUIRED });
@@ -187,6 +188,11 @@ export function rateLimit<TInput = any>(
     : Array.isArray(rateLimits)
     ? rateLimits
     : [rateLimits];
+  // An entry with its own bucket is listed on /api/v1/me/limits from that bucket, so every
+  // procedure using it must count there.
+  const bucketKey = isUsageLimitRef(rules) ? rules.bucketKey : undefined;
+  if (bucketKey && options?.sharedKey && options.sharedKey !== bucketKey)
+    throw new Error(`rateLimit(): sharedKey ${options.sharedKey} is not the entries' ${bucketKey}`);
 
   return middleware(async ({ ctx, input, next, path }) => {
     if (condition && !condition(input as TInput, ctx)) return await next();
@@ -194,7 +200,7 @@ export function rateLimit<TInput = any>(
     // options.sharedKey lets multiple procedures share one quota; otherwise key on the tRPC path.
     const recordAttempt = await claimRateLimitAttempt({
       rules,
-      keyName: options?.sharedKey ?? path.replace('.', ':'),
+      keyName: options?.sharedKey ?? bucketKey ?? path.replace('.', ':'),
       // The procedure's own router decides fail-closed vs fallback, whatever bucket it shares.
       scope: path,
       user: ctx.user,

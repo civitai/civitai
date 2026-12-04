@@ -151,7 +151,7 @@ describe('AppFooter server render, shellDesignSystemMarkup ON', () => {
   });
 
   // `PrivacyPreferencesFooterLink` is absent from every server render, whatever the flag: its
-  // zustand store answers React's SERVER snapshot (the initial `visible: false`) during SSR, and
+  // zustand store answers React's SERVER snapshot (the initial `{ gdpr: false, usStates: false }`) during SSR, and
   // the CMP only flips it on the client. The geometry test covers it, rendering on the client.
   it('renders the consent link and scroll-to-top as native design-system buttons', () => {
     state.ds = true;

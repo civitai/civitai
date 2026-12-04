@@ -243,6 +243,27 @@ export function notWithheldTargetSql({ csamReview }: { csamReview: boolean }): s
   return `NOT (SELECT ${moderatorWithheldSql('i', { csamReview })} FROM (SELECT "Image".*) i)`;
 }
 
+/**
+ * `NOT moderatorWithheldSql` for the image `imageId` names (a column or an id), for the WHERE of a
+ * loosening write to another table: read in the write itself, so an image withheld after the
+ * caller's check is left as it is.
+ */
+export function notWithheldImageSql(
+  imageId: string | number,
+  { csamReview }: { csamReview: boolean }
+): string {
+  if (
+    typeof imageId === 'number'
+      ? !Number.isInteger(imageId)
+      : !/^(?:(?:\w+|"\w+")\.)?"\w+"$/.test(imageId)
+  )
+    throw new Error(`Bad image id: ${imageId}`);
+  return `NOT EXISTS (SELECT 1 FROM "Image" wi WHERE wi.id = ${imageId} AND ${moderatorWithheldSql(
+    'wi',
+    { csamReview }
+  )})`;
+}
+
 /** Whether `row."blockedFor"`, a comma list of block reasons, names CSAM anywhere in it. NULL reads false. */
 export function csamBlockedForSql(row: string): string {
   return csamInBlockedForSql(`${row}."blockedFor"`);

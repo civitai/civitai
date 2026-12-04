@@ -1335,4 +1335,36 @@ describe('the AppFooter slide-out handover', () => {
       'var(--app-footer-offset,0px)'
     );
   });
+
+  /**
+   * The embedded Training Studio renders in this page's light DOM, so its mobile sticky bars share
+   * the ScrollArea with the footer. The host page and the SvelteKit app can't import one definition
+   * of the inset; a name drift falls back to `0px` silently on both sides.
+   */
+  it('the Training Studio embed and its sticky bars agree on the bottom inset', () => {
+    const host = stripComments(read(path.join(REPO_ROOT, 'src/pages/training-studio/index.tsx')));
+    const footer = stripComments(read(APP_FOOTER));
+    const bug = "the Studio's mobile Continue bar sits under the main app's footer";
+
+    expect(host, bug).toContain(
+      '[--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)]'
+    );
+    // 2.75rem is the floating cluster's 36px button plus its `mb-2`.
+    expect(footer, `${bug}: the floating cluster's margin changed; update 2.75rem`).toMatch(
+      /relative mb-2\s/
+    );
+    for (const file of [
+      'SelectStep.svelte',
+      'SelectStepElements.svelte',
+      'DataStep.svelte',
+      'DataStepElements.svelte',
+      'EditDataStep.svelte',
+      'EditDataStepElements.svelte',
+    ]) {
+      const step = read(path.join(REPO_ROOT, 'apps/training-studio/src/routes', file));
+      expect(step, `${bug} (${file})`).toContain(
+        'bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))]'
+      );
+    }
+  });
 });

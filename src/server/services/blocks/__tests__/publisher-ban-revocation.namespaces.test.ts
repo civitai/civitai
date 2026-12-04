@@ -557,6 +557,10 @@ describe('the blockInstanceId MINT-SITE ledger', () => {
     'src/server/services/block-registry.service.ts':
       'The SQL synthesis in listForModel: `bus_pub_ || bus.id`, `bus_view_ || bus.id`, ' +
       '`pdb_ || pdb.app_block_id`. COVERED by the subscription and app-block legs.',
+    'src/server/services/blocks/delegate-mint-handler.ts':
+      'The delegate agent mint: `page_<appBlockId>` for the one approved app the delegate ' +
+      'client is bound to, the same shape as the run surface, so COVERED the same way: ' +
+      '`revokeBlockInstancesForPublisher` synthesises it from the banned publisher’s blocks.',
     'src/server/services/blocks/runner-mint-handler.ts':
       'The recipe-runner mint: `rbi_<runner clientId>`, a shape the parser does not ' +
       'recognise, so NOT COVERED by the ban markers. The token lives 180s and every token ' +

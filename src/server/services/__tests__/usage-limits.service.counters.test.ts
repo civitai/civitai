@@ -79,6 +79,7 @@ describe('calendar-window product limits', () => {
       window: 'utc-month',
       nextAt: null,
       resetAt: NEXT_MONTH,
+      display: 'shown',
     });
   });
 

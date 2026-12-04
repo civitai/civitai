@@ -18,12 +18,18 @@ export function profileCardBackground(color: string | null, opacity: number | nu
   return `${color}${alpha.toString(16).padStart(2, '0')}`;
 }
 
-/** The redesign sidebar's default dark (ProfileSidebarSurface.module.scss has it in CSS). */
-export const defaultSidebarColor = '#1c1d20';
+/** The theme's own panel colour, used at the chosen opacity when no colour is picked. */
+export const themePanel = { dark: '#25262b', light: '#ffffff' } as const;
+
+/**
+ * The redesign sidebar's default is themePanel, faded only slightly in light mode so the theme's
+ * grey text stays readable at the bottom. ProfileSidebarSurface.module.scss has both in CSS.
+ */
+export const defaultSidebarFade = { dark: 0.45, light: 0.06 } as const;
 
 /** The redesign sidebar over a colour: it fades darker downwards. */
-export function profileSidebarBackground(color: string) {
-  return `linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${color}`;
+export function profileSidebarBackground(color: string, fade = 0.45) {
+  return `linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,${fade})),${color}`;
 }
 
 /** The profile tab bar's tint: the card colour, nearly opaque so the tabs stay readable. */
@@ -42,9 +48,6 @@ const luminance = ([r, g, b]: number[]) => {
   return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
 };
 
-/** The theme surface a translucent card is painted over. */
-const schemeSurface = { dark: '#25262b', light: '#ffffff' } as const;
-
 /**
  * Whether text on a tinted card should be dark or light: the card colour as it renders, blended
  * over the theme surface at its opacity, against whichever of black or white contrasts more.
@@ -52,11 +55,11 @@ const schemeSurface = { dark: '#25262b', light: '#ffffff' } as const;
 export function profileCardInk(
   color: string | null,
   opacity: number | null,
-  scheme: keyof typeof schemeSurface
+  scheme: keyof typeof themePanel
 ): 'dark' | 'light' | undefined {
   if (!color) return undefined;
   const alpha = (opacity ?? profileCardOpacityDefault) / 100;
-  const surface = hexChannels(schemeSurface[scheme]);
+  const surface = hexChannels(themePanel[scheme]);
   const rendered = hexChannels(color).map(
     (channel, i) => channel * alpha + surface[i] * (1 - alpha)
   );
@@ -75,9 +78,6 @@ export function darkenHex(hex: string, amount: number) {
     )
     .join('')}`;
 }
-
-/** The theme's own panel colour, used at the chosen opacity when no colour is picked. */
-export const themePanel = { dark: '#25262b', light: '#ffffff' } as const;
 
 /**
  * The profile's card background. Without a colour, an opacity (or a page background, which needs

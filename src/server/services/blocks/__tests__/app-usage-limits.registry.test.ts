@@ -33,6 +33,8 @@ const DEFAULTS: Record<string, Pin> = {
   'apps.goods-daily':                ['utc-day', 150_000, 'abuse', true],
   'apps.fork-starts-hourly':         ['rolling:3600', 5, 'product', false],
   'apps.fork-starts-daily':          ['rolling:86400', 20, 'product', false],
+  'apps.work-starts-hourly':         ['rolling:3600', 10, 'product', false],
+  'apps.work-starts-daily':          ['rolling:86400', 40, 'product', false],
   'apps.version-submits':            ['rolling:60', 10, 'product', false],
   'apps.media-upload-daily-items':   ['utc-day', 1200, 'product', false],
   'apps.media-upload-daily-bytes':   ['utc-day', 10_737_418_240, 'product', false],
@@ -64,6 +66,7 @@ const DEFAULTS: Record<string, Pin> = {
   'apps.listing-changes':            ['rolling:3600', 30, 'abuse', false],
   'apps.listing-visibility-changes': ['rolling:3600', 30, 'abuse', false],
   'apps.marketplace-reads':          ['rolling:60', 60, 'abuse', false],
+  'apps.source-downloads':           ['rolling:3600', 20, 'abuse', false],
   'apps.hidden-apps':                ['rolling:60', 60, 'abuse', false],
   'apps.review-submits':             ['rolling:60', 30, 'abuse', false],
   'apps.review-reads':               ['rolling:60', 60, 'abuse', false],
@@ -96,6 +99,7 @@ const MESSAGES: Record<string, string | undefined> = {
   'apps.listing-changes': 'Too many listing changes — slow down.',
   'apps.listing-visibility-changes': 'Too many visibility changes — slow down.',
   'apps.marketplace-reads': 'Too many marketplace requests — slow down.',
+  'apps.source-downloads': 'Too many source downloads — try again later.',
   'apps.hidden-apps': 'Too many requests — slow down.',
   'apps.review-submits': 'Too many review submissions — slow down.',
   'apps.review-reads': 'Too many review requests — slow down.',
@@ -133,7 +137,9 @@ describe('the App Platform registry entries serve the limits enforced before the
 
   it('the owner-counted caps, and only these, cannot be counted by rateLimit()', () => {
     const owner = usageLimitDefs
-      .filter((def) => 'countedBy' in def && def.countedBy === 'owner')
+      .filter(
+        (def) => def.id.startsWith('apps.') && 'countedBy' in def && def.countedBy === 'owner'
+      )
       .map((def) => def.id)
       .sort();
     expect(owner).toEqual(
@@ -153,6 +159,8 @@ describe('the App Platform registry entries serve the limits enforced before the
         'apps.submit-user',
         'apps.tip-daily',
         'apps.version-submits',
+        'apps.work-starts-daily',
+        'apps.work-starts-hourly',
       ].sort()
     );
     expect(() => usageLimits('apps.fork-starts-hourly')).toThrow(/enforcing service counts it/);

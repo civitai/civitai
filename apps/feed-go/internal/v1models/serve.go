@@ -79,7 +79,7 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	}
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw: RawInput{
-			IDs: []int{id}, Sort: SortHighestRated, Archived: true, Period: "AllTime", PeriodMode: "published",
+			IDs: []int{id}, Sort: SortHighestRated, Archived: true, IncludeWithheld: true, Period: "AllTime", PeriodMode: "published",
 			BrowsingLevel: level, misses: d.misses(req.Serving),
 		},
 		ignoreAddons: true,
@@ -118,9 +118,10 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 // absentWhy reports whether a model the statement found no row for may be answered not found
 // here: its lag flag (`lag-helper:model:<id>`, hydrate.Sources.ModelLagFlagged) reads clean. Node's
 // statement reads the replica without consulting the flag, so this is stricter than Node: a model a
-// recent write flagged (a replica that may not show it yet) is handed to Node, as is one whose flag
-// cannot be read (no cache client, a failed read). A refusal carries its word (Answer.NotFoundWhy):
-// `lag-unread` when the flag was not read, `lag-flagged` when it is set.
+// recent write flagged (a replica that may not show it yet) is handed to Node, unless
+// Config.IDAnswerLagFlagged answers it as Node does (operator 2026-12-02, "Go answers 404 too"), and
+// so is one whose flag cannot be read (no cache client, a failed read). A refusal carries its word
+// (Answer.NotFoundWhy): `lag-unread` when the flag was not read, `lag-flagged` when it is set.
 func (d *Deps) absentWhy(ctx context.Context, id int) (bool, string) {
 	if d.Sources == nil || d.Sources.Packed == nil || d.Sources.Packed.Redis == nil {
 		return false, "lag-unread"
@@ -129,7 +130,7 @@ func (d *Deps) absentWhy(ctx context.Context, id int) (bool, string) {
 	switch {
 	case err != nil:
 		return false, "lag-unread"
-	case flagged:
+	case flagged && !d.Config.IDAnswerLagFlagged:
 		return false, "lag-flagged"
 	}
 	return true, ""
@@ -336,6 +337,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	}
 	if req.Viewer != nil {
 		raw.ViewerID = req.Viewer.ID
+		raw.NoOwnerView = req.Viewer.NoOwnerView
 	}
 	own.apply(&raw)
 	if text == nil {

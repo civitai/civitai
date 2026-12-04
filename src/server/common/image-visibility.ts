@@ -16,6 +16,7 @@ import {
 import { Flags } from '~/shared/utils/flags';
 import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import {
   IMAGE_REVIEW_PRECEDENCE,
@@ -149,11 +150,18 @@ export const ownerMediaSql = (ownerId?: number | null, alias = 'i') =>
       )})`
     : Prisma.sql`TRUE`;
 
-/** `ownerMediaAllowed` as a Prisma `Image` filter. */
+/**
+ * `ownerMediaAllowed` as a Prisma `Image` filter. It also refuses a Blocked level: a rescan request
+ * can clear `ingestion` and `blockedFor` and leave that level behind.
+ */
 export const ownerMediaAllowedWhere = (): Prisma.ImageWhereInput => ({
   OR: [
     { blockedFor: { in: [...OWNER_MEDIA_EXEMPT_BLOCKS] } },
-    { blockedFor: null, ingestion: { not: ImageIngestionStatus.Blocked } },
+    {
+      blockedFor: null,
+      ingestion: { not: ImageIngestionStatus.Blocked },
+      nsfwLevel: { not: NsfwLevel.Blocked },
+    },
   ],
 });
 
@@ -264,21 +272,31 @@ export const imageReviewedSql = (alias = 'i') => {
 
 /**
  * Not under an owner-hidden review hold, or uploaded by `ownerId` (the session user: never an id
- * from input). `needsReview` is nullable: `notIn` alone would drop every unflagged image.
+ * from input), or held for any review but `CSAM_REVIEW_FLAG` when `moderatorHoldsVisible`.
+ * `needsReview` is nullable: `notIn` alone would drop every unflagged image.
  */
-export const notHeldForReviewWhere = (ownerId?: number | null): Prisma.ImageWhereInput => ({
+export const notHeldForReviewWhere = (
+  ownerId?: number | null,
+  { moderatorHoldsVisible = false }: Pick<ServableOptions, 'moderatorHoldsVisible'> = {}
+): Prisma.ImageWhereInput => ({
   OR: [
     { needsReview: null },
     { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } },
+    ...(moderatorHoldsVisible ? [{ needsReview: { not: CSAM_REVIEW_FLAG } }] : []),
     ...(isUploaderId(ownerId) ? [{ userId: ownerId }] : []),
   ],
 });
 
 /** `notHeldForReviewWhere` as SQL over `Image` aliased `i`. */
-export const notHeldForReviewSql = (ownerId?: number | null) =>
+export const notHeldForReviewSql = (
+  ownerId?: number | null,
+  { moderatorHoldsVisible = false }: Pick<ServableOptions, 'moderatorHoldsVisible'> = {}
+) =>
   Prisma.sql`(i."needsReview" IS NULL OR i."needsReview" NOT IN (${Prisma.join(
     OWNER_HIDDEN_REVIEWS
-  )})${isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty})`;
+  )})${
+    moderatorHoldsVisible ? Prisma.sql` OR i."needsReview" <> ${CSAM_REVIEW_FLAG}` : Prisma.empty
+  }${isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty})`;
 
 /** `servableLevelWhere` as SQL over `Image` aliased `i`. */
 export const servableLevelSql = (levels: number) =>
@@ -447,23 +465,85 @@ export const challengeCoverSql = () => Prisma.sql`(
   ))
 )`;
 
-/** What {@link isImageNotRestricted} reads from an `Image`. */
+/** What {@link isImageServable} reads from an `Image`. */
 export const imageRestrictionSelect = {
   nsfwLevel: true,
   modelRestricted: true,
   userId: true,
+  needsReview: true,
 } as const;
 
 export type RestrictableImage = Pick<Selectable<DB['Image']>, keyof typeof imageRestrictionSelect>;
 
 /** TS twin of `imageNotRestrictedSql`, for rows already fetched. */
-export const isImageNotRestricted = (image: RestrictableImage, viewerId?: number | null) =>
-  !isRestrictedImage(image) || (isUploaderId(viewerId) && image.userId === viewerId);
+export const isImageNotRestricted = (
+  image: Pick<RestrictableImage, 'nsfwLevel' | 'modelRestricted' | 'userId'>,
+  viewerId?: number | null
+) => !isRestrictedImage(image) || (isUploaderId(viewerId) && image.userId === viewerId);
 
-/** Whether `viewerId` may see `image`: not restricted, and not rated Blocked, unless they uploaded it. */
-export const isImageServable = (image: RestrictableImage, viewerId?: number | null) =>
-  isImageNotRestricted(image, viewerId) &&
-  (image.nsfwLevel !== NsfwLevel.Blocked || (isUploaderId(viewerId) && image.userId === viewerId));
+export type ServableOptions = {
+  /**
+   * The viewer acts as a moderator (`actsAsModerator`): keeps a row under any review hold but
+   * `CSAM_REVIEW_FLAG`, which only its uploader is shown.
+   */
+  moderatorHoldsVisible?: boolean;
+  /**
+   * Every review state holds the row, not only the owner-hidden ones (`isHeldForReview`): for a read
+   * that shows no image under review to anyone but its uploader and moderators.
+   */
+  everyReviewHolds?: boolean;
+  /**
+   * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
+   * held row, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
+   * or app token gets no owner exception for a hold.
+   */
+  ownerSeesHeld?: boolean;
+};
+
+/** The `ServableOptions` of a read: the owner view, and a moderator's holds. */
+export const servableView = ({
+  asOwner,
+  asModerator,
+}: {
+  asOwner: boolean;
+  asModerator: boolean;
+}): ServableOptions => ({
+  ownerSeesHeld: asOwner,
+  moderatorHoldsVisible: asModerator,
+});
+
+/**
+ * Whether `viewerId` may see `image` past its review hold: no hold (owner-hidden, or any with
+ * `everyReviewHolds`), their own upload with `ownerSeesHeld` (as `notHeldForReviewWhere` decides), or
+ * any hold but `CSAM_REVIEW_FLAG` with `moderatorHoldsVisible`.
+ */
+export const isClearOfReviewHold = (
+  image: Pick<RestrictableImage, 'userId' | 'needsReview'>,
+  viewerId?: number | null,
+  {
+    moderatorHoldsVisible = false,
+    ownerSeesHeld = false,
+    everyReviewHolds = false,
+  }: ServableOptions = {}
+) =>
+  !(everyReviewHolds ? image.needsReview != null : isHeldForReview(image.needsReview)) ||
+  (ownerSeesHeld && isUploaderId(viewerId) && image.userId === viewerId) ||
+  (moderatorHoldsVisible && image.needsReview !== CSAM_REVIEW_FLAG);
+
+/**
+ * Whether `viewerId` may see `image`: not restricted, not rated Blocked unless they uploaded it, and
+ * `isClearOfReviewHold`.
+ */
+export const isImageServable = (
+  image: RestrictableImage,
+  viewerId?: number | null,
+  options: ServableOptions = {}
+) => {
+  const isUploader = isUploaderId(viewerId) && image.userId === viewerId;
+  if (!isImageNotRestricted(image, viewerId)) return false;
+  if (image.nsfwLevel === NsfwLevel.Blocked && !isUploader) return false;
+  return isClearOfReviewHold(image, viewerId, options);
+};
 
 /**
  * On green only a rated safe level is shown; an unrated or unknown one is not. An exact match, not
@@ -479,9 +559,10 @@ export const isLevelShownOnDomain = (level: number | null | undefined, isGreen: 
 export const isImageShownAtLevels = (
   image: RestrictableImage,
   viewerId: number | null | undefined,
-  levels: number
+  levels: number,
+  options?: ServableOptions
 ) =>
-  isImageServable(image, viewerId) &&
+  isImageServable(image, viewerId, options) &&
   (isUploaderId(viewerId)
     ? isServableLevelOrOwnUnrated(image, levels, viewerId)
     : isServableLevel(image.nsfwLevel, levels));
@@ -490,16 +571,45 @@ export const isImageShownAtLevels = (
 export const isImageShownToViewer = (
   image: RestrictableImage,
   viewerId: number | null | undefined,
-  isGreen: boolean
-) => isImageShownAtLevels(image, viewerId, isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag);
+  isGreen: boolean,
+  options?: ServableOptions
+) =>
+  isImageShownAtLevels(
+    image,
+    viewerId,
+    isGreen ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag,
+    options
+  );
+
+/**
+ * `image` with the review state a response may carry to `viewerId`: the raw reason for a moderator,
+ * `ownerVisibleNeedsReview` for its uploader, and no `needsReview` key for anyone else.
+ * `imageRestrictionSelect` reads the field for the servable check only.
+ */
+export function withReviewForViewer<T extends { userId: number; needsReview?: string | null }>(
+  image: T,
+  viewerId: number | null | undefined,
+  asModerator: boolean
+): Omit<T, 'needsReview'> & { needsReview?: string | null } {
+  const { needsReview, ...rest } = image;
+  if (asModerator) return image;
+  if (isUploaderId(viewerId) && image.userId === viewerId)
+    return { ...rest, needsReview: ownerVisibleNeedsReview(needsReview) };
+  return rest;
+}
 
 /** `row` with its image at `key` set to null when `viewerId` may not see it. */
 export function withServableImage<
   K extends PropertyKey,
   T extends { [P in K]: RestrictableImage | null | undefined }
->(row: T, key: K, viewerId?: number | null): T & { [P in K]: T[P] | null } {
+>(
+  row: T,
+  key: K,
+  viewerId?: number | null,
+  options?: ServableOptions
+): T & { [P in K]: T[P] | null } {
   const image = row[key];
-  return { ...row, [key]: image && isImageServable(image, viewerId) ? image : null };
+  return { ...row, [key]: image && isImageServable(image, viewerId, options) ? image : null };
 }
 
 /** The exact complement of `imageNotRestrictedSql`: a NULL flag on a mature image counts as restricted. */

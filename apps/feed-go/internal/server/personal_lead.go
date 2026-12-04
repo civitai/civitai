@@ -32,7 +32,8 @@ type UserFlagReader interface {
 }
 
 // personalHotLead is the personal Hot lead's gate on model.getAll: nil to serve, else the fallback.
-// The flag is read only for a signed-in viewer (a banned one has none, as Node's ctx.user) on any page
+// The flag is read only for a signed-in viewer (a banned one has none, as Node's ctx.user) that is a
+// session or a full-scope personal key (never a modelfeed.Viewer.KeyUser) on any page
 // of a feed Node leads (modelfeed.Input.PersonalHotLeadEligible), with the entity id and context Node's
 // isFlipt is called with (the user id, buildFliptContext(user)). It fails closed: a flag it cannot
 // read falls back, so a viewer in the cohort is never served a page that differs from Node's.
@@ -43,6 +44,11 @@ type UserFlagReader interface {
 // (PersonalLeadCursor) and modelfeed.Serve answers it with the viewer's cached lead excluded.
 func (s *Server) personalHotLead(ctx context.Context, req *modelfeed.Request, user *auth.SessionUser) error {
 	if req.Viewer == nil || user == nil || req.Input == nil || !req.Input.PersonalHotLeadEligible() {
+		return nil
+	}
+	if req.Viewer.KeyUser {
+		// getPersonalLeadIdsForFeed: `!isSessionOrFullUserKey(ctx)` returns [] before the flag is read,
+		// so an API key that is not a full-scope personal key gets plain Hot on every page.
 		return nil
 	}
 	if s.PersonalHotLead == nil {

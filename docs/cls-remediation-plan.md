@@ -160,6 +160,8 @@ query resolves. The field's largest group, model detail, had a different cause
 
 ## P0 — Global adhesive footer: tried, then REVERTED
 
+Now .red only; on .com Sparteo places its own footer and nothing is reserved.
+
 Hypothesis was that the in-flow (`relative`) footer expanding 0→~90px when the ad
 fills squeezed the content and shifted it, so `<AdhesiveAd preserveLayout />`
 would reserve the space. **Reverted** — it doesn't hold here: the page **does not

@@ -92,7 +92,7 @@ const caller = ({
     track: {},
     ip: '127.0.0.1',
     cache: {},
-    req: { headers: {} },
+    req: { headers: { host: 'example.test' } },
     res: undefined,
   } as never);
 

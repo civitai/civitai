@@ -689,4 +689,13 @@ describe('feed-go v1models constants', () => {
         .sort()
     );
   });
+
+  it('lists exactly nonCommercialBaseModels, in order', async () => {
+    const { nonCommercialBaseModels } = await import('~/server/common/constants');
+    const src = readFileSync(GO_CONSTANTS, 'utf8');
+    const start = src.indexOf('var nonCommercialBaseModels');
+    const block = src.slice(start, src.indexOf('\n}\n', start));
+    const goNames = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(goNames).toEqual([...nonCommercialBaseModels]);
+  });
 });

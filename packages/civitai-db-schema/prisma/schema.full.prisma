@@ -5606,9 +5606,26 @@ model RunnerRunAuthorization {
   expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
   revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
   revokedReason     String?   @map("revoked_reason")
+  /// Lowercase hex SHA-256 of the authorization's handle; NULL until the runner sets it.
+  /// Migration `20271231230000_runner_authorization_handle`.
+  handleHash        String?   @map("handle_hash")
 
   @@index([userId, runnerClientId], map: "runner_run_authorizations_user_client_idx")
   @@map("runner_run_authorizations")
+}
+
+// A run authorization's handle, encrypted for the runner (AES-256-GCM, tag appended to the
+// ciphertext). RAW SQL ONLY; migration `20271231230000_runner_authorization_handle`, applied by hand.
+// @no-type
+model RunnerAuthorizationHandle {
+  authorizationId String   @id @map("authorization_id")
+  ciphertext      Bytes
+  iv              Bytes
+  keyVersion      Int      @map("key_version")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("runner_authorization_handles")
 }
 
 // One row per submit attempt of a recipe run; the runner's spend ledger. At most one live
@@ -5632,10 +5649,49 @@ model RunnerRunAttempt {
   settledAt       DateTime? @map("settled_at") @db.Timestamptz(6)
   /// The Redis legs the attempt holds: key names and amounts only.
   reservation     Json?
+  /// The data.civitai.com recipe-run this attempt mirrors; null before the recipe runner loop.
+  pdRunUrn        String?   @map("pd_run_urn")
 
   @@unique([runId, attemptNo])
   @@index([userId, runnerClientId, createdAt], map: "runner_run_attempts_user_client_created_idx")
   @@map("runner_run_attempts")
+}
+
+// The one delegate agent client bound to an app block, written only by Civitai admins. Separate
+// from RunnerClientBinding, so a delegate client is never issued runner tokens. RAW SQL ONLY;
+// CHECKs live in migration `20280103120000_block_delegate_mint`, applied by hand.
+// @no-type
+model BlockDelegateBinding {
+  clientId        String    @id @map("client_id")
+  appBlockId      String    @map("app_block_id")
+  status          String    @default("active")
+  createdByUserId Int       @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  suspendedAt     DateTime? @map("suspended_at") @db.Timestamptz(6)
+  suspendedReason String?   @map("suspended_reason")
+
+  @@map("block_delegate_bindings")
+}
+
+// One row per delegate-token submit; the delegate client's spend ledger under the user's offline
+// cap. RAW SQL ONLY; same migration (the partial indexes live only there).
+// @no-type
+model BlockDelegateAttempt {
+  attemptId        String    @id @map("attempt_id")
+  userId           Int       @map("user_id")
+  delegateClientId String    @map("delegate_client_id")
+  appBlockId       String    @map("app_block_id")
+  state            String
+  reservedAmount   Int       @map("reserved_amount")
+  chargedAmount    Int?      @map("charged_amount")
+  workflowId       String?   @map("workflow_id")
+  externalId       String?   @map("external_id")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  settledAt        DateTime? @map("settled_at") @db.Timestamptz(6)
+
+  @@index([userId, delegateClientId, createdAt], map: "block_delegate_attempts_user_client_created_idx")
+  @@map("block_delegate_attempts")
 }
 
 // A refund transaction re-credits a runner attempt at most once. RAW SQL ONLY; same migration.
@@ -8757,6 +8813,9 @@ model Track {
   coverImage   Image?  @relation("TrackCover", fields: [coverImageId], references: [id], onDelete: SetNull)
   /// One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
   genre        String?
+  /// The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
+  /// audioPeaks step. Empty until a viewer's request has measured them.
+  peaks        Int[]   @default([]) @db.SmallInt
 }
 
 model ScanLabelVote {

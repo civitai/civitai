@@ -12,7 +12,15 @@ import { inheritedMetricPrivacy } from '~/components/Resource/Forms/metric-priva
  * prod bug: the version form says "Follows the owner's account default" under a model-level hide.
  */
 
-const { mockGetVersionById } = vi.hoisted(() => ({ mockGetVersionById: vi.fn() }));
+const { mockGetVersionById } = vi.hoisted(() => {
+  // As in production: civitai.red is both the blue and the red domain. Read when the modules load.
+  Object.assign(process.env, {
+    SERVER_DOMAIN_GREEN: 'civitai.com',
+    SERVER_DOMAIN_BLUE: 'civitai.red',
+    SERVER_DOMAIN_RED: 'civitai.red',
+  });
+  return { mockGetVersionById: vi.fn() };
+});
 
 // The controller reaches the orchestrator caller through training.service, which throws on a
 // missing token at import. Nothing on this path calls it.
@@ -261,5 +269,56 @@ describe('modelVersion.getById: a Private version read by a user holding a grant
 
   it('control: without the grant the version is not found', async () => {
     await expect(load(false)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+// The model page's version data makes the model page's call (`servedModelFace`), so the version
+// name and notes agree with model.getById for the same viewer and host
+// (model.get-model-sfw-face-owner.test.ts pins the page side with the same fixture).
+describe('modelVersion.getById: the model face the model page shows', () => {
+  const NOTES = '<p>Red version notes</p>';
+  const matureModel = {
+    ...versionRow.model,
+    name: 'Red title',
+    sfwName: 'Com title',
+    nsfw: true,
+    nsfwLevel: 29,
+    sfwCoverImageId: 5,
+    meta: null,
+  };
+  const loadOn = (host: string, user: object | null, model: object = matureModel) => {
+    mockGetVersionById.mockImplementation(async ({ select }) =>
+      project({ ...versionRow, description: NOTES, model }, select)
+    );
+    return getModelVersionHandler({
+      input: { id: versionRow.id },
+      ctx: { user, features: { canViewNsfw: host === 'civitai.red' }, req: { headers: { host } } },
+    } as never);
+  };
+
+  it('civitai.red gives a signed-out viewer the .com name and no version notes', async () => {
+    const version = await loadOn('civitai.red', null);
+    expect(version.model.name).toBe('Com title');
+    expect(version.description).toBeNull();
+    // Read only to decide the face, not served.
+    expect(version.model).not.toHaveProperty('nsfwLevel');
+    expect(version.model).not.toHaveProperty('sfwCoverImageId');
+  });
+
+  it('civitai.red gives a viewer browsing mature content the .red name and the notes', async () => {
+    const version = await loadOn('civitai.red', { id: 30, showNsfw: true, browsingLevel: 31 });
+    expect(version.model.name).toBe('Red title');
+    expect(version.description).toBe(NOTES);
+  });
+
+  it('the owner keeps the .red name, since this seeds the editor', async () => {
+    const version = await loadOn('civitai.red', { id: OWNER_ID });
+    expect(version.model.name).toBe('Red title');
+  });
+
+  it('civitai.com names a mature model not listed there neutrally', async () => {
+    const version = await loadOn('civitai.com', null, { ...matureModel, sfwCoverImageId: null });
+    expect(version.model.name).toBe('LoRA on Civitai');
+    expect(version.description).toBeNull();
   });
 });

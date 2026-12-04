@@ -178,7 +178,7 @@ it('rate-limits submitSiteAppeal, and only by successful submits, with its write
       // civitai/civitai#11015: before the limit, so a refused scoped key spends none of it.
       '    .use(ownerViewOnly)',
       '    .input(submitSiteAppealSchema)',
-      '    .use(rateLimit({ limit: 5, period: CacheTTL.day }, undefined, { onlyCountSuccess: true }))',
+      "    .use(rateLimit(usageLimits('reports.site-appeals'), undefined, { onlyCountSuccess: true }))",
       '    .mutation(',
     ].join('\n')
   );

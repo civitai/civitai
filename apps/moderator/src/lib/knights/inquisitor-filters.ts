@@ -26,6 +26,7 @@ export const WRITEBACK_REASON_LABELS: Record<KnightsWritebackReason, string> = {
   'level-moved': 'Level moved',
   'moderator-locked': 'Moderator-locked',
   'attempts-exhausted': 'Write-back failed',
+  held: 'Held from unhiding',
 };
 
 export const INQUISITOR_FILTER_LABELS: Record<InquisitorFilter, string> = {

@@ -42,7 +42,8 @@ func ownerVisibleBlockedFor(blockedFor *string) any {
 // serverOwnedMetadataKeys is the key set stripBlockProvenanceMetadata
 // (src/shared/utils/block-provenance-metadata.ts) drops: BLOCK_PROVENANCE_METADATA_KEYS, then
 // OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS (FEEDBACK_CAPTURE_METADATA_KEY, JUDGE_RATING_METADATA_KEY,
-// ruleId, ruleReason, GRACE_PRIOR_KEYS). TestServerOwnedMetadataKeysMatchNode pins it to that source.
+// ruleId, ruleReason, GRACE_PRIOR_KEYS, STORED_OBJECT_ETAG_META_KEY, STORED_OBJECT_ANIMATED_META_KEY).
+// TestServerOwnedMetadataKeysMatchNode pins it to that source.
 var serverOwnedMetadataKeys = map[string]bool{
 	"blockPublishedAppId":                 true,
 	"blockUploadedAppId":                  true,
@@ -57,6 +58,8 @@ var serverOwnedMetadataKeys = map[string]bool{
 	"accountDeletionPriorNeedsReview":     true,
 	"accountDeletionPriorNsfwLevel":       true,
 	"accountDeletionPriorNsfwLevelLocked": true,
+	"storedEtag":                          true,
+	"storedAnimated":                      true,
 }
 
 // stripServerOwnedMetadata is stripBlockProvenanceMetadata on an image's metadata column: a value that

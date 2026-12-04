@@ -25,30 +25,33 @@ import (
 
 // Every request outcome a path can reach is a 0 series per endpoint, and only those: served_cached
 // on the single-model route alone (the only cached answer), on both modes; no served_empty on
-// as-posts (its compute marks no trivial answer) nor on the single-model public route (its trivial
+// as-posts or home-block (their computes mark no trivial answer) nor on the single-model public route (its trivial
 // answer, the not-found body, is not_found or a fallback there); region_blocked (the app's 451 written
 // here) on every public route, serve mode only; feed_unavailable (the app's 503 for a failed feed
 // call, written here) on the public image.getInfinite route only; not_found (Node's 404 written here)
 // on the public single-model route only; fixed_answer (a Node answer written here without computing
-// one) on every public route, serve mode only.
+// one) on every public route, serve mode only. home-block has a public route and no shadow, so no
+// shadow series.
 func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// serve: 7 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
-	// - served_empty on as-posts, v1-models-id and site-search; shadow: 8 endpoints x the same 4,
-	// + v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked on the
-	// 6 public routes that answer it (serve only; site-search hands it back); + feed_unavailable on
-	// infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 7 public
+	// serve: 8 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
+	// - served_empty on as-posts, v1-models-id, site-search and home-block; shadow: 8 endpoints x the
+	// same 4, + v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked
+	// on the 7 public routes that answer it (serve only; site-search hands it back); + feed_unavailable
+	// on infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 8 public
 	// routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 7*4+1-3+8*4+1-2+6+1+1+7 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 72", n)
+	if n := testutil.CollectAndCount(m.Requests); n != 9*4+1-5+8*4+1-2+8+1+1+9 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 82", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}
-	all := append([]string{"model-associated"}, served...)
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select"}
+	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block and
+	// resource-select.
+	all := append([]string{"model-associated"}, served[:len(served)-2]...)
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -73,6 +76,12 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 		{"feed_endpoint": "v1-models-id", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "site-search", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "site-search", "mode": "shadow", "outcome": "served_empty"},
+		{"feed_endpoint": "home-block", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "resource-select", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "resource-select", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "resource-select", "mode": "shadow", "outcome": "fallback"},
 	} {
 		if _, found := metricValue(t, reg, "feed_go_requests_total", l); found {
 			t.Errorf("requests%v exists, but its path cannot count it", l)
@@ -196,15 +205,17 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	m := NewMetrics(reg)
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
-	// request-determined serve series (TestRequestFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 231
+	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
+	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
+	// (TestViewerStateFallbackReasonsAreSeeded).
+	const want = 9*5 + 8*3 + 4*3 + 259 + 2 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -280,7 +291,10 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-query", "input-hidden", "input-followed", "input-newCreators", "input-modelVersionIds",
 		"input-status", "input-needsReview", "input-pending", "input-supportsGeneration",
 		"input-isFeatured", "input-availability", "input-publishedFrom", "input-publishedTo",
-		"input-poiOnly", "input-minorOnly", "input-page",
+		"input-poiOnly", "input-minorOnly", "input-page", "input-priceMin", "input-priceMax",
+		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
+		// string JS Number may read otherwise.
+		"input-price-invalid", "input-price-unread",
 	},
 	EndpointV1Models: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
@@ -298,7 +312,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-collectionTagId", "v1-models-availability", "v1-models-disablePoi",
 		"v1-models-disableMinor", "v1-models-isFeatured", "v1-models-poiOnly", "v1-models-minorOnly",
 		"v1-models-allowNoCredit", "v1-models-allowCommercialUse", "v1-models-allowDerivatives",
-		"v1-models-allowDifferentLicense", "v1-models-browsingLevel", "v1-models-excludedModelIds",
+		"v1-models-allowDifferentLicense", "v1-models-priceMin", "v1-models-priceMax", "v1-models-browsingLevel", "v1-models-excludedModelIds",
 		"v1-models-excludedUserIds", "v1-models-excludedTagIds", "v1-models-excludedImageIds",
 	},
 	EndpointV1ModelsID: {
@@ -321,6 +335,16 @@ var wantRequestFallbackReasons = map[string][]string{
 		// FEED_GO_SEARCH_ANSWER_METHOD's hand-backs (searchMethod).
 		"search-method-method", "search-method-path", "search-method-body", "search-method-conditional",
 	},
+	EndpointHomeBlock: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointResourceSelect: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
 }
 
 // The request-determined fallback reasons exist at 0 on a fresh registry, for mode serve on their
@@ -339,8 +363,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 231 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 231", total)
+	if total != 259 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 259", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -374,10 +398,111 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointV1Images, "v1-path"},             // the route's pattern is the images path itself
 		{EndpointV1Images, "v1-models-host"},      // the model routes' check
 		{EndpointV1Images, "v1-images-session"},   // a resolved session: not the request alone
+		{EndpointHomeBlock, "bearer-token"},       // the tRPC routes: API keys not configured
+		{EndpointHomeBlock, "input-ids"},          // model.getAll's input, not this one's
+		{EndpointResourceSelect, "bearer-token"},  // the tRPC routes: API keys not configured
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {
 			t.Errorf("fallback%v exists, but that route cannot produce it", l)
+		}
+	}
+}
+
+// wantKeyStateFallbackReasons is keyStateFallbackReasons as a literal: the hand-back reasons an API
+// key's scope decides (key state, not the request alone), seeded for mode serve on their route only.
+var wantKeyStateFallbackReasons = map[string][]string{
+	EndpointInfinite:    {"infinite-key-scope-envelope"},
+	EndpointModelGetAll: {"getall-key-scope-envelope"},
+}
+
+// wantViewerStateFallbackReasons is viewerStateFallbackReasons as a literal: on model.getAll, the
+// hand-back of a `pending` page whose image read the review-hold rule changes
+// (modelfeed.ReasonPendingHeld, FEED_GO_GETALL_HANDBACK_PENDING_HELD): the session's viewer (signed in,
+// moderator, key user) decides it with the input, so it is not request-determined.
+var wantViewerStateFallbackReasons = map[string][]string{
+	EndpointModelGetAll: {"model-getall-pending-held"},
+}
+
+// The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own
+// reason, and are outside the request-determined class (requestDeterminedRe, RequestFallbackReasons).
+func TestViewerStateFallbackReasonsAreSeeded(t *testing.T) {
+	if !maps.EqualFunc(viewerStateFallbackReasons, wantViewerStateFallbackReasons, slices.Equal[[]string]) {
+		t.Fatalf("viewerStateFallbackReasons = %v, want %v", viewerStateFallbackReasons, wantViewerStateFallbackReasons)
+	}
+	if modelfeed.ReasonPendingHeld != "model-getall-pending-held" {
+		t.Fatalf("modelfeed.ReasonPendingHeld = %q", modelfeed.ReasonPendingHeld)
+	}
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	request := RequestFallbackReasons()
+	for e, reasons := range wantViewerStateFallbackReasons {
+		for _, r := range reasons {
+			if requestDeterminedRe.MatchString(r) {
+				t.Errorf("%q matches requestDeterminedRe, but the session's viewer decides it", r)
+			}
+			for re, rs := range request {
+				if slices.Contains(rs, r) {
+					t.Errorf("RequestFallbackReasons()[%s] holds %q, a viewer-state reason", re, r)
+				}
+			}
+			for _, ep := range ServedEndpoints {
+				for _, mode := range []string{"serve", "shadow", "probe"} {
+					l := map[string]string{"feed_endpoint": ep, "mode": mode, "reason": r}
+					v, found := metricValue(t, reg, "feed_go_fallback_total", l)
+					if ep == e && mode == "serve" {
+						if !found || v != 0 {
+							t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
+						}
+					} else if found {
+						t.Errorf("fallback%v exists: only %s serve is seeded with it", l, e)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The key-state reasons exist at 0 for mode serve on their own route only, are emitted by the code,
+// and are outside the request-determined class (requestDeterminedRe, RequestFallbackReasons): a key's
+// scope is key state, so a consumer subtracting request-determined reasons must not subtract them.
+func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
+	if !maps.EqualFunc(keyStateFallbackReasons, wantKeyStateFallbackReasons, slices.Equal[[]string]) {
+		t.Fatalf("keyStateFallbackReasons = %v, want %v", keyStateFallbackReasons, wantKeyStateFallbackReasons)
+	}
+	src, err := os.ReadFile("infinite_credential.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	request := RequestFallbackReasons()
+	for e, reasons := range wantKeyStateFallbackReasons {
+		for _, r := range reasons {
+			if requestDeterminedRe.MatchString(r) {
+				t.Errorf("%q matches requestDeterminedRe, but a key's scope decides it", r)
+			}
+			for re, rs := range request {
+				if slices.Contains(rs, r) {
+					t.Errorf("RequestFallbackReasons()[%s] holds %q, a key-state reason", re, r)
+				}
+			}
+			if !strings.Contains(string(src), `fallback.New("`+r+`")`) {
+				t.Errorf("no fallback.New(%q) in infinite_credential.go", r)
+			}
+			for _, ep := range ServedEndpoints {
+				for _, mode := range []string{"serve", "shadow", "probe"} {
+					l := map[string]string{"feed_endpoint": ep, "mode": mode, "reason": r}
+					v, found := metricValue(t, reg, "feed_go_fallback_total", l)
+					if ep == e && mode == "serve" {
+						if !found || v != 0 {
+							t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
+						}
+					} else if found {
+						t.Errorf("fallback%v exists: only %s serve can produce it", l, e)
+					}
+				}
+			}
 		}
 	}
 }
@@ -387,7 +512,7 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

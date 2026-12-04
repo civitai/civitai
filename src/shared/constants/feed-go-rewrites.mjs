@@ -8,6 +8,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'image.getImagesAsPostsInfinite',
   'model.getAll',
   'image.getInfinite',
+  'placement.getRemixGalleryCardSummaries',
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);

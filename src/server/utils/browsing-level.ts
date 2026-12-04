@@ -78,9 +78,21 @@ export async function getServerImageQueryFilters(
   return { browsingLevel, excludedTagIds, disablePoi, disableMinor };
 }
 
+/**
+ * A request with no Host (or no req) is served PG: with no host every domain-gated flag passes,
+ * `canViewNsfw` included, so the domain cannot be known.
+ */
+const hasNoHost = (req: Pick<NextApiRequest, 'headers'> | undefined) => !req?.headers?.host;
+
 /** `getServerBrowsingLevel` for a request whose feature flags are already resolved. */
-export const getRequestBrowsingLevel = ({ features, user }: Pick<Context, 'features' | 'user'>) =>
-  getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
+export const getRequestBrowsingLevel = ({
+  features,
+  user,
+  req,
+}: Pick<Context, 'features' | 'user'> & { req: Pick<NextApiRequest, 'headers'> | undefined }) =>
+  hasNoHost(req)
+    ? publicBrowsingLevelsFlag
+    : getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
 
 /**
  * What the viewer may see, with the SFW domain applied.
@@ -133,11 +145,9 @@ export const requestVerifiedCrawler = (req: Pick<NextApiRequest, 'headers'> | un
 /**
  * `domainBrowsingLevelCap` for a request. A verified search crawler counts as signed in
  * where mature content is allowed (the `Gated` paywall bypass) and as signed out elsewhere.
- * A request with no Host gets PG: with no host every domain-gated flag passes, `canViewNsfw`
- * included, so the domain cannot be known.
  */
 export function requestDomainBrowsingLevelCap(ctx: Pick<Context, 'user' | 'features' | 'req'>) {
-  if (!ctx.req?.headers?.host) return publicBrowsingLevelsFlag;
+  if (hasNoHost(ctx.req)) return publicBrowsingLevelsFlag;
   const canViewNsfw = !!ctx.features.canViewNsfw;
   const isAuthorized = !!ctx.user || (requestVerifiedCrawler(ctx.req) !== null && canViewNsfw);
   return domainBrowsingLevelCap({ isAuthorized, canViewNsfw });

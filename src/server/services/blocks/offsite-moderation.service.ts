@@ -1799,6 +1799,8 @@ export async function resetOnsiteListingToPending(opts: {
       // #4059 — selected so the clone below can CARRY them. See the create.
       sourceCommit: true,
       sourceDirty: true,
+      // The build gate: whether these exact bytes already built and went live (see the create).
+      deployState: true,
     },
   });
   if (!lastApproved) {
@@ -1897,6 +1899,11 @@ export async function resetOnsiteListingToPending(opts: {
           sourceCommit: lastApproved.sourceCommit,
           sourceDirty: lastApproved.sourceDirty,
           status: 'pending',
+          // THE BUILD GATE (`~/shared/constants/app-review-build-gate`): these are the approved
+          // version's exact bytes, and when its production build of that commit went live they
+          // have already passed a build, so the re-review is approvable without a rebuild. A
+          // version whose build never went live gets no such record and needs a build first.
+          ...reviewBuildVerifiedByProductionBuild(lastApproved),
         },
       });
 
@@ -2598,4 +2605,24 @@ export async function listMyListingModerationEvents(opts: {
   // 🔴 Owner read → the privacy-minimal projection (no acting-mod identity / reportId /
   // detail / before-after). The mod read (`listModerationEvents`) keeps the full one.
   return queryModerationEvents({ ...input, ownerScoped: true });
+}
+
+/**
+ * The build gate's record for a reset-to-pending clone: verified by the approved version's own
+ * production build when that build went live at a full commit sha, otherwise nothing (the clone
+ * then waits for a moderator's build). Exported for its test.
+ */
+export function reviewBuildVerifiedByProductionBuild(approved: {
+  deployState: string | null;
+  forgejoCommitSha: string | null;
+}): { deployDetail?: string } {
+  if (approved.deployState !== 'live') return {};
+  if (!approved.forgejoCommitSha || !/^[0-9a-f]{40}$/.test(approved.forgejoCommitSha)) return {};
+  return {
+    deployDetail: JSON.stringify({
+      verifiedSha: approved.forgejoCommitSha,
+      verifiedAt: new Date().toISOString(),
+      verifiedBy: 'production-build',
+    }),
+  };
 }

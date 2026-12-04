@@ -390,6 +390,7 @@ export async function loadImageForScan(imageId: number) {
       needsReview: true,
       minor: true,
       poi: true,
+      modelRestricted: true,
     },
   });
 
@@ -1573,7 +1574,11 @@ export async function applyIngestionSideEffects({
       if (!reviewKey && image.type === 'image' && image.userId !== FEEDBACK_CAPTURE_OWNER_ID) {
         if (await isV1KnightsLive())
           await addToNewOrderQueue({ imageId: image.id, nsfw: audit.nsfw });
-        await queueScanSampleForKnights({ imageId: image.id, nsfw: audit.nsfw });
+        await queueScanSampleForKnights({
+          imageId: image.id,
+          nsfw: audit.nsfw,
+          modelRestricted: image.modelRestricted,
+        });
       }
     }
   }

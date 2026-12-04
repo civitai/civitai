@@ -151,6 +151,11 @@ export const STORE_LISTING_SCHEMA_DOCUMENT: Record<string, unknown> = {
           rating: { enum: ['pg', 'pg13', 'r', 'x', 'xxx'] },
           caption: { ...nullableString, description: 'Screenshot only' },
           coverUrl: { type: 'string', description: 'Screenshot only: its rendition as a cover' },
+          videoUrl: {
+            type: 'string',
+            description:
+              'A video cover only: its playable rendition, `url` being its still. Absent for an image',
+          },
         },
       },
     },

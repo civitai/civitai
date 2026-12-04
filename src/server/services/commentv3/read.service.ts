@@ -85,6 +85,7 @@ type Row = {
   depth: number;
   content: string;
   createdAt: Date;
+  createdAtKey: string;
   updatedAt: Date;
   pinnedAt: Date | null;
   hidden: boolean;
@@ -107,7 +108,11 @@ const PINNED_AT = sql`(CASE WHEN c."deletedAt" IS NULL THEN c."pinnedAt" END)`;
 
 const TIMESTAMP_SEC = sql`(c.metadata->>'timestampSec')::float8`;
 
+// createdAt to the microsecond it is stored at; a JS Date keeps only milliseconds.
+const CREATED_AT_KEY = sql`to_char(c."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
 const COLUMNS = sql`c.id, c."parentId", c."replyToId", c.depth, c.content, c."createdAt", c."updatedAt",
+  ${CREATED_AT_KEY} AS "createdAtKey",
   ${PINNED_AT} AS "pinnedAt", c.hidden, c."tosViolation", c.locked, c."reactionCount", c."deletedAt", c."userId",
   u.username, u."deletedAt" AS "userDeletedAt", ${sql.raw(
     fallbackUserImageColumn
@@ -148,7 +153,7 @@ const visibleTo = (v: CommentV3Viewer, alias = 'c') => {
             AND m.path @> d.path AND NOT ${allowedTo(v, 'm')}))))`;
 };
 
-type SortKey = { id: number; createdAt: Date; reactionCount: number };
+type SortKey = { id: number; createdAtKey: string; reactionCount: number };
 type SortSpec = {
   order: RawBuilder<unknown>;
   /** The keyset condition for rows after the cursor. */
@@ -168,11 +173,6 @@ const cursorAfter = (sort: SortSpec, rows: (SortKey & { pinnedAt: Date | null })
 const afterCursor = (sort: SortSpec, cursor: string) =>
   cursor === FROM_START ? sql`true` : sort.after(cursor);
 
-const toDate = (value: string) => {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) throw new Error('bad cursor');
-  return date;
-};
 const splitCursor = (cursor: string) => {
   const at = cursor.lastIndexOf('_');
   const id = Number(cursor.slice(at + 1));
@@ -180,23 +180,34 @@ const splitCursor = (cursor: string) => {
   return { key: cursor.slice(0, at), id };
 };
 
+const MICROSECOND_KEY = /^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+// Cursors issued before microsecond keys. Compared at their own precision, so the cursor row is not
+// fetched again; a comment sharing its millisecond can be skipped or repeated on that one page.
+const MILLISECOND_KEY = /^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const createdAtAfter = (cursor: string, op: '>' | '<') => {
+  const { key, id } = splitCursor(cursor);
+  const legacy = MILLISECOND_KEY.test(key);
+  // A date JS rolls over (Feb 30) would reach Postgres and fail there instead.
+  const date = new Date(key);
+  const real =
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 23) === key.slice(0, 23);
+  if ((!legacy && !MICROSECOND_KEY.test(key)) || !real) throw new Error('bad cursor');
+  const createdAt = legacy ? sql`date_trunc('milliseconds', c."createdAt")` : sql`c."createdAt"`;
+  return sql`(${createdAt}, c.id) ${sql.raw(op)} (${key}::timestamptz, ${id}::int)`;
+};
+const createdAtCursor = (r: SortKey) => `${r.createdAtKey}_${r.id}`;
+
 /** Newest and Oldest order on (createdAt, id): ids are identities, not creation order. */
 const SORTS: Record<ThreadSort, SortSpec> = {
   [ThreadSort.Oldest]: {
     order: sql`c."createdAt" ASC, c.id ASC`,
-    after: (cursor) => {
-      const { key, id } = splitCursor(cursor);
-      return sql`(c."createdAt", c.id) > (${toDate(key)}::timestamptz, ${id}::int)`;
-    },
-    cursorOf: (r) => `${r.createdAt.toISOString()}_${r.id}`,
+    after: (cursor) => createdAtAfter(cursor, '>'),
+    cursorOf: createdAtCursor,
   },
   [ThreadSort.Newest]: {
     order: sql`c."createdAt" DESC, c.id DESC`,
-    after: (cursor) => {
-      const { key, id } = splitCursor(cursor);
-      return sql`(c."createdAt", c.id) < (${toDate(key)}::timestamptz, ${id}::int)`;
-    },
-    cursorOf: (r) => `${r.createdAt.toISOString()}_${r.id}`,
+    after: (cursor) => createdAtAfter(cursor, '<'),
+    cursorOf: createdAtCursor,
   },
   [ThreadSort.MostReactions]: {
     order: sql`c."reactionCount" DESC, c.id DESC`,
@@ -373,7 +384,7 @@ export async function getCommentSection(
   return {
     comments: items,
     rootIds: taken.map((r) => r.id),
-    children: childrenOf(items, sort),
+    children: childrenOf(items, [...taken, ...opened], sort),
     nextCursor,
   };
 }
@@ -414,8 +425,13 @@ function pickTree(rootId: number, rows: Row[], cap: number) {
 }
 
 /** Each opened parent's children in order, with a cursor when more remain than were opened. */
-function childrenOf(items: CommentV3Item[], sort: SortSpec): Record<number, CommentV3Children> {
+function childrenOf(
+  items: CommentV3Item[],
+  rows: Row[],
+  sort: SortSpec
+): Record<number, CommentV3Children> {
   const byId = new Map(items.map((i) => [i.id, i]));
+  const rowById = new Map(rows.map((r) => [r.id, r]));
   const children: Record<number, CommentV3Children> = {};
   for (const item of items) {
     if (item.parentId === null || !byId.has(item.parentId)) continue;
@@ -426,7 +442,7 @@ function childrenOf(items: CommentV3Item[], sort: SortSpec): Record<number, Comm
     if (parent.replyCount > entry.ids.length)
       entry.nextCursor = cursorAfter(
         sort,
-        entry.ids.map((id) => byId.get(id)!)
+        entry.ids.map((id) => rowById.get(id)!)
       );
   }
   return children;

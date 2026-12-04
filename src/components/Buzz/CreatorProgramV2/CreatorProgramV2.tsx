@@ -44,6 +44,7 @@ import {
   useWithdrawalHistory,
 } from '~/components/Buzz/CreatorProgramV2/CreatorProgram.util';
 import { BankableBuzzMeter } from '~/components/Buzz/CreatorProgramV2/BankableBuzzMeter';
+import { BankAmountForm } from '~/components/Buzz/CreatorProgramV2/BankAmountForm';
 import type { GetPaidCard } from '~/components/Buzz/CreatorProgramV2/getPaidCards';
 import { getPaidCards } from '~/components/Buzz/CreatorProgramV2/getPaidCards';
 import {
@@ -74,7 +75,6 @@ import { useRefreshSession } from '~/components/Stripe/memberships.util';
 import { useSpotlight } from '~/hooks/useSpotlight';
 import { useUserPaymentConfiguration } from '~/components/UserPaymentConfiguration/util';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { NumberInputWrapper } from '~/libs/form/components/NumberInputWrapper';
 import { OnboardingSteps } from '~/server/common/enums';
 import { buzzBankTypes, type BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
@@ -487,12 +487,14 @@ const BankBuzzCard = () => {
 
   const hasActiveMembership = requirements?.validMembership;
 
-  const handleBankBuzz = async () => {
+  const handleBankBuzz = async (amount: number) => {
     try {
-      await bankBuzz({ amount: toBank, accountType: selectedBuzzType });
+      const { banked } = await bankBuzz({ amount, accountType: selectedBuzzType });
       showSuccessNotification({
         title: 'Success!',
-        message: 'You have successfully banked your Buzz.',
+        message: `You have banked ${numberWithCommas(banked)} ${capitalize(
+          selectedBuzzType
+        )} Buzz.`,
       });
 
       setToBank(10000);
@@ -501,7 +503,7 @@ const BankBuzzCard = () => {
     }
   };
 
-  const { maxBankable, meterBalance, meterCapRemaining } = getBankCardLimits({
+  const { maxBankable, minBankable, meterBalance, meterCapRemaining } = getBankCardLimits({
     accountBalances: accounts.map((account) => account.balance ?? 0),
     selectedBalance: buzzAccount.balance ?? 0,
     cap: banked?.cap?.cap,
@@ -544,82 +546,49 @@ const BankBuzzCard = () => {
           })}
         </div>
 
-        <div className="flex items-end">
-          <NumberInputWrapper
-            label="Buzz"
-            labelProps={{ className: 'hidden' }}
-            leftSection={
-              <CurrencyIcon currency={Currency.BUZZ} type={selectedBuzzType} size={18} />
-            }
-            value={toBank ? toBank : undefined}
-            min={10000}
-            max={maxBankable}
-            disabled={!hasActiveMembership}
-            onChange={(value) => {
-              setToBank(Math.min(Number(value ?? 10000), maxBankable));
-            }}
-            styles={{
-              input: {
-                borderTopRightRadius: 0,
-                borderBottomRightRadius: 0,
-                border: 0,
-              },
-            }}
-            step={1000}
-            allowDecimal={false}
-          />
-          <Tooltip
-            label={hasActiveMembership ? 'Bank now!' : 'Active membership required to bank'}
-            position="top"
-          >
-            <LegacyActionIcon
-              miw={40}
-              variant="filled"
-              color="lime.7"
-              className="rounded-l-none"
-              h={36}
-              loading={bankingBuzz}
-              disabled={!hasActiveMembership}
-              onClick={() => {
-                openConfirm({
-                  title: 'Bank your Buzz',
-                  message: (
-                    <div className="flex flex-col gap-2">
-                      <p>
-                        You are about to add{' '}
-                        <CurrencyBadge
-                          unitAmount={toBank}
-                          currency={Currency.BUZZ}
-                          type={selectedBuzzType}
-                        />{' '}
-                        to the bank.{' '}
-                      </p>
-                      <p> Are you sure?</p>
-                    </div>
-                  ),
-                  labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
-                  onConfirm: handleBankBuzz,
-                });
-              }}
-            >
-              <IconPigMoney size={24} />
-            </LegacyActionIcon>
-          </Tooltip>
-        </div>
-        <Button
-          size="compact-xs"
-          variant="outline"
-          disabled={!hasActiveMembership || toBank === maxBankable}
-          onClick={() => setToBank(maxBankable)}
-        >
-          Max
-        </Button>
+        <BankAmountForm
+          buzzType={selectedBuzzType}
+          amount={toBank}
+          onAmountChange={setToBank}
+          minBankable={minBankable}
+          maxBankable={maxBankable}
+          canBank={!!hasActiveMembership}
+          banking={bankingBuzz}
+          onBank={(amount) => {
+            openConfirm({
+              title: 'Bank your Buzz',
+              message: (
+                <div className="flex flex-col gap-2">
+                  <p>
+                    You are about to add{' '}
+                    <CurrencyBadge
+                      unitAmount={amount}
+                      currency={Currency.BUZZ}
+                      type={selectedBuzzType}
+                    />{' '}
+                    to the bank.{' '}
+                  </p>
+                  <p> Are you sure?</p>
+                </div>
+              ),
+              labels: { cancel: `Cancel`, confirm: `Yes, I am sure` },
+              onConfirm: () => handleBankBuzz(amount),
+            });
+          }}
+        />
         {banked?.bankable && (
           <BankableBuzzMeter
             balance={meterBalance}
             bankableRemaining={banked.bankable.remaining}
             capRemaining={meterCapRemaining}
-            paidToOthers={banked.bankable.spent}
+            sum={{
+              snapshot: banked.bankable.snapshot,
+              earned: banked.bankable.earned,
+              bought: banked.bankable.bought ?? 0,
+              paid: banked.bankable.spent ?? 0,
+              banked: banked.bankable.banked,
+              shortfall: banked.bankable.shortfall,
+            }}
             boughtBankable={banked.bankable.boughtBankable}
             onOpenInfo={() => dialogStore.trigger({ component: CreatorProgramCapsInfoModal })}
           />

@@ -235,6 +235,27 @@ schema key, and controls) and `internal/modelfeed/zod_null_messages.go` (the one
 feed-go answers with, FEED_GO_GETALL_NULL_PARITY; run `gofmt -w` on it after), held to each other by
 `TestNullParityAnswersTheAppsZodError`. Regenerate after a zod or tRPC upgrade; when a test then fails, the file is right and feed-go is fixed.
 
+## `profanity-mask/`
+
+`profanity-mask/cases.json` holds the server's profanity mask on user rich text
+(`maskProfanityInHtml`, `internal/profanity/mask.go`): `html`, comment-shaped rich text (paragraphs,
+mentions, links, line breaks, emoji, CJK, confusables, leetspeak, overlapping matches, allowed words,
+markup in other cases or split by line terminators) with `maskHtml`'s answer over the real
+`maskProfanityOutsideMarkup` under four list configurations (`null`: unchanged or empty); and
+`clean`, `SimpleProfanityFilter.clean` over every input of `profanity-unicode/`'s corpus (referenced
+by count and digest) under the shipped and the managed lists, the changed outputs by index.
+`gen-profanity-mask.mjs` writes it from the app's real code:
+
+```bash
+node --import tsx apps/feed-go/testdata/golden/gen-profanity-mask.mjs   # from the repo root
+```
+
+`src/server/__tests__/feed-go-profanity-mask.test.ts` recomputes every output in the Node the app's
+tests run on, and `internal/profanity/mask_test.go` requires feed-go to answer each one, or (only
+non-ASCII text under an allow entry outside ASCII) to hand it back. Regenerate after an obscenity
+bump, a list edit, a `MARKUP_REGEX` change or a Node upgrade, and after regenerating
+`profanity-unicode/`.
+
 ## `profanity-unicode/`
 
 `profanity-unicode/cases.json` holds the site-search profanity check past ASCII
@@ -280,3 +301,34 @@ request back with; the harness runs those fixtures as the public route) and
 `src/server/__tests__/feed-go-site-search.golden.test.ts`, whose failure prints `GOLDEN-ACTUAL` — set a
 fixture's expectation from that output only. `internal/server/sitesearch_golden_test.go` runs feed-go
 over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+
+## `home-block/`
+
+`homeBlock.getHomeBlock` on the shared-cache hit (DESIGN.md §21): one file per block (a Feed, a
+Leaderboard, a FeaturedModelVersion, a FeaturedCollections and a system Collection block, and a user's
+clone of the Feed and of the Collection block, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
+`metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
+msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
+response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata
+entry (`{ data, cachedAt }`) its metadata resolves from. `hosts.json` is the host → domain table for the same `SERVER_DOMAIN_*`
+config. `gen-home-block.mjs` writes them through the real msgpackr, superjson, tRPC `resolveResponse`,
+`getHomeBlockByIdInputSchema`, `getRequestBoardDomainColor` and `buildTrpcCacheHeaders`; the hit's
+spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each names its source line).
+`internal/server/homeblock_golden_test.go` compares the body and headers byte for byte;
+`internal/homeblock/domain_test.go` the host table.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
+```
+
+## resource-select
+
+`resource-select/` holds `model.getResourceSelect` (DESIGN.md §23): per fixture the input, the
+official-models list, the search request Node sends, the search response it reads, and Node's answer as
+superjson and devalue bodies. `gen-resource-select.mjs` writes it (its filter and hit transform are
+transcriptions, checked in CI against the real service by
+`src/server/services/__tests__/resource-select.feed-go-golden.test.ts`).
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-resource-select.mjs
+```

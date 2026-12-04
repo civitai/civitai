@@ -77,6 +77,24 @@ export const appUsageLimitDefs = [
     base: 20,
   },
   {
+    id: 'apps.work-starts-hourly',
+    area: 'apps',
+    countedBy: 'owner',
+    kind: 'product',
+    label: '"Work on this app" loads per hour',
+    window: rolling(HOUR),
+    base: 10,
+  },
+  {
+    id: 'apps.work-starts-daily',
+    area: 'apps',
+    countedBy: 'owner',
+    kind: 'product',
+    label: '"Work on this app" loads per day',
+    window: rolling(DAY),
+    base: 40,
+  },
+  {
     // App bundles submitted per minute, per user and per API key, on both submit routes.
     id: 'apps.version-submits',
     area: 'apps',
@@ -361,6 +379,16 @@ export const appUsageLimitDefs = [
     window: rolling(60),
     base: 60,
     message: MARKETPLACE_READS_MESSAGE,
+  },
+  {
+    // Zip downloads of an app's published source view (each a full archive of the commit).
+    id: 'apps.source-downloads',
+    area: 'apps',
+    kind: 'abuse',
+    label: 'App source downloads per hour',
+    window: rolling(HOUR),
+    base: 20,
+    message: 'Too many source downloads — try again later.',
   },
   {
     id: 'apps.hidden-apps',

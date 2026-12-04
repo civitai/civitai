@@ -1890,6 +1890,56 @@ describe('the .com face stamp at save', () => {
   });
 });
 
+describe('a save that only removes from the .com face', () => {
+  // A stored face the check would now refuse, on a mature model.
+  const storedFace = {
+    name: baseInput.name,
+    description: baseInput.description,
+    nsfw: true,
+    sfwName: 'Stored title',
+    sfwDescription: '<p>Stored description.</p>',
+    sfwCoverImageId: 5,
+  };
+  const refuses = () => {
+    mockPreviewComFaceIntent.mockResolvedValue({
+      status: 'ok',
+      output: { detected: true, reason: 'stub' },
+    });
+    mockPreviewTextScanNsfw.mockResolvedValue({ status: 'ok', level: 16, reason: 'stub' });
+  };
+  beforeEach(() => {
+    mockDbWrite.$executeRaw.mockResolvedValue(1 as never);
+    mockDbRead.modelVersion.findMany.mockResolvedValue([] as never);
+    refuses();
+    mockStored(storedFace);
+  });
+
+  it.each([
+    ['empties the .com description', { sfwDescription: '' }, { sfwDescription: null }],
+    ['drops the .com cover', { sfwCoverImageId: null }, { sfwCoverImageId: null }],
+    ['clears the .com title', { sfwName: '' }, { sfwName: null, sfwDescription: null }],
+  ])('is saved unchecked when it %s', async (_, change, stored) => {
+    await upsert({ id: MODEL_ID, userId: OWNER_ID, ...change });
+    expect(updateData()).toMatchObject(stored);
+    expect(mockPreviewTextScanNsfw).not.toHaveBeenCalled();
+    expect(mockPreviewComFaceIntent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['new .com description text', { sfwDescription: '<p>Other words.</p>' }],
+    ['a new .com title', { sfwName: 'Other title' }],
+    ['a new .com cover', { sfwCoverImageId: 6 }],
+    ['a new main cover', { coverImageId: 6 }],
+  ])('is still checked, and refused, when it carries %s', async (_, change) => {
+    await expect(upsert({ id: MODEL_ID, userId: OWNER_ID, ...change })).rejects.toThrow();
+    // The refusal came from the check, not some other throw.
+    expect(
+      mockPreviewComFaceIntent.mock.calls.length + mockPreviewTextScanNsfw.mock.calls.length
+    ).toBeGreaterThan(0);
+    expect(mockDbWrite.model.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('a .com face going away', () => {
   /** The held-verdict flip: the scan's flip statement, guarded on the held verdict. */
   const heldFlip = () =>

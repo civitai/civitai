@@ -328,17 +328,17 @@ Bitwise flags on `User.onboarding`:
 
 ### Components
 
-| Component               | File                                                         | Purpose                                                                                                                                                            |
-| ----------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CreatorProgramV2`      | `src/components/Buzz/CreatorProgramV2/CreatorProgramV2.tsx`  | Main dashboard                                                                                                                                                     |
-| `BankBuzzCard`          | Same file                                                    | Buzz type selector + amount input for banking                                                                                                                      |
-| `ExtractBuzzCard`       | Same file                                                    | All-or-nothing extraction button                                                                                                                                   |
-| `CompensationPoolCard`  | Same file                                                    | Unified pool value and size                                                                                                                                        |
-| `EstimatedEarningsCard` | Same file                                                    | Per-type banked breakdown + value estimate                                                                                                                         |
-| `WithdrawCashCard`      | Same file                                                    | Cash withdrawal interface                                                                                                                                          |
-| `MembershipLapsedCard`  | Same file                                                    | Notice for an onboarded member whose membership lapsed: banking is closed, banked Buzz still pays out at month end, withdrawing needs $50 ready plus payment setup |
-| `getPaidCards`          | `src/components/Buzz/CreatorProgramV2/getPaidCards.ts`       | Which Bank / Extract / Estimated Earnings / Withdraw cards render for a phase and lapse state; only Bank is hidden when lapsed                                     |
-| `BankableBuzzMeter`     | `src/components/Buzz/CreatorProgramV2/BankableBuzzMeter.tsx` | From the cutover, splits the yellow + green balance into bankable this month, over the cap, and not bankable (`getBankableBreakdown`)                              |
+| Component               | File                                                         | Purpose                                                                                                                                                                                                                  |
+| ----------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CreatorProgramV2`      | `src/components/Buzz/CreatorProgramV2/CreatorProgramV2.tsx`  | Main dashboard                                                                                                                                                                                                           |
+| `BankBuzzCard`          | Same file                                                    | Buzz type selector + amount input for banking                                                                                                                                                                            |
+| `ExtractBuzzCard`       | Same file                                                    | All-or-nothing extraction button                                                                                                                                                                                         |
+| `CompensationPoolCard`  | Same file                                                    | Unified pool value and size                                                                                                                                                                                              |
+| `EstimatedEarningsCard` | Same file                                                    | Per-type banked breakdown + value estimate                                                                                                                                                                               |
+| `WithdrawCashCard`      | Same file                                                    | Cash withdrawal interface                                                                                                                                                                                                |
+| `MembershipLapsedCard`  | Same file                                                    | Notice for an onboarded member whose membership lapsed: banking is closed, banked Buzz still pays out at month end, withdrawing needs $50 ready plus payment setup                                                       |
+| `getPaidCards`          | `src/components/Buzz/CreatorProgramV2/getPaidCards.ts`       | Which Bank / Extract / Estimated Earnings / Withdraw cards render for a phase and lapse state; only Bank is hidden when lapsed                                                                                           |
+| `BankableBuzzMeter`     | `src/components/Buzz/CreatorProgramV2/BankableBuzzMeter.tsx` | From the cutover, splits the yellow + green balance into bankable this month, over the cap, and not bankable (`getBankableBreakdown`), and lists the sum behind it, with any shortfall to refill (`withBankedThisMonth`) |
 
 ### Hooks (`CreatorProgram.util.ts`)
 
@@ -373,9 +373,9 @@ Shared utility tests: `src/shared/utils/__tests__/creator-program.utils.test.ts`
 
 ## Environment Variables
 
-| Variable                        | Purpose                                          |
-| ------------------------------- | ------------------------------------------------ |
-| `CREATOR_POOL_TAXES`            | Tax percentage to deduct from gross revenue      |
-| `CREATOR_POOL_PORTION`          | Percentage of post-tax revenue allocated to pool |
-| `TIPALTI_API_URL`               | Tipalti API base URL                             |
-| `TIPALTI_*`                     | Various Tipalti auth credentials                 |
+| Variable               | Purpose                                          |
+| ---------------------- | ------------------------------------------------ |
+| `CREATOR_POOL_TAXES`   | Tax percentage to deduct from gross revenue      |
+| `CREATOR_POOL_PORTION` | Percentage of post-tax revenue allocated to pool |
+| `TIPALTI_API_URL`      | Tipalti API base URL                             |
+| `TIPALTI_*`            | Various Tipalti auth credentials                 |

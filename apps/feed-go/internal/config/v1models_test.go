@@ -71,8 +71,12 @@ func TestLoadV1ModelsServeQuery(t *testing.T) {
 	}
 	t.Setenv("SEARCH_HOST", " http://search.example.test:7700 ")
 	t.Setenv("SEARCH_API_KEY", "k")
+	t.Setenv("SEARCH_API_KEY_NEXT", "k-next")
 	t.Setenv("MEILI_CALL_TIMEOUT_MS", "")
 	c := LoadV1Models()
+	if c.SearchAPIKeyNext != "k-next" {
+		t.Errorf("SEARCH_API_KEY_NEXT read as %q", c.SearchAPIKeyNext)
+	}
 	if c.SearchHost != "http://search.example.test:7700" || c.SearchAPIKey != "k" || c.SearchTimeout != 2500*time.Millisecond {
 		t.Errorf("search settings %q %q %v", c.SearchHost, c.SearchAPIKey, c.SearchTimeout)
 	}

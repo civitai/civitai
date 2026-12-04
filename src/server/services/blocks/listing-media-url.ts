@@ -1,4 +1,5 @@
-import { getEdgeUrl } from '~/client-utils/edge-url';
+import { getEdgeUrl, resolveEdgeUrl, videoStillEdgeOptions } from '~/client-utils/edge-url';
+import { MediaType } from '~/shared/utils/prisma/enums';
 
 /**
  * The RAW projection from an `AppListing`'s media FKs to CDN URLs — no visibility decision.
@@ -46,6 +47,34 @@ export function listingMediaEdgeUrl(url: string, width: number): string {
   return getEdgeUrl(url, { width, anim: false, optimized: true });
 }
 
+/**
+ * A COVER may be a video (`Image.type === 'video'`, an MP4/WebM loop); icons and screenshots never
+ * are. The cover's `type` is REQUIRED by every cover builder below rather than defaulted, so a
+ * caller cannot select a cover row without it and silently hand a video key to the image builder.
+ */
+export type ListingCoverMedia = { url: string | null; type: MediaType | string };
+
+const isVideoCover = (cover: ListingCoverMedia) => cover.type === MediaType.video;
+
+/**
+ * A still frame of a video, as a CDN image (`videoStillEdgeOptions` — the site's one recipe for a
+ * video poster). Every surface that is handed a cover URL without knowing it may be a video (the
+ * store card's `<img>`, the registry feed, the impersonation check, a link preview) gets THIS for
+ * a video cover, so none of them can start playing it or break on it.
+ */
+export function listingVideoStillEdgeUrl(url: string, width: number): string {
+  return resolveEdgeUrl(url, { ...videoStillEdgeOptions, width }).url;
+}
+
+/**
+ * The playable CDN rendition of a video cover: what `EdgeMedia` requests for a `video` at `width`
+ * (`resolveEdgeUrl` is the site's one resolver for that), so the store asks the CDN for the same
+ * transcode every other video on the site uses.
+ */
+export function listingVideoEdgeUrl(url: string, width: number): string {
+  return resolveEdgeUrl(url, { type: MediaType.video, width }).url;
+}
+
 /** Build a CDN icon URL from an icon `Image` row (or null/absent). */
 export function listingIconUrl(icon: { url: string | null } | null | undefined): string | null {
   return icon?.url ? listingMediaEdgeUrl(icon.url, LISTING_ICON_WIDTH) : null;
@@ -66,9 +95,24 @@ export function listingIconUrl(icon: { url: string | null } | null | undefined):
  *     table and the warning would contradict each other.
  */
 export function listingCoverUrl(
-  cover: { url: string | null } | null | undefined,
+  cover: ListingCoverMedia | null | undefined,
   fallbackUrl: string | null
 ): string | null {
-  if (cover?.url) return listingMediaEdgeUrl(cover.url, LISTING_COVER_WIDTH);
-  return fallbackUrl;
+  if (!cover?.url) return fallbackUrl;
+  // 🔴 A STILL for a video cover: this URL is rendered as an <img> and fed to consumers that
+  // cannot play anything. The playable rendition is {@link listingCoverVideoUrl}, separately.
+  return isVideoCover(cover)
+    ? listingVideoStillEdgeUrl(cover.url, LISTING_COVER_WIDTH)
+    : listingMediaEdgeUrl(cover.url, LISTING_COVER_WIDTH);
+}
+
+/**
+ * The playable rendition of a VIDEO cover, or `null` for an image cover / none. Always paired
+ * with {@link listingCoverUrl} for the same row, which is then the video's poster; a surface that
+ * shows motion branches on this being non-null. No fallback: a screenshot never plays.
+ */
+export function listingCoverVideoUrl(cover: ListingCoverMedia | null | undefined): string | null {
+  return cover?.url && isVideoCover(cover)
+    ? listingVideoEdgeUrl(cover.url, LISTING_COVER_WIDTH)
+    : null;
 }

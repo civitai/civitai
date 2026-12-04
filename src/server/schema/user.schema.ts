@@ -736,3 +736,9 @@ export const getUserSearchHydrationSchema = z.object({
   ids: z.array(z.number()).min(1).max(200),
 });
 export type GetUserSearchHydrationInput = z.infer<typeof getUserSearchHydrationSchema>;
+
+/** `setTo` sets the saved state rather than flipping it, so a heart showing stale state cannot undo a save. */
+export const toggleBookmarkedSongSchema = z.object({
+  id: z.number(),
+  setTo: z.boolean().optional(),
+});

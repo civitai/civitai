@@ -123,8 +123,7 @@ export function AdhesiveFooter() {
 
   if (musicPlayerActive || currentUser?.isPaidMember || router.asPath.includes('/moderator'))
     return null;
-  // Reserve the footer height up front for logged-out users (the bulk of ad
-  // traffic) so the bar doesn't shove content when it fills ~1-2s after paint.
+  // Reserve the bar's height for logged-out users so it doesn't shove content when it fills.
   return <AdhesiveAd preserveLayout={!currentUser} />;
 }
 

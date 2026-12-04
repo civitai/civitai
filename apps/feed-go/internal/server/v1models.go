@@ -441,7 +441,7 @@ func listViewerFor(u *auth.SessionUser) (*v1models.ListViewer, error) {
 // for any of them, and the handler's 401 depends on the caller. A query that does not parse is
 // `v1-models-query-encoding`.
 func (s *Server) namesOwnList(r *http.Request) (bool, error) {
-	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListDecoding())
 	if err != nil {
 		return false, err
 	}
@@ -676,7 +676,7 @@ func listOwnList(ctx context.Context) bool {
 // read true by its booleanString (searchViewer's `ownList`). A value the schema rejects is not decided
 // here (`v1-models-own-list-input`).
 func (s *Server) ownListQuery(r *http.Request) (authed, truthy bool, err error) {
-	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
+	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListDecoding())
 	if err != nil {
 		return false, false, err
 	}
@@ -740,6 +740,8 @@ func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.Li
 	if err != nil {
 		return ctx, err
 	}
+	// The route's `ownerView`: a scoped key is no full user credential (isSessionOrFullUserKey).
+	viewer.NoOwnerView = true
 	return withScopedOwnList(withOwnList(withListViewer(ctx, viewer), true)), nil
 }
 

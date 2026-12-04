@@ -11,8 +11,10 @@ import { submitAppAccessRequestSchema } from '~/server/schema/app-access-request
 import {
   APP_ACCESS_WHAT_TO_BUILD_MAX,
   REQUEST_ACCESS_PARAM,
+  REQUEST_ACCESS_RETURN_TO_PARAM,
   type AppAccessRequestStatus,
 } from '~/shared/constants/app-access-request.constants';
+import { safeAppsReturnTo } from '~/shared/utils/apps-return-to';
 import { formatDate } from '~/utils/date-helpers';
 import { showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -22,6 +24,11 @@ const STATUS_BADGE: Record<AppAccessRequestStatus, { label: string; color: strin
   approved: { label: 'Approved', color: 'green' },
   declined: { label: 'Not approved', color: 'gray' },
 };
+
+/** A full page load, so `getServerSideProps` runs again with the session that holds the grant. */
+function assignLocation(href: string) {
+  window.location.assign(href);
+}
 
 /** The form's text box, which the deep link focuses. */
 const WHAT_TO_BUILD_ID = 'app-access-what-to-build';
@@ -75,17 +82,21 @@ function useRequestAccessDeepLink({
  *
  * The server decides what a request becomes. Approved on the spot (`app-access-auto-approve`, for
  * an account that passes its checks), the grant is already on the person's refreshed session, so
- * the page reloads straight into the build surface — the page mode is decided in
- * `getServerSideProps` from the session's flags, which a client re-render would not re-run.
- * Pending, the panel shows that status instead.
+ * the page loads again with it — the page mode is decided in `getServerSideProps` from the
+ * session's flags, which a client re-render would not re-run. With a valid `returnTo` (an `/apps`
+ * page sent them here, `resolveStorePageGate`) that load is a full navigation to it, so they land
+ * where they started; without one, the page reloads into the build surface. Pending or declined,
+ * the panel shows that status instead and nothing navigates.
  */
 function AppAccessRequestForm({
   submitLabel,
   onRequest,
+  navigate,
   statusLoading = false,
 }: {
   submitLabel: string;
   onRequest?: () => void;
+  navigate: (href: string) => void;
   /** The viewer's request status has not loaded yet: the button waits, so a click cannot race it. */
   statusLoading?: boolean;
 }) {
@@ -97,11 +108,13 @@ function AppAccessRequestForm({
   const submit = trpc.appAccessRequest.submit.useMutation({
     onSuccess: async (request) => {
       if (request.status === 'approved') {
+        const returnTo = safeAppsReturnTo(router.query[REQUEST_ACCESS_RETURN_TO_PARAM]);
         showSuccessNotification({
           title: 'You have access',
-          message: 'Opening the App Assistant…',
+          message: returnTo ? 'Taking you back…' : 'Opening the App Assistant…',
         });
-        router.reload();
+        if (returnTo) navigate(returnTo);
+        else router.reload();
         return;
       }
       await utils.appAccessRequest.getMine.invalidate();
@@ -169,8 +182,17 @@ function AppAccessRequestForm({
  *
  * The status comes from a client-only query, so the server render and the first client paint
  * both show the form, and the status replaces it once the query lands.
+ *
+ * `navigate` is the full page load to a valid `returnTo` after an instant approval; it defaults to
+ * `window.location.assign` and is a prop only so a test can observe it.
  */
-export function AppAccessRequestPanel({ onRequest }: { onRequest?: () => void }) {
+export function AppAccessRequestPanel({
+  onRequest,
+  navigate = assignLocation,
+}: {
+  onRequest?: () => void;
+  navigate?: (href: string) => void;
+}) {
   const currentUser = useCurrentUser();
   const isClient = useIsClient();
   const { status: sessionStatus } = useSession();
@@ -201,6 +223,7 @@ export function AppAccessRequestPanel({ onRequest }: { onRequest?: () => void })
       <AppAccessRequestForm
         submitLabel="Request access"
         onRequest={onRequest}
+        navigate={navigate}
         // Deferred to after mount: React Query reports the first CLIENT render as fetching and
         // the server render as idle, and a differing `loading` would be a hydration mismatch.
         statusLoading={isClient && isLoading}
@@ -234,7 +257,11 @@ export function AppAccessRequestPanel({ onRequest }: { onRequest?: () => void })
         </Button>
       )}
       {request.status === 'declined' && (
-        <AppAccessRequestForm submitLabel="Request access again" onRequest={onRequest} />
+        <AppAccessRequestForm
+          submitLabel="Request access again"
+          onRequest={onRequest}
+          navigate={navigate}
+        />
       )}
     </Stack>
   );

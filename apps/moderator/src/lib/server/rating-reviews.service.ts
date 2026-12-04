@@ -1189,13 +1189,7 @@ export async function resolveRatingReview(input: {
     if (challenge) await applyChallengeOverride(trx, entityId, challenge, appliedLevel);
     else if (crucible) await applyCrucibleOverride(trx, entityId, crucible, appliedLevel);
     else if (song)
-      afterSongRating = await applySongRating(
-        trx,
-        entityId,
-        appliedLevel,
-        moderatorId,
-        csamReview
-      );
+      afterSongRating = await applySongRating(trx, entityId, appliedLevel, moderatorId, csamReview);
     else if (
       exists &&
       entityType !== 'Challenge' &&

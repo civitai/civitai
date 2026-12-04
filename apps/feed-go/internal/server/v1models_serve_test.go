@@ -667,6 +667,52 @@ func TestServeV1ModelsAnswersNotFound(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (with ANSWER_NOT_FOUND): a model the statement finds no row
+// for, its lag flag SET, is answered with Node's 404 (Node reads the replica without the flag), counted
+// not_found and not as a fallback; off, it is handed back as before. Red before the change: handed back
+// with the switch on too.
+func TestServeV1ModelsNotFoundLagFlagged(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		reg := prometheus.NewRegistry()
+		s, up, cache := notFoundV1Server(t, reg, true)
+		s.V1Models.Deps.Config.IDAnswerLagFlagged = on
+		cache.SetString("lag-helper:model:42", []byte("1"))
+		w := httptest.NewRecorder()
+		s.ServeV1ModelsIDHTTP(w, v1Request("/api/v1/models/42", nil))
+		if on {
+			if w.Code != http.StatusNotFound || w.Body.String() != `{"error":"No model with id 42"}` || up.count() != 0 ||
+				v1Count(t, reg, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": OutcomeNotFound}) != 1 {
+				t.Errorf("on: code=%d body=%s proxied=%d, want Node's 404 answered here", w.Code, w.Body.String(), up.count())
+			}
+			continue
+		}
+		if w.Code != http.StatusTeapot || up.count() != 1 ||
+			v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": "v1-models-not-found"}) != 1 {
+			t.Errorf("off: code=%d proxied=%d, want a v1-models-not-found hand-back", w.Code, up.count())
+		}
+	}
+	// A lag flag this service cannot read is still handed back with the switch on (`lag-unread`).
+	reg0 := prometheus.NewRegistry()
+	s0, up0, _ := notFoundV1Server(t, reg0, true)
+	s0.V1Models.Deps.Config.IDAnswerLagFlagged = true
+	s0.V1Models.Deps.Sources.Packed = nil
+	var buf bytes.Buffer
+	s0.Events = &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), FallbackPerMinute: 1000}
+	s0.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+	if up0.count() != 1 || !strings.Contains(buf.String(), `"reason":"v1-models-not-found","detail":"lag-unread"`) {
+		t.Errorf("flag unread: proxied=%d log=%s, want the lag-unread hand-back", up0.count(), buf.String())
+	}
+	// The switch without ANSWER_NOT_FOUND answers nothing.
+	reg := prometheus.NewRegistry()
+	s, up, cache := notFoundV1Server(t, reg, false)
+	s.V1Models.Deps.Config.IDAnswerLagFlagged = true
+	cache.SetString("lag-helper:model:42", []byte("1"))
+	s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+	if up.count() != 1 {
+		t.Errorf("ANSWER_NOT_FOUND off: proxied=%d, want the hand-back", up.count())
+	}
+}
+
 // A `v1-models-not-found` hand-back logs why the 404 was not answered here, a fixed word (its detail):
 // `not-serving` with FEED_GO_V1_MODELS_ANSWER_NOT_FOUND off, `lag-flagged` with the model's lag flag set.
 // The reason and its count are unchanged. Red before the change: no detail was logged.

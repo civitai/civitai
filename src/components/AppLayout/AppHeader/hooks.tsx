@@ -27,6 +27,7 @@ import {
   IconSword,
   IconShoppingBag,
   IconStairsUp,
+  IconHeart,
   IconSticker,
   IconThumbUp,
   IconTrophy,
@@ -103,11 +104,13 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
     groupedCollections: {
       Article: bookmarkedArticlesCollection,
       Model: bookmarkedModelsCollection,
+      Music: likedSongsCollection,
     },
   } = useSystemCollections();
 
-  // App Blocks nav entry: is the /apps store visible to this viewer. Pure helper
-  // (unit-tested in appsNavVisibility.test.ts) is the source of truth.
+  // App Blocks nav entry: does this viewer get the header Apps link (the `appsNavLink`
+  // flag AND store access). Pure helper (unit-tested in appsNavVisibility.test.ts) is
+  // the source of truth, shared with the top-nav pill.
   const appsNav = appsNavVisibility(features);
 
   // Already in flight for the notification bell — one request per session,
@@ -229,6 +232,14 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
           label: 'Bookmarked Articles',
         },
         {
+          id: 'liked-songs',
+          href: `/collections/${likedSongsCollection?.id}`,
+          visible: !!likedSongsCollection && (!!features.music || !!currentUser?.isModerator),
+          icon: IconHeart,
+          color: theme.colors.pink[getPrimaryShade(theme, colorScheme ?? 'dark')],
+          label: 'Liked Songs',
+        },
+        {
           id: 'bounties',
           href: '/bounties?engagement=favorite',
           visible: features.bounties,
@@ -313,9 +324,9 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
           //
           // `marketplace` still routes through the shared `hasAppsStoreAccess` predicate
           // (#3907) — gating it on `appBlocks` alone hid the store from the catalog-only
-          // and external-only cohorts, and this entry is the ONLY in-product route to
-          // `/apps` (the sub-nav's Marketplace tab renders only once you are already on
-          // an `/apps/*` route).
+          // and external-only cohorts — and ALSO requires the `appsNavLink` flag, so a
+          // store wider than the header links does not put this entry in every menu.
+          // Viewers with store access but no link still reach `/apps` by direct link.
           href: '/apps',
           visible: appsNav.marketplace,
           icon: IconPlugConnected,

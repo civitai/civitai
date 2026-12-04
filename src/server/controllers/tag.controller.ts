@@ -44,7 +44,10 @@ export const getAllTagsHandler = async ({ input, ctx }: { input?: GetTagsInput; 
     const { limit = DEFAULT_PAGE_SIZE, page } = input || {};
     const { take, skip } = getPagination(limit, page);
 
-    if (input?.modelId && !(await canViewerOpenModel(input.modelId, ctx.user)))
+    if (
+      input?.modelId &&
+      !(await canViewerOpenModel(input.modelId, ctx.user, { poi: ownerOrModeratorViewer(ctx) }))
+    )
       return getPagingData({ items: [] as TagListItem[] }, take, page);
 
     const results = await getTags({
@@ -164,7 +167,12 @@ export const removeTagVotesHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    await removeTagVotes({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator });
+    await removeTagVotes({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: ctx.user.isModerator,
+      csamReview: !!ctx.features?.csamReports,
+    });
   } catch (error) {
     throw throwDbError(error);
   }

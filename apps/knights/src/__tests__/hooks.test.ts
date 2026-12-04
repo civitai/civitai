@@ -29,11 +29,12 @@ const page = (url: URL) => new Request(url, { headers: { 'sec-fetch-mode': 'navi
 async function run(path = '/', routeId: string | null = path.split('?')[0]) {
   const url = new URL(`https://knights.civitai.com${path}`);
   const resolve = vi.fn(async () => new Response('game', { status: 200 }));
+  const locals: Record<string, unknown> = {};
   const response = await (handle as unknown as (arg: unknown) => Promise<Response>)({
-    event: { url, request: page(url), locals: {}, route: { id: routeId } },
+    event: { url, request: page(url), locals, route: { id: routeId } },
     resolve,
   });
-  return { response, resolve };
+  return { response, resolve, locals };
 }
 
 const signedIn = (user: object) => ({ status: 'ok', user, setCookies: [] });
@@ -68,6 +69,16 @@ describe('knights access gate', () => {
     const { response, resolve } = await run();
     expect(resolve).toHaveBeenCalled();
     expect(await response.text()).toBe('game');
+  });
+
+  it('keeps the session token that signed the user in, for the Inquisitor to exchange', async () => {
+    accessFor.mockResolvedValue('allow');
+    guardCheck.mockResolvedValue({
+      ...signedIn({ id: 1, isModerator: true }),
+      sessionToken: 'guard-session',
+    });
+    const { locals } = await run('/play');
+    expect(locals.sessionToken).toBe('guard-session');
   });
 
   it('shows everyone else the not-open-yet page', async () => {

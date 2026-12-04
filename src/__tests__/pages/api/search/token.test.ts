@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
@@ -271,5 +272,45 @@ describe('GET /api/search/token, request policy', () => {
     expect(status).toBe(451);
     expect(body).toBeUndefined();
     expect(String(ended)).toContain('not available in your region');
+  });
+});
+
+describe('GET /api/search/token while the search keys are rotated', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const signedWith = (token: string, key: string) => {
+    const [header, payload, signature] = token.split('.');
+    return (
+      createHmac('sha256', key).update(`${header}.${payload}`).digest('base64url') === signature
+    );
+  };
+
+  it('`recheck=1` re-checks the signing key before the 5 s interval is up', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    mockGetServerAuthSession.mockResolvedValue({ user: signedIn });
+    setEnv({ SEARCH_TOKEN_API_KEY: 'handler-old', SEARCH_TOKEN_API_KEY_NEXT: 'handler-new' });
+    const accepted = ['handler-old', 'handler-new'];
+    const probed: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const key = new Headers(init.headers).get('Authorization')?.replace('Bearer ', '') ?? '';
+        probed.push(key);
+        return accepted.includes(key)
+          ? Response.json({ hits: [] })
+          : Response.json({ code: 'invalid_api_key' }, { status: 403 });
+      })
+    );
+
+    expect(signedWith((await requestToken()).body.token, 'handler-old')).toBe(true);
+    accepted.splice(0, 1);
+    vi.setSystemTime(start + 1_000);
+    expect(signedWith((await requestToken()).body.token, 'handler-old')).toBe(true);
+    expect(signedWith((await requestToken({ recheck: '1' })).body.token, 'handler-new')).toBe(true);
+    expect(probed).toEqual(['handler-old', 'handler-old', 'handler-new']);
   });
 });

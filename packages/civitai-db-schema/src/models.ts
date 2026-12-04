@@ -5111,6 +5111,7 @@ export interface Track {
   coverImageId: number | null;
   coverImage?: Image | null;
   genre: string | null;
+  peaks: number[];
 }
 
 export interface ScanLabelVote {

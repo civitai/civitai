@@ -25,25 +25,29 @@ const percent = (label: string) =>
   });
 
 // The form posts percentages; the transforms turn them into the stored 0–1 rates.
-const sourcesForm = z.object({
-  enabled: z.enum(['true', 'false']).transform((value) => value === 'true'),
-  sfwPercent: percent('The SFW rate'),
-  nsfwPercent: percent('The NSFW rate'),
-  // Yes/no questions on (share 1), off (0) or back to Knights' environment default (cleared). Absent keeps what is stored.
-  yesNo: z.enum(['on', 'off', 'default']).optional(),
-  // A blank or absent box leaves the stored cap as it is; the service checks the range.
-  maxOpen: z
+/** A blank or absent box leaves the stored value as it is; the service checks the range. */
+const wholeNumberBox = (label: string) =>
+  z
     .string()
     .optional()
     .transform((text, ctx) => {
       if (text === undefined || text.trim() === '') return undefined;
       const trimmed = text.trim().replaceAll(',', '');
       if (!/^\d+$/.test(trimmed)) {
-        ctx.addIssue({ code: 'custom', message: 'The open-item cap must be a whole number.' });
+        ctx.addIssue({ code: 'custom', message: `${label} must be a whole number.` });
         return z.NEVER;
       }
       return Number(trimmed);
-    }),
+    });
+
+const sourcesForm = z.object({
+  enabled: z.enum(['true', 'false']).transform((value) => value === 'true'),
+  sfwPercent: percent('The SFW rate'),
+  nsfwPercent: percent('The NSFW rate'),
+  // Yes/no questions on (share 1), off (0) or back to Knights' environment default (cleared). Absent keeps what is stored.
+  yesNo: z.enum(['on', 'off', 'default']).optional(),
+  maxOpen: wholeNumberBox('The open-item cap'),
+  restrictedReviewDrip: wholeNumberBox('The restricted-review drip'),
 });
 
 export const load: PageServerLoad = async ({ url, locals }) => {
@@ -68,6 +72,9 @@ export const actions: Actions = {
           sfwRate: input.sfwPercent,
           nsfwRate: input.nsfwPercent,
           ...(input.maxOpen === undefined ? {} : { maxOpen: input.maxOpen }),
+          ...(input.restrictedReviewDrip === undefined
+            ? {}
+            : { restrictedReviewDrip: input.restrictedReviewDrip }),
           ...(input.yesNo === undefined
             ? {}
             : { yesNoShare: input.yesNo === 'default' ? null : input.yesNo === 'on' ? 1 : 0 }),

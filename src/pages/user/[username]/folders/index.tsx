@@ -87,7 +87,7 @@ function UserFoldersPage() {
       </Group>
 
       {folderCount === 0 ? (
-        <Stack align="center" gap="xs" py="xl">
+        <Stack align="center" gap="xs" py="xl" data-profile-panel>
           <Text c="dimmed" ta="center">
             {isOwner
               ? 'Folders gather your models, images and articles in one place on your profile.'

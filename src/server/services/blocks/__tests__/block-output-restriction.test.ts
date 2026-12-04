@@ -1273,13 +1273,20 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     const moderated = snapshotFromWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, {
       now: LONG_AFTER,
     });
-    expect(moderated.outputs).toStrictEqual([{ blocked: true }, { blocked: true }, { blocked: true }]);
+    expect(moderated.outputs).toStrictEqual([
+      { blocked: true },
+      { blocked: true },
+      { blocked: true },
+    ]);
     expect(moderated).not.toHaveProperty('model3dOutputs');
     expect(JSON.stringify(moderated)).not.toContain('g1.glb');
-    const listed = projectAppWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    const listed = projectAppWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, {
+      now: LONG_AFTER,
+    });
     expect(listed.images).toStrictEqual([]);
     expect(
-      snapshotFromWorkflow(blockedThumb('MatureContent'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs
+      snapshotFromWorkflow(blockedThumb('MatureContent'), SFW_SIGNED_IN, { now: LONG_AFTER })
+        .outputs
     ).toStrictEqual([
       { restricted: true, reason: 'ceiling' },
       { restricted: true, reason: 'ceiling' },
@@ -1292,7 +1299,10 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
   });
 
   it('a BLOCKED preview render blocks every mesh, and a moderation block beats MatureContent', () => {
-    const withPreview = (thumbnail: Record<string, unknown>, previewImage: Record<string, unknown>) =>
+    const withPreview = (
+      thumbnail: Record<string, unknown>,
+      previewImage: Record<string, unknown>
+    ) =>
       wf([], {
         completedAt: COMPLETED,
         allowMatureContent: false,
@@ -1336,7 +1346,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     ).toStrictEqual([{ blocked: true }, { restricted: true, reason: 'ceiling' }]);
   });
 
-  it("a pending GLB with nothing landed keeps a rating of its own", () => {
+  it('a pending GLB with nothing landed keeps a rating of its own', () => {
     const w = wf([], {
       completedAt: COMPLETED,
       allowMatureContent: false,
@@ -1409,7 +1419,13 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
       delivered[format] = 'url' in out;
       expect(
         isUnratedOutput(
-          { type: 'model3d', format, available: true, nsfwLevel: undefined, blockedReason: undefined },
+          {
+            type: 'model3d',
+            format,
+            available: true,
+            nsfwLevel: undefined,
+            blockedReason: undefined,
+          },
           false
         )
       ).toBe(!delivered[format]);

@@ -119,6 +119,10 @@ func PublicEndpoint(path string) string {
 		return EndpointModelGetAll
 	case ProcedureInfinite:
 		return EndpointInfinite
+	case ProcedureHomeBlock:
+		return EndpointHomeBlock
+	case ProcedureResourceSelect:
+		return EndpointResourceSelect
 	}
 	return ""
 }

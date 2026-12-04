@@ -483,7 +483,7 @@ const RESOURCE_FILE_REVIEW_NACK_CODE: ResourceFileErrorCode = 'forbidden';
  * THE ARITHMETIC, which decides who lands in the band:
  *
  *   available = innerHeight − 60 (header) − 57 (AppFooter 45 + its mt-3 12)
- *                           − AdhesiveAd (90 desktop / 50 mobile / 0 for paid)
+ *                           − AdhesiveAd (.red only: 90 desktop / 50 mobile / 0 for paid)
  *                           − nav announcement slot (Buzz Bonus ~32 when active,
  *                             plus 44 per event strip)
  *
