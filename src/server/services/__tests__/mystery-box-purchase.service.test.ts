@@ -609,9 +609,8 @@ describe('buying a pack of boxes', () => {
     nothingClaimedOrCharged();
   });
 
-  // The event's prices: a single box is 500, the 10-pack 4,500. The charge is whatever the listing row
-  // holds, so these literals fail when a definition changes, and when the charge stops following it.
-  describe('at the Tree Farm prices', () => {
+  // The charge is the listing row's unitAmount, once.
+  describe('the amount charged', () => {
     const TREE_FARM_PACK = 4500;
     const tenPack = {
       ...packListing,
@@ -621,7 +620,7 @@ describe('buying a pack of boxes', () => {
     };
     const charged = () => mocks.createMultiTx.mock.calls.map(([arg]) => arg.amount);
 
-    it('charges the 10-pack its listing price of 4,500, once', async () => {
+    it('charges the pack its listing price, once', async () => {
       dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(tenPack);
       world.listingMeta[SECOND_LISTING_ID] = tenPack.meta;
       world.contents = [...Array.from({ length: 10 }, (_, i) => hat(i + 1)), rare(11)];
@@ -639,7 +638,7 @@ describe('buying a pack of boxes', () => {
       expect(charged()).toEqual([4500]);
     });
 
-    it('charges a single box its listing price of 500, once', async () => {
+    it('charges a single box its listing price, once', async () => {
       dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(listing);
       await purchaseCosmeticShopItem({
         userId: BUYER_ID,
