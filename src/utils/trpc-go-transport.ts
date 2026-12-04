@@ -26,6 +26,7 @@ let feedGoTransportResourceSelectEnabled = false;
 let feedGoTransportCommentSectionEnabled = false;
 let feedGoTransportRemixVisibilityEnabled = false;
 let feedGoTransportUserCreatorEnabled = false;
+let feedGoTransportActiveSalesEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
@@ -111,4 +112,9 @@ export function setFeedGoTransportRemixVisibilityEnabled(enabled: boolean) {
 /** `feedGoTransportUserCreator`: `user.getCreator`. */
 export function setFeedGoTransportUserCreatorEnabled(enabled: boolean) {
   feedGoTransportUserCreatorEnabled = enabled;
+}
+
+/** `feedGoTransportActiveSales`: `model.getActiveSales`. */
+export function setFeedGoTransportActiveSalesEnabled(enabled: boolean) {
+  feedGoTransportActiveSalesEnabled = enabled;
 }
