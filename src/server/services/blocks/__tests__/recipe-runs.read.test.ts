@@ -161,7 +161,7 @@ describe('recipeRunsReader().getRecords origin check', () => {
   const A = `${RUN}a`;
   const B = `${RUN}b`;
   const live = 'event: live\ndata: {}\n\n';
-  const get = async (text: string, urns = [A, B], o = origin()) => {
+  const get = async (text: string, urns = [A, B], o: RecipeRunsRead.OriginCheck = origin()) => {
     fetchMock.mockResolvedValueOnce(sse(text));
     return read.recipeRunsReader(o)!.getRecords(read.RECIPE_RUNS_SCHEMAS.run, urns);
   };
@@ -286,7 +286,7 @@ describe('recipeRunsReader().getRecords origin check', () => {
   it('refuses a seq that is not a decimal integer even with no seq guard', async () => {
     const e = entity(A, {});
     const bad = frame({ ...e, meta: { signing: signing(e, '1e3') } });
-    const got = await get(bad + upsert(B, {}) + live, [A, B], { keys, seqs: undefined });
+    const got = await get(bad + upsert(B, {}) + live, [A, B], { keys });
     expect(got.records.has(A)).toBe(false);
     expect(got.records.has(B)).toBe(true);
   });
