@@ -13,8 +13,9 @@
  *   counts it under `parity_replay="true"` in `civitai_app_api_route_requests_total`
  *   (api-route.metrics.ts), apart from direct traffic.
  *
- * A client that sends the header itself only opts out of both, which changes nothing it reads
- * (superjson is the format every client decodes).
+ * A client that sends the header itself gets all three, and none changes what it reads (superjson
+ * is the format every client decodes); but its requests then count as replays, not direct traffic,
+ * so a `parity_replay="false"` read is a lower bound on direct traffic, not an exact count.
  */
 export const FEED_GO_PARITY_REPLAY_HEADER = 'x-feed-go-parity-replay';
 
