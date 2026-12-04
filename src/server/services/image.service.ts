@@ -1558,20 +1558,11 @@ export async function handleUnblockImages({
     const restoredIds = rows.filter((row) => !row.keptBlocked).map((row) => row.id);
     const writtenIds = new Set(rows.map((row) => row.id));
     const ruleBlocked = rows.filter((row) => row.ruleBlocked);
-    const ruleBlockedIds = new Set(ruleBlocked.map((row) => row.id));
-    ruleBlockedAll.push(...ruleBlockedIds);
+    ruleBlockedAll.push(...ruleBlocked.map((row) => row.id));
     const lifted = images.filter((image) => writtenIds.has(image.id));
     const liftedIds = lifted.map((image) => image.id);
     liftedAll.push(...lifted);
     const postIds = uniq(lifted.map(({ postId }) => postId).filter(isDefined));
-    // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist, even
-    // when a restored row in the batch shares it: the blocklist is per hash.
-    const keptHashes = new Set(
-      lifted.filter(({ id }) => ruleBlockedIds.has(id)).map(({ pHash }) => pHash)
-    );
-    const unblocklisted = lifted.filter(
-      ({ id, pHash }) => !ruleBlockedIds.has(id) && !keptHashes.has(pHash)
-    );
     await Promise.all([
       // Drops its blocks' deferred effects unfired.
       liftedIds.length &&
@@ -1602,11 +1593,6 @@ export async function handleUnblockImages({
       // The unblock SQL above can rewrite "minor", which no trigger watches.
       queueDocumentsForImageMinorChanges({ minorImageIds: liftedIds }),
       deleteImagTagsForReviewByImageIds(liftedIds),
-      bulkRemoveBlockedImages(unblocklisted.map(({ pHash }) => pHash).filter(isDefined), {
-        step: 'unblock',
-        imageIds: unblocklisted.map(({ id }) => id),
-        actorUserId: moderatorId,
-      }),
       // Comic projects are gated on `Image.needsReview`/`ingestion`/
       // `tosViolation`. Unblock flips those, but `processImageScanWorkflow`
       // (where the standard re-queue lives) isn't on this code path —
@@ -1648,9 +1634,26 @@ export async function handleUnblockImages({
     restoredAll.push(...restoredIds);
   });
 
+  // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist, even
+  // when another lifted row shares it: the blocklist is per hash. Once, over every chunk.
+  const ruleBlockedSet = new Set(ruleBlockedAll);
+  const keptHashes = new Set(
+    liftedAll
+      .filter(({ id }) => ruleBlockedSet.has(id))
+      .map(({ pHash }) => pHash)
+      .filter(isDefined)
+  );
+  const unblocklisted = liftedAll.filter(
+    ({ id, pHash }) => pHash != null && !ruleBlockedSet.has(id) && !keptHashes.has(pHash)
+  );
+  await bulkRemoveBlockedImages(unblocklisted.map(({ pHash }) => pHash).filter(isDefined), {
+    step: 'unblock',
+    imageIds: unblocklisted.map(({ id }) => id),
+    actorUserId: moderatorId,
+  });
+
   // Resolve any pending appeals for images that were in appeal review
   // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
-  const ruleBlockedSet = new Set(ruleBlockedAll);
   const appealImageIds = liftedAll
     .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
     .map((img) => img.id);

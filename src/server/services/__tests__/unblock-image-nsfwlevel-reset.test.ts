@@ -495,6 +495,50 @@ describe('handleUnblockImages and a rule-Blocked row sharing a pHash with a rest
   });
 });
 
+describe('handleUnblockImages over more than one chunk', () => {
+  it('keeps a hash a rule-Blocked row in one chunk shares with a restored row in another', async () => {
+    vi.clearAllMocks();
+    capturedClickhouse.length = 0;
+    vi.mocked(createNotification).mockResolvedValue(undefined as never);
+    // 501 rows: two chunks of the unblock's limiter, which takes 500 at a time.
+    const ids = Array.from({ length: 501 }, (_, i) => i + 1);
+    const hashOf = (id: number) => (id === 1 || id === 501 ? 555555n : id === 2 ? 666666n : null);
+    mockFindMany.mockResolvedValue(
+      ids.map((id) => ({
+        id,
+        userId: 1,
+        postId: null,
+        pHash: hashOf(id),
+        nsfwLevel: 32,
+        blockedFor: 'moderated',
+        needsReview: null,
+      })) as never
+    );
+    const passthrough = dbWrite.$queryRaw.getMockImplementation()!;
+    dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
+      /AS "keptBlocked"/.test(strings.join('?'))
+        ? Promise.resolve(
+            unblockedRows(values).map(({ id }) =>
+              id === 1
+                ? { id, keptBlocked: true, ruleBlocked: true, ruleReason: 'held' }
+                : { id, keptBlocked: false, ruleBlocked: false, ruleReason: null }
+            )
+          )
+        : passthrough(strings, ...values)) as never);
+    try {
+      const result = await handleUnblockImages({ csamReview: true, ids, moderatorId: 2 } as any);
+
+      expect(result.restored.map(({ id }) => id)).toContain(501);
+      const disables = capturedClickhouse.filter((sql) => sql.includes('blocked_images'));
+      expect(disables.join(' ')).not.toContain('555555');
+      expect(disables.length).toBeGreaterThan(0);
+      for (const sql of disables) expect(sql).toContain('666666');
+    } finally {
+      dbWrite.$queryRaw.mockImplementation(passthrough as never);
+    }
+  });
+});
+
 describe('handleUnblockImages and a block that put its effects off', () => {
   beforeEach(() => {
     vi.clearAllMocks();
