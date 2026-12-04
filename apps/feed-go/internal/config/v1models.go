@@ -16,10 +16,6 @@ import (
 type V1Models struct {
 	// BaseURL is NEXTAUTH_URL, the Node app's getBaseUrl(): the `[id]` body's download URL prefix.
 	BaseURL string
-	// ResponseCacheTTL is the `[id]` origin cache's logical TTL Node reads it with: CacheTTL.sm (180 s)
-	// where the Node pods run with IS_DATAPACKET, which FEED_GO_MODEL_RESPONSE_CACHE mirrors (default
-	// on); 0 = not read.
-	ResponseCacheTTL time.Duration
 	// Serve is FEED_GO_SERVE_V1_MODELS (default off): compute `GET /api/v1/models` and
 	// `/api/v1/models/{id}` on the public listener. Off, every request there is proxied to FallbackURL.
 	Serve bool
@@ -469,9 +465,6 @@ func LoadV1Models() V1Models {
 	c.CircuitTripThreshold = positiveIntEnv("MEILI_CIRCUIT_TRIP_THRESHOLD", 0)
 	c.CircuitWindow = time.Duration(positiveIntEnv("MEILI_CIRCUIT_WINDOW_SECONDS", 0)) * time.Second
 	c.CircuitCooldown = time.Duration(positiveIntEnv("MEILI_CIRCUIT_COOLDOWN_SECONDS", 0)) * time.Second
-	if boolEnv("FEED_GO_MODEL_RESPONSE_CACHE", true) {
-		c.ResponseCacheTTL = 180 * time.Second
-	}
 	return c
 }
 

@@ -151,7 +151,7 @@ const guardState = () =>
 
 const readsCounter = registerCounterWithLabels({
   name: 'image_metrics_guard_reads_total',
-  help: 'Guarded image-metrics ClickHouse reads (image-metrics-ssr-guard), by mode and outcome: ok, timeout and error ran; breaker_open and bulkhead_full were rejected without reaching ClickHouse',
+  help: 'Guarded image-metrics ClickHouse reads (image-metrics-ssr-guard), by mode and outcome: ok, timeout and error ran; breaker_open and bulkhead_full were rejected without reaching ClickHouse; cache_only was a signed-out client read served from the cache alone (image-metrics-anon-guard)',
   labelNames: ['mode', 'outcome'] as const,
 });
 
@@ -260,3 +260,13 @@ const guardGate = createCachedFlagGate(readGuardFlag);
 
 /** `image-metrics-ssr-guard`, read at most once per 5s per process; unknown or a throw reads as OFF. */
 export const imageMetricsGuardEnabled = () => guardGate();
+
+const readAnonGuardFlag = readFliptSwitch(() => FLIPT_FEATURE_FLAGS.IMAGE_METRICS_ANON_GUARD);
+const anonGuardGate = createCachedFlagGate(readAnonGuardFlag);
+
+/** `image-metrics-anon-guard`, read at most once per 5s per process; unknown or a throw reads as OFF. */
+export const imageMetricsAnonGuardEnabled = () => anonGuardGate();
+
+/** A signed-out client read answered from the metrics cache alone (`image-metrics-anon-guard`). */
+export const countCacheOnlyImageMetricsRead = () =>
+  readsCounter.inc({ mode: 'fill', outcome: 'cache_only' });

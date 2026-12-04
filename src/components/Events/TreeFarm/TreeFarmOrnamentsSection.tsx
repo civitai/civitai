@@ -1,9 +1,10 @@
 import { Button, Text } from '@mantine/core';
-import { IconCheck, IconGift, IconSnowflake } from '@tabler/icons-react';
+import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { EventItemGrid } from '~/components/Events/ScoredEvent/EventItemCard';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { formatDate } from '~/utils/date-helpers';
@@ -15,7 +16,8 @@ import {
   useTreeFarmStarters,
 } from './tree-farm.data';
 import { startHangAndReveal, useEnsureOrnamentOwned } from './tree-farm.hang';
-import { firstOpenTree, nextOrnament } from './tree-farm.utils';
+import { TreeFarmOrnamentCard } from './TreeFarmOrnamentCard';
+import { firstOpenTree, orderOrnaments } from './tree-farm.utils';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
 
@@ -41,14 +43,13 @@ export function TreeFarmOrnamentsSection({
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
   const open = firstOpenTree(trees);
-  const ornament = nextOrnament(mine);
   const ensureOwned = useEnsureOrnamentOwned();
-  const hang = async () => {
-    if (open && ornament != null && (await ensureOwned(ornament)))
-      startHangAndReveal(open, ornament);
+  const hang = async (cosmeticId: number) => {
+    if (open && (await ensureOwned(cosmeticId))) startHangAndReveal(open, cosmeticId);
   };
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
+  const cards = signedIn && !needsStarter;
   return (
     <section className="flex flex-col gap-4" aria-label="Your ornaments">
       <EventSectionHeading
@@ -57,58 +58,29 @@ export function TreeFarmOrnamentsSection({
         title="Your ornaments"
         subtitle="Each ornament you own can be hung once a day."
       />
-      <div
-        className={clsx(styles.surface, 'flex flex-col gap-4 rounded-2xl', !needsStarter && 'p-4')}
-      >
-        {needsStarter ? (
+      {needsStarter ? (
+        <div className={clsx(styles.surface, 'flex flex-col gap-4 rounded-2xl')}>
           <StarterPicker />
-        ) : (
-          <>
-            <div className="flex flex-col gap-3 @sm:flex-row @sm:items-center">
-              <div className="min-w-0 flex-1">
-                <Text fw={800} className="text-lg">
-                  {!signedIn ? 'Sign in to hang ornaments' : `${mine.readyToday} ready today`}
-                </Text>
-                {signedIn && mine.readyToday === 0 && (
-                  <Text size="sm" c="gray.3">
-                    Ready again {formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
-                  </Text>
-                )}
-              </div>
-              <LoginRedirect reason="perform-action">
-                <Button
-                  radius="xl"
-                  color="red"
-                  size="md"
-                  leftSection={<IconSnowflake size={18} />}
-                  disabled={!canPlay || !open || (signedIn && mine.readyToday === 0)}
-                  onClick={signedIn ? hang : undefined}
-                  className="max-@sm:w-full"
-                >
-                  Hang your ornament
-                </Button>
-              </LoginRedirect>
-            </div>
-            {signedIn && (
-              <ul className="m-0 flex list-none flex-wrap gap-2 p-0" aria-label="Owned ornaments">
-                {mine.ornaments.map((o) => (
-                  <li
-                    key={o.cosmeticId}
-                    className={clsx(
-                      styles.tile,
-                      'flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold',
-                      o.hungToday && 'opacity-60'
-                    )}
-                  >
-                    {o.hungToday ? 'Used today' : 'Ready'}
-                    {!o.hungToday && <IconCheck size={14} />}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-      </div>
+        </div>
+      ) : cards ? (
+        <EventItemGrid testId="my-ornaments-grid">
+          {orderOrnaments(mine.ornaments).map((o) => (
+            <TreeFarmOrnamentCard
+              key={o.cosmeticId}
+              ornament={o}
+              canHang={canPlay && !!open}
+              resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
+              onHang={() => hang(o.cosmeticId)}
+            />
+          ))}
+        </EventItemGrid>
+      ) : (
+        <LoginRedirect reason="perform-action">
+          <Button radius="xl" className="self-start">
+            Sign in to see and hang your ornaments
+          </Button>
+        </LoginRedirect>
+      )}
     </section>
   );
 }

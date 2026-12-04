@@ -129,7 +129,6 @@ func TestServeListComputesModelDataMiss(t *testing.T) {
 	d := w.deps(t)
 	d.Sources.Compute = &hydrate.MissCompute{Now: func() time.Time { return testNow }}
 	d.Config.ServeDataMiss = true
-	d.Config.ResponseCacheTTL = 0
 	if _, err := ServeDetail(context.Background(), d, DetailRequest{ID: "5001", TrainingDataSQL: TrainingDataSQLHash}); reason(err) != "v1-models-data-miss" {
 		t.Errorf("[id] sample, no miss computation: %q (%v), want v1-models-data-miss", reason(err), err)
 	}
@@ -138,7 +137,7 @@ func TestServeListComputesModelDataMiss(t *testing.T) {
 	idReads := 0
 	d.Sources.Replica = &testkit.DB{Routes: append(modelDataRoutes(&idReads), w.db.Routes...)}
 	d.Sources.Compute = &hydrate.MissCompute{Now: func() time.Time { return testNow }}
-	d.Config.ComputeMisses, d.Config.ServeDataMiss, d.Config.ResponseCacheTTL = true, true, 0
+	d.Config.ComputeMisses, d.Config.ServeDataMiss = true, true
 	if _, err := ServeDetail(context.Background(), d, DetailRequest{ID: "5001", Serving: true}); err != nil || idReads != 1 {
 		t.Errorf("[id] public, switch on: %v (%s), %d lookups; want served from one lookup", err, reason(err), idReads)
 	}

@@ -20,7 +20,7 @@ import type {
   Wan30TextToVideoInput,
   Wan30ImageToVideoInput,
   VideoGenStepTemplate,
-  VideoInterpolationStepTemplate,
+  VideoInterpolationStepTemplateWritable,
 } from '@civitai/orchestration-client';
 
 import { removeEmpty } from '~/utils/object-helpers';
@@ -44,7 +44,10 @@ export type WanGenerationData = EcosystemData<
 
 type WanSteps =
   | [VideoGenStepTemplate]
-  | [VideoGenStepTemplate & { metadata: { suppressOutput: true } }, VideoInterpolationStepTemplate];
+  | [
+      VideoGenStepTemplate & { metadata: { suppressOutput: true } },
+      VideoInterpolationStepTemplateWritable
+    ];
 
 type WanVersion = 'v2.1' | 'v2.2' | 'v2.2-5b' | 'v2.5' | 'v2.7' | 'v3.0';
 
@@ -188,10 +191,10 @@ export const createWanSteps = defineHandler<WanGenerationData, WanSteps>(async (
         }) as Wan22ComfyVideoGenInput,
         metadata: { suppressOutput: true },
       };
-      const videoInterpolationStep: VideoInterpolationStepTemplate = {
+      const videoInterpolationStep: VideoInterpolationStepTemplateWritable = {
         $type: 'videoInterpolation',
         input: {
-          video: { $ref: '$0', path: 'output.video.url' } as unknown as string,
+          video: { $ref: '$0', path: 'output.video.url' },
           interpolationFactor: 2,
           model: 'VFIMamba',
         },
