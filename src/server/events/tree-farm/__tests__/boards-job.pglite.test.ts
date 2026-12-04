@@ -392,6 +392,30 @@ describe('the roster', () => {
     ]);
   });
 
+  it('ranks a page that starts inside a tie by position after its first row', async () => {
+    const page = await roster('ornaments', 1, 2);
+    expect(page.items.map((i) => [i.rank, i.userId])).toEqual([
+      [1, 1],
+      [3, 3],
+    ]);
+  });
+
+  it('lists no player excluded from leaderboards', async () => {
+    await h.pg.exec(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = 2`);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect((await roster('owned')).items.map((i) => i.userId)).toEqual([1]);
+  });
+
+  // The owned board is the roster's alone: its failure must not stop the other boards or the rungs.
+  it('still writes the other boards when the owned count fails', async () => {
+    fake.zsets.clear();
+    dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValue(new Error('db down'));
+    const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(result).toMatchObject({ players: 3, owners: null });
+    expect(await boardCounts()).toEqual(WRITTEN);
+    expect((await roster('owned')).items).toEqual([]);
+  });
+
   it('ranks a later page from the players above it', async () => {
     const page = await roster('ornaments', 1, 1);
     expect(page.items.map((i) => [i.rank, i.userId])).toEqual([[1, 1]]);

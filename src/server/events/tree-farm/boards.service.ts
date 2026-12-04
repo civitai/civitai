@@ -65,6 +65,8 @@ export type TreeFarmBoard = 'ornaments' | 'trees';
 export type TreeFarmRosterSort = 'owned' | TreeFarmBoard;
 const ROSTER_STATS = ['owned', 'ornaments', 'trees'] as const;
 const ROSTER_PAGE_MAX = 48;
+/** Deepest offset a roster page may start at; the procedure's input cap. */
+export const ROSTER_CURSOR_MAX = 10_000;
 
 const BOARD_TTL_S = 10 * 60;
 const BOARD_LIMIT = 100;
@@ -182,17 +184,15 @@ const ornamentIdsSql = () => Prisma.sql`
 `;
 
 /**
- * Per player: the distinct Tree Farm ornaments they hold, from any source. UserCosmetic has no
- * cosmeticId index, so this scans it (about 1.8M rows in 2026-12); fine on the replica every 2
- * minutes, and `tree-farm-boards-slow` says when it is not.
+ * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
+ * cosmeticId index, so this is one scan of it (about 1.8M rows in 2026-12) on the replica every 2
+ * minutes; the ids are passed in so the planner cannot loop the scan per ornament.
  */
-export const ownedRowsSql = (hidden: number[]) => Prisma.sql`
+export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
   FROM "UserCosmetic" uc
-  JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
   JOIN "User" u ON u.id = uc."userId"
-  WHERE c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}
-    AND c.id <> ALL(${hidden}::int[])
+  WHERE uc."cosmeticId" = ANY(${shown}::int[])
     AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
   GROUP BY uc."userId"
 `;
@@ -204,14 +204,29 @@ async function readCounts() {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
       const [goal] = await tx.$queryRaw<{ shipped: number }[]>(treesShippedSql());
       const rows = await tx.$queryRaw<BoardRow[]>(boardRowsSql(await keptOffOrnamentIds(tx)));
-      const ornamentIds = (await tx.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
-      const owned = await tx.$queryRaw<{ userId: number; owned: number }[]>(
-        ownedRowsSql(await hiddenOrnamentIds(ornamentIds))
-      );
-      return { treesShipped: goal?.shipped ?? 0, rows, owned };
+      return { treesShipped: goal?.shipped ?? 0, rows };
     },
     { timeout: 60_000 }
   );
+}
+
+/** The roster's owned board, apart from the others: its failure must not hold up them or the rungs. */
+async function refreshOwnedBoard() {
+  const ornamentIds = (await dbRead.$queryRaw<{ id: number }[]>(ornamentIdsSql())).map((r) => r.id);
+  const hidden = new Set(await hiddenOrnamentIds(ornamentIds));
+  const shown = ornamentIds.filter((id) => !hidden.has(id));
+  const owned = await dbRead.$transaction(
+    async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
+      return tx.$queryRaw<{ userId: number; owned: number }[]>(ownedRowsSql(shown));
+    },
+    { timeout: 40_000 }
+  );
+  await writeBoard(
+    boardKeys().owned,
+    owned.map((row) => ({ score: row.owned, value: String(row.userId) }))
+  );
+  return owned.length;
 }
 
 // Written to `:next` and swapped in one MULTI, so a reader never sees half a board; an empty board
@@ -227,16 +242,8 @@ async function writeBoard(key: string, members: { score: number; value: string }
   await multi.exec();
 }
 
-async function writeBoards(
-  rows: BoardRow[],
-  owned: { userId: number; owned: number }[],
-  treesShipped: number
-) {
+async function writeBoards(rows: BoardRow[], treesShipped: number) {
   const keys = boardKeys();
-  await writeBoard(
-    keys.owned,
-    owned.map((row) => ({ score: row.owned, value: String(row.userId) }))
-  );
   await writeBoard(
     keys.ornaments,
     rows.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
@@ -450,12 +457,16 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   if (!(await gates.machineryOn())) return { skipped: 'machinery off' };
 
   const started = Date.now();
-  const { treesShipped, rows, owned } = await readCounts();
-  await writeBoards(rows, owned, treesShipped);
+  const { treesShipped, rows } = await readCounts();
+  await writeBoards(rows, treesShipped);
   const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
+  const owners = await refreshOwnedBoard().catch((e) => {
+    logToAxiom({ type: 'error', name: 'tree-farm-owned-board', error: safeError(e) });
+    return null;
+  });
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
-  return { treesShipped, players: rows.length, opened, ms };
+  return { treesShipped, players: rows.length, owners, opened, ms };
 }
 
 type Degraded = { onDegraded?: () => void };
@@ -592,16 +603,16 @@ export async function getTreeFarmRoster({
     ),
   ]);
   const [owned, ornaments, trees] = page.stats;
-  // Competition rank, continued from the players above this page.
+  // Competition rank: the first row from the players above it, later ones from their position.
   let rank = page.above;
   const next = cursor + page.entries.length;
   return {
     updatedAt: page.updatedAt,
     total: page.total,
-    nextCursor: next < page.total ? next : null,
+    nextCursor: next > cursor && next < page.total && next <= ROSTER_CURSOR_MAX ? next : null,
     items: page.entries.map((entry, index) => {
-      if (index === 0 || entry.score !== page.entries[index - 1].score)
-        rank = page.above + index + 1;
+      if (index === 0) rank = page.above + 1;
+      else if (entry.score !== page.entries[index - 1].score) rank = cursor + index + 1;
       const userId = Number(entry.value);
       return {
         rank,

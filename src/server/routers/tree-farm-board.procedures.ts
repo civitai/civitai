@@ -8,6 +8,7 @@ import {
   getTreeFarmGoal,
   getTreeFarmLeaderboard,
   getTreeFarmRoster,
+  ROSTER_CURSOR_MAX,
   setTreeFarmMilestoneTarget,
   TREE_FARM_RUNG_IDS,
 } from '~/server/events/tree-farm/boards.service';
@@ -69,7 +70,7 @@ export const treeFarmBoardProcedures = {
     .input(
       z.object({
         sort: z.enum(['owned', 'ornaments', 'trees']),
-        cursor: z.number().int().min(0).max(10_000).default(0),
+        cursor: z.number().int().min(0).max(ROSTER_CURSOR_MAX).default(0),
         limit: z.number().int().min(1).max(48).default(24),
       })
     )
