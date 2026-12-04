@@ -41,6 +41,7 @@ import {
   crucibleCoverScanSelect,
   crucibleScannedSql,
   isCrucibleCoverListed,
+  isCrucibleImageWithheld,
   levelsIntersecting,
 } from '~/server/services/crucible-visibility.sql';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -6668,10 +6669,11 @@ export const getUserActiveCrucibles = async ({
         imageUrl:
           !entry.crucible.image ||
           !isImageServable(entry.crucible.image, userId, servableView({ asOwner, asModerator })) ||
-          // As the by-id read withholds it: only the crucible's owner and moderators see an unlisted cover.
-          (!asModerator &&
-            entry.crucible.userId !== userId &&
-            !isCrucibleCoverListed(entry.crucible.image)) ||
+          isCrucibleImageWithheld(entry.crucible.image, {
+            ownerId: entry.crucible.userId,
+            viewerId: userId,
+            isModerator: asModerator,
+          }) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

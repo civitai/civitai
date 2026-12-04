@@ -27,7 +27,10 @@ export const crucibleScannedSql = Prisma.sql`c.ingestion = ${CrucibleIngestionSt
  */
 export const crucibleCoverListedSql = Prisma.sql`${coverCoreSql('minorContent')} AND NOT i.poi`;
 
-/** The cover half of crucibleScannedSql and crucibleCoverListedSql, as a Prisma filter on the crucible's `image`. */
+/**
+ * The cover half of crucibleScannedSql and crucibleCoverListedSql, as a Prisma filter on the
+ * crucible's `image`.
+ */
 export const crucibleCoverListedWhere = {
   AND: [
     { ingestion: ImageIngestionStatus.Scanned },
@@ -45,11 +48,20 @@ export const isCrucibleCoverListed = (
   !image.poi;
 
 /**
+ * An image the list surfaces would not show as a cover is withheld from all but its crucible's
+ * owner and moderators.
+ */
+export const isCrucibleImageWithheld = (
+  image: Parameters<typeof isCrucibleCoverListed>[0],
+  viewer: { ownerId: number; viewerId?: number; isModerator: boolean }
+) => !viewer.isModerator && viewer.ownerId !== viewer.viewerId && !isCrucibleCoverListed(image);
+
+/**
  * Which crucibles the semantic search index keeps: the scans every list surface requires, a cover
- * that is not minor, acceptable-minor, POI or blocked, not Cancelled, not taken down, and an owner who is not banned or
- * deleted. The event-engine's
- * CRUCIBLE_ELIGIBLE_SQL is a copy, pinned by the crucible-eligibility parity test. The viewer's
- * levels, textNsfw and the green-site gate are applied per query.
+ * that is not minor, acceptable-minor, POI or blocked, not Cancelled, not taken down, and an owner
+ * who is not banned or deleted. The event-engine's CRUCIBLE_ELIGIBLE_SQL is a copy, pinned by the
+ * crucible-eligibility parity test. The viewer's levels, textNsfw and the green-site gate are
+ * applied per query.
  */
 export const crucibleSemanticEligibleWhere: Prisma.Sql[] = [
   crucibleScannedSql,

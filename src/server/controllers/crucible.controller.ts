@@ -29,7 +29,7 @@ import type {
   ToggleCrucibleFollowInput,
 } from '~/server/schema/crucible.schema';
 import { crucibleListSelect } from '~/server/selectors/crucible.selector';
-import { isCrucibleCoverListed } from '~/server/services/crucible-visibility.sql';
+import { isCrucibleImageWithheld } from '~/server/services/crucible-visibility.sql';
 import {
   assertCanJudgeCrucible,
   getCrucibleCreateEligibility,
@@ -176,11 +176,17 @@ const crucibleForViewer = async ({
   // On green a non-SFW crucible is returned so the page can point to the mature site; its adult
   // text stays off green.
   const canPreview = actsAsModerator(ctx) || crucible?.userId === ctx.user?.id;
-  // A cover or background image the list surfaces would not show as a cover is withheld from
-  // everyone else; the crucible itself still shows, and a withheld background falls back to the cover.
-  const withheldHero =
-    !!crucible?.heroImage && !isCrucibleCoverListed(crucible.heroImage) && !canPreview;
-  const withheldCover = !!crucible?.image && !isCrucibleCoverListed(crucible.image) && !canPreview;
+  // The crucible still shows; a withheld background falls back to the cover.
+  const withheld = (image: Parameters<typeof isCrucibleImageWithheld>[0] | null | undefined) =>
+    !!crucible &&
+    !!image &&
+    isCrucibleImageWithheld(image, {
+      ownerId: crucible.userId,
+      viewerId: ctx.user?.id,
+      isModerator: actsAsModerator(ctx),
+    });
+  const withheldHero = withheld(crucible?.heroImage);
+  const withheldCover = withheld(crucible?.image);
   const served =
     crucible && (withheldHero || withheldCover)
       ? {
