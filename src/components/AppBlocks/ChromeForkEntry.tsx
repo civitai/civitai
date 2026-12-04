@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { IconGitFork } from '@tabler/icons-react';
 
 import { FORK_HOST_SURFACES, useForkGate, useStartFork } from '~/components/Apps/ForkAppAction';
@@ -42,11 +43,17 @@ export function ChromeForkMenuItem({
 function ChromeForkMenuItemBody({ slug }: { slug: string }) {
   const { detail } = useChromeListingDetail(slug);
   const offered = useForkGate(detail);
+  const workOffered = useWorkGate();
+  if (!detail || !offered) return null;
+  const action = <ChromeForkMenuItemAction listingId={detail.id} />;
   // The app's team gets "Work on this app" instead (`ChromeWorkMenuItem`): the same target read,
-  // shared by the query cache.
-  const workTarget = useWorkTarget({ slug }, useWorkGate());
-  if (!detail || !offered || workTarget) return null;
-  return <ChromeForkMenuItemAction listingId={detail.id} />;
+  // shared by the query cache, and asked only for a viewer the work gate admits.
+  return workOffered ? <ForkUnlessTeam slug={slug}>{action}</ForkUnlessTeam> : action;
+}
+
+function ForkUnlessTeam({ slug, children }: { slug: string; children: ReactNode }) {
+  const workTarget = useWorkTarget({ slug }, true);
+  return workTarget ? null : <>{children}</>;
 }
 
 function ChromeForkMenuItemAction({ listingId }: { listingId: string }) {

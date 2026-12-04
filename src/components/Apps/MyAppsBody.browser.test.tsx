@@ -50,9 +50,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
   // The container reads `appBlocks` for the WRITE gate only — the page itself is
   // `appBlocksAuthor`-gated. See the note at its use site.
-  useFeatureFlags: () => ({ appBlocks: mocks.appBlocksFlag, appBlocksAuthor: true }),
-  // "Work on this app" reads the optional flags (App Assistant and its own rollout flag).
-  useOptionalFeatureFlags: () => ({
+  // "Work on this app" reads App Assistant and its own rollout flag from the same flags.
+  useFeatureFlags: () => ({
     appBlocks: mocks.appBlocksFlag,
     appBlocksAuthor: true,
     ...mocks.workFlags,

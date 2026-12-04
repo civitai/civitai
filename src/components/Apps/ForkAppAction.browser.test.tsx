@@ -350,7 +350,7 @@ test('offered on a private run of a delisted app, which the store read cannot se
 
 test('every host that offers Fork also offers "Work on this app", so the team never loses both', async () => {
   const { FORK_HOST_SURFACES } = await import('~/components/Apps/ForkAppAction');
-  const { WORK_HOST_SURFACES } = await import('~/components/Apps/WorkOnAppAction');
+  const { WORK_HOST_SURFACES } = await import('~/components/Apps/workOnAppGate');
   for (const [surface, fork] of Object.entries(FORK_HOST_SURFACES)) {
     if (fork)
       expect(WORK_HOST_SURFACES[surface as keyof typeof WORK_HOST_SURFACES], surface).toBe(true);

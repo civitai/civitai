@@ -1709,7 +1709,12 @@ export function AppListingDetailBody({
  */
 function ListingTeamOrForkButton({ listing }: { listing: ListingDetail }) {
   const workOffered = useWorkGate() && listing.kind === 'onsite';
-  const target = useWorkTarget({ listingId: listing.id }, workOffered);
+  if (!workOffered) return <ListingForkButton listing={listing} />;
+  return <ListingTeamOrForkButtonBody listing={listing} />;
+}
+
+function ListingTeamOrForkButtonBody({ listing }: { listing: ListingDetail }) {
+  const target = useWorkTarget({ listingId: listing.id }, true);
   if (target) return <WorkOnAppButton slug={listing.slug} />;
   return <ListingForkButton listing={listing} />;
 }

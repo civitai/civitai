@@ -30,7 +30,8 @@ import type { NewFeedbackBadge } from '~/components/Apps/appFeedbackInbox';
 import { newFeedbackBadge } from '~/components/Apps/appFeedbackInbox';
 import { ListingCoverThumb, ListingIconThumb } from '~/components/Apps/ListingMediaThumb';
 import { ListingProblemsIndicator } from '~/components/Apps/ListingProblemsIndicator';
-import { useWorkGate, workAssistantHref } from '~/components/Apps/WorkOnAppAction';
+import { canOfferWork, workAssistantHref } from '~/components/Apps/workOnAppGate';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { WORK_ACTION_LABEL } from '~/shared/constants/app-work.constants';
 import { showModRemovedNotice } from '~/components/Apps/listingPublishingActions';
 import { AppListingScreenshotViewer } from '~/components/Apps/AppListingScreenshotViewer';
@@ -203,7 +204,7 @@ function ListingName({ row }: { row: MyAppRow }) {
  * arrival and says so when there is nothing to load yet.
  */
 function WorkOnAppRowLink({ row }: { row: MyAppRow }) {
-  const offered = useWorkGate();
+  const offered = canOfferWork(useFeatureFlags(), !!useCurrentUser());
   // No app block yet: nothing approved to load (a first version in review opens only for its
   // submitter, from the store or the app menu), so no link that would end on "not available".
   if (!offered || row.kind !== 'onsite' || !row.appBlockId || !row.capabilities.submitVersion)

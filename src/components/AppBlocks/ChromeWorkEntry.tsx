@@ -1,11 +1,7 @@
 import { IconCode } from '@tabler/icons-react';
 
-import {
-  WORK_HOST_SURFACES,
-  useWorkGate,
-  useWorkTarget,
-  workAssistantHref,
-} from '~/components/Apps/WorkOnAppAction';
+import { useWorkGate, useWorkTarget } from '~/components/Apps/WorkOnAppAction';
+import { WORK_HOST_SURFACES, workAssistantHref } from '~/components/Apps/workOnAppGate';
 import { WORK_ACTION_LABEL } from '~/shared/constants/app-work.constants';
 import type { BlockHostSurface } from './blockInitFragmentGate';
 import { ChromeSurfaceItem } from './ChromeSurface';
