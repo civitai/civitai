@@ -1111,8 +1111,8 @@ describe('createCrucible — starting images', () => {
     const user = { id: constants.system.user.id, isModerator: true };
     const scopedKey = {
       apiKeyId: 7,
-      apiKeyType: 'User',
-      subject: { type: 'apiKey', id: 7 },
+      apiKeyType: 'User' as const,
+      subject: { type: 'apiKey' as const, id: 7 },
       tokenScope: TokenScope.AIServicesRead,
     };
     expect(withModeratorRightsFor(user, scopedKey)?.isModerator).toBe(true);
