@@ -58,9 +58,49 @@ const OPAQUE_OAUTH_BEARERS: ReadonlyArray<[label: string, token: string]> = [
   ['three dotted segments that are not base64url JSON', 'aaaa.bbbb.cccc'],
 ];
 
-/** Strips comments so the scanner below matches calls, not prose. */
+/**
+ * Strips `/* … *␐/` and `// …` so the ledger below counts CALLS, not PROSE. This repo
+ * documents its own seams heavily — `block-scope.constants.ts` names `verifyBlockToken` in
+ * a docblock, and without this the ledger reported a fifth "call site" that is a comment.
+ * Regex-crude on purpose: it can mis-handle a `//` inside a string literal, which is
+ * harmless for identifier-plus-paren needles and is the only thing this helper is used for.
+ */
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+}
+
+/**
+ * Every production `.ts`/`.tsx` under `src/` whose text contains `needle`, as paths relative
+ * to `src/`, sorted. Tests, `src/tests/` and `__tests__/` are excluded — a mocked
+ * `verifyBlockToken` in a test file is not a call site, and counting them would make the
+ * ledger churn on unrelated test work.
+ *
+ * Walks the tree with `node:fs` rather than shelling out to grep: this repo's interactive
+ * `grep` is a ugrep wrapper that honours `.gitignore`, so a shell-out could return a
+ * confident short list for a generated or ignored path.
+ */
+function productionFilesCalling(needle: string): string[] {
+  const hits: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+        if (abs === path.join(REPO_SRC, 'tests')) continue;
+        walk(abs);
+        continue;
+      }
+      if (!/\.tsx?$/.test(entry.name)) continue;
+      if (/\.(test|spec|browser\.test)\.tsx?$/.test(entry.name)) continue;
+      if (stripComments(readFileSync(abs, 'utf8')).includes(needle)) {
+        // Posix separators, or the ledgers below match only on a posix checkout and this guard reads
+        // as drifted on Windows while the call sites it pins are in fact correct.
+        hits.push(path.relative(REPO_SRC, abs).split(path.sep).join('/'));
+      }
+    }
+  };
+  walk(REPO_SRC);
+  return hits.sort();
 }
 
 async function mintRealBlockJwt(scopes: string[]): Promise<string> {
@@ -164,6 +204,57 @@ describe('block-token kind × app storage — the seam the manifest guard closes
       // And the eleven DO carry the pattern the scanner looks for — the non-zero half of
       // the pair, so "0 matches" can never be read as "clean".
       expect(routesPassingRawBearer().length).toBe(EXPECTED_REVERIFYING_ROUTES.length);
+    });
+
+    /**
+     * The two `verifyBlockToken` call sites, and the three tRPC resolvers that reach the
+     * second one through `resolveBlockToken`. Named so a new one cannot appear unnoticed:
+     *   - `block-scope.middleware.ts`   — the ONE correct site: branches on token kind.
+     *   - `blocks/block-bridge-auth.service.ts` — `resolveBlockToken`, the single tRPC-side
+     *                                      verification, which understands ONE token kind.
+     *                                      Its three callers:
+     *   - `apps-shared.router.ts`       — `resolveSharedContext`: shared storage, all 11
+     *                                      REST routes + the tRPC bridge. THE SEAM: it is
+     *                                      handed the raw bearer and verifies it again.
+     *   - `apps/app-storage.service.ts` — `resolveStorageContext`: per-user storage. NOTE
+     *                                      there is no REST route for it at all, so an
+     *                                      `auth: "oauth"` app has no path to it by any
+     *                                      surface — the second half of why the manifest
+     *                                      guard covers `apps:storage:read/write` too.
+     *   - `blocks/block-bridge-auth.service.ts` itself — `authorizeBlockBridgeToken`, the
+     *                                      tRPC bridge gate for every OTHER bridge procedure.
+     *                                      Out of scope for the manifest guard (it is not
+     *                                      scope-specific), and recorded here because an
+     *                                      `auth: "oauth"` app is expected to use REST, not
+     *                                      the postMessage bridge.
+     * Until the three resolvers were consolidated, each called `verifyBlockToken` itself and
+     * this was one ledger of four files. 🔴 SO THIS LEDGER ALONE NO LONGER SHOWS THE SEAM: two
+     * files here does not mean the resolvers stopped re-verifying the raw bearer. Who calls
+     * `resolveBlockToken` is pinned — derived from the tree, both directions, with the policy
+     * each caller passes — by `pins the approval policy each resolveBlockToken caller passes`
+     * in `src/server/services/__tests__/no-unguarded-block-rest-token.test.ts`. Read the two
+     * together; that one is not repeated here.
+     */
+    it('pins the verifyBlockToken call sites — EXACTLY these two, production code only', () => {
+      const EXPECTED_CALL_SITES = [
+        'server/middleware/block-scope.middleware.ts',
+        'server/services/blocks/block-bridge-auth.service.ts',
+      ].sort();
+
+      // 🔴 ENUMERATES the tree — it does not check the expected files one by one. A
+      // per-file `toContain` would claim to pin "the call sites" while being blind to a
+      // NEW one, which is the whole failure this ledger exists to catch.
+      expect(productionFilesCalling('verifyBlockToken(')).toEqual(EXPECTED_CALL_SITES);
+    });
+
+    // POSITIVE CONTROL for the tree walker: a pattern that MUST be found, and one that must
+    // not. Without this pair, a walker that silently skipped every file (a wrong root, a
+    // filter that excluded `.ts`) would report the empty set and read as "no call sites".
+    it('DISCRIMINATES: the tree walker finds a known symbol and misses an absent one', () => {
+      expect(productionFilesCalling('export function withBlockScope(')).toEqual([
+        'server/middleware/block-scope.middleware.ts',
+      ]);
+      expect(productionFilesCalling('zzNotASymbolThatExistsAnywhere(')).toEqual([]);
     });
   });
 });
