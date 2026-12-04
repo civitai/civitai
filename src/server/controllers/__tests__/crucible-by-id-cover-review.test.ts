@@ -24,10 +24,6 @@ vi.mock('~/server/services/crucible.service', async (importOriginal) => {
       },
   };
 });
-vi.mock('~/server/services/crucible-block-lists', () => ({
-  getAllBlockedCreatorIds: async () => [],
-  getBlockedCreatorIds: async () => [],
-}));
 
 const { getCrucibleByIdHandler } = await import('~/server/controllers/crucible.controller');
 

@@ -16,7 +16,10 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock('~/server/services/bounty-visibility', () => ({ assertBountyVisible: m.bountyVisible }));
-vi.mock('~/server/services/crucible.service', () => ({ assertCrucibleVisible: m.crucibleVisible }));
+vi.mock('~/server/services/crucible.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertCrucibleVisible: m.crucibleVisible,
+}));
 vi.mock('~/server/services/storyline.service', () => ({
   assertStorylineVisible: m.storylineVisible,
 }));
