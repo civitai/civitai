@@ -1,8 +1,4 @@
 import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
-import {
-  bustPublicModelResponseCache,
-  publicModelResponseKey,
-} from '~/server/services/public-model-response-cache';
 import { Prisma } from '@prisma/client';
 import { onStorySparkPostsHidden, onStorySparkPostsRestored } from '~/server/events/points/hooks';
 import { keepTrainingDataPrivateOnStudioVersion } from '~/server/services/training-data-restricted.service';
@@ -1650,7 +1646,6 @@ export async function purgePublicModelShowcaseEdgeCache(
   modelId: number,
   modelVersionIds: number[]
 ) {
-  await bustPublicModelResponseCache(modelId);
   await purgeModelVersionByHashCacheById(modelVersionIds);
   const origin = getBaseUrl();
   await purgeCache({
@@ -3236,8 +3231,6 @@ export const modelVersionDonationGoal = async ({
   return (await getOwnerDonationGoals('ModelVersion', [id]))[id] ?? null;
 };
 
-export { bustPublicModelResponseCache, publicModelResponseKey };
-
 /**
  * The model-level caches that carry a version's data. Both callers below reach it: `bustMvCache`
  * after a status/takedown change, and `applyModelVersionContentChange` after a fan-out rewrite.
@@ -3251,9 +3244,6 @@ export async function bustModelLevelVersionCaches(modelIds: number | number[]) {
   // Stale entries here filter the model out of feeds (versions with status='Draft' get dropped by
   // the post-fetch transform), and `dataForModelsCache` carries `mv."description"`.
   await dataForModelsCache.refresh(mIds);
-  // Drop the origin-side public GET /api/v1/models/[id] response cache for these models so a
-  // takedown / unpublish / update stops serving a stale 200.
-  await bustPublicModelResponseCache(mIds);
   await modelsSearchIndex.queueUpdate(
     mIds.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
   );

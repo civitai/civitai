@@ -36,9 +36,12 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
 import {
+  crucibleCoverListedSql,
   crucibleCoverListedWhere,
   crucibleCoverScanSelect,
   crucibleScannedSql,
+  isCrucibleCoverListed,
+  isCrucibleImageWithheld,
   levelsIntersecting,
 } from '~/server/services/crucible-visibility.sql';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -1012,23 +1015,24 @@ type CrucibleVisibilityRow = {
   } | null;
 };
 
+/** Its text and cover passed their scans, and the cover is rated, out of review and not a ToS violation. */
+const isCrucibleScanClear = (crucible: Pick<CrucibleVisibilityRow, 'ingestion' | 'image'>) =>
+  crucible.ingestion === CrucibleIngestionStatus.Scanned &&
+  crucible.image?.ingestion === ImageIngestionStatus.Scanned &&
+  crucible.image.nsfwLevel !== 0 &&
+  crucible.image.nsfwLevel !== NsfwLevel.Blocked &&
+  crucible.image.needsReview == null &&
+  !crucible.image.tosViolation;
+
 /**
  * Until its text and cover pass their scans, while its cover is unrated or in review or marked a
- * ToS violation, only its creator and moderators see a crucible. List surfaces apply the same cover
+ * ToS violation, only its creator and moderators see a crucible. List surfaces apply a stricter cover
  * rule (crucibleCoverListedWhere).
  */
 export const isCrucibleHiddenByScan = (
   crucible: Omit<CrucibleVisibilityRow, 'nsfwLevel' | 'textNsfw'>,
   { viewerId, isModerator }: CrucibleViewer
-) =>
-  !isModerator &&
-  crucible.userId !== viewerId &&
-  (crucible.ingestion !== CrucibleIngestionStatus.Scanned ||
-    crucible.image?.ingestion !== ImageIngestionStatus.Scanned ||
-    crucible.image.nsfwLevel === 0 ||
-    crucible.image.nsfwLevel === NsfwLevel.Blocked ||
-    crucible.image.needsReview != null ||
-    crucible.image.tosViolation);
+) => !isModerator && crucible.userId !== viewerId && !isCrucibleScanClear(crucible);
 
 /** A moderator's takedown hides the crucible from everyone else, its owner included. */
 export const isCrucibleTakenDownForViewer = (
@@ -1099,11 +1103,15 @@ export async function getJudgingCrucibleIdsForImage({
   imageId,
   viewerId,
   isModerator,
+  asModerator = false,
   isGreen,
 }: {
   imageId: number;
   viewerId: number;
+  /** The account's role: a moderator may judge whatever their creator score. */
   isModerator?: boolean;
+  /** `actsAsModerator(ctx)`: the crucible's visibility gates are lifted. */
+  asModerator?: boolean;
   isGreen?: boolean;
 }): Promise<number[]> {
   // From the active crucibles: CrucibleEntry has no imageId index.
@@ -1123,9 +1131,9 @@ export async function getJudgingCrucibleIdsForImage({
   if (!canJudge) return [];
   const viewer = {
     viewerId,
-    isModerator,
+    isModerator: asModerator,
     isGreen,
-    blockedCreatorIds: await getAllBlockedCreatorIds({ id: viewerId, isModerator }),
+    blockedCreatorIds: await getAllBlockedCreatorIds({ id: viewerId, isModerator: asModerator }),
   };
   const visible = await Promise.all(
     entries.map(({ crucibleId }) =>
@@ -1146,6 +1154,7 @@ const greenSiteSql = (isGreen: boolean) =>
 /** Crucible `c` with cover `i`, as list surfaces may show it to a viewer at `viewerLevel`. */
 const crucibleListedSql = (viewerLevel: number) => Prisma.sql`
   ${crucibleScannedSql}
+  AND ${crucibleCoverListedSql}
   AND ${imageNotRestrictedSql()}
   ${
     viewerLevel > 0 && !Flags.intersects(viewerLevel, nsfwBrowsingLevelsFlag)
@@ -1877,6 +1886,9 @@ export type CrucibleDetail = CrucibleDetailRow & {
   /** The crucible and its cover passed their checks, but the cover is restricted by its base model. Set
    * for its owner and moderators only. */
   coverRestricted: boolean;
+  /** The cover passed its checks but fails the listed-cover rule for another reason, so the crucible
+   * is left out of feeds. Never set with `coverRestricted`; for its owner and moderators only. */
+  coverUnlisted: boolean;
   /** A cover is stored, whether or not this viewer is sent it. */
   hasCover: boolean;
   paidEntryCount: number;
@@ -1981,17 +1993,12 @@ export const getCrucibleDetail = async ({
   const isManager = isModerator || (!!userId && userId === crucible.userId);
   // Judged on the stored cover: a restricted one is withheld below, but the page still shows.
   const hiddenByScan = isCrucibleHiddenByScan(crucible, { viewerId: userId, isModerator });
-  // For the page's notice to its managers: the cover passed its checks but is restricted, so the
-  // crucible is left out of feeds. Never sent to anyone else.
+  // For the page's notices to its managers: the cover passed the checks crucibleScannedSql requires
+  // but fails a listing rule, so the crucible is left out of feeds. Never sent to anyone else.
   const stored = crucible.image;
-  const coverRestricted =
-    (isModerator || userId === crucible.userId) &&
-    crucible.ingestion === CrucibleIngestionStatus.Scanned &&
-    !!stored &&
-    stored.ingestion === ImageIngestionStatus.Scanned &&
-    stored.needsReview == null &&
-    !stored.tosViolation &&
-    isRestrictedImage(stored);
+  const coverChecked = isManager && !!stored && isCrucibleScanClear(crucible);
+  const coverRestricted = coverChecked && isRestrictedImage(stored);
+  const coverUnlisted = coverChecked && !coverRestricted && !isCrucibleCoverListed(stored);
   // A moderator sees a restricted or Blocked-rated image, but a review hold as the rule has it: a
   // minor hold, never a csam one.
   const view = servableView({ asOwner, asModerator: isModerator });
@@ -2043,6 +2050,7 @@ export const getCrucibleDetail = async ({
     image,
     hiddenByScan,
     coverRestricted,
+    coverUnlisted,
     hasCover: !!crucible.image,
     heroImage,
     paidEntryCount,
@@ -6579,6 +6587,10 @@ export const getUserActiveCrucibles = async ({
               url: true,
               modelRestricted: true,
               userId: true,
+              blockedFor: true,
+              minor: true,
+              acceptableMinor: true,
+              poi: true,
               ...crucibleCoverScanSelect,
             },
           },
@@ -6661,6 +6673,11 @@ export const getUserActiveCrucibles = async ({
         imageUrl:
           !entry.crucible.image ||
           !isImageServable(entry.crucible.image, userId, servableView({ asOwner, asModerator })) ||
+          isCrucibleImageWithheld(entry.crucible.image, {
+            ownerId: entry.crucible.userId,
+            viewerId: userId,
+            isModerator: asModerator,
+          }) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

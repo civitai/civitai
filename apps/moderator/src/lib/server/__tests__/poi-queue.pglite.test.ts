@@ -27,6 +27,8 @@ vi.mock('../db', () => ({
   },
 }));
 // Process boundaries: Meilisearch, Redis, the CDN and the reindex queues.
+const createNotification = vi.fn(async (_input: { key: string }) => undefined);
+vi.mock('../notifications', () => ({ getNotifications: () => ({ createNotification }) }));
 vi.mock('../search-index', () => ({ syncSearchIndex: vi.fn(), syncSearchIndexBulk: vi.fn() }));
 vi.mock('../redis', () => ({ getRedis: () => ({ get: async () => '[]' }) }));
 vi.mock('../cache', () => ({ bustImageTagCaches: vi.fn(async () => undefined) }));
@@ -68,6 +70,11 @@ beforeAll(async () => {
       "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
     );
     CREATE TABLE "ComicPanel" ("projectId" INTEGER, "imageId" INTEGER);
+    CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+    CREATE TABLE "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS "Appeal" (id SERIAL PRIMARY KEY, "entityType" TEXT, "entityId" INTEGER, status TEXT);
+    CREATE TABLE IF NOT EXISTS "JobQueue" (type TEXT, "entityType" TEXT, "entityId" INTEGER, "createdAt" TIMESTAMP(3) DEFAULT now(), PRIMARY KEY (type, "entityType", "entityId"));
+    INSERT INTO "ModerationRule" (id, action) VALUES (1, 'Hold'), (2, 'Block');
     INSERT INTO "User" (id, username) VALUES (7, 'uploader');
     INSERT INTO "Model" (id, name, type, poi) VALUES (${POI_MODEL}, 'Some Actor', 'LORA', true), (${CHECKPOINT}, 'Base', 'Checkpoint', false);
     INSERT INTO "ModelVersion" (id, "modelId") VALUES (11, ${POI_MODEL}), (12, ${POI_MODEL}), (21, ${CHECKPOINT});
@@ -136,7 +143,7 @@ describe('dismissFromPoiQueue', () => {
       csamReview: false,
     });
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, keptBlocked: false });
     const { rows } = await pg.query(
       `SELECT "needsReview", poi, "nsfwLevel", ingestion FROM "Image" WHERE id = 1`
     );
@@ -160,6 +167,58 @@ describe('dismissFromPoiQueue', () => {
       needsReview: 'poi',
     });
     expect((await pg.query(`SELECT 1 FROM "ModActivity"`)).rows).toHaveLength(0);
+  });
+
+  // Deliberate (civitai/civitai#11540): a lift keeps a rule's Hold unless the review being cleared is
+  // the Hold's own, and the PoI dismiss is a lift.
+  it.each([
+    ['keeps an image a Hold rule still holds under that Hold', 1, 'modRule'],
+    ['publishes as before under a deleted rule', 99, null],
+  ])('%s', async (_, ruleId, needsReview) => {
+    await pg.query(
+      `UPDATE "Image" SET metadata = jsonb_build_object('ruleId', $1::int, 'ruleReason', 'held') WHERE id = 1`,
+      [ruleId]
+    );
+    expect(
+      await dismissFromPoiQueue({
+        imageId: 1,
+        version: await versionOf(1),
+        userId: 9,
+        csamReview: false,
+      })
+    ).toEqual({ ok: true, keptBlocked: false });
+    expect(
+      (await pg.query(`SELECT "needsReview", metadata FROM "Image" WHERE id = 1`)).rows[0]
+    ).toEqual({ needsReview, metadata: { ruleId, ruleReason: 'held' } });
+  });
+
+  it('applies the Block of a rule whose current action is Block, and tells the owner', async () => {
+    createNotification.mockClear();
+    await pg.query(
+      `UPDATE "Image" SET metadata = jsonb_build_object('ruleId', 2, 'ruleReason', 'held') WHERE id = 1`
+    );
+    expect(
+      await dismissFromPoiQueue({
+        imageId: 1,
+        version: await versionOf(1),
+        userId: 9,
+        csamReview: false,
+      })
+    ).toEqual({ ok: true, keptBlocked: true });
+    expect(
+      (
+        await pg.query(
+          `SELECT ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata FROM "Image" WHERE id = 1`
+        )
+      ).rows[0]
+    ).toEqual({
+      ingestion: 'Blocked',
+      blockedFor: 'moderated',
+      nsfwLevel: 32,
+      needsReview: null,
+      metadata: { ruleId: 2, ruleReason: 'held' },
+    });
+    expect(createNotification.mock.calls.map(([input]) => input.key)).toEqual(['image-block:1']);
   });
 
   it('refuses an image in another queue', async () => {

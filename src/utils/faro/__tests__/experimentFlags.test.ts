@@ -42,6 +42,71 @@ describe('buildRumExperimentAttributes', () => {
     expect(other.exp_feed_go_transport_model_get_all).toBe('true');
   });
 
+  it('carries the remix-cards transport cohort under its exact Loki field name', () => {
+    // A wire string: the remix cards' Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_remix_cards`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportRemixCards: true,
+      feedGoTransport: false,
+    });
+    expect(on.exp_feed_go_transport_remix_cards).toBe('true');
+    expect(on.exp_feed_go_transport).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransport: true });
+    expect(off.exp_feed_go_transport_remix_cards).toBe('false');
+  });
+
+  it('carries the creator-card transport cohort under its exact Loki field name', () => {
+    // A wire string: the creator card's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_user_creator`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportUserCreator: true,
+      feedGoTransportCommentSection: false,
+    });
+    expect(on.exp_feed_go_transport_user_creator).toBe('true');
+    expect(on.exp_feed_go_transport_comment_section).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportCommentSection: true });
+    expect(off.exp_feed_go_transport_user_creator).toBe('false');
+  });
+
+  it('carries the remix-visibility transport cohort under its exact Loki field name', () => {
+    // A wire string: the remix gallery visibility's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_remix_visibility`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportRemixVisibility: true,
+      feedGoTransportRemixCards: false,
+    });
+    expect(on.exp_feed_go_transport_remix_visibility).toBe('true');
+    expect(on.exp_feed_go_transport_remix_cards).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportRemixCards: true });
+    expect(off.exp_feed_go_transport_remix_visibility).toBe('false');
+  });
+
+  it('carries the comment-section transport cohort under its exact Loki field name', () => {
+    // A wire string: the comment section's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_comment_section`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportCommentSection: true,
+      feedGoTransportResourceSelect: false,
+    });
+    expect(on.exp_feed_go_transport_comment_section).toBe('true');
+    expect(on.exp_feed_go_transport_resource_select).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportResourceSelect: true });
+    expect(off.exp_feed_go_transport_comment_section).toBe('false');
+  });
+
+  it('carries the resource-picker transport cohort under its exact Loki field name', () => {
+    // A wire string: the resource picker's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_resource_select`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportResourceSelect: true,
+      feedGoTransportRemixCards: false,
+    });
+    expect(on.exp_feed_go_transport_resource_select).toBe('true');
+    expect(on.exp_feed_go_transport_remix_cards).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportRemixCards: true });
+    expect(off.exp_feed_go_transport_resource_select).toBe('false');
+  });
+
   it('carries the image.getInfinite transport cohort under its exact Loki field name', () => {
     // A wire string: the image.getInfinite Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_infinite`. Its own flag, independent of the other two.

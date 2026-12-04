@@ -220,7 +220,7 @@ func TestServeHandsBack(t *testing.T) {
 		{"array metadata", []row{withMeta(`[]`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-metadata"},
 		{"a feature flag", []row{withMeta(`{"featureFlag": "someFlag"}`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-gated"},
 		{"a null feature flag (present: gated)", []row{withMeta(`{"featureFlag": null}`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-gated"},
-		{"an Event block", []row{withType("Event", `{"event": "x"}`)}, nil, nil, nil, "home-block-gated"},
+		{"an Event block", []row{withType("Event", `{"event": "x"}`)}, nil, nil, nil, "home-block-event"},
 		{"an Announcement block", []row{withType("Announcement", `{}`)}, map[string][]byte{"packed:home-blocks:Announcement:7:green": feedEntry}, nil, nil, "home-block-announcement"},
 		{"a CosmeticShop block", []row{withType("CosmeticShop", `{"cosmeticShopSection": {"id": 3}}`)}, map[string][]byte{"packed:home-blocks:CosmeticShop:3:green": feedEntry}, nil, nil, "home-block-cosmetic-shop"},
 		{"a Social block", []row{withType("Social", `{}`)}, nil, nil, nil, "home-block-type"},

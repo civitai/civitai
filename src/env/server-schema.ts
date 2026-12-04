@@ -1231,6 +1231,14 @@ export const serverSchema = z
     FEATURE_PAGES_SIGNER_URL: z.url().optional(),
     FEATURE_PAGES_CLIENT_ID: z.string().optional(),
     FEATURE_PAGES_CLIENT_SECRET: z.string().optional(),
+    // The data platform's signed author erasures: its JWKS (https) and the key ids it may sign with
+    // (comma list). Either unset: the erasure endpoint answers 503. The cap is new erasures per hour.
+    FEATURE_PAGES_ERASE_JWKS_URL: z
+      .url()
+      .refine((u) => u.startsWith('https://'), 'must be https')
+      .optional(),
+    FEATURE_PAGES_ERASE_KIDS: commaDelimitedStringArray().default([]),
+    FEATURE_PAGES_ERASE_HOURLY_CAP: z.coerce.number().int().positive().default(20),
     // The recipe runner's writes to data.civitai.com's recipe-runs app (runs, verdicts): the internal
     // route's URL and the runner's own service client, whose token the hub at AUTH_JWT_ISSUER mints.
     // Any of the four unset: the runner makes no data calls.
@@ -1445,6 +1453,10 @@ export const serverSchema = z
     // unset, behaviour is identical to single-secret. Pairs with the talos-side
     // APPS_TEKTON_TRIGGER_SECRET_NEXT to complete the three-secret rotation.
     FORGEJO_WEBHOOK_SECRET_NEXT: z.string().optional(),
+    // Internal minter for per-developer Forgejo push tokens: used when BOTH are
+    // set, otherwise the password path is used.
+    FORGEJO_TOKEN_MINTER_URL: z.string().url().optional(),
+    FORGEJO_TOKEN_MINTER_SECRET: z.string().optional(),
     BLOCK_BUILD_CALLBACK_SECRET: z.string().optional(),
     BLOCK_BUILD_CALLBACK_SECRET_NEXT: z.string().optional(),
     APPS_TEKTON_TRIGGER_URL: z.string().url().optional(),

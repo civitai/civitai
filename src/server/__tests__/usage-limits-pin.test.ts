@@ -306,6 +306,8 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'hat-turf.actions': '60:60',
   'hat-turf.settings': '60:20',
   'images.acceptable-minor-updates': '3600:30',
+  'images.minor-review-requests': '86400:5',
+  'images.owner-minor-flags': '3600:30',
   'is-this-ai.watermark-checks': '600:10',
   'is-this-ai.watermark-status': '60:120',
   'merch.claim-attempts': '600:20',

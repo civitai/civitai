@@ -482,7 +482,11 @@ describe('assertBlockWorkflowMintedForViewer reaches the wire', () => {
     // to the SAME token the middleware admitted — a stripped-wrong or hardcoded
     // value would still reach a mocked verifier, and every other assertion here
     // would stay green.
-    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam', { admitRunner: false });
+    // Poll admits a delegate agent's token (it watches its own submits); cancel does not.
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok_seam', {
+      admitRunner: false,
+      admitDelegate: url.includes('/poll'),
+    });
   });
 });
 

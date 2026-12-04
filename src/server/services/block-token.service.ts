@@ -17,6 +17,7 @@ export const BLOCK_TOKEN_AUDIENCE = 'civitai-app-block';
 // the two values would silently 401 (fail-closed but confusing).
 export const DEV_TOKEN_LIFETIME_SECONDS = BLOCK_TOKEN_LIFETIMES_SECONDS.dev;
 export const RUNNER_TOKEN_LIFETIME_SECONDS = BLOCK_TOKEN_LIFETIMES_SECONDS.runner;
+export const DELEGATE_TOKEN_LIFETIME_SECONDS = BLOCK_TOKEN_LIFETIMES_SECONDS.delegate;
 const RATE_LIMIT_WINDOW_SECONDS = BLOCK_TOKEN_MINT_RATE_LIMIT.windowSeconds;
 const RATE_LIMIT_MAX = BLOCK_TOKEN_MINT_RATE_LIMIT.max;
 
@@ -287,6 +288,12 @@ export interface SignBlockTokenInput {
    * `reviewRunForReal` or `privateRun` (the verifier refuses those combinations too).
    */
   runner?: { runId: string; authorizationId: string; runKey: string };
+  /**
+   * An agent's token for one app, minted for the delegate client holding the user's grant:
+   * stamps `mintOrigin: 'delegate'` and `delegateClientId`. Only for a signed-in subject, and
+   * never with `runner`, `dev`, `reviewRunForReal` or `privateRun` (the verifier refuses those too).
+   */
+  delegate?: { clientId: string };
 }
 
 export interface SignBlockTokenResult {
@@ -339,8 +346,23 @@ export class BlockTokenService {
         'block token: a runner token needs a user subject and no dev/review/private-run claim'
       );
     }
+    if (
+      input.delegate &&
+      (input.userId == null ||
+        input.runner !== undefined ||
+        input.dev === true ||
+        input.reviewRunForReal === true ||
+        input.privateRun === true ||
+        input.delegate.clientId === '')
+    ) {
+      throw new Error(
+        'block token: a delegate token needs a user subject, a client id and no runner/dev/review/private-run claim'
+      );
+    }
     const lifetime = input.runner
       ? BLOCK_TOKEN_LIFETIMES_SECONDS.runner
+      : input.delegate
+      ? BLOCK_TOKEN_LIFETIMES_SECONDS.delegate
       : input.dev === true
       ? BLOCK_TOKEN_LIFETIMES_SECONDS.dev
       : input.scopes.some(isSettingsScope)
@@ -391,6 +413,10 @@ export class BlockTokenService {
       claims.runId = input.runner.runId;
       claims.authorizationId = input.runner.authorizationId;
       claims.runKey = input.runner.runKey;
+    }
+    if (input.delegate) {
+      claims.mintOrigin = 'delegate';
+      claims.delegateClientId = input.delegate.clientId;
     }
     // RUN-FOR-REAL marker — stamped ONLY for a mod's consent-gated review
     // run-for-real token. Read (after signature validation) by the runtime spend

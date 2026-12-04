@@ -8,19 +8,24 @@ type ModelVisibilityRow = { status: ModelStatus; userId: number; poi: boolean };
 const modelVisibilitySelect = { status: true, userId: true, poi: true } as const;
 
 /**
- * The viewer the poi rule reads, when it is not the request's user: `ownerOrModeratorViewer(ctx)`,
- * so a scoped key or app token loses the owner's view of their own poi model while their drafts
- * stay open. An object so that an absent viewer (`{ poi: undefined }`) is not read as "no override".
+ * The viewer the owner rules (drafts and `poi`) read, when it is not the request's user:
+ * `ownerOrModeratorViewer(ctx)`, so a scoped key or app token loses the owner's view of their own
+ * drafts and poi model. An object so that an absent viewer (`{ owner: undefined }`) is not read as
+ * "no override".
  */
-type PoiView = { poi: Viewer };
+type OwnerView = { owner: Viewer };
 
 /**
- * Published or the viewer's own, and not `poi` unless the poi viewer's: `getModelHandler`'s rule
+ * Published or the owner viewer's own, and not `poi` unless theirs: `getModelHandler`'s rule
  * without its owner-block check. The caller lets moderators through.
  */
-const isModelVisibleTo = (model: ModelVisibilityRow, viewer?: Viewer, view?: PoiView) =>
-  (model.status === ModelStatus.Published || model.userId === viewer?.id) &&
-  canViewPoiModel(model.poi, model.userId, view ? view.poi : viewer);
+const isModelVisibleTo = (model: ModelVisibilityRow, viewer?: Viewer, view?: OwnerView) => {
+  const owner = view ? view.owner : viewer;
+  return (
+    (model.status === ModelStatus.Published || model.userId === owner?.id) &&
+    canViewPoiModel(model.poi, model.userId, owner)
+  );
+};
 
 /**
  * Null unless `viewer` may see the model (`isModelVisibleTo`). A moderator sees every model, with
@@ -29,7 +34,7 @@ const isModelVisibleTo = (model: ModelVisibilityRow, viewer?: Viewer, view?: Poi
 export async function getModelVisibleToViewer(
   modelId: number,
   viewer?: Viewer,
-  view?: PoiView
+  view?: OwnerView
 ): Promise<{ userId: number | null } | null> {
   if (viewer?.isModerator) return { userId: null };
   const model = await dbRead.model.findUnique({
@@ -47,7 +52,7 @@ export async function getModelVisibleToViewer(
 export async function canViewerOpenModel(
   modelId: number,
   viewer?: Viewer,
-  view?: PoiView
+  view?: OwnerView
 ): Promise<boolean> {
   if (viewer?.isModerator) return true;
   const model = await getModelVisibleToViewer(modelId, viewer, view);

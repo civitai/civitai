@@ -81,7 +81,7 @@ func (s *Server) prepareAssociated(ctx context.Context, r *http.Request) (modelf
 	if r.Method != http.MethodGet {
 		return modelfeed.AssocRequest{}, false, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		return modelfeed.AssocRequest{}, false, fallback.Wrap("input-envelope", err)
 	}

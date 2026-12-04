@@ -608,6 +608,52 @@ describe('buying a pack of boxes', () => {
     await expect(buyPack()).rejects.toThrow('not available');
     nothingClaimedOrCharged();
   });
+
+  // The charge is the listing row's unitAmount, once.
+  describe('the amount charged', () => {
+    const TREE_FARM_PACK = 4500;
+    const tenPack = {
+      ...packListing,
+      unitAmount: TREE_FARM_PACK,
+      title: 'Tree Farm 10-pack',
+      meta: { pack: { size: 10, guaranteedTierIds: [GUARANTEED_TIER] } },
+    };
+    const charged = () => mocks.createMultiTx.mock.calls.map(([arg]) => arg.amount);
+
+    it('charges the pack its listing price, once', async () => {
+      dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(tenPack);
+      world.listingMeta[SECOND_LISTING_ID] = tenPack.meta;
+      world.contents = [...Array.from({ length: 10 }, (_, i) => hat(i + 1)), rare(11)];
+      await purchaseCosmeticShopItem({
+        userId: BUYER_ID,
+        shopItemId: SECOND_LISTING_ID,
+        idempotencyKey: KEY_A,
+        expectedUnitAmount: TREE_FARM_PACK,
+        expectedVersion: VERSION,
+        buzzType: 'yellow',
+        packsEnabled: true,
+        mysteryBoxEnabled: true,
+        countryCode: 'US',
+      });
+      expect(charged()).toEqual([4500]);
+    });
+
+    it('charges a single box its listing price, once', async () => {
+      dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(listing);
+      await purchaseCosmeticShopItem({
+        userId: BUYER_ID,
+        shopItemId: SHOP_ITEM_ID,
+        idempotencyKey: KEY_A,
+        expectedUnitAmount: PRICE,
+        expectedVersion: VERSION,
+        buzzType: 'yellow',
+        packsEnabled: true,
+        mysteryBoxEnabled: true,
+        countryCode: 'US',
+      });
+      expect(charged()).toEqual([500]);
+    });
+  });
 });
 
 describe('buying a mystery box', () => {

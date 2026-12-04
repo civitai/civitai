@@ -99,6 +99,10 @@ import {
   recipeRunnerLoopJob,
   sweepRunnerAttemptsJob,
 } from '~/server/jobs/recipe-runner-ledger';
+import {
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
+} from '~/server/jobs/block-delegate-ledger';
 import { deliverLeaderboardCosmetics } from '~/server/jobs/deliver-leaderboard-cosmetics';
 import { deliverPurchasedCosmetics } from '~/server/jobs/deliver-purchased-cosmetics';
 import { dummyJob } from '~/server/jobs/dummy-job';
@@ -339,6 +343,8 @@ export const jobs: Job[] = [
   settleBlockAuthorFeesJob,
   reconcileRunnerAttemptsJob,
   sweepRunnerAttemptsJob,
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
   recipeRunnerLoopJob,
   confirmMutes,
   botAccountDetection,

@@ -1,4 +1,9 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
+import {
+  assertGenerationDataAccess,
+  toPublicProcessData,
+} from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import {
   credentialViews,
@@ -63,6 +68,11 @@ import { requestServableLevels } from '~/server/utils/browsing-level';
 import { handleLogError, throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.service';
 import { canAppealOwnImage } from '~/server/services/report.service';
+import {
+  getOwnerMinorReviewState,
+  ownerFlagImageMinor,
+  requestImageMinorReview,
+} from '~/server/services/image-owner-minor.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   getEntitiesCoverImageHandler,
@@ -97,6 +107,8 @@ import {
   setTosViolationSchema,
   setVideoThumbnailSchema,
   toggleImageFlagSchema,
+  ownerFlagMinorRateLimits,
+  requestMinorReviewRateLimits,
   updateImageAcceptableMinorRateLimits,
   updateImageAcceptableMinorSchema,
   updateImageNsfwLevelSchema,
@@ -150,15 +162,24 @@ export const imageRouter = router({
   getDetail: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ input, ctx }) =>
-      getImageDetail({
+    .query(async ({ input, ctx }) => {
+      const detail = await getImageDetail({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
+      });
+      // One return type either way, with `resources` absent when withheld.
+      const { resources, ...rest } = detail;
+      const answer: typeof rest & { resources?: typeof resources } = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
       })
-    ),
+        ? rest
+        : { ...rest, resources };
+      return answer;
+    }),
   /**
    * @ported-to-go feed-go · status: shadow · see ports/manifest.json (id: image.getInfinite).
    * Changing this behaviour? Update apps/feed-go/internal/server/server.go, apps/feed-go/internal/feed/infinite.go in the same PR; CI lists every port a PR touches.
@@ -258,7 +279,20 @@ export const imageRouter = router({
     //     tags: (i) => ['image-generation-data', `image-generation-data-${i.id}`],
     //   })
     // )
-    .query(({ input, ctx }) => getImageGenerationData({ id: input.id, viewer: ctx })),
+    .query(({ input, ctx }) => {
+      assertGenerationDataAccess(ctx);
+      return getImageGenerationData({ id: input.id, viewer: ctx });
+    }),
+
+  // The tools, techniques, external source and remix sources of an image, for every viewer: what a
+  // signed-out viewer still sees while `generationDataRequiresLogin` withholds the rest.
+  getPublicProcessData: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    // Projected from the full read for the same viewer, so every visibility rule it applies holds.
+    .query(async ({ input, ctx }) =>
+      toPublicProcessData(await getImageGenerationData({ id: input.id, viewer: ctx }))
+    ),
 
   // #region [tools]
   addTools: verifiedProcedure
@@ -423,10 +457,30 @@ export const imageRouter = router({
       const userId = ownerOrModeratorViewer(ctx)?.id;
       return { canAppeal: !!userId && (await canAppealOwnImage({ imageId: input.id, userId })) };
     }),
-  toggleImageFlag: moderatorProcedure
-    .input(toggleImageFlagSchema)
+  toggleImageFlag: moderatorProcedure.input(toggleImageFlagSchema).mutation(({ input, ctx }) =>
+    toggleImageFlag({
+      ...input,
+      csamReview: !!ctx.features?.csamReports,
+      moderatorId: ctx.user.id,
+    })
+  ),
+  ownerFlagMinor: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .use(rateLimit(ownerFlagMinorRateLimits, undefined, { onlyCountSuccess: true }))
+    .mutation(({ input, ctx }) => ownerFlagImageMinor({ imageId: input.id, userId: ctx.user.id })),
+  requestMinorReview: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .use(rateLimit(requestMinorReviewRateLimits, undefined, { onlyCountSuccess: true }))
     .mutation(({ input, ctx }) =>
-      toggleImageFlag({ ...input, csamReview: !!ctx.features?.csamReports })
+      requestImageMinorReview({ imageId: input.id, userId: ctx.user.id })
+    ),
+  getOwnerMinorReviewState: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    .query(({ input, ctx }) =>
+      getOwnerMinorReviewState({ imageId: input.id, userId: ctx.user.id })
     ),
   refreshImageResources: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })

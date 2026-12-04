@@ -104,6 +104,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
     earn,
     notice,
     pending,
+    showPreview,
     previewCosmetic,
   } = form;
 
@@ -162,7 +163,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
             {artOk && (
               <Stack gap={6}>
                 <Divider label="Preview" labelPosition="left" />
-                <CosmeticPreview cosmetic={previewCosmetic} />
+                <CosmeticPreview cosmetic={previewCosmetic} sidebarSizingGuide />
               </Stack>
             )}
             <Alert color="blue" icon={<IconInfoCircle size={18} />}>
@@ -244,10 +245,10 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
               onReplace={form.handleReplace}
             />
 
-            {artOk && (
+            {showPreview && (
               <Stack gap={6}>
                 <Divider label="Preview" labelPosition="left" />
-                <CosmeticPreview cosmetic={previewCosmetic} />
+                <CosmeticPreview cosmetic={previewCosmetic} sidebarSizingGuide />
               </Stack>
             )}
 

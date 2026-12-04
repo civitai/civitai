@@ -41,6 +41,12 @@ import rehypeRaw from 'rehype-raw';
 import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
+import { ProfileSidebarPreview } from '~/components/Profile/ProfileSidebarPreview';
+import {
+  findOwnedCosmetic,
+  previewSidebarColor,
+  previewSidebarCosmetics,
+} from '~/components/Profile/profile-sidebar-preview';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
 import {
   pageThemeColors,
@@ -1057,18 +1063,7 @@ export default function UserProfileEditModal({
   );
 
   const sidebarGroup = (
-    <>
-      <InputCosmeticSelect
-        name="sidebarBackground"
-        label="Sidebar background"
-        description="Shown behind your profile picture, fading into the sidebar below. Select it again to remove it"
-        shopUrl={`/shop?cosmeticTypes=${CosmeticType.SidebarBackground}`}
-        nothingFound={<Text size="xs">You don&rsquo;t have any sidebar backgrounds yet</Text>}
-        data={sidebarBackgrounds}
-        onShopClick={handleClose}
-      />
-      <SidebarColorField />
-    </>
+    <SidebarFields user={user} backgrounds={sidebarBackgrounds} onShopClick={handleClose} />
   );
 
   const customizerPanels: (ProfileCustomizerPanel & { value: CustomizerTab })[] = [
@@ -1377,6 +1372,98 @@ function SidebarColorField() {
         form.setValue('pageTheme', pageThemeOrNull(next), { shouldDirty: true });
       }}
     />
+  );
+}
+
+/**
+ * The sidebar background picker, colour and preview. Hover state lives here so that moving across
+ * the tiles re-renders this and not the whole customizer.
+ */
+function SidebarFields({
+  user,
+  backgrounds,
+  onShopClick,
+}: {
+  user: UserWithProfile | undefined;
+  backgrounds: React.ComponentProps<typeof InputCosmeticSelect>['data'];
+  onShopClick: () => void;
+}) {
+  const [hovered, setHovered] = useState<SidebarBackgroundCosmetic['data'] | null>(null);
+  return (
+    <div className="flex flex-col-reverse gap-4 sm:flex-row sm:items-start">
+      <Stack gap="md" className="min-w-0 flex-1">
+        <InputCosmeticSelect
+          name="sidebarBackground"
+          label="Sidebar background"
+          description="Shown behind your profile picture, fading into the sidebar below. Select it again to remove it"
+          shopUrl={`/shop?cosmeticTypes=${CosmeticType.SidebarBackground}`}
+          nothingFound={<Text size="xs">You don&rsquo;t have any sidebar backgrounds yet</Text>}
+          data={backgrounds}
+          onShopClick={onShopClick}
+          onItemHover={(item) =>
+            setHovered(item ? (item.data as SidebarBackgroundCosmetic['data']) : null)
+          }
+          // Two or three across, beside the preview.
+          gridProps={{ cols: { base: 2, xs: 3 } }}
+        />
+        <SidebarColorField />
+      </Stack>
+      {user && <SidebarPreviewField user={user} hoveredBackground={hovered} />}
+    </div>
+  );
+}
+
+/** The sidebar with what's picked in the form, saved or not; a hovered option replaces the picked one. */
+function SidebarPreviewField({
+  user,
+  hoveredBackground,
+}: {
+  user: NonNullable<UserWithProfile>;
+  hoveredBackground: SidebarBackgroundCosmetic['data'] | null;
+}) {
+  const currentUser = useCurrentUser();
+  const form = useFormContext<FormDataSchema>();
+  const features = useFeatureFlags();
+  const [sidebarBackground, profileDecoration, badge, nameplateId, pageTheme, sfwPageTheme] =
+    form.watch([
+      'sidebarBackground',
+      'profileDecoration',
+      'badge',
+      'nameplateId',
+      'pageTheme',
+      'sfwPageTheme',
+    ]);
+  const background =
+    hoveredBackground ??
+    (findOwnedCosmetic(user.cosmetics, CosmeticType.SidebarBackground, sidebarBackground)?.cosmetic
+      .data as SidebarBackgroundCosmetic['data'] | undefined) ??
+    null;
+
+  return (
+    <Stack gap={4} align="center">
+      <Text size="sm" fw={500}>
+        Preview
+      </Text>
+      <ProfileSidebarPreview
+        user={{
+          ...user,
+          cosmetics: previewSidebarCosmetics(user.cosmetics, {
+            profileDecoration,
+            badge,
+            nameplateId,
+          }),
+        }}
+        background={background}
+        sidebarColor={previewSidebarColor({
+          // The editor only opens on your own profile, so the viewer's membership is the owner's.
+          isMember: !!currentUser?.isPaidMember,
+          green: !!features.isGreen,
+          pageTheme,
+          sfwPageTheme,
+        })}
+        width={240}
+      />
+    </Stack>
   );
 }
 
