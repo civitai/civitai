@@ -168,7 +168,7 @@ const RECONCILE_BATCH = 200;
 const HELD_BACKOFF_SECONDS = 15 * 60;
 /** A running row waits this long before its next GET, so rows past a full batch rotate in. */
 const RUNNING_BACKOFF_SECONDS = 60;
-/** An alarmed `unknown` row is pushed this far forward; with the hour threshold it re-alarms every 6h. */
+/** How far an alarmed `unknown` row is pushed forward before it can alarm again. */
 const UNKNOWN_REALARM_SECONDS = 5 * 60 * 60;
 export const UNKNOWN_ALARM_MS = 60 * 60 * 1000;
 

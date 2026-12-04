@@ -13,6 +13,7 @@
       502
     ]
   },
+  "pin": null,
   "expect": {
     "search": {
       "q": "cat",

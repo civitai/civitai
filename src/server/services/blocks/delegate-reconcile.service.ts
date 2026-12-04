@@ -39,7 +39,7 @@ export function delegateWorkflowCharge(workflow: Workflow): number {
 }
 /** A `reserved` row this old lost its submit's move (a crash, a ledger error): it is `unknown`. */
 export const DELEGATE_RESERVED_STALE_MS = 30 * 60 * 1000;
-/** An `unknown` row is alarmed from this age, then again every six hours while it stays. */
+/** An `unknown` row is alarmed from this age (`alarmStaleUnknownAttempts`). */
 export const DELEGATE_UNKNOWN_ALARM_MS = UNKNOWN_ALARM_MS;
 
 export interface DelegateReconcileDeps {
@@ -74,9 +74,9 @@ export async function reconcileDelegateAttempts(
 
 /**
  * Stale `reserved` attempts (the submit never moved them) -> `unknown`, never refunded: the
- * submit may have reached the orchestrator. Alarms on every `unknown` older than an hour, which is
- * resolved by hand, then again every six hours while it stays `unknown`. Both keep counting
- * against the user's cap meanwhile.
+ * submit may have reached the orchestrator. Then alarms on stale `unknown` rows
+ * (`alarmStaleUnknownAttempts`), which are resolved by hand. Both keep counting against the user's
+ * cap meanwhile.
  */
 export async function sweepDelegateAttempts(db: Kysely<DB>, now = new Date()) {
   const stale = await listDelegateAttempts(db, {

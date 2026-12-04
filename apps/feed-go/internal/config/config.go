@@ -130,6 +130,11 @@ type Config struct {
 	// `model.getResourceSelect` on the public route (DESIGN.md §23). Off, every request there is the
 	// `resource-select-off` fallback, proxied to the Node app unchanged.
 	ResourceSelectServe bool
+	// ResourceSelectServeOfficialPin is FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN (default off): with
+	// ResourceSelectServe on, also serve the default browse's pinned first page, its official models
+	// read from Node's 60 s record cache (resourceselect.KeyOfficialPin; a miss is handed back). Off,
+	// that page is the `resource-select-official-pin` fallback.
+	ResourceSelectServeOfficialPin bool
 	// ServeCommentSection is FEED_GO_SERVE_COMMENT_SECTION (default off): compute `commentv3.getSection`
 	// on the public route (DESIGN.md §24). Off, every request there is the `comment-section-off`
 	// fallback, proxied to the Node app unchanged.
@@ -138,6 +143,10 @@ type Config struct {
 	// public route (DESIGN.md §26). Off, every request there is the `user-creator-off` fallback, proxied
 	// to the Node app unchanged.
 	ServeUserCreator bool
+	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer a page's in-process
+	// `user.getCreator` prefetch on the internal SSR serve endpoint (DESIGN.md §26.5). Off, every
+	// request there is the `user-creator-ssr-off` hand-back and the page runs Node's resolver.
+	UserCreatorServeSSR bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -925,8 +934,10 @@ func Load() (*Config, error) {
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
+		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
+		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),

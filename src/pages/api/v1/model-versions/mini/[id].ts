@@ -83,6 +83,7 @@ import {
 import { downloadCredentialGate, scopeRefusalMode } from '~/server/utils/download-credential-gate';
 import { miniResponseExpiresAt } from '~/server/utils/mini-expires';
 import { MODEL_VIEW_SCOPES } from '~/server/auth/route-scopes';
+import { readStoredTensorSummary } from '~/server/services/tensor-metadata.service';
 
 const MINI_ROUTE = '/api/v1/model-versions/mini/[id]';
 const MINI_SCOPES = { anyOfScopes: MODEL_VIEW_SCOPES };
@@ -171,6 +172,7 @@ type FileRow = {
   replacedAt: Date | null;
   pickleScanResult: ScanResultCode | null;
   virusScanResult: ScanResultCode | null;
+  tensorSummary: unknown;
 };
 
 export default MixedAuthEndpoint(handler, ['GET'], { scope: 'selfGated' });
@@ -400,6 +402,7 @@ async function handler(
       mf."replacedAt",
       mf."pickleScanResult",
       mf."virusScanResult",
+      mf."tensorSummary",
       COALESCE(
         JSON_OBJECT_AGG(mfh.type, mfh.hash) FILTER (WHERE mfh.hash IS NOT NULL),
         '{}'::json
@@ -895,6 +898,10 @@ async function handler(
     hashes: targetFile.hashes,
     downloadUrls: withholdEpochUrl ? [] : downloadUrls, // nullable
     format, // nullable
+    // An epoch response downloads the epoch, not the file this summary describes.
+    precision: trainingResults
+      ? null
+      : readStoredTensorSummary(targetFile.tensorSummary)?.precision ?? null,
     canGenerate,
     isFeatured,
     isPromoted: modelVersion.isPromoted,

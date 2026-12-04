@@ -6743,15 +6743,15 @@ numbers as doubles) and written as superjson, or devalue for a signed-in web cli
 | `resource-select-coverage` | coverage-next on without loading open to all (membership by tier) |
 | `resource-select-tab` | `featured`; `recent` outside the generator (a database read per picker source) |
 | `resource-select-bookmarks-missing` | a liked tab whose viewer has no Model bookmark collection (Node creates one: a write) |
-| `resource-select-official-pin` | the default browse's first page while an official model of a requested type exists |
+| `resource-select-official-pin` | the default browse's first page while an official model of a requested type exists, unless `FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN` is on and Node's record cache answers every such id (§23.6) |
 | official-models cache reasons (`official-models-*`) | its read, only where Node reads it (§15.2.2) |
 | `resource-select-search` | the search failed or answered something that is not a search response |
 | `resource-select-hit`, `resource-select-value` | a hit transformModelHits throws on or reads otherwise (no `tags`, a non-ISO date, ...); a value JSON.parse or the writers here read otherwise (duplicate key, `__proto__`, escaped surrogate, -0, U+2028) |
 
 ### 23.3 Flags and settings
 
-`FEED_GO_RESOURCE_SELECT_SERVE` (default off). Every env name of this route starts
-`FEED_GO_RESOURCE_SELECT_`. The search backend is the one `GET /api/v1/models`' text search reads
+`FEED_GO_RESOURCE_SELECT_SERVE` (default off) and, under it, `FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN`
+(default off, §23.6). Every env name of this route starts `FEED_GO_RESOURCE_SELECT_`. The search backend is the one `GET /api/v1/models`' text search reads
 (SEARCH_HOST, SEARCH_API_KEY), called without the model search's circuit or concurrency slot
 (`SearchRaw`): Node runs the picker's call on a limiter of its own (MEILI_RESOURCE_SELECT_CONCURRENCY,
 500) with a 10 s timeout and no circuit. Here the serve slots bound the calls in flight and the
@@ -6767,8 +6767,7 @@ superjson and devalue bytes. The filter and hit transform there are transcriptio
 real input schema, over the same responses and requires the same request and bytes.
 `TestResourceSelectGolden` requires the same of this route.
 
-Known divergences: the pinned first page is handed back (porting it means building index records from
-Postgres, or reading them from the index, which differs when the index is stale); Node's own limiter
+Known divergences: Node's own limiter
 (MEILI_RESOURCE_SELECT_CONCURRENCY) and 10 s timeout are not mirrored: a search slower than this
 service's bound is handed back and Node runs it again, so under a slow index the picker's searches can
 double;
@@ -6790,6 +6789,45 @@ generator (served), 1 featured (handed back), 20 default first pages (`all`, no 
 6 asked for Checkpoints (handed back while an official Checkpoint exists) and the rest for LoRA-family or
 other types, and every other call a query, filter or later page (served). About 7% of calls are handed
 back by shape; the fallback counter by reason measures it after the flip.
+
+### 23.6 The pinned first page (`FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN`, default off)
+
+The default browse's first page leads with the official models of the requested types. Node builds
+their records from Postgres (`getModelSearchIndexRecords`: the index document builder, with its showcase
+holds, report-listed images and withheld attributes), and since this switch's PR through
+`officialPinRecordsCache`: a createCachedObject on `packed:caches:resource-select-official-pin`, per model
+id, 60 s, `staleWhileRevalidate` off (the key's EX is the ttl, so a present entry is fresh), filled
+with SET NX (`fillIfAbsent`: a fill whose read began before a bust cannot overwrite the bust's 10 s
+debounce marker), msgpackr bytes. Node writes it; this service only reads it (`resourceselect.PackedPin`, one pipeline of GETs).
+
+On, the page is served when the cache answers every pinned id: each entry read as fetch reads it
+(`jspack.DecodeBigInt`, then `jspack.Wire`): a record (`cachedAt` dropped), or a notFound marker (the id
+left out, as Node leaves it). An absent key, a bust's debounce marker, a value filed under another id,
+one that does not decode or that Node's writers would write otherwise is
+`resource-select-official-pin`, read before the search so a miss costs none; Node then builds the
+records and fills the cache. The records go through transformModelHits (`transformHit`, which reads a
+record's Dates and undefined members as they are) and the pin's per-request filter (`keepPinned`:
+hide-paid pricing, the requested type's base models), and lead the page in the official list's order.
+
+The building, and every privacy rule in it, stays in Node: the cache is the seam. Its cost is
+staleness, the operator's call (2026-12-04, "Redis-cached records, 60 s"): a change to an official model
+reaches the pin, Node's and this service's alike, up to 60 s later. A takedown (`updateModelById`'s mode
+change) and a showcase-hold change (`bustModelGallerySettings`) bust the model's entry
+(`bustOfficialPinRecords`, official ids only), and an image block, moderator or CSAM
+(`imageBlockSteps`), busts every official entry (`bustAllOfficialPinRecords`: the set is small); both
+in `src/server/services/official-pin-bust.ts`, a leaf module so those paths' import cycles do not
+grow. For
+those the 60 s is a worst case: a read in the bust's 10 s window is built and not cached, and a lagging
+replica read after it can still cache a pre-change record for one ttl. The busts fail open (a cache
+error leaves the record to the ttl, never fails the takedown, hold or block). With no bust, the ttl
+applies: a report-listing that is not a block, an official model unpublished or deleted (still pinned
+up to 60 s), and one newly published (its notFound marker keeps it out up to 60 s).
+
+Parity: the two pinned fixtures in `testdata/golden/resource-select/` hold each id's cache bytes (packed
+by msgpackr) and Node's answer computed over what `unpack` reads back. The Node test runs the real
+service warm (from those bytes: nothing built or written) and cold (its records built, revived without
+msgpackr: the same bytes, and the fill writes the fixture's entries with EX 60), and both feed-go golden
+tests serve the page from the same bytes.
 
 ## 24. `commentv3.getSection` (tRPC; served only behind `FEED_GO_SERVE_COMMENT_SECTION`, default off)
 
@@ -7056,3 +7094,37 @@ Known divergences, none in the body, each accepted:
   tRPC route has (§9);
 - the Node cache's hit and miss counters and the edge-cache records count only the calls Node still answers;
   the calls served here are `feed_go_requests_total{feed_endpoint="user-creator",mode="serve",outcome="served"}`.
+
+### 26.5 A page's prefetch: the SSR serve endpoint (`FEED_GO_USER_CREATOR_SERVE_SSR`, default off)
+
+The model page's getServerSideProps prefetches the creator card in-process (`ssg.user.getCreator`, input
+`{ id }`), so its calls never reach the public route. `POST /internal/serve/user.getCreator` on the
+internal listener answers them as §14.12 answers `image.getInfinite`'s: the same body (the raw `input`
+and the forwarded headers), a 200 with `X-Feed-Go-Served: go` and the superjson envelope on a served
+answer, a 204 with `X-Feed-Go-Served: node` and the reason otherwise; nothing is proxied, a serve slot is
+taken from the shared pool and the request budget applies. The compute is the public route's
+(`computeUserCreatorFor`), with two differences, each because no edge cache stands behind an in-process
+call: a signed-out page is served, and a verified crawler is served. Node's answer to both is the entry
+with the moderator-only fields masked, exactly the signed-in non-moderator's: the handler has no viewer
+branch but the moderator's (the golden's `signed-out` case, generated by the real handler with no
+session, records it). A moderator, a banned session, an API credential and every hand-back of §26.2 but
+`user-creator-signed-out` and `verified-bot` are handed back as there.
+
+Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-user-creator` (per request
+entity: the user id or an anonymous bucket; off, the page runs Node's resolver without asking) and this
+service's `FEED_GO_USER_CREATOR_SERVE_SSR` (off, every request is `user-creator-ssr-off`, before anything
+is read or a slot taken). `FEED_GO_SERVE_USER_CREATOR` is the public route's alone and opens nothing
+here. The app counts each prefetch on `civitai_app_feed_go_ssr_prefetch_total{procedure="user.getCreator"}`
+by outcome and reason; this service counts it under `mode="ssr"` on `feed_go_requests_total` and
+`feed_go_fallback_total` (`feed_endpoint="user-creator"`). Rollback: the app's flag off, or this switch.
+
+Parity: `TestUserCreatorSSRGolden` requires the envelope of the golden's superjson body, byte for byte,
+for every case but the two hand-backs (`TestUserCreatorSSRGoldenHandBacks`, which also requires every
+case to be `user-creator-ssr-off` with the switch off and the cache unread), with and without the
+crawler header. The page seeds a served answer through the helper's own `queryOptions` and
+`prefetchQuery` (`src/server/trpc/feed-go-ssr-prefetch.ts`, `prefetchQuery`), so its query key and
+dehydrated state are Node's (`feed-go-ssr-prefetch-query.test.ts`). A served `null` (the system user) is
+read by the page as no answer and runs Node's resolver.
+
+Known divergences: none in the body. An entry Node would read as a miss is handed back, so a served
+answer is never older than Node's own read of the same entry (60 s, no stale-while-revalidate).

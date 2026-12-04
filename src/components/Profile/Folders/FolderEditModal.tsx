@@ -13,7 +13,7 @@ import {
 } from '@mantine/core';
 import { IconStar, IconStarFilled, IconTrash } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { chunk, isEqual } from 'lodash-es';
+import { isEqual } from 'lodash-es';
 import { useEffect, useMemo, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { Tooltip } from '~/components/MantineOverlays';
@@ -23,7 +23,7 @@ import {
   folderItemKey,
   useFolderItems,
 } from '~/components/Profile/Folders/folder.utils';
-import { folderAddBatches } from '~/components/Profile/Folders/folder-rows';
+import { folderAddBatches, removeBatches } from '~/components/Profile/Folders/folder-rows';
 import { FolderCardOrder } from '~/components/Profile/Folders/FolderCardOrder';
 import type { ShowcaseStagedItem } from '~/components/Profile/Folders/folder-showcase';
 import {
@@ -130,12 +130,8 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
 
       for (const type of ['Image', 'Model', 'Article', 'Post'] as const) {
         const ids = removed.filter((item) => item.type === type).map((item) => item.id);
-        for (const itemIds of chunk(ids, 100))
-          await remove.mutateAsync({
-            collectionId: folder.id,
-            itemIds,
-            type: CollectionType[type],
-          });
+        for (const batch of removeBatches(folder.id, CollectionType[type], ids))
+          await remove.mutateAsync(batch);
       }
       for (const batch of folderAddBatches(folder.id, added)) await bulkSave.mutateAsync(batch);
 

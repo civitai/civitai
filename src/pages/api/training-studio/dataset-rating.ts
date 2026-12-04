@@ -49,8 +49,12 @@ export default AuthedEndpoint(
       const { key, max, windowSeconds } = STUDIO_DATASET_RATING_GLOBAL_LIMIT;
       const global = await checkFixedWindow(key, max, windowSeconds, { failOpen: false });
       if (!global.allowed) {
+        // The claim already took this user's slot: a refusal for everyone must not use it up.
+        await record.refund();
         res.setHeader('Retry-After', String(global.retryAfterSeconds));
-        return res.status(429).json({ error: 'Dataset rating is unavailable until tomorrow.' });
+        return res
+          .status(429)
+          .json({ error: 'Dataset rating is unavailable until tomorrow.', global: true });
       }
       return res.json(
         await rateStudioDatasetImages({ items: input.data.items, userId: user.id, matureLevel })

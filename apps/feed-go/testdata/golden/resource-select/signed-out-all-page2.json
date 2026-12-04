@@ -15,6 +15,7 @@
     }
   ],
   "bookmarks": null,
+  "pin": null,
   "expect": {
     "search": {
       "q": "",

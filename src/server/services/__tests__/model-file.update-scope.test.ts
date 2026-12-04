@@ -664,6 +664,10 @@ describe('a file type change to or from training data on a trained version', () 
     expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[0][0].data.rawScanResult).toBe(
       Prisma.JsonNull
     );
+    // SQL NULL, not JSON null: the tensor-summary fill job queues only SQL NULL rows.
+    expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[0][0].data.tensorSummary).toBe(
+      Prisma.DbNull
+    );
   });
 
   it('leaves a Danger that landed after the relabel read it as clean', async () => {
@@ -714,6 +718,17 @@ describe('a file type change to or from training data on a trained version', () 
     expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[0][0].data).not.toHaveProperty(
       'virusScanResult'
     );
+  });
+
+  it('marks a file relabelled without a rescan as due for its tensor summary', async () => {
+    withFile({ type: 'Model', uploadType: 'Created', trainingStatus: null });
+
+    await updateFile({ id: 1, type: 'Diffusion Model', userId: 7 });
+
+    expect(dbMock.dbWrite.modelFile.updateMany.mock.calls[1]?.[0]).toMatchObject({
+      where: { id: { in: [1] } },
+      data: { tensorSummary: { retryable: true, attempts: 0 } },
+    });
   });
 
   it.each(['Pending', 'Error', 'Danger'])(

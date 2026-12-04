@@ -282,6 +282,7 @@ function ModelVersionDetailsContent({
     isDownloadable: !!isDownloadable,
     downloadsDisabled,
     isOwner,
+    isModerator: !!user?.isModerator,
   });
   // Non-commercial bases can't be bought or charged a fee, so no price, fee or sale is shown. The
   // lock stays for a viewer without access: the file endpoint still refuses them.

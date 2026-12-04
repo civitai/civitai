@@ -230,6 +230,7 @@ import {
 } from '~/server/redis/caches';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { redis, REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { bustAllOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { bustCacheTag, createCachedObject, queryCacheRaw } from '~/server/utils/cache-helpers';
 import {
   bustVersionShowcasesForImages,
@@ -1903,6 +1904,9 @@ function imageBlockSteps(ids: number[], run: BlockStepRunner = (_step, fn) => fn
       if (!markersCleared) await run('markers', () => clearAccountDeletionImageMarkers({ ids }));
       // After the write commits, so a concurrent reader can't refill with the pre-block state.
       if (postIds.length) await run('posts', () => bustCachesForPosts(postIds));
+      // The resource picker's official pin caches its records for 60 s, images included: drop them
+      // all (a handful), so a blocked image leaves the pin now rather than at the ttl.
+      await run('official-pin', () => bustAllOfficialPinRecords());
       try {
         await beforeDocuments?.();
       } finally {
@@ -7101,7 +7105,7 @@ export const getEntityCoverImage = async ({
     eventDecorations.find((x) => x.entity === entityType)?.decorations[entityId] ?? null;
 
   return attachTagsToImages(images, tagsVar).map((i) => ({
-    ...i,
+    ...imageForViewer(i, viewer?.isModerator === true),
     cosmetic: cosmetics[i.id],
     eventDecoration: eventDecorationOf(i.entityType, i.entityId),
   }));

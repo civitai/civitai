@@ -42,6 +42,12 @@ type Deps struct {
 	// `generation-loading-open-to-all` flags (FEED_GO_GENERATION_COVERAGE_NEXT,
 	// FEED_GO_GENERATION_LOADING_OPEN_TO_ALL) that coverageAudience reads.
 	CoverageNext, LoadingOpenToAll bool
+	// ServeOfficialPin is FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN (default off): serve the default
+	// browse's first page while official models of the requested types exist, its pin read from Pin.
+	// Off, or Pin nil, that page is handed back (resource-select-official-pin).
+	ServeOfficialPin bool
+	// Pin reads officialPinRecordsCache (PackedPin): Node writes it, this service only reads it.
+	Pin PinReader
 }
 
 // Request is one call.
@@ -79,7 +85,8 @@ func meiliSort(sort string) []string {
 //   - `resource-select-tab`: the featured tab, and the recent tab outside the generator
 //     (resolveTabIDs); `resource-select-bookmarks-missing`: a liked tab with no bookmark collection;
 //   - `resource-select-official-pin`: the first page of the default browse while official models of the
-//     requested types exist (Node prepends them from Postgres-built index records);
+//     requested types exist (Node prepends them from Postgres-built index records), unless
+//     ServeOfficialPin is on and Node's record cache answers every one of those ids (pin.go);
 //   - the official-models cache's own reasons (hydrate.Sources.OfficialModels), read only where Node
 //     reads it;
 //   - `resource-select-search`: a failed search call or a response that is not a search answer (Node
@@ -103,6 +110,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	pinActive := in.Tab == "all" && in.Query == "" && len(in.FilterTypes) == 0 &&
 		len(in.FilterBaseModels) == 0 && !in.FilterLoaded && !in.FilterTurbo && in.TagName == ""
 	var exclude []int
+	var pinned []any
 	if pinActive {
 		official, err := d.Official(ctx)
 		if err != nil {
@@ -117,7 +125,11 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 			}
 		}
 		if (in.Cursor == nil || *in.Cursor == 0) && len(exclude) > 0 {
-			return nil, fallback.New("resource-select-official-pin")
+			// The first page leads with the official models, read from Node's record cache before the
+			// search so a miss costs no search.
+			if pinned, err = pinnedItems(ctx, d, in, exclude); err != nil {
+				return nil, err
+			}
 		}
 	}
 	offset := 0
@@ -132,6 +144,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	items, err := transformHits(hits)
 	if err != nil {
 		return nil, err
+	}
+	if len(pinned) > 0 {
+		// `items = [...officialItems, ...items]`: the stream already excludes these ids.
+		items = append(pinned, items...)
 	}
 	var next any = superjson.Undefined{}
 	if len(hits) == in.Limit {

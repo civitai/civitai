@@ -371,7 +371,7 @@ export function createModelDownloadHandler(
 
         // Track download
         try {
-          if (!fileResult.isDownloadable) {
+          if (!fileResult.isDownloadable && !fileResult.grantedDownload) {
             throw new Error(
               'File not downloadable. Either a moderator or the resource owner disabled downloads for this version'
             );

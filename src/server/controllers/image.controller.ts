@@ -1270,7 +1270,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       getImage({
         ...input,
         userId: ownerViewerId,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
         music: !!ctx.features?.music,
@@ -1308,7 +1308,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       deleteAfterReview,
     };
 
-    if (ctx.user && !ctx.user.isModerator) {
+    if (ctx.user && !actsAsModerator(ctx)) {
       const blocked = await amIBlockedByUser({ userId: ctx.user.id, targetUserId: result.user.id });
       if (blocked) throw throwNotFoundError();
     }
