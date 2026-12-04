@@ -173,12 +173,12 @@ export async function runBackfill<P extends DomainPayload>(
 ) {
   assertVectorSyncConfig();
   const log = `${domain.name}-backfill`;
-  if (!args.dryRun && !args.confirm) throw new Error('Writing needs --confirm (or pass --dry-run)');
-  const embedder = backfillEmbedder(domain, args, () => Embedder.fromConfig('low'));
   logger.info(
     { dryRun: args.dryRun, noEmbed: args.noEmbed, from: args.from, to: args.to },
     `${log}: start`
   );
+  if (!args.dryRun && !args.confirm) throw new Error('Writing needs --confirm (or pass --dry-run)');
+  const embedder = backfillEmbedder(domain, args, () => Embedder.fromConfig('low'));
 
   const store = domain.store();
   // Bootstrapping would create the collection, and a run that embeds nothing would leave it empty.
