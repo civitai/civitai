@@ -637,6 +637,22 @@ describe('buying a pack of boxes', () => {
       });
       expect(charged()).toEqual([4500]);
     });
+
+    it('charges a single box its listing price, once', async () => {
+      dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue(listing);
+      await purchaseCosmeticShopItem({
+        userId: BUYER_ID,
+        shopItemId: SHOP_ITEM_ID,
+        idempotencyKey: KEY_A,
+        expectedUnitAmount: PRICE,
+        expectedVersion: VERSION,
+        buzzType: 'yellow',
+        packsEnabled: true,
+        mysteryBoxEnabled: true,
+        countryCode: 'US',
+      });
+      expect(charged()).toEqual([500]);
+    });
   });
 });
 
