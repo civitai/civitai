@@ -39,7 +39,8 @@ import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safe
 import { toggleReactionHandler } from '~/server/controllers/reaction.controller';
 import { commentSurfaces } from '~/server/services/commentv3/surfaces';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
-import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { constants } from '~/server/common/constants';
+import { TokenScope, TokenScopePresets } from '~/shared/constants/token-scope.constants';
 
 const OWNER = 990800001;
 const MODERATOR = 990800002;
@@ -267,7 +268,20 @@ const imageGate = (p: Promise<unknown>) =>
     (e: { code?: string }) => (e?.code === 'NOT_FOUND' ? 'not found' : 'past the gate')
   );
 
-const modCtx = (credential: Credential) => ({ user: MOD, features: {}, ...credential } as never);
+/**
+ * The one key on which `withModeratorRightsFor` (createContext) leaves a moderator their role: the
+ * system account's read-scoped key. It does not act as moderator.
+ */
+const SYSTEM_MOD = { id: constants.system.user.id, isModerator: true };
+const SCOPED_KEY: Credential = {
+  tokenScope: TokenScopePresets.ReadOnly,
+  apiKeyId: 7,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 7 },
+};
+
+const modCtx = (credential: Credential) =>
+  ({ user: withModeratorRightsFor(SYSTEM_MOD, credential), features: {}, ...credential } as never);
 
 describe.each([
   [
@@ -283,9 +297,10 @@ describe.each([
       }),
   ],
 ])('%s on a held image, for a moderator', (_, act) => {
-  it('passes the image gate on a session, and not on an app token', async () => {
+  it('passes the image gate on a session, and not on a scoped key', async () => {
+    expect(withModeratorRightsFor(SYSTEM_MOD, SCOPED_KEY)?.isModerator).toBe(true);
     await db.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = ${IMAGE}`);
     expect(await imageGate(act(SESSION))).toBe('past the gate');
-    expect(await imageGate(act(APP_TOKEN))).toBe('not found');
+    expect(await imageGate(act(SCOPED_KEY))).toBe('not found');
   });
 });

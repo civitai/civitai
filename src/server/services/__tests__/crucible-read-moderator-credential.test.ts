@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock, redisMock } from '~/__tests__/mocks';
-import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { constants } from '~/server/common/constants';
+import { TokenScope, TokenScopePresets } from '~/shared/constants/token-scope.constants';
 
 const {
   getInfiniteCruciblesHandler,
@@ -25,23 +27,29 @@ const { getJudgingCrucibleIdsForImage } = await import('~/server/services/crucib
 
 /**
  * A moderator gets past the crucible visibility gates (taken down, scan-held, blocked, off-site)
- * only on a session or a full-access key (`actsAsModerator`): on an app token they are held to
- * them as anyone is. civitai/civitai#11589.
+ * only on a session or a full-access key (`actsAsModerator`). On any other key they are held to
+ * them as anyone is. The request's user is built as createContext builds it
+ * (`withModeratorRightsFor`), whose one key that keeps the moderator role is the system account's
+ * read-scoped key. civitai/civitai#11589.
  */
 
-const MOD = { id: 990_811_001, isModerator: true };
+const MOD = { id: constants.system.user.id, isModerator: true };
 
 const SESSION = { tokenScope: TokenScope.Full, apiKeyId: null };
-const APP_TOKEN = {
-  tokenScope: TokenScope.Full,
+const SCOPED_KEY = {
+  tokenScope: TokenScopePresets.ReadOnly,
   apiKeyId: 7,
-  apiKeyType: 'Access',
-  subject: { type: 'oauth', id: 'client-abc' },
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 7 },
 };
-type Credential = typeof SESSION | typeof APP_TOKEN;
+type Credential = typeof SESSION | typeof SCOPED_KEY;
 
 const ctx = (credential: Credential, features = {}) =>
-  ({ user: MOD, features, ...credential } as never);
+  ({ user: withModeratorRightsFor(MOD, credential as never), features, ...credential } as never);
+
+it('keeps the moderator role on the scoped key, so each case below tests the credential', () => {
+  expect(withModeratorRightsFor(MOD, SCOPED_KEY as never)?.isModerator).toBe(true);
+});
 
 const takenDown = {
   id: 1,
@@ -80,8 +88,8 @@ describe('crucible.getInfinite for a moderator', () => {
     expect(await whereFor(SESSION)).not.toContain('"takenDownAt":null');
   });
 
-  it('leaves them out on an app token', async () => {
-    expect(await whereFor(APP_TOKEN)).toContain('"takenDownAt":null');
+  it('leaves them out on a scoped key', async () => {
+    expect(await whereFor(SCOPED_KEY)).toContain('"takenDownAt":null');
   });
 });
 
@@ -147,8 +155,8 @@ describe.each([
     expect(await gate(read(SESSION))).not.toBe('not found');
   });
 
-  it('is not found on an app token', async () => {
-    expect(await gate(read(APP_TOKEN))).toBe('not found');
+  it('is not found on a scoped key', async () => {
+    expect(await gate(read(SCOPED_KEY))).toBe('not found');
   });
 });
 
@@ -160,8 +168,8 @@ describe('crucible.getJudgingPair on a taken-down crucible, for a moderator', ()
     expect(await read(SESSION)).not.toBe('not found');
   });
 
-  it('is not found on an app token', async () => {
-    expect(await read(APP_TOKEN)).toBe('not found');
+  it('is not found on a scoped key', async () => {
+    expect(await read(SCOPED_KEY)).toBe('not found');
   });
 });
 
@@ -197,8 +205,8 @@ describe('crucible.getJudgingStatuses on green, for a moderator', () => {
     expect(await counted(SESSION)).toBe(1);
   });
 
-  it('leaves it out on an app token', async () => {
-    expect(await counted(APP_TOKEN)).toBe(0);
+  it('leaves it out on a scoped key', async () => {
+    expect(await counted(SCOPED_KEY)).toBe(0);
   });
 });
 
@@ -228,8 +236,8 @@ describe('crucible.getUserActiveCrucibles on green, for a moderator', () => {
     expect(await ids(SESSION)).toEqual([1]);
   });
 
-  it('leaves it out on an app token', async () => {
-    expect(await ids(APP_TOKEN)).toEqual([]);
+  it('leaves it out on a scoped key', async () => {
+    expect(await ids(SCOPED_KEY)).toEqual([]);
   });
 });
 
@@ -240,8 +248,8 @@ describe('the crucible comment thread on a taken-down crucible, for a moderator'
     expect(await read(SESSION)).toBe('read');
   });
 
-  it('is not found on an app token', async () => {
-    expect(await read(APP_TOKEN)).toBe('not found');
+  it('is not found on a scoped key', async () => {
+    expect(await read(SCOPED_KEY)).toBe('not found');
   });
 });
 
@@ -258,8 +266,8 @@ describe('a crucible whose host blocked the moderator', () => {
     expect(await read(SESSION)).not.toBe('not found');
   });
 
-  it('is not found on an app token', async () => {
-    expect(await read(APP_TOKEN)).toBe('not found');
+  it('is not found on a scoped key', async () => {
+    expect(await read(SCOPED_KEY)).toBe('not found');
   });
 });
 
@@ -327,7 +335,7 @@ describe.each([
     expect(await excludesHost(SESSION)).toBe(false);
   });
 
-  it('leaves them out on an app token', async () => {
-    expect(await excludesHost(APP_TOKEN)).toBe(true);
+  it('leaves them out on a scoped key', async () => {
+    expect(await excludesHost(SCOPED_KEY)).toBe(true);
   });
 });
