@@ -14,7 +14,7 @@ import {
   useTreeFarmMine,
   useTreeFarmStarters,
 } from './tree-farm.data';
-import { startHangAndReveal } from './tree-farm.hang';
+import { startHangAndReveal, useEnsureOrnamentOwned } from './tree-farm.hang';
 import { firstOpenTree, nextOrnament } from './tree-farm.utils';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
@@ -42,7 +42,11 @@ export function TreeFarmOrnamentsSection({
   const { canPlay } = useTreeFarmAccess();
   const open = firstOpenTree(trees);
   const ornament = nextOrnament(mine);
-  const hang = () => open && ornament != null && startHangAndReveal(open, ornament);
+  const ensureOwned = useEnsureOrnamentOwned();
+  const hang = async () => {
+    if (open && ornament != null && (await ensureOwned(ornament)))
+      startHangAndReveal(open, ornament);
+  };
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   return (

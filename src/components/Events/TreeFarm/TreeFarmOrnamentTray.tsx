@@ -10,7 +10,7 @@ import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmAccess, useTreeFarmMine } from './tree-farm.data';
 import type { TreeFarmTree } from './tree-farm.types';
-import { startHang } from './tree-farm.hang';
+import { startHang, useEnsureOrnamentOwned } from './tree-farm.hang';
 import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
@@ -22,6 +22,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   const placing = useStickerPlacementDraftStore(
     (s) => s.targetImageId === tree.imageId && s.drafts.some((d) => d.imageId === tree.imageId)
   );
+  const ensureOwned = useEnsureOrnamentOwned();
   const ordered = orderOrnaments(mine.ornaments);
   const { sticker } = useStickerCosmetics(ordered.map((o) => o.cosmeticId));
   const available = ordered.filter((o) => !o.hungToday);
@@ -67,7 +68,7 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
         aria-label={art ? `Hang ${art.name}` : 'Hang an ornament'}
         title={art?.name}
         disabled={spent}
-        onClick={() => startHang(tree, cosmeticId)}
+        onClick={async () => (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId)}
         className={clsx(
           styles.tile,
           'relative flex aspect-square w-full items-center justify-center rounded-xl',
