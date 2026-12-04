@@ -26,15 +26,25 @@ const SCANNED: Record<string, { tables: string[]; imports: string[] }> = {
   'src/server/services/blocks/runner-reconcile.service.ts': {
     tables: [],
     imports: [
+      '~/server/services/blocks/attempt-ledger.service',
       '~/server/services/blocks/recipe-runner-loop.service',
       '~/server/services/blocks/runner-ledger.service',
     ],
   },
+  // The consent lock, state move and settle the runner ledger shares with the delegate one.
+  'src/server/services/blocks/attempt-ledger.service.ts': {
+    tables: ['OauthConsent', 'app_blocks', 'block_delegate_attempts', 'runner_run_attempts'],
+    imports: [],
+  },
   'src/server/services/blocks/recipe-runs.read.ts': { tables: [], imports: [] },
   'src/server/services/blocks/recipe-runs.client.ts': { tables: [], imports: [] },
   'src/server/services/blocks/runner-ledger.service.ts': {
-    tables: ['OauthConsent', 'app_blocks', 'runner_run_attempts'],
-    imports: ['@civitai/db-queries/recipe-runner', '~/server/services/blocks/runner-mint.service'],
+    tables: ['runner_run_attempts'],
+    imports: [
+      '@civitai/db-queries/recipe-runner',
+      '~/server/services/blocks/attempt-ledger.service',
+      '~/server/services/blocks/runner-mint.service',
+    ],
   },
   'src/server/services/blocks/runner-mint.service.ts': {
     tables: [],
@@ -61,6 +71,8 @@ const SCANNED_SPECIFIERS: Record<string, string> = {
   '~/server/services/blocks/recipe-runs.read': 'src/server/services/blocks/recipe-runs.read.ts',
   '~/server/services/blocks/runner-ledger.service':
     'src/server/services/blocks/runner-ledger.service.ts',
+  '~/server/services/blocks/attempt-ledger.service':
+    'src/server/services/blocks/attempt-ledger.service.ts',
   '~/server/services/blocks/runner-mint.service':
     'src/server/services/blocks/runner-mint.service.ts',
 };

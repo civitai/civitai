@@ -1,0 +1,164 @@
+package server
+
+import (
+	"context"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
+)
+
+// FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (Server.TRPCHandBackNestedUndefined) on every route that reads
+// a tRPC input. An input whose nested superjson `undefined` annotation lies over a value that is not
+// null (`<key>.1` over 2): off (the default), the route reads it as it reads the same input without the
+// annotation (its control's answer); on, it is the `input-envelope` hand-back, with
+// FEED_GO_TRPC_ANSWER_MALFORMED on too (the app does not certainly refuse it, so it is never answered
+// here). The safe detail is the branch, `annotation`, on the routes that read the refusal with
+// envelopeFallback, and fallback.Wrap's class, `other`, on the three that wrap it.
+func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
+	ctx := context.Background()
+	routes := []struct {
+		procedure string
+		prepare   func(*Server, *http.Request) error
+		// key is the input key holding [1, 2]: one the route reads, or (where the route's parser stops
+		// on any key outside its schema) one it does not.
+		key string
+		// controlReason is the reason prepare answers the control with ("": none).
+		controlReason string
+		// onDetail is the hand-back's safe detail with the switch on.
+		onDetail string
+	}{
+		{Procedure, func(s *Server, r *http.Request) error { _, _, err := s.prepareViewer(ctx, r); return err },
+			"excludedTagIds", "verified-bot", "annotation"},
+		{ProcedureInfinite, func(s *Server, r *http.Request) error { _, _, _, err := s.prepareInfiniteViewer(ctx, r); return err },
+			"excludedTagIds", "", "annotation"},
+		{ProcedureModelGetAll, func(s *Server, r *http.Request) error { _, _, err := s.prepareModelGetAllViewer(ctx, r); return err },
+			"excludedTagIds", "verified-bot", "annotation"},
+		{ProcedureHomeBlock, func(s *Server, r *http.Request) error { _, err := s.computeHomeBlock(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureResourceSelect, func(s *Server, r *http.Request) error { _, err := s.computeResourceSelect(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureAssociated, func(s *Server, r *http.Request) error { _, _, err := s.prepareAssociated(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+	}
+	request := func(procedure, input string) *http.Request {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
+		r.Header.Set(verifiedBotHeader, "googlebot")
+		r.Header.Set("Origin", "https://site.example")
+		return r
+	}
+	server := func(on bool) *Server {
+		return &Server{
+			Resolver: &auth.Resolver{}, Infinite: &feed.InfiniteDeps{}, Models: &modelfeed.Deps{},
+			HomeBlock: &homeblock.Deps{}, ResourceSelect: &resourceselect.Deps{}, Associated: &modelfeed.AssocDeps{},
+			AllowedOrigins: allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
+		}
+	}
+	for _, rt := range routes {
+		control := `{"json":{"` + rt.key + `":[1,2]}}`
+		nested := `{"json":{"` + rt.key + `":[1,2]},"meta":{"values":{"` + rt.key + `.1":["undefined"]}}}`
+		// The control, either way: the route's own next step.
+		for _, on := range []bool{false, true} {
+			err := rt.prepare(server(on), request(rt.procedure, control))
+			if got := fallback.Reason(err); got != rt.controlReason || (rt.controlReason == "" && err != nil) {
+				t.Errorf("%s control, switch %v: %q (%v), want %q", rt.procedure, on, got, err, rt.controlReason)
+			}
+		}
+		// Off: read as the control is.
+		err := rt.prepare(server(false), request(rt.procedure, nested))
+		if got := fallback.Reason(err); got != rt.controlReason || (rt.controlReason == "" && err != nil) {
+			t.Errorf("%s off: %q (%v), want the control's %q", rt.procedure, got, err, rt.controlReason)
+		}
+		// On: the input-envelope hand-back, never a fixed answer.
+		err = rt.prepare(server(true), request(rt.procedure, nested))
+		if fallback.Reason(err) != "input-envelope" || fallback.SafeDetail(err) != rt.onDetail {
+			t.Errorf("%s on: %q / %q (%v), want input-envelope / %q", rt.procedure, fallback.Reason(err), fallback.SafeDetail(err), err, rt.onDetail)
+		}
+		if _, answered := nodeanswer.From(err); answered {
+			t.Errorf("%s on: marked with a fixed answer, want the plain hand-back", rt.procedure)
+		}
+	}
+}
+
+// parseTRPCInput passes the server's switch to trpc.ParseInput.
+func TestParseTRPCInputCarriesTheSwitch(t *testing.T) {
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/x?input="+
+		url.QueryEscape(`{"json":{"a":{"b":5}},"meta":{"values":{"a.b":["undefined"]}}}`), nil)
+	if m, err := (&Server{}).parseTRPCInput(r); err != nil || m == nil {
+		t.Errorf("off: %v, %v; want the input read", m, err)
+	}
+	if _, err := (&Server{TRPCHandBackNestedUndefined: true}).parseTRPCInput(r); err == nil {
+		t.Error("on: read, want refused")
+	}
+}
+
+// The seam the switch rides on: outside tests, trpc.ParseInput and trpc.DecodeEnvelope are called only
+// by parseTRPCInput (one call, in server.go), so no route reads a tRPC input without the switch; and
+// parseTRPCInput's callers are this ledger. A new caller of either side (or one gone) fails here: add it
+// to TestNestedUndefinedSwitchOnEveryTRPCRoute, then to the ledger.
+func TestTRPCInputReadersLedger(t *testing.T) {
+	root := filepath.Join("..", "..") // the feed-go module
+	direct := regexp.MustCompile(`trpc\.(ParseInput|DecodeEnvelope)\(`)
+	via := regexp.MustCompile(`\.parseTRPCInput\(`)
+	directs, vias := map[string]int{}, map[string]int{}
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == "testdata" || d.Name() == "vendor") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		b, err := os.ReadFile(path) //nolint:gosec // G304: a Go source file of this module, from WalkDir
+		if err != nil {
+			return err
+		}
+		files++
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		if n := len(direct.FindAll(b, -1)); n > 0 {
+			directs[rel] = n
+		}
+		if n := len(via.FindAll(b, -1)); n > 0 {
+			vias[rel] = n
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Positive control: the walk saw the module (this package alone has dozens of files).
+	if files < 50 {
+		t.Fatalf("walked %d Go files under %s, want the module", files, root)
+	}
+	if want := map[string]int{"internal/server/server.go": 1}; !reflect.DeepEqual(directs, want) {
+		t.Errorf("trpc.ParseInput / DecodeEnvelope callers outside tests: %v, want %v (parseTRPCInput only)", directs, want)
+	}
+	want := map[string]int{
+		"internal/server/server.go":         3, // prepareViewer, prepareInfiniteViewer, prepareModelGetAllViewer
+		"internal/server/homeblock.go":      1,
+		"internal/server/resourceselect.go": 1,
+		"internal/server/associated.go":     1,
+		"internal/server/empty_hydrate.go":  1, // requestFilterKeys (the empty-hydrate note's keys)
+	}
+	if !reflect.DeepEqual(vias, want) {
+		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)
+	}
+}

@@ -325,7 +325,7 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOption
 	}
 	// What the route counts, carried on every return below, a fallback's included.
 	marks := ImagesViewer{Uncacheable: apiKey.uncacheable}
-	if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	if apiKey.scope&scopeMintOnly != 0 {
 		// getSessionFromBearerToken's own refusal, before any scope is applied: no session.
 		return marks, class, nil
 	}

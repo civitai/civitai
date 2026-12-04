@@ -142,7 +142,7 @@ const {
 // The recipe runner's attempt ledger runs over real SQL (the applied migration) in PGlite.
 const { runnerPg, runnerFlag } = vi.hoisted(() => ({
   runnerPg: { current: null as PGlite | null },
-  runnerFlag: { offlineGrant: true },
+  runnerFlag: { offlineGrant: true, delegate: true },
 }));
 vi.mock('~/server/db/kyselyDb', async () => {
   const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
@@ -156,6 +156,11 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
       flag === actual.FLIPT_FEATURE_FLAGS.OAUTH_OFFLINE_GRANT
         ? runnerFlag.offlineGrant
         : (actual.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest),
+    // The delegate grant's live check reads this per request; everything else it reads is PGlite.
+    readFliptBoolean: async (flag: string, ...rest: unknown[]) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.BLOCK_DELEGATE_MINT
+        ? runnerFlag.delegate
+        : (actual.readFliptBoolean as (...a: unknown[]) => Promise<boolean | null>)(flag, ...rest),
   };
 });
 // 🔴 FIX 7 — the price-CHECK counter fires on EVERY step submit, not only on a
@@ -685,6 +690,7 @@ import {
   annotateOrchestratorSubmitFailure,
 } from '~/server/services/orchestrator/submit-failure';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { composeBlockExternalId } from '~/server/utils/block-gen-idempotency';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 const mockRedis = redisMock.redis;
 const mockSysRedis = redisMock.sysRedis;
@@ -1034,6 +1040,306 @@ beforeEach(() => {
     }))) as never);
 });
 
+describe('delegate block tokens (mintOrigin: delegate)', () => {
+  const DELEGATE_CLIENT = 'dcl_test';
+  const LEDGER_MIGRATION =
+    'packages/civitai-db-schema/prisma/migrations/20271204120000_recipe_runner_ledger/migration.sql';
+  const DELEGATE_MIGRATION =
+    'packages/civitai-db-schema/prisma/migrations/20280103120000_block_delegate_mint/migration.sql';
+
+  const delegateClaims = (over: Record<string, unknown> = {}) =>
+    validClaims({
+      mintOrigin: 'delegate',
+      delegateClientId: DELEGATE_CLIENT,
+      appBlockId: 'apb_test',
+      sub: 'user:42',
+      buzzBudget: 100,
+      ...over,
+    });
+
+  async function attemptRows() {
+    return (
+      await runnerPg.current!.query<{
+        state: string;
+        workflow_id: string | null;
+        external_id: string | null;
+        reserved_amount: number;
+      }>(
+        `SELECT state, workflow_id, external_id, reserved_amount FROM block_delegate_attempts
+         ORDER BY created_at`
+      )
+    ).rows;
+  }
+
+  function whatIfThen(real: () => Promise<unknown>) {
+    mockSubmitWorkflow
+      .mockResolvedValueOnce({ id: '', status: 'succeeded', cost: { total: 25 }, steps: [] })
+      .mockImplementationOnce(real as never);
+  }
+
+  beforeEach(async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const { readFileSync } = await import('node:fs');
+    runnerFlag.delegate = true;
+    runnerPg.current = new PGlite();
+    await runnerPg.current.exec(`
+      CREATE TABLE "User" (id int PRIMARY KEY);
+      CREATE TABLE "OauthClient" (id text PRIMARY KEY, "userId" int, "isConfidential" boolean,
+        "skipConsent" boolean, grants text[], "accessMode" text);
+      CREATE TABLE app_blocks (id text PRIMARY KEY, app_id text, block_id text, status text);
+      CREATE TABLE "OauthConsent" (id serial PRIMARY KEY, "userId" int, "clientId" text,
+        "offlineGrantedAt" timestamp(3));
+      INSERT INTO "User" VALUES (42);
+      INSERT INTO "OauthClient" VALUES
+        ('${DELEGATE_CLIENT}', -1, true, false, '{authorization_code,refresh_token}', 'open');
+      INSERT INTO app_blocks VALUES ('apb_test', 'app_test', 'blk_test', 'approved');
+    `);
+    await runnerPg.current.exec(readFileSync(LEDGER_MIGRATION, 'utf8'));
+    await runnerPg.current.exec(readFileSync(DELEGATE_MIGRATION, 'utf8'));
+    await runnerPg.current.exec(`
+      INSERT INTO block_delegate_bindings (client_id, app_block_id, created_by_user_id)
+        VALUES ('${DELEGATE_CLIENT}', 'apb_test', 1);
+      INSERT INTO "OauthConsent" ("userId", "clientId", "offlineGrantedAt", "offlineBuzzLimit", "offlineBuzzPeriod")
+        VALUES (42, '${DELEGATE_CLIENT}', now() - interval '2 days', 60, 'week');
+    `);
+  });
+  afterEach(async () => {
+    await runnerPg.current?.close();
+    runnerPg.current = null;
+  });
+
+  const submit = (over: Record<string, unknown> = {}) =>
+    blocksRouter
+      .createCaller(fakeCtx() as never)
+      .submitWorkflow({ blockToken: 'tok', body: validBody(), idempotencyKey: 'k1', ...over });
+
+  it('a resolved submit records its attempt as submitted, naming the workflow', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    whatIfThen(async () => ({
+      id: 'wf_agent',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    const result = await submit();
+    expect(result.snapshot.workflowId).toBe('wf_agent');
+    expect(await attemptRows()).toEqual([
+      {
+        state: 'submitted',
+        workflow_id: 'wf_agent',
+        external_id: composeBlockExternalId('apb_test', 'k1'),
+        reserved_amount: 25,
+      },
+    ]);
+  });
+
+  it('a definite orchestrator refusal frees the attempt', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    const { annotateOrchestratorSubmitFailure } = await import(
+      '~/server/services/orchestrator/submit-failure'
+    );
+    whatIfThen(async () => {
+      const err = new TRPCError({ code: 'BAD_REQUEST', message: 'invalid' });
+      annotateOrchestratorSubmitFailure(err, { attempt: 1, status: 400 });
+      throw err;
+    });
+    await expect(submit()).rejects.toBeDefined();
+    expect((await attemptRows()).map((r) => r.state)).toEqual(['refunded']);
+  });
+
+  it('a 408 on the first attempt is a timeout, not a refusal: the attempt stays counted', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    const { annotateOrchestratorSubmitFailure } = await import(
+      '~/server/services/orchestrator/submit-failure'
+    );
+    whatIfThen(async () => {
+      const err = new TRPCError({ code: 'TIMEOUT', message: 'request timeout' });
+      annotateOrchestratorSubmitFailure(err, { attempt: 1, status: 408 });
+      throw err;
+    });
+    await expect(submit()).rejects.toBeDefined();
+    expect((await attemptRows()).map((r) => r.state)).toEqual(['unknown']);
+  });
+
+  it('an ambiguous failure keeps the attempt counted as unknown, with its external id', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    whatIfThen(async () => {
+      throw new Error('socket hang up');
+    });
+    await expect(submit()).rejects.toBeDefined();
+    expect(await attemptRows()).toEqual([
+      {
+        state: 'unknown',
+        workflow_id: null,
+        external_id: composeBlockExternalId('apb_test', 'k1'),
+        reserved_amount: 25,
+      },
+    ]);
+  });
+
+  it('a same-key retry while the ambiguous attempt holds the headroom is refused, never credited', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    // 60 cap: 25 spent, then 25 held by the ambiguous attempt, leaves 10, under one 25 generation.
+    whatIfThen(async () => ({ id: 'wf_k0', status: 'unassigned', cost: { total: 25 }, steps: [] }));
+    await submit({ idempotencyKey: 'k0' });
+    whatIfThen(async () => {
+      throw new Error('socket hang up');
+    });
+    await expect(submit()).rejects.toBeDefined();
+    await runnerPg.current!.query(
+      `UPDATE block_delegate_attempts SET created_at = now() - interval '3 hours' WHERE state = 'unknown'`
+    );
+    whatIfThen(async () => ({
+      id: 'wf_agent',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await expect(submit()).rejects.toMatchObject({ message: 'delegate submit refused: cap' });
+    const rows = await attemptRows();
+    expect(rows.map((r) => [r.state, r.workflow_id]).sort()).toEqual([
+      ['submitted', 'wf_k0'],
+      ['unknown', null],
+    ]);
+  });
+
+  it('a delegate submit makes one orchestrator attempt; a page-token submit keeps the default', async () => {
+    happyVersionLookup();
+    happyUser();
+    mockVerifyBlockToken.mockResolvedValue(validClaims({ appBlockId: 'apb_test', sub: 'user:42' }));
+    mockSubmitWorkflow.mockClear();
+    whatIfThen(async () => ({
+      id: 'wf_page',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await submit({ idempotencyKey: 'kp' });
+    const pageReal = mockSubmitWorkflow.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(pageReal.body).toMatchObject({ externalId: expect.any(String) });
+    expect(pageReal).not.toHaveProperty('maxAttempts');
+
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    whatIfThen(async () => ({
+      id: 'wf_del',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    await submit({ idempotencyKey: 'kd' });
+    const delegateReal = mockSubmitWorkflow.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(delegateReal).toMatchObject({ maxAttempts: 1 });
+  });
+
+  it('refuses a submit past the offline cap before the orchestrator is asked to run it', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    happyVersionLookup();
+    happyUser();
+    // 60 cap: two 25s fit, the third does not.
+    for (const key of ['k1', 'k2']) {
+      whatIfThen(async () => ({
+        id: `wf_${key}`,
+        status: 'unassigned',
+        cost: { total: 25 },
+        steps: [],
+      }));
+      await submit({ idempotencyKey: key });
+    }
+    mockSubmitWorkflow.mockClear();
+    mockSubmitWorkflow.mockResolvedValueOnce({
+      id: '',
+      status: 'succeeded',
+      cost: { total: 25 },
+      steps: [],
+    });
+    await expect(submit({ idempotencyKey: 'k3' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'delegate submit refused: cap',
+    });
+    // The whatIf only: nothing was submitted for real.
+    expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+    expect((await attemptRows()).map((r) => r.state)).toEqual(['submitted', 'submitted']);
+  });
+
+  it.each([
+    [
+      'customComfy',
+      {
+        kind: 'customComfy',
+        recipe: 'seamless-pano-360',
+        params: { prompt: 'a sunset over mountains', engine: 'zimage-turbo' },
+      },
+    ],
+    [
+      'workflow',
+      {
+        kind: 'workflow',
+        steps: [{ name: 'gen', $type: 'textToImage', input: { prompt: 'a cat' } }],
+      },
+    ],
+  ])('refuses kind %s before anything is priced or reserved', async (kind, body) => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    await expect(submit({ body })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: `delegate submit refused: kind ${kind} is not available to an agent`,
+    });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    expect(await attemptRows()).toEqual([]);
+  });
+
+  it('requires an idempotency key', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    await expect(submit({ idempotencyKey: undefined })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'delegate submit refused: idempotencyKey is required',
+    });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('refuses every call once the grant is no longer live', async () => {
+    mockVerifyBlockToken.mockResolvedValue(delegateClaims());
+    // The user turns offline access off after the token was minted.
+    await runnerPg.current!.exec(`UPDATE "OauthConsent" SET "offlineGrantedAt" = NULL`);
+    await expect(submit()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'delegated access is not active',
+    });
+    await expect(
+      blocksRouter
+        .createCaller(fakeCtx() as never)
+        .pollWorkflow({ blockToken: 'tok', workflowId: '42-wf_x' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'delegated access is not active' });
+    expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('CONTROL: an ordinary page token writes no delegate attempt', async () => {
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({ buzzBudget: 100, sub: 'user:42', appBlockId: 'apb_test' })
+    );
+    happyVersionLookup();
+    happyUser();
+    whatIfThen(async () => ({
+      id: 'wf_page',
+      status: 'unassigned',
+      cost: { total: 25 },
+      steps: [],
+    }));
+    const result = await submit();
+    expect(result.snapshot.workflowId).toBe('wf_page');
+    expect(await attemptRows()).toEqual([]);
+  });
+});
+
 describe('runner block tokens (mintOrigin: runner)', () => {
   it('submitWorkflow verifies with the runner opt-in, and refuses any kind but customComfy', async () => {
     mockVerifyBlockToken.mockResolvedValue(
@@ -1048,7 +1354,10 @@ describe('runner block tokens (mintOrigin: runner)', () => {
     await expect(
       caller.submitWorkflow({ blockToken: 'tok', body: validBody(), idempotencyKey: 'run_1' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'runner submit refused: kind' });
-    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok', { admitRunner: true });
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok', {
+      admitRunner: true,
+      admitDelegate: true,
+    });
     expect(mockSubmitWorkflow).not.toHaveBeenCalled();
   });
 
@@ -1067,7 +1376,10 @@ describe('runner block tokens (mintOrigin: runner)', () => {
     await expect(
       caller.pollWorkflow({ blockToken: 'tok', workflowId: 'wf_1' })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok', { admitRunner: false });
+    expect(mockVerifyBlockToken).toHaveBeenCalledWith('tok', {
+      admitRunner: false,
+      admitDelegate: true,
+    });
   });
 });
 

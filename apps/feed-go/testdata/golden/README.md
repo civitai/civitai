@@ -339,3 +339,15 @@ spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each name
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
 ```
+
+## resource-select
+
+`resource-select/` holds `model.getResourceSelect` (DESIGN.md §23): per fixture the input, the
+official-models list, the search request Node sends, the search response it reads, and Node's answer as
+superjson and devalue bodies. `gen-resource-select.mjs` writes it (its filter and hit transform are
+transcriptions, checked in CI against the real service by
+`src/server/services/__tests__/resource-select.feed-go-golden.test.ts`).
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-resource-select.mjs
+```
