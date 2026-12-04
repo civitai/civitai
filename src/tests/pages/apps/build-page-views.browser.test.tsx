@@ -94,6 +94,7 @@ const ASSISTANT = {
   subagents: false,
   remoteRunner: true,
   hibernate: false,
+  workOnApp: false,
 };
 const MEMBER = { id: 12, isModerator: false };
 const MODERATOR = { id: 2, isModerator: true };
