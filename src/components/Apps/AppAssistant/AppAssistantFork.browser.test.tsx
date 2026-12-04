@@ -92,6 +92,9 @@ const m = vi.hoisted(() => ({
   removeAttempts: [] as string[],
   /** What the service's list holds once it refused a seed with `already_exists`. */
   listAfterSeedError: null as null | Sandbox[],
+  /** The list read after a refused seed fails, still holding its last data (as a query does). */
+  refetchFailsAfterSeedError: false,
+  nextRefetchFails: false,
   fingerprintFetch: vi.fn(async (_input: unknown): Promise<unknown> => null),
   deleteMine: vi.fn(async (_input: unknown): Promise<unknown> => ({})),
   events: [] as string[],
@@ -133,6 +136,10 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
       data: client ? m.list : undefined,
       refetch: async () => {
         m.refetches++;
+        if (m.nextRefetchFails) {
+          m.nextRefetchFails = false;
+          return { isError: true, data: m.list };
+        }
         if (m.afterRefetch) m.list = m.afterRefetch;
         return { isError: false, data: m.list };
       },
@@ -179,6 +186,7 @@ vi.mock('~/components/Apps/AppAssistant/useSandboxes', () => ({
             opts.onSuccess?.(result);
           } else if (result) {
             if (m.listAfterSeedError) m.list = m.listAfterSeedError;
+            if (m.refetchFailsAfterSeedError) m.nextRefetchFails = true;
             opts.onError?.(result.error);
           }
         }, 0);
@@ -336,6 +344,8 @@ beforeEach(async () => {
   m.removeError = null;
   m.removeAttempts = [];
   m.listAfterSeedError = null;
+  m.refetchFailsAfterSeedError = false;
+  m.nextRefetchFails = false;
   m.fingerprintFetch.mockReset();
   m.fingerprintFetch.mockResolvedValue(null);
   localStorage.removeItem('app-hibernate:lineage:anon');
@@ -697,6 +707,20 @@ describe('"Work on this app" (?work=)', () => {
       .element(arrival())
       .toHaveTextContent('Loaded v0.1.3 (in review). What do you want to change?');
     await expect.element(switcher()).toHaveAccessibleName(`Switch app: ${WORK_SLUG}, Running`);
+  });
+
+  test('already_exists, then a list read that fails: nothing opens from its stale data', async () => {
+    m.seedResult = { error: alreadyExists() };
+    m.listAfterSeedError = [work('sbx-work00000008', { state: 'suspended' })];
+    m.refetchFailsAfterSeedError = true;
+    await mountWork();
+    const problemBox = page.getByTestId('app-work-problem');
+    await expect.element(problemBox).toBeInTheDocument();
+    expect(problemBox.element().textContent).toBe(
+      'Your app’s code couldn’t be loaded. Try again.Try again'
+    );
+    expect(m.opened).toEqual([]);
+    expect(arrival().elements()).toHaveLength(0);
   });
 
   test('opens the TARGET, not the app worked on most recently', async () => {
@@ -1126,6 +1150,19 @@ describe('"Work on this app" drift and reset (?work= at an existing copy)', () =
       expect(m.workStarts).toEqual([]);
     }
   );
+
+  test('build output a dev server rewrites meanwhile does not stop the reset', async () => {
+    exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n', 'dist/app.js': 'v1\n' };
+    await mountWork();
+    await expect.element(drift()).toBeInTheDocument();
+    m.events = [];
+    await userEvent.click(page.getByRole('button', { name: 'Load v0.1.2 instead' }));
+    await expect.element(confirmButton()).toBeInTheDocument();
+    exportFiles = { ...exportFiles, 'dist/app.js': 'v2\n' };
+    await userEvent.click(confirmButton());
+    await expect.poll(() => m.removed).toEqual(['sbx-work00000011']);
+    expect(page.getByTestId('app-work-reset-error').elements()).toHaveLength(0);
+  });
 
   test('a download that fails stops the reset before anything is deleted', async () => {
     exportFiles = { ...VERSION_FILES, 'src/extra.ts': 'export {};\n' };

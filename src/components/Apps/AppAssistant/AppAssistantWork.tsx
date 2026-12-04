@@ -32,6 +32,7 @@ import {
   workResetNote,
 } from '~/shared/constants/app-work.constants';
 import { allFilesDigest, sourceFingerprint } from '~/shared/utils/app-source-fingerprint';
+import { forkSeedExclusionReason } from '~/shared/utils/fork-seed-exclusions';
 import { readExportedAppFiles } from '~/components/Apps/AppAssistant/assistantSubmit';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -130,16 +131,19 @@ export interface AppWorkOptions {
 /** The drift check of an arrival at an existing copy: whether it still holds the target. */
 export type WorkDrift = { app: string; status: 'checking' | 'same' | 'differs' | 'unknown' };
 
-/** Every file in an export, as `allFilesDigest` reads it. */
-async function exportDigest(exported: Blob): Promise<string> {
-  const { default: JSZip } = await import('jszip');
-  const zip = await JSZip.loadAsync(await exported.arrayBuffer());
-  const files = await Promise.all(
-    Object.values(zip.files)
-      .filter((entry) => !entry.dir)
-      .map(async (entry) => ({ path: entry.name, content: await entry.async('uint8array') }))
+/** Machine-written and regenerable: a running dev server rewrites them, and no backup needs them. */
+const REGENERATED = new Set(['build-output', 'dependencies', 'git']);
+
+/**
+ * The files in an app's export the reset's backup must hold as they are: every one but the
+ * regenerated ones (unlike the source fingerprint, `scratch/`, `*.zip` and the platform's build
+ * files count).
+ */
+async function exportDigest(exported: Blob, app: string): Promise<string> {
+  const files = await readExportedAppFiles(exported, app);
+  return allFilesDigest(
+    files.filter((file) => !REGENERATED.has(forkSeedExclusionReason(file.path) ?? ''))
   );
-  return allFilesDigest(files);
 }
 
 /** A server refusal (tRPC error with a code) is in the user's words already; anything else is not. */
@@ -417,12 +421,12 @@ export function useAppWork({
         if (!confirmed) return;
         // The download is the workspace as it was exported, before the user decided. A reply
         // still writing to it meanwhile would make it older than what is about to be deleted:
-        // export again and stop, deleting nothing, if ANY file in it moved (the download holds
-        // files the source fingerprint leaves out).
+        // export again and stop, deleting nothing, if a file the download holds moved
+        // (`exportDigest`).
         try {
           const [before, after] = await Promise.all([
-            exportDigest(blob),
-            d.exportApp(sandbox).then(exportDigest),
+            exportDigest(blob, sandbox.app),
+            d.exportApp(sandbox).then((again) => exportDigest(again, sandbox.app)),
           ]);
           if (before !== after) return setResetError(WORK_RESET_CHANGED);
         } catch {

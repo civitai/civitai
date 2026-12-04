@@ -60,8 +60,8 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 /**
- * A digest of EVERY file given, path and bytes, leaving nothing out (unlike the fingerprint): two
- * equal digests mean the same files with the same contents.
+ * A digest of every file given, path and bytes, leaving none of them out (unlike the
+ * fingerprint): two equal digests mean the given files had the same paths and contents.
  */
 export async function allFilesDigest(
   files: ReadonlyArray<{ path: string; content: Uint8Array }>
