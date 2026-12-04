@@ -49,10 +49,15 @@
  * Excluding is reversible and ranking-only (never a ban).
  */
 
+import type { CustomClickHouseClient } from '@civitai/clickhouse/client';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { clickhouse } from '~/server/clickhouse/client';
 import { logToAxiom } from '~/server/logging/client';
+import {
+  getMetricsSecondaryWriter,
+  insertMetricsSecondary,
+} from '~/server/services/metrics-secondary-dual-write';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 
@@ -77,6 +82,40 @@ const SYSTEM_ACTOR_ID = -1;
  * failure log. Reporting a row that exists is the safe direction of that trade.
  */
 const AUDIT_WRITE_TIMEOUT_MS = 5_000;
+
+type ExcludedUserRow = { userId: number; reason: string; active: 0 | 1 };
+
+/**
+ * Writes `rows` to `metricExcludedUsers` and returns the rows as written. Throws only if the
+ * primary insert does.
+ *
+ * Dual write off (`~/server/services/metrics-secondary-dual-write`): one primary insert with no
+ * `updatedAt`, so the column DEFAULT now() stamps it, as before.
+ *
+ * Dual write on: ONE `updatedAt` is stamped on every row, then the same rows go to the primary and,
+ * once that has landed, best-effort to the secondary store. The two copies must be identical: the
+ * secondary's copy is kept in sync by comparing (userId, reason, active, updatedAt), so two
+ * server-side now() values a second apart would never converge. Unix seconds rather than a
+ * formatted string, because ClickHouse reads a DateTime string in the server's own time zone and a
+ * number as an absolute instant.
+ */
+async function writeExcludedUsers(
+  primary: Pick<CustomClickHouseClient, 'insert'>,
+  rows: ExcludedUserRow[],
+  source: 'exclude' | 'unexclude'
+): Promise<Array<ExcludedUserRow & { updatedAt?: number }>> {
+  const secondary = await getMetricsSecondaryWriter();
+  const updatedAt = secondary ? Math.floor(Date.now() / 1000) : undefined;
+  const values = updatedAt === undefined ? rows : rows.map((r) => ({ ...r, updatedAt }));
+  await primary.insert({ table: 'metricExcludedUsers', values, format: 'JSONEachRow' });
+  if (secondary)
+    await insertMetricsSecondary(secondary, {
+      table: 'metricExcludedUsers',
+      values,
+      source: `reaction-abuse ${source}`,
+    });
+  return values;
+}
 
 /**
  * The moderator-visible record of an action this endpoint just committed.
@@ -285,15 +324,12 @@ export default WebhookEndpoint(async function handler(req: NextApiRequest, res: 
       }
 
       case 'exclude': {
-        // updatedAt is left to the column DEFAULT now() — it's the ReplacingMergeTree
-        // version, so the latest write wins. (Second-resolution; a daily agent never
-        // flips a user twice in the same second, so the tiebreak edge is moot.)
-        const values = input.userIds!.map((userId) => ({
-          userId,
-          reason: input.reason!,
-          active: 1,
-        }));
-        await clickhouse.insert({ table: 'metricExcludedUsers', values, format: 'JSONEachRow' });
+        // updatedAt is the ReplacingMergeTree version, so the latest write wins.
+        const values = await writeExcludedUsers(
+          clickhouse,
+          input.userIds!.map((userId) => ({ userId, reason: input.reason!, active: 1 })),
+          'exclude'
+        );
         const auditRecorded = await recordModAction(
           'reactionAbuseExclude',
           input.userIds!,
@@ -305,12 +341,11 @@ export default WebhookEndpoint(async function handler(req: NextApiRequest, res: 
       }
 
       case 'unexclude': {
-        const values = input.userIds!.map((userId) => ({
-          userId,
-          reason: 'unexclude',
-          active: 0,
-        }));
-        await clickhouse.insert({ table: 'metricExcludedUsers', values, format: 'JSONEachRow' });
+        const values = await writeExcludedUsers(
+          clickhouse,
+          input.userIds!.map((userId) => ({ userId, reason: 'unexclude', active: 0 })),
+          'unexclude'
+        );
         const auditRecorded = await recordModAction(
           'reactionAbuseUnexclude',
           input.userIds!,
