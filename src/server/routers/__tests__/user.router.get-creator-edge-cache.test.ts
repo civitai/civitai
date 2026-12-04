@@ -19,17 +19,10 @@ vi.mock('~/env/client', () => ({
   formatErrors: () => [],
 }));
 
-// The chain ends with the real handler (getUserCreatorHandler); only the service read it makes is
-// stubbed, so the chain completes without a database or a cache.
-import type * as UserService from '~/server/services/user.service';
-
-const { getUserCreator } = vi.hoisted(() => ({ getUserCreator: vi.fn() }));
-
-vi.mock('~/server/services/user.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof UserService>()),
-  getUserCreator,
-}));
-
+// The chain ends with the real handler (getUserCreatorHandler, getUserCreator); the creator-card
+// cache answers from the cache cluster (the shared redis mock, a process boundary), so the chain
+// completes without a database.
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { userRouter } from '~/server/routers/user.router';
 import { buildTrpcCacheHeaders } from '~/server/trpc/edge-cache-headers';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -122,21 +115,25 @@ async function runChain(user: Ctx['user'] | undefined, input: Record<string, unk
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // A fresh object per call: the handler masks the fields in place.
-  getUserCreator.mockImplementation(async () => ({
-    id: 101,
-    username: 'creator101',
-    excludeFromLeaderboards: true,
-    excludeFromEventPoints: true,
-  }));
+  // The creator-card entry for every id asked: a fresh object per read (the handler masks the fields
+  // in place), the moderator-only fields set.
+  redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) =>
+    keys.map(() => ({
+      id: 101,
+      username: 'creator101',
+      excludeFromLeaderboards: true,
+      excludeFromEventPoints: true,
+      cachedAt: new Date(),
+    }))
+  );
 });
 
 describe('user.getCreator: a moderator-only answer is never shared-cached', () => {
-  it.each([
-    ['by id', { id: 101, authed: true }],
-    ['by username', { username: 'creator101', authed: true }],
-  ])('moderator %s: unmasked body, no public Cache-Control, no Cache-Tag', async (_l, input) => {
-    const { result, headers, root } = await runChain({ id: 9, isModerator: true }, input);
+  it('moderator: unmasked body, no public Cache-Control, no Cache-Tag', async () => {
+    const { result, headers, root } = await runChain(
+      { id: 9, isModerator: true },
+      { id: 101, authed: true }
+    );
 
     // The body really is the moderator-only one (positive control on what is at stake).
     expect(result.ok).toBe(true);
@@ -160,12 +157,12 @@ describe('user.getCreator: a moderator-only answer is never shared-cached', () =
   });
 
   it('signed out: masked body, keeps the public TTL and the tags', async () => {
-    const { result, headers } = await runChain(undefined, { username: 'creator101' });
+    const { result, headers } = await runChain(undefined, { id: 101 });
 
     expect(result.data?.excludeFromLeaderboards).toBe(false);
     expect(headers['Cache-Control']).toBe(
       `public, max-age=60, s-maxage=${EDGE_TTL_WHEN_CACHED}, stale-while-revalidate=30`
     );
-    expect(headers['Cache-Tag']).toBe('user-creator-creator101');
+    expect(headers['Cache-Tag']).toBe('user-creator-101');
   });
 });

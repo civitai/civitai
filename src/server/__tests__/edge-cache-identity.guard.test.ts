@@ -1201,11 +1201,10 @@ describe('an edge-cached procedure must not vary its body by caller', () => {
   });
 
   it('at least one entry of each status exists (every branch is reachable)', () => {
+    // `accepted-variance` has no live entry since user.getCreator, its last one, gained its
+    // moderator opt-out: the status stays available for the next accepted exception, and this list
+    // gains it back with that entry.
     const statuses = new Set(Object.values(LEDGER).map((e) => e.status));
-    expect([...statuses].sort()).toEqual([
-      'accepted-variance',
-      'callee-ignores-identity',
-      'gate-refuses-then-skips',
-    ]);
+    expect([...statuses].sort()).toEqual(['callee-ignores-identity', 'gate-refuses-then-skips']);
   });
 });
