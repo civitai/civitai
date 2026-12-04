@@ -60,15 +60,20 @@ export async function eligibleModel3DIds(ids: number[], browsingLevel: number) {
 
 export async function searchSemanticModels3D({
   input,
-  user,
+  user: sessionUser,
+  asModerator = false,
   track,
   candidateSource = searchServiceCandidates,
 }: {
   input: SemanticModel3DSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`. */
+  asModerator?: boolean;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  // The moderator view follows the credential (`actsAsModerator`), never the account's role alone.
+  const user = sessionUser && { ...sessionUser, isModerator: asModerator };
   const none = {
     items: [] as HydratedModel3D[],
     nextCursor: undefined,

@@ -14,11 +14,15 @@ const {
   checkEntryEligibilityHandler,
   getJudgingStatusesHandler,
   getUserActiveCruciblesHandler,
+  createEntryPostHandler,
+  submitEntryHandler,
+  toggleCrucibleFollowHandler,
 } = await import('~/server/controllers/crucible.controller');
 
 /**
- * A moderator sees a taken-down crucible on the crucible reads only on a session or a full-access
- * key (`actsAsModerator`): on an app token they read it as anyone does.
+ * A moderator gets past the crucible visibility gates (taken down, scan-held, blocked, off-site)
+ * only on a session or a full-access key (`actsAsModerator`): on an app token they are held to
+ * them as anyone is. civitai/civitai#11589.
  */
 
 const MOD = { id: 990_811_001, isModerator: true };
@@ -110,6 +114,24 @@ describe.each([
     'crucible.checkEntryEligibility',
     (credential: Credential) =>
       checkEntryEligibilityHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }),
+  ],
+  [
+    'crucible.createEntryPost',
+    (credential: Credential) =>
+      createEntryPostHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }),
+  ],
+  [
+    'crucible.submitEntry',
+    (credential: Credential) =>
+      submitEntryHandler({ input: { crucibleId: 1 } as never, ctx: ctx(credential) }),
+  ],
+  [
+    'crucible.toggleFollow',
+    (credential: Credential) =>
+      toggleCrucibleFollowHandler({
+        input: { crucibleId: 1, setTo: true } as never,
+        ctx: ctx(credential),
+      }),
   ],
   [
     'crucible.getMinVotesToPlace',

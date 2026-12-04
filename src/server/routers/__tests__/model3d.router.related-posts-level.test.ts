@@ -106,6 +106,7 @@ describe("model3d's owner view follows the credential", () => {
   });
 });
 
+// civitai/civitai#11589.
 describe("model3d.getRelatedPosts's moderator view follows the credential", () => {
   const mod = { id: 8, isModerator: true, onboarding: 0xffff };
 

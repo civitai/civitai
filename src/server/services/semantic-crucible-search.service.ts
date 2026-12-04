@@ -39,7 +39,8 @@ const searchServiceCandidates = searchServiceSource('crucibles', {
 
 export async function searchSemanticCrucibles({
   input,
-  user,
+  user: sessionUser,
+  asModerator = false,
   isGreen,
   browsingLevelCap,
   track,
@@ -47,12 +48,16 @@ export async function searchSemanticCrucibles({
 }: {
   input: SemanticCrucibleSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`. */
+  asModerator?: boolean;
   isGreen: boolean;
   /** The site's cap (requestDomainBrowsingLevelCap); undefined on an uncapped site. */
   browsingLevelCap: number | undefined;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  // The moderator view follows the credential (`actsAsModerator`), never the account's role alone.
+  const user = sessionUser && { ...sessionUser, isModerator: asModerator };
   const none = {
     items: [] as HydratedCrucible[],
     nextCursor: undefined,

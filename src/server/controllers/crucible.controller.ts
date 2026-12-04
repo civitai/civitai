@@ -252,7 +252,7 @@ export const createEntryPostHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 };
@@ -283,7 +283,7 @@ export const submitEntryHandler = async ({
     ...input,
     userId: ctx.user.id,
     isGreen: !!ctx.features?.isGreen,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });
 };
@@ -556,6 +556,6 @@ export const toggleCrucibleFollowHandler = async ({
   toggleCrucibleFollow({
     ...input,
     userId: ctx.user.id,
-    isModerator: ctx.user.isModerator,
+    isModerator: actsAsModerator(ctx),
     blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
   });

@@ -86,6 +86,7 @@ import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-ou
 import type { ImageBlob, PolyGenStep, Workflow, WorkflowStep } from '@civitai/orchestration-client';
 import type { Context } from '~/server/createContext';
 import type { SessionUser as AppSessionUser } from '~/types/session';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 
 type SessionUser = {
   id: number;
@@ -390,7 +391,7 @@ export const ensureModel3DFromWorkflow = async ({
 }) => {
   // Fast path: draft already exists (handler ran earlier, or a prior
   // ensureFromWorkflow call landed it).
-  const existing = await getModel3DByWorkflowId({ input, user, asModerator: !!user.isModerator });
+  const existing = await getModel3DByWorkflowId({ input, user, asModerator: actsAsModerator(ctx) });
   if (existing) return existing;
 
   try {
@@ -482,7 +483,7 @@ export const ensureModel3DFromWorkflow = async ({
     throw throwDbError(error);
   }
 
-  const created = await getModel3DByWorkflowId({ input, user, asModerator: !!user.isModerator });
+  const created = await getModel3DByWorkflowId({ input, user, asModerator: actsAsModerator(ctx) });
   if (!created) {
     // Handler succeeded but the row didn't land — surface a server error
     // rather than silently leaving the CTA stuck.

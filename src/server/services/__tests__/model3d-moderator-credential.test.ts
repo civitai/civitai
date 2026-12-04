@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { getModel3DById, getModel3DByWorkflowId, getModel3DFiles, getModel3DsInfinite } =
-  await import('~/server/services/model3d.service');
+const {
+  ensureModel3DFromWorkflow,
+  getModel3DById,
+  getModel3DByWorkflowId,
+  getModel3DFiles,
+  getModel3DsInfinite,
+} = await import('~/server/services/model3d.service');
 
 /**
  * The model3d reads give a moderator another user's draft, its files and the unrated feed only
  * with `asModerator` (`actsAsModerator(ctx)`, a session or a full-access key), never off the raw
- * `user.isModerator` that an app token or scoped key also carries.
+ * `user.isModerator` that an app token or scoped key also carries. civitai/civitai#11589.
  */
 
 const MOD = { id: 990_812_001, isModerator: true } as never;
@@ -51,6 +57,28 @@ describe("another user's draft, for a moderator", () => {
       getModel3DByWorkflowId({ input: { workflowId: 'wf-1' } as never, user: MOD, asModerator });
     expect(await read(false)).toBeNull();
     expect(await read(true)).toMatchObject({ id: 3 });
+  });
+
+  it('ensureFromWorkflow hands back the draft only on a credential that acts as moderator', async () => {
+    const SESSION = { tokenScope: TokenScope.Full, apiKeyId: null };
+    const APP_TOKEN = {
+      tokenScope: TokenScope.Full,
+      apiKeyId: 7,
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'client-abc' },
+    };
+    // Past the fast path the call goes to the orchestrator, which no test reaches.
+    const returnsDraft = (credential: object) =>
+      ensureModel3DFromWorkflow({
+        input: { workflowId: 'wf-1' } as never,
+        user: MOD,
+        ctx: { user: MOD, ...credential } as never,
+      }).then(
+        (row) => (row as { id?: number } | null)?.id === 3,
+        () => false
+      );
+    expect(await returnsDraft(SESSION)).toBe(true);
+    expect(await returnsDraft(APP_TOKEN)).toBe(false);
   });
 });
 
