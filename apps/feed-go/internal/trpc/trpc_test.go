@@ -22,7 +22,7 @@ func TestParseInputSuperjson(t *testing.T) {
 	in := `{"json":{"modelId":7,"modelVersionId":9,"limit":50,"sort":"Newest","browsingLevel":31,"cursor":null},` +
 		`"meta":{"values":{"cursor":["undefined"]},"v":1}}`
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/image.getImagesAsPostsInfinite?input="+url.QueryEscape(in), nil)
-	got, err := ParseInput(r)
+	got, err := ParseInput(r, DecodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,13 +39,13 @@ func TestParseInputSuperjson(t *testing.T) {
 
 func TestParseInputRefusesBatchAndBadEnvelope(t *testing.T) {
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/a,b?batch=1&input=%7B%7D", nil)
-	if _, err := ParseInput(r); !errors.Is(err, ErrBatched) {
+	if _, err := ParseInput(r, DecodeOptions{}); !errors.Is(err, ErrBatched) {
 		t.Fatalf("batched: err = %v, want ErrBatched", err)
 	}
-	if _, err := DecodeEnvelope([]byte(`"devalue-string"`)); err == nil {
+	if _, err := DecodeEnvelope([]byte(`"devalue-string"`), DecodeOptions{}); err == nil {
 		t.Fatal("a non-object envelope must be refused")
 	}
-	if _, err := DecodeEnvelope([]byte(`{"json":{"a":1},"meta":{"values":{"a":["Map"]}}}`)); err == nil {
+	if _, err := DecodeEnvelope([]byte(`{"json":{"a":1},"meta":{"values":{"a":["Map"]}}}`), DecodeOptions{}); err == nil {
 		t.Fatal("an unsupported annotation must be refused")
 	}
 }
@@ -96,11 +96,8 @@ func TestDecodeEnvelopeMatchesTheAppsBoundary(t *testing.T) {
 		{"meta a number", `{"json":{"limit":2},"meta":5}`, nil},
 		{"annotation an empty array", `{"json":{"limit":2},"meta":{"values":{"limit":[]}}}`, nil},
 		{"annotation with children", `{"json":{"limit":2},"meta":{"values":{"limit":["undefined",{"x":["Date"]}]}}}`, nil},
-		// A nested undefined over a value that is not null: the app reads undefined there ([1, undefined],
-		// a 400 for a required entry), this service would read the value.
-		{"a nested undefined over a number", `{"json":{"tags":[1,2]},"meta":{"values":{"tags.1":["undefined"]}}}`, nil},
-		{"a nested undefined over an object member", `{"json":{"a":{"b":5}},"meta":{"values":{"a.b":["undefined"]}}}`, nil},
-		{"a nested undefined over a list", `{"json":{"a":{"b":[]}},"meta":{"values":{"a.b":["undefined"]}}}`, nil},
+		// A nested undefined over a value that is not null depends on HandBackNestedUndefined:
+		// TestDecodeEnvelopeNestedUndefinedSwitch.
 
 		// Accepted.
 		{"json with meta", `{"json":{"limit":2,"cursor":null},"meta":{"values":{"cursor":["undefined"]},"v":1}}`, map[string]any{"limit": two}},
@@ -123,16 +120,70 @@ func TestDecodeEnvelopeMatchesTheAppsBoundary(t *testing.T) {
 		{"a nested undefined through a scalar", `{"json":{"limit":2},"meta":{"values":{"limit.x":["undefined"]}}}`, map[string]any{"limit": two}},
 		{"a top-level key holding a dot", `{"json":{"a.b":2},"meta":{"values":{"a.b":["undefined"]}}}`, map[string]any{}},
 	} {
-		got, err := DecodeEnvelope([]byte(c.raw))
-		if c.want == nil {
-			if err == nil {
-				t.Errorf("%s: DecodeEnvelope(%s) = %v, want refused", c.name, c.raw, got)
+		// The same answer with FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED off and on: none of these has a
+		// nested undefined over a value that is not null.
+		for _, opt := range []DecodeOptions{{}, {HandBackNestedUndefined: true}} {
+			got, err := DecodeEnvelope([]byte(c.raw), opt)
+			if c.want == nil {
+				if err == nil {
+					t.Errorf("%s: DecodeEnvelope(%s, %+v) = %v, want refused", c.name, c.raw, opt, got)
+				}
+				continue
 			}
+			if err != nil || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("%s: DecodeEnvelope(%s, %+v) = %#v, %v; want %#v", c.name, c.raw, opt, got, err, c.want)
+			}
+		}
+	}
+}
+
+// FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (DecodeOptions.HandBackNestedUndefined). A nested superjson
+// `undefined` annotation over a value that is not null: the app reads undefined there ([1, undefined],
+// a 400 for a required entry). Off (the default), the annotation is not applied and the value is read
+// as it is, as DecodeEnvelope read it before #11553 added the refusal. On, the input is refused: branch
+// `annotation`, not one the app certainly refuses (the route hands it back as `input-envelope`).
+func TestDecodeEnvelopeNestedUndefinedSwitch(t *testing.T) {
+	for _, c := range []struct {
+		name, raw string
+		off       map[string]any // the decoded input with the switch off
+		onErr     string         // the refusal's text with it on
+	}{
+		{"over a number", `{"json":{"tags":[1,2]},"meta":{"values":{"tags.1":["undefined"]}}}`,
+			map[string]any{"tags": []any{json.Number("1"), json.Number("2")}},
+			`superjson undefined annotation at "tags.1" over a value that is not null`},
+		{"over an object member", `{"json":{"a":{"b":5},"limit":3},"meta":{"values":{"a.b":["undefined"]}}}`,
+			map[string]any{"a": map[string]any{"b": json.Number("5")}, "limit": json.Number("3")},
+			`superjson undefined annotation at "a.b" over a value that is not null`},
+		{"over a list", `{"json":{"a":{"b":[]}},"meta":{"values":{"a.b":["undefined"]}}}`,
+			map[string]any{"a": map[string]any{"b": []any{}}},
+			`superjson undefined annotation at "a.b" over a value that is not null`},
+		{"over a string, beside a top-level undefined", `{"json":{"a":["x","y"],"cursor":null},"meta":{"values":{"a.0":["undefined"],"cursor":["undefined"]}}}`,
+			map[string]any{"a": []any{"x", "y"}},
+			`superjson undefined annotation at "a.0" over a value that is not null`},
+	} {
+		got, err := DecodeEnvelope([]byte(c.raw), DecodeOptions{})
+		if err != nil || !reflect.DeepEqual(got, c.off) {
+			t.Errorf("%s, off: DecodeEnvelope(%s) = %#v, %v; want %#v, nil", c.name, c.raw, got, err, c.off)
+		}
+		got, err = DecodeEnvelope([]byte(c.raw), DecodeOptions{HandBackNestedUndefined: true})
+		if err == nil {
+			t.Errorf("%s, on: DecodeEnvelope(%s) = %#v, want refused", c.name, c.raw, got)
 			continue
 		}
-		if err != nil || !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: DecodeEnvelope(%s) = %#v, %v; want %#v", c.name, c.raw, got, err, c.want)
+		if branch, refuses := EnvelopeBranch(err); got != nil || branch != "annotation" || refuses || err.Error() != c.onErr {
+			t.Errorf("%s, on: %#v, branch %q refuses %v, %q; want nil, annotation false, %q", c.name, got, branch, refuses, err.Error(), c.onErr)
 		}
+	}
+	// ParseInput carries the option to DecodeEnvelope.
+	const raw = `{"json":{"tags":[1,2]},"meta":{"values":{"tags.1":["undefined"]}}}`
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/image.getInfinite?input="+url.QueryEscape(raw), nil)
+	if got, err := ParseInput(r, DecodeOptions{}); err != nil || !reflect.DeepEqual(got, map[string]any{"tags": []any{json.Number("1"), json.Number("2")}}) {
+		t.Errorf("ParseInput off: %#v, %v; want tags [1 2]", got, err)
+	}
+	if _, err := ParseInput(r, DecodeOptions{HandBackNestedUndefined: true}); err == nil {
+		t.Error("ParseInput on: decoded, want refused")
+	} else if branch, _ := EnvelopeBranch(err); branch != "annotation" {
+		t.Errorf("ParseInput on: branch %q, want annotation", branch)
 	}
 }
 
@@ -144,13 +195,13 @@ func TestParseInputRefusesAnAbsentInput(t *testing.T) {
 		"/api/trpc/image.getInfinite?other=1",
 	} {
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
-		if got, err := ParseInput(r); !errors.Is(err, ErrNoInput) {
+		if got, err := ParseInput(r, DecodeOptions{}); !errors.Is(err, ErrNoInput) {
 			t.Errorf("%s: ParseInput = %v, %v; want ErrNoInput", target, got, err)
 		}
 	}
 	// Positive control: the same request with an envelope is read.
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/image.getInfinite?input="+url.QueryEscape(`{"json":{}}`), nil)
-	if got, err := ParseInput(r); err != nil || got == nil || len(got) != 0 {
+	if got, err := ParseInput(r, DecodeOptions{}); err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("envelope: ParseInput = %v, %v; want an empty map", got, err)
 	}
 }

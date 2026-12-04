@@ -51,7 +51,7 @@ func (s *Server) computeResourceSelect(ctx context.Context, r *http.Request) (*c
 	if r.Method != http.MethodGet {
 		return nil, fallback.New("method")
 	}
-	raw, err := trpc.ParseInput(r)
+	raw, err := s.parseTRPCInput(r)
 	if err != nil {
 		return nil, fallback.Wrap("input-envelope", err)
 	}
