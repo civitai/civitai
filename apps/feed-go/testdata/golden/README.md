@@ -345,6 +345,20 @@ spread, the cache key and `edgeCacheIt`'s assignments are transcribed (each name
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block.mjs   # from the repo root
 ```
 
+## `home-block-viewer/`
+
+`homeBlock.getHomeBlock` for the shapes whose answer or cache policy could depend on the caller
+(DESIGN.md §21.5): a signed-in caller on an ungated block, and a user's Public and own-Unlisted
+Collection blocks. Each file holds the viewer, the request (with its headers), the HomeBlock and
+Collection rows, the cache entry and Node's answer. `gen-home-block-viewer.mjs` writes them through the
+real msgpackr, superjson, tRPC `resolveResponse`, input schema, host mapping, `buildTrpcCacheHeaders`
+and `PRIVATE_CACHE_CONTROL`; createContext's cache, edgeCacheIt and the audience are transcribed.
+`internal/server/homeblock_viewer_golden_test.go` compares body and headers byte for byte.
+
+```bash
+TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-home-block-viewer.mjs   # from the repo root
+```
+
 ## remix-gallery
 
 `remix-gallery/` holds `placement.getRemixGalleryCardSummaries` (DESIGN.md §22): per fixture the

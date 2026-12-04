@@ -6497,8 +6497,10 @@ collection id). The answer is the entry's object with the row's `id`, `type`, `u
 (the clone's own) and the resolved `metadata` assigned in place (appended when the entry lacks one),
 in JS own-key order, written as
 superjson (the edge-cacheable answer is never devalue), with the public TTL above (private for a
-verified crawler with `FEED_GO_SERVE_CRAWLERS`). The viewer is resolved only so a credential the app
-would refuse or read differently is handed back (`bearer-*`); the answer does not depend on it.
+verified crawler with `FEED_GO_SERVE_CRAWLERS`). The viewer is resolved so a credential the app
+would refuse or read differently is handed back (`bearer-*`); the answer does not depend on it, except
+for the user's own Collection block of §21.5 (decided without the viewer too). A signed-in caller (a session cookie, or a full-scope API key) is
+served the same answer under the same public TTL as a signed-out one: edgeCacheIt sets it for both.
 
 Handed back, each under its own reason:
 
@@ -6516,7 +6518,8 @@ Handed back, each under its own reason:
 | `home-block-source-stale` | the system-metadata entry is past its ttl (`now - 180 s > cachedAt`): Node refreshes it from the replica, or serves it on losing the refresh lock |
 | `home-block-source-failed`, `home-block-source-decode` | the read failed (Node reads the replica); not msgpack, not `{ data, cachedAt }` with an object `data` and a number `cachedAt` |
 | `home-block-metadata` | a metadata that is not an object |
-| `home-block-gated` | a `featureFlag` member (any value) or an Event block: per-viewer, and kept off the edge |
+| `home-block-gated` | a `featureFlag` member (any value): per-viewer, and kept off the edge; handed back for every viewer |
+| `home-block-event` | an Event block: its access is the event's own (`getEventAccess`), not ported |
 | `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type` | kept off the edge; a section entry with a per-request rotation (always a miss in production); Social (no identifier) or an unknown type |
 | `home-block-collection-audience` | a user's own Collection block: its audience reads the collection and may be this viewer only. A system block's, and a clone of one (`fromSystem`), is `shared` without a read, so it is served |
 | `home-block-identifier` | a Collection with no collection id, or one that is not a positive integer |
@@ -6528,6 +6531,11 @@ rotation check is needed: CosmeticShop is handed back before any entry is read, 
 carries its type, so no other type's entry holds a shop section.
 
 ### 21.3 Flags and settings
+
+`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS` (default off) turns on §21.5; the web client's `feedGoTransportHomeBlock` flag (Flipt key
+`feed-go-transport-home-block`, dark) sends a signed-in browser's call to
+`/api/trpc-go/homeBlock.getHomeBlock`, which needs an exact-path edge route to reach this service (as
+`model.getAll`'s does).
 
 `FEED_GO_SERVE_HOME_BLOCK` (default off). Off, the route is the `home-block-off` fallback before
 anything else, like the other routes' `*-off`. It shares the serve slots (`FEED_GO_MAX_IN_FLIGHT`),
@@ -6566,6 +6574,28 @@ Known divergences, none in the body, each accepted:
   the entry is the one Node reads, so the two differ only if a system block's metadata changed in that
   window without a bust. A bust (`bustSystemHomeBlockCaches`, on the system-block writers) sets
   `cachedAt` to 0, which reads as stale here (`home-block-source-stale`) at once.
+
+### 21.5 A user's own Collection block (`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS`, default off)
+
+Signed-in callers are already served (§21.2): the body does not depend on the viewer and edgeCacheIt
+gives them the public TTL. One more shape is answered where the decision can be read from code without
+the viewer: a user's own Collection block. getCollectionBlockAudience with `blockUserId` the row's owner
+reads the collection (`read`, `userId`) and is `shared`, whoever asks, for a Public collection or an
+Unlisted one the block's owner owns; that answer is the shared entry under the public TTL. The
+collection is read from the replica (`SELECT "read"::text, "userId" FROM "Collection" WHERE "id" =
+$1`). Handed back: `home-block-collection-audience` (the switch off), `home-block-collection-miss` (no
+row: Node asks the primary), `home-block-collection-failed`, `home-block-collection-viewer` (any other
+audience: Node reads the viewer's permissions, then builds the block for that viewer alone, uncached,
+or answers NOT_FOUND).
+
+Not ported, and handed back for every viewer, signed in or not: a `featureFlag` block
+(`home-block-gated`: canViewHomeBlock decides it per viewer through Flipt, and the controller keeps the
+answer off the edge), an Event block (`home-block-event`: the event's own access), Announcements,
+CosmeticShop, a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedBackForEveryViewer`
+pins the first for a signed-in viewer, a moderator, a signed-out caller, a banned session and an API key.
+
+`testdata/golden/home-block-viewer/` (README "home-block-viewer") pins the bodies and headers: a
+signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks.
 
 ## 22. `placement.getRemixGalleryCardSummaries` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_CARDS`, default off)
 
