@@ -841,10 +841,8 @@ export function AppBlockChrome({
           dropdown AND in the sheet, since Mantine unmounts a closed `Drawer`'s
           children exactly as it unmounts a closed `Menu.Dropdown`'s. */}
       <ChromeReviewMenuItem slug={slug} onOpenReview={setReviewListingId} />
-      {/* "Work on this app" for the app's team, and FORKABLE APPS' "Fork" for everyone else:
-          same lazy listing read and same render-its-own-gates shape as the review item above;
-          each hidden on the hosts its surface table says (`WORK_HOST_SURFACES`,
-          `FORK_HOST_SURFACES`). */}
+      {/* "Work on this app" (the app's team) and Fork (everyone else): each renders its own
+          gates and is hidden on the hosts `WORK_HOST_SURFACES` / `FORK_HOST_SURFACES` say. */}
       <ChromeWorkMenuItem slug={slug} hostSurface={hostSurface} />
       <ChromeForkMenuItem slug={slug} hostSurface={hostSurface} />
       {appBlockId && (
