@@ -258,7 +258,6 @@ export function ImageDetailCarousel({
   const ref = useResizeObserver<HTMLDivElement>(() => {
     embla?.reInit();
   });
-  // Decorations leave a video's bottom strip to its controls.
   useVideoControlStrip(ref, slideCount > 0);
 
   if (!slideCount) return null;

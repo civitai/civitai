@@ -21,8 +21,9 @@ function Guard({ rootRef }: { rootRef: React.RefObject<HTMLElement | null> }) {
   return null;
 }
 
-// The hat sits where it sits; the video is then slid so its bottom edge lands `intoStrip` px
-// below the hat's hit area centre (a negative number puts the hat above the strip).
+// The hat sits where it sits; the video is then slid so its bottom edge lands
+// `videoBottomBelowHat` px below the hat's hit area centre. Under VIDEO_CONTROL_STRIP_PX puts the
+// hat in the strip; well over it puts the hat above the strip.
 function Stage({
   guarded,
   videoBottomBelowHat,
@@ -73,7 +74,10 @@ const underHat = () => {
   const { x, y } = hitCentre();
   return document.elementFromPoint(x, y);
 };
-const settle = () => new Promise((r) => setTimeout(r, 120));
+// The guard acts in an animation frame; this waits out a few.
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+};
 
 async function show(props: { guarded: boolean; videoBottomBelowHat: number }) {
   await renderAtViewport(<Stage {...props} />, PHONE_VIEWPORT);

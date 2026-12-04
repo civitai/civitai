@@ -1,12 +1,6 @@
 import { useEffect, type RefObject } from 'react';
 
-/**
- * Height of the strip along a video's bottom edge that decorations leave to the controls. One
- * generous number: native controls are about 50-60px in Chrome and differ in Safari and on
- * phones, and the custom bar is about 50px with its padding. A wrong guess either way costs
- * little: too small leaves the seek bar half covered, too large only skips a sticker's hover card
- * near the edge.
- */
+/** The bottom of a video decorations leave to its controls. Generous: native bars differ by browser. */
 export const VIDEO_CONTROL_STRIP_PX = 64;
 
 /** Set on the part of a placed decoration that takes the pointer, so the strip can switch it off. */
