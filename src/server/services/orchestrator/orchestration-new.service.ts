@@ -266,6 +266,9 @@ export type WhatIfOptions = {
   downloadPriority?: DownloadPriority;
   /** The generator's opt-in to boost-to-load. See `coverageAudience`. */
   acceptBoostRequired?: boolean;
+  /** Both tip rates, as the submit sends them; omitted, the estimate leaves tips out. */
+  civitaiTip?: number;
+  creatorTip?: number;
 };
 
 /**
@@ -2270,6 +2273,8 @@ export async function whatIfFromGraph({
   downloadPriority,
   acceptBoostRequired,
   inputGate,
+  civitaiTip,
+  creatorTip,
 }: WhatIfOptions) {
   // Provide fallback for fields that don't affect cost estimation.
   // The client excludes content fields (prompt/negativePrompt for image/video,
@@ -2284,7 +2289,7 @@ export async function whatIfFromGraph({
   };
   const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
-  const { steps, boostRequired } = await createWorkflowStepsFromGraph({
+  const { steps, boostRequired, hasTipEligibleResource } = await createWorkflowStepsFromGraph({
     data,
     computedKeys,
     isWhatIf: true,
@@ -2303,6 +2308,7 @@ export async function whatIfFromGraph({
       // @ts-ignore - BuzzSpendType is properly supported
       currencies: currencies ? BuzzTypes.toOrchestratorType(currencies) : undefined,
       ...(downloadPriority ? { downloadPriority } : {}),
+      tips: buildWorkflowTips({ civitaiTip, creatorTip, hasTipEligibleResource }),
       // Priced as the submit will send it, or a free account reads the free lane's price.
       ...(boostRequired && downloadPriority === 'high' ? { tier: BOOST_TO_LOAD_BODY.tier } : {}),
     },

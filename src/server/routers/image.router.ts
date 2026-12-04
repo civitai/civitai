@@ -1,4 +1,9 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
+import {
+  assertGenerationDataAccess,
+  toPublicProcessData,
+} from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import {
   credentialViews,
@@ -158,15 +163,24 @@ export const imageRouter = router({
   getDetail: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
-    .query(({ input, ctx }) =>
-      getImageDetail({
+    .query(async ({ input, ctx }) => {
+      const detail = await getImageDetail({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
+      });
+      // One return type either way, with `resources` absent when withheld.
+      const { resources, ...rest } = detail;
+      const answer: typeof rest & { resources?: typeof resources } = generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
       })
-    ),
+        ? rest
+        : { ...rest, resources };
+      return answer;
+    }),
   /**
    * @ported-to-go feed-go · status: shadow · see ports/manifest.json (id: image.getInfinite).
    * Changing this behaviour? Update apps/feed-go/internal/server/server.go, apps/feed-go/internal/feed/infinite.go in the same PR; CI lists every port a PR touches.
@@ -266,7 +280,20 @@ export const imageRouter = router({
     //     tags: (i) => ['image-generation-data', `image-generation-data-${i.id}`],
     //   })
     // )
-    .query(({ input, ctx }) => getImageGenerationData({ id: input.id, viewer: ctx })),
+    .query(({ input, ctx }) => {
+      assertGenerationDataAccess(ctx);
+      return getImageGenerationData({ id: input.id, viewer: ctx });
+    }),
+
+  // The tools, techniques, external source and remix sources of an image, for every viewer: what a
+  // signed-out viewer still sees while `generationDataRequiresLogin` withholds the rest.
+  getPublicProcessData: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getByIdSchema)
+    // Projected from the full read for the same viewer, so every visibility rule it applies holds.
+    .query(async ({ input, ctx }) =>
+      toPublicProcessData(await getImageGenerationData({ id: input.id, viewer: ctx }))
+    ),
 
   // #region [tools]
   addTools: verifiedProcedure
