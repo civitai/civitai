@@ -1628,10 +1628,17 @@ describe('search by uploaded image', () => {
     expect(page.items.length).toBeGreaterThan(0);
   });
 
-  it('searches a PG-only upload at PG, whatever level it has or the viewer asks for', async () => {
-    const { page, calls } = await run(R, ALL_LEVELS, VIEWER, true);
-    expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
-    expect(page.items.length).toBeGreaterThan(0);
+  it('searches a PG-only upload at PG whatever the viewer asks for, and refuses one above PG', async () => {
+    const pg = await run(PG, ALL_LEVELS, VIEWER, true);
+    expect(pg.calls[0].filter.gate.nsfwLevels).toEqual([PG]);
+    expect(pg.page.items.length).toBeGreaterThan(0);
+
+    const r = await run(R, ALL_LEVELS, VIEWER, true);
+    expect(r.page.items).toEqual([]);
+    expect(r.calls).toHaveLength(0);
+    expect(h.recordAudit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ searchPath: 'refused_upload_level' })
+    );
   });
 
   it('never serves an upload from the shared candidate cache', async () => {
