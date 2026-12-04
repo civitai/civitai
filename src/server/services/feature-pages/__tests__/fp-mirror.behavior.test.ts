@@ -69,6 +69,17 @@ afterAll(async () => {
 });
 beforeEach(() => resetFpState(flags));
 
+/** The next delete of `uid`'s viewer handle key throws, as when the cache is down. */
+const failHandleForgetOnce = (uid: number) => {
+  const key = `${REDIS_KEYS.CACHES.FEATURE_PAGES_VIEWER_HANDLE}:${uid}`;
+  const real = redisMock.redis.del.getMockImplementation();
+  redisMock.redis.del.mockImplementation(async (...args: unknown[]) => {
+    if (args[0] !== key) return real?.(...args);
+    redisMock.redis.del.mockImplementation(real ?? (async () => 0));
+    throw new Error('redis down');
+  });
+};
+
 // The migration is applied here, so the jobs return their counts.
 type Migrated<T> = Exclude<T, { migrated: false }>;
 const sweep = async () =>
@@ -322,6 +333,28 @@ describe('moderation changes the mirror carries', () => {
     await q(`UPDATE "User" SET "deletedAt" = now() WHERE id = $1`, [OTHER]);
     await runMirror(mirror);
     expect(platform.erased).toEqual([OTHER]);
+    await q(`UPDATE "User" SET "deletedAt" = NULL WHERE id = $1`, [OTHER]);
+  });
+
+  it('a deleted account whose viewer handle cannot be forgotten stays due, and the retry forgets it', async () => {
+    const { comment } = await seed('the account goes, the cache is down', { userId: OTHER });
+    await runMirror(mirror);
+    const handleKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_VIEWER_HANDLE}:${OTHER}` as const;
+    await redis.packed.set(handleKey, 1);
+    await q(`UPDATE "User" SET "deletedAt" = now() WHERE id = $1`, [OTHER]);
+    failHandleForgetOnce(OTHER);
+    await runMirror(mirror);
+    const held = await mirrorRow(comment.sourceId);
+    expect(held.pushedState).not.toBe('erased');
+    expect(held.nextPushAt).not.toBeNull();
+    expect(await redis.packed.get(handleKey)).toBe(1);
+
+    await q(`UPDATE "FeaturePageCommentMirror" SET "nextPushAt" = now() WHERE "commentId" = $1`, [
+      comment.sourceId,
+    ]);
+    await runMirror(mirror);
+    expect((await mirrorRow(comment.sourceId)).pushedState).toBe('erased');
+    expect(await redis.packed.get(handleKey)).toBeNull();
     await q(`UPDATE "User" SET "deletedAt" = NULL WHERE id = $1`, [OTHER]);
   });
 });
@@ -1340,6 +1373,27 @@ describe('the platform ends on what civitai decided', () => {
     await rename(AUTHOR, 'again');
     await runMirror(mirror);
     expect(fetchFake.mock.calls.length).toBe(calls);
+  });
+
+  it('an author the platform has erased, the handle not forgotten: stays due, and the retry forgets it', async () => {
+    const id = (await seed('erased upstream, cache down')).comment.sourceId;
+    const handleKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_VIEWER_HANDLE}:${AUTHOR}` as const;
+    await redis.packed.set(handleKey, 1);
+    platform.erasedUids.add(AUTHOR);
+    await rename(AUTHOR, 'renamed');
+    failHandleForgetOnce(AUTHOR);
+    await runMirror(mirror);
+    const held = await mirrorRow(id);
+    expect(held.pushedState).not.toBe('erased');
+    expect(held.nextPushAt).not.toBeNull();
+    expect(await redis.packed.get(handleKey)).toBe(1);
+
+    await q(`UPDATE "FeaturePageCommentMirror" SET "nextPushAt" = now() WHERE "commentId" = $1`, [
+      id,
+    ]);
+    await runMirror(mirror);
+    expect((await mirrorRow(id)).pushedState).toBe('erased');
+    expect(await redis.packed.get(handleKey)).toBeNull();
   });
 
   it('a repost the platform answers unchanged wrote no site verdict, so one is sent', async () => {

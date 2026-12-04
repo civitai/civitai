@@ -113,9 +113,15 @@ const SUBJECT_WAIT_ALERT_MINUTES = 24 * 60;
 const log = (type: 'info' | 'error' | 'warning', message: string, payload: MixedObject) =>
   logToAxiom({ name: 'feature-pages-mirror', type, message, payload });
 
+/**
+ * Forgets the author's viewer handle, then marks their rows erased; false, marking nothing, when the
+ * handle could not be forgotten. Forget first: an erased row is never due again, so a forget that
+ * failed after the mark would never be retried.
+ */
 async function markAuthorErased(userId: number) {
+  if (!(await forgetFeaturePageViewerHandle(userId))) return false;
   await markFpAuthorErased(kyselyWrite, userId);
-  await forgetFeaturePageViewerHandle(userId);
+  return true;
 }
 
 const isFpMirrorOn = () => isFlipt(FLIPT_FEATURE_FLAGS.FEATURE_PAGES_MIRROR);
@@ -447,7 +453,7 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
     return 'skipped';
   };
   const erased = async () => {
-    await markAuthorErased(row.userId);
+    if (!(await markAuthorErased(row.userId))) return fail('unreachable', 'forget viewer handle');
     log('info', 'author erased on the platform', { commentId: row.commentId });
     return 'removed' as const;
   };
@@ -468,7 +474,7 @@ async function pushRow(e: Evaluated): Promise<PushResult> {
   if (state === 'erased') {
     const r = await send(PLATFORM_AUTHOR_ERASE_PATH, { uid: row.userId });
     if (r.kind !== 'ok' && r.kind !== 'erased') return failed(r, 'erase');
-    await markAuthorErased(row.userId);
+    if (!(await markAuthorErased(row.userId))) return fail('unreachable', 'forget viewer handle');
     log('info', 'pushed', { commentId: row.commentId, state, userId: row.userId });
     return 'pushed';
   }
