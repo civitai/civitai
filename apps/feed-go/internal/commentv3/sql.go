@@ -91,9 +91,11 @@ func (s *stmt) liveTo(v Viewer, alias string) {
 	s.allowedTo(v, alias)
 }
 
-// visibleTo is `visibleTo(v, alias)`: a live comment allowed on its own merits, or a deleted one
-// still holding a live descendant reachable through comments the viewer may see.
-func (s *stmt) visibleTo(v Viewer, alias string) {
+// visibleTo is `visibleTo(v)` (alias c, the only one these reads use): a live comment allowed on its
+// own merits, or a deleted one still holding a live descendant reachable through comments the
+// viewer may see.
+func (s *stmt) visibleTo(v Viewer) {
+	const alias = "c"
 	col := func(name string) string { return alias + `."` + name + `"` }
 	s.w("(")
 	s.allowedTo(v, alias)
@@ -160,7 +162,7 @@ func (s *stmt) topLevel(e Entity, v Viewer, hidden Hidden) {
 	s.w(`::"CommentEntityType" AND c."entityId" = `)
 	s.p(e.ID)
 	s.w("\n    AND c.\"parentId\" IS NULL AND ")
-	s.visibleTo(v, "c")
+	s.visibleTo(v)
 	s.w("\n    ")
 	switch hidden {
 	case HiddenExclude:
@@ -210,7 +212,7 @@ func repliesStmt(rootIDs []int, v Viewer, o SectionOptions) *stmt {
 	s.w(") AND c.depth BETWEEN 1 AND ")
 	s.p(o.ReplyDepth)
 	s.w("\n           AND ")
-	s.visibleTo(v, "c")
+	s.visibleTo(v)
 	s.w("\n      ) r WHERE r.rn <= ")
 	s.p(o.RepliesPerParent)
 	s.w("\n      ORDER BY r.depth, r.\"parentId\", r.rn")
@@ -223,7 +225,7 @@ func replyCountsStmt(ids []int, v Viewer) *stmt {
        WHERE c."parentId" = ANY(`)
 	s.intArray(ids)
 	s.w(") AND ")
-	s.visibleTo(v, "c")
+	s.visibleTo(v)
 	s.w("\n       GROUP BY c.\"parentId\"")
 	return s
 }
@@ -257,7 +259,7 @@ func countStmt(e Entity, v Viewer) *stmt {
 	s.w(`::"CommentEntityType" AND c."entityId" = `)
 	s.p(e.ID)
 	s.w("\n       AND c.\"parentId\" IS NULL AND ")
-	s.visibleTo(v, "c")
+	s.visibleTo(v)
 	return s
 }
 

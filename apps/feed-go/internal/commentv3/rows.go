@@ -2,11 +2,15 @@ package commentv3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"time"
 )
+
+// errNull is a NULL in a column that has none.
+var errNull = errors.New("null")
 
 // row is read.service.ts's Row (plus rootId, on the replies read).
 type row struct {
@@ -139,7 +143,7 @@ func toInt(v any) (int, error) {
 		}
 		return int(t), nil
 	case nil:
-		return 0, fmt.Errorf("null")
+		return 0, errNull
 	}
 	return 0, fmt.Errorf("unexpected %T", v)
 }
@@ -159,7 +163,7 @@ func toString(v any) (string, error) {
 	case []byte:
 		return string(t), nil
 	case nil:
-		return "", fmt.Errorf("null")
+		return "", errNull
 	}
 	return "", fmt.Errorf("unexpected %T", v)
 }
@@ -212,7 +216,7 @@ func toJSTime(v any) (JSTime, error) {
 		}
 		return JSTime(p.UnixMilli()), nil
 	case nil:
-		return 0, fmt.Errorf("null")
+		return 0, errNull
 	}
 	return 0, fmt.Errorf("unexpected %T", v)
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -19,7 +18,7 @@ import (
 // src/server/__tests__/feed-go-comment-section.test.ts): per case, every statement Node's read
 // service sent (SQL, parameters, the rows PGlite returned) and its answer.
 
-var goldenDir = filepath.Join("..", "..", "testdata", "golden", "comment-section")
+const goldenDir = "../../testdata/golden/comment-section"
 
 type goldenQuery struct {
 	Statement  int               `json:"statement"`
@@ -65,7 +64,7 @@ type goldenFile struct {
 
 func loadGolden(t *testing.T) goldenFile {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(goldenDir, "cases.json"))
+	raw, err := os.ReadFile(goldenDir + "/cases.json")
 	if err != nil {
 		t.Fatal(err)
 	}

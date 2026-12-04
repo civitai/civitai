@@ -4,7 +4,6 @@ package commentv3
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,7 +34,7 @@ func TestIntegrationCommentSectionGolden(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 
-	seed, err := os.ReadFile(filepath.Join(goldenDir, "seed.sql"))
+	seed, err := os.ReadFile(goldenDir + "/seed.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
