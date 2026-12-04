@@ -2882,8 +2882,9 @@ schema's 400 on every key but these, whatever else the input holds:
   each to `(null ?? 0) & cap || cap`, the domain cap, where there is one; the schema sees the null only
   where nothing is capped. Named by the reader and decided by the route once the viewer,
   and so the cap, resolves: under a cap the page (the level read as absent, which is the cap too);
-  with none the 400; a banned viewer (createContext keeps the user, whose cap is read here as a
-  signed-out one) or a verified crawler is handed back.
+  with none the 400 (a verified crawler, whose cap is decided apart, is handed back). A banned viewer
+  is no case of its own: trpcViewer moves it off `ctx.user`, so its cap is the signed-out one there
+  as here.
 
 Refused too: a null entry of a list key (each list's element is required) and a null
 `hubExcludedSources` entry or its `type` / `targetId`. A key outside the schema is stripped whatever

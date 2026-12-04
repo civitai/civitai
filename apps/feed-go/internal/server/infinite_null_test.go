@@ -84,7 +84,8 @@ func TestInfiniteNullAnswered(t *testing.T) {
 		// No cap: the schema sees the null.
 		{"browsingLevel null, nothing capped", `{"json":{"browsingLevel":null}}`, cookie, signedIn, nil, true, "browsingLevel"},
 		{"preCapBrowsingLevel null, nothing capped", `{"json":{"preCapBrowsingLevel":null}}`, cookie, signedIn, nil, true, "preCapBrowsingLevel"},
-		{"browsingLevel null, a banned viewer", `{"json":{"browsingLevel":null}}`, cookie, &auth.SessionUser{ID: 5, Banned: true}, nil, true, "handback"},
+		// A banned viewer's cap is the signed-out one (trpcViewer moves it off ctx.user): the page.
+		{"browsingLevel null, a banned viewer", `{"json":{"browsingLevel":null}}`, cookie, &auth.SessionUser{ID: 5, Banned: true}, nil, true, "served"},
 		{"browsingLevel null, nothing capped, switch off", `{"json":{"browsingLevel":null}}`, cookie, signedIn, nil, false, "served"},
 	} {
 		s, reg, up, ran := nullServer(c.on)
@@ -164,21 +165,22 @@ func TestInfiniteNullBatch(t *testing.T) {
 }
 
 // levelNullAnswer, decided on the cap: under one, nothing (the page); with none, the 400 for a request
-// read as the app reads it, else the hand-back; a crawler or a banned viewer is handed back.
+// read as the app reads it, else the hand-back; a crawler is handed back.
 func TestLevelNullAnswer(t *testing.T) {
 	get := methodRequest(http.MethodGet, nullTarget(`{"json":{"browsingLevel":null}}`), nil, siteOrigin)
 	post := methodRequest(http.MethodPost, nullTarget(`{"json":{"browsingLevel":null}}`), nil, siteOrigin)
-	if err := levelNullAnswer(get, "browsingLevel", browsing.PublicLevels, false, false); err != nil {
+	if err := levelNullAnswer(get, "browsingLevel", browsing.PublicLevels, false); err != nil {
 		t.Errorf("under a cap: %v, want none", err)
 	}
-	if err := levelNullAnswer(get, "browsingLevel", 0, false, false); !isKind(err, nodeanswer.InfiniteInputNull) {
+	if err := levelNullAnswer(get, "browsingLevel", browsing.PublicLevels, true); err != nil {
+		t.Errorf("a crawler under a cap: %v, want none", err)
+	}
+	if err := levelNullAnswer(get, "browsingLevel", 0, false); !isKind(err, nodeanswer.InfiniteInputNull) {
 		t.Errorf("no cap: %v, want the 400", err)
 	}
 	for name, err := range map[string]error{
-		"a crawler":           levelNullAnswer(get, "browsingLevel", 0, true, false),
-		"banned, under a cap": levelNullAnswer(get, "browsingLevel", browsing.PublicLevels, false, true),
-		"banned, no cap":      levelNullAnswer(get, "browsingLevel", 0, false, true),
-		"not read as the app": levelNullAnswer(post, "browsingLevel", 0, false, false),
+		"a crawler":           levelNullAnswer(get, "browsingLevel", 0, true),
+		"not read as the app": levelNullAnswer(post, "browsingLevel", 0, false),
 	} {
 		if err == nil || isKind(err, nodeanswer.InfiniteInputNull) || fallback.Reason(err) != "input-invalid" {
 			t.Errorf("%s: %v, want the input-invalid hand-back", name, err)

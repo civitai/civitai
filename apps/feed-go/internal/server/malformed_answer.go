@@ -176,18 +176,20 @@ func (s *Server) inputNullAfterViewer(ctx context.Context, r *http.Request, fb e
 }
 
 // levelNullAnswer decides an image.getInfinite input whose level key (`browsingLevel` or
-// `preCapBrowsingLevel`) is a JSON null (feed.InfiniteNullRefused's levelNull), once the viewer resolved: applyDomainFeature rewrites the
-// null to the domain cap where there is one (nil: the page is computed, the level read as absent,
-// which is the cap too), and where there is none (cap 0) the schema refuses it: the 400 here for an
-// input the app reads as ParseInput read it, with no verified crawler (whose cap is decided apart),
-// and a viewer that is not banned (createContext keeps a banned user, whose cap this service reads as
-// a signed-out one); anything else is the `input-invalid` hand-back, never the computed page.
-func levelNullAnswer(r *http.Request, key string, cap int, crawler, banned bool) error {
-	if cap != 0 && !banned {
+// `preCapBrowsingLevel`) is a JSON null (feed.InfiniteNullRefused's levelNull), once the viewer
+// resolved and its domain cap (cap, the one the page is computed under) is known: applyDomainFeature
+// rewrites the null to the cap where there is one (nil: the page is computed, the level read as
+// absent, which is the cap too), and where there is none (cap 0) the schema refuses it: the 400 here
+// for an input the app reads as ParseInput read it and no verified crawler (whose cap is decided
+// apart); otherwise the `input-invalid` hand-back, never the computed page. A banned viewer needs no
+// case of its own: trpcViewer moves it off ctx.user, so its cap is a signed-out one in the app, as it
+// is here.
+func levelNullAnswer(r *http.Request, key string, cap int, crawler bool) error {
+	if cap != 0 {
 		return nil
 	}
 	fb := fallback.NewfSafe("input-invalid", "null", "a level null the schema refuses")
-	if cap != 0 || crawler || banned || !inputReadAsNode(r) {
+	if crawler || !inputReadAsNode(r) {
 		return fb
 	}
 	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteInputNull, Status: http.StatusBadRequest,

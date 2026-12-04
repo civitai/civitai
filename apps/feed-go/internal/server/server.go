@@ -972,10 +972,9 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	if s.InfiniteNullParity {
 		// Before the parser: a null the schema refuses is its 400 whatever else the input holds.
 		if levelNull, err = feed.InfiniteNullRefused(raw); err != nil {
-			if path, ok := feed.NullRefusedPath(err); ok {
-				return feed.InfiniteRequest{}, nil, false, s.inputNullAfterViewer(ctx, r, err, path)
-			}
-			return feed.InfiniteRequest{}, nil, false, err
+			// Its one error is the refusal (feed.NullRefusedPath names the path).
+			path, _ := feed.NullRefusedPath(err)
+			return feed.InfiniteRequest{}, nil, false, s.inputNullAfterViewer(ctx, r, err, path)
 		}
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
@@ -1003,7 +1002,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	if levelNull != "" {
 		// FEED_GO_INFINITE_NULL_PARITY: a level null is the cap under one (applyDomainFeature), the
 		// schema's 400 where nothing is capped; decided ahead of the handler, as the schema runs first.
-		if err := levelNullAnswer(r, levelNull, req.Cap, crawler, user != nil && user.Banned); err != nil {
+		if err := levelNullAnswer(r, levelNull, req.Cap, crawler); err != nil {
 			return feed.InfiniteRequest{}, nil, false, err
 		}
 	}
