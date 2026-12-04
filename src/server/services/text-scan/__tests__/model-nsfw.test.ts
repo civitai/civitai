@@ -19,9 +19,7 @@ vi.mock('@civitai/orchestration-client', () => ({
 
 // Hand-listed, as in model-moderation.adapter.test.ts: each real module builds clients at load.
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 vi.mock('~/server/services/job-queue.service', () => ({ enqueueJobs: vi.fn() }));
 vi.mock('~/server/clickhouse/tracker', () => ({
@@ -38,7 +36,6 @@ const {
   notifyComFaceHeldVerdictApplied,
 } = await import('~/server/services/text-scan/actions/model-nsfw');
 const { enqueueJobs } = await import('~/server/services/job-queue.service');
-const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
 const { updateModelNsfwLevels } = await import('~/server/services/nsfwLevels.service');
 const { createNotification } = await import('~/server/services/notification.service');
 const { sfwFaceStampHash } = await import('~/server/services/model-sfw-face-stamp');
@@ -550,14 +547,12 @@ describe('finishHeldVerdictApply', () => {
   const nsfwLevelJob = [{ entityId: 7, entityType: 'Model', type: 'UpdateNsfwLevel' }];
   beforeEach(() => {
     vi.mocked(updateModelNsfwLevels).mockResolvedValue(undefined as never);
-    vi.mocked(bustPublicModelResponseCache).mockResolvedValue(undefined as never);
     vi.mocked(enqueueJobs).mockResolvedValue(undefined);
   });
 
-  it('refreshes the level and the public cache, queueing nothing', async () => {
+  it('refreshes the level, queueing nothing', async () => {
     await finishHeldVerdictApply(7);
     expect(updateModelNsfwLevels).toHaveBeenCalledWith([7]);
-    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(7);
     // The flip cleared sfwOnly.
     expect(galleryBusts()).toContain(7);
     expect(enqueueJobs).not.toHaveBeenCalled();

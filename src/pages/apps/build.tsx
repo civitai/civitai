@@ -43,6 +43,8 @@ type AssistantProps = {
   remoteRunner: boolean;
   /** App hibernate (`app-hibernate`): sleeping apps, Wake, and the assistant's tools for them. */
   hibernate: boolean;
+  /** "Work on this app" (`app-blocks-work-on-app`): `?work=<slug>` opens the app's team copy. */
+  workOnApp: boolean;
 };
 export type AppsBuildPageProps = { mode: 'build' } | { mode: 'request' } | AssistantProps;
 
@@ -104,6 +106,7 @@ export const getServerSideProps = createServerSideProps<AppsBuildPageProps>({
           isAssistantRunnerConfigured() &&
           !!env.APP_ASSISTANT_SANDBOX_URL,
         hibernate,
+        workOnApp: !!features?.appBlocksWorkOnApp,
       },
     };
   },
@@ -179,6 +182,7 @@ export default function AppsBuildPage(props: AppsBuildPageProps) {
               subagents={props.subagents}
               remoteRunner={props.remoteRunner}
               hibernate={props.hibernate}
+              workOnApp={props.workOnApp}
               userId={currentUser?.id ?? null}
               allBuildsHref={isAuthor ? MY_APPS_HREF : undefined}
             />

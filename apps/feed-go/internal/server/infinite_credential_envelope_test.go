@@ -10,7 +10,6 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 )
 
 // A malformed envelope whose `json` is not an object, on image.getInfinite's refused-Origin path with a
@@ -100,7 +99,7 @@ func TestOriginKeyEnvelopeUndecidedViewer(t *testing.T) {
 	s, _ := pathsServer(t, prometheus.NewRegistry(), true, true, &proxyRecorder{})
 	r := methodRequest(http.MethodGet, infiniteTarget(`{"json":null}`), nil, map[string]string{"Authorization": "Bearer k-models-read"})
 	ctx := withRefusedOriginKey(auth.WithResolved(context.Background(), nil, fallback.New("bearer-key-cache-miss")))
-	_, perr := trpc.ParseInput(r)
+	_, perr := s.parseTRPCInput(r)
 	fb := envelopeFallback(r, perr)
 	if got := fallback.Reason(s.originKeyEnvelope(ctx, r, EndpointInfinite, fb)); got != "bearer-key-cache-miss" {
 		t.Fatalf("reason %q, want bearer-key-cache-miss", got)

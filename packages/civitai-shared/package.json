@@ -82,6 +82,7 @@
     "./usage-limit-view": "./src/usage-limit-view.ts",
     "./html-escape": "./src/html-escape.ts",
     "./song-csam-hold": "./src/song-csam-hold.ts",
+    "./rule-hold-review": "./src/rule-hold-review.ts",
     "./csam-held": "./src/csam-held.ts",
     "./invisible-chars": "./src/invisible-chars.ts",
     "./confusable-fold": "./src/confusable-fold.ts",

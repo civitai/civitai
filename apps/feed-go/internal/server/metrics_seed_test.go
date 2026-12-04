@@ -30,27 +30,29 @@ import (
 // here) on every public route, serve mode only; feed_unavailable (the app's 503 for a failed feed
 // call, written here) on the public image.getInfinite route only; not_found (Node's 404 written here)
 // on the public single-model route only; fixed_answer (a Node answer written here without computing
-// one) on every public route, serve mode only. home-block has a public route and no shadow, so no
-// shadow series.
+// one) on every public route, serve mode only. home-block, resource-select and remix-gallery-cards have
+// a public route and no shadow, so no shadow series.
 func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// serve: 8 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
-	// - served_empty on as-posts, v1-models-id, site-search and home-block; shadow: 8 endpoints x the
-	// same 4, + v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked
-	// on the 7 public routes that answer it (serve only; site-search hands it back); + feed_unavailable
-	// on infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 8 public
-	// routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 8*4+1-4+8*4+1-2+7+1+1+8 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 77", n)
+	// serve: 10 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
+	// - served_empty on as-posts, v1-models-id, site-search, home-block, resource-select and
+	// remix-gallery-cards; shadow: 8 endpoints x the same 4, + v1-models-id served_cached, - served_empty
+	// on as-posts and site-search; + region_blocked on the 9 public routes that answer it (serve only;
+	// site-search hands it back); + feed_unavailable on infinite (serve only); + not_found on
+	// v1-models-id (serve only); + fixed_answer on the 10 public routes (serve only; site-search's is the
+	// profanity refusal).
+	if n := testutil.CollectAndCount(m.Requests); n != 10*4+1-6+8*4+1-2+9+1+1+10 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 87", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block"}
-	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block.
-	all := append([]string{"model-associated"}, served[:len(served)-1]...)
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards"}
+	// The shadow's endpoints: model-associated (shadow only) and every public route but home-block,
+	// resource-select and remix-gallery-cards.
+	all := append([]string{"model-associated"}, served[:len(served)-3]...)
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && e != "home-block" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -78,6 +80,12 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 		{"feed_endpoint": "home-block", "mode": "serve", "outcome": "served_empty"},
 		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "served"},
 		{"feed_endpoint": "home-block", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "remix-gallery-cards", "mode": "shadow", "outcome": "fallback"},
+		{"feed_endpoint": "resource-select", "mode": "serve", "outcome": "served_empty"},
+		{"feed_endpoint": "resource-select", "mode": "shadow", "outcome": "served"},
+		{"feed_endpoint": "resource-select", "mode": "shadow", "outcome": "fallback"},
 	} {
 		if _, found := metricValue(t, reg, "feed_go_requests_total", l); found {
 			t.Errorf("requests%v exists, but its path cannot count it", l)
@@ -160,12 +168,12 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// order on v1-models-id (one model: ClassifyV1ModelID has no order) and site-search
 	// (ClassifySearch has none), and match_empty on as-posts and site-search. source="serve-parity" (the
 	// same family, seedServeParity): the 3 replayed tRPC endpoints x 6 results, less match_empty on
-	// as-posts; the 2 replayed model routes x 6 (v1-models: no match_cached; v1-models-id: no order);
-	// the replayed images route x 6 (no match_cached); replayed site-search x 6 (match, fields, order,
-	// membership, facet_counts, bad_request: no match_empty, no match_cached). A curried vector collects
-	// the whole family.
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 8*10-7-2-2+3*6-1+2*6+6+6 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 69 + 17 + 12 + 6 + 6", n)
+	// as-posts; the replayed model list x 6 (no match_cached), not v1-models-id (its Node
+	// implementation is deleted, so it is not replayed); the replayed images route x 6 (no
+	// match_cached); replayed site-search x 6 (match, fields, order, membership, facet_counts,
+	// bad_request: no match_empty, no match_cached). A curried vector collects the whole family.
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 8*10-7-2-2+3*6-1+6+6+6 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 69 + 17 + 6 + 6 + 6", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"} {
@@ -204,14 +212,14 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
 	// (TestViewerStateFallbackReasonsAreSeeded).
-	const want = 8*5 + 8*3 + 4*3 + 248 + 2 + 1
+	const want = 10*5 + 8*3 + 4*3 + 270 + 2 + 1
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -336,6 +344,16 @@ var wantRequestFallbackReasons = map[string][]string{
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
 	},
+	EndpointRemixCards: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	EndpointResourceSelect: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
 }
 
 // The request-determined fallback reasons exist at 0 on a fresh registry, for mode serve on their
@@ -354,8 +372,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 248 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 248", total)
+	if total != 270 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 270", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -391,6 +409,9 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointV1Images, "v1-images-session"},   // a resolved session: not the request alone
 		{EndpointHomeBlock, "bearer-token"},       // the tRPC routes: API keys not configured
 		{EndpointHomeBlock, "input-ids"},          // model.getAll's input, not this one's
+		{EndpointRemixCards, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointRemixCards, "input-ids"},         // model.getAll's input, not this one's
+		{EndpointResourceSelect, "bearer-token"},  // the tRPC routes: API keys not configured
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {

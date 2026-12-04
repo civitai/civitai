@@ -42,6 +42,32 @@ describe('buildRumExperimentAttributes', () => {
     expect(other.exp_feed_go_transport_model_get_all).toBe('true');
   });
 
+  it('carries the remix-cards transport cohort under its exact Loki field name', () => {
+    // A wire string: the remix cards' Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_remix_cards`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportRemixCards: true,
+      feedGoTransport: false,
+    });
+    expect(on.exp_feed_go_transport_remix_cards).toBe('true');
+    expect(on.exp_feed_go_transport).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransport: true });
+    expect(off.exp_feed_go_transport_remix_cards).toBe('false');
+  });
+
+  it('carries the resource-picker transport cohort under its exact Loki field name', () => {
+    // A wire string: the resource picker's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_resource_select`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportResourceSelect: true,
+      feedGoTransportRemixCards: false,
+    });
+    expect(on.exp_feed_go_transport_resource_select).toBe('true');
+    expect(on.exp_feed_go_transport_remix_cards).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportRemixCards: true });
+    expect(off.exp_feed_go_transport_resource_select).toBe('false');
+  });
+
   it('carries the image.getInfinite transport cohort under its exact Loki field name', () => {
     // A wire string: the image.getInfinite Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_infinite`. Its own flag, independent of the other two.

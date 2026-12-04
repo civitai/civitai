@@ -827,6 +827,8 @@ export async function emailAppealResolution(input: {
   username: string;
   approved: boolean;
   imageIds: number[];
+  /** Of `imageIds`, those an approval left under a rule's review. */
+  keptForReviewIds?: number[];
   /** The appellant's user id, carried by the email's tracked links. */
   userId?: number;
 }): Promise<void> {
@@ -839,6 +841,11 @@ export async function emailAppealResolution(input: {
         to: input.to,
         username: input.username,
         approved: input.approved,
+        keptForReview: input.keptForReviewIds?.length
+          ? input.keptForReviewIds.length === input.imageIds.length
+            ? 'all'
+            : 'some'
+          : undefined,
         items: input.imageIds.map((id) => ({
           url: `${base(id)}/images/${id}`,
           label: `Image #${id}`,

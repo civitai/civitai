@@ -89,6 +89,7 @@ import { readOnBehalf } from '~/shared/utils/publish-request-on-behalf';
 import { supersedePlatformUpdate } from '~/server/services/blocks/app-platform-update.record';
 import { MANIFEST_PATH } from '~/server/services/blocks/app-source-repo.plan';
 import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
+import { isPlatformOwnedPath } from '~/shared/utils/app-bundle-paths';
 import type { dbRead as DbReadClient } from '~/server/db/client';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import { isMatureContentRating } from '~/server/utils/server-domain';
@@ -2531,19 +2532,6 @@ export async function withdrawRequest(opts: {
       `cannot withdraw a request in status ${after.status}`
     );
   }
-}
-
-/**
- * Files the build pipeline OWNS + injects at build time (audit A8/BUILD-1
- * Phase 2). The pipeline ignores any tenant-supplied Dockerfile/nginx.conf and
- * builds with its own platform-owned recipe, so we don't commit tenant copies
- * to the canonical build-source repo (civitai-apps/<slug>) — they'd be inert +
- * misleading. Matched case-insensitively at the repo root only. (The in-review
- * snapshot + the diff summary keep the full upload so mods see what was sent.)
- */
-function isPlatformOwnedPath(path: string): boolean {
-  const lower = path.toLowerCase();
-  return lower === 'dockerfile' || lower === 'nginx.conf';
 }
 
 /**
