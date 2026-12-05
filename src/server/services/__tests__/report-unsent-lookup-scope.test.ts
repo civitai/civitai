@@ -674,6 +674,55 @@ describe('a second report folded into an unsent one', () => {
     }
   );
 
+  it('unmarks a manifest copy that replaces a file an earlier generator read named but could not copy', async () => {
+    const first = seed({
+      userId: 101,
+      type: 'GeneratedImage',
+      details: {
+        generatorEvidence: { version: 1 },
+        generatedImages: [
+          {
+            jobId: 'wf-a',
+            source: 'workflow',
+            blobs: [{ blobId: 'X', role: 'input', status: 'unavailable' }],
+          },
+        ],
+      },
+    });
+
+    await createCsamReport({
+      userId: 101,
+      reportedById: MOD,
+      type: 'GeneratedImage',
+      details: {
+        generatorEvidence: { version: 1 },
+        generatedImages: [
+          {
+            jobId: 'wf-a',
+            source: 'workflow' as const,
+            blobs: [
+              {
+                blobId: 'X',
+                role: 'input' as const,
+                status: 'preserved' as const,
+                sha256: 'x',
+                fromManifest: true as const,
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const [blob] = (
+      rows.find((r) => r.id === first.id)?.details as {
+        generatedImages: { blobs: { status: string; fromManifest?: true }[] }[];
+      }
+    ).generatedImages[0].blobs;
+    expect(blob.status).toBe('preserved');
+    expect(blob.fromManifest).toBeUndefined();
+  });
+
   describe('the record of a workflow’s stored inputs', () => {
     type Entry = { storedInputs?: string; missingInputs?: string[]; held?: string[] };
     const entry = ({ storedInputs, missingInputs, held = [] }: Entry) => ({
@@ -691,6 +740,24 @@ describe('a second report folded into an unsent one', () => {
 
     it.each<[string, Entry, Entry, [string | undefined, string[] | undefined]]>([
       ['a filing from before stored inputs were recorded', {}, {}, [undefined, undefined]],
+      [
+        'a later filing records them over one from before they were recorded',
+        {},
+        { storedInputs: 'not-read-no-manifest' },
+        ['not-read-no-manifest', undefined],
+      ],
+      [
+        'a later partial read over a filing from before they were recorded',
+        {},
+        { storedInputs: 'from-manifest-partial', missingInputs: ['B'] },
+        ['from-manifest-partial', ['B']],
+      ],
+      [
+        'a filing from after they were recorded keeps them under a later one from before',
+        { storedInputs: 'not-confirmed-no-run-counts' },
+        {},
+        ['not-confirmed-no-run-counts', undefined],
+      ],
       [
         'a confirmed read stands over a later unconfirmed one',
         { storedInputs: 'from-manifest' },

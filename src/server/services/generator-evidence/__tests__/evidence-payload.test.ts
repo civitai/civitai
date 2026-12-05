@@ -224,7 +224,8 @@ describe('the report lines for files a report cannot carry', () => {
 describe('the report line for a workflow whose input files were not all retrieved', () => {
   const ID = '7-20261101000000000000';
   const job = (over: Partial<StoredEvidenceJob>): StoredEvidenceJob => ({
-    jobId: ID,
+    // A job id other than the workflow id, so the line is seen to name the workflow.
+    jobId: 'job-of-7',
     source: 'workflow',
     workflowId: ID,
     blobs: [{ blobId: 'OUT', role: 'output', status: 'preserved', evidenceKey: 'k' }],
@@ -268,6 +269,17 @@ describe('the report line for a workflow whose input files were not all retrieve
       'an input excluded with no copy of it',
       { storedInputs: 'from-manifest', blobs: [input('IN1'), stub('M1', 'excluded')] },
       [SOME_OF(1, 2)],
+    ],
+    [
+      'an input from another source counts as known and not retrieved',
+      {
+        storedInputs: 'from-manifest',
+        blobs: [
+          input('IN1'),
+          { blobId: 'external:example.invalid/a.png', role: 'input', status: 'external' },
+        ],
+      },
+      ['1 input file(s) came from another source and are not attached.', SOME_OF(1, 2)],
     ],
     [
       'an input the generator read names, excluded with no copy of it',

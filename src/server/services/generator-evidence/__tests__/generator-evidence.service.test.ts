@@ -714,6 +714,23 @@ describe('preserveGeneratorEvidence', () => {
         expect(store.upload).not.toHaveBeenCalled();
       });
 
+      it('does not act on the audit-only fields of an input row', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(
+            row(),
+            inputRow({ role: 'output', inputSource: 'elsewhere', inputPath: 'steps[0].input.x' })
+          ),
+          [COPY]: bytes,
+          [SOURCE_COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        expect(filedJob().blobs[1]).toEqual(
+          expect.objectContaining({ blobId: SOURCE, role: 'input', status: 'preserved' })
+        );
+      });
+
       it('keeps a file the workflow produced as its output when the run also lists it as an input', async () => {
         const store = memoryStore({
           [MANIFEST]: manifestOf(row(), inputRow({ imageId: OUTPUT, objectKey: COPY })),
@@ -1097,6 +1114,24 @@ describe('preserveGeneratorEvidence', () => {
       it('does not let a later counts row lower the count of inputs at unrecognised paths', async () => {
         const store = memoryStore({
           [MANIFEST]: Buffer.from([row(), countsRow(2), countsRow(0)].join('\n') + '\n'),
+          [COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        expect(filedJob().storedInputs).toBe('not-confirmed-no-run-counts');
+      });
+
+      it.each([
+        ['a counts row with no count of unrecognised paths', { status: 'counts', counts: {} }],
+        [
+          'a run row that is not the counts row',
+          { status: 'started', counts: { 'input:unrecognized-shape': 0 } },
+        ],
+      ])('does not call a workflow read from %s', async (_, run) => {
+        const runRow = JSON.stringify({ case: 'case-a', userId: USER, kind: 'run', ...run });
+        const store = memoryStore({
+          [MANIFEST]: Buffer.from([row(), runRow].join('\n') + '\n'),
           [COPY]: bytes,
         });
 
