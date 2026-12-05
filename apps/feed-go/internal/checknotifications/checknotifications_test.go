@@ -102,7 +102,7 @@ func TestParseBlockedRegions(t *testing.T) {
 		{`{"DE":true}`, regions{}},
 		{`["DE", 1]`, regions{}},
 		{`"DE"`, regions{}},
-		{`["dé"]`, regions{readable: true, codes: []string{"Dé"}, unported: true}},
+		{`["dé"]`, regions{readable: true, codes: []string{"DÉ"}, unported: true}},
 	} {
 		if got := parseBlockedRegions([]byte(k.raw)); !reflect.DeepEqual(got, k.want) {
 			t.Errorf("%s: %+v, want %+v", k.raw, got, k.want)
@@ -289,7 +289,7 @@ func TestServeBoxGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range db.Calls {
-		if strings.Contains(c, "KeyValue") || strings.Contains(c, "Item") || strings.Contains(c, "Prize") {
+		if strings.Contains(c, `"KeyValue"`) || strings.Contains(c, `"Item"`) || strings.Contains(c, `"ItemDefinition"`) || strings.Contains(c, `"Prize"`) {
 			t.Errorf("flags off: read %q", c)
 		}
 	}

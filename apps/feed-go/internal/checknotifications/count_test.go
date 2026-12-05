@@ -31,6 +31,9 @@ type recorder struct {
 	auths   []string
 	types   []string
 	answers []func(w http.ResponseWriter, r *http.Request)
+	// base is the number of requests before the current answers were set: each outcome's answers
+	// are indexed from its own first request.
+	base int
 }
 
 func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +45,7 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rc.auths = append(rc.auths, r.Header.Get("Authorization"))
 	rc.types = append(rc.types, r.Header.Get("Content-Type"))
 	rc.mu.Unlock()
-	rc.answers[min(i, len(rc.answers)-1)](w, r)
+	rc.answers[min(i-rc.base, len(rc.answers)-1)](w, r)
 }
 
 func (rc *recorder) seen() []string {
@@ -96,7 +99,9 @@ func TestCountClientCallsOnlyCountPath(t *testing.T) {
 	}
 	c := newTestClient(t, srv)
 	for _, answers := range outcomes {
-		rc.answers = answers
+		rc.mu.Lock()
+		rc.answers, rc.base = answers, len(rc.paths)
+		rc.mu.Unlock()
 		_, _ = c.Count(context.Background(), 7)
 	}
 	got := map[string]bool{}
