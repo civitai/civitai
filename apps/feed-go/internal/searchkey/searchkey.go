@@ -70,10 +70,30 @@ func (p *Pair) Active() string {
 	return "current"
 }
 
-// RetryKey is the key to resend a request with, once, after it was sent with used and answered
+// Send calls send with Key and returns its answer. When the backend refuses that key as unknown
+// (retryKey), it calls send once more with the other key, reports that answer to the pair (resent)
+// and returns it. An error from either call is returned as it is, with no resend after it.
+func (p *Pair) Send(send func(key string) (status int, body []byte, err error)) (int, []byte, error) {
+	key := p.Key()
+	status, body, err := send(key)
+	if err != nil {
+		return 0, nil, err
+	}
+	retry, ok := p.retryKey(key, status, body)
+	if !ok {
+		return status, body, nil
+	}
+	if status, body, err = send(retry); err != nil {
+		return 0, nil, err
+	}
+	p.resent(retry, status, body)
+	return status, body, nil
+}
+
+// retryKey is the key to resend a request with, once, after it was sent with used and answered
 // (status, body), and whether there is one: only an `invalid_api_key` refusal of one of the pair's
-// keys is resent. Report the resend's answer with Resent.
-func (p *Pair) RetryKey(used string, status int, body []byte) (string, bool) {
+// keys is resent.
+func (p *Pair) retryKey(used string, status int, body []byte) (string, bool) {
 	if !p.Rotating() || !IsInvalidAPIKey(status, body) {
 		return "", false
 	}
@@ -86,12 +106,12 @@ func (p *Pair) RetryKey(used string, status int, body []byte) (string, bool) {
 	return "", false
 }
 
-// Resent is the answer (status, body) to a request resent with key (from RetryKey); a resend that
+// resent takes the answer (status, body) to a request resent with key (from retryKey); a resend that
 // got no response is not reported. A 2xx, or a 4xx other than `invalid_api_key`, says the backend
 // knows the key, and the pair switches to it. A 5xx says nothing about the key. Both refused means
 // the refusal was not about which key (a key that lacks the permission is refused with the same
 // code), so the pair stays as it is.
-func (p *Pair) Resent(key string, status int, body []byte) {
+func (p *Pair) resent(key string, status int, body []byte) {
 	if !p.Rotating() || status >= http.StatusInternalServerError || IsInvalidAPIKey(status, body) {
 		return
 	}
