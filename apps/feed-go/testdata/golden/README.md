@@ -421,6 +421,21 @@ transcriptions, checked in CI against the real service by
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-resource-select.mjs
 ```
 
+## active-sales
+
+`active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §28), written by `gen-active-sales.mjs`: per
+fixture the instant, the input, the sale-window cache entries (`packed:caches:paid-access:ModelSales:v2:<id>`,
+each as JSON with `$date` markers and as msgpackr-packed base64), the lookup statement Node sends for the
+ids those entries do not answer (text, arguments and the rows the replica answers with), and Node's
+answer as superjson and devalue. The statement, the row assembly, gatePrices and the pick are
+transcriptions; `src/server/services/__tests__/active-sales.feed-go-golden.test.ts` runs the real service
+over the same entries and rows at the same instant and requires the same statement and bytes.
+`internal/server/activesales_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-active-sales.mjs   # from the repo root
+```
+
 ## user-creator
 
 `user-creator/cases.json` holds `user.getCreator` (DESIGN.md §26), written by `gen-user-creator.mjs`
