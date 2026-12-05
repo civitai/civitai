@@ -204,11 +204,7 @@ function CheerCard({
   );
 }
 
-/**
- * The Tree Farm Cheer Board: every player who chose to be listed, ranked by ornaments owned,
- * ornaments placed or trees helped ship. The birthday team roster, without teams. The competitive
- * part is optional: a viewer sees the board only once they have opted in themselves.
- */
+/** The competitive part is optional: a viewer sees the board only once they have opted in themselves. */
 export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   const currentUser = useCurrentUser();
   const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {

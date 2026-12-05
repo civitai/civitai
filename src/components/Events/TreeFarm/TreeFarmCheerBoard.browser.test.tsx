@@ -26,7 +26,6 @@ const player = (userId: number, username: string, rank: number) =>
     shelf: [],
   } as unknown as Roster['items'][number]);
 
-// The roster as the edge cache can still serve it just after the viewer opts out: still listing them.
 const roster: Roster = {
   updatedAt: new Date('2026-12-09T16:00:00Z'),
   total: 2,
@@ -58,7 +57,7 @@ async function renderBoard(initial: boolean) {
 describe('the Cheer Board', () => {
   // The competitive part is optional: the board stays hidden, and is not even fetched, until the
   // viewer opts in themselves.
-  test('stays hidden until you opt in, then shows everyone', async () => {
+  test('stays hidden until you opt in, shows everyone, and hides again when you opt out', async () => {
     await renderBoard(false);
     await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
     expect(page.getByText('snowmaker').all()).toHaveLength(0);
@@ -71,6 +70,10 @@ describe('the Cheer Board', () => {
     expect(
       wire?.callsTo('treeFarm.setRosterOptIn').map((c) => (c.input as { optIn: boolean }).optIn)
     ).toEqual([true]);
+
+    await page.getByRole('switch', { name: 'Show me on the Cheer Board' }).click();
+    await expect.element(page.getByTestId('cheer-locked')).toBeVisible();
+    expect(page.getByText('snowmaker').all()).toHaveLength(0);
   });
 
   // Each page is an offset into a board that can rebuild between fetches, so a player can come
@@ -104,8 +107,8 @@ describe('the Cheer Board', () => {
     });
     mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
     await expect.element(page.getByText('50 players', { exact: true })).toBeVisible();
-    window.scrollTo(0, document.body.scrollHeight);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    // No next page, so no loader to scroll into view.
+    expect(document.querySelector('.mantine-Loader-root')).toBeNull();
     expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(1);
   });
 });
