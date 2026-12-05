@@ -3,6 +3,7 @@ import { useLocalStorage } from '@mantine/hooks';
 import { IconArrowUp } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRef, useState } from 'react';
+import { FooterAd } from '~/components/Ads/AdhesiveAd';
 import { FloatingHelpMenu } from '~/components/Assistant/FloatingHelpMenu';
 import { ManageConsentFooterLink } from '~/components/Consent/ManageConsentFooterLink';
 import { PrivacyPreferencesFooterLink } from '~/components/Consent/PrivacyPreferencesFooterLink';
@@ -169,7 +170,7 @@ export function AppFooter() {
           is ~47px, so an 8px offset puts the Assistant button's tap target
           inside the cutout strip. Both the base and the `no-scroll` variant
           are offsets from the same edge, so both pay. */}
-      <div className="absolute bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))] right-[calc(0.5rem+var(--safe-area-inset-right))] group-[.no-scroll]:right-[calc(1rem+var(--safe-area-inset-right))]">
+      <div className="absolute bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))] right-[calc(0.5rem+var(--safe-area-inset-right))] z-10 group-[.no-scroll]:right-[calc(1rem+var(--safe-area-inset-right))]">
         <div className="relative mb-2  flex gap-2 group-[.no-scroll]:mb-3">
           {ds ? (
             <ShellButton
@@ -197,6 +198,7 @@ export function AppFooter() {
           <FloatingHelpMenu />
         </div>
       </div>
+      <FooterAd />
       {/* THIS is the box that carries the background, so this is the box that
           pays. Height and padding grow by the SAME term under the global
           `box-sizing: border-box`: padding alone would eat the bar's own 45px,
