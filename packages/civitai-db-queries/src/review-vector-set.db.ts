@@ -56,21 +56,25 @@ export async function purgeReviewVectors(
   `.execute(db);
   if (!rows[0]?.t) return null;
   return db.transaction().execute(async (tx) => {
-    const expired = await tx
-      .deleteFrom('ReviewVector')
-      .where(
-        sql<boolean>`COALESCE("embeddedAt", "enqueuedAt") < now() - make_interval(days => ${REVIEW_VECTOR_RETENTION_DAYS})`
+    // One statement locking in "imageId" order, as event-engine's reconcile does, so the two cannot
+    // deadlock. A row both expired and owner-deleted counts as expired.
+    const { rows: removed } = await sql<{ orchBlobKey: string | null; expired: boolean }>`
+      WITH doomed AS (
+        SELECT "imageId",
+          COALESCE("embeddedAt", "enqueuedAt") < now() - make_interval(days => ${REVIEW_VECTOR_RETENTION_DAYS}) AS expired
+        FROM "ReviewVector" rv
+        WHERE COALESCE("embeddedAt", "enqueuedAt") < now() - make_interval(days => ${REVIEW_VECTOR_RETENTION_DAYS})
+          OR NOT EXISTS (SELECT 1 FROM "User" u WHERE u.id = rv."userId" AND u."deletedAt" IS NULL)
+        ORDER BY "imageId"
+        FOR UPDATE
       )
-      .returning('orchBlobKey')
-      .execute();
+      DELETE FROM "ReviewVector" r USING doomed d
+      WHERE r."imageId" = d."imageId"
+      RETURNING r."orchBlobKey", d.expired
+    `.execute(tx);
+    const expired = removed.filter((r) => r.expired);
+    const ownerDeleted = removed.filter((r) => !r.expired);
     await settleRemoved(tx, expired, 'expired');
-    const ownerDeleted = await tx
-      .deleteFrom('ReviewVector')
-      .where(
-        sql<boolean>`NOT EXISTS (SELECT 1 FROM "User" u WHERE u.id = "ReviewVector"."userId" AND u."deletedAt" IS NULL)`
-      )
-      .returning('orchBlobKey')
-      .execute();
     await settleRemoved(tx, ownerDeleted, 'owner-deleted');
     return { expired: expired.length, ownerDeleted: ownerDeleted.length };
   });
