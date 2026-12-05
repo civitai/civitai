@@ -5,6 +5,7 @@ import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectio
 import { useEffect } from 'react';
 import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
+import { SpotlightGlow, SpotlightSurface } from '~/components/SpotlightCard/SpotlightBorderCard';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmMeter } from './TreeFarmMeter';
 import { TreeFarmOrnamentTray } from './TreeFarmOrnamentTray';
@@ -54,14 +55,9 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
   const seconds = secondsUntil(tree.shipsAt, now);
   const full = tree.status === 'full';
   return (
-    <div
+    <SpotlightSurface
       id={treeElementId(tree)}
-      className={clsx(styles.surface, styles.spotlight, 'flex flex-col gap-3 rounded-2xl p-3')}
-      onPointerMove={(e) => {
-        const box = e.currentTarget.getBoundingClientRect();
-        e.currentTarget.style.setProperty('--spot-x', `${e.clientX - box.left}px`);
-        e.currentTarget.style.setProperty('--spot-y', `${e.clientY - box.top}px`);
-      }}
+      className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}
     >
       <div className={styles.treeImage}>
         <TreeFarmTreeImage
@@ -90,6 +86,13 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
         <TreeFarmMeter fraction={treeFill(tree)} label={`Tree ${tree.slot + 1} fill`} />
       </div>
       <TreeFarmOrnamentTray tree={tree} />
-    </div>
+      <SpotlightGlow
+        color="rgb(255 255 255 / 0.1)"
+        size={360}
+        fade={45}
+        duration={300}
+        className="inset-0 rounded-[inherit]"
+      />
+    </SpotlightSurface>
   );
 }
