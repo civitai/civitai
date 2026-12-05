@@ -8008,3 +8008,135 @@ Known divergences, each accepted:
   so a request within clock skew of either can differ;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 35. `user.checkNotifications` (tRPC; served only behind `FEED_GO_SERVE_CHECK_NOTIFICATIONS`, default off)
+
+The user menu's badges: the unread notification counts per category, and the counts of unopened mystery
+boxes, unclaimed prizes, pending sticker and remix placements and submissions waiting on the viewer's
+review. Fetched once per page load for every signed-in user. Its Node CPU is the count call's client, the
+four replica reads and the answer's serialization (in the 12-04 tRPC re-rank about 1.63% of the tRPC
+pool's active-JS CPU, plus about 0.35% as its share of batches, at ~35 calls/s). It writes nothing. No
+shadow: parity is pinned by fixtures the running Node handler is checked against (§35.4).
+
+What decides the served share (read-only, 2026-12-05): by caller over an hour, sessions ~37.3 calls/s, API
+keys ~0.03, signed-out callers under 0.004 (`civitai_app_trpc_caller_calls_total{path="user.checkNotifications"}`),
+so sessions are over 99.9%. The `mystery-box` and `user-menu-v2` flags are on for every viewer (no rule
+but the default), so every session call runs every part: the port has to serve them all. The held-box
+count hands back an event's box (below); how many sessions hold one was not measured.
+
+### 35.1 What the Node path does
+
+Router `user.checkNotifications` (`protectedProcedure`, `.meta({ requiredScope: NotificationsRead })`, no
+input) → `checkUserNotificationsHandler` (`src/server/controllers/user.controller.ts`), which runs
+together:
+
+1. `getUserNotificationCount({ userId, unread: true })` (`notification.service.ts`):
+   `notifications.countNotifications` (`packages/civitai-notifications/src/client.ts`), `POST
+   /notifications/count` with `{"userId":…,"unread":true}` and the shared token as a Bearer, its own
+   `countConfig`: 1.5 s per attempt, one retry of a transport error, a timed-out attempt, an answer that
+   is not JSON, a 429 or a 5xx, after `min(200 * 2^attempt, 2000) + random * 200` ms; a 4xx is final. A
+   `NotificationsClientError` degrades to no rows; any other throw is a 500. The rows are mapped to
+   `{ category, count: Number(count), floor? }` and summarized (`summarizeUnreadCounts`): `all` first,
+   each category lower-cased, then `unreadCountsAreFloors` (1 when any row's `floor` is truthy);
+2. `countHeldMysteryBoxes(mysteryBoxViewer(ctx))`, degraded to 0: with the `mysteryBox` flag off, 0;
+   else `mysteryBoxesHiddenIn(countryCode)` (the `mysteryBox:blockedRegions` KeyValue row, read through a
+   60 s per-process memo; a failed or malformed read hides the boxes; with a list, a country that is
+   absent, not two letters or XX is blocked); then the held rows per box kind
+   (`readHeldItemCountsViaKysely` with `kysely-hot-reads-7` on), and for any, the kinds' definitions
+   (`itemDefinition.findMany`); a kind of an event passes only the event's gate (`getEventBoxViewer`);
+3. `countUnclaimedPrizes(id)` only with the `userMenuV2` flag on, degraded to 0;
+4. `getPendingPlacementCounts({ ownerId: id })`, degraded to zeros: pending placements per surface;
+5. `getPendingCollectionReviewCounts({ userId, levels: requestServableLevels(ctx), views:
+   credentialViews(ctx) })`, degraded to zeros: the exclusions `resolveImageFeedAddonExclusions` resolves
+   at the levels (the browsing-settings addons), then one Prisma.sql statement over the viewer's
+   collections and MANAGE contributions (`reviewQueueVisibleTargetSql`).
+
+The answer is `{ ...summarizeUnreadCounts(rows), pendingPlacements, pendingStickerPlacements,
+pendingRemixSubmissions, pendingCollectionReviews, unopenedBoxes, unclaimedPrizes }`. createContext's
+cache policy applies (nothing in the chain changes it).
+
+### 35.2 What is served, and what is handed back
+
+Served (`internal/checknotifications`, `computeCheckNotifications`): an unbatched GET with no input or
+any envelope the shared decoder reads (the procedure has no input schema; the client's `authed` is
+read past), from a signed-in session that is not a moderator, an API key's user or banned, the
+`mysteryBox` and `userMenuV2` flags read per viewer from Flipt. The five parts run together, each with
+Node's statements and Node's degrade-to-zero; the notification service is called through
+`checknotifications.CountClient`, whose only method is `Count` and only path `POST /notifications/count`
+(redirects are not followed). The property holds by construction: the client's transport is wrapped in a
+guard that refuses, before sending, any request that is not a POST to exactly the configured count URL
+(`check-notifications-count-refused`, an error naming no URL), and `Config.NotificationsToken` has one
+reader, the client's wiring in `main.go` (`TestNotificationsTokenReadersLedger`). The transport is a
+clone of the default keeping 16 idle connections per host, as feed-go's other upstreams do (the count
+runs once per page load; the default's 2 would re-dial inside the 1.5 s attempt). The endpoint and token are `NOTIFICATIONS_ENDPOINT` and
+`NOTIFICATIONS_TOKEN`, read at startup and never logged; either unset, the route is unconfigured. Each
+part that degrades is counted in `feed_go_check_notifications_degraded_total{part}` (§35.4).
+
+| Reason | Why |
+|---|---|
+| `check-notifications-off` | the switch is off (nothing is read) |
+| `check-notifications-unconfigured` | no count client (`NOTIFICATIONS_ENDPOINT` or `NOTIFICATIONS_TOKEN` unset), replica or resolver wired |
+| `method`, `input-envelope` | not a GET; a batch or an envelope the app reads differently |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `check-notifications-signed-out` | the procedure is protected (Node's 401) |
+| `check-notifications-banned`, `check-notifications-api-key` | a banned session's context and an API key's NotificationsRead scope check and credential views are not modelled |
+| `check-notifications-moderator` | the moderator's box viewer (event gates) and review exclusions are not modelled |
+| `check-notifications-mystery-box-flag-unknown`, `check-notifications-user-menu-flag-unknown` | the viewer's flag could not be read (the box or prize count depends on it) |
+| `check-notifications-region-header` | `cf-ipcountry` or `x-isuk` sent more than once (Node joins the values) or not ASCII (Node upper-cases with the Unicode rules) |
+| `check-notifications-event-box` | a held box kind of an event: Node counts it only through the event's gate (registry, access, team), which is not ported |
+| `check-notifications-blocked-regions` | a blocked-regions entry that is not ASCII (Node's Unicode trim and upper-case) |
+| `check-notifications-count-redirect` | the count answered a 3xx (fetch follows it; this client calls no other path) |
+| `check-notifications-count-refused` | the client's transport guard refused a request that was not a POST to exactly the count URL (only a defect builds one; nothing is sent) |
+| `check-notifications-count-answer` | an answer Node's client throws a TypeError on (a 500): an empty body, not an array, an element not an object; or past 1 MiB |
+| `check-notifications-count-category` | a category not keyed as this port keys it: not a string, not printable ASCII, `all`, `__proto__`, an array index |
+| `check-notifications-count-value` | a count `Number()` reads otherwise than as a safe non-negative integer (null, a boolean, a fraction, a spaced or empty string), or a total past 2^53 - 1 |
+
+The request's own budget ending is the `deadline` fallback, never a degraded zero. Each part's own
+failure degrades as Node's does: the count after its attempts, any replica read of a part.
+
+### 35.3 Flags and settings
+
+`FEED_GO_SERVE_CHECK_NOTIFICATIONS` (default off). Every other env name of this route starts
+`FEED_GO_CHECK_NOTIFICATIONS_` (none yet; the deletion clock's `check-notifications` label); the
+service's `NOTIFICATIONS_ENDPOINT` and `NOTIFICATIONS_TOKEN` are read under the Node app's names, which
+the deployment already provides. The route shares the serve slots, `FEED_GO_FALLBACK_URL` and the request
+budget with the other public routes, and `check-notifications` is a `FEED_GO_HANDBACK_OFF` label. Traffic
+reaches it only once the web client's Go transport (Flipt `feed-go-transport-check-notifications`, web
+flag `feedGoTransportCheckNotifications`) and an exact-path edge route send
+`/api/trpc-go/user.checkNotifications` here; nothing in this change does.
+
+### 35.4 Parity evidence and known divergences
+
+`testdata/golden/check-notifications/` (written by `gen-check-notifications.mjs`) holds per fixture the
+viewer's flags and host, the count's attempts, the Prisma reads, the statements (text, arguments, rows or
+a failure), the parts degraded and Node's answer as superjson and devalue: every part answered with the
+boxes counted through their definitions; a count retried after a 503 with both flags off on the SFW host;
+a count degraded after two 5xx in a blocked country; a count degraded on a 401 with no country; repeated
+categories and a UK request in a blocked list; every replica read failing; no held boxes with a lowercase
+country; an answer that is not JSON twice.
+`src/server/services/__tests__/check-notifications.feed-go-golden.test.ts` runs the real handler over the
+same answers and rows (the service faked at fetch) and requires the same calls and bytes;
+`TestCheckNotificationsGolden` requires the same of this route, the count's path, body and token included;
+`TestCountClientCallsOnlyCountPath` pins the only path the client ever requests, and
+`TestCountTransportRefusesAllButCount` the transport guard that makes it hold;
+`TestIntegrationServe` runs every statement on Postgres.
+
+Known divergences, each accepted:
+
+- **The Prisma reads are this port's own text.** The blocked-regions KeyValue read and the box
+  definitions read are Prisma model calls; this port sends its own statement for the same rows
+  (`BlockedRegionsSQL`, `DefinitionsSQL`), and the golden holds their arguments, not the engine's text;
+- `kysely-hot-reads-7` is not read: the held-box statement is the Kysely one (the flag is on everywhere);
+  off, Node's Prisma groupBy counts the same rows;
+- the blocked-regions memo is this process's, as Node's is each pod's: a list edited in the last minute
+  can be read differently here and there;
+- the count's backoff jitter and the replica's instant differ between the two runtimes;
+- **degraded zeros are counted here.** Node logs a failed count once (`notifications-request-failed`)
+  and swallows the rest; this route counts each degraded part in
+  `feed_go_check_notifications_degraded_total{feed_endpoint="check-notifications", part}` (seeded at 0).
+  A part degrading here more than Node's does (a statement this port cannot scan) zeroes badges without
+  an error: **at the 10% transport step the release owner reads
+  `sum by (part) (rate(feed_go_check_notifications_degraded_total[5m]))` against the route's served
+  rate, and stops the ramp on any part degrading above Node's own failure rate**;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
