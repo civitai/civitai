@@ -353,12 +353,15 @@ func CapTiers(rows []SubscriptionRow, tierKey string) ([]string, error) {
 		}
 		member = true
 	}
-	// Stubbed: the tier is not read under any key yet.
-	_, _ = tierKey, highest
-	if !member {
+	switch {
+	case !member:
 		return []string{"free"}, nil
+	case tierKey != TierKey:
+		return []string{"free", "bronze", "silver", "gold"}, nil
+	case highest == "bronze" || highest == "silver" || highest == "gold":
+		return []string{highest}, nil
 	}
-	return []string{"free", "bronze", "silver", "gold"}, nil
+	return []string{"free"}, nil
 }
 
 // jsTruthy is JS truthiness of a JSON value.

@@ -9,6 +9,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"math"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/placement"
@@ -83,24 +90,370 @@ type Input struct {
 	TargetID   int
 }
 
-// errUnimplemented marks the port as stubbed: every call fails until the port lands.
-var errUnimplemented = errors.New("placementspace: not implemented")
+// ParseInput reads the input getPlacementSpaceSchema accepts: `input-unknown-key` for a key outside it
+// (the schema strips one; not modelled), `input-invalid` for a surface outside placementSurfaces, a
+// targetType other than image or model, or a targetId that is not a positive safe integer, and
+// `input-invalid` too for an id past int4 (the schema accepts it; Node's primary read then fails).
+func ParseInput(raw map[string]any) (Input, error) {
+	for k := range raw {
+		if k != "surface" && k != "targetType" && k != "targetId" {
+			return Input{}, fallback.Newf("input-unknown-key", "%s", k)
+		}
+	}
+	var in Input
+	s, ok := raw["surface"].(string)
+	if !ok || !contains(surfaces, s) {
+		return Input{}, fallback.New("input-invalid")
+	}
+	in.Surface = s
+	t, ok := raw["targetType"].(string)
+	if !ok || (t != "image" && t != "model") {
+		return Input{}, fallback.New("input-invalid")
+	}
+	in.TargetType = t
+	f, ok := number(raw["targetId"])
+	if !ok || f != math.Trunc(f) || f < 1 || f > maxSafeInteger || f > math.MaxInt32 {
+		return Input{}, fallback.New("input-invalid")
+	}
+	in.TargetID = int(f)
+	return in, nil
+}
 
-// ParseInput is stubbed.
-func ParseInput(map[string]any) (Input, error) { return Input{}, errUnimplemented }
+// number is a JSON number's value (finite).
+func number(v any) (float64, bool) {
+	switch t := v.(type) {
+	case json.Number:
+		f, err := strconv.ParseFloat(string(t), 64)
+		return f, err == nil && !math.IsInf(f, 0) && !math.IsNaN(f)
+	case float64:
+		return t, !math.IsInf(t, 0) && !math.IsNaN(t)
+	}
+	return 0, false
+}
 
-// Serve is stubbed.
-func Serve(context.Context, *Deps, Input) (superjson.Object, error) { return nil, errUnimplemented }
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
 
-// objectSettings is stubbed.
-func objectSettings([]byte) (superjson.Object, error) { return nil, errUnimplemented }
+// Serve answers the call as the router does with `placement-space-read-cache` off:
+// assertPromotionSurfaceReadable, then resolvePlacementSpaceFor. Read in Node's pools: the target, then
+// the space rows (the primary); the placement config and the owner's score (the replica) with the
+// owner's subscriptions (the primary); then, when the space has free slots, the reserved count (the
+// replica). Nothing is written. Handed back: errSurface, errTarget, errReadCache, errNoImage,
+// errSettings, errProductMetadata, errTier, errValue.
+func Serve(ctx context.Context, d *Deps, in Input) (superjson.Object, error) {
+	if in.Surface != Surface {
+		return nil, errSurface
+	}
+	if in.TargetType != TargetType {
+		return nil, errTarget
+	}
+	if d.ReadCache == nil || !d.ReadCache.Off() {
+		return nil, errReadCache
+	}
+	id := in.TargetID
+	var (
+		imgID     int
+		ownerID   *int
+		postID    *int
+		imageType *string
+		username  *string
+	)
+	err := placement.QueryRow(ctx, d.Primary, placement.ImageTargetSQL, []any{id}, &imgID, &ownerID, &postID, &imageType, &username)
+	if errors.Is(err, placement.ErrNoRow) {
+		return nil, errNoImage
+	}
+	if err != nil {
+		return nil, err
+	}
+	if ownerID == nil {
+		return nil, errNoImage
+	}
+	owner := *ownerID
+	levels := []placement.Level{{EntityType: "image", EntityID: id}}
+	if postID != nil && *postID != 0 {
+		levels = append(levels, placement.Level{EntityType: "post", EntityID: *postID})
+	}
+	levels = append(levels, placement.Level{EntityType: "user", EntityID: owner})
+	rows, err := placement.SpaceRows(ctx, d.Primary, Surface, levels)
+	if err != nil {
+		return nil, err
+	}
+	// at(entityType): the level's setting, its settings `row.settings ?? {}`.
+	type level struct {
+		mode             string
+		price, freeSlots *int
+		settings         superjson.Object
+	}
+	at := map[string]*level{}
+	for _, name := range []string{"image", "post", "user"} {
+		r, ok := rows[name]
+		if !ok {
+			continue
+		}
+		settings, err := objectSettings(r.Settings)
+		if err != nil {
+			return nil, err
+		}
+		at[name] = &level{mode: r.Mode, price: r.Price, freeSlots: r.FreeSlots, settings: settings}
+	}
+	mediaType := "image"
+	if imageType != nil && *imageType == "video" {
+		mediaType = "video"
+	}
+	// mediaClosed: the account's media types (stickerMediaTypes) leave this one out, which closes the
+	// account level only.
+	userMode := ""
+	if acc := at["user"]; acc != nil {
+		userMode = acc.mode
+		if !contains(stickerMediaTypes(acc.settings), mediaType) {
+			userMode = "off"
+		}
+	}
+	// resolvePlacementSpace: image, then post, then user, for each of mode, price and freeSlots
+	// independently; settings merged user < post < image.
+	def := placement.Surfaces[Surface]
+	mode, setPrice, setSlots := def.Mode, def.Price, def.FreeSlots
+	var modeSet, priceSet, slotsSet bool
+	for _, name := range []string{"image", "post", "user"} {
+		l := at[name]
+		if l == nil {
+			continue
+		}
+		if !modeSet {
+			mode, modeSet = l.mode, true
+			if name == "user" {
+				mode = userMode
+			}
+		}
+		if !priceSet && l.price != nil {
+			setPrice, priceSet = *l.price, true
+		}
+		if !slotsSet && l.freeSlots != nil {
+			setSlots, slotsSet = *l.freeSlots, true
+		}
+	}
+	merged := superjson.Object{}
+	for _, name := range []string{"user", "post", "image"} {
+		if l := at[name]; l != nil {
+			for _, f := range l.settings {
+				merged.Set(f.Key, f.Val)
+			}
+		}
+	}
 
-// jsValue is stubbed.
-func jsValue(*json.Decoder) (any, error) { return nil, errUnimplemented }
+	var (
+		cfg   placement.Config
+		score int
+		tiers []string
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		cfg, err = placement.ReadConfig(gctx, d.Replica, Surface)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		score, err = placement.ReadScore(gctx, d.Replica, owner)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		tiers, err = placement.OwnerCapTiers(gctx, d.Primary, owner, d.TierKey)
+		if errors.Is(err, placement.ErrProductMetadata) {
+			return errProductMetadata
+		}
+		return err
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	// placementPriceRange under each tier the owner may hold: served only when they agree (errTier).
+	cp, slotCap := 0, 0
+	for i, tier := range tiers {
+		c, s := placement.TierCap(score, tier, cfg.PriceTiers), placement.TierCap(score, tier, cfg.SlotTiers)
+		if i > 0 && (c != cp || s != slotCap) {
+			return nil, errTier
+		}
+		cp, slotCap = c, s
+	}
+	price := max(min(setPrice, cp), 0)
+	freeSlots := max(min(setSlots, slotCap), 0)
+	reserved := 0
+	if freeSlots > 0 {
+		if reserved, err = placement.ReservedFreeSlots(ctx, d.Replica, Surface, TargetType, id); err != nil {
+			return nil, err
+		}
+	}
+	var user any
+	if username != nil {
+		if user, err = str(*username); err != nil {
+			return nil, err
+		}
+	}
+	modeVal, err := str(mode)
+	if err != nil {
+		return nil, err
+	}
+	return superjson.Object{
+		{Key: "ownerId", Val: owner},
+		{Key: "mediaType", Val: mediaType},
+		{Key: "ownerUsername", Val: user},
+		{Key: "mode", Val: modeVal},
+		{Key: "setPrice", Val: setPrice},
+		{Key: "price", Val: price},
+		{Key: "cap", Val: cp},
+		{Key: "ownerShare", Val: 1 - cfg.SellerShare - cfg.PlatformShare},
+		{Key: "declineFee", Val: placement.DeclineFeeAmount(price, cfg.DeclineFeeRate)},
+		{Key: "declineFeeRate", Val: cfg.DeclineFeeRate},
+		{Key: "hostDeclineFeePercent", Val: nil},
+		{Key: "setFreeSlots", Val: setSlots},
+		{Key: "freeSlots", Val: freeSlots},
+		{Key: "freeSlotCap", Val: slotCap},
+		{Key: "freeSlotsRemaining", Val: max(freeSlots-reserved, 0)},
+		{Key: "settings", Val: merged},
+	}, nil
+}
 
-// arrayIndex is stubbed.
-func arrayIndex(string) bool { return false }
+// stickerMediaTypes is stickerMediaTypes(settings): the known media types an array `mediaTypes` names,
+// both when it is absent, not an array, or names neither.
+func stickerMediaTypes(settings superjson.Object) []string {
+	both := []string{"image", "video"}
+	v, _ := settings.Get("mediaTypes")
+	stored, ok := v.([]any)
+	if !ok {
+		return both
+	}
+	var known []string
+	for _, t := range both {
+		for _, e := range stored {
+			if s, ok := e.(string); ok && s == t {
+				known = append(known, t)
+				break
+			}
+		}
+	}
+	if len(known) == 0 {
+		return both
+	}
+	return known
+}
 
-// The port's names, held until it lands.
-var _ = []any{surfaces, maxSafeInteger, errSurface, errTarget, errReadCache, errNoImage, errSettings,
-	errProductMetadata, errTier, errValue, fallback.Reason, placement.QueryRow}
+// objectSettings is a settings column's value as JSON.parse gives it, `?? {}`: SQL NULL and JSON null
+// are the empty object; anything but an object is errSettings, and so is any value jsValue refuses.
+func objectSettings(raw []byte) (superjson.Object, error) {
+	if raw == nil {
+		return superjson.Object{}, nil
+	}
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.UseNumber()
+	v, err := jsValue(d)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return nil, errSettings
+	}
+	switch t := v.(type) {
+	case nil:
+		return superjson.Object{}, nil
+	case superjson.Object:
+		return t, nil
+	}
+	return nil, errSettings
+}
+
+// jsValue reads the next JSON value as JSON.parse builds it, members in the text's order (Postgres
+// writes jsonb keys in its own order, which JSON.parse keeps unless a key is an array index: those are
+// errSettings, as is `__proto__`), numbers as the double JSON.parse reads (one past float64, or a
+// negative zero, errSettings), strings as errValue rules them.
+func jsValue(d *json.Decoder) (any, error) {
+	tok, err := d.Token()
+	if err != nil {
+		return nil, errSettings
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		switch t {
+		case '{':
+			obj := superjson.Object{}
+			for d.More() {
+				kt, err := d.Token()
+				if err != nil {
+					return nil, errSettings
+				}
+				k, ok := kt.(string)
+				if !ok || k == "__proto__" || arrayIndex(k) {
+					return nil, errSettings
+				}
+				if _, err := str(k); err != nil {
+					return nil, err
+				}
+				v, err := jsValue(d)
+				if err != nil {
+					return nil, err
+				}
+				obj = append(obj, superjson.Field{Key: k, Val: v})
+			}
+			if _, err := d.Token(); err != nil {
+				return nil, errSettings
+			}
+			return obj, nil
+		case '[':
+			arr := []any{}
+			for d.More() {
+				v, err := jsValue(d)
+				if err != nil {
+					return nil, err
+				}
+				arr = append(arr, v)
+			}
+			if _, err := d.Token(); err != nil {
+				return nil, errSettings
+			}
+			return arr, nil
+		}
+		return nil, errSettings
+	case json.Number:
+		f, err := strconv.ParseFloat(string(t), 64)
+		if err != nil || math.IsInf(f, 0) || math.IsNaN(f) || (f == 0 && math.Signbit(f)) {
+			return nil, errSettings
+		}
+		return f, nil
+	case string:
+		return str(t)
+	case bool, nil:
+		return t, nil
+	}
+	return nil, errSettings
+}
+
+// arrayIndex reports whether k is a canonical array index (0 to 2^32-2), which a JS object orders
+// before its other keys.
+func arrayIndex(k string) bool {
+	if k == "" || len(k) > 10 || (len(k) > 1 && k[0] == '0') {
+		return false
+	}
+	for _, r := range k {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	n, err := strconv.ParseUint(k, 10, 64)
+	return err == nil && n < 1<<32-1
+}
+
+// str is a string member's value, or errValue: valid UTF-8 without U+2028 or U+2029 (which the devalue
+// writer escapes otherwise than Node's).
+func str(s string) (any, error) {
+	if !utf8.ValidString(s) || strings.ContainsAny(s, "  ") {
+		return nil, errValue
+	}
+	return s, nil
+}
