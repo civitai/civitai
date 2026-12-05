@@ -297,7 +297,7 @@ func hasInvalidEscape(s string) bool {
 //   - a full-scope personal key: the user, Full;
 //   - any other key holding MediaRead or AIServicesRead: the user, not Full, unless the user is a
 //     moderator (`v1-images-key-scoped-moderator`: applySessionScope then withholds the moderator flag
-//     in every REST_SCOPE_ENFORCE mode; the hand-back is not yet ported);
+//     in every REST_SCOPE_ENFORCE mode, which this service does not yet do itself);
 //   - any other key: `v1-images-key-scope`, unless opts.KeyScope names the app's REST_SCOPE_ENFORCE
 //     (imagesKeyScope): applySessionScope(scope: {anyOf: [MediaRead, AIServicesRead]}) then returns
 //     no session under `enforce` (signed out, whatever the user: getApiAuthSession's `insufficient`
@@ -357,8 +357,8 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOption
 // REST_SCOPE_ENFORCE (enforce: imagesKey answered it already): "" (FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE
 // off) hands it back `v1-images-key-scope`; `off` and `report` pass the session as resolved, so the
 // key's user reads with neither view, as a scoped key's does (credentialViews), and a moderator is
-// handed back `v1-images-key-scope-moderator` (applySessionScope withholds its flag in every mode; that
-// hand-back is not yet ported).
+// handed back `v1-images-key-scope-moderator` (applySessionScope withholds its flag in every mode; this
+// service does not yet withhold it itself).
 func imagesKeyScope(u *SessionUser, marks ImagesViewer, enforcement, class string) (ImagesViewer, string, error) {
 	switch enforcement {
 	case "off", "report":

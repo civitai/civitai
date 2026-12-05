@@ -235,7 +235,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const result = await submitVersion({
       bundleBuffer,
       submittedByUserId: user.id,
-      // Moderator overrides (another owner's app, on-behalf) only through a full-scope personal key.
+      // Moderator overrides (another owner's app) only through a key withModeratorRightsFor spares.
       submitterIsModerator: !!withModeratorRightsFor(user, session)?.isModerator,
       // #4059 — pass the client's provenance CLAIM through untouched. Absent
       // stays absent; the service must not invent a value.
