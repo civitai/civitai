@@ -33,6 +33,7 @@ const holder = vi.hoisted(() => ({
   /** The level of the one tag the scan reads, and whether a minor resource is associated. */
   tagLevel: 1,
   minor: false,
+  poi: false,
   failLegRead: false,
   failHashFill: false,
 }));
@@ -80,7 +81,13 @@ const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => 
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  Object.assign(holder, { tagLevel: 1, minor: false, failLegRead: false, failHashFill: false });
+  Object.assign(holder, {
+    tagLevel: 1,
+    minor: false,
+    poi: false,
+    failLegRead: false,
+    failHashFill: false,
+  });
   dbMock.dbWrite.$executeRaw.mockImplementation((async (
     strings: TemplateStringsArray,
     ...values: unknown[]
@@ -112,7 +119,7 @@ beforeEach(async () => {
       text.includes('RETURNING ingestion')
     )
       return (await runOnPglite(strings, values)).rows;
-    return [{ poi: false, minor: holder.minor, hasResource: false }];
+    return [{ poi: holder.poi, minor: holder.minor, hasResource: false }];
   }) as never);
   await holder.db.exec(`
     ${csamCaseCleanupSql({ id: IMAGE, url: URL })}
@@ -354,6 +361,36 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
           tightened: { minor: true },
         });
         expect(await row()).toEqual({ ...before, nsfwLevel: 8, minor: true });
+      });
+
+      it('takes the poi flag from a refused verdict', async () => {
+        await holder.db.query(
+          `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES ($1, $2, $3, 'Scanned', 2)`,
+          [IMAGE, URL, OWNER]
+        );
+        await holder.db.exec(mark);
+        const before = await row();
+        Object.assign(holder, { tagLevel: 2, poi: true });
+
+        const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 2, needsReview: null });
+
+        expect(outcome).toMatchObject({ refused: leg, tightened: { minor: false } });
+        expect(await row()).toEqual({ ...before, poi: true });
+      });
+
+      it('keeps a locked level against a refused verdict that rates it higher', async () => {
+        await holder.db.query(
+          `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "nsfwLevelLocked") VALUES ($1, $2, $3, 'Scanned', 2, true)`,
+          [IMAGE, URL, OWNER]
+        );
+        await holder.db.exec(mark);
+        const before = await row();
+        holder.tagLevel = 8;
+
+        const outcome = await scan(log, { ingestion: 'Scanned', nsfwLevel: 2, needsReview: null });
+
+        expect(outcome).toMatchObject({ nsfwLevel: 2, refused: leg });
+        expect(await row()).toEqual(before);
       });
 
       it('changes nothing on a refused verdict that rates it lower', async () => {
