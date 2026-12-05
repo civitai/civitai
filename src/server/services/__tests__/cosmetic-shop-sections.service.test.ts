@@ -302,7 +302,7 @@ describe('getSectionById serves the row count too', () => {
     });
     dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({ 74: 5, 75: 9 }));
 
-    const section = await getSectionById({ id: 5 });
+    const section = await getSectionById({ id: 5 }, { userId: 1, asOwner: true });
 
     expect(section.items.map((i) => i.shopItem.meta.purchases)).toEqual([5, 9]);
     expect(
@@ -334,7 +334,13 @@ describe('mystery box listings stay out of shop sections', () => {
     dbMock.dbWrite.cosmeticShopItem.count.mockResolvedValueOnce(1);
 
     await expect(
-      upsertCosmeticShopSection({ id: 5, title: 'Boxes', items: [7, 2671], userId: 1 })
+      upsertCosmeticShopSection({
+        id: 5,
+        title: 'Boxes',
+        items: [7, 2671],
+        userId: 1,
+        asOwner: true,
+      })
     ).rejects.toThrow('Mystery box listings cannot be placed in a shop section');
     expect(dbMock.dbWrite.cosmeticShopItem.count).toHaveBeenLastCalledWith({
       where: { id: { in: [7, 2671] }, itemDefinitionId: { not: null } },
@@ -346,7 +352,13 @@ describe('mystery box listings stay out of shop sections', () => {
   it('the editor still saves a section of cosmetics (control)', async () => {
     dbMock.dbRead.cosmeticShopSection.findUniqueOrThrow.mockResolvedValue({ id: 5, items: [] });
 
-    await upsertCosmeticShopSection({ id: 5, title: 'Badges', items: [7], userId: 1 });
+    await upsertCosmeticShopSection({
+      id: 5,
+      title: 'Badges',
+      items: [7],
+      userId: 1,
+      asOwner: true,
+    });
 
     expect(dbMock.dbWrite.cosmeticShopSectionItem.deleteMany).toHaveBeenCalled();
   });
