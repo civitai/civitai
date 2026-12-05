@@ -223,7 +223,8 @@ describe('the steps every image block runs after its write', () => {
     expect(steps.search).toHaveBeenCalledWith([
       { id: IMAGE_ID, action: SearchIndexUpdateQueueAction.Delete },
     ]);
-    expect(redisMock.sysRedis.packed.set).toHaveBeenCalledWith(
+    // The feed's existence key is no longer written: nothing read it.
+    expect(redisMock.sysRedis.packed.set).not.toHaveBeenCalledWith(
       expect.stringContaining(`:${IMAGE_ID}`),
       'false',
       expect.anything()
