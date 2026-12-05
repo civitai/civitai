@@ -951,7 +951,7 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
       /This schema describes the WHOLE declaration[^]*?(?=Kept in lockstep with )/
     );
     expect(sentences?.[0].trim()).toBe(
-      'This schema describes the WHOLE declaration, including features the platform does not accept yet: today the server\'s manifest validation refuses `kind` "log", `ttlSeconds`, `dailyWritesPerAuthor`, `registry`, `write` "anyone" and `write` "owner" with a message saying they are not available yet, so those validate offline and are rejected at submit. `hook`, `readHook` and `extends` are in a limited rollout: a new or changed one is refused unless the platform has enabled that feature for the account that submitted the version (see each one\'s own description).'
+      'This schema describes the WHOLE declaration, including features the platform does not accept yet: today the server\'s manifest validation refuses `kind` "log", `ttlSeconds`, `dailyWritesPerAuthor`, `registry`, `write` "anyone" and `write` "owner" with a message saying they are not available yet, so those validate offline and are rejected at submit. `hook`, `readHook` and `extends` are in a limited rollout: adding or changing one requires the platform to have enabled that feature for the account that submitted the version (see each one\'s own description).'
     );
   });
 
