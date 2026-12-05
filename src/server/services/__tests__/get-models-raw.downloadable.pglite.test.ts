@@ -45,7 +45,7 @@ beforeAll(async () => {
     CREATE TYPE "ModelUsageControl" AS ENUM
       ('Download', 'Generation', 'InternalGeneration', 'ExternalGeneration');
     CREATE TABLE "Model" (
-      id int PRIMARY KEY, name text, "sfwName" text, "coverImageId" int, "sfwCoverImageId" int,
+      id int PRIMARY KEY, "nsfwLevel" int DEFAULT 0, name text, "sfwName" text, "coverImageId" int, "sfwCoverImageId" int,
       type text, "sfwOnly" bool DEFAULT false, nsfw bool DEFAULT false,
       "createdAt" timestamp DEFAULT now(), "publishedAt" timestamp DEFAULT now(),
       locked bool DEFAULT false, meta jsonb

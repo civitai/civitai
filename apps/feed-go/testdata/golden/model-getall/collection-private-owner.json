@@ -599,6 +599,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-12 10:00:00.25|5001"
           },
           {
@@ -636,6 +637,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-07 10:00:00|5005"
           }
         ],

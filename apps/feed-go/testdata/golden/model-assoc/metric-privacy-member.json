@@ -101,7 +101,8 @@
           "commentCount": 1,
           "collectedCount": 7,
           "tippedAmountCount": 0
-        }
+        },
+        "modelNsfwLevel": 1
       },
       {
         "id": 5009,
@@ -135,7 +136,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 28
       }
     ],
     "modelData": {
@@ -392,7 +394,7 @@
         {
           "resourceType": "model",
           "id": 5009,
-          "name": "Model 5009",
+          "name": "Checkpoint on Civitai",
           "coverImageId": null,
           "sfwCoverImageId": null,
           "type": "Checkpoint",
@@ -468,14 +470,16 @@
           "canGenerate": false,
           "version": {
             "id": 6009,
-            "name": "v6009",
+            "name": "V1",
             "baseModel": "Pony",
             "status": "Published",
             "availability": "Public",
             "nsfwLevel": 28,
             "flags": 0,
             "covered": false,
-            "coveredNext": false
+            "coveredNext": false,
+            "description": "",
+            "trainedWords": []
           },
           "sponsored": false
         },

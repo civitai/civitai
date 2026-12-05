@@ -58,6 +58,13 @@ export function credentialViews(
   return { asModerator: !!ctx.user?.isModerator && full, asOwner: full };
 }
 
+/** The moderator a moderator-only editor read is for, with the owner view `credentialViews` gives. */
+export function editorViewer(
+  ctx: BearerCredential & { apiKeyId?: number | null; user: { id: number } }
+) {
+  return { userId: ctx.user.id, asOwner: isSessionOrFullUserKey(ctx) };
+}
+
 /**
  * The viewer an owner-or-moderator check reads: the request's user on a session or a full-access
  * key, or a moderator whose rights the credential kept (`withModeratorRightsFor` already ran in

@@ -36,7 +36,7 @@ import { getEpochJobAndFileName, getPrimaryFile } from '~/server/utils/model-hel
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { resolveModelFileName, servedModelFileName } from '~/utils/model-file-naming';
-import { getServedModelNames } from '~/server/services/model-sfw-face.service';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type {
@@ -65,10 +65,10 @@ import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { apiModelFaceSite, servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
-import { isEvictable } from '~/shared/constants/model-version-flags.constants';
+import { isEvictable, isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
@@ -372,22 +372,13 @@ async function handler(
   )
     return modelNotFound(res);
   const showSfwFace = showsSfwFace(servedLevel);
-  const served = await getServedModelNames(
+  // Files are named as the download route names them for this request.
+  const { served, fileServed } = await getServedModelNamesForResponse(
     [modelVersion.modelId],
-    apiModelFaceSite(showSfwFace),
-    showSfwFace
+    showSfwFace,
+    downloadNameShowsSfwFace(req)
   );
   const modelName = served.models.get(modelVersion.modelId) ?? modelVersion.modelName;
-  // Named as the download route names it for this request.
-  const fileShowSfwFace = downloadNameShowsSfwFace(req);
-  const fileServed =
-    fileShowSfwFace === showSfwFace
-      ? served
-      : await getServedModelNames(
-          [modelVersion.modelId],
-          apiModelFaceSite(fileShowSfwFace),
-          fileShowSfwFace
-        );
 
   const files = await dbWrite.$queryRaw<FileRow[]>`
     SELECT 
@@ -610,6 +601,7 @@ async function handler(
   }
 
   const downloadUrls = [downloadUrl];
+  const weightsLocked = isWeightsLocked(modelVersion.versionFlags);
   const sha256 = targetFile.hashes.SHA256;
   // Anything else would lead with a url that refuses where the id url serves.
   const hashRouteServes = hashRouteServesEveryone({
@@ -626,6 +618,7 @@ async function handler(
   });
   if (
     !trainingResults &&
+    !weightsLocked &&
     hashRouteServes &&
     sha256 &&
     // A scan that never ran writes 64 zeros, which every such file would share.
@@ -824,8 +817,13 @@ async function handler(
     status: modelVersion.status,
     model: { status: modelVersion.modelStatus, mode: modelVersion.modelMode },
   };
+  // A locked version's url goes only to the generation service.
+  const withholdLockedUrl =
+    weightsLocked && !orchestrator && !(await isLockedWeightsCaller(req, isScopeRefused));
   const withholdEpochUrl =
-    !!trainingResults && !user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated));
+    !!trainingResults &&
+    (withholdLockedUrl ||
+      (!user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated))));
 
   // The stored url was signed once, at publish, and is signed again here for a caller it is served
   // to. Each refresh also extends the blob's life on the orchestrator, so never for a withheld url.
@@ -896,7 +894,8 @@ async function handler(
     ),
     // nullable - hashes (all available hash types)
     hashes: targetFile.hashes,
-    downloadUrls: withholdEpochUrl ? [] : downloadUrls, // nullable
+    downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
+    weightsLocked,
     format, // nullable
     // An epoch response downloads the epoch, not the file this summary describes.
     precision: trainingResults
@@ -924,7 +923,8 @@ async function handler(
     ...(downloadLink ? { downloadLink } : {}),
   };
   logMiniModerationCaller(req, user, modelVersion, includeModeration);
-  if (includeModeration || downloadLink) res.setHeader('Cache-Control', 'private, no-store');
+  if (includeModeration || downloadLink || weightsLocked)
+    res.setHeader('Cache-Control', 'private, no-store');
   const preset = res.getHeader?.('X-Expires');
   const presetAt = typeof preset === 'string' ? Date.parse(preset) : undefined;
   // Built while the gate rules are unreadable (every version marked gated): kept briefly, so
@@ -981,6 +981,19 @@ async function providerDownloadLink(
     fileId,
   }).catch(() => null);
   return minted?.ok ? { url: minted.url, expiresAt: minted.expiresAt } : undefined;
+}
+
+/** Whether the request's API key may fetch a weights-locked version (`mayFetchLockedWeights`). */
+async function isLockedWeightsCaller(
+  req: NextApiRequest,
+  isScopeRefused: () => Promise<boolean>
+): Promise<boolean> {
+  const [{ headerApiKeyCredential }, { mayFetchLockedWeights }] = await Promise.all([
+    import('~/server/services/download-link/download-link-minter'),
+    import('~/server/services/download-link/download-link.store'),
+  ]);
+  const credential = headerApiKeyCredential(req);
+  return !!credential && mayFetchLockedWeights(credential) && !(await isScopeRefused());
 }
 
 /** Logs which principal the request's credential resolves to. */

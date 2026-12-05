@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -159,5 +160,41 @@ describe('training.getModelData on a deleted or taken-down model', () => {
     const metadata = metadataOf(await call({ id: OWNER, isModerator: false }));
 
     expect(metadata.trainingResults.epochs[0].modelUrl).toBe(EPOCH_URL);
+  });
+});
+
+describe('training.getModelData on a weights-locked version', () => {
+  const EPOCH_URL = 'https://orchestration.example.test/blobs/epoch-3.safetensors';
+  it.each([
+    ['the owner', { id: OWNER, isModerator: false }],
+    ['a moderator', { id: 1, isModerator: true }],
+  ])('withholds the epoch urls from %s, and returns no flags', async (_who, user) => {
+    const model = JSON.parse(JSON.stringify(MODEL));
+    const metadata = {
+      selectedEpochUrl: EPOCH_URL,
+      trainingResults: { version: 2, epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
+    };
+    model.modelVersions[0].files[0].metadata = metadata;
+    // The replica-toast overlay re-reads the metadata from the primary, epoch urls included.
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue([{ id: 100, metadata }] as never);
+    // The flags come back only when the read selects them, as in prod.
+    getModel.mockImplementation((async (args: {
+      select?: { modelVersions?: { select?: { flags?: boolean } } };
+    }) => ({
+      ...model,
+      status: 'Published',
+      mode: null,
+      modelVersions: model.modelVersions.map((v: object) => ({
+        ...v,
+        ...(args.select?.modelVersions?.select?.flags
+          ? { flags: ModelVersionFlag.WeightsLocked }
+          : {}),
+      })),
+    })) as never);
+
+    const result = await call(user);
+
+    expect(JSON.stringify(result)).not.toContain(EPOCH_URL);
+    expect(result.modelVersions[0]).not.toHaveProperty('flags');
   });
 });

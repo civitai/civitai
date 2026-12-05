@@ -76,7 +76,6 @@ import {
   getUserMetricPrivacyDefaults,
   resolveModelHiddenMetrics,
   resolveVersionHiddenMetrics,
-  type HiddenModelMetrics,
 } from '~/server/utils/model-metric-privacy';
 import { dataForModelsCache, modelTagCache } from '~/server/redis/caches';
 import { getOwnerDonationGoals } from '~/server/services/donation-goal.service';
@@ -140,6 +139,7 @@ import {
   isVersionDownloadableFor,
 } from '~/shared/utils/model-version-download';
 import { getFilesByEntity } from '~/server/services/file.service';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
   bustMvCache,
@@ -217,17 +217,16 @@ import {
   getRequestBrowsingLevel,
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
+  modelFaceReader,
 } from '~/server/utils/browsing-level';
 import {
   apiModelFaceSite,
   hasCompleteSfwFace,
-  modelFaceSite,
   resolveModelFace,
   neutralVersionText,
   servedModelFace,
   servedModelText,
   servedVersionName,
-  showsSfwFace,
   type ServedModelFace,
   withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
@@ -270,10 +269,12 @@ import {
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   isModelDeleted,
   isModelTakenDown,
   isVersionPublished,
+  isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
@@ -338,12 +339,8 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const site = modelFaceSite(getRequestBoardDomainColor(ctx.req));
-    const servedFace = servedModelFace(model, site, {
-      kind: 'viewer',
-      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
-      editorRead,
-    });
+    const { site, showSfwFace } = modelFaceReader(ctx);
+    const servedFace = servedModelFace(model, site, { kind: 'viewer', showSfwFace, editorRead });
     const withSfwFace = servedFace === 'face';
     // The page's og:/twitter: tags are read by link previews, which get their own answer.
     const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
@@ -451,7 +448,7 @@ export const getModelHandler = async ({
     const generationResources = await getResourceData(regularResourceIds, {
       user: ctx?.user,
       browsingLevel: getRequestBrowsingLevel(ctx),
-      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      site,
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
@@ -516,6 +513,7 @@ export const getModelHandler = async ({
       });
       const canDownload =
         isDownloadable &&
+        !isVersionWeightsLocked(version) &&
         model.mode !== ModelModifier.Archived &&
         entityAccessForVersion?.hasAccess &&
         (!paidAccessGated ||
@@ -595,13 +593,16 @@ export const getModelHandler = async ({
         canGenerate,
         // Raw flags are mod-only — they also carry payout/licensing state that
         // isn't public. `...version` spreads the real value in, so overwrite it
-        // for everyone else.
-        flags: ctx.user?.isModerator ? version.flags : undefined,
+        // for everyone else, who get only the weights-lock bit the page explains.
+        flags: ctx.user?.isModerator
+          ? version.flags
+          : version.flags & ModelVersionFlag.WeightsLocked,
         wildcardSetId,
+        // A weights-locked version's epoch urls reach no one, its owner and moderators included.
         // A file's custom download name is the owner's text, like the stored model name.
-        files: (withSfwFace
-          ? files.map((file) => ({ ...file, overrideName: null }))
-          : files) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
+        files: (isVersionWeightsLocked(version) ? withoutEpochUrls(files) : files).map((file) =>
+          withSfwFace ? { ...file, overrideName: null } : file
+        ) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,
         baseModel: version.baseModel as BaseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
@@ -650,7 +651,7 @@ export const getModelHandler = async ({
         : await getServedModelNames(
             mappedVersions.flatMap((v) => v.linkedComponents.map((c) => c.modelId)),
             site,
-            showsSfwFace(getRequestBrowsingLevel(ctx))
+            showSfwFace
           );
     const servedVersions = linkedNames
       ? mappedVersions.map((v) => ({
@@ -788,6 +789,7 @@ export async function modelFeedQueryOptions(ctx: Context) {
     user: ctx.user,
     heldViewer: isSessionOrFullUserKey(ctx),
     domain: getRequestBoardDomainColor(ctx.req),
+    site: modelFaceReader(ctx).site,
     imagesPerModel: slim ? GET_ALL_IMAGES_PER_MODEL_SLIM : GET_ALL_IMAGES_PER_MODEL,
     biasImageSlice: slim,
     // Flag-gated (#3266 A/B): pass the once-per-request `modelMetricPrivacyReadtime`
@@ -1419,6 +1421,7 @@ export const getDownloadCommandHandler = async ({
           },
         },
         usageControl: true,
+        flags: true,
         // images: {
         //   select: {
         //     image: { select: { url: true } },
@@ -1461,6 +1464,15 @@ export const getDownloadCommandHandler = async ({
       )
     )
       throw throwNotFoundError();
+    const canDownload =
+      modelVersion.model.mode !== ModelModifier.Archived &&
+      (ctx.user?.isModerator ||
+        isVersionPublished(modelVersion) ||
+        modelVersion.model.userId === ctx.user?.id);
+    if (!canDownload) throw throwNotFoundError();
+    // After the not-found gates, so a caller who can't see the version can't learn it is locked.
+    if (isVersionWeightsLocked(modelVersion))
+      throw throwAuthorizationError('Downloads are locked for this version');
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
     const isOwnerOrMod = isOwner || !!ctx.user?.isModerator;
@@ -1513,13 +1525,16 @@ export const getDownloadCommandHandler = async ({
           });
     if (!file) throw throwNotFoundError();
 
-    const isMod = ctx.user?.isModerator;
-    const userId = ctx.user?.id;
-    const canDownload =
-      modelVersion.model.mode !== ModelModifier.Archived &&
-      (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
-
-    if (!canDownload) throw throwNotFoundError();
+    // The lock protects the bytes, not the row: a file sharing a locked version's url is refused here
+    // too, the additional files included.
+    const sentUrls = [
+      file,
+      ...Object.keys(additionalFiles).map((t) => files.find((f) => f.type === t)),
+    ]
+      .filter((f) => !!f)
+      .map((f) => f.url);
+    if (await isWeightsLockedStorageKey(...sentUrls))
+      throw throwAuthorizationError('Downloads are locked for this version');
 
     const now = new Date();
 
@@ -1744,6 +1759,7 @@ export const getMyTrainingModelsHandler = async ({
         name: true,
         createdAt: true,
         updatedAt: true,
+        flags: true,
 
         model: {
           select: {
@@ -1806,12 +1822,14 @@ export const getMyTrainingModelsHandler = async ({
     return {
       ...results,
       items: results.items.map((item) => {
-        const version = applyTrainingWorkflowOverlay(item, overlay);
+        // `flags` is read only to apply the weights lock and kept out of the response.
+        const { flags, ...version } = applyTrainingWorkflowOverlay(item, overlay);
         const ownerFiles = trainingDataOwnerView(version.files);
         return {
           ...version,
           files:
-            isModelDeletedOrTakenDown(item.model) && !ctx.user.isModerator
+            isVersionWeightsLocked({ flags }) ||
+            (isModelDeletedOrTakenDown(item.model) && !ctx.user.isModerator)
               ? withoutEpochUrls(ownerFiles)
               : ownerFiles,
           model: {
@@ -2281,6 +2299,8 @@ export const getAssociatedResourcesCardDataHandler = async ({
             user,
             ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
+            domain: getRequestBoardDomainColor(ctx.req),
+            site: modelFaceReader(ctx).site,
           })
         : { items: [] };
 

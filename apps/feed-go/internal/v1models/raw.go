@@ -61,6 +61,9 @@ type RawInput struct {
 	CoverageNext       bool
 	BrowsingLevel      int
 	Now                time.Time
+	// FileShowSfwFace is downloadNameShowsSfwFace: files carry the name the download route serves,
+	// under the model's .com face.
+	FileShowSfwFace bool
 	// HiddenBy is `hidden && sessionUser?.id`: the viewer whose Hide engagements the list keeps (0 =
 	// no clause).
 	HiddenBy int
@@ -695,6 +698,7 @@ func RawQuery(in *RawInput) (string, []any, error) {
       ` + pAlias + `."poi",
       m."nsfw",
       ` + pAlias + `."nsfwLevel",
+      m."nsfwLevel" as "modelNsfwLevel",
       ` + pAlias + `."status",
       m."createdAt",
       mm."lastVersionAt",

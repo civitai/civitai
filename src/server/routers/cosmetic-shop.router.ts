@@ -1,5 +1,6 @@
 import { itemHolderInFlightLimit } from '~/server/middleware.trpc';
 import { getByIdSchema } from '~/server/schema/base.schema';
+import { editorViewer } from '~/server/auth/full-user-credential';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { getRegion } from '~/server/utils/region-blocking';
 import { creatorMysteryPacksEnabled } from '~/server/schema/creator-shop.schema';
@@ -87,18 +88,18 @@ export const cosmeticShopRouter = router({
   }),
   // #endregion
   // #region [Sections]
-  getAllSections: moderatorProcedure.input(getAllCosmeticShopSections).query(({ input }) => {
-    return getShopSections(input);
+  getAllSections: moderatorProcedure.input(getAllCosmeticShopSections).query(({ input, ctx }) => {
+    return getShopSections(input, editorViewer(ctx));
   }),
-  getSectionById: moderatorProcedure.input(getByIdSchema).query(({ input }) => {
-    return getSectionById(input);
+  getSectionById: moderatorProcedure.input(getByIdSchema).query(({ input, ctx }) => {
+    return getSectionById(input, editorViewer(ctx));
   }),
   upsertShopSection: moderatorProcedure
     .input(upsertCosmeticShopSectionInput)
     .mutation(({ input, ctx }) => {
       return upsertCosmeticShopSection({
         ...input,
-        userId: ctx.user.id,
+        ...editorViewer(ctx),
         tracker: ctx.track,
       });
     }),

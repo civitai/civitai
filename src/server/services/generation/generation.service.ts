@@ -40,6 +40,7 @@ import type {
   GetGenerationDataSchema,
   ResolveImageMetaInput,
   SetEvictableInput,
+  SetWeightsLockedInput,
   SetAdditionalResourceFeeWaivedInput,
   SetPartnerDisclosureInput,
 } from '~/server/schema/generation.schema';
@@ -104,12 +105,14 @@ import {
 } from '~/shared/generation/messages';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { removeNulls } from '~/utils/object-helpers';
+import { bustWeightsLockedStorageKeys } from '~/server/services/weights-lock.service';
 import { parseAIR, stringifyAIR } from '~/shared/utils/air';
 import {
   ModelVersionFlag,
   getPartnerDisclosure,
   isAdditionalResourceFeeWaived,
   isEvictable,
+  isWeightsLocked,
   isGenerationDisabled,
 } from '~/shared/constants/model-version-flags.constants';
 import { pickPreviewImage } from '~/shared/utils/resource-preview';
@@ -1151,6 +1154,41 @@ export async function setEvictable({
       : Prisma.sql`flags | ${ModelVersionFlag.NotEvictable}`
   );
   return { id, evictable: isEvictable(flags) };
+}
+
+export async function setWeightsLocked({
+  id,
+  locked,
+  userId,
+  isModerator,
+}: SetWeightsLockedInput & { userId: number; isModerator?: boolean }) {
+  if (!isModerator) throw throwAuthorizationError();
+  const bit = ModelVersionFlag.WeightsLocked;
+  // One statement, so the flag and its ModActivity row commit together or not at all: no lock
+  // change goes unaudited. `prior` locks the row and reads the state the change starts from.
+  const [updated] = await dbWrite.$queryRaw<{ modelId: number; flags: number }[]>(Prisma.sql`
+    WITH prior AS (
+      SELECT flags AS "priorFlags" FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
+    ), updated AS (
+      UPDATE "ModelVersion"
+      SET flags = ${locked ? Prisma.sql`flags | ${bit}` : Prisma.sql`flags & ~(${bit}::int)`}
+      FROM prior
+      WHERE id = ${id}
+      RETURNING "modelId", flags, "priorFlags"
+    ), audit AS (
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      SELECT ${userId}::int, 'modelVersion', 'setWeightsLocked', ${id}::int,
+        jsonb_build_object('from', ("priorFlags" & ${bit}::int) <> 0, 'to', (flags & ${bit}::int) <> 0)
+      FROM updated
+    )
+    SELECT "modelId", flags FROM updated
+  `);
+  if (!updated) throw throwNotFoundError(`No model version with id ${id}`);
+  // The locked key set first: the flag is committed, and a failing version-cache bust must not leave
+  // the old set in use.
+  await bustWeightsLockedStorageKeys();
+  await bustMvCache(id, updated.modelId);
+  return { id, weightsLocked: isWeightsLocked(updated.flags) };
 }
 
 export async function setAdditionalResourceFeeWaived({

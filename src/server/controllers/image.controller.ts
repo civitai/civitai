@@ -29,7 +29,6 @@ import {
 } from '~/server/services/collection.service';
 import {
   addBlockedImage,
-  bulkRemoveBlockedImages,
   deleteImagesWithOutcome,
   imagesPendingDeletion,
   getAllImagesIndex,
@@ -59,17 +58,17 @@ import {
   keepPendingAppealFlags,
 } from '~/server/services/image-appeal-flag';
 import { clearAccountDeletionImageMarkers } from '~/server/services/account-deletion-image-markers';
-import { getRequestBrowsingLevel, requestServableLevels } from '~/server/utils/browsing-level';
+import {
+  getRequestBrowsingLevel,
+  requestServableLevels,
+  modelFaceReader,
+} from '~/server/utils/browsing-level';
 import { shownReviewImageLevelsFor } from '~/server/utils/review-image-levels';
 import { holdLeavesImage } from '~/server/utils/held-level';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { filterImagesForViewer } from '~/server/utils/model-getall-images';
-import {
-  modelFaceSite,
-  showsSfwFace,
-  withServedResourceNames,
-} from '~/shared/utils/model-sfw-face';
+import { withServedResourceNames } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { readImageAppChip } from '~/server/services/blocks/image-app-chip.service';
 import { buildSearchActor } from '~/server/meilisearch/client';
@@ -163,7 +162,6 @@ import {
   getTagNamesForImages,
   getPostImageCounts,
 } from './../services/image.service';
-import { Limiter } from '~/server/utils/concurrency-helpers';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import { buildPostImagesWire } from '~/server/utils/images-as-posts-wire';
 import { imagesFeedWithoutIndexCounter } from '~/server/prom/client';
@@ -1444,10 +1442,11 @@ export const getImageResourcesHandler = async ({
         resources.some((resource) => resource.sfwName != null || resource.modelNsfw))
     )
       ctx.cache.skip = true;
+    const { site, showSfwFace } = modelFaceReader(ctx);
     const served = await getServedModelNames(
       resources.map((resource) => resource.modelId as number),
-      modelFaceSite(getRequestBoardDomainColor(ctx.req)),
-      showsSfwFace(getRequestBrowsingLevel(ctx))
+      site,
+      showSfwFace
     );
     return withServedResourceNames(
       // The join on Model makes both non-null.

@@ -299,9 +299,9 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     evidence: 'folded into a held state in SQL',
   },
   'src/server/services/comics/chapter-visibility.ts#coverBlockSelect': {
-    decision: 'stripped',
+    decision: 'viewer-applied',
     sites: 1,
-    evidence: 'withServableCover: blockLeavesMedia admits only a null or owner-exempt reason',
+    evidence: 'withServableCover: imageForViewer',
   },
   'src/server/services/comics/chapter-visibility.ts#panelImageVisibilitySelect': {
     decision: 'viewer-applied',
@@ -411,6 +411,11 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
   'src/server/services/image-scan-pipeline.ts#resolveScanOutcome': {
     decision: 'server-internal',
     sites: 4,
+    evidence: 'scan pipeline; ownerIngestionSignalData',
+  },
+  'src/server/services/image-scan-pipeline.ts#withheldLegOfSkippedLift': {
+    decision: 'server-internal',
+    sites: 2,
     evidence: 'scan pipeline; ownerIngestionSignalData',
   },
   'src/server/services/image-visibility.service.ts#assertImageVisibleToViewer': {
