@@ -2,6 +2,7 @@ import { Button, Text } from '@mantine/core';
 import { IconCheck, IconGift, IconLock, IconTree, IconTruckDelivery } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useRef } from 'react';
+import { HEXAGON } from '~/components/CreatorJourney/tier-badge';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
@@ -225,7 +226,6 @@ function MilestoneRow({
   );
 }
 
-/** A rung past the next one: its name and kind, a "?" in its reward's shape, and Locked. */
 function LockedMilestoneRow({ milestone: m }: { milestone: TreeFarmLockedMilestone }) {
   const { title, kind } = rewardLabel(m.name, m.type);
   return (
@@ -257,7 +257,6 @@ function LockedMilestoneRow({ milestone: m }: { milestone: TreeFarmLockedMilesto
 
 const STRIPE = 'repeating-linear-gradient(135deg, #a51d2d 0 8px, #c92a2a 8px 16px)';
 const GOLD = '#ffe066';
-const HEXAGON = 'polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%)';
 
 /**
  * A holiday "?" in the shape of a reward: hexagon badge, round avatar frame, wide background.
