@@ -1501,10 +1501,11 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
       '%s sends a non-member the chosen format only on the steps not marked suppressOutput',
       async (workflow, input) => {
         const steps = await sdDispatch({ workflow, ...input, quantity: 2, outputFormat: 'png' });
-        for (const step of steps) {
-          const hidden = (step.metadata as { suppressOutput?: boolean })?.suppressOutput === true;
-          expect(step.input.outputFormat).toBe(hidden ? 'jpeg' : 'png');
-        }
+        const isHidden = (step: Step) =>
+          (step.metadata as { suppressOutput?: boolean })?.suppressOutput === true;
+        for (const step of steps)
+          expect(step.input.outputFormat).toBe(isHidden(step) ? 'jpeg' : 'png');
+        expect(steps.some(isHidden)).toBe(true);
         expect(steps.some((s) => s.input.outputFormat === 'png')).toBe(true);
       }
     );
