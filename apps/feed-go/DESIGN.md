@@ -5135,6 +5135,30 @@ list), `cookie` (handed back `v1-unknown-key-cookie`), `off` (the switch off: ha
 `bearer-key-unknown` or `v1-images-query-token-miss`). The list's key class stays `miss` and the images
 `?token=` class stays `miss` either way.
 
+**Site search too (`FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY`, default off).** `POST /api/search/[...path]` is
+`MixedAuthEndpoint(handler, ['POST'])` with no `scope`. Its `getApiAuthSession({ whenBanned: 'refuse' })`
+returns the bearer's `null` as is (`resolveSession` reads no cookie once it has a bearer; nothing is
+banned), so the handler searches as a signed-out visitor: rate window by IP, the signed-out viewer and
+browsing level, then its own `Cache-Control: private, no-store`, after the wrapper's credentialed
+`Vary: Authorization, Cookie`. A blocked region's request gets the handler's 451 with the wrapper's
+`Cache-Control: max-age=0, private, no-cache`. With the switch on (`Server.SearchAnswerUnknownKey`,
+`searchUnknownKey`) feed-go gives both answers; the 451 also needs `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED`.
+It needs `FEED_GO_BEARER_AUTH` and `FEED_GO_SEARCH_SERVE_CREDENTIAL` (startup refuses it without them:
+`SiteSearch.ValidateUnknownKey`), and does anything only with `FEED_GO_BEARER_KEY_MISS_FILL`. A `?token=`
+never reaches it: site search hands every `?token=` back unread (`bearer-query-token`), with or without a
+session cookie, so the v1 routes' webhook-token case (`v1-unknown-key-cookie`) has no site-search
+counterpart. A blocked region's request with a verified-crawler header stays the `region-blocked`
+(`crawler`) hand-back, as for any credential. The golden
+(`testdata/golden/site-search-unknown-key/answers.json`) is checked against the real Node wrapper and
+session layer by `src/server/__tests__/feed-go-site-search.golden.test.ts`. Counted in
+`feed_go_v1_unknown_key_total{feed_endpoint="site-search"}` (`signed-out`, `off`).
+
+**The key's hash prefix in the log.** A fallback log line on a `bearer-*` reason, for a key that reached
+the principal read, carries `key_hash8`: the first 8 hex characters of the key's `SecretHash`, the hash the
+principal cache and the primary are read by (`auth.KeyHash8`). This tells repeated hand-backs apart by
+key. It is never the key and never the whole hash (32 bits of a SHA-512 over the key and the app's
+secret). It applies on every route, the v1 routes included.
+
 ### 16.16 Own lists on the list: `hidden`, `followed`, `favorites` (`FEED_GO_V1_MODELS_SERVE_OWN_LIST`, default off)
 
 Off, a query naming one of the caller's own lists is handed back whatever its value
@@ -5686,6 +5710,7 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_ANSWER_RATE_LIMITED` | answer a public `/api/search/*` request past its window with Node's 429 (`too_many_requests`) and `Retry-After` as `checkFixedWindowWith` computes it (the key's TTL in whole seconds when positive, else 60); the request stays counted. A TTL that cannot be read, where Node fails open, stays `search-rate-limited` (default off: the `search-rate-limited` hand-back, refunded) |
 | `FEED_GO_SEARCH_ANSWER_BODY_PARSER` | answer a public `/api/search/*` POST whose body Next's API body parser refuses before the route runs (`parseBody`, `sendError`): past the 1 MB limit its 413 `Body exceeded 1mb limit`, a non-empty JSON body JSON.parse refuses its 400 `Invalid JSON` (text, no Content-Type, next.config's headers only, no ETag; Next's reason phrase is not written). Only on a path Next routes to the handler as it came (`searchRouted`) and a charset raw-body decodes as UTF-8; a body with a byte-order mark, invalid UTF-8 or more than 1000 brackets stays handed back (default off: the `search-body-size` and `search-input` hand-backs) |
 | `FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS` | drop a site-search body key outside the route's schema unread, as zod strips it, at every level (`sitesearch.ParseBodyWith`); a schema key this reader does not read, and a `queries` list on the index or facet route (siteSearchQueries reads it for civitai.com's profanity check), stay `input-unknown-key` (default off) |
+| `FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY` | with `FEED_GO_SEARCH_SERVE_CREDENTIAL`, search a public `/api/search/*` request whose API key has no ApiKey row (the key-miss fill's primary read found none: `bearer-key-unknown`) signed out, with the wrapper's credentialed `Vary: Authorization, Cookie` and the handler's `Cache-Control: private, no-store`, as Node answers it; with `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` a blocked region's such request gets the 451 with `Cache-Control: max-age=0, private, no-cache` (default off: the `bearer-key-unknown` / `region-blocked` hand-back). Startup refuses it without `FEED_GO_BEARER_AUTH` or `FEED_GO_SEARCH_SERVE_CREDENTIAL`; inert without `FEED_GO_BEARER_KEY_MISS_FILL`. §16.15 |
 | `FEED_GO_SEARCH_ANSWER_BANNED` | answer a banned session's `/api/search/*` request with MixedAuthEndpoint's 403 (`getApiAuthSession`, whenBanned 'refuse': `{"error": BANNED_ACCOUNT_MESSAGE}`), with the wrapper's credentialed headers and PRIVATE_CACHE_CONTROL and Next's ETag, before the handler (nothing charged); a conditional request Next's fresh may read otherwise stays handed back (default off: the `search-banned` hand-back) |
 | `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 

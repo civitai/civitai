@@ -177,5 +177,16 @@ func (c SiteSearch) Validate() error {
 // FEED_GO_SEARCH_SERVE_CREDENTIAL (the route hands back every API credential as `bearer-token` before
 // reading it): either way the setting would claim what it cannot do.
 func (c SiteSearch) ValidateUnknownKey(bearerAuth bool) error {
+	if !c.AnswerUnknownKey {
+		return nil
+	}
+	switch {
+	case !bearerAuth && !c.ServeCredential:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH and FEED_GO_SEARCH_SERVE_CREDENTIAL: site search reads no API key without both")
+	case !bearerAuth:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH: site search reads API keys with the key resolver that switch turns on")
+	case !c.ServeCredential:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_SEARCH_SERVE_CREDENTIAL: site search hands back every API credential unread without that switch")
+	}
 	return nil
 }
