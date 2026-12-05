@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { toApiModelFile } from '~/server/common/model-helpers';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import {
+  allBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
+import { dbMock } from '~/__tests__/mocks';
 
 /**
  * `/api/v1/models` (the LIST endpoint) is the SECOND consumer of
@@ -223,5 +227,72 @@ describe('runModelSearch (GET /api/v1/models) — a Public training dataset', ()
   it('a model file beside it keeps its metadata', async () => {
     const file = (await run(true)).find((f) => f.id === 11);
     expect(file.metadata).toEqual({ format: 'SafeTensor', size: 'pruned', fp: 'fp16' });
+  });
+});
+
+describe('runModelSearch (GET /api/v1/models) — files named under the stored face', () => {
+  // The response serves the neutral name (no trigger words); a .red download names the file by the
+  // stored version's first trigger word, as an embedding's file is named.
+  beforeEach(() => {
+    mockGetModelsWithVersions.mockResolvedValue({
+      items: [
+        {
+          ...shapedItem(),
+          name: 'Embedding on Civitai',
+          type: 'TextualInversion',
+          modelVersions: [{ ...shapedItem().modelVersions[0], name: 'V1', trainedWords: [] }],
+        },
+      ],
+      nextCursor: undefined,
+    });
+    dbMock.dbRead.model.findMany.mockImplementation((async (args: any) =>
+      args.select.modelVersions
+        ? [
+            {
+              id: 7,
+              name: 'Stored Model',
+              // Only the columns the read selects, as Prisma answers.
+              modelVersions: [
+                { id: HOST_VERSION_ID, name: 'v1', trainedWords: ['storedword'] },
+              ].map((v) =>
+                Object.fromEntries(
+                  Object.entries(v).filter(([k]) => args.select.modelVersions.select[k])
+                )
+              ),
+            },
+          ]
+        : [
+            {
+              id: 7,
+              name: 'Stored Model',
+              type: 'TextualInversion',
+              nsfw: true,
+              nsfwLevel: 28,
+              sfwName: null,
+              sfwCoverImageId: null,
+              meta: null,
+            },
+          ]) as never);
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: HOST_VERSION_ID, modelId: 7 },
+    ] as never);
+  });
+
+  it("takes the stored version's trigger word", async () => {
+    const result = await runModelSearch(
+      { limit: 10 },
+      {
+        browsingLevel: sfwBrowsingLevelsFlag,
+        nsfwImagePassthrough: true,
+        baseUrlOrigin: 'https://civitai.red',
+        redCapable: true,
+        fileShowSfwFace: false,
+      }
+    );
+    const [version] = (result.items[0] as any).modelVersions;
+    expect(version.trainedWords).toEqual([]);
+    expect(version.files.find((f: any) => f.id === 11).name).toBe(
+      'storedword_pruned_fp16.safetensors'
+    );
   });
 });
