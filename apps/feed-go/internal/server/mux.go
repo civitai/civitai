@@ -24,7 +24,9 @@ import (
 // ServeStickerPlacements (FEED_GO_SERVE_STICKER_PLACEMENTS; ServeStickerPlacementsHTTP), and
 // `tag.getVotableTags`, the same behind ServeVotableTags (FEED_GO_SERVE_VOTABLE_TAGS; ServeVotableTagsHTTP), and
 // `user.getEngagedModelsByIds`, the same behind ServeEngagedModels (FEED_GO_SERVE_ENGAGED_MODELS;
-// ServeEngagedModelsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// ServeEngagedModelsHTTP), and `modelVersion.donationGoal`, the same behind ServeDonationGoal
+// (FEED_GO_SERVE_DONATION_GOAL; ServeDonationGoalHTTP), and `placement.getSpace`, the same behind
+// ServePlacementSpace (FEED_GO_SERVE_PLACEMENT_SPACE; ServePlacementSpaceHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -86,6 +88,8 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureStickerPlacements, s.countTRPCEntry(EndpointStickerPlacements, http.HandlerFunc(s.ServeStickerPlacementsHTTP))},
 		{"/api/trpc/" + ProcedureVotableTags, s.countTRPCEntry(EndpointVotableTags, http.HandlerFunc(s.ServeVotableTagsHTTP))},
 		{"/api/trpc/" + ProcedureEngagedModels, s.countTRPCEntry(EndpointEngagedModels, http.HandlerFunc(s.ServeEngagedModelsHTTP))},
+		{"/api/trpc/" + ProcedureDonationGoal, s.countTRPCEntry(EndpointDonationGoal, http.HandlerFunc(s.ServeDonationGoalHTTP))},
+		{"/api/trpc/" + ProcedurePlacementSpace, s.countTRPCEntry(EndpointPlacementSpace, http.HandlerFunc(s.ServePlacementSpaceHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.

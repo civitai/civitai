@@ -18,8 +18,9 @@
 -- on any of them. Created the role after this file? Re-run the whole file.
 --
 -- The Legal desk's role, `internal_tools_legal`, gets SELECT on one view, `case_legal_dmca_notice_v`: a
--- DMCA notice's claimant, statements, fields and targets. Nothing else, and the read-only role gets
--- nothing on that view. No role yet means the view has no reader; create it, then re-run the file.
+-- DMCA notice's or counter-notice's submitter, statements, fields and targets. Nothing else, and the
+-- read-only role gets nothing on that view. No role yet means the view has no reader; create it, then
+-- re-run the file.
 --
 -- Read back after applying (one row). Expected: 7 | 7 | 2 | t | 84
 --   SELECT count(*) FILTER (WHERE c.relkind = 'r') AS tables,
@@ -78,8 +79,9 @@
 --            WHERE n.nspname = 'public' AND c.relname = 'case_legal_dmca_notice_v'
 --              AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned
 --   FROM pg_roles r WHERE r.rolname = 'internal_tools_legal';
--- `closed` is t when the role can't write the view and can't touch any case table or feed view: not
--- directly, through PUBLIC, or through a role it can SET ROLE to. `pii-lockdown.ts` checks the same.
+-- `closed` is t when the role can't write the view and can't touch any case table, definition table or
+-- feed view: not directly, through PUBLIC, or through a role it can SET ROLE to. `pii-lockdown.ts` checks
+-- the same.
 --
 -- Idempotent: safe to re-run.
 
@@ -322,13 +324,13 @@ CREATE OR REPLACE VIEW case_target_feed_v AS
   SELECT id, case_id, entity_type, entity_id, state, acted_at
   FROM case_target;
 
--- What the Legal desk reads to check a DMCA notice: the claimant's identity and contact, the signed
--- statements, the notice's other fields (the works identified, the free text) and each target's url and
--- item. Notices only: a counter-notice's submitter is the uploader. No test cases, uploader, content hash,
--- parties or messages, and of a statement only its id, label and value. Of `details`, only the keys that
--- are fields of the form the case was filed on: an imported case has no form, and an import's details can
--- carry anything, so it shows none. security_barrier, so a function in a query on it runs after the
--- filter and never sees another case. Not auto-updatable (a join).
+-- What the Legal desk reads to check a DMCA notice or counter-notice: the submitter's identity and contact
+-- (the claimant on a notice, the uploader on a counter-notice), the signed statements, the other fields
+-- (the works identified, the free text) and each target's url and item. No test cases, target uploader,
+-- content hash, parties or messages, and of a statement only its id, label and value. Of `details`, only
+-- the keys that are fields of the form the case was filed on: an imported case has no form, and an
+-- import's details can carry anything, so it shows none. security_barrier, so a function in a query on it
+-- runs after the filter and never sees another case. Not auto-updatable (a join).
 CREATE OR REPLACE VIEW case_legal_dmca_notice_v WITH (security_barrier) AS
   SELECT r.id AS case_id, r.public_ref, r.process_key, r.state, r.received_at, r.due_at, r.submitter,
          (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', s -> 'id', 'label', s -> 'label',
@@ -343,7 +345,7 @@ CREATE OR REPLACE VIEW case_legal_dmca_notice_v WITH (security_barrier) AS
          t.id AS target_id, t.url AS target_url, t.entity_type, t.entity_id
   FROM case_record r
   LEFT JOIN case_target t ON t.case_id = r.id
-  WHERE r.process_key = 'dmca-notice' AND NOT r.is_test;
+  WHERE r.process_key IN ('dmca-notice', 'dmca-counter-notice') AND NOT r.is_test;
 
 REVOKE ALL ON process_definition, process_definition_version, case_record, case_target, case_event,
   case_notice, case_party, case_feed_v, case_target_feed_v, case_legal_dmca_notice_v FROM PUBLIC;

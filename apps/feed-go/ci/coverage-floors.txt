@@ -12,6 +12,8 @@ cmd/feed-eval 97
 cmd/feed-go 23
 # activesales: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/activesales 85
+# donationgoal: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/donationgoal 85
 internal/apipolicy 88
 internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
@@ -46,6 +48,8 @@ internal/jspack 88
 internal/modelfeed 92
 # nodeanswer: set below its expected 100% until a CI run measures it (tests are not run locally).
 internal/nodeanswer 90
+internal/placement 78
+internal/placementspace 97
 internal/profanity 92
 # remixgallery: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/remixgallery 85
