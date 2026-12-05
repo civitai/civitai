@@ -810,6 +810,17 @@ var viewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {modelfeed.ReasonPendingHeld},
 }
 
+// flagStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
+// that generationDataRequiresLogin's state decides with the viewer and the window (gendata.go), not
+// the request alone: the flag not read yet or stale (`generation-data-flag`), a viewer Node evaluates as
+// its user (`generation-data-viewer`), and on the images route the `images-meta` window's hand-backs.
+// Seeded so the hand-back volume, a pod's first included, reads as an increase from 0.
+var flagStateFallbackReasons = map[string][]string{
+	EndpointInfinite: {"generation-data-flag", "generation-data-viewer"},
+	EndpointV1Images: {"generation-data-flag", "generation-data-viewer", "v1-images-meta-rate-ip",
+		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured"},
+}
+
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
 // method, region, user agent, headers, credential form, path, query or input, never a store's state
 // or this process's config) that the route's serve path can reach: the series seedOutcomes creates at
@@ -1035,6 +1046,11 @@ func (m *Metrics) seedOutcomes() {
 		}
 	}
 	for e, reasons := range viewerStateFallbackReasons {
+		for _, r := range reasons {
+			m.Fallbacks.WithLabelValues(e, "serve", r)
+		}
+	}
+	for e, reasons := range flagStateFallbackReasons {
 		for _, r := range reasons {
 			m.Fallbacks.WithLabelValues(e, "serve", r)
 		}

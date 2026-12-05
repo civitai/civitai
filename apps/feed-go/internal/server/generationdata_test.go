@@ -44,10 +44,10 @@ func TestGenerationDataOffAndUnconfigured(t *testing.T) {
 		reason string
 	}{
 		{"switch off", func(s *Server) { s.ServeGenerationData = false }, "generation-data-off"},
-		{"no deps", func(s *Server) { s.GenerationData = nil }, "generation-data-unconfigured"},
-		{"no cache", func(s *Server) { s.GenerationData.Cache = nil }, "generation-data-unconfigured"},
-		{"no replica", func(s *Server) { s.GenerationData.Replica = nil }, "generation-data-unconfigured"},
-		{"no prefs", func(s *Server) { s.GenerationData.Prefs = nil }, "generation-data-unconfigured"},
+		{"no deps", func(s *Server) { s.GenerationDataRoute = nil }, "generation-data-unconfigured"},
+		{"no cache", func(s *Server) { s.GenerationDataRoute.Cache = nil }, "generation-data-unconfigured"},
+		{"no replica", func(s *Server) { s.GenerationDataRoute.Replica = nil }, "generation-data-unconfigured"},
+		{"no prefs", func(s *Server) { s.GenerationDataRoute.Prefs = nil }, "generation-data-unconfigured"},
 		{"no resolver", func(s *Server) { s.Resolver = nil }, "generation-data-unconfigured"},
 	} {
 		reg := prometheus.NewRegistry()

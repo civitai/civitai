@@ -20,6 +20,7 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'placement.getStickerPlacementsAndCounts',
   'tag.getVotableTags',
   'user.getEngagedModelsByIds',
+  'placement.getSpace',
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);

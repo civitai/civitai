@@ -217,7 +217,7 @@ func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationD
 		Hosts:               generationDataHosts,
 		ServeGenerationData: true,
 		WriteDevalue:        true,
-		GenerationData: &generationdata.Deps{
+		GenerationDataRoute: &generationdata.Deps{
 			Cache:   &hydrate.PackedReader{Redis: rdb},
 			Replica: &testkit.DB{Routes: []testkit.Route{db.route()}},
 			Prefs:   &modelfeed.PackedHiddenPrefs{Redis: rdb},

@@ -78,7 +78,7 @@ func (s *Server) ServeGenerationDataHTTP(w http.ResponseWriter, r *http.Request)
 // procedure's chain changes it for a session (keepCrawlerAnswerOutOfEdgeCache touches only signed-out
 // crawlers), so a session's answer carries the private Cache-Control, as Node's does.
 func (s *Server) computeGenerationData(ctx context.Context, r *http.Request) (*computed, error) {
-	d := s.GenerationData
+	d := s.GenerationDataRoute
 	if d == nil || d.Cache == nil || d.Replica == nil || d.Prefs == nil || s.Resolver == nil {
 		return nil, fallback.New("generation-data-unconfigured")
 	}
