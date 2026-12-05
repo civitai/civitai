@@ -132,6 +132,29 @@ describe('generateJSON does its fixed work once', () => {
   });
 });
 
+describe('generateJSON hands out nothing the kept schema owns', () => {
+  // A paragraph the parser adds around bare list-item text is built without explicit attrs, so a
+  // fresh parse holds the paragraph type's default attrs object. With the schema kept, changing that
+  // object in place in one result changed every later parse in the process, a different body included.
+  it("a caller changing an implicit node's attrs does not change a later parse of another body", () => {
+    const first = generateJSON('<ul><li>alpha</li></ul>', tiptapExtensions);
+    const paragraph = first.content[0].content[0].content[0];
+    expect(paragraph.type).toBe('paragraph');
+    expect(paragraph.attrs.textAlign).not.toBe('POISONED');
+    paragraph.attrs.textAlign = 'POISONED';
+
+    for (const html of [
+      '<ul><li>beta</li></ul>',
+      'plain top-level text',
+      '<ul><li>alpha</li></ul>',
+    ]) {
+      const later = generateJSON(html, tiptapExtensions);
+      expect(later).toStrictEqual(tiptapGenerateJSON(html, tiptapExtensions));
+      expect(JSON.stringify(later)).not.toContain('POISONED');
+    }
+  });
+});
+
 describe('parsing makes no network connections', () => {
   let server: http.Server;
   let connections: number;

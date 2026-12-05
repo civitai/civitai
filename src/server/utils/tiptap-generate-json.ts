@@ -39,7 +39,8 @@ type TiptapDoc = Record<string, any>;
  * it), and the docs already parsed with it. Building the schema and its parser takes longer than
  * parsing a short body. A doc is a pure function of the HTML and the extensions, so a kept one is
  * never stale and never differs between viewers. The docs are bounded by count and by the total
- * length of their HTML.
+ * length of their JSON, which tracks what a kept doc holds in memory far better than the length of its
+ * HTML (markup-heavy HTML such as empty paragraphs or table cells parses to many times its own length).
  */
 type Parsed = { schema: Schema; docs: LRUCache<string, TiptapDoc> };
 const parsedByExtensions = new WeakMap<Extensions, Parsed>();
@@ -52,7 +53,7 @@ function parsedFor(extensions: Extensions): Parsed {
       docs: new LRUCache<string, TiptapDoc>({
         max: 200,
         maxSize: 2_000_000,
-        sizeCalculation: (_doc, html) => Math.max(1, html.length),
+        sizeCalculation: (doc) => Math.max(1, JSON.stringify(doc).length),
       }),
     };
     parsedByExtensions.set(extensions, parsed);
@@ -66,18 +67,23 @@ export function generateJSON(
   options?: ParseOptions
 ): TiptapDoc {
   const { schema, docs } = parsedFor(extensions);
-  // A copy each time, kept and returned: callers change the doc they get.
+  // Every caller gets its own copy, on a hit and on a miss alike: callers change the doc they get, and
+  // a freshly parsed doc shares objects with the kept schema (a node built without explicit attrs
+  // holds its type's default attrs object), so changing one in place would change every later parse.
   const kept = options ? undefined : docs.get(html);
   if (kept) return copyDoc(kept);
   const doc = parseDoc(html, schema, options);
-  if (!options) {
-    try {
-      docs.set(html, copyDoc(doc));
-    } catch {
-      // Not plain data (an attribute holding a class instance): parsed again next time.
-    }
+  let copy: TiptapDoc;
+  try {
+    copy = copyDoc(doc);
+  } catch {
+    // Not plain data (an attribute holding a class instance): nothing is kept, and the doc is parsed
+    // with a schema of its own, as every call did before the schema was kept.
+    return parseDoc(html, getSchema(extensions), options);
   }
-  return doc;
+  // The parsed doc itself is kept: only copies of it ever leave this module.
+  if (!options) docs.set(html, doc);
+  return copy;
 }
 
 /**
@@ -85,6 +91,8 @@ export function generateJSON(
  * none, and a serializer that encodes prototypes (devalue does) writes the two differently, so
  * `structuredClone`, which gives every copy `Object.prototype`, would change what a kept doc
  * serializes to. Throws on any object other than an array or a plain or null-prototype object.
+ * Objects a parse shares (one mark across several text nodes) become separate copies: the data is
+ * the same, but a serializer that dedupes references (devalue) writes them out more than once.
  */
 function copyDoc<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value;
