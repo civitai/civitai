@@ -443,8 +443,9 @@ describe('setProfileBackground', () => {
 });
 
 describe('getProfileAbout', () => {
+  const pinned = [{ entityType: 'Model', entityId: 7 }];
   const aboutRow = (bannedAt: Date | null) => {
-    const row = { about: 'my bio link', pinnedItems: [], user: { bannedAt } };
+    const row = { about: 'my bio link', pinnedItems: pinned, user: { bannedAt } };
     dbMock.dbRead.userProfile.findUnique.mockResolvedValue(row as never);
     dbMock.dbWrite.userProfile.findUnique.mockResolvedValue(row as never);
   };
@@ -454,6 +455,15 @@ describe('getProfileAbout', () => {
     aboutRow(new Date());
     expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).about).toBeNull();
     expect((await getProfileAbout({ userId: OWNER })).about).toBeNull();
+  });
+
+  // Deliberate (#11725 policy): a ban hides a profile's text, not its media. Pinned items stay.
+  it("keeps a banned user's pinned items visible to visitors and signed-out viewers", async () => {
+    aboutRow(new Date());
+    expect((await getProfileAbout({ userId: OWNER, viewerId: VISITOR })).pinnedItems).toEqual(
+      pinned
+    );
+    expect((await getProfileAbout({ userId: OWNER })).pinnedItems).toEqual(pinned);
   });
 
   it('still shows it to the banned owner and to moderators', async () => {
