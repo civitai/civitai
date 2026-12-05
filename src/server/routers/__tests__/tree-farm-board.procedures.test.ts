@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -186,5 +187,21 @@ describe('a moderator on a scoped token', () => {
       boards({ ...oauth, tokenScope: TokenScope.Full }).claimStarter({ cosmeticId: 1 })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('the top-10 boards and the roster', () => {
+  // By product ruling, the top-10 boards and the roster show rows only to a viewer who opted in, so
+  // one URL answers differently per viewer. Do not add edgeCacheIt back to either.
+  it('are not edge-cached, since their rows depend on the viewer', () => {
+    const src = readFileSync(new URL('../tree-farm-board.procedures.ts', import.meta.url), 'utf8');
+    const block = (name: string, next: string) => {
+      const [from, to] = [src.indexOf(`  ${name}:`), src.indexOf(`  ${next}:`)];
+      expect({ name, found: from >= 0 && to > from }).toEqual({ name, found: true });
+      return src.slice(from, to);
+    };
+    expect(block('getGoal', 'getMyMilestones')).toContain('edgeCacheIt');
+    expect(block('getLeaderboard', 'getRoster')).not.toContain('edgeCacheIt');
+    expect(block('getRoster', 'getMyRosterOptIn')).not.toContain('edgeCacheIt');
   });
 });

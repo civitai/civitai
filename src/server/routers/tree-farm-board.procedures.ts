@@ -60,10 +60,10 @@ export const treeFarmBoardProcedures = {
   getLeaderboard: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(leaderboardInput)
-    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    // Not edge-cached: the rows depend on whether the viewer opted in.
     .query(async ({ ctx, input }) => {
       await assertReadable(ctx);
-      return getTreeFarmLeaderboard({ ...input, onDegraded: () => skipEdgeCache(ctx) });
+      return getTreeFarmLeaderboard({ ...input, viewerId: ctx.user?.id });
     }),
   getRoster: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
@@ -74,10 +74,10 @@ export const treeFarmBoardProcedures = {
         limit: z.number().int().min(1).max(48).default(24),
       })
     )
-    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    // Not edge-cached: the rows depend on whether the viewer opted in.
     .query(async ({ ctx, input }) => {
       await assertReadable(ctx);
-      return getTreeFarmRoster({ ...input, onDegraded: () => skipEdgeCache(ctx) });
+      return getTreeFarmRoster({ ...input, viewerId: ctx.user?.id });
     }),
   getMyRosterOptIn: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
