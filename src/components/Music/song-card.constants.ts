@@ -1,3 +1,5 @@
+export const UNTITLED_SONG = 'Untitled song';
+
 // Pencil `AECSM`.
 export const SONG_COVER_RATIO = 200 / 213;
 /**

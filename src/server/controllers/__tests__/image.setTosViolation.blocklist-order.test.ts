@@ -23,7 +23,6 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
     pHashes: new Map(ids.map((id) => [id, BigInt(123)])),
   })),
   updateImageReportStatusByReason: vi.fn(async () => []),
-  invalidateManyImageExistence: vi.fn(async () => undefined),
   getReportViolationDetailsForImages: vi.fn(async () => ({})),
   getTagNamesForImages: vi.fn(async () => ({})),
   getResourceIdsForImages: vi.fn(async () => ({})),

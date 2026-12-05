@@ -267,6 +267,16 @@ export const siteUsageLimitDefs = [
     ...listed('image:searchSongs'),
   },
   {
+    // The search bar's keystroke search: the /api/search per-user ceiling (site-search-rate-limit.ts).
+    id: 'music.search-as-you-type',
+    area: 'music',
+    kind: 'abuse',
+    label: 'Song searches as you type per minute',
+    window: rolling(60),
+    base: 300,
+    ...listed('image:searchSongsAsYouType'),
+  },
+  {
     // A signed-in caller is held to `search.semantic` alone.
     id: 'search.semantic-signed-out',
     area: 'search',
