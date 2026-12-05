@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -60,9 +62,11 @@ const (
 )
 
 // GenerationDataGate reads GenerationDataLoginFlag in the background, once per color, as the entity
-// `anonymous`: requests only read the last value, never wait on Flipt. The flag's rules target the
-// `domain` property, which this keys on; a signed-in viewer is never gated by it here (they may read
-// generation data), so the anonymous evaluation is the only one this service needs.
+// `anonymous`: requests only read the last value, never wait on Flipt. That is the evaluation Node
+// makes for a signed-out caller only. Node evaluates the flag for a signed-in caller (and for a banned
+// session on the tRPC routes) as that user, which this does not reproduce: while the anonymous answer
+// is on or unknown, such a request the flag could change is handed back (`generation-data-viewer`) and
+// Node decides it.
 type GenerationDataGate struct {
 	byColor map[string]*flipt.Switch
 }
@@ -110,12 +114,17 @@ func (s *Server) generationDataStateFor(host string) generationDataState {
 	return s.GenerationData.state(GenerationDataColor(host, s.Hosts, s.HostPrimaries))
 }
 
-// infiniteMetaSelect decides an image.getInfinite `metaSelect` for a viewer who is signed in or not
-// (Node's imageFeedInputForViewer): kept unless the flag is on and the viewer signed out; with the
-// flag unknown, a signed-out request is handed back (`generation-data-flag`).
-func infiniteMetaSelect(state generationDataState, signedIn bool) (keep bool, err error) {
+// infiniteMetaSelect decides an image.getInfinite `metaSelect` (Node's imageFeedInputForViewer). A
+// signed-in viewer keeps it whatever the flag says. A banned session is signed out there (ctx.user is
+// unset) but its flags are evaluated as its user, not as `anonymous`: while the anonymous answer is on
+// or unknown it is handed back (`generation-data-viewer`). A signed-out viewer: dropped while the flag
+// is on, kept while it is off, handed back while it is unknown (`generation-data-flag`).
+func infiniteMetaSelect(state generationDataState, signedIn, banned bool) (keep bool, err error) {
 	if signedIn {
 		return true, nil
+	}
+	if banned && state != generationDataOff {
+		return false, fallback.New("generation-data-viewer")
 	}
 	switch state {
 	case generationDataOn:
@@ -153,6 +162,56 @@ func v1MetaRateKey(prefix string, h http.Header, user *auth.SessionUser) (string
 	return prefix + "ip:" + ip, v1MetaRateIPMax, nil
 }
 
+// V1MetaCounter is the part of the cache client the `images-meta` windows use: RateCounter plus the
+// read of a window's count before compute (precheckV1Meta) and the removal of a refund that outlived
+// its window (chargeV1Meta).
+type V1MetaCounter interface {
+	RateCounter
+	Get(ctx context.Context, key string) *redis.StringCmd
+	Del(ctx context.Context, keys ...string) *redis.IntCmd
+}
+
+// v1MetaDecision decides a served `withMeta=true` request while the flag can change it, before any
+// compute. Off: nothing to do. A signed-in or keyed caller while the anonymous answer is on or unknown
+// is handed back (`generation-data-viewer`): Node evaluates the flag as that user and counts that
+// user's window. A signed-out caller while unknown is handed back (`generation-data-flag`); while on,
+// precheckV1Meta reads its window first, and the answer is marked for the count (true).
+func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth.SessionUser) (bool, error) {
+	state := s.generationDataStateFor(r.Host)
+	if state == generationDataOff {
+		return false, nil
+	}
+	if user != nil && !user.Banned {
+		return false, fallback.New("generation-data-viewer")
+	}
+	if state == generationDataUnknown {
+		return false, fallback.New("generation-data-flag")
+	}
+	if err := s.precheckV1Meta(ctx, r); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// precheckV1Meta is the signed-out window's read before compute: no usable address, no store, or a
+// window already at its ceiling is handed back at once (as chargeV1Meta would hand it back after the
+// compute), so such a request costs no page read here. It counts nothing. A read error goes on to the
+// compute, as Node fails open.
+func (s *Server) precheckV1Meta(ctx context.Context, r *http.Request) error {
+	if s.V1MetaRate == nil {
+		return fallback.New("v1-images-meta-rate-unconfigured")
+	}
+	key, max, err := v1MetaRateKey(s.V1MetaRateKeyPrefix, r.Header, nil)
+	if err != nil {
+		return err
+	}
+	n, err := s.V1MetaRate.Get(ctx, key).Int64()
+	if err == nil && n >= max {
+		return fallback.New("v1-images-meta-rate-limited")
+	}
+	return nil
+}
+
 // v1MetaCharge is the viewer a `withMeta=true` answer is counted for (computed.v1Meta).
 type v1MetaCharge struct{ user *auth.SessionUser }
 
@@ -184,6 +243,9 @@ func (s *Server) chargeV1Meta(ctx context.Context, r *http.Request, user *auth.S
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	s.V1MetaRate.Decr(rctx, key)
+	if n, err := s.V1MetaRate.Decr(rctx, key).Result(); err == nil && n <= 0 {
+		// The window expired between the count and the refund: the DECR made a key with no expiry.
+		s.V1MetaRate.Del(rctx, key)
+	}
 	return fallback.New("v1-images-meta-rate-limited")
 }

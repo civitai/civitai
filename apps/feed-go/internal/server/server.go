@@ -224,7 +224,7 @@ type Server struct {
 	// V1MetaRate is the cache cluster the `images-meta` rate-limit windows live on (chargeV1Meta);
 	// V1MetaRateKeyPrefix is prefixCacheKey's namespace (CACHE_KEY_NAMESPACE + ":", empty in
 	// production). nil while the flag is on: every `withMeta=true` request is handed back.
-	V1MetaRate          RateCounter
+	V1MetaRate          V1MetaCounter
 	V1MetaRateKeyPrefix string
 	RegionRules         []browsing.RegionRule
 	// RegionBlockRules is REGION_BLOCK_CONFIG (config.RegionBlockRules): a public request from a region
@@ -1099,9 +1099,9 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	authorized := user != nil && !user.Banned
 	if in.MetaSelect {
-		// generationDataRequiresLogin (imageFeedInputForViewer): a signed-out viewer, a banned session
-		// included (Node's ctx.user is unset for one), reads the page without `metaSelect`.
-		keep, err := infiniteMetaSelect(s.generationDataStateFor(r.Host), authorized)
+		// generationDataRequiresLogin (imageFeedInputForViewer): a signed-out viewer reads the page
+		// without `metaSelect` while the flag is on; a banned session is decided by Node.
+		keep, err := infiniteMetaSelect(s.generationDataStateFor(r.Host), authorized, user != nil && user.Banned)
 		if err != nil {
 			return feed.InfiniteRequest{}, nil, false, err
 		}
@@ -1329,16 +1329,14 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
 	}
-	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on a served request is
-	// counted against the `images-meta` limit (chargeV1Meta, once the answer is computed); while the
-	// flag is unknown it is handed back, and Node reads the flag itself.
+	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on a served signed-out
+	// request is counted against the `images-meta` limit (its window read here, before the page;
+	// counted by chargeV1Meta once the answer is written); anything the anonymous answer cannot decide
+	// is handed back (v1MetaDecision).
 	metaCharged := false
 	if serving && in.WithMeta {
-		switch s.generationDataStateFor(r.Host) {
-		case generationDataUnknown:
-			return nil, fallback.New("generation-data-flag")
-		case generationDataOn:
-			metaCharged = true
+		if metaCharged, err = s.v1MetaDecision(ctx, r, user); err != nil {
+			return nil, err
 		}
 	}
 	var viewer *feed.Viewer
