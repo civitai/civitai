@@ -77,8 +77,8 @@ const lock = async (modelId: number, versionId = modelId) => {
   );
 };
 
-const withheld = async (workflowIds: string[], userId = OWNER, lockedOnly = false) => {
-  const sql = studioWithheldWorkflowIdsSql(userId, workflowIds, { lockedOnly });
+const withheld = async (workflowIds: string[], userId = OWNER) => {
+  const sql = studioWithheldWorkflowIdsSql(userId, workflowIds);
   const rows = (await db.query<{ workflowId: string }>(sql.text, sql.values)).rows;
   return rows.map((r) => r.workflowId).sort();
 };
@@ -142,14 +142,6 @@ describe('studioWithheldWorkflowIds', () => {
       expect(await withheld(['wf-t', 'wf-live'])).toEqual(['wf-t']);
     }
   );
-
-  it('answers only the lock for a moderator, whose takedown and deletion exemptions stand', async () => {
-    await studioModel('wf-down', { id: 1, mode: 'TakenDown' });
-    await trainerModel('wf-del', { id: 2, status: 'Deleted', deletedBy: MOD }, 'file');
-    await trainerModel('wf-locked', { id: 3 }, 'version');
-    await lock(3);
-    expect(await withheld(['wf-down', 'wf-del', 'wf-locked'], OWNER, true)).toEqual(['wf-locked']);
-  });
 
   it('answers each run of a batch on its own', async () => {
     await studioModel('wf-1', { id: 1, mode: 'TakenDown' });

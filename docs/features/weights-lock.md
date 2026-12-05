@@ -41,3 +41,7 @@ can download them, the owner and moderators included.
 - Flag: `ModelVersionFlag.WeightsLocked` (`src/shared/constants/model-version-flags.constants.ts`),
   checked with `isVersionWeightsLocked` (`src/server/utils/model-version-gates.ts`).
 - Storage keys of locked files: `src/server/services/weights-lock.service.ts`.
+- Locked versions are found through the partial index `ModelVersion_weightsLocked_idx` and the
+  expression statistics `ModelVersion_weightsLocked_stat` (migrations `20280107120000` and
+  `20280107120100`). Without the statistics the planner overestimates locked rows and can still scan
+  Model and ModelFile.

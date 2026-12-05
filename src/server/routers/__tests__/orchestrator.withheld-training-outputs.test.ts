@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   queryWorkflows: vi.fn(),
   updateWorkflow: vi.fn(),
   withheld: vi.fn(async (_userId: number, _ids: string[]) => [] as string[]),
+  locked: vi.fn(async (_ids: string[]) => [] as string[]),
 }));
 vi.mock('~/server/services/orchestrator/workflows', async (importOriginal) => ({
   ...(await importOriginal<typeof Workflows>()),
@@ -17,6 +18,7 @@ vi.mock('~/server/services/orchestrator/workflows', async (importOriginal) => ({
 }));
 vi.mock('~/server/services/orchestrator/training/studio-withheld', () => ({
   studioWithheldWorkflowIds: h.withheld,
+  studioLockedWorkflowIds: h.locked,
 }));
 vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
   getOrchestratorToken: vi.fn(async () => 'token'),
@@ -67,6 +69,7 @@ const generation = {
 
 beforeEach(() => {
   h.withheld.mockReset().mockResolvedValue(['wf-1']);
+  h.locked.mockReset().mockResolvedValue(['wf-1']);
   h.getWorkflow.mockReset().mockResolvedValue(run('wf-1'));
   h.queryWorkflows.mockReset().mockResolvedValue({ items: [run('wf-1'), run('wf-2'), generation] });
 });
@@ -91,6 +94,7 @@ describe('orchestrator.getWorkflow on a withheld training run', () => {
 
   it('returns a taken-down or deleted run whole to a moderator, asking only about the lock', async () => {
     h.withheld.mockResolvedValue([]);
+    h.locked.mockResolvedValue([]);
     expect(JSON.stringify(await caller(true).getWorkflow({ workflowId: 'wf-1' }))).toContain(MARK);
     expect(h.withheld).toHaveBeenCalledWith(7, ['wf-1'], { lockedOnly: true });
   });

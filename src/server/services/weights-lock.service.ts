@@ -40,6 +40,11 @@ async function throughLockedCache<T>(name: string, read: () => Promise<T>): Prom
 
 const getLockedStorageKeys = () => throughLockedCache('', readLockedStorageKeys);
 
+// A literal, not a bind parameter, so the planner can match the partial index
+// "ModelVersion_weightsLocked_idx", whose predicate is this expression exactly.
+const lockedVersion = (alias: 'lv' | 'mv') =>
+  Prisma.raw(`(${alias}.flags & ${ModelVersionFlag.WeightsLocked}) <> 0`);
+
 async function readLockedTrainingWorkflowIds(): Promise<string[]> {
   const db = await getDbWithoutLag('weightsLockedKeys', 'all');
   // Every link a training run has to a locked version, whoever owns the model now. A Model.meta link
@@ -48,18 +53,18 @@ async function readLockedTrainingWorkflowIds(): Promise<string[]> {
         SELECT DISTINCT w."workflowId" FROM (
           SELECT m.meta->>'trainingStudioWorkflowId' AS "workflowId"
           FROM "ModelVersion" lv JOIN "Model" m ON m.id = lv."modelId"
-          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+          WHERE ${lockedVersion('lv')}
           UNION ALL
           SELECT lv.meta->>'trainingWorkflowId' FROM "ModelVersion" lv
-          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+          WHERE ${lockedVersion('lv')}
           UNION ALL
           SELECT lv.meta->>'trainingStudioWorkflowId' FROM "ModelVersion" lv
-          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+          WHERE ${lockedVersion('lv')}
           UNION ALL
           SELECT mf.metadata->'trainingResults'->>'workflowId'
           FROM "ModelVersion" lv
           JOIN "ModelFile" mf ON mf."modelVersionId" = lv.id AND mf.type = 'Training Data'
-          WHERE (lv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+          WHERE ${lockedVersion('lv')}
         ) w
         WHERE w."workflowId" IS NOT NULL
       `);
@@ -83,7 +88,7 @@ async function readLockedStorageKeys(): Promise<string[]> {
         SELECT mf.url
         FROM "ModelFile" mf
         JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-        WHERE (mv.flags & ${ModelVersionFlag.WeightsLocked}::int) <> 0
+        WHERE ${lockedVersion('mv')}
       `);
   return rows.map(({ url }) => parseKey(url).key);
 }

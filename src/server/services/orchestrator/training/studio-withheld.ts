@@ -4,11 +4,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { lockedTrainingWorkflowIds } from '~/server/services/weights-lock.service';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
-export const studioWithheldWorkflowIdsSql = (
-  userId: number,
-  workflowIds: string[],
-  { lockedOnly = false }: { lockedOnly?: boolean } = {}
-) => Prisma.sql`
+export const studioWithheldWorkflowIdsSql = (userId: number, workflowIds: string[]) => Prisma.sql`
   WITH linked AS (
     SELECT m.meta->>'trainingStudioWorkflowId' AS "workflowId", m.status, m.mode, m."deletedBy",
       EXISTS (
@@ -41,13 +37,8 @@ export const studioWithheldWorkflowIdsSql = (
   )
   SELECT DISTINCT "workflowId" FROM linked
   WHERE locked
-    OR (
-      NOT ${lockedOnly}::boolean
-      AND (
-        mode::text = 'TakenDown'
-        OR (status::text = 'Deleted' AND ("deletedBy" IS NULL OR "deletedBy" <> ${userId}))
-      )
-    )
+    OR mode::text = 'TakenDown'
+    OR (status::text = 'Deleted' AND ("deletedBy" IS NULL OR "deletedBy" <> ${userId}))
 `;
 
 /**
@@ -63,9 +54,18 @@ export async function studioWithheldWorkflowIds(
   opts: { lockedOnly?: boolean } = {}
 ): Promise<string[]> {
   if (workflowIds.length === 0) return [];
-  let locked: string[];
+  const locked = await studioLockedWorkflowIds(workflowIds);
+  if (opts.lockedOnly) return locked;
+  const rows = await dbWrite.$queryRaw<{ workflowId: string }[]>(
+    studioWithheldWorkflowIdsSql(userId, workflowIds)
+  );
+  return [...new Set([...locked, ...rows.map((r) => r.workflowId)])];
+}
+
+/** Which of `workflowIds` trained a weights-locked version, whoever owns it now; all of them if that can't be read. */
+export async function studioLockedWorkflowIds(workflowIds: string[]): Promise<string[]> {
   try {
-    locked = await lockedTrainingWorkflowIds(workflowIds);
+    return await lockedTrainingWorkflowIds(workflowIds);
   } catch (e) {
     logToAxiom({
       name: 'weights-locked-workflows-unavailable',
@@ -74,9 +74,4 @@ export async function studioWithheldWorkflowIds(
     });
     return workflowIds;
   }
-  if (opts.lockedOnly) return locked;
-  const rows = await dbWrite.$queryRaw<{ workflowId: string }[]>(
-    studioWithheldWorkflowIdsSql(userId, workflowIds)
-  );
-  return [...new Set([...locked, ...rows.map((r) => r.workflowId)])];
 }

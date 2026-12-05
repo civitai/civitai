@@ -1,6 +1,9 @@
 import type { Workflow } from '@civitai/orchestration-client';
 import { isTrainingStepTypeIgnoringCase } from '~/server/services/blocks/steps/orchestrator-denylist';
-import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
+import {
+  studioLockedWorkflowIds,
+  studioWithheldWorkflowIds,
+} from '~/server/services/orchestrator/training/studio-withheld';
 import {
   trainsWeights,
   withoutTrainingWeightHandles,
@@ -50,18 +53,14 @@ export async function withoutTrainingWeightHandlesFor<W extends Workflow>(
   user: { id?: number; isModerator?: boolean } | undefined,
   workflows: W[]
 ): Promise<W[]> {
-  const moderatorId = user?.isModerator ? user.id : undefined;
-  const ids = moderatorId
+  const isModerator = !!(user?.isModerator && user.id);
+  const ids = isModerator
     ? workflows.flatMap((w) => (w?.id && trainsWeights(w) ? [w.id] : []))
     : [];
-  const locked = new Set(
-    moderatorId && ids.length > 0
-      ? await studioWithheldWorkflowIds(moderatorId, ids, { lockedOnly: true })
-      : []
-  );
+  const locked = new Set(ids.length > 0 ? await studioLockedWorkflowIds(ids) : []);
   return workflows.map((w) =>
     withoutTrainingWeightHandles(w, {
-      isModerator: !!moderatorId && !(w?.id && locked.has(w.id)),
+      isModerator: isModerator && !(w?.id && locked.has(w.id)),
     })
   );
 }

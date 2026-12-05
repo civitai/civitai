@@ -66,6 +66,12 @@ describe('studioWithheldWorkflowIds — a transferred model', () => {
     expect(await studioWithheldWorkflowIds(TRAINER, ['wf-1'])).toEqual(['wf-1']);
   });
 
+  it("answers only the lock for a moderator: a taken-down model's run reaches them", async () => {
+    await db.query(`UPDATE "Model" SET mode = 'TakenDown' WHERE id = 1`);
+    expect(await studioWithheldWorkflowIds(MOD, ['wf-1'], { lockedOnly: true })).toEqual([]);
+    expect(await studioWithheldWorkflowIds(NEW_OWNER, ['wf-1'])).toEqual(['wf-1']);
+  });
+
   it('control: withholds nothing while the version is unlocked', async () => {
     expect(await studioWithheldWorkflowIds(MOD, ['wf-1'], { lockedOnly: true })).toEqual([]);
     expect(await studioWithheldWorkflowIds(TRAINER, ['wf-1'])).toEqual([]);
