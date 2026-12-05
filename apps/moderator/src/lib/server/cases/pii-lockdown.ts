@@ -8,6 +8,8 @@ const DEFINITION_TABLES = ['process_definition', 'process_definition_version'] a
 const FEED_VIEWS = ['case_feed_v', 'case_target_feed_v'] as const;
 /** Closed to the role like the case tables, but one not created yet is not a failure. */
 const LEGAL_VIEWS = ['case_legal_dmca_notice_v'] as const;
+/** The Legal desk's role: SELECT on the Legal view and nothing else. */
+export const CASES_LEGAL_ROLE = 'internal_tools_legal';
 
 export type PiiLockdown = 'ok' | 'open' | 'no-role';
 
@@ -21,6 +23,9 @@ export type PiiLockdown = 'ok' | 'open' | 'no-role';
  * through a role it can SET ROLE to; or it can't read the definitions it is meant to. A view that doesn't exist yet passes, so
  * a deploy that lands before the schema re-run doesn't block case data. `no-role`: the role doesn't
  * exist, so there is nothing to be open to.
+ *
+ * Also `open` when the Legal role (if it exists) can read anything but its view, or write anything,
+ * directly or through a role it can SET ROLE to: the `closed` column of the Legal read-back.
  */
 export async function readPiiLockdown(db: Kysely<unknown>): Promise<PiiLockdown> {
   const { rows } = await sql<{ ok: boolean | null }>`
@@ -48,5 +53,26 @@ export async function readPiiLockdown(db: Kysely<unknown>): Promise<PiiLockdown>
     WHERE r.rolname = ${CASES_RO_ROLE}
   `.execute(db);
   const ok = rows[0]?.ok;
-  return ok === null || ok === undefined ? 'no-role' : ok ? 'ok' : 'open';
+  if (ok === null || ok === undefined) return 'no-role';
+  return ok && (await legalRoleConfined(db)) ? 'ok' : 'open';
+}
+
+async function legalRoleConfined(db: Kysely<unknown>): Promise<boolean> {
+  const { rows } = await sql<{ open: boolean }>`
+    SELECT EXISTS (
+      SELECT 1 FROM pg_roles r, pg_roles g, unnest(${[
+        ...DEFINITION_TABLES,
+        ...CASE_CLOSED_TABLES,
+        ...FEED_VIEWS,
+        ...LEGAL_VIEWS,
+      ]}::text[]) t
+      WHERE r.rolname = ${CASES_LEGAL_ROLE} AND pg_has_role(r.oid, g.oid, 'MEMBER')
+        AND to_regclass(t) IS NOT NULL
+        AND (has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES')
+          OR has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER')
+          OR (t <> ALL(${[...LEGAL_VIEWS]}::text[])
+            AND has_any_column_privilege(g.oid, to_regclass(t), 'SELECT')))
+    ) AS open
+  `.execute(db);
+  return !rows[0].open;
 }

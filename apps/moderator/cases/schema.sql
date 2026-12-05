@@ -67,17 +67,19 @@
 --
 -- Read back the Legal view (one row; none before the role exists). Expected: t | t | 1
 --   SELECT COALESCE(has_table_privilege(r.oid, to_regclass('case_legal_dmca_notice_v'), 'SELECT'), false) AS reads,
---          COALESCE(NOT has_any_column_privilege(r.oid, to_regclass('case_legal_dmca_notice_v'), 'INSERT, UPDATE, REFERENCES')
---            AND NOT has_table_privilege(r.oid, to_regclass('case_legal_dmca_notice_v'), 'DELETE, TRUNCATE, TRIGGER')
---            AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['process_definition', 'process_definition_version',
+--          NOT EXISTS (SELECT 1 FROM pg_roles g, unnest(ARRAY['process_definition', 'process_definition_version',
 --              'case_record', 'case_target', 'case_event', 'case_notice', 'case_party', 'case_feed_v',
---              'case_target_feed_v']) t
---              WHERE has_any_column_privilege(r.oid, to_regclass(t), 'SELECT, INSERT, UPDATE, REFERENCES')), false) AS closed,
+--              'case_target_feed_v', 'case_legal_dmca_notice_v']) t
+--            WHERE pg_has_role(r.oid, g.oid, 'MEMBER') AND to_regclass(t) IS NOT NULL
+--              AND (has_any_column_privilege(g.oid, to_regclass(t), 'INSERT, UPDATE, REFERENCES')
+--                OR has_table_privilege(g.oid, to_regclass(t), 'DELETE, TRUNCATE, TRIGGER')
+--                OR (t <> 'case_legal_dmca_notice_v' AND has_any_column_privilege(g.oid, to_regclass(t), 'SELECT')))) AS closed,
 --          (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 --            WHERE n.nspname = 'public' AND c.relname = 'case_legal_dmca_notice_v'
 --              AND pg_get_userbyid(c.relowner) = 'internal_tools') AS owned
 --   FROM pg_roles r WHERE r.rolname = 'internal_tools_legal';
--- `closed` is t when the role can't write the view and can't touch any case table or feed view.
+-- `closed` is t when the role can't write the view and can't touch any case table or feed view: not
+-- directly, through PUBLIC, or through a role it can SET ROLE to. `pii-lockdown.ts` checks the same.
 --
 -- Idempotent: safe to re-run.
 
@@ -323,14 +325,22 @@ CREATE OR REPLACE VIEW case_target_feed_v AS
 -- What the Legal desk reads to check a DMCA notice: the claimant's identity and contact, the signed
 -- statements, the notice's other fields (the works identified, the free text) and each target's url and
 -- item. Notices only: a counter-notice's submitter is the uploader. No test cases, uploader, content hash,
--- parties or messages, and of a statement only its id, label and value. security_barrier, so a function
--- in a query on it runs after the filter and never sees another case. Not auto-updatable (a join).
+-- parties or messages, and of a statement only its id, label and value. Of `details`, only the keys that
+-- are fields of the form the case was filed on: an imported case has no form, and an import's details can
+-- carry anything, so it shows none. security_barrier, so a function in a query on it runs after the
+-- filter and never sees another case. Not auto-updatable (a join).
 CREATE OR REPLACE VIEW case_legal_dmca_notice_v WITH (security_barrier) AS
   SELECT r.id AS case_id, r.public_ref, r.process_key, r.state, r.received_at, r.due_at, r.submitter,
          (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', s -> 'id', 'label', s -> 'label',
                     'value', s -> 'value') ORDER BY o), '[]'::jsonb)
             FROM jsonb_array_elements(r.statements) WITH ORDINALITY AS e(s, o)) AS statements,
-         r.details, t.id AS target_id, t.url AS target_url, t.entity_type, t.entity_id
+         (SELECT COALESCE(jsonb_object_agg(d.k, d.v), '{}'::jsonb)
+            FROM jsonb_each(r.details) AS d(k, v)
+            WHERE d.k IN (SELECT f ->> 'id'
+                            FROM process_definition_version pv,
+                                 jsonb_array_elements(pv.definition -> 'fields') AS f
+                            WHERE pv.id = r.definition_version_id)) AS details,
+         t.id AS target_id, t.url AS target_url, t.entity_type, t.entity_id
   FROM case_record r
   LEFT JOIN case_target t ON t.case_id = r.id
   WHERE r.process_key = 'dmca-notice' AND NOT r.is_test;

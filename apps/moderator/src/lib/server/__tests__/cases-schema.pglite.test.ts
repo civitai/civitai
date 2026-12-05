@@ -436,8 +436,8 @@ describe('cases/schema.sql', () => {
   });
 
   describe('Legal DMCA notice view', () => {
-    // The disclosure to the Legal desk, as the case owners agreed it. Never an uploader, a content hash,
-    // the parties or the messages.
+    // Never an uploader, a content hash, the parties or the messages: a column added here is disclosed to
+    // the Legal desk.
     const LEGAL_COLUMNS = [
       'case_id',
       'public_ref',
@@ -475,15 +475,36 @@ describe('cases/schema.sql', () => {
       }
     };
 
-    const fileCase = async (publicRef: string, processKey: string, isTest = false) => {
+    /** A form whose only non-contact field is `works`. */
+    const formVersion = async () => {
+      const { rows } = await db.query<{ id: string }>(
+        `WITH d AS (INSERT INTO process_definition (key) VALUES ('form-' || gen_random_uuid()) RETURNING id)
+         INSERT INTO process_definition_version (definition_id, definition, created_by_id)
+         SELECT id, '{"fields": [{"id": "name"}, {"id": "works"}]}', 1 FROM d RETURNING id`
+      );
+      return rows[0].id;
+    };
+
+    // Details carry a key the form doesn't have, as an import or a stray write could.
+    const fileCase = async (
+      publicRef: string,
+      processKey: string,
+      { isTest = false, imported = false } = {}
+    ) => {
       const { rows } = await db.query<{ id: string }>(
         `INSERT INTO case_record (public_ref, process_key, state, source, received_at, is_test,
-           submitter, statements, details)
-         VALUES ($1, $2, 'Open', 'form', now(), $3, '{"name": "C", "email": "c@example.test"}',
+           definition_version_id, submitter, statements, details)
+         VALUES ($1, $2, 'Open', $3, now(), $4, $5, '{"name": "C", "email": "c@example.test"}',
            '[{"id": "good_faith", "label": "Good faith", "value": true, "ip_hash": "x"}]',
-           '{"works": "My work"}')
+           '{"works": "My work", "uploader_email": "u@example.test"}')
          RETURNING id`,
-        [publicRef, processKey, isTest]
+        [
+          publicRef,
+          processKey,
+          imported ? 'import' : 'form',
+          isTest,
+          imported ? null : await formVersion(),
+        ]
       );
       await db.query(
         `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
@@ -510,7 +531,7 @@ describe('cases/schema.sql', () => {
       await fileCase('TD-26-NOTICE', 'dmca-notice');
       await fileCase('TD-26-COUNTR', 'dmca-counter-notice');
       await fileCase('TD-26-OTHERR', 'backlog-2026-11');
-      await fileCase('TD-26-TESTTT', 'dmca-notice', true);
+      await fileCase('TD-26-TESTTT', 'dmca-notice', { isTest: true });
       expect(
         await as(
           'internal_tools_legal',
@@ -527,6 +548,13 @@ describe('cases/schema.sql', () => {
           entity_id: 1,
         },
       ]);
+    });
+
+    it('shows no details of an imported notice, which has no form to vouch for its keys', async () => {
+      await fileCase('TD-26-IMPORT', 'dmca-notice', { imported: true });
+      expect(
+        await as('internal_tools_legal', `SELECT public_ref, details FROM case_legal_dmca_notice_v`)
+      ).toEqual([{ public_ref: 'TD-26-IMPORT', details: {} }]);
     });
 
     it('shuts the Legal role out of everything else', async () => {
@@ -554,6 +582,22 @@ describe('cases/schema.sql', () => {
       expect((await legalReadBack())[1]).toBe(false);
       await db.exec(DDL);
       expect(await legalReadBack()).toEqual([true, true, 0]);
+    });
+
+    it.each([
+      ['a read of a case table', `GRANT SELECT ON case_record TO internal_tools_legal`],
+      ['a write on its view', `GRANT UPDATE ON case_legal_dmca_notice_v TO internal_tools_legal`],
+      ['a read through PUBLIC', `GRANT SELECT ON case_party TO PUBLIC`],
+      [
+        'a read through SET ROLE',
+        `CREATE ROLE readers; GRANT SELECT ON case_target TO readers;
+         GRANT readers TO internal_tools_legal WITH INHERIT FALSE`,
+      ],
+    ])('reports %s by the Legal role as open, in the app and the read-back', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
+      await db.exec(grant);
+      expect(await lockdown()).toBe('open');
+      expect((await legalReadBack())[1]).toBe(false);
     });
 
     // A cheap function in a query is planned before the view's filter unless the view is a barrier.
