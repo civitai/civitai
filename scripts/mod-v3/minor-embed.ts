@@ -39,16 +39,18 @@ const DIMENSIONS = 256;
 const MODEL = 'wemm-2b';
 /** The image variant vector-sync embeds (apps/event-engine/src/vector-sync/embedder.ts), so vectors match the index's. */
 const IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
-/** Desk, 2026-12-05: the pilot build sends at most 65 steps, over every run; the full run gets its own build. */
-export const MAX_TOTAL_STEPS = 65;
+/** Desk, 2026-12-05: the full-run build sends the 9,015 ids left after the pilot, plus 64 for lost-batch re-sends. */
+export const MAX_TOTAL_STEPS = 9079;
 /**
  * Steps this build has sent, counted across every run whatever its --out, so a fresh --out cannot reset the
  * limit. The path is fixed: a box without its folder refuses to send rather than creating one.
  */
-export const DIAG_MARKER = 'D:/mod-v3-minor/work/pilot-steps.json';
+export const DIAG_MARKER = 'D:/mod-v3-minor/work/full-steps.json';
 /** A fresh marker for a fresh build: the first build's steps were counted in its own marker. */
 const DIAG_SEED = 0;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
+/** Sends of one batch: the first, plus one re-send if its result is lost. */
+const MAX_SENDS = 2;
 
 export const arg = (name: string, fallback?: string, argv = process.argv) => {
   const i = argv.indexOf(name);
@@ -287,6 +289,7 @@ async function main() {
   const sleepMs = num('--sleep-ms', 1000);
   const waitS = num('--wait-s', 60);
   const dryRun = process.argv.includes('--dry-run');
+  const resendPending = process.argv.includes('--resend-pending');
   const endpoint = process.env.ORCHESTRATOR_ENDPOINT;
   const base = process.env.NEXT_PUBLIC_IMAGE_LOCATION?.replace(/\/$/, '');
   if (!setsPath || !out || !process.env.DATABASE_URL || !base?.startsWith('https://'))
@@ -334,8 +337,16 @@ async function main() {
     return new Int32Array(buf.buffer, buf.byteOffset, buf.length / 4);
   };
   const done = new Set<number>(existsSync(idPath) ? Array.from(readIds()) : []);
-  for (const l of readFileSync(failPath, 'utf8').trim().split(/\r?\n/).slice(1))
-    done.add(Number(l.split(',')[0]));
+  // Only --resend-pending puts an id back, and only one whose every row is `pending`: a lost batch, never a
+  // failed or skipped id.
+  const rows = readFileSync(failPath, 'utf8').trim().split(/\r?\n/).slice(1);
+  const settled = new Set(
+    rows.filter((l) => l.split(',')[1] !== 'pending').map((l) => Number(l.split(',')[0]))
+  );
+  for (const l of rows) {
+    const id = Number(l.split(',')[0]);
+    if (!resendPending || settled.has(id)) done.add(id);
+  }
   const todo = pickTodo(ids, done, arg('--only-ids'));
   console.error(
     `${ids.length} ids, ${done.size} done or failed, ${todo.length} to go, cap ${maxSteps} steps`
@@ -363,7 +374,10 @@ async function main() {
       cache: 'no-store',
     });
     const text = await res.text();
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${method} ${redact(text)}`);
+    if (!res.ok)
+      throw Object.assign(new Error(`HTTP ${res.status} ${method} ${redact(text)}`), {
+        status: res.status,
+      });
     return (text ? JSON.parse(text) : undefined) as T;
   };
 
@@ -425,31 +439,54 @@ async function main() {
         console.log(JSON.stringify(shown, null, 2));
         return;
       }
-      // Minted before the batch is counted, so a mint failure leaves no id pending.
-      const token = await bearer();
-      reserveDiagSteps(items.length);
-      // Counted and marked before the POST: a submit that is accepted but whose answer is lost is still paid for.
-      sent += items.length;
-      writeFileSync(sentPath, JSON.stringify({ sent }));
-      appendFileSync(failPath, items.map((it) => `${it.imageId},pending\n`).join(''));
-      let wf = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, token, body);
-      workflows++;
-      console.error(`workflow ${wf.id} submitted (${items.length} steps, ${sent} total)`);
-      if (workflows === 1)
-        console.error(
-          `first workflow stored: ${redact({
-            currencies: wf.currencies,
-            transactions: wf.transactions,
-            callbacks: wf.callbacks,
-          })}`
-        );
-      if (carriesMoney(wf, 'at submit')) return;
-      while (!TERMINAL.has(String(wf.status))) {
-        wf = await request(
-          'GET',
-          `/v2/consumer/workflows/${encodeURIComponent(wf.id!)}?wait=${waitS}&until=completion`,
-          await bearer()
-        );
+      let wf: Workflow | undefined;
+      // A lost batch (see below) is re-sent at most once, as vector-sync does: identical inputs come back from the
+      // orchestrator cache. Each send is counted against the caps.
+      for (let send = 1; !wf; send++) {
+        // Minted before the batch is counted, so a mint failure leaves no id pending.
+        const token = await bearer();
+        reserveDiagSteps(items.length);
+        // Counted and marked before the POST: a submit that is accepted but whose answer is lost is still paid for.
+        sent += items.length;
+        writeFileSync(sentPath, JSON.stringify({ sent }));
+        if (send === 1)
+          appendFileSync(failPath, items.map((it) => `${it.imageId},pending\n`).join(''));
+        let sub = await request('POST', `/v2/consumer/workflows?wait=${waitS}`, token, body);
+        workflows++;
+        console.error(`workflow ${sub.id} submitted (${items.length} steps, ${sent} total)`);
+        if (workflows === 1)
+          console.error(
+            `first workflow stored: ${redact({
+              currencies: sub.currencies,
+              transactions: sub.transactions,
+              callbacks: sub.callbacks,
+            })}`
+          );
+        if (carriesMoney(sub, 'at submit')) return;
+        try {
+          while (!TERMINAL.has(String(sub.status)))
+            sub = await request(
+              'GET',
+              `/v2/consumer/workflows/${encodeURIComponent(
+                sub.id!
+              )}?wait=${waitS}&until=completion`,
+              await bearer()
+            );
+          wf = sub;
+        } catch (error) {
+          // An ephemeral workflow that finished between polls is gone with its result.
+          if ((error as { status?: number }).status !== 404) throw error;
+          console.error(
+            `batch lost: ephemeral workflow gone before its result was read (send ${send} of ${MAX_SENDS})`
+          );
+          if (send >= MAX_SENDS) {
+            console.error(
+              `STOPPED: ${items.length} ids left pending (re-send later with --resend-pending)`
+            );
+            process.exitCode = 7;
+            return;
+          }
+        }
       }
       if (carriesMoney(wf, 'when terminal')) return;
       const byName = new Map((wf.steps ?? []).map((s) => [s.name, s]));
@@ -502,6 +539,13 @@ async function main() {
     process.exitCode = 1;
   } finally {
     await db.end();
+    if (!dryRun && existsSync(failPath)) {
+      const left = readFileSync(failPath, 'utf8')
+        .split('\n')
+        .filter((l) => l.endsWith(',pending'))
+        .map((l) => l.split(',')[0]);
+      console.error(`pending ids: ${new Set(left).size}`);
+    }
     if (!dryRun && existsSync(idPath)) {
       const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
       const n = readIds().length;

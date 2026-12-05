@@ -88,7 +88,7 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
     child.stderr.on('data', (chunk) => (err += chunk));
     return new Promise<[unknown, string]>((done) => child.on('exit', (code) => done([code, err])));
   };
-  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/pilot-steps.json') };
+  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/full-steps.json') };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -116,9 +116,9 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 1 });
 
     // SEC, 2026-12-04: a fresh --out has an empty sent.json, and must still be refused by the marker.
-    writeFileSync(h.marker, JSON.stringify({ steps: 65 }));
+    writeFileSync(h.marker, JSON.stringify({ steps: 9079 }));
     const [again, againErr] = await h.run(join(h.dir, 'fresh-out'));
-    expect(againErr).toContain('65 steps already sent by this build');
+    expect(againErr).toContain('9079 steps already sent by this build');
     expect(again).toBe(1);
     expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
   }, 60_000);
@@ -163,6 +163,79 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
     expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n11,failed\n');
   }, 60_000);
 
+  // SEC, 2026-12-05: an ephemeral workflow that finishes between polls is gone (GET 404). The batch is re-sent
+  // once in the run; a second loss stops it, leaving the ids pending until the operator asks with --resend-pending.
+  const ok = { id: 'wf-ok', status: 'succeeded' };
+  const okSteps = [
+    { name: '11', status: 'succeeded', output: { embedding: Array(256).fill(0.5) } },
+  ];
+
+  it('re-sends a lost batch once in the run, counting both sends', async () => {
+    let posts = 0;
+    const h = await harness((req, res) => {
+      if (req.method === 'GET') return json(res, 404, {});
+      posts++;
+      if (posts === 1) return json(res, 200, { id: 'wf-1', status: 'processing' });
+      json(res, 200, { ...ok, steps: okSteps });
+    });
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '11', PROD_IMAGE_BASE, ['--max-steps', '2']);
+    expect(stderr).toContain(
+      'batch lost: ephemeral workflow gone before its result was read (send 1 of 2)'
+    );
+    expect(status).toBe(0);
+    expect(posts).toBe(2);
+    expect(JSON.parse(readFileSync(join(out, 'sent.json'), 'utf8'))).toEqual({ sent: 2 });
+    expect(JSON.parse(readFileSync(h.marker, 'utf8'))).toEqual({ steps: 2 });
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n');
+    expect(stderr).toContain('pending ids: 0');
+  }, 60_000);
+
+  it('stops with exit 7 on a second loss, and re-sends only under --resend-pending', async () => {
+    let posts = 0;
+    let lose = true;
+    const h = await harness((req, res) => {
+      if (req.method === 'GET') return json(res, 404, {});
+      posts++;
+      if (lose) return json(res, 200, { id: `wf-${posts}`, status: 'processing' });
+      json(res, 200, { ...ok, steps: okSteps });
+    });
+    const out = join(h.dir, 'vectors');
+    const [status, stderr] = await h.run(out, '11', PROD_IMAGE_BASE, ['--max-steps', '4']);
+    expect(stderr).toContain('STOPPED: 1 ids left pending');
+    expect(stderr).toContain('pending ids: 1');
+    expect(status).toBe(7);
+    expect(posts).toBe(2);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n11,pending\n');
+
+    lose = false;
+    const [plain, plainErr] = await h.run(out, '11', PROD_IMAGE_BASE, ['--max-steps', '4']);
+    expect(plainErr).toContain('0 to go');
+    expect(plain).toBe(0);
+    expect(posts).toBe(2);
+
+    const [again, againErr] = await h.run(out, '11', PROD_IMAGE_BASE, [
+      ...['--max-steps', '4', '--resend-pending'],
+    ]);
+    expect(again).toBe(0);
+    expect(againErr).toContain('pending ids: 0');
+    expect(posts).toBe(3);
+    expect(readFileSync(join(out, 'failed.csv'), 'utf8')).toBe('imageId,status\n');
+  }, 60_000);
+
+  it('never re-sends a failed id under --resend-pending', async () => {
+    const h = await harness((_req, res) => json(res, 500, {}));
+    const out = join(h.dir, 'vectors');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'failed.csv'), 'imageId,status\n11,pending\n11,failed\n');
+    const [status, stderr] = await h.run(out, '11', PROD_IMAGE_BASE, [
+      ...['--max-steps', '2', '--resend-pending'],
+    ]);
+    expect(stderr).toContain('0 to go');
+    expect(status).toBe(0);
+    expect(h.calls).toHaveLength(0);
+  }, 60_000);
+
   // Desk, 2026-12-04: every diag step failed because the base had no path segment, so the url skipped the
   // orchestrator's media cache and the worker's raw fetch 404'd. Such a base must send nothing.
   it('refuses an image base without its path segment before sending or counting anything', async () => {
@@ -196,7 +269,7 @@ describe('minor-embed step limit', () => {
         '--import',
         'tsx',
         script,
-        ...['--sets', '/nonexistent.csv', '--out', '/nonexistent', '--max-steps', '66'],
+        ...['--sets', '/nonexistent.csv', '--out', '/nonexistent', '--max-steps', '9080'],
       ],
       {
         env: {
@@ -210,7 +283,7 @@ describe('minor-embed step limit', () => {
     let stderr = '';
     child.stderr.on('data', (chunk) => (stderr += chunk));
     const status = await new Promise((done) => child.on('exit', done));
-    expect(stderr).toContain("--max-steps 66 is over this build's 65-step limit");
+    expect(stderr).toContain("--max-steps 9080 is over this build's 9079-step limit");
     expect(status).toBe(1);
   }, 60_000);
 });

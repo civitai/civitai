@@ -11,16 +11,16 @@ const fresh = () => (dir = mkdtempSync(join(tmpdir(), 'diag-')));
 
 // SEC, 2026-12-04: the step limit is counted at one fixed path, so a fresh --out cannot reset it.
 describe('reserveDiagSteps', () => {
-  it('starts an absent marker at 0, so 65 steps fill the limit and the next is refused', () => {
+  it('starts an absent marker at 0, so 9079 steps fill the limit and the next is refused', () => {
     fresh();
-    reserveDiagSteps(65, marker());
-    expect(JSON.parse(readFileSync(marker(), 'utf8'))).toEqual({ steps: 65 });
-    expect(() => reserveDiagSteps(1, marker())).toThrow('65 steps already sent');
+    reserveDiagSteps(9079, marker());
+    expect(JSON.parse(readFileSync(marker(), 'utf8'))).toEqual({ steps: 9079 });
+    expect(() => reserveDiagSteps(1, marker())).toThrow('9079 steps already sent');
   });
 
   it('refuses a batch that would pass the limit without counting it', () => {
     fresh();
-    expect(() => reserveDiagSteps(66, marker())).toThrow('would pass its 65-step limit');
+    expect(() => reserveDiagSteps(9080, marker())).toThrow('would pass its 9079-step limit');
     expect(() => readFileSync(marker(), 'utf8')).toThrow();
   });
 
