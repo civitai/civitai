@@ -96,6 +96,7 @@ beforeAll(async () => {
       id int PRIMARY KEY,
       "userId" int NOT NULL,
       url text NOT NULL,
+      type text NOT NULL DEFAULT 'image',
       "postId" int,
       "nsfwLevel" int NOT NULL,
       ingestion text NOT NULL DEFAULT 'Scanned',

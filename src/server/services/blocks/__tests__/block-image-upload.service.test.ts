@@ -276,3 +276,67 @@ describe('persistBlockWorkflowOutputImage — blurhash placeholder', () => {
     expect(arg.height).toBeUndefined();
   });
 });
+
+describe('persistBlockWorkflowOutputImage — video output', () => {
+  const OUTPUT_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/clip.mp4?sig=xyz';
+  // An ISO BMFF `ftyp` box with an MP4 brand, then filler: what the sniffer reads as MP4.
+  const MP4_BYTES = Buffer.concat([
+    Buffer.from([0, 0, 0, 0x18]),
+    Buffer.from('ftypisom\0\0\0\0isomiso2', 'latin1'),
+    Buffer.alloc(64, 0),
+  ]);
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    mockUpload.mockReset().mockResolvedValue({ key: 'uuid-key' });
+    mockCreateImage.mockReset().mockResolvedValue({ id: 4242 });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function publish(bytes: Buffer, mediaType: string | null) {
+    fetchMock.mockResolvedValueOnce(imageResponse(bytes));
+    const { persistBlockWorkflowOutputImage } = await import('../block-image-upload.service');
+    return persistBlockWorkflowOutputImage({
+      imageUrl: OUTPUT_URL,
+      width: 800,
+      height: 992,
+      mediaType,
+      userId: 7,
+      appId: 'oc_app_1',
+    });
+  }
+
+  it('publishes a declared video as a video row with its video mime type', async () => {
+    await expect(publish(MP4_BYTES, 'video')).resolves.toEqual({ imageId: 4242 });
+
+    expect(mockUpload.mock.calls[0][1]).toMatchObject({ contentType: 'video/mp4' });
+    expect(mockCreateImage).toHaveBeenCalledTimes(1);
+    expect(mockCreateImage.mock.calls[0][0]).toMatchObject({
+      url: 'uuid-key',
+      type: 'video',
+      mimeType: 'video/mp4',
+      width: 800,
+      height: 992,
+      metadata: { size: MP4_BYTES.byteLength },
+    });
+  });
+
+  it('refuses video bytes on an output that did not declare a video', async () => {
+    const err = await captureError(() => publish(MP4_BYTES, 'image'));
+    expect(err.code).toBe('BAD_REQUEST');
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(mockCreateImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a declared video whose bytes are not MP4 or WebM', async () => {
+    const err = await captureError(() => publish(JPEG_BYTES, 'video'));
+    expect(err).toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'generation output is not a supported video',
+    });
+    expect(mockCreateImage).not.toHaveBeenCalled();
+  });
+});

@@ -337,6 +337,26 @@ describe.each(CASES)('restricted outputs never reach %s', (_label, maxBrowsingLe
     ).toStrictEqual([OK_B]);
   });
 
+  it("publishGenerationOutputs hands persist each output's media type", async () => {
+    const mixed = restrictedWorkflow();
+    const blobs = (mixed.steps[0].output as { blobs: Array<Record<string, unknown>> }).blobs;
+    blobs[2].type = 'video';
+    mockGetWorkflow.mockResolvedValueOnce(mixed);
+    await caller({ id: VIEWER }).publishGenerationOutputs({
+      blockToken: 'tok',
+      workflowId: OWN_ID,
+    });
+    expect(
+      mockPersistBlockWorkflowOutputImage.mock.calls.map((c) => {
+        const arg = c[0] as { imageUrl: string; mediaType?: string | null };
+        return [arg.imageUrl, arg.mediaType];
+      })
+    ).toStrictEqual([
+      [OK_A, 'image'],
+      [OK_B, 'video'],
+    ]);
+  });
+
   it('publishGenerationOutputs REFUSES a restricted position and writes nothing', async () => {
     for (const imageIndexes of [[1], [0, 1], [1, 2]]) {
       await expect(
