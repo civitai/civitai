@@ -5,6 +5,7 @@ import type {
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { NsfwLevel } from '~/server/common/enums';
 import { publicModelVersionWhere } from '~/server/common/model-version-visibility';
+import type { ModelType } from '~/shared/utils/prisma/enums';
 import { dbRead } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
@@ -67,17 +68,37 @@ export async function getServedModelNames(
   site: ModelFaceSite,
   showSfwFace: boolean
 ): Promise<ServedModelNames> {
+  const ids = [...new Set(modelIds)];
+  // On .red a viewer browsing mature content gets every model's stored names.
+  if (!ids.length || (site === 'red' && !showSfwFace))
+    return servedNamesForModels([], site, showSfwFace);
+  const models = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
+    ? await readModelFacesViaKysely((await loadKyselyDb()).kyselyRead, ids)
+    : await readModelFacesViaPrisma(dbRead, ids);
+  return servedNamesForModels(models, site, showSfwFace);
+}
+
+/** What `servedModelFace` reads from a model row. */
+export type ModelFaceRow = Parameters<typeof servedModelFace>[0] & {
+  id: number;
+  name: string;
+  type: ModelType;
+};
+
+/**
+ * `getServedModelNames` for model rows a reader already holds: no model read, and the listed
+ * versions are read only for a model served neutral.
+ */
+export async function servedNamesForModels(
+  models: ModelFaceRow[],
+  site: ModelFaceSite,
+  showSfwFace: boolean
+): Promise<ServedModelNames> {
   const served = {
     models: new Map<number, string>(),
     versions: new Map<number, string>(),
     neutral: new Set<number>(),
   };
-  const ids = [...new Set(modelIds)];
-  // On .red a viewer browsing mature content gets every model's stored names.
-  if (!ids.length || (site === 'red' && !showSfwFace)) return served;
-  const models = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
-    ? await readModelFacesViaKysely((await loadKyselyDb()).kyselyRead, ids)
-    : await readModelFacesViaPrisma(dbRead, ids);
   for (const model of models) {
     const face = servedModelFace(model, site, { kind: 'viewer', showSfwFace });
     if (face === 'own') continue;
