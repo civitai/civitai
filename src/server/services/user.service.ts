@@ -1603,6 +1603,8 @@ export const deleteUser = async ({
     }
   };
 
+  await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
+  await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
   if (removeModels && actorId === user.id) {
     await runStep('log-self-deleted-weights-locked', async () => {
       const locked = await dbWrite.$queryRaw<{ modelId: number; versionId: number }[]>`
@@ -1622,8 +1624,6 @@ export const deleteUser = async ({
       });
     });
   }
-  await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
-  await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
   // A restored account must not get its run authorizations back (restoreUser revokes them again).
   await runStep('revoke-runner-authorizations', () =>
     revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
