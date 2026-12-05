@@ -10,7 +10,7 @@ import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import type { TreeFarmMilestoneReason } from '~/shared/constants/treefarm2026.constants';
 import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
-import { ROSTER_SETTING } from '~/server/events/points/roster-sync';
+import { ROSTER_SETTING, rosterOptedInSql } from '~/server/events/points/roster-sync';
 import { getEventUserMap } from '~/server/services/event.service';
 import { getUserSettings, patchUserSettings } from '~/server/services/user.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
@@ -63,7 +63,6 @@ export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
 const FIRST_TARGET_DEFAULT = 50;
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
-/** The roster's sorts: the two boards, and distinct ornaments owned. */
 export type TreeFarmRosterSort = 'owned' | TreeFarmBoard;
 const ROSTER_STATS = ['owned', 'ornaments', 'trees'] as const;
 const ROSTER_PAGE_MAX = 48;
@@ -114,15 +113,13 @@ export function participationAvailableQuery() {
 
 type BoardRow = { userId: number; ornaments: number; trees: number; optedIn: boolean };
 
-/** The roster's boards. Only players who chose to be listed are on them; `owned` is the roster's alone. */
+/** `owned` has no public board; it exists only for the roster. */
 function rosterKeys() {
   const keys = boardKeys();
   return { owned: keys.owned, ornaments: keys.rosterOrnaments, trees: keys.rosterTrees };
 }
 
-// The same per-event opt-in setting the team rosters use.
-const rosterOptedInSql = () =>
-  Prisma.sql`coalesce((u.settings -> ${ROSTER_SETTING} ->> ${EVENT}) = 'true', false)`;
+const rosterOptedIn = () => rosterOptedInSql(EVENT);
 
 /** Ornament placements a moderator's sticker rating keeps off their tree; none unless an ornament is rated. */
 async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
@@ -164,7 +161,7 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
          count(*)::int AS ornaments,
          (count(DISTINCT t.id) FILTER (
            WHERE t.status = 'shipped' AND t."shippedAt" >= ${START}))::int AS trees,
-         bool_or(${rosterOptedInSql()}) AS "optedIn"
+         bool_or(${rosterOptedIn()}) AS "optedIn"
   FROM "EventTree" t
   JOIN "Placement" p ON p.surface = 'sticker' AND p."targetType" = 'image'
     AND p."targetId" = t."imageId" AND p.status = 'approved'
@@ -189,7 +186,6 @@ const isOrnamentHidden = (
   withheld: Set<number>
 ) => withheld.has(id) || isRatedOff(cosmetics[id]);
 
-/** What isOrnamentHidden decides from. */
 async function loadOrnamentRules(ids: number[]) {
   const [cosmetics, withheld] = await Promise.all([
     cosmeticCache.fetch(ids, { bypassLocal: true }),
@@ -210,14 +206,14 @@ const ornamentIdsSql = () => Prisma.sql`
 
 /**
  * Per player: how many of the `shown` ornaments they hold, from any source. UserCosmetic has no
- * cosmeticId index, so this can scan the table; the refresh isolates it, and a failure leaves only
- * the owned board stale.
+ * cosmeticId index; the planner skip-scans its (userId, cosmeticId) key instead. A failure leaves
+ * only the owned board stale.
  */
 export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   SELECT uc."userId", count(DISTINCT uc."cosmeticId")::int AS owned
   FROM "UserCosmetic" uc
   JOIN "User" u ON u.id = uc."userId"
-  WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedInSql()}
+  WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
     AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
   GROUP BY uc."userId"
 `;
@@ -571,11 +567,7 @@ export async function getTreeFarmLeaderboard({
   };
 }
 
-/**
- * One page of the roster: every player on the `sort` board, best first, each with their showcase
- * ornament, their three counts and the ornaments they hold. Redis boards from the job, plus the
- * users' own rows (by userId, the UserCosmetic key) for the shelf.
- */
+/** One page of the roster, best first, from the job's Redis boards. */
 export async function getTreeFarmRoster({
   sort,
   cursor = 0,
@@ -681,7 +673,7 @@ export async function getTreeFarmRoster({
 async function listedOnRoster(userIds: number[]) {
   if (!userIds.length) return new Set<number>();
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`
-    SELECT u.id FROM "User" u WHERE u.id = ANY(${userIds}::int[]) AND ${rosterOptedInSql()}
+    SELECT u.id FROM "User" u WHERE u.id = ANY(${userIds}::int[]) AND ${rosterOptedIn()}
   `;
   return new Set(rows.map((row) => row.id));
 }
