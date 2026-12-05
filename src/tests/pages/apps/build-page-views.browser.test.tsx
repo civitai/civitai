@@ -5,6 +5,7 @@ import Router from 'next/router';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
+import type { CustomNextPage } from '~/components/AppLayout/Page';
 
 /**
  * `/apps/build`'s RENDER for each view the server can hand it — the half of the gate the SSR
@@ -28,6 +29,8 @@ const mocks = vi.hoisted(() => {
     /** The workspace module's import is held until this is called, like a chunk still loading. */
     releaseWorkspace: () => releaseWorkspace?.(),
     workspaceImport,
+    /** What the page last asked of `useCollapseSubnavWhenHidden`; null if it never called it. */
+    collapse: null as null | boolean,
   };
 });
 
@@ -44,6 +47,9 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 // The site shell, mounted by the page's `getLayout` — not by the component rendered here.
 vi.mock('~/components/AppLayout/AppLayout', () => ({
   AppLayout: ({ children }: { children: ReactNode }) => children,
+  useCollapseSubnavWhenHidden: (enabled: boolean) => {
+    mocks.collapse = enabled;
+  },
 }));
 vi.mock('~/components/Apps/AppAssistant/AppAssistantWorkspace', async () => {
   await mocks.workspaceImport;
@@ -86,6 +92,7 @@ vi.mock('~/components/Apps/AppsPageLayout', () => ({
 }));
 
 const { default: AppsBuildPage } = await import('~/pages/apps/build');
+const { AppLayout } = await import('~/components/AppLayout/AppLayout');
 
 const ASSISTANT = {
   mode: 'assistant' as const,
@@ -109,6 +116,7 @@ async function renderPage(props: Parameters<typeof AppsBuildPage>[0]) {
 beforeEach(() => {
   mocks.user = MEMBER;
   mocks.flags = {};
+  mocks.collapse = null;
   (Router as unknown as { query: Record<string, string> }).query = {};
 });
 
@@ -236,5 +244,57 @@ describe('/apps/build — which view the page mounts', () => {
     await expect
       .element(page.getByTestId('apps-build-show-assistant'))
       .toHaveAttribute('href', '/apps/build');
+  });
+});
+
+/**
+ * 🔴 Only the workspace gives the hidden subnav's space away: it fills the screen and never
+ * scrolls, so a bar that kept its box would leave an empty band above it for good. The author's
+ * app list (the assistant view's `?view=apps`) scrolls, so there the bar slides as on every other
+ * page. The page asks for it itself; what that does is measured in
+ * `MainContent.collapseSubnavWhenHidden.geometry.test.tsx`.
+ */
+describe('/apps/build — the subnav collapse it asks for', () => {
+  beforeEach(() => mocks.releaseWorkspace());
+
+  test.each([
+    ['assistant', true, ASSISTANT],
+    ['build', false, { mode: 'build' as const }],
+    ['request', false, { mode: 'request' as const }],
+  ])('the %s view: useCollapseSubnavWhenHidden(%s)', async (_view, collapse, props) => {
+    await renderPage(props);
+    expect(mocks.collapse).toBe(collapse);
+  });
+
+  test("🔴 an author's app list (?view=apps) does not collapse it", async () => {
+    mocks.flags = { appBlocksAuthor: true };
+    (Router as unknown as { query: Record<string, string> }).query = { view: 'apps' };
+    await renderPage(ASSISTANT);
+    expect(mocks.collapse).toBe(false);
+    // The control: the same viewer and query show the list, not the workspace.
+    expect(seen('build-body')).toBe(1);
+    expect(seen('workspace')).toBe(0);
+  });
+
+  test('a non-author with ?view=apps still gets the workspace, so it does collapse', async () => {
+    (Router as unknown as { query: Record<string, string> }).query = { view: 'apps' };
+    await renderPage(ASSISTANT);
+    expect(mocks.collapse).toBe(true);
+    await expect.element(page.getByTestId('workspace')).toBeInTheDocument();
+  });
+
+  /**
+   * 🔴 `getLayout` returns `AppLayout` itself, the element `_app` renders in the same place for a
+   * page without one. So React keeps the one site layout (header, scroller, chat, adhesive ad)
+   * across a client navigation between `/apps/build` and any default-layout page, instead of
+   * tearing it down and building a new one. Same type, same position: the reconciler's own rule.
+   */
+  test.each([
+    ['assistant', ASSISTANT],
+    ['build', { mode: 'build' as const }],
+    ['request', { mode: 'request' as const }],
+  ])('the %s view: getLayout returns AppLayout as its root', (_view, props) => {
+    const layout = (AppsBuildPage as CustomNextPage).getLayout!(<AppsBuildPage {...props} />);
+    expect(layout.type).toBe(AppLayout);
   });
 });

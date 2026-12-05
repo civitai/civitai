@@ -8,6 +8,7 @@ import { MysteryBoxOddsBar } from '~/components/MysteryBox/MysteryBoxOddsBar';
 import type { MysteryBoxSource, MysteryBoxView } from '~/components/MysteryBox/mystery-box.utils';
 import {
   boxActions,
+  boxEventOf,
   boxNoun,
   collectedCount,
   MYSTERY_BOX_FALLBACK_DESCRIPTION,
@@ -82,7 +83,7 @@ export function MysteryBoxCard({
             color={color}
             size="sm"
             className="max-w-72 flex-1"
-            aria-label={`${boxNoun(view)}s collected`}
+            aria-label={`${boxNoun(view, boxEventOf(source, view))}s collected`}
           />
           <Text size="xs" className="shrink-0">
             <b>{collected}</b> / {total} collected
@@ -196,7 +197,7 @@ export function MysteryBoxPackCard({
         </Button>
         {actions.canBuyPack ? (
           <BuzzTransactionButton
-            color="yellow"
+            colorType={buzzType}
             buzzAmount={pack.unitAmount}
             accountTypes={[buzzType]}
             label={`Buy ${pack.size}`}

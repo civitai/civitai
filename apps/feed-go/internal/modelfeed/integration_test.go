@@ -217,7 +217,7 @@ func TestIntegrationModelPageFilters(t *testing.T) {
 		set  func(*PageQuery)
 		want []int
 	}{
-		{"tag", func(q *PageQuery) { q.TagID = 3101801 }, []int{3101001}},
+		{"tag", func(q *PageQuery) { q.TagIDs = []int{3101801} }, []int{3101001}},
 		{"creator", func(q *PageQuery) { q.TargetUserID = 3101902 }, []int{3101002}},
 		{"types", func(q *PageQuery) { q.Types = []string{"LORA"} }, []int{3101002}},
 		{"excluded tag, signed out", func(q *PageQuery) { q.ExcludedTagIDs = []int{3101801} }, []int{3101002}},

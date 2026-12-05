@@ -4633,6 +4633,10 @@ export type ModelFile = {
   visibility: Generated<ModelFileVisibility>;
   dataPurged: Generated<boolean>;
   replacedAt: Timestamp | null;
+  /**
+   * Set when the owner deletes a Training Data file; NULL means live.
+   */
+  deletedAt: Timestamp | null;
 };
 export type ModelFileHash = {
   fileId: number;

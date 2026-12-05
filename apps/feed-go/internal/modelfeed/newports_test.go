@@ -394,7 +394,7 @@ func TestServeNewCreatorsReads(t *testing.T) {
 // is its own fallback first, a board miss comes before an unreadable collection.
 func TestServeNewCreatorsReadOrder(t *testing.T) {
 	in := baseInput()
-	in.NewCreators, in.Tag = true, "Blocked Tag"
+	in.NewCreators, in.Tags = true, []string{"Blocked Tag"}
 	e, boards := newCreatorsEnv()
 	delete(boards.boards, "new_creators")
 	if ans, err := serveColor(e, in, "green"); err != nil || !ans.Trivial || len(boards.asked) != 0 {
