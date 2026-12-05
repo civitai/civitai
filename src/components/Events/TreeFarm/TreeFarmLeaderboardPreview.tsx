@@ -2,13 +2,17 @@ import { Button, Skeleton, Switch, Text } from '@mantine/core';
 import { IconConfetti } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
+import type { ReactNode } from 'react';
+import { useState } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { getLoginLink } from '~/utils/login-helpers';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
+import { TreeFarmBoardTabs, TreeFarmCelebrationBoard } from './TreeFarmCelebrationBoard';
 import { CheerList, useSetCheerOptIn } from './TreeFarmCheerBoard';
+import type { TreeFarmBoard } from './tree-farm.types';
 import { TREE_FARM_CELEBRATION_ART, TREE_FARM_EVENT } from './tree-farm.types';
 
 const BOARDS_COPY =
@@ -19,7 +23,7 @@ const BOARDS_COPY =
  * the card is only an invitation, with no names or ranks.
  */
 export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) {
-  const { data: status, isError } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
+  const { data: status } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
     enabled: signedIn,
   });
   const optedIn = !!status?.optedIn;
@@ -44,27 +48,47 @@ export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) 
           'flex flex-col gap-3 overflow-hidden rounded-2xl p-4 @container'
         )}
       >
-        {signedIn && !status && !isError ? (
-          <Skeleton h={240} radius="md" />
-        ) : optedIn ? (
-          <>
-            <CheerList preview />
-            <Button
-              component={NextLink}
-              href={`/events/${TREE_FARM_EVENT}/cheer-board`}
-              variant="light"
-              size="compact-sm"
-              className="self-center"
-            >
-              See everyone
-            </Button>
-            <BoardSwitch on />
-          </>
-        ) : (
-          <Invitation signedIn={signedIn} />
-        )}
+        <CelebrationOptInGate signedIn={signedIn}>
+          <CheerList preview />
+          <Button
+            component={NextLink}
+            href={`/events/${TREE_FARM_EVENT}/cheer-board`}
+            variant="light"
+            size="compact-sm"
+            className="self-center"
+          >
+            See everyone
+          </Button>
+          <BoardSwitch on />
+        </CelebrationOptInGate>
       </div>
     </section>
+  );
+}
+
+/** `children` for a viewer who opted in; the invitation for everyone else, signed out included. */
+export function CelebrationOptInGate({
+  signedIn,
+  children,
+}: {
+  signedIn: boolean;
+  children: ReactNode;
+}) {
+  const { data: status, isError } = trpc.treeFarm.getMyRosterOptIn.useQuery(undefined, {
+    enabled: signedIn,
+  });
+  if (signedIn && !status && !isError) return <Skeleton h={240} radius="md" />;
+  return status?.optedIn ? <>{children}</> : <Invitation signedIn={signedIn} />;
+}
+
+/** The full celebration boards page body: hidden behind the opt-in like the event-page card. */
+export function TreeFarmFullBoards({ signedIn, limit }: { signedIn: boolean; limit: number }) {
+  const [board, setBoard] = useState<TreeFarmBoard>('ornaments');
+  return (
+    <CelebrationOptInGate signedIn={signedIn}>
+      <TreeFarmBoardTabs board={board} onChange={setBoard} />
+      <TreeFarmCelebrationBoard board={board} limit={limit} signedIn={signedIn} />
+    </CelebrationOptInGate>
   );
 }
 
