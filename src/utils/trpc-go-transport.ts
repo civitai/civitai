@@ -30,6 +30,7 @@ let feedGoTransportRemixVisibilityEnabled = false;
 let feedGoTransportUserCreatorEnabled = false;
 let feedGoTransportActiveSalesEnabled = false;
 let feedGoTransportDonationGoalEnabled = false;
+let feedGoTransportGenerationDataEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
 let feedGoTransportVotableTagsEnabled = false;
@@ -135,6 +136,11 @@ export function setFeedGoTransportActiveSalesEnabled(enabled: boolean) {
 /** `feedGoTransportDonationGoal`: `modelVersion.donationGoal`. */
 export function setFeedGoTransportDonationGoalEnabled(enabled: boolean) {
   feedGoTransportDonationGoalEnabled = enabled;
+}
+
+/** `feedGoTransportGenerationData`: `image.getGenerationData`. */
+export function setFeedGoTransportGenerationDataEnabled(enabled: boolean) {
+  feedGoTransportGenerationDataEnabled = enabled;
 }
 
 /** `feedGoTransportStorylinePosts`: `storyline.getForPosts`. */
