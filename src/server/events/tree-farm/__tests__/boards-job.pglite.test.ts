@@ -455,6 +455,23 @@ describe('the roster', () => {
     expect(storedHas(2)).toEqual([false, false, false]);
   });
 
+  // The roster is written before the rungs, so a rung failure cannot leave it to expire.
+  it('writes the roster boards even when the rung step throws', async () => {
+    fake.zsets.clear();
+    const failing = {
+      machineryOn: vi.fn(async () => true),
+      launched: vi.fn(async (): Promise<boolean> => {
+        throw new Error('rungs down');
+      }),
+    };
+    await expect(refreshTreeFarmBoards(AFTER_START, failing)).rejects.toThrow('rungs down');
+    expect([1, 2, 3].map(storedHas)).toEqual([
+      [true, true, true],
+      [true, true, true],
+      [true, true, true],
+    ]);
+  });
+
   // A failed owned read keeps the last owned counts, so the three sorts stay one set and live.
   it('keeps the last owned counts when the owned read fails', async () => {
     dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValue(new Error('db down'));
