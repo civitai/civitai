@@ -7,7 +7,7 @@ const { cancelCrucibleHandler, setCrucibleStartingImagesHandler, updateCrucibleH
   await import('~/server/controllers/crucible.controller');
 
 // The system account's scoped key keeps isModerator on ctx.user (withModeratorRightsFor), but a
-// moderator's rights come only with a session or a full-scope key.
+// moderator's rights come only with a session or a full-scope key (civitai/civitai#9410, #11664).
 const user = { id: constants.system.user.id, isModerator: true };
 const scopedKey = {
   apiKeyId: 7,
