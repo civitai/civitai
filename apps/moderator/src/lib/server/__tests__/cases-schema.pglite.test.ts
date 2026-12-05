@@ -436,8 +436,8 @@ describe('cases/schema.sql', () => {
   });
 
   describe('Legal DMCA notice view', () => {
-    // Never an uploader, a content hash, the parties or the messages: a column added here is disclosed to
-    // the Legal desk. Decided in civitai/civitai#11759.
+    // Never a target's uploader, a content hash, the parties or the messages: a column added here is
+    // disclosed to the Legal desk. Decided in civitai/civitai#11759.
     const LEGAL_COLUMNS = [
       'case_id',
       'public_ref',
@@ -527,26 +527,28 @@ describe('cases/schema.sql', () => {
       expect(rows.map((r) => r.column_name).sort()).toEqual([...LEGAL_COLUMNS].sort());
     });
 
-    it("gives the Legal role a DMCA notice's fields, and no other case", async () => {
+    it("gives the Legal role a DMCA notice's and counter-notice's fields, and no other case", async () => {
       await fileCase('TD-26-NOTICE', 'dmca-notice');
       await fileCase('TD-26-COUNTR', 'dmca-counter-notice');
       await fileCase('TD-26-OTHERR', 'backlog-2026-11');
       await fileCase('TD-26-TESTTT', 'dmca-notice', { isTest: true });
+      await fileCase('TD-26-TESTCN', 'dmca-counter-notice', { isTest: true });
+      const row = {
+        submitter: { name: 'C', email: 'c@example.test' },
+        statements: [{ id: 'good_faith', label: 'Good faith', value: true }],
+        details: { works: 'My work' },
+        target_url: 'https://example.test/i/1',
+        entity_id: 1,
+      };
       expect(
         await as(
           'internal_tools_legal',
-          `SELECT public_ref, submitter, statements, details, target_url, entity_id
-           FROM case_legal_dmca_notice_v`
+          `SELECT public_ref, process_key, submitter, statements, details, target_url, entity_id
+           FROM case_legal_dmca_notice_v ORDER BY public_ref`
         )
       ).toEqual([
-        {
-          public_ref: 'TD-26-NOTICE',
-          submitter: { name: 'C', email: 'c@example.test' },
-          statements: [{ id: 'good_faith', label: 'Good faith', value: true }],
-          details: { works: 'My work' },
-          target_url: 'https://example.test/i/1',
-          entity_id: 1,
-        },
+        { public_ref: 'TD-26-COUNTR', process_key: 'dmca-counter-notice', ...row },
+        { public_ref: 'TD-26-NOTICE', process_key: 'dmca-notice', ...row },
       ]);
     });
 
