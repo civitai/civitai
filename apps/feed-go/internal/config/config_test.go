@@ -329,6 +329,35 @@ func TestLoadRemixGalleryServeVisibility(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_PLACEMENT_SPACE is off unless set to a true value; on, it reads DATABASE_URL (the
+// primary) and refuses to start without it; off, DATABASE_URL is not read for it (DESIGN.md §32).
+func TestLoadServePlacementSpace(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServePlacementSpace != want {
+			t.Errorf("FEED_GO_SERVE_PLACEMENT_SPACE=%q -> %v, want %v", in, c.ServePlacementSpace, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_SERVE_PLACEMENT_SPACE=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
 // FEED_GO_PRIMARY_MAX_CONNS is the primary pool's ceiling: unset, zero, negative or junk is 4 (the
 // ceiling before it was configurable); a positive value is used as given (dbpool caps it at 1000).
 func TestLoadPrimaryMaxConns(t *testing.T) {
@@ -456,6 +485,57 @@ func TestLoadResourceSelectServeOfficialPinDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_STORYLINE_POSTS is off unless set to a true value (DESIGN.md §29).
+func TestLoadServeStorylinePostsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STORYLINE_POSTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStorylinePosts != want {
+			t.Errorf("FEED_GO_SERVE_STORYLINE_POSTS=%q -> %v, want %v", in, c.ServeStorylinePosts, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_ENGAGED_MODELS is off unless set to a true value (DESIGN.md §33).
+func TestLoadServeEngagedModelsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_ENGAGED_MODELS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeEngagedModels != want {
+			t.Errorf("FEED_GO_SERVE_ENGAGED_MODELS=%q -> %v, want %v", in, c.ServeEngagedModels, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_DONATION_GOAL is off unless set to a true value (DESIGN.md §34).
+func TestLoadServeDonationGoalDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_DONATION_GOAL", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeDonationGoal != want {
+			t.Errorf("FEED_GO_SERVE_DONATION_GOAL=%q -> %v, want %v", in, c.ServeDonationGoal, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_ACTIVE_SALES is off unless set to a true value (DESIGN.md §28).
 func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -469,6 +549,40 @@ func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 		}
 		if c.ServeActiveSales != want {
 			t.Errorf("FEED_GO_SERVE_ACTIVE_SALES=%q -> %v, want %v", in, c.ServeActiveSales, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_VOTABLE_TAGS is off unless set to a true value (DESIGN.md §31).
+func TestLoadServeVotableTagsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_VOTABLE_TAGS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeVotableTags != want {
+			t.Errorf("FEED_GO_SERVE_VOTABLE_TAGS=%q -> %v, want %v", in, c.ServeVotableTags, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_STICKER_PLACEMENTS is off unless set to a true value (DESIGN.md §30).
+func TestLoadServeStickerPlacementsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STICKER_PLACEMENTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStickerPlacements != want {
+			t.Errorf("FEED_GO_SERVE_STICKER_PLACEMENTS=%q -> %v, want %v", in, c.ServeStickerPlacements, want)
 		}
 	}
 }

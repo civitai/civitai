@@ -147,6 +147,30 @@ type Config struct {
 	// public route (DESIGN.md §28). Off, every request there is the `active-sales-off` fallback, proxied
 	// to the Node app unchanged.
 	ServeActiveSales bool
+	// ServeStorylinePosts is FEED_GO_SERVE_STORYLINE_POSTS (default off): compute `storyline.getForPosts`
+	// on the public route (DESIGN.md §29). Off, every request there is the `storyline-posts-off`
+	// fallback, proxied to the Node app unchanged.
+	ServeStorylinePosts bool
+	// ServeStickerPlacements is FEED_GO_SERVE_STICKER_PLACEMENTS (default off): compute
+	// `placement.getStickerPlacementsAndCounts` on the public route (DESIGN.md §30). Off, every request
+	// there is the `sticker-placements-off` fallback, proxied to the Node app unchanged.
+	ServeStickerPlacements bool
+	// ServeVotableTags is FEED_GO_SERVE_VOTABLE_TAGS (default off): compute `tag.getVotableTags` on the
+	// public route (DESIGN.md §31). Off, every request there is the `votable-tags-off` fallback, proxied
+	// to the Node app unchanged.
+	ServeVotableTags bool
+	// ServeEngagedModels is FEED_GO_SERVE_ENGAGED_MODELS (default off): compute
+	// `user.getEngagedModelsByIds` on the public route (DESIGN.md §33). Off, every request there is the
+	// `engaged-models-off` fallback, proxied to the Node app unchanged.
+	ServeEngagedModels bool
+	// ServeDonationGoal is FEED_GO_SERVE_DONATION_GOAL (default off): compute `modelVersion.donationGoal` on
+	// the public route (DESIGN.md §34). Off, every request there is the `donation-goal-off` fallback,
+	// proxied to the Node app unchanged.
+	ServeDonationGoal bool
+	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
+	// the public route (DESIGN.md §32). Off, every request there is the `placement-space-off` fallback,
+	// proxied to the Node app unchanged.
+	ServePlacementSpace bool
 	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer a page's in-process
 	// `user.getCreator` prefetch on the internal SSR serve endpoint (DESIGN.md §26.5). Off, every
 	// request there is the `user-creator-ssr-off` hand-back and the page runs Node's resolver.
@@ -811,7 +835,8 @@ type Config struct {
 	// PrimaryDatabaseURL is DATABASE_URL, the primary (Node's dbWrite), read only when CacheWriteBack
 	// holds a cache whose lookup reads it (hydrate.PrimaryCaches: the frame, event-decoration,
 	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
-	// RemixGalleryServeVisibility is on (the target, space and subscription reads Node sends there).
+	// RemixGalleryServeVisibility or ServePlacementSpace is on (the target, space and subscription reads
+	// Node sends there).
 	PrimaryDatabaseURL string
 	// PrimaryMaxConns is FEED_GO_PRIMARY_MAX_CONNS: the primary pool's connection ceiling, per pod.
 	// Unset, zero, negative or junk is DefaultPrimaryMaxConns. A pool_max_conns in DATABASE_URL wins
@@ -946,6 +971,12 @@ func Load() (*Config, error) {
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
 		ServeActiveSales:                 boolEnv("FEED_GO_SERVE_ACTIVE_SALES", false),
+		ServeStorylinePosts:              boolEnv("FEED_GO_SERVE_STORYLINE_POSTS", false),
+		ServeStickerPlacements:           boolEnv("FEED_GO_SERVE_STICKER_PLACEMENTS", false),
+		ServeVotableTags:                 boolEnv("FEED_GO_SERVE_VOTABLE_TAGS", false),
+		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
+		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
+		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
 		HiddenPrefsServeSSR:              boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
@@ -1133,7 +1164,7 @@ func Load() (*Config, error) {
 	c.CacheWriteBack = writeBack
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
-	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility {
+	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
 	}
 	c.PrimaryMaxConns = DefaultPrimaryMaxConns
@@ -1204,6 +1235,9 @@ func Load() (*Config, error) {
 	}
 	if c.RemixGalleryServeVisibility && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL (the primary its target, space and subscription reads use)")
+	}
+	if c.ServePlacementSpace && c.PrimaryDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL (the primary its target, space and subscription reads use)")
 	}
 	if err := c.ValidateGetAllPersonalLeadHiddenMiss(); err != nil {
 		return nil, err

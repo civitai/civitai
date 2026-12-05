@@ -1,5 +1,6 @@
 import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { moderatorActedBeforeDeleteSql } from '~/server/common/model-moderator-action';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 /**
  * The drafts the old-drafts reaper keeps, as SQL over the "Model" row aliased `m`. The reaper's
@@ -96,9 +97,18 @@ export function draftHoldsPublishedDatasetSql(model: string): string {
 )`;
 }
 
+/** A model with a weights-locked version: its files stay until a moderator unlocks it. */
+export function draftWeightsLockedSql(model: string): string {
+  const m = alias(model);
+  return `EXISTS (
+  SELECT 1 FROM "ModelVersion" lv
+  WHERE lv."modelId" = ${m}.id AND (lv.flags & ${ModelVersionFlag.WeightsLocked}) <> 0
+)`;
+}
+
 /** Every draft the reaper keeps and the warning skips. */
 export function draftKeptSql(model: string): string {
   return `(${draftModeratedSql(model)} OR ${draftReportTiedSql(
     model
-  )} OR ${draftHoldsPublishedDatasetSql(model)})`;
+  )} OR ${draftHoldsPublishedDatasetSql(model)} OR ${draftWeightsLockedSql(model)})`;
 }

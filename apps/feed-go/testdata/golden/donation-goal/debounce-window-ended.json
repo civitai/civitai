@@ -1,0 +1,103 @@
+{
+  "name": "debounce-window-ended",
+  "now": "2026-12-04T10:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "request": {
+    "input": "{\"json\":{\"id\":504,\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:model-version-public-donation-goals:504": {
+      "value": {
+        "modelVersionId": 504,
+        "debounce": true
+      },
+      "packed": "3gACrm1vZGVsVmVyc2lvbklkzQH4qGRlYm91bmNlww=="
+    },
+    "packed:caches:paid-access:ModelVersion:504": {
+      "value": {
+        "entityId": 504,
+        "ownerId": 9104,
+        "endsAtMs": 1796378400000,
+        "timeframeDays": 7,
+        "terms": {
+          "download": {
+            "price": 500
+          }
+        },
+        "sales": [],
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gAHqGVudGl0eUlkzQH4p293bmVySWTNI5CoZW5kc0F0TXPLQnokB/FQAACtdGltZWZyYW1lRGF5cweldGVybXPeAAGoZG93bmxvYWTeAAGlcHJpY2XNAfSlc2FsZXOQqGNhY2hlZEF01v9rEogY"
+    }
+  },
+  "rows": {
+    "visibility": {
+      "id": 504,
+      "status": "Published",
+      "publishedAt": "2026-11-20T00:00:00.000Z",
+      "availability": "Public",
+      "model": {
+        "userId": 9104,
+        "status": "Published",
+        "availability": "Public",
+        "poi": false
+      }
+    },
+    "paidAccess": [],
+    "users": []
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "exists",
+        "client": "kysely",
+        "sql": "select \"ModelVersion\".\"id\" from \"ModelVersion\" where \"ModelVersion\".\"id\" in ($1)",
+        "args": [
+          504
+        ],
+        "rows": [
+          {
+            "id": 504
+          }
+        ]
+      },
+      {
+        "name": "goals",
+        "client": "kysely",
+        "sql": "select \"DonationGoal\".\"id\", \"DonationGoal\".\"goalAmount\", \"DonationGoal\".\"title\", \"DonationGoal\".\"active\", \"DonationGoal\".\"userId\", \"DonationGoal\".\"createdAt\", \"DonationGoal\".\"description\", \"DonationGoal\".\"entityId\" from \"DonationGoal\" where \"DonationGoal\".\"entityType\" = $1 and \"DonationGoal\".\"entityId\" in ($2) and \"DonationGoal\".\"active\" = $3",
+        "args": [
+          "ModelVersion",
+          504,
+          true
+        ],
+        "rows": [
+          {
+            "id": 804,
+            "goalAmount": 900,
+            "title": "Upkeep",
+            "active": true,
+            "userId": 9104,
+            "createdAt": "2026-11-30T00:00:00.000Z",
+            "description": "monthly",
+            "entityId": 504
+          }
+        ]
+      },
+      {
+        "name": "totals",
+        "client": "prisma",
+        "sql": "\n      SELECT\n        \"donationGoalId\",\n        SUM(\"amount\")::int as total\n      FROM \"Donation\"\n      WHERE \"donationGoalId\" IN ($1)\n      GROUP BY \"donationGoalId\"\n    ",
+        "args": [
+          804
+        ],
+        "rows": []
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":null}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[null]\"}}"
+  }
+}

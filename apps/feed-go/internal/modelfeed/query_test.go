@@ -34,7 +34,7 @@ func build(t *testing.T, q PageQuery) SQL {
 func TestBuildHighestRatedFirstPage(t *testing.T) {
 	stmt := build(t, PageQuery{Take: 2, Sort: SortHighestRated, BrowsingLevel: 1, DisablePoi: true, ExcludedTagIDs: []int{5, 5, 6}})
 	want := `SELECT mm."modelId" as "id", m."name"::text as "name", m."sfwName"::text as "sfwName", m."coverImageId", m."sfwCoverImageId",
-		m."type"::text as "type", mm."minor", m."sfwOnly", mm."poi", m."nsfw", mm."nsfwLevel",
+		m."type"::text as "type", mm."minor", m."sfwOnly", mm."poi", m."nsfw", mm."nsfwLevel", m."nsfwLevel" as "modelNsfwLevel",
 		mm."status"::text as "status", m."createdAt", mm."lastVersionAt", m."publishedAt", m."locked", m."meta",
 		mm."mode"::text as "mode", mm."availability"::text as "availability",
 		jsonb_build_object('downloadCount', mm."downloadCount", 'thumbsUpCount', mm."thumbsUpCount",

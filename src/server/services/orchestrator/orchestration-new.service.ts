@@ -86,7 +86,7 @@ import {
 } from '~/server/services/generation-input-urls';
 import type { GenerationInputCaller } from '~/server/services/generation-input-urls';
 import { buildWorkflowTips } from '~/server/services/orchestrator/workflow-tips';
-import { withoutTrainingWeightHandles } from '~/server/services/orchestrator/training/workflow-epoch-urls';
+import { withoutTrainingWeightHandlesFor } from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import {
   getWorkflow,
   setWorkflowDownloadPriority,
@@ -3395,10 +3395,8 @@ export async function formatGenerationResponse2(
     skipResourceEnrichment?: boolean;
   } = {}
 ): Promise<NormalizedWorkflow[]> {
-  // A training run's weights are moderators-only on every workflow read (`withoutTrainingWeightHandles`).
-  const workflows = rawWorkflows.map((workflow) =>
-    withoutTrainingWeightHandles(workflow, { isModerator: user?.isModerator })
-  );
+  // A training run's weights are moderators-only on every workflow read, and no one's when locked.
+  const workflows = await withoutTrainingWeightHandlesFor(user, rawWorkflows);
   // Collect all resource IDs from all steps AND workflow metadata
   // getResourceRefsFromStep handles both regular format and video format (AIR strings)
   const allResourceRefs: Array<{ id: number; epoch?: number }> = [];
@@ -3783,14 +3781,18 @@ export type WorkflowStatusUpdate = Awaited<ReturnType<typeof getWorkflowStatusUp
 export async function getWorkflowStatusUpdate({
   token,
   workflowId,
+  userId,
   isModerator,
 }: {
   token: string;
   workflowId: string;
+  userId?: number;
   isModerator?: boolean;
 }) {
   const fetched = await getWorkflow({ token, path: { workflowId } });
-  const result = fetched && withoutTrainingWeightHandles(fetched, { isModerator });
+  const [result] = fetched
+    ? await withoutTrainingWeightHandlesFor({ id: userId, isModerator }, [fetched])
+    : [];
   if (result) {
     const wfMeta = (result.metadata ?? {}) as Record<string, unknown>;
     const wfParams = (wfMeta.params ?? {}) as Record<string, unknown>;

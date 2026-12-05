@@ -244,6 +244,31 @@ describe('a panel image the owner keeps', () => {
   });
 });
 
+describe('a cover image served to a reader', () => {
+  const row = () => ({
+    id: 1,
+    url: 'u',
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: OWNER,
+    ingestion: 'Scanned',
+    blockedFor: null as string | null,
+    needsReview: null as string | null,
+    metadata: { width: 512, ruleReason: 'rule text' } as Record<string, unknown> | null,
+  });
+  const cover = (viewerId?: number, asModerator = false) =>
+    withServableCover({ cover: row() }, 'cover', viewerId, asModerator).cover;
+
+  it('carries no server-owned metadata to a signed-out reader or a stranger', () => {
+    for (const viewerId of [undefined, reader.id])
+      expect(cover(viewerId)?.metadata).toEqual({ width: 512 });
+  });
+
+  it('carries the raw metadata to a moderator', () => {
+    expect(cover(moderator.id, true)?.metadata).toEqual({ width: 512, ruleReason: 'rule text' });
+  });
+});
+
 describe('a panel whose image is blocked', () => {
   const blocked = (blockedFor: string) => ({
     id: 1,

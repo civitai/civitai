@@ -13,6 +13,8 @@ import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.
 import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
 import { isRequestFromBrowser } from '~/server/utils/request-helpers';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
+import { isVersionWeightsLocked } from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
 import { resolveActorFor } from '~/utils/resolve-attribution';
@@ -131,7 +133,11 @@ export default AuthedEndpoint(
       return onError(503, 'You do not have permission to download this model.');
     }
 
-    if (modelVersion && modelVersion?.usageControl !== ModelUsageControl.Download) {
+    if (
+      modelVersion &&
+      (modelVersion.usageControl !== ModelUsageControl.Download ||
+        isVersionWeightsLocked(modelVersion))
+    ) {
       return onError(503, 'This model does not allow downloads.');
     }
 
@@ -175,6 +181,10 @@ export default AuthedEndpoint(
           if (!rows.length && !hasSettledScanSnapshot(file) && refuseUnjudgedVaultFile(file))
             return onError(403, 'This file is not available for download');
         }
+        // The lock protects the bytes, not the row: a vault copy of a locked version's file is refused
+        // whichever version it was saved from.
+        if (await isWeightsLockedStorageKey(file.url))
+          return onError(503, 'This model does not allow downloads.');
         const { url } = await resolveDownloadUrl(file.id, file.url, file.displayName, {
           caller: 'vault',
           actor: resolveActorFor(user),
