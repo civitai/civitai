@@ -16,6 +16,7 @@ import {
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserAvatarBase, UserProfileLink } from '~/components/UserAvatar/UserAvatarBase';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants, creatorCardStatsDefaults } from '~/server/common/constants';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { formatDate } from '~/utils/date-helpers';
@@ -84,8 +85,12 @@ const CreatorCardSimpleContent = ({
   } as unknown as UserCreator;
 
   const creator = data || defaultData;
+  const currentUser = useCurrentUser();
 
   if (!creator || user.id === -1) return null;
+
+  // A mod's click on the avatar opens the profile picture, so only the name links to the profile.
+  const modPicture = !!currentUser?.isModerator && !!creator.profilePicture?.id;
 
   // Not compatible with multiple badges, but should work fine for our use-case
   const cosmetics = uniqBy(
@@ -204,7 +209,7 @@ const CreatorCardSimpleContent = ({
                 <Box
                   style={{ minWidth: 0, flex: `1 1 ${NAME_SIDE_MIN_WIDTH}px`, overflow: 'hidden' }}
                 >
-                  <UserProfileLink user={creator} linkToProfile>
+                  <UserProfileLink user={creator} linkToProfile={!modPicture}>
                     <Group wrap="nowrap">
                       <Box className={classes.avatar}>
                         <UserAvatarBase
@@ -218,16 +223,19 @@ const CreatorCardSimpleContent = ({
                           }}
                           user={creatorWithCosmetics}
                           withShowcaseHat
+                          modPictureLink
                         />
                       </Box>
                       <Stack gap={0} ml={70} style={{ minWidth: 0 }}>
-                        <Username
-                          username={creator?.username}
-                          deletedAt={creator?.deletedAt}
-                          cosmetics={cosmetics ?? []}
-                          size="md"
-                          badgeSize={0}
-                        />
+                        <UserProfileLink user={creator} linkToProfile={modPicture}>
+                          <Username
+                            username={creator?.username}
+                            deletedAt={creator?.deletedAt}
+                            cosmetics={cosmetics ?? []}
+                            size="md"
+                            badgeSize={0}
+                          />
+                        </UserProfileLink>
                         {!!subText ? (
                           <>{subText}</>
                         ) : (
