@@ -55,6 +55,19 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_feed_go_transport_remix_cards).toBe('false');
   });
 
+  it('carries the sale-badge transport cohort under its exact Loki field name', () => {
+    // A wire string: the sale badges' Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_active_sales`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportActiveSales: true,
+      feedGoTransportUserCreator: false,
+    });
+    expect(on.exp_feed_go_transport_active_sales).toBe('true');
+    expect(on.exp_feed_go_transport_user_creator).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportUserCreator: true });
+    expect(off.exp_feed_go_transport_active_sales).toBe('false');
+  });
+
   it('carries the creator-card transport cohort under its exact Loki field name', () => {
     // A wire string: the creator card's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_user_creator`. Its own flag, independent of the others.
