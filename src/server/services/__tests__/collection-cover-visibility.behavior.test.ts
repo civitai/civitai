@@ -512,6 +512,18 @@ describe('updateCollectionCoverImage', () => {
     expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["another user's image awaiting review", NEEDS_REVIEW],
+    ["another user's image on a Private post", PRIVATE_POST],
+  ])('shows %s to a moderator on a session, and not on a scoped key', async (_, imageId) => {
+    await expect(setCover(imageId, true, OWNER, false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+    await setCover(imageId, true);
+    expect(dbMock.dbWrite.collection.update).toHaveBeenCalledTimes(1);
+  });
+
   it('sets a cover the owner could see (control)', async () => {
     await setCover(PUBLISHED);
     expect(dbMock.dbWrite.collection.update).toHaveBeenCalledTimes(1);
