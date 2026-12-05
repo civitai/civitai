@@ -52,6 +52,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
+	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
 
 // Procedure is the one tRPC path this service answers.
@@ -471,6 +472,14 @@ type Server struct {
 	// `sticker-placements-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeStickerPlacements bool
+	// VotableTags serves the public `tag.getVotableTags` route with ServeVotableTags (votabletags.go);
+	// nil (or no Cache, Replica or Prefs) = every request there is the `votable-tags-unconfigured`
+	// fallback.
+	VotableTags *votabletags.Deps
+	// ServeVotableTags is FEED_GO_SERVE_VOTABLE_TAGS (default off): compute `tag.getVotableTags` on the
+	// public route. Off, every request there is the `votable-tags-off` fallback (proxied to the Node app)
+	// before anything is computed or a serve slot taken.
+	ServeVotableTags bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
@@ -857,6 +866,8 @@ type Server struct {
 	computeStorylinePostsFn func(context.Context, *http.Request) (*computed, error)
 	// computeStickerPlacementsFn replaces computeStickerPlacements (tests only).
 	computeStickerPlacementsFn func(context.Context, *http.Request) (*computed, error)
+	// computeVotableTagsFn replaces computeVotableTags (tests only).
+	computeVotableTagsFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
 	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).

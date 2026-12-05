@@ -144,6 +144,25 @@ func (p *PackedHiddenPrefs) Lists(ctx context.Context, userID int) (hidden, bloc
 	return lists[0], lists[1], lists[2], true, nil
 }
 
+// BlockedByUserIDs is BlockedByUsers.getCached({ userId }) alone, for amIBlockedByUser (the owner
+// block check of a by-id read): the one field, with Lists' misses (absent, empty or not a packed list:
+// ok false, Node then reads the database and writes the field) and errors.
+func (p *PackedHiddenPrefs) BlockedByUserIDs(ctx context.Context, userID int) ([]int, bool, error) {
+	key := p.Prefix + "packed:user:" + strconv.Itoa(userID) + ":hidden-prefs"
+	b, err := p.Redis.HGet(ctx, key, hiddenPrefsFields[1]).Bytes()
+	if errors.Is(err, redis.Nil) || (err == nil && len(b) == 0) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	list, ok := decodeUserList(b)
+	if !ok {
+		return nil, false, nil
+	}
+	return list, true, nil
+}
+
 // decodeUserList decodes one field: a list of `{ id, username }` rows.
 func decodeUserList(b []byte) ([]int, bool) {
 	v, err := hydrate.Unpack(b)

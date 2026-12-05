@@ -66,3 +66,5 @@ internal/trpc 89
 # usercreator: 98.3% on a local single-package run (go test -cover); raise it if CI measures more.
 internal/usercreator 98
 internal/v1models 91
+# votabletags: first set without a measured run (tests run in CI only); raise it to the measured value.
+internal/votabletags 85

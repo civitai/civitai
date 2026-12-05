@@ -338,6 +338,35 @@ CREATE TABLE "Tag" (
   type "TagType" NOT NULL DEFAULT 'UserGenerated'
 );
 
+-- tag.getVotableTags' image-tags lookup (internal/votabletags). A view in the app (over
+-- TagsOnImageDetails, TagsOnImageVote and Tag); a table here with the view's column types: score
+-- numeric, the vote counts bigint, lastUpvote the votes' timestamp(3).
+CREATE TABLE "ImageTag" (
+  "imageId"      integer NOT NULL,
+  "tagId"        integer NOT NULL,
+  "tagName"      citext NOT NULL,
+  "tagType"      "TagType" NOT NULL,
+  score          numeric NOT NULL,
+  "upVotes"      bigint NOT NULL,
+  "downVotes"    bigint NOT NULL,
+  "tagNsfwLevel" integer NOT NULL,
+  automated      boolean NOT NULL,
+  "needsReview"  boolean NOT NULL,
+  concrete       boolean NOT NULL,
+  "lastUpvote"   timestamp(3),
+  source         "TagSource" NOT NULL,
+  PRIMARY KEY ("imageId", "tagId")
+);
+
+-- tag.getVotableTags' viewer votes (internal/votabletags).
+CREATE TABLE "TagsOnImageVote" (
+  "imageId" integer NOT NULL,
+  "tagId"   integer NOT NULL,
+  "userId"  integer NOT NULL,
+  vote      integer NOT NULL,
+  PRIMARY KEY ("tagId", "imageId", "userId")
+);
+
 CREATE TABLE "TagsOnModels" (
   "modelId" integer NOT NULL,
   "tagId"   integer NOT NULL,

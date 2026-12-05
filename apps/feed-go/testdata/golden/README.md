@@ -421,6 +421,23 @@ transcriptions, checked in CI against the real service by
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-resource-select.mjs
 ```
 
+## votable-tags
+
+`votable-tags/*.json` hold `tag.getVotableTags` for an image (DESIGN.md §31), written by
+`gen-votable-tags.mjs`: per fixture the instant, the viewer and their music flag, the image-tags cache
+entry (`packed:caches:image-tags:<id>`, as JSON with `$date` markers and as msgpackr-packed base64), the
+viewer's blocked-by field, the statements Node sends (the image's visibility statement, whose text is read
+from `comment-section-route/cases.json`; the image-tags lookup for a miss; the viewer's votes: text,
+arguments, columns and rows) and Node's answer as superjson and devalue, or the NOT_FOUND it throws. The
+arguments, the Kysely texts and getVotableTags' image branch are transcriptions;
+`src/server/services/__tests__/votable-tags.feed-go-golden.test.ts` runs the real handler over the same
+entries and rows at the same instant and requires the same statements and bytes.
+`internal/server/votabletags_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-votable-tags.mjs   # from the repo root
+```
+
 ## active-sales
 
 `active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §28), written by `gen-active-sales.mjs`: per
