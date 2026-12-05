@@ -108,15 +108,12 @@ export const missedNotificationsDigestEmail = createEmail({
       })
       .join('');
     const more = moreLine(data);
-    const footer = `You're getting this because
-      "${escapeHtml(
-        MISSED_DIGEST_DISPLAY_NAME
-      )}" is on. <a href="${notificationSettingsUrl()}" style="color: ${
-      emailTheme.link
-    };">Manage notification emails</a>
-      or <a href="${escapeHtml(unsubscribeUrl)}" style="color: ${
-      emailTheme.link
-    };">unsubscribe from this one</a>.`;
+    const linkStyle = `color: ${emailTheme.link};`;
+    const footer = `You can turn this weekly digest off anytime in your <a href="${notificationSettingsUrl()}" style="${linkStyle}">notification settings</a> ("${escapeHtml(
+      MISSED_DIGEST_DISPLAY_NAME
+    )}"). Or <a href="${escapeHtml(
+      unsubscribeUrl
+    )}" style="${linkStyle}">unsubscribe with one click</a>.`;
     return simpleEmailWithTemplate({
       icon: '📬',
       accent: 'blue',
@@ -145,9 +142,8 @@ export const missedNotificationsDigestEmail = createEmail({
         .join('\n\n'),
       more ?? '',
       `See all notifications: ${data.allUrl ?? notificationsPageUrl()}`,
-      `You're getting this because "${MISSED_DIGEST_DISPLAY_NAME}" is on.`,
-      `Manage notification emails: ${notificationSettingsUrl()}`,
-      `Unsubscribe from this one: ${ctx?.unsubscribeUrl ?? data.unsubscribeUrl}`,
+      `You can turn this weekly digest off anytime in your notification settings ("${MISSED_DIGEST_DISPLAY_NAME}"): ${notificationSettingsUrl()}`,
+      `Or unsubscribe with one click: ${ctx?.unsubscribeUrl ?? data.unsubscribeUrl}`,
     ]
       .filter(Boolean)
       .join('\n\n');

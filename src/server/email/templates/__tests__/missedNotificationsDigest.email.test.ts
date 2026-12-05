@@ -105,3 +105,25 @@ describe('missed notifications digest: separation between items', () => {
     );
   });
 });
+
+describe('missed notifications digest: footer', () => {
+  const SETTINGS = 'https://civitai.com/user/account#notification-settings';
+  const UNSUBSCRIBE = 'https://civitai.com/api/notifications/email-unsubscribe?u=1&s=x';
+
+  it('tells the reader they can turn the digest off in notification settings, with a link', () => {
+    expect(html([])).toContain(
+      'You can turn this weekly digest off anytime in your ' +
+        `<a href="${SETTINGS}" style="color: #1971C2;">notification settings</a> ` +
+        '("Weekly email of notifications you missed"). ' +
+        'Or <a href="https://civitai.com/api/notifications/email-unsubscribe?u=1&amp;s=x" style="color: #1971C2;">unsubscribe with one click</a>.'
+    );
+  });
+
+  it('says the same in the plain-text part, with both URLs written out', () => {
+    expect(text([])).toContain(
+      'You can turn this weekly digest off anytime in your notification settings ' +
+        `("Weekly email of notifications you missed"): ${SETTINGS}\n\n` +
+        `Or unsubscribe with one click: ${UNSUBSCRIBE}`
+    );
+  });
+});
