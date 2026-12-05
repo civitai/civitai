@@ -5,7 +5,7 @@
  * ./training-tags.fixtures/ define it. The orchestrator's model scanner ports this function and must
  * pass the same fixtures, so change a rule here only together with the spec and the fixtures.
  *
- * Mechanism only: it counts what the file says and never ranks or flags a tag.
+ * Mechanism only: it counts what the file says and makes no judgement about which tags matter.
  */
 
 export type TrainingTagStatus = 'ok' | 'no-tag-keys' | 'placeholder' | 'parse-failed';

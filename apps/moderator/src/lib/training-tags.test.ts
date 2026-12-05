@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { summarizeTrainingTags, TRAINING_TAG_LIMITS } from './training-tags';
 
-// The golden fixtures are the spec the scanner port must also pass; each one is hand-written.
+// The golden fixtures are the spec the scanner port must also pass.
 const dir = join(__dirname, 'training-tags.fixtures');
 const fixtures = readdirSync(dir)
   .filter((f) => f.endsWith('.json'))
