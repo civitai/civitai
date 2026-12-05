@@ -36,7 +36,8 @@ export type GenerationFetchPrincipal = { id: number; isModerator: false };
  * A provider that runs generation jobs, authenticated by its per-provider download token, or by a
  * provider link minted for `credential`. It is served what generation is served today: any version
  * that is not removed, refused or in moderator review, whoever owns it and whatever its access
- * settings, and any of its files. A weights-locked version only when `credential` may fetch one
+ * settings, and any of its files. A weights-locked version's files, or a file whose url one of
+ * them shares on any version, only when `credential` may fetch locked weights
  * (`mayFetchLockedWeights`).
  */
 export type ProviderFetchPrincipal = {
