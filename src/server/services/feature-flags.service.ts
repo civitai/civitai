@@ -1580,12 +1580,16 @@ function computeFeatureFlags(
   fliptContext: Record<string, string> = buildRequestFliptContext(ctx)
 ): FeatureAccess {
   const keys = Object.keys(featureFlags) as FeatureFlagKey[];
-  return keys.reduce<FeatureAccess>((acc, key) => {
+  const present = keys.reduce<FeatureAccess>((acc, key) => {
     // Delegate the per-key decision to the shared evaluator so eager output is
     // byte-identical to the lazy per-flag path (same code, same order).
     if (isFeatureFlagKeyPresent(key, ctx, fliptContext)) acc[key] = true;
     return acc;
   }, {} as FeatureAccess);
+  // One keyed store per flag leaves V8 holding `present` as a dictionary, and both caches hand
+  // out a spread copy of what they store on every hit: copying a dictionary is the slow path.
+  // A spread copy is a fast-properties object with the same keys in the same order.
+  return { ...present };
 }
 
 // getFeatureFlags is PURE given (user identity, host, region, live Flipt config):
@@ -1800,6 +1804,11 @@ export function resetFeatureFlagsStateVersionCacheForTests() {
   isStateVersionCacheEnabled = createCachedFlagGate(readStateVersionCacheSwitch);
   versionedFeatureAccess = null;
   featureAccessCache = createTwoGenerationCache(FEATURE_ACCESS_MAX);
+}
+
+/** Tests only: the whole-registry result both caches store. */
+export function computeFeatureFlagsForTests(ctx: FeatureAccessContext): FeatureAccess {
+  return computeFeatureFlags(ctx);
 }
 
 /**
