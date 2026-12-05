@@ -325,7 +325,7 @@ export const getJudgingPairHandler = async ({
   input: GetJudgingPairSchema;
   ctx: ProtectedContext;
 }) => {
-  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
   const pair = await getJudgingPair({
     ...input,
     userId: ctx.user.id,
@@ -374,7 +374,7 @@ export const submitVoteHandler = async ({
   input: SubmitVoteSchema;
   ctx: ProtectedContext;
 }) => {
-  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
   return submitVote({
     ...input,
     userId: ctx.user.id,
@@ -389,7 +389,7 @@ export const dismissJudgingPairHandler = async ({
   input: DismissJudgingPairSchema;
   ctx: ProtectedContext;
 }) => {
-  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
   return dismissJudgingPair({ ...input, userId: ctx.user.id });
 };
 
@@ -500,7 +500,7 @@ export const getCreateEligibilityHandler = async ({ ctx }: { ctx: ProtectedConte
 };
 
 export const getJudgeEligibilityHandler = async ({ ctx }: { ctx: ProtectedContext }) =>
-  getCrucibleJudgeEligibility({ userId: ctx.user.id, isModerator: ctx.user.isModerator });
+  getCrucibleJudgeEligibility({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
 
 export const getUserCrucibleStatsHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getUserCrucibleStats({ userId: ctx.user.id });
