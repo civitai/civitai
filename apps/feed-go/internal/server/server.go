@@ -42,6 +42,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
@@ -499,6 +500,14 @@ type Server struct {
 	// the public route. Off, every request there is the `donation-goal-off` fallback (proxied to the Node
 	// app) before anything is computed or a serve slot taken.
 	ServeDonationGoal bool
+	// PlacementSpace serves the public `placement.getSpace` route with ServePlacementSpace
+	// (placementspace.go); nil (or no Primary or Replica) = every request there is the
+	// `placement-space-unconfigured` fallback.
+	PlacementSpace *placementspace.Deps
+	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
+	// the public route. Off, every request there is the `placement-space-off` fallback (proxied to the
+	// Node app) before anything is computed or a serve slot taken.
+	ServePlacementSpace bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
@@ -891,6 +900,8 @@ type Server struct {
 	computeEngagedModelsFn func(context.Context, *http.Request) (*computed, error)
 	// computeDonationGoalFn replaces computeDonationGoal (tests only).
 	computeDonationGoalFn func(context.Context, *http.Request) (*computed, error)
+	// computePlacementSpaceFn replaces computePlacementSpace (tests only).
+	computePlacementSpaceFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
 	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).

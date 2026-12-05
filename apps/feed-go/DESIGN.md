@@ -7691,6 +7691,110 @@ Known divergences, each accepted:
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
 
+## 32. `placement.getSpace` (tRPC; served only behind `FEED_GO_SERVE_PLACEMENT_SPACE`, default off)
+
+The sticker space of an image: what placing a sticker on it costs, who is paid, how many free slots are
+left. The image page asks for it once per image viewed (`useImagePlacementSpace`, 60 s stale time). On
+2026-12-04 it was 1.25% of the tRPC pool's active JS CPU (Pyroscope), ~34 calls/s at about 0.48 ms CPU
+each. Every call the client sends is `{ surface: 'sticker', targetType: 'image', targetId }`
+(`src/components/Sticker/placement.util.ts`, the only caller), and 97% of them carry a session
+(`civitai_app_trpc_caller_calls_total{path="placement.getSpace"}` by caller over 24 h to 2026-12-05
+03:39Z: 2.57M session, 78k anonymous browser; 26.4 of 27.2 calls/s at 03:39Z and 34.8 of 35.9 at 15–16Z
+on 12-04). It writes nothing. No shadow: parity is pinned by fixtures the running Node procedure is
+checked against (§32.4).
+
+### 32.1 What the Node path does
+
+Router `placement.getSpace` (`publicProcedure`, input `getPlacementSpaceSchema`: `surface` one of
+`placementSurfaces`, `targetType` `image` or `model`, `targetId` a positive integer):
+
+1. `assertPromotionSurfaceReadable`: a `storyline` surface is refused (403); a promotion surface needs the
+   viewer's `creatorPromotions` feature; a sticker space reads nothing of the viewer;
+2. `isFliptSync('placement-space-read-cache')` (a global boolean, no entity): on, the space rows are read
+   through a Redis display cache (`resolvePlacementSpaceForDisplay`); off, unknown or unreadable,
+   `resolvePlacementSpaceFor`. In production it reads off: no `civitai_app_cache_hit_total` or
+   `civitai_app_cache_miss_total` series names its cache over the 24 h to 2026-12-05, against 506 and 253
+   for the remix-gallery caches, the positive control;
+3. `resolvePlacementSpaceFor` (`placement-space.service.ts`): `surfaceAcceptsTarget` (a sticker on a
+   model is refused, 400); the target from the **primary** (`getImagePlacementTarget`: owner, post,
+   type, owner's username; no row is a 400); the space rows from the **primary**
+   (`listPlacementSpacesFor`: the image, its post when it has one, the owner's account); the account's
+   `mediaTypes` setting (`stickerMediaTypes`) closing the account level for a medium it leaves out;
+   `resolvePlacementSpace` (image, then post, then account, for mode, price and free slots independently,
+   the sticker defaults `review`, 100 and 1; settings merged account < post < image by `Object.assign`);
+   `getPlacementConfig` (the `placement:config` KeyValue row, replica) and `placementPriceRange` (the
+   owner's score from the replica, the owner's subscriptions from the primary through
+   `getCapTierViaKysely`, the tier read under `TIER_METADATA_KEY`); and, when the space has free slots,
+   `displayedReservedFreeSlots` (replica: the held free placements net of team- and event-waived ones).
+
+The answer is `{ ownerId, mediaType, ownerUsername, mode, setPrice, price, cap, ownerShare, declineFee,
+declineFeeRate, hostDeclineFeePercent: null, setFreeSlots, freeSlots, freeSlotCap, freeSlotsRemaining,
+settings }`. createContext's cache policy applies: private for a session, the public TTL signed out.
+
+### 32.2 What is served, and what is handed back
+
+Served (`internal/placementspace`, `computePlacementSpace`): an unbatched GET for a sticker space on an
+image, signed out or from a session that is not an API key's user or banned (a moderator gets the answer
+everyone gets), while the read-cache flag is known off (`flipt.Switch.Off`: read off, or absent, within
+the staleness bound). The reads are Node's statements on Node's pools; the config, the score and the
+subscriptions are read concurrently. The space resolution's rules and reads are `internal/placement`'s,
+shared with §25 (`placement.getRemixGalleryVisibility`), which still reads no tier (its own hand-back).
+
+| Reason | Why |
+|---|---|
+| `placement-space-off` | the switch is off (nothing is read) |
+| `placement-space-unconfigured` | no primary, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a surface or target type outside the enums, an id that is not a positive integer), and an id past int4 (Node's primary read then fails); a key zod strips |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `placement-space-banned`, `placement-space-api-key` | a banned session's context and a bearer credential's scope are not modelled |
+| `placement-space-surface` | any surface but `sticker`: `storyline` (Node's 403), the promotion surfaces (gated per viewer by `creatorPromotions`), `remixGallery` (no client asks this procedure for it) |
+| `placement-space-target` | a model target (Node's 400) |
+| `placement-space-read-cache` | the read-cache flag on, or not known off (Node would read the display cache, which this port does not read) |
+| `placement-space-no-image` | an image the primary does not hold (Node's 400) |
+| `placement-space-settings` | a space's settings that are not a JSON object (null aside), or hold at any depth a `__proto__` key (Object.assign sets a prototype), an array-index key (which a JS object orders first), a number past float64 or a negative zero |
+| `placement-space-product-metadata` | an owner's subscription whose product metadata the conservative schema check cannot say Node's parse accepts (Node's parse throws) |
+| `placement-space-tier` | an owner in good standing on a subscription, where the caps differ by tier and `TIER_METADATA_KEY` is not `tier` (the tier is then not read here) |
+| `placement-space-value` | a username, mode or settings string the writers here would not write as Node's (invalid UTF-8, U+2028, U+2029) |
+
+A failed read is an error (`error` hand-back), where Node's failed config read falls back to the
+defaults and its other failed reads are a 500.
+
+### 32.3 Flags and settings
+
+`FEED_GO_SERVE_PLACEMENT_SPACE` (default off); on, it reads `DATABASE_URL` (the primary) and refuses to
+start without it, and opens the primary pool (`FEED_GO_PRIMARY_MAX_CONNS`, shared with §3.1 and §25):
+three primary statements per served call, the same three Node sends per call today, so the move adds no
+primary load but does put them on this pool, which must be sized before the switch serves real traffic.
+`placement-space-read-cache` is read from Flipt (`FLIPT_URL`) only with the switch on. Every other env
+name of this route starts `FEED_GO_PLACEMENT_SPACE_` or is that switch (the deletion clock's
+`placement-space` label); `TIER_METADATA_KEY` is the app's own variable, read as §15 reads it. The route
+shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`placement-space` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-placement-space`) and an exact-path edge route send
+`/api/trpc-go/placement.getSpace` here; nothing in this change does.
+
+### 32.4 Parity evidence and known divergences
+
+`testdata/golden/placement-space/` (written by `gen-placement-space.mjs`) holds per fixture the input,
+the statements (text, arguments, pool, rows) and Node's answer as superjson and devalue: every default
+(no space row, config, score or subscription); every level set (mode and price from the image, free
+slots from the post, settings merged with a key keeping its first place, nested values, a gold owner,
+a config's decline fee and platform share, held and waived free placements; signed out); a video whose
+account takes stickers on images only (the account level off; an incomplete and a renewal-sent gold
+dropped for a silver); and no free slots (no reserved count; a refused config row; a negative score; a
+founder pricing as free; a price over the cap). `src/server/services/__tests__/placement-space.feed-go-golden.test.ts`
+runs the real router procedure over the same rows and requires the same statements and bytes;
+`TestServeGolden` and `TestPlacementSpaceGolden` require the same of `placementspace.Serve` and of the
+public route (signed out, signed in, a moderator); `TestIntegrationServe` runs the statements on Postgres.
+
+Known divergences, each accepted:
+
+- a failed placement-config read is handed back as an error, where Node prices with the defaults;
+- the reads run against the pools at this service's instant, so a space written between Node's reads
+  and these can differ for that request (as between two Node requests);
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
 ## 33. `user.getEngagedModelsByIds` (tRPC; served only behind `FEED_GO_SERVE_ENGAGED_MODELS`, default off)
 
 The engaged-model membership behind model cards, category cards and image resources: which of the

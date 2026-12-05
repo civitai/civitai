@@ -522,6 +522,22 @@ the same entries and rows at the same instant and requires the same statements a
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-donation-goal.mjs   # from the repo root
 ```
 
+## placement-space
+
+`placement-space/*.json` hold `placement.getSpace` for a sticker space on an image (DESIGN.md §32), written
+by `gen-placement-space.mjs`: per fixture the input, the statements Node sends with
+`placement-space-read-cache` off (text, arguments, pool and the rows each answers; a space row's
+`settings` with its keys in jsonb's order) and Node's answer as superjson and devalue. The statements and
+the value (resolvePlacementSpaceFor, getPlacementConfig, placementPriceRange, getCapTierViaKysely,
+displayedReservedFreeSlots) are transcriptions; `src/server/services/__tests__/placement-space.feed-go-golden.test.ts`
+runs the real router procedure over the same rows and requires the same statements and bytes.
+`internal/placementspace/golden_test.go` and `internal/server/placementspace_golden_test.go` hold feed-go's
+`Serve` and public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-placement-space.mjs   # from the repo root
+```
+
 ## user-creator
 
 `user-creator/cases.json` holds `user.getCreator` (DESIGN.md §26), written by `gen-user-creator.mjs`

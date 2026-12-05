@@ -1,0 +1,224 @@
+{
+  "name": "levels-and-settings",
+  "request": {
+    "input": "{\"json\":{\"surface\":\"sticker\",\"targetType\":\"image\",\"targetId\":6200}}",
+    "viewerId": null
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "target",
+        "pool": "primary",
+        "sql": "select \"Image\".\"id\", \"Image\".\"userId\", \"Image\".\"postId\", \"Image\".\"type\", \"User\".\"username\" from \"Image\" left join \"User\" on \"User\".\"id\" = \"Image\".\"userId\" where \"Image\".\"id\" = $1",
+        "args": [
+          6200
+        ],
+        "rows": [
+          {
+            "id": 6200,
+            "userId": 720,
+            "postId": 8200,
+            "type": "image",
+            "username": "owner720"
+          }
+        ]
+      },
+      {
+        "name": "spaces",
+        "pool": "primary",
+        "sql": "select \"entityType\", \"mode\", \"price\", \"freeSlots\", \"settings\" from \"PlacementSpace\" where \"surface\" = $1 and ((\"entityType\" = $2 and \"entityId\" = $3) or (\"entityType\" = $4 and \"entityId\" = $5) or (\"entityType\" = $6 and \"entityId\" = $7))",
+        "args": [
+          "sticker",
+          "image",
+          6200,
+          "post",
+          8200,
+          "user",
+          720
+        ],
+        "rows": [
+          {
+            "entityType": "image",
+            "mode": "auto",
+            "price": 700,
+            "freeSlots": null,
+            "settings": {
+              "x": 1,
+              "note": "Ünïcode ✓ \"quoted\"",
+              "scale": {
+                "max": 2.5,
+                "min": 0.25
+              }
+            }
+          },
+          {
+            "entityType": "post",
+            "mode": "review",
+            "price": null,
+            "freeSlots": 3,
+            "settings": {
+              "x": 2,
+              "theme": "light"
+            }
+          },
+          {
+            "entityType": "user",
+            "mode": "off",
+            "price": 50,
+            "freeSlots": 9,
+            "settings": {
+              "flags": [
+                true,
+                null,
+                3
+              ],
+              "theme": "dark",
+              "mediaTypes": [
+                "image",
+                "video"
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "config",
+        "pool": "replica",
+        "sql": "select \"KeyValue\".\"key\", \"KeyValue\".\"value\" from \"KeyValue\" where \"KeyValue\".\"key\" = $1",
+        "args": [
+          "placement:config"
+        ],
+        "rows": [
+          {
+            "key": "placement:config",
+            "value": {
+              "declineFeeRates": {
+                "sticker": 0.29
+              },
+              "approvalShares": {
+                "sticker": {
+                  "platform": 0.1
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "score",
+        "pool": "replica",
+        "sql": "select floor((meta -> 'scores' ->> 'total')::numeric)::int as \"score\" from \"User\" where \"id\" = $1",
+        "args": [
+          720
+        ],
+        "rows": [
+          {
+            "score": 30000
+          }
+        ]
+      },
+      {
+        "name": "subscriptions",
+        "pool": "primary",
+        "sql": "select \"s\".\"id\", \"s\".\"status\", \"s\".\"cancelAtPeriodEnd\", \"s\".\"cancelAt\", \"s\".\"canceledAt\", \"s\".\"currentPeriodStart\", \"s\".\"currentPeriodEnd\", \"s\".\"createdAt\", \"s\".\"endedAt\", \"s\".\"metadata\", \"s\".\"buzzType\", \"product\".\"id\" as \"productId\", \"product\".\"name\" as \"productName\", \"product\".\"description\" as \"productDescription\", \"product\".\"metadata\" as \"productMetadata\", \"product\".\"provider\" as \"productProvider\", \"product\".\"active\" as \"productActive\", \"price\".\"id\" as \"priceId\", \"price\".\"unitAmount\" as \"priceUnitAmount\", \"price\".\"interval\" as \"priceInterval\", \"price\".\"intervalCount\" as \"priceIntervalCount\", \"price\".\"currency\" as \"priceCurrency\", \"price\".\"active\" as \"priceActive\" from \"CustomerSubscription\" as \"s\" inner join \"Product\" as \"product\" on \"product\".\"id\" = \"s\".\"productId\" inner join \"Price\" as \"price\" on \"price\".\"id\" = \"s\".\"priceId\" where \"s\".\"userId\" = $1 and \"s\".\"status\" not in ($2, $3, $4, $5)",
+        "args": [
+          720,
+          "canceled",
+          "incomplete_expired",
+          "past_due",
+          "unpaid"
+        ],
+        "rows": [
+          {
+            "id": "sub_0",
+            "status": "active",
+            "cancelAtPeriodEnd": false,
+            "cancelAt": null,
+            "canceledAt": null,
+            "currentPeriodStart": "2026-11-01T00:00:00.000Z",
+            "currentPeriodEnd": "2026-12-01T00:00:00.000Z",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "endedAt": null,
+            "metadata": {},
+            "buzzType": "yellow",
+            "productId": "prod_0",
+            "productName": "Membership",
+            "productDescription": null,
+            "productMetadata": {
+              "tier": "gold",
+              "monthlyBuzz": "5000"
+            },
+            "productProvider": "Paddle",
+            "productActive": true,
+            "priceId": "price_0",
+            "priceUnitAmount": 1000,
+            "priceInterval": "month",
+            "priceIntervalCount": 1,
+            "priceCurrency": "USD",
+            "priceActive": true
+          }
+        ]
+      },
+      {
+        "name": "reserved",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6)",
+        "args": [
+          "sticker",
+          "image",
+          6200,
+          true,
+          "pending",
+          "approved"
+        ],
+        "rows": [
+          {
+            "count": 3
+          }
+        ]
+      },
+      {
+        "name": "reservedTeam",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "sticker",
+          "image",
+          6200,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "team"
+        ],
+        "rows": [
+          {
+            "count": 1
+          }
+        ]
+      },
+      {
+        "name": "reservedEvent",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "sticker",
+          "image",
+          6200,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "event"
+        ],
+        "rows": [
+          {
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"ownerId\":720,\"mediaType\":\"image\",\"ownerUsername\":\"owner720\",\"mode\":\"auto\",\"setPrice\":700,\"price\":700,\"cap\":2500,\"ownerShare\":0.9,\"declineFee\":203,\"declineFeeRate\":0.29,\"hostDeclineFeePercent\":null,\"setFreeSlots\":3,\"freeSlots\":3,\"freeSlotCap\":8,\"freeSlotsRemaining\":1,\"settings\":{\"flags\":[true,null,3],\"theme\":\"light\",\"mediaTypes\":[\"image\",\"video\"],\"x\":1,\"note\":\"Ünïcode ✓ \\\"quoted\\\"\",\"scale\":{\"max\":2.5,\"min\":0.25}}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"ownerId\\\":1,\\\"mediaType\\\":2,\\\"ownerUsername\\\":3,\\\"mode\\\":4,\\\"setPrice\\\":5,\\\"price\\\":5,\\\"cap\\\":6,\\\"ownerShare\\\":7,\\\"declineFee\\\":8,\\\"declineFeeRate\\\":9,\\\"hostDeclineFeePercent\\\":10,\\\"setFreeSlots\\\":11,\\\"freeSlots\\\":11,\\\"freeSlotCap\\\":12,\\\"freeSlotsRemaining\\\":13,\\\"settings\\\":14},720,\\\"image\\\",\\\"owner720\\\",\\\"auto\\\",700,2500,0.9,203,0.29,null,3,8,1,{\\\"flags\\\":15,\\\"theme\\\":17,\\\"mediaTypes\\\":18,\\\"x\\\":13,\\\"note\\\":20,\\\"scale\\\":21},[16,10,11],true,\\\"light\\\",[2,19],\\\"video\\\",\\\"Ünïcode ✓ \\\\\\\"quoted\\\\\\\"\\\",{\\\"max\\\":22,\\\"min\\\":23},2.5,0.25]\"}}"
+  }
+}
