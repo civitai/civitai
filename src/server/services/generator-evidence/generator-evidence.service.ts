@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import plimit from 'p-limit';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { createCsamReport } from '~/server/services/csam.service';
+import { createCsamReport, settleMissingInputs } from '~/server/services/csam.service';
 import { csamEvidenceStore } from '~/server/services/generator-evidence/evidence-store';
 import { getViewedEvidence } from '~/server/services/generator-evidence/evidence-views';
 import type { EvidenceJob, EvidenceRef } from '~/server/services/generator-evidence/evidence-refs';
@@ -297,7 +297,8 @@ export async function preserveGeneratorEvidence(
   if (isGeneratorEvidenceDetails(pending?.details))
     for (const job of pending.details.generatedImages ?? [])
       for (const blob of job.blobs ?? [])
-        if (holdsCopyStatus(blob.status)) kept.set(blob.blobId, blob);
+        if (holdsCopyStatus(blob.status) && !holdsCopy(kept.get(blob.blobId)))
+          kept.set(blob.blobId, blob);
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
@@ -554,14 +555,16 @@ async function changeEvidenceFile(
     if (!locked || !isGeneratorEvidenceDetails(locked.details))
       throw new TRPCError({ code: 'CONFLICT', message: 'This report can no longer be changed.' });
     let found = false;
-    const generatedImages = locked.details.generatedImages.map((job) => ({
-      ...job,
-      blobs: job.blobs.map((blob) => {
-        if (blob.blobId !== input.blobId) return blob;
-        found = true;
-        return change(blob);
-      }),
-    }));
+    const generatedImages = settleMissingInputs(
+      locked.details.generatedImages.map((job) => ({
+        ...job,
+        blobs: job.blobs.map((blob) => {
+          if (blob.blobId !== input.blobId) return blob;
+          found = true;
+          return change(blob);
+        }),
+      }))
+    ) as StoredEvidenceJob[];
     if (!found)
       throw new TRPCError({ code: 'NOT_FOUND', message: 'This report does not name that file.' });
     const details: GeneratorEvidenceDetails = {

@@ -71,7 +71,8 @@ const STEP_NAME = /^[A-Za-z0-9 ._:-]{1,200}$/;
 /**
  * What a preserve run's manifest offers for one user: the copies it made, by blob id, the
  * workflows and triggers it covered, and the inputs it found in those workflows. Only rows for that
- * user whose copy sits under the manifest's own folder count; nothing is trusted until it is read back.
+ * user count, and a copy only if it sits under the manifest's own folder; no copy is trusted until it
+ * is read back.
  * `storedInputs` is set only by a run that read the stored workflows: its counts row says how many
  * input keys it found at a path it does not recognise.
  */
@@ -105,7 +106,9 @@ export function parseManifest(text: string, key: string, userId: number) {
 
     if (row.kind === 'run' && row.status === 'counts' && isRecord(row.counts)) {
       const unrecognized = int(row.counts['input:unrecognized-shape']);
-      if (unrecognized !== undefined && unrecognized >= 0) storedInputs = { unrecognized };
+      // A second counts row never lowers the count: any input at an unrecognised path stands.
+      if (unrecognized !== undefined && unrecognized >= 0)
+        storedInputs = { unrecognized: Math.max(unrecognized, storedInputs?.unrecognized ?? 0) };
     }
 
     const imageId = str(row.imageId);

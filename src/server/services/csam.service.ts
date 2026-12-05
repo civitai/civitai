@@ -193,7 +193,7 @@ function foldStoredInputs(kept: Record<string, unknown>, entry: Record<string, u
 }
 
 /** An input is missing only while no job of the folded report holds a copy of it. */
-function settleMissingInputs(jobs: Record<string, unknown>[]) {
+export function settleMissingInputs(jobs: Record<string, unknown>[]) {
   const held = new Set(
     jobs.flatMap((job) =>
       (Array.isArray(job.blobs) ? job.blobs : []).flatMap((blob) =>

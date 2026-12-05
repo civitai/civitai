@@ -908,6 +908,33 @@ describe('preserveGeneratorEvidence', () => {
           ...over,
         });
 
+        it('is held when one job of the pending report has its copy and a later job only its exclusion', async () => {
+          dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({
+            details: {
+              generatorEvidence: { version: 1 },
+              generatedImages: [
+                { jobId: 'job-a', source: 'workflow', blobs: [held({ status: 'excluded' })] },
+                {
+                  jobId: 'job-b',
+                  source: 'workflow',
+                  blobs: [held({ status: 'excluded', evidenceKey: undefined })],
+                },
+              ],
+            },
+          } as never);
+          const store = memoryStore({
+            [MANIFEST]: manifestOf(row(), inputRow({ status: 'gone', objectKey: undefined })),
+            [COPY]: bytes,
+          });
+
+          await preserveRun(store);
+
+          expect(filedJob().storedInputs).toBe('from-manifest');
+          expect(filedJob().blobs).toContainEqual(
+            expect.objectContaining({ blobId: SOURCE, evidenceKey: 'held-key' })
+          );
+        });
+
         it('is still missing when the report only holds an exclusion of it with no copy', async () => {
           pendingWith(held({ status: 'excluded', evidenceKey: undefined, fromManifest: true }));
           const store = memoryStore({
@@ -1065,6 +1092,65 @@ describe('preserveGeneratorEvidence', () => {
         await preserveRun(store);
 
         expect(filedJob().storedInputs).toBe('not-confirmed-no-run-counts');
+      });
+
+      it('does not let a later counts row lower the count of inputs at unrecognised paths', async () => {
+        const store = memoryStore({
+          [MANIFEST]: Buffer.from([row(), countsRow(2), countsRow(0)].join('\n') + '\n'),
+          [COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        expect(filedJob().storedInputs).toBe('not-confirmed-no-run-counts');
+      });
+
+      it('does not call an input missing when another workflow of the same filing holds its copy', async () => {
+        const OTHER = `${USER}-20261102000000000000`;
+        const reader = {
+          ...workflow,
+          id: OTHER,
+          steps: [
+            {
+              ...workflow.steps[0],
+              input: {
+                prompt: 'a prompt',
+                images: [`${config.base}/v2/consumer/blobs/${SOURCE}?sig=x`],
+              },
+              output: { images: [] },
+            },
+          ],
+        };
+        const served = vi.mocked(globalThis.fetch).getMockImplementation()!;
+        vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+          new URL(String(input)).pathname === `/v1/manager/workflows/${OTHER}`
+            ? new Response(JSON.stringify(reader), { status: 200 })
+            : served(input, init)
+        );
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(
+            row(),
+            row({ workflowId: OTHER, imageId: 'NOCOPY000000001.png', status: 'gone' }),
+            inputRow({ status: 'gone', objectKey: undefined })
+          ),
+          [COPY]: bytes,
+        });
+
+        const result = await preserveRun(store);
+
+        const jobs = createCsamReport.mock.calls[0][0].details.generatedImages as {
+          jobId: string;
+          storedInputs?: string;
+          missingInputs?: string[];
+          blobs: { blobId: string; status: string }[];
+        }[];
+        const byId = (id: string) => jobs.find((job) => job.jobId === id)!;
+        expect(byId(OTHER).blobs).toContainEqual(
+          expect.objectContaining({ blobId: SOURCE, status: 'preserved' })
+        );
+        expect(byId(WORKFLOW).storedInputs).toBe('from-manifest');
+        expect(byId(WORKFLOW).missingInputs).toBeUndefined();
+        expect(result.counts['declared inputs not adopted']).toBeUndefined();
       });
 
       it("still calls a workflow read when only another workflow's input has an invalid key", async () => {
@@ -1268,6 +1354,32 @@ describe('preserveGeneratorEvidence', () => {
     beforeEach(() => dbMock.dbWrite.csamReport.update.mockClear());
     const blobOf = (details: ReturnType<typeof report>, blobId: string) =>
       details.generatedImages[0].blobs.find((b) => b.blobId === blobId) as Record<string, unknown>;
+
+    it('clears an input another workflow was missing once a re-copy holds it', async () => {
+      const r = report();
+      Object.assign(r.generatedImages[0].blobs[1], {
+        status: 'unavailable',
+        evidenceKey: undefined,
+      });
+      r.generatedImages.push({
+        jobId: `${WORKFLOW}-b`,
+        source: 'workflow',
+        workflowId: `${WORKFLOW}-b`,
+        storedInputs: 'from-manifest-partial',
+        missingInputs: [INPUT],
+        blobs: [],
+      } as never);
+      dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({ details: r } as never);
+      dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ details: r }] as never);
+
+      await recopyGeneratorEvidenceFile(
+        { reportId: 3, userId: USER, moderatorId: 2, blobId: INPUT },
+        { config, store: memoryStore() }
+      );
+
+      const other = written().generatedImages[1] as Record<string, unknown>;
+      expect([other.storedInputs, other.missingInputs]).toEqual(['from-manifest', undefined]);
+    });
 
     it('excludes the file with its reason, keeps its copy, and withdraws the approval', async () => {
       dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ details: report() }] as never);

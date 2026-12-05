@@ -689,7 +689,20 @@ describe('a second report folded into an unsent one', () => {
       })),
     });
 
-    it.each<[string, Entry, Entry, [string, string[] | undefined]]>([
+    it.each<[string, Entry, Entry, [string | undefined, string[] | undefined]]>([
+      ['a filing from before stored inputs were recorded', {}, {}, [undefined, undefined]],
+      [
+        'a confirmed read stands over a later unconfirmed one',
+        { storedInputs: 'from-manifest' },
+        { storedInputs: 'not-confirmed-no-run-counts' },
+        ['from-manifest', undefined],
+      ],
+      [
+        'a later confirmed read stands over an earlier unconfirmed one',
+        { storedInputs: 'not-confirmed-no-run-counts' },
+        { storedInputs: 'from-manifest' },
+        ['from-manifest', undefined],
+      ],
       [
         'a later read adds what an earlier one did not read',
         { storedInputs: 'not-read-no-manifest' },

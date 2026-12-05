@@ -19,7 +19,7 @@ export const EVIDENCE_MEDIA_TYPES = new Set([
   'video/quicktime',
 ]);
 
-/** A file in this state has its own copy in the evidence store (an exclusion keeps the copy). */
+/** A file in this state keeps any copy it has (an exclusion keeps the copy). Held needs `holdsCopy`. */
 export const holdsCopyStatus = (status: unknown) => status === 'preserved' || status === 'excluded';
 
 /** The report holds this file's bytes: an exclusion of a file never copied holds nothing. */

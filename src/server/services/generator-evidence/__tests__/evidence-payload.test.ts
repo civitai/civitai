@@ -186,6 +186,14 @@ describe('the report lines for files a report cannot carry', () => {
     expect(lines).toEqual([WITHHELD_LINE(1)]);
     expect(lines).not.toContain(EXCLUDED_FILES_NOTICE);
   });
+
+  it('adds the preserved-content notice for a manifest-only input excluded with its copy', () => {
+    const lines = evidenceReportInfo(
+      details([withheld('W1'), manifestStub('S1', { status: 'excluded', evidenceKey: 'k-S1' })])
+    );
+
+    expect(lines).toEqual([WITHHELD_LINE(1), EXCLUDED_FILES_NOTICE]);
+  });
 });
 
 describe('the report line for a workflow whose input files were not all retrieved', () => {
@@ -216,6 +224,7 @@ describe('the report line for a workflow whose input files were not all retrieve
   it.each<[string, Partial<StoredEvidenceJob>, string[]]>([
     // The manifest confirms the read.
     ['every known input retrieved', { storedInputs: 'from-manifest', blobs: [input('IN1')] }, []],
+    ['no known input', { storedInputs: 'from-manifest' }, []],
     [
       'some declared inputs missing',
       {
