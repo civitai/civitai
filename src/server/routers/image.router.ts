@@ -176,7 +176,7 @@ export const imageRouter = router({
       const detail = await getImageDetail({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         music: canSeeSongs(ctx.user ?? undefined),
       });
