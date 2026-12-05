@@ -908,6 +908,11 @@ const sqlImageTagRows = `SELECT "imageId", "source"::text AS "source", "tagId" F
 var alwaysIncludeTags = map[string]bool{"anime": true, "cartoon": true, "comics": true, "manga": true,
 	"man": true, "woman": true, "men": true, "women": true}
 
+// AlwaysIncludeTag is `alwaysIncludeTags.includes(name)`: one list for every port that reads it (this
+// lookup and tag.getVotableTags' Rekognition filter, internal/votabletags; tag.service.ts and caches.ts
+// each build the same list from src/libs/tags.ts).
+func AlwaysIncludeTag(name string) bool { return alwaysIncludeTags[name] }
+
 // lookupTagIDs is tagIdsForImagesCache's lookupFn: per image with at least one enabled tag row,
 // `{imageId, tags}` with the tag ids in row order, each kept when tagCache knows the tag, and a
 // Rekognition label on an image WD14 also tagged kept only when it is a Moderation tag, nameless,
