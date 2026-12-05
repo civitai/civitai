@@ -93,7 +93,6 @@ vi.mock('~/env/other', async (importOriginal) => ({
 vi.mock('~/server/services/image.service', () => ({
   deleteImages: mockDeleteImages,
   ingestImage: vi.fn(async () => true),
-  invalidateManyImageExistence: vi.fn(async () => undefined),
   queueImageSearchIndexUpdate: vi.fn(async () => undefined),
 }));
 
