@@ -223,6 +223,16 @@ describe('getServerAuthSession scope modes, enforcing', () => {
     ).toBe(true);
   });
 
+  it('withholds moderator rights from the internal system account’s key that holds a write scope', async () => {
+    bearerKey(TokenScope.ModelsRead | TokenScope.ModelsWrite, {
+      user: { id: constants.system.user.id, isModerator: true },
+      apiKeyType: 'System',
+    });
+    expect(
+      (await resolve(bearerRequest(), { scope: TokenScope.ModelsRead }))?.user?.isModerator
+    ).toBe(false);
+  });
+
   it('keeps moderator rights where a per-operation check decides', async () => {
     bearerKey(TokenScope.ModelsRead, { user: { id: USER_ID, isModerator: true } });
     expect((await resolve(bearerRequest(), 'defer'))?.user?.isModerator).toBe(true);

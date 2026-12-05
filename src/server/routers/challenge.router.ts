@@ -92,7 +92,11 @@ import {
 import { getJudgeCommentForImage } from '~/server/services/challenge-judge-review.service';
 import { deriveDomainCurrency } from '~/server/games/daily-challenge/challenge-currency';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+  ownerOrModeratorViewer,
+} from '~/server/auth/full-user-credential';
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 
 /**
@@ -458,7 +462,7 @@ export const challengeRouter = router({
       getJudgeCommentForImage({
         ...input,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user?.isModerator,
+        isModerator: credentialViews(ctx).asModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
       })
     ),

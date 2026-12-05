@@ -254,6 +254,54 @@ describe('getFileForModelVersion — orphan model relation + unresolvable URL', 
     if (result.status === 'success') expect(result.url).toBe('https://cdn.example.com/signed');
   });
 
+  // The route passes showSfwFace for a restricted region or a civitai.com host; this is the name
+  // that flag serves.
+  it.each([
+    [true, 'Checkpoint.safetensors'],
+    [false, 'red_title_v1.safetensors'],
+  ])(
+    'with showSfwFace %s, serves a mature model with no .com face as %s',
+    async (showSfwFace, name) => {
+      versionRead.mockResolvedValue(
+        publishedModelVersion({
+          name: 'Red version',
+          model: { ...publishedModelVersion().model, name: 'Red title', nsfw: true },
+        })
+      );
+      listDownloadFilesMock.mockResolvedValue([{ ...aFile, name: 'red_title_v1.safetensors' }]);
+      dbMock.dbRead.model.findMany.mockResolvedValue([
+        {
+          id: 10,
+          name: 'Red title',
+          type: 'Checkpoint',
+          nsfw: true,
+          nsfwLevel: 28,
+          sfwName: null,
+          sfwCoverImageId: null,
+          meta: null,
+        },
+      ] as never);
+      dbMock.dbRead.modelVersion.findMany.mockResolvedValue([{ id: 1, modelId: 10 }] as never);
+      resolveDownloadUrlMock.mockResolvedValue({
+        url: 'https://cdn/ok',
+        urlExpiryDate: new Date(),
+      });
+
+      // A mature model needs a signed-in caller; a stranger, so no owner read.
+      const result = await getFileForModelVersion({
+        modelVersionId: 1,
+        noAuth: true,
+        user: { id: 1 } as never,
+        showSfwFace,
+        attribution: { caller: 'other', actor: 'internal' } as const,
+        redCapable: false,
+      });
+      expect(result.status).toBe('success');
+
+      expect(resolveDownloadUrlMock.mock.calls[0][2]).toBe(name);
+    }
+  );
+
   it('never picks a replaced file when resolving the primary file', async () => {
     versionRead.mockResolvedValue(publishedModelVersion());
     resolveDownloadUrlMock.mockResolvedValue({ url: 'https://cdn/ok', urlExpiryDate: new Date() });

@@ -525,6 +525,15 @@ CREATE TABLE "StorylineChapter" (
   "removedAt"   timestamp(3)
 );
 
+-- source: storyline.getForPosts' participation statement (participatingSQL,
+-- internal/storylineposts/storylineposts.go).
+CREATE TABLE "StorylineCollaborator" (
+  "storylineId" integer NOT NULL,
+  "userId"      integer NOT NULL,
+  "acceptedAt"  timestamp(3),
+  PRIMARY KEY ("storylineId", "userId")
+);
+
 -- source: commentv3.getSection's image visibility (assertImageVisibleToViewer's statement,
 -- internal/commentv3/visibility.go): the postless image's article and bounty gates, the report-listed
 -- rule and the service-deal copies.

@@ -140,6 +140,8 @@ export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
   'storyline',
   // The public takedown forms.
   'takedownRequest',
+  // setRosterOptIn: the caller's own roster setting; nothing charges or pays Buzz.
+  'treeFarm',
   'user',
 ];
 

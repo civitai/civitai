@@ -7309,3 +7309,138 @@ Known divergences, each accepted:
   clock skew of a sale's start or end can differ;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 29. `storyline.getForPosts` (tRPC; served only behind `FEED_GO_SERVE_STORYLINE_POSTS`, default off)
+
+The storyline pill on post cards, the post page's chapter card and image detail's text slides: which of a
+page of posts are chapters of a storyline the viewer may open. Most calls come from image feeds:
+`ImagesProvider` wraps every feed in `StorylineBatchProvider`, which asks for each loaded page's post
+ids in chunks of up to `STORYLINE_POSTS_CHUNK` = 100 (mostly other users' posts), with the viewer's
+browsing level. The rest are one post per call (`useStorylineForPost`: the entry chip, the post page,
+image detail) and 100-post chunks of the viewer's own posts when continuing a storyline. On the 2026-12-03 tRPC Pyroscope ranking it was 1.70% of the pool's
+active-JS CPU (~103 calls/s, ~0.45 ms CPU per call); on 2026-12-04 (one hour,
+`civitai_app_trpc_caller_calls_total`) 87 calls/s, 76 of them from sessions and 11 signed out. Its Node
+CPU is the tRPC chain, the flag reads, the chapter statements (one when no post is a chapter, four
+otherwise, plus the participation statement when a chapter 1 hides its storyline), the row handling,
+and the viewer's excluded-users read, which Node runs on every call whether a chapter needs it or not. It
+writes nothing. No shadow: parity is pinned by fixtures the running Node service is checked against
+(§29.4).
+
+### 29.1 What the Node path does
+
+Router `storyline.getForPosts` (`storylineReadProcedure` = `publicProcedure` +
+`isFlagProtected('storylines')`, FORBIDDEN when the flag is off; input `getStorylinesForPostsSchema`:
+`postIds` up to `STORYLINE_FOR_POSTS_MAX` = 100 positive integers, `browsingLevel` an optional integer
+of at least 0). `applyDomainFeature` strips Blocked from a non-moderator's raw level and clamps it to
+the domain cap (signed in where mature content is not viewable: PG/PG13, an absent level becoming the
+cap); `storylineReaderLevel` gives a signed-in caller who sent none their saved level
+(`getRequestBrowsingLevel`), clamps again and holds the green domain to SFW.
+`getStorylinesForPosts` (`src/server/services/storyline.service.ts`):
+
+1. no ids is `{}`, before anything is read;
+2. concurrently, the chapters (`isFlipt('kysely-hot-reads-8')`: on, `readStorylineChaptersForPostsViaKysely`,
+   `src/server/services/hot-reads-8.reads.ts`: the chapters of the posts, then the storylines with their
+   owners alongside their chapter 1s, then every post those chapters name with its author; off, the
+   Prisma `findMany` twin, whose value `hot-reads-8.kysely-parity.test.ts` pins to the Kysely one) and `getViewerExcludedIds` (the hidden users, and a block either way, bounded
+   to `MAX_EXCLUDED_USER_IDS`, from the viewer's hidden-preferences hash, filled from the database on a
+   miss);
+3. `getParticipatingStorylineIds`: for the storylines the viewer does not own whose chapter 1 hides them
+   (`getStorylineRootHiddenReason`: removed, unpublished, unrated), one `$queryRaw` naming those the viewer
+   is an accepted collaborator of or wrote a standing chapter in;
+4. per chapter with its post: left out when removed (`isStorylineChapterRemoved`), when its storyline is
+   hidden (`isStorylineHidden`: no chapter 1, taken down, its owner banned, deleted, blocked or hidden,
+   or chapter 1 hiding it from a non-participant), when the story is outside the level
+   (`isStorylineOutsideLevel`: chapter 1's level, else the ceiling, raised to the title's rating), and,
+   unless the viewer wrote the post, when the post is unrated, outside the level or above the storyline's
+   ceiling (`storylineLevelAllowed` against `storylineCeiling`). The owner and a moderator skip the
+   storyline checks; a moderator also sees removed chapters.
+
+The answer is `{ [postId]: { chapterId, depth, storylineId, title } }`, post ids ascending (JS
+integer-key order). createContext's cache policy applies (nothing in the chain changes it).
+
+### 29.2 What is served, and what is handed back
+
+Served (`internal/storylineposts`, `computeStorylinePosts`): an unbatched GET with `{ postIds,
+browsingLevel? }` from a signed-in session that is not a moderator, an API key's user or banned, for
+whom the `storylines` flag is on (read per viewer from Flipt with the entity id and context Node's flags
+use, `fliptuser`, as §22 reads it). The level is the router's (`storylineposts.ReaderLevel`). The four
+Kysely statements and the participation statement are Node's text and arguments, on the replica. They
+are sent whichever chapter reader Node uses (`kysely-hot-reads-8` is not read here): the two readers
+return the same value (`StorylineChapter.postId` is unique, chapter 1 is unique per storyline, and
+`hot-reads-8.kysely-parity.test.ts` pins the Kysely twin to Prisma's payload against a real database),
+so only the statement text differs, never the answer, and a gate on the flag would hand back every call
+once the flag is retired (a key Flipt no longer has reads off). The viewer's hidden and blocked users
+are read from the hidden-preferences hash only when a chapter's answer depends on them (a chapter with
+its post, not removed, in a storyline the viewer does not own). A call naming no chapter is one
+statement and no cache read, but feed calls carry up to 100 posts of a page, so how many name a chapter
+is not known (§29.4). The answer is written in Node's key order, as superjson, or
+devalue for a web client that reads it. Chapter 1's publication is judged at the request's instant
+(`clock.Now`).
+
+| Reason | Why |
+|---|---|
+| `storyline-posts-off` | the switch is off (nothing is read) |
+| `storyline-posts-unconfigured` | no deps, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod strips |
+| `storyline-posts-id` | a post id past int4 (Node binds it and Postgres refuses it: a 500, not modelled) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `storyline-posts-signed-out` | the client sends signed-out browsers to `/api/trpc`; not modelled |
+| `storyline-posts-banned`, `storyline-posts-api-key`, `storyline-posts-moderator` | viewers this port does not answer (a moderator's view skips the checks above and keeps Blocked) |
+| `storyline-posts-flag-off` | `storylines` off for the viewer: Node's FORBIDDEN, not written here |
+| `storyline-posts-flag-unknown` | the flag could not be read (no `FLIPT_URL`, a failed read): Node falls back to its static availability |
+| `storyline-posts-level-prefs-unread` | no level sent where nothing caps it, and the session's saved level holds a value of another kind |
+| `storyline-posts-hidden-prefs-miss`, `storyline-posts-hidden-prefs-failed` | the viewer's hidden or blocked users not cached (Node reads the database and fills the hash; never done here), or unreadable; only where the answer depends on them |
+| `storyline-posts-excluded-cap` | more than 30 000 distinct blocked ids, where Node's cap could drop some |
+| `storyline-posts-value` | a title holding U+2028 / U+2029 or invalid UTF-8 |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 29.3 Flags and settings
+
+`FEED_GO_SERVE_STORYLINE_POSTS` (default off). Every env name of this route starts
+`FEED_GO_STORYLINE_POSTS_` or is that switch (the deletion clock's `storyline-posts` label); it has no
+other today. The route shares
+the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`storyline-posts` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-storyline-posts`) and an exact-path edge route send
+`/api/trpc-go/storyline.getForPosts` here; nothing in this change does.
+
+### 29.4 Parity evidence and known divergences
+
+`testdata/golden/storyline-posts/` (written by `gen-storyline-posts.mjs`) holds per fixture the instant,
+the host, the input and session levels, the level, the hash, the statements (text, arguments, rows) and
+Node's answer as superjson and devalue: no chapter (one statement), no ids, chapters in two storylines
+(ids out of order and repeated), every removal and hiding reason (a removed chapter, a taken-down post,
+a banned author, a missing post, a taken-down storyline, a deleted owner, an owner blocked, blocking or
+hidden, no chapter 1, a storyline gone between statements), the reader's level (a post or story outside
+it, an unrated post, a title or moderator rating raising the story, the viewer's own post and storyline),
+the ceilings (minor-flagged, a multi-level post, Blocked, an unknown bit), chapter 1 hiding the storyline
+(unpublished, unrated, scheduled, removed in the viewer's own, Blocked, deleted) with and without
+participation, the saved level, and the green domain.
+`src/server/services/__tests__/storyline-for-posts.feed-go-golden.test.ts` runs the real middleware
+steps, `storylineReaderLevel` and `getStorylinesForPosts` over the same rows and hash at the same instant
+(with `kysely-hot-reads-8` on) and requires the same level, statements and bytes;
+`TestStorylinePostsGolden` requires the same of this route; `TestIntegrationServe` runs the statements on
+Postgres.
+
+Known divergences, each accepted:
+
+- the excluded users are read only where the answer depends on them, and never filled: a call whose
+  chapters do not need them is served whatever the hash holds, where Node reads it (and fills a miss)
+  on every call, failing the call when the read fails. A miss where they are needed is handed back, so
+  the Node call fills the hash for the viewer's next one (it lives 4 to 4.5 hours);
+- the `storylines` flag is evaluated by the Flipt server, not Node's in-process engine (§22.4 has the
+  same divergence and why it holds for this flag: segment-scoped to all users as of 2026-12-04);
+- chapter 1's publication is judged at this service's instant, Node's at its own: a chapter 1 published
+  within clock skew of the request can differ;
+- the chapter statements are always the Kysely ones: while `kysely-hot-reads-8` is off Node sends
+  Prisma's instead, with the same answer (§29.2);
+- the gap every Go-served tRPC route has (§9): `responseMeta`'s per-caller headers and the
+  `next.config.mjs` headers are not sent, and the client version is not read;
+- `feed_go_requests_total{feed_endpoint="storyline-posts"}` counts the calls served here; Node's own
+  counters count only the calls it still answers.
+
+Not measured before this change (each read once the route serves a canary share, from the fallback
+ledger by reason): the share of calls that name a chapter (only those read the hash and send more than
+one statement; a feed chunk of up to 100 posts names one far more often than a single-post call), and
+the hash's miss rate on those calls.

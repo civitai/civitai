@@ -8,10 +8,10 @@ import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
 import {
   hungTodaySql,
-  ornamentCosmeticSql,
   ornamentOnImageSql,
   ornamentPlacementData,
   ornamentRefusal,
+  stickerOrnamentSql,
 } from '~/server/events/tree-farm/ornament-row';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import type { StickerPlacementRow } from '~/server/selectors/sticker-placement-row.selector';
@@ -297,8 +297,7 @@ export async function getMyTreeFarm(userId: number) {
     FROM "UserCosmetic" uc
     JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
     WHERE uc."userId" = ${userId}
-      AND c.type = 'Sticker'::"CosmeticType"
-      AND ${ornamentCosmeticSql()}
+      AND ${stickerOrnamentSql()}
     ORDER BY c.id, starter DESC
   `;
   const nextResetAt = new Date();
