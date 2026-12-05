@@ -59,6 +59,7 @@ describe('feedGoTransportVotableTags is dark until its own Flipt key turns it on
         key === 'feed-go-transport-active-sales' ||
         key === 'feed-go-transport-storyline-posts' ||
         key === 'feed-go-transport-sticker-placements' ||
+        key === 'feed-go-transport-check-notifications' ||
         key === 'feed-go-transport-engaged-models' ||
         key === 'feed-go-transport-donation-goal' ||
         key === 'feed-go-transport-placement-space' ||
@@ -75,6 +76,7 @@ describe('feedGoTransportVotableTags is dark until its own Flipt key turns it on
     expect(flags.feedGoTransportActiveSales).toBe(true);
     expect(flags.feedGoTransportStorylinePosts).toBe(true);
     expect(flags.feedGoTransportStickerPlacements).toBe(true);
+    expect(flags.feedGoTransportCheckNotifications).toBe(true);
     expect(flags.feedGoTransportEngagedModels).toBe(true);
     expect(flags.feedGoTransportDonationGoal).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBe(true);
@@ -96,6 +98,7 @@ describe('feedGoTransportVotableTags is dark until its own Flipt key turns it on
     expect(flags.feedGoTransportActiveSales).toBeFalsy();
     expect(flags.feedGoTransportStorylinePosts).toBeFalsy();
     expect(flags.feedGoTransportStickerPlacements).toBeFalsy();
+    expect(flags.feedGoTransportCheckNotifications).toBeFalsy();
     expect(flags.feedGoTransportEngagedModels).toBeFalsy();
     expect(flags.feedGoTransportDonationGoal).toBeFalsy();
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();

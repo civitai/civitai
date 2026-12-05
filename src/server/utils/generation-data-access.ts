@@ -26,6 +26,38 @@ export function withoutImageMetaIf<T extends { meta?: unknown }>(withheld: boole
   return withheld ? ({ ...image, meta: null } as T) : image;
 }
 
+/**
+ * The image feed input to read for this viewer: while `generationDataRequiresLogin` withholds
+ * generation data from them, without `metaSelect` (each image's full `meta`), every other `include`
+ * kept. The feed then answers `meta: null`, as it does when nobody asked for it.
+ */
+export function imageFeedInputForViewer<T extends { include: string[] }>(
+  input: T,
+  {
+    user,
+    features,
+  }: { user?: unknown; features: { generationDataRequiresLogin?: boolean } | null | undefined }
+): T {
+  if (!generationDataSignInRequired({ signedIn: !!user, features })) return input;
+  if (!input.include.includes('metaSelect')) return input;
+  return { ...input, include: input.include.filter((value) => value !== 'metaSelect') } as T;
+}
+
+/**
+ * A collection item without image `meta`: an image item's own, an article item's cover's. Other
+ * item types carry none.
+ */
+export function withoutCollectionItemMeta<I extends { type: string; data: unknown }>(item: I): I {
+  if (item.type === 'image')
+    return { ...item, data: withoutImageMetaIf(true, item.data as { meta?: unknown }) };
+  if (item.type === 'article') {
+    const data = item.data as { coverImage?: { meta?: unknown } | null };
+    if (data.coverImage)
+      return { ...item, data: { ...data, coverImage: withoutImageMetaIf(true, data.coverImage) } };
+  }
+  return item;
+}
+
 /** A profile's cover images (shown, default and SFW) without their `meta`. */
 export function withoutProfileCoverMeta<
   P extends {

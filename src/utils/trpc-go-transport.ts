@@ -4,6 +4,7 @@
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
  * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportStorylinePosts`,
  * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`,
+ * `feedGoTransportCheckNotifications`,
  * `feedGoTransportEngagedModels`, `feedGoTransportDonationGoal`,
  * `feedGoTransportPlacementSpace`),
  * kept out of
@@ -34,6 +35,7 @@ let feedGoTransportDonationGoalEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
 let feedGoTransportVotableTagsEnabled = false;
+let feedGoTransportCheckNotificationsEnabled = false;
 let feedGoTransportEngagedModelsEnabled = false;
 let feedGoTransportPlacementSpaceEnabled = false;
 
@@ -60,6 +62,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
   'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
+  'user.checkNotifications': () => feedGoTransportCheckNotificationsEnabled,
   'user.getEngagedModelsByIds': () => feedGoTransportEngagedModelsEnabled,
   'placement.getSpace': () => feedGoTransportPlacementSpaceEnabled,
 };
@@ -153,6 +156,11 @@ export function setFeedGoTransportStickerPlacementsEnabled(enabled: boolean) {
 /** `feedGoTransportVotableTags`: `tag.getVotableTags`. */
 export function setFeedGoTransportVotableTagsEnabled(enabled: boolean) {
   feedGoTransportVotableTagsEnabled = enabled;
+}
+
+/** `feedGoTransportCheckNotifications`: `user.checkNotifications`. */
+export function setFeedGoTransportCheckNotificationsEnabled(enabled: boolean) {
+  feedGoTransportCheckNotificationsEnabled = enabled;
 }
 
 /** `feedGoTransportEngagedModels`: `user.getEngagedModelsByIds`. */

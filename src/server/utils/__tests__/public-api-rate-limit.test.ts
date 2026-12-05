@@ -126,6 +126,23 @@ describe('checkPublicApiRateLimit', () => {
     expect(await checkPublicApiRateLimit({ req, family: 'articles' })).toEqual({ allowed: true });
   });
 
+  // `/api/v1/images?withMeta=true` while generationDataRequiresLogin is on: 30 a minute signed
+  // out, 120 a minute signed in or keyed.
+  it.each([
+    ['refuses an anonymous caller at its 31st request a minute', 31, undefined, false],
+    ['allows an anonymous caller its 30th request a minute', 30, undefined, true],
+    ['allows a signed-in caller its 120th request a minute', 120, 42, true],
+    ['refuses a signed-in caller at its 121st request a minute', 121, 42, false],
+  ])('images-meta %s', async (_l, count, userId, allowed) => {
+    mockRedis.incrBy.mockResolvedValue(count);
+    mockRedis.ttl.mockResolvedValue(9);
+    const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });
+    expect(await checkPublicApiRateLimit({ req, family: 'images-meta', userId })).toEqual(
+      allowed ? { allowed: true } : { allowed: false, retryAfterSeconds: 9 }
+    );
+    expect(lastKey()).toContain(userId ? 'images-meta:user:42' : 'images-meta:ip:203.0.113.7');
+  });
+
   it('a caller that asks to fail closed is refused when redis errors', async () => {
     mockRedis.incrBy.mockRejectedValue(new Error('redis down'));
     const req = reqWith({ 'cf-connecting-ip': '203.0.113.7' });

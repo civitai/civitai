@@ -16,7 +16,11 @@ export function isMediaGenerationDataType(type: string) {
   return (MEDIA_GENERATION_DATA_TYPES as readonly string[]).includes(type);
 }
 
-/** True while `generationDataRequiresLogin` is on. The one place the flag key is read. */
+/**
+ * True while `generationDataRequiresLogin` is on, for an evaluated flag set. The client also reads
+ * the key directly: FeatureFlagsProvider.tsx copies it into `generation-data-login-flag`, which
+ * generation-graph.store.ts reads.
+ */
 export function generationDataGateActive(features: GenerationDataFlags) {
   return features?.generationDataRequiresLogin === true;
 }
