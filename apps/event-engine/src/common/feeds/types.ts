@@ -19,8 +19,6 @@ export type FeedContext<E extends EntityType> = {
       name: K,
       ids: number[]
     ) => Promise<Awaited<ReturnType<(typeof caches)[K]['fetch']>>>;
-    // Direct Redis operations for feed-specific caching
-    sAdd: <T>(key: string, values: T[]) => Promise<void>;
   };
   metric: {
     fetch: (ids: number[]) => Promise<Record<number, EntityMetricMap[E]>>;

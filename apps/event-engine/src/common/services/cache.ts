@@ -75,13 +75,4 @@ export class CacheService {
 
     return cache.refresh(this.context, ids);
   }
-
-  /**
-   * Add values to a Redis set
-   * Provides direct access to Redis for feed operations
-   */
-  async sAdd<T>(key: string, values: T[]): Promise<void> {
-    if (!this.context.redis.packed) throw new Error('Redis packed methods not available');
-    return this.context.redis.packed.sAdd<T>(key, values);
-  }
 }

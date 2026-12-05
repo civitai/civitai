@@ -18,7 +18,6 @@ import {
   snapToInterval,
 } from '../types/image-feed-types';
 import { chunk } from '../utils/basic';
-import { FEED_REDIS_KEYS } from '../constants/feed.constants';
 
 // ============================================================================
 // Schema Definition
@@ -1156,19 +1155,6 @@ async function populateDocuments(
       thumbnailUrl: thumbnail?.url,
     };
   });
-
-  // Step 7: Track seen images
-  if (populated.length > 0) {
-    console.log('[ImageFeed:populateDocuments] Tracking', populated.length, 'seen images');
-    try {
-      await ctx.cache.sAdd(
-        FEED_REDIS_KEYS.QUEUES.SEEN_IMAGES,
-        populated.map((i) => i.id)
-      );
-    } catch (err) {
-      console.error('[ImageFeed:populateDocuments] Error tracking seen images:', err);
-    }
-  }
 
   console.log('[ImageFeed:populateDocuments] Completed, returning', populated.length, 'populated images');
   return populated;
