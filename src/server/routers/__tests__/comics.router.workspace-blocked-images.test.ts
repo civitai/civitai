@@ -182,7 +182,7 @@ describe.each([BlockedReason.Moderated, BlockedReason.CSAM, BlockedReason.TOS, '
 describe('getChapter decides a panel on its image row as read, not the viewer view of it', () => {
   // Scanned with a reason the owner may not see: the viewer view reads as unblocked.
   const blockedScanned = { ...blockedImage(BlockedReason.TOS), nsfwLevel: NsfwLevel.PG };
-  const sourceOf = async (viewer: typeof MODERATOR) => {
+  const sourceOf = async (viewer: typeof MODERATOR, image: object = blockedScanned) => {
     dbMock.dbWrite.comicProject.findUnique.mockResolvedValue({ id: 3, userId: OWNER } as never);
     dbMock.dbWrite.comicChapter.findUnique.mockResolvedValue({
       projectId: 3,
@@ -191,7 +191,7 @@ describe('getChapter decides a panel on its image row as read, not the viewer vi
         {
           id: 7,
           imageUrl: 'panel-key',
-          image: { ...blockedScanned },
+          image: { ...image },
           metadata: { sourceImageUrl: 'source-key' },
         },
       ],
@@ -214,6 +214,15 @@ describe('getChapter decides a panel on its image row as read, not the viewer vi
     expect(await sourceOf(MODERATOR)).toEqual({
       hasSourceImage: true,
       sourceImageUrl: 'source-key',
+    });
+  });
+
+  // Deliberate: the reader is not where moderators review Blocked-rated media, and on this path
+  // failing closed is the requirement. Do not restore the source image for moderators here
+  // without that review moving into the reader.
+  it('gives a moderator no source image of a panel rated Blocked (fail-closed by decision)', async () => {
+    expect(await sourceOf(MODERATOR, { ...cleanImage, nsfwLevel: NsfwLevel.Blocked })).toEqual({
+      hasSourceImage: true,
     });
   });
 });
