@@ -913,6 +913,7 @@ export const getImagesAsPostsInfiniteHandler = async ({
         limit: constants.modelGallery.maxPinnedPosts * POST_IMAGE_LIMIT,
         followed: false,
         postIds: versionPinnedPosts,
+        includeBaseModel: true,
         user,
         eventDecorationViewer: eventViewer,
         headers: { src: 'getImagesAsPostsInfiniteHandler' },
@@ -962,6 +963,7 @@ export const getImagesAsPostsInfiniteHandler = async ({
         limit: POST_IMAGE_LIMIT,
         followed: false,
         postIds: [sponsoredPost.postId],
+        includeBaseModel: true,
         user,
         eventDecorationViewer: eventViewer,
         headers: { src: 'getImagesAsPostsInfiniteHandler' },
@@ -987,6 +989,9 @@ export const getImagesAsPostsInfiniteHandler = async ({
       followed: false,
       domain: getRequestBoardDomainColor(ctx.req),
       ids: fetchHidden ? versionHiddenImages : undefined,
+      // Fills each image's modelVersionIds/modelVersionIdsManual, which the post card reads for its
+      // auto-detected and manually-added resource icons.
+      includeBaseModel: !!input.modelVersionId,
       user,
       ...credentialViews(ctx),
       eventDecorationViewer: eventViewer,
