@@ -130,8 +130,10 @@ type ScopedSession = { session: Session | null; insufficient: boolean };
 /**
  * Holds a bearer credential to `scope`. Reads the credential `getServerAuthSession` recorded on
  * `req.context`; a request with none there (a browser session, or no session) is returned as is.
- * Under `report` a scope refusal is only logged, and under `off` it is not checked; moderator
- * rights are withheld in every mode, as on tRPC. `query`, when given, names the route params for the
+ * Under `report` a scope refusal is only logged, and under `off` it is not checked. In every mode,
+ * as on tRPC, a moderator's rights are withheld unless `withholdsModerator` keeps them (a full-scope
+ * personal key, the system account's own keys); `defer` skips it, so a caller passing `defer`
+ * withholds itself (`withModeratorRightsFor`) or reads no moderator flag. `query`, when given, names the route params for the
  * log in place of `req.query` (a page request's params are on its context).
  */
 export function applySessionScope(
