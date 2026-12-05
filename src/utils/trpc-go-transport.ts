@@ -2,7 +2,7 @@
  * State for the Go-transport flags (`feedGoTransport`, `feedGoTransportModelGetAll`,
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
- * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`),
+ * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportEngagedModels`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -48,6 +48,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'placement.getRemixGalleryVisibility': () => feedGoTransportRemixVisibilityEnabled,
   'user.getCreator': () => feedGoTransportUserCreatorEnabled,
   'model.getActiveSales': () => feedGoTransportActiveSalesEnabled,
+  'user.getEngagedModelsByIds': () => feedGoTransportEngagedModelsEnabled,
 };
 
 /** Procedures a Go-transport flag can move (whichever flag is on). */
