@@ -2,20 +2,20 @@
 import { MantineProvider } from '@mantine/core';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const act = (React as unknown as { act: (cb: () => unknown) => Promise<void> }).act;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import { TreeFarmOrnamentCard } from '../TreeFarmOrnamentCard';
 
-const ornament = (hungToday: boolean) => ({
+const ornament = (hungToday: boolean, tier: string | null = null) => ({
   cosmeticId: 1,
   name: 'Red Bauble',
   url: null,
   shape: 'bauble',
   color: 'red',
-  tier: null,
+  tier,
   hungToday,
 });
 
@@ -28,8 +28,12 @@ const render = async (props: React.ComponentProps<typeof TreeFarmOrnamentCard>) 
     )
   );
 };
-const button = () => container.querySelector('button');
-const status = () => container.querySelector('[data-testid="my-ornament-status"]')?.textContent;
+const tierBorder = () =>
+  container
+    .querySelector<HTMLElement>('[data-testid="my-ornament"]')
+    ?.style.getPropertyValue('--tier-border');
+const status = () =>
+  container.querySelector('[data-testid="my-ornament-status"]')?.getAttribute('aria-label');
 
 beforeEach(() => {
   container = document.createElement('div');
@@ -42,28 +46,26 @@ afterEach(async () => {
 });
 
 describe('TreeFarmOrnamentCard', () => {
-  it('a ready ornament says Ready and hangs on press', async () => {
-    const onHang = vi.fn();
-    await render({ ornament: ornament(false), canHang: true, resetLabel: 'tomorrow', onHang });
+  it('marks a ready ornament Ready and offers no Hang button (hanging is on the line)', async () => {
+    await render({ ornament: ornament(false), resetLabel: 'tomorrow' });
     expect(status()).toBe('Ready');
-    await act(async () => button()?.click());
-    expect(onHang).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('button')).toBeNull();
   });
 
-  it('a hung ornament says Hung today, offers no Hang and names when it is ready again', async () => {
-    await render({
-      ornament: ornament(true),
-      canHang: true,
-      resetLabel: 'Dec 5',
-      onHang: vi.fn(),
-    });
+  it('marks a hung ornament Hung today', async () => {
+    await render({ ornament: ornament(true), resetLabel: 'Dec 5' });
     expect(status()).toBe('Hung today');
-    expect(button()).toBeNull();
-    expect(container.textContent).toContain('Ready again Dec 5');
   });
 
-  it('cannot hang when no tree is open', async () => {
-    await render({ ornament: ornament(false), canHang: false, resetLabel: '', onHang: vi.fn() });
-    expect(button()?.disabled).toBe(true);
+  it('dresses an ornament by its tier, and leaves a tierless one plain', async () => {
+    const borders: Record<string, string | undefined> = {};
+    for (const tier of [null, 'uncommon', 'Legendary']) {
+      await render({ ornament: ornament(false, tier), resetLabel: 'tomorrow' });
+      borders[String(tier)] = tierBorder();
+    }
+    expect(borders.null).toBe('');
+    expect(borders.uncommon).not.toBe('');
+    expect(borders.Legendary).not.toBe('');
+    expect(borders.Legendary).not.toBe(borders.uncommon);
   });
 });
