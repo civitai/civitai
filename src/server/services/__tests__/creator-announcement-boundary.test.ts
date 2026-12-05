@@ -226,9 +226,15 @@ describe("a banned author's announcements", () => {
   });
 
   it("narrow a visitor's read by the author's ban and nothing else, so an unbanned author's show", async () => {
-    const { user, ...visitor } = await whereFor({ viewerId: AUTHOR + 1 });
-    expect(user).toEqual({ bannedAt: null });
-    expect(visitor).toEqual(await whereFor({ viewerId: AUTHOR + 1, asModerator: true }));
+    // Each read stamps `startsAt.lte` with its own now; freeze it so the two compare equal.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { user, ...visitor } = await whereFor({ viewerId: AUTHOR + 1 });
+      expect(user).toEqual({ bannedAt: null });
+      expect(visitor).toEqual(await whereFor({ viewerId: AUTHOR + 1, asModerator: true }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('still reach the author and a moderator', async () => {
