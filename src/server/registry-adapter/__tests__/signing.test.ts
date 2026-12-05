@@ -316,6 +316,25 @@ describe('createEntitySigner', () => {
     expect(verifyEntity(c, { keys: [key.publicJwk] }).ok).toBe(true);
   });
 
+  it('the store down in one read: asked once, the rest of that read unsigned without asking', async () => {
+    const { key } = loadedKey();
+    const mem = memoryStore();
+    mem.state.fail = true;
+    const signer = createEntitySigner({ key, store: mem.store, now: () => T0 });
+    const sets = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.example/search',
+    });
+    const services = sets.get(SERVICE_SCHEMA) ?? [];
+    expect(services.length).toBeGreaterThan(2);
+    const out = await signer.signSets(sets);
+    expect(mem.state.gets).toBe(1);
+    expect((out.get(SERVICE_SCHEMA) ?? []).every((e) => e.meta === undefined)).toBe(true);
+    mem.state.fail = false;
+    const back = await signer.signSets(sets);
+    expect((back.get(SERVICE_SCHEMA) ?? []).every((e) => seqOf(e) !== undefined)).toBe(true);
+  });
+
   it('a body the canonical form cannot hold: sent unsigned, no throw', async () => {
     const { key } = loadedKey();
     const signer = createEntitySigner({ key, store: memoryStore().store, now: () => T0 });

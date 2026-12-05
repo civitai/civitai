@@ -16,6 +16,7 @@ const adapter: Adapter = {
   serves: () => false,
   // eslint-disable-next-line local-rules/no-unbounded-paging-fake -- never called: no schema is served
   snapshot: async () => ({ cursor: 'c1.x', entities: [] }),
+  // eslint-disable-next-line @typescript-eslint/no-empty-function -- never called: no schema is served
   changes: async () => (async function* () {})(),
 };
 

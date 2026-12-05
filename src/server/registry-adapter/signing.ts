@@ -208,18 +208,26 @@ export function createEntitySigner(opts: {
   const signed = new Map<string, { contentHash: string; meta: Entity['meta'] }>();
   let failing = false;
 
-  async function sign(entity: Entity): Promise<Entity> {
+  // `run` is one signSets call: once the store has failed in it, the rest of that read skips the
+  // store, so an outage costs one deadline per read rather than one per entity.
+  async function sign(entity: Entity, run?: { storeDown: boolean }): Promise<Entity> {
     try {
       const contentHash = signedContentHash(entity);
       const known = signed.get(entity.urn);
       if (known?.contentHash === contentHash) return { ...entity, meta: known.meta };
-      const stored = await opts.store.get(entity.urn);
+      if (run?.storeDown) return entity;
       let seq: string;
-      if (stored?.contentHash === contentHash) {
-        seq = stored.seq;
-      } else {
-        seq = nextSeq(stored?.seq, now());
-        await opts.store.put(entity.urn, { contentHash, seq });
+      try {
+        const stored = await opts.store.get(entity.urn);
+        if (stored?.contentHash === contentHash) {
+          seq = stored.seq;
+        } else {
+          seq = nextSeq(stored?.seq, now());
+          await opts.store.put(entity.urn, { contentHash, seq });
+        }
+      } catch (err) {
+        if (run) run.storeDown = true;
+        throw err;
       }
       const out = signEntity(entity, seq, opts.key);
       signed.set(entity.urn, { contentHash, meta: out.meta });
@@ -240,12 +248,13 @@ export function createEntitySigner(opts: {
     async signSets(sets) {
       const out: EntitySets = new Map(sets);
       if (sets.unavailable) out.unavailable = sets.unavailable;
+      const run = { storeDown: false };
       for (const schema of SIGNED_SCHEMAS) {
         const list = sets.get(schema);
         if (!list) continue;
         // One at a time: a store outage then fails, and is logged, in one place.
         const signedList: Entity[] = [];
-        for (const e of list) signedList.push(await sign(e));
+        for (const e of list) signedList.push(await sign(e, run));
         out.set(schema, signedList);
       }
       return out;
