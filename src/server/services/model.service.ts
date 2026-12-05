@@ -600,6 +600,7 @@ export const getModelsRaw = async ({
   include,
   user: sessionUser,
   domain,
+  site,
   ignoreBrowsingAddons,
   ownerUserId,
   publicVersionsOnly,
@@ -623,6 +624,8 @@ export const getModelsRaw = async ({
   };
   // Request color, used to pick which "new & upcoming" board backs `newCreators`.
   domain?: DomainColor;
+  /** The request's face site (`modelFaceReader`), which an unknown host resolves to .com. */
+  site?: ModelFaceSite;
   include?: Array<'details' | 'cosmetics'>;
   user?: { id: number; isModerator?: boolean; username?: string };
   /**
@@ -1627,7 +1630,7 @@ export const getModelsRaw = async ({
   const showSfwFace = showsSfwFace(faceBrowsingLevel ?? input.browsingLevel);
   const served = await servedNamesForModels(
     models.map((model) => ({ ...model, nsfwLevel: model.modelNsfwLevel })),
-    domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace),
+    site ?? (domain ? modelFaceSite(domain) : apiModelFaceSite(showSfwFace)),
     showSfwFace
   );
   return {
@@ -2171,6 +2174,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   // skipped and raw metrics are emitted (pre-#3266 visibility).
   metricPrivacyEnabled = true,
   domain,
+  site,
   eventDecorationViewer,
   faceBrowsingLevel,
   onlyModelIds,
@@ -2196,6 +2200,8 @@ export const getModelsWithImagesAndModelVersions = async ({
   biasImageSlice?: boolean;
   metricPrivacyEnabled?: boolean;
   domain?: DomainColor;
+  /** See `getModelsRaw`. */
+  site?: ModelFaceSite;
   /** See `getModelsRaw`. */
   faceBrowsingLevel?: number;
   /** See `getModelsRaw`. */
@@ -2233,6 +2239,7 @@ export const getModelsWithImagesAndModelVersions = async ({
     user,
     ownerView,
     domain,
+    site,
     include: ['cosmetics'],
     eventDecorationViewer,
     faceBrowsingLevel,

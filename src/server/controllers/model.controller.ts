@@ -782,6 +782,7 @@ export async function modelFeedQueryOptions(ctx: Context) {
     user: ctx.user,
     heldViewer: isSessionOrFullUserKey(ctx),
     domain: getRequestBoardDomainColor(ctx.req),
+    site: modelFaceReader(ctx).site,
     imagesPerModel: slim ? GET_ALL_IMAGES_PER_MODEL_SLIM : GET_ALL_IMAGES_PER_MODEL,
     biasImageSlice: slim,
     // Flag-gated (#3266 A/B): pass the once-per-request `modelMetricPrivacyReadtime`
@@ -2276,6 +2277,7 @@ export const getAssociatedResourcesCardDataHandler = async ({
             ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
             domain: getRequestBoardDomainColor(ctx.req),
+            site: modelFaceReader(ctx).site,
           })
         : { items: [] };
 
