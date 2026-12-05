@@ -161,6 +161,7 @@ async function handler(
             )
             FROM "ModelFile" mf
             WHERE mf."modelVersionId" = mv.id
+              AND mf."deletedAt" IS NULL
           ),
           '[]'::json
         ) as files,

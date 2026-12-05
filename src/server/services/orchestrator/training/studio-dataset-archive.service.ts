@@ -407,6 +407,7 @@ const CLASSIC_SOURCE_SELECT = {
   sizeKB: true,
   type: true,
   dataPurged: true,
+  deletedAt: true,
   metadata: true,
   modelVersionId: true,
   modelVersion: { select: { model: { select: { userId: true } } } },
@@ -429,6 +430,7 @@ async function toClassicDatasetFile(
     source.type !== 'Training Data' ||
     source.sizeKB <= 0 ||
     source.dataPurged ||
+    source.deletedAt ||
     source.modelVersion.model.userId !== userId ||
     metadata.trainingResults?.workflowId !== workflowId
   )
@@ -465,6 +467,7 @@ async function findRunSource(workflow: Workflow | undefined, workflowId: string,
       modelVersionId: { in: versions.map((version) => version.id) },
       type: 'Training Data',
       sizeKB: { gt: 0 },
+      deletedAt: null,
       metadata: { path: ['trainingResults', 'workflowId'], equals: workflowId },
     },
     select: CLASSIC_SOURCE_SELECT,

@@ -150,7 +150,7 @@ import { decreaseDate } from '~/utils/date-helpers';
 import { removeTags } from '~/utils/string-helpers';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { isDefined } from '~/utils/type-guards';
-import { getFilesByEntity } from './file.service';
+import { assertOwnUploadUrls, getFilesByEntity } from './file.service';
 import { articleContentJson } from '~/server/utils/article-content-json';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
 import { isProbeableMediaKey } from '~/server/utils/created-image-media-probe';
@@ -1465,6 +1465,11 @@ export const upsertArticle = async ({
           });
 
         if (attachments) {
+          assertOwnUploadUrls(
+            attachments.map((x) => x.url),
+            userId,
+            'Article'
+          );
           await tx.file.createMany({
             data: attachments.map((attachment) => ({
               ...attachment,
@@ -1787,6 +1792,11 @@ export const upsertArticle = async ({
         });
 
         // Create any new attachments.
+        assertOwnUploadUrls(
+          attachments.filter((x) => !x.id).map((x) => x.url),
+          userId,
+          'Article'
+        );
         await tx.file.createMany({
           data: attachments
             .filter((x) => !x.id)

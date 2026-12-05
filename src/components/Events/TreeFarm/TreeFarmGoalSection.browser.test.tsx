@@ -24,6 +24,7 @@ const goal = (treesShipped: number): TreeFarmGoal => ({
   treesShipped,
   claimsCloseAt: new Date('2027-01-08T00:00:00Z'),
   milestones: [rung('m1', 10, treesShipped >= 10), rung('m2', 50, treesShipped >= 50)],
+  lockedMilestones: [],
 });
 
 const mineFor = (reason: TreeFarmMyMilestone['reason']): TreeFarmMyMilestone[] => [

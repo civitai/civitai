@@ -115,7 +115,7 @@ const handedBack = (reason: string) =>
     headers: { 'x-feed-go-served': 'node', 'x-feed-go-handback-reason': reason },
   });
 
-function dehydrated(ssg: ReturnType<ReturnType<typeof harness>['newSsg']>) {
+function dehydrated(ssg: { dehydrate: () => unknown }) {
   const state = superjson.deserialize(ssg.dehydrate() as never) as {
     queries: { dehydratedAt?: number; state: { dataUpdatedAt: number } }[];
   };
@@ -131,6 +131,7 @@ describe('the procedures and their flags', () => {
   it('user.getCreator is served behind its own flag, at its own endpoint beside image.getInfinite', () => {
     expect(SSR_QUERY_PROCEDURES).toEqual({
       'user.getCreator': 'feed-go-ssr-prefetch-user-creator',
+      'hiddenPreferences.getHidden': 'feed-go-ssr-prefetch-hidden-prefs',
     });
     expect(FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_USER_CREATOR).toBe(
       'feed-go-ssr-prefetch-user-creator'
@@ -294,5 +295,140 @@ describe('user.getCreator', () => {
     answer(served(card(101)));
     await first;
     expect(h.prefetch.inFlight()).toBe(0);
+  });
+});
+
+describe('hiddenPreferences.getHidden (a procedure without input)', () => {
+  const HIDDEN_URL = 'http://feed-go.test:9090/internal/serve/hiddenPreferences.getHidden';
+  const hidden = () => ({
+    hiddenImages: [{ id: 8001, hidden: true }],
+    hiddenModels: [],
+    hiddenModel3Ds: [],
+    hiddenUsers: [{ id: 1, username: null, hidden: true }],
+    hiddenTags: [{ id: 5, name: 'nudity', nsfwLevel: 4 }],
+    blockedUsers: [],
+    blockedByUsers: [],
+  });
+
+  function hiddenHarness(flag = true) {
+    let resolverCalls = 0;
+    const outcomes: unknown[] = [];
+    const t = initTRPC.create({ transformer: superjson });
+    const router = t.router({
+      hiddenPreferences: t.router({
+        getHidden: t.procedure.query(() => {
+          resolverCalls++;
+          return hidden();
+        }),
+      }),
+    });
+    const newSsg = () => createServerSideHelpers({ router, ctx: {}, transformer: superjson });
+    const fetchMock = vi.fn<typeof fetch>();
+    const prefetch = createFeedGoSsrPrefetch({
+      config: { url: INFINITE_URL, timeoutMs: 1_000, parityRate: 0, maxInFlight: 16 },
+      enabled: () => true,
+      queryEnabled: (procedure) => procedure === 'hiddenPreferences.getHidden' && flag,
+      fetch: fetchMock,
+      random: () => 0,
+      record: (outcome, _req, reason, procedure) => outcomes.push([outcome, reason, procedure]),
+    });
+    // What the pages call (prefetchHiddenPreferencesForSsr is this on the process instance).
+    const run = (
+      ssg: ReturnType<typeof newSsg>,
+      opts: { session?: { user: never } | null; compact?: boolean } = {}
+    ) =>
+      prefetch.prefetchHiddenPreferences({
+        ssg,
+        req: anonReq,
+        session: opts.session ?? null,
+        features: { hiddenPrefsCompact: !!opts.compact },
+      });
+    return { newSsg, fetchMock, run, outcomes, prefetch, resolverCalls: () => resolverCalls };
+  }
+
+  it("sends an empty input, and seeds the answer as the page's own prefetch() would", async () => {
+    const h = hiddenHarness();
+    h.fetchMock.mockResolvedValue(served(hidden()));
+    const goSsg = h.newSsg();
+    await h.run(goSsg);
+    const [url, init] = h.fetchMock.mock.calls[0];
+    expect(url).toBe(HIDDEN_URL);
+    const body = JSON.parse(String(init?.body));
+    expect(body.input).toBe('');
+    // The page's own viewer rides with it (signed out here), never taken from the page request.
+    expect(body.headers['x-feed-go-ssr-viewer']).toBe('anon');
+    expect(h.resolverCalls()).toBe(0);
+    expect(h.outcomes).toEqual([['served', undefined, 'hiddenPreferences.getHidden']]);
+
+    const nodeSsg = h.newSsg();
+    await nodeSsg.hiddenPreferences.getHidden.prefetch();
+    expect(dehydrated(goSsg)).toBe(dehydrated(nodeSsg));
+    expect(goSsg.queryClient.getQueryCache().getAll()[0].queryKey).toEqual([
+      ['hiddenPreferences', 'getHidden'],
+      { type: 'query' },
+    ]);
+  });
+
+  it("off: the helper's prefetch is called with no argument at all", async () => {
+    const prefetch = createFeedGoSsrPrefetch({
+      config: { url: undefined, timeoutMs: 1_000, parityRate: 0, maxInFlight: 16 },
+      enabled: () => true,
+      queryEnabled: () => true,
+    });
+    const helper = { prefetch: vi.fn(async () => undefined), queryOptions: vi.fn() };
+    await prefetch.prefetchQuery({
+      procedure: 'hiddenPreferences.getHidden',
+      queryClient: { prefetchQuery: vi.fn(async () => undefined) },
+      helper,
+      req: anonReq,
+      session: null,
+      input: undefined,
+    });
+    expect(helper.prefetch).toHaveBeenCalledTimes(1);
+    expect(helper.prefetch.mock.calls[0]).toEqual([]);
+  });
+
+  it("the compact shape on (the request's features): Node's resolver without asking, skipped_shape", async () => {
+    const h = hiddenHarness();
+    const ssg = h.newSsg();
+    await h.run(ssg, { compact: true });
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.resolverCalls()).toBe(1);
+    expect(h.outcomes).toEqual([['skipped_shape', undefined, 'hiddenPreferences.getHidden']]);
+  });
+
+  it('a signed-in page sends its own user id as the viewer', async () => {
+    const h = hiddenHarness();
+    h.fetchMock.mockResolvedValue(served(hidden()));
+    await h.run(h.newSsg(), { session: { user: { id: 4271 } as never } });
+    const body = JSON.parse(String(h.fetchMock.mock.calls[0][1]?.body));
+    expect(body.headers['x-feed-go-ssr-viewer']).toBe('4271');
+    expect(h.outcomes).toEqual([['served', undefined, 'hiddenPreferences.getHidden']]);
+  });
+
+  it('a page viewer header on the page request is never forwarded; the page writes its own', async () => {
+    const h = hiddenHarness();
+    h.fetchMock.mockResolvedValue(served(hidden()));
+    const ssg = h.newSsg();
+    await h.prefetch.prefetchHiddenPreferences({
+      ssg,
+      req: { ...anonReq, headers: { ...anonReq.headers, 'x-feed-go-ssr-viewer': '999' } },
+      session: null,
+      features: {},
+    });
+    const body = JSON.parse(String(h.fetchMock.mock.calls[0][1]?.body));
+    expect(body.headers['x-feed-go-ssr-viewer']).toBe('anon');
+  });
+
+  it("a hand-back runs Node's resolver", async () => {
+    const h = hiddenHarness();
+    h.fetchMock.mockResolvedValue(handedBack('hidden-prefs-field-miss'));
+    const ssg = h.newSsg();
+    await h.run(ssg);
+    expect(h.resolverCalls()).toBe(1);
+    expect(h.outcomes).toEqual([
+      ['fallback', 'hidden-prefs-field-miss', 'hiddenPreferences.getHidden'],
+    ]);
+    expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(hidden());
   });
 });
