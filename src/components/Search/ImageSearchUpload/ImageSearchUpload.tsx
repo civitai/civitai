@@ -20,6 +20,8 @@ import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { constants } from '~/server/common/constants';
 import {
   SEARCH_UPLOAD_ACCEPT,
   takePendingSearchUpload,
@@ -194,17 +196,20 @@ function UploadResults({ uploadId, url }: { uploadId: string; url: string }) {
   return (
     <Stack>
       <ImagesProvider images={items as never}>
-        <MasonryColumnsVirtual
-          data={items as never[]}
-          imageDimensions={(item: { width?: number | null; height?: number | null }) => ({
-            width: item?.width ?? 450,
-            height: item?.height ?? 450,
-          })}
-          adjustHeight={(args) => adjustImagesCardHeight(args)}
-          maxItemHeight={600}
-          render={ImagesCardMemoized}
-          itemId={(item: { id: number }) => item.id}
-        />
+        {/* The images feed's grid (FeedLayout); by-image has no feed layout to provide one. */}
+        <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
+          <MasonryColumnsVirtual
+            data={items as never[]}
+            imageDimensions={(item: { width?: number | null; height?: number | null }) => ({
+              width: item?.width ?? 450,
+              height: item?.height ?? 450,
+            })}
+            adjustHeight={(args) => adjustImagesCardHeight(args)}
+            maxItemHeight={600}
+            render={ImagesCardMemoized}
+            itemId={(item: { id: number }) => item.id}
+          />
+        </MasonryProvider>
       </ImagesProvider>
       {hasNextPage ? (
         <InViewLoader loadFn={fetchNextPage} loadCondition={!isFetching}>
