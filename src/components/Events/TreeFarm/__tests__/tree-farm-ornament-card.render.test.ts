@@ -9,13 +9,13 @@ const act = (React as unknown as { act: (cb: () => unknown) => Promise<void> }).
 
 import { TreeFarmOrnamentCard } from '../TreeFarmOrnamentCard';
 
-const ornament = (hungToday: boolean) => ({
+const ornament = (hungToday: boolean, tier: string | null = null) => ({
   cosmeticId: 1,
   name: 'Red Bauble',
   url: null,
   shape: 'bauble',
   color: 'red',
-  tier: null,
+  tier,
   hungToday,
 });
 
@@ -28,6 +28,10 @@ const render = async (props: React.ComponentProps<typeof TreeFarmOrnamentCard>) 
     )
   );
 };
+const tierBorder = () =>
+  container
+    .querySelector<HTMLElement>('[data-testid="my-ornament"]')
+    ?.style.getPropertyValue('--tier-border');
 const status = () =>
   container.querySelector('[data-testid="my-ornament-status"]')?.getAttribute('aria-label');
 
@@ -51,5 +55,17 @@ describe('TreeFarmOrnamentCard', () => {
   it('marks a hung ornament Hung today', async () => {
     await render({ ornament: ornament(true), resetLabel: 'Dec 5' });
     expect(status()).toBe('Hung today');
+  });
+
+  it('dresses an ornament by its tier, and leaves a tierless one plain', async () => {
+    const borders: Record<string, string | undefined> = {};
+    for (const tier of [null, 'uncommon', 'Legendary']) {
+      await render({ ornament: ornament(false, tier), resetLabel: 'tomorrow' });
+      borders[String(tier)] = tierBorder();
+    }
+    expect(borders.null).toBe('');
+    expect(borders.uncommon).not.toBe('');
+    expect(borders.Legendary).not.toBe('');
+    expect(borders.Legendary).not.toBe(borders.uncommon);
   });
 });
