@@ -143,8 +143,8 @@ export default defineModeratorEndpoint('user.delete', {
       throw e;
     }
 
-    // Every deletion, grace included: a restored account's rows come back on the next daily sweep, which
-    // also removes these if this call fails.
+    // Every deletion through this route, grace included: a restored account's rows come back on the next
+    // daily sweep, which also removes these if this call fails or the account was deleted elsewhere.
     try {
       await removeOwnerReviewVectors(kyselyWrite, input.userId);
     } catch (e) {

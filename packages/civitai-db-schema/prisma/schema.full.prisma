@@ -8724,9 +8724,9 @@ model AppealTrainingObjectDeletion {
 }
 
 /// The moderation review vector set, kept by event-engine's review-set process: one row per image in
-/// the set. Its open rows with no vector are the embed queue. Every column but vector, embeddedAt,
-/// expiresAt and orchBlobKey is recomputed from Image and ModActivity. CHECKs live in migration
-/// 20280107120000_review_vector_set.
+/// the set. Its open rows with no vector are the embed queue. lane is recomputed from Image and
+/// ModActivity, and a lane change clears the stored vector; the other columns are written at insert
+/// or by the drain. CHECKs live in migration 20280107120000_review_vector_set.
 model ReviewVector {
   imageId     Int                    @id
   userId      Int

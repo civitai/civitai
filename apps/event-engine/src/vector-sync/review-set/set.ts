@@ -1,6 +1,7 @@
 /**
- * Writes to the review vector set's tables. Every add, lane change and removal goes through
- * `reconcile`, which re-reads the rule for the ids it is given; nothing else decides membership.
+ * Writes to the review vector set's tables. Every add and lane change goes through `reconcile`, which
+ * re-reads the rule for the ids it is given. Rows also leave through `purgeExpired` here and
+ * `removeOwnerReviewVectors` in @civitai/db-queries.
  */
 import type { Pool } from 'pg';
 import {
