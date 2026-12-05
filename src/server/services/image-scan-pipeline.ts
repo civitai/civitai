@@ -564,8 +564,9 @@ export type ScanOutcome = {
   reviewKey: string | null;
   /** Present only when the image was audited (i.e. not the `blocked` short-circuit). */
   audit?: Awaited<ReturnType<typeof auditScanResults>>;
-  /** The withheld leg that refused this verdict's lift: the row is reported as stored. */
-  refused?: ModeratorWithheldLeg;
+  /** The withheld leg that refused this verdict's lift (`unknown` when it could not be read): the
+   *  row is reported as stored. */
+  refused?: ModeratorWithheldLeg | 'unknown';
 };
 
 /** The `needsReview` a skipped verdict leaves: it fills only an empty one. */
@@ -653,11 +654,12 @@ async function logScanAfterReview(image: ScanImage, toUpdate: Prisma.ImageUpdate
 }
 
 /**
- * The withheld leg that kept a lifting verdict off the row, with the row as stored, or undefined
- * when `skippedOtherwise` (SQL over "Image") skipped it, it is not withheld, or the read failed.
+ * The withheld leg that kept a lifting verdict off the row, with the row as stored; undefined
+ * when `skippedOtherwise` (SQL over "Image") skipped it or it is not withheld; null when the read
+ * failed.
  */
 async function withheldLegOfSkippedLift(imageId: number, skippedOtherwise: Prisma.Sql) {
-  const [row] = await dbWrite.$queryRaw<
+  const row = await dbWrite.$queryRaw<
     {
       leg: ModeratorWithheldLeg | null;
       ingestion: ImageIngestionStatus;
@@ -672,8 +674,9 @@ async function withheldLegOfSkippedLift(imageId: number, skippedOtherwise: Prism
       ) END AS leg,
       ingestion, "blockedFor", "nsfwLevel", "needsReview"
     FROM "Image" WHERE id = ${imageId}
-  `.catch(() => []);
-  return row?.leg ? { ...row, leg: row.leg } : undefined;
+  `.catch(() => null);
+  if (row === null) return null;
+  return row?.[0]?.leg ? { ...row[0], leg: row[0].leg } : undefined;
 }
 
 /** Never throws: the block has landed, and a failure leaves the song as it was. */
@@ -896,6 +899,9 @@ export async function resolveScanOutcome({
   const notWithheld = Prisma.sql`(${csamBlocked} OR ${Prisma.raw(
     notWithheldTargetSql({ csamReview: false })
   )})`;
+  // Stored first, so the fence below reads the hash this scan found: the rule reads it.
+  if (lifting && pHash != null)
+    await dbWrite.$executeRaw`UPDATE "Image" SET "pHash" = ${pHash} WHERE id = ${image.id}`;
   let rowsWritten: number | undefined;
   await writeWithNsfwAxes(
     async (axesTerm) =>
@@ -950,28 +956,33 @@ export async function resolveScanOutcome({
           Prisma.sql`(${graceBlockedSql} OR ${blockKeptByBanSql('Image')} OR ${keptFromScan})`
         )
       : undefined;
-  if (refusal) {
-    // The hash is kept, as on any skip: a later CSAM hash block reads it.
-    await dbWrite.$executeRaw`
-      UPDATE "Image" SET "pHash" = COALESCE(${pHash ?? null}, "pHash") WHERE id = ${image.id}
-    `.catch(() => 0);
+  if (refusal !== undefined) {
     logToAxiom(
       {
         type: 'warning',
         name: 'scan-lift-withheld',
         imageId: image.id,
-        leg: refusal.leg,
+        leg: refusal?.leg ?? 'unknown',
         webhook: log.name,
       },
       'webhooks'
     );
-    return {
-      ingestion: refusal.ingestion,
-      nsfwLevel: refusal.nsfwLevel,
-      blockedFor: refusal.blockedFor,
-      reviewKey: refusal.needsReview,
-      refused: refusal.leg,
-    };
+    // An unread row is reported as loaded: nothing this verdict decided is applied.
+    return refusal
+      ? {
+          ingestion: refusal.ingestion,
+          nsfwLevel: refusal.nsfwLevel,
+          blockedFor: refusal.blockedFor,
+          reviewKey: refusal.needsReview,
+          refused: refusal.leg,
+        }
+      : {
+          ingestion: image.ingestion,
+          nsfwLevel: image.nsfwLevel,
+          blockedFor: image.blockedFor,
+          reviewKey: image.needsReview,
+          refused: 'unknown',
+        };
   }
   if (!blocking && rowsWritten === 0) {
     // Skipped as grace-blocked, kept from the scan, or blocked by a ban or hold since the read: the hash is still kept (a later block reads it), and the outcome is

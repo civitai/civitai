@@ -101,7 +101,7 @@ beforeEach(async () => {
   }) as never);
   await holder.db.exec(`
     ${csamCaseCleanupSql({ id: IMAGE, url: URL })}
-    TRUNCATE "Image", "CsamReport", "ImageCdnModeratorDelete";
+    TRUNCATE "Image", "CsamReport", "ImageCdnModeratorDelete", "BlockedImage";
   `);
 });
 
@@ -254,6 +254,40 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
 
     expect(outcome.refused).toBe('on-row');
     expect(await columns()).toEqual({ ...before, pHash: 42 });
+  });
+
+  it('refuses a lift the hash this scan found would withhold', async () => {
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel")
+        VALUES (${IMAGE}, '${URL}', ${OWNER}, 'Pending', 0);
+      INSERT INTO "BlockedImage" (hash, reason) VALUES (77, 'CSAM');
+    `);
+
+    const outcome = await scan(log, {
+      ingestion: 'Pending',
+      nsfwLevel: 0,
+      needsReview: null,
+      pHash: BigInt(77),
+    });
+
+    expect(outcome.refused).toBe('on-row');
+    expect(await stored()).toMatchObject({ ingestion: 'Pending', nsfwLevel: 0, scanJobs: null });
+  });
+
+  it('still writes a withheld image whose stored CSAM block the write keeps', async () => {
+    await holder.db.exec(`
+      INSERT INTO "Image" (id, url, "userId", ingestion, "blockedFor", "nsfwLevel")
+        VALUES (${IMAGE}, '${URL}', ${OWNER}, 'Rescan', 'CSAM', 32);
+    `);
+
+    const outcome = await scan(log, { ingestion: 'Rescan', nsfwLevel: 32, needsReview: null });
+
+    expect(outcome.refused).toBeUndefined();
+    expect(await stored()).toMatchObject({
+      ingestion: 'Blocked',
+      nsfwLevel: 32,
+      scanJobs: { workflowId: 'wf' },
+    });
   });
 
   it('lifts and lowers an image nothing withholds (control)', async () => {
