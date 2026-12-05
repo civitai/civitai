@@ -447,3 +447,84 @@ describe('AppAccessRequestPanel — the /apps/build?request-access=1 deep link',
     expect(router.replace).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * The request area sits in ONE bordered card in every state, so it reads as a block rather than
+ * bare controls on the page background. Asserted structurally: the card element (by test id)
+ * CONTAINS the state's controls and its one heading, so a control rendered beside the card fails.
+ */
+describe('AppAccessRequestPanel — the card around the request area', () => {
+  const card = () => page.getByTestId('app-access-request-card');
+  const inCard = (el: Element) => card().element().contains(el);
+
+  /** One card, holding exactly one heading. */
+  async function expectOneCardWithHeading() {
+    await expect.element(card()).toBeInTheDocument();
+    expect(card().elements()).toHaveLength(1);
+    const headings = card().getByRole('heading').elements();
+    expect(headings).toHaveLength(1);
+    expect(headings[0].tagName).toBe('H2');
+  }
+
+  test('🔴 signed out: the sign-in button is inside the card', async () => {
+    mocks.user = null;
+    mocks.sessionStatus = 'unauthenticated';
+    render();
+    await expectOneCardWithHeading();
+    expect(inCard(bigButton().element())).toBe(true);
+  });
+
+  test('🔴 no request yet: the big Request access button is inside the card', async () => {
+    render();
+    await expectOneCardWithHeading();
+    expect(inCard(bigButton().element())).toBe(true);
+  });
+
+  test('🔴 the open form (text box and Submit) is inside the same card', async () => {
+    render();
+    await openForm();
+    await expectOneCardWithHeading();
+    expect(inCard(form().element())).toBe(true);
+    expect(inCard(whatToBuild().element())).toBe(true);
+    expect(inCard(submitButton().element())).toBe(true);
+  });
+
+  test('🔴 pending: the status is inside the card', async () => {
+    mocks.request = PENDING;
+    render();
+    await expectOneCardWithHeading();
+    const status = page.getByTestId('app-access-request-status');
+    await expect.element(status).toHaveAttribute('data-status', 'pending');
+    expect(inCard(status.element())).toBe(true);
+  });
+
+  test('🔴 approved: the status and its App Assistant link are inside the card', async () => {
+    mocks.request = {
+      ...PENDING,
+      status: 'approved',
+      reviewedAt: new Date('2026-10-22T10:00:00Z'),
+    };
+    render();
+    await expectOneCardWithHeading();
+    const status = page.getByTestId('app-access-request-status');
+    await expect.element(status).toHaveAttribute('data-status', 'approved');
+    expect(inCard(status.element())).toBe(true);
+    expect(inCard(page.getByTestId('app-access-request-open-assistant').element())).toBe(true);
+  });
+
+  test('🔴 declined: the status and the re-request form are inside the card', async () => {
+    mocks.request = {
+      ...PENDING,
+      status: 'declined',
+      reviewedAt: new Date('2026-10-22T10:00:00Z'),
+    };
+    render();
+    await expectOneCardWithHeading();
+    const status = page.getByTestId('app-access-request-status');
+    await expect.element(status).toHaveAttribute('data-status', 'declined');
+    expect(inCard(status.element())).toBe(true);
+    expect(inCard(form().element())).toBe(true);
+    const again = page.getByRole('button', { name: 'Request access again' });
+    expect(inCard(again.element())).toBe(true);
+  });
+});
