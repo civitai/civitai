@@ -43,7 +43,9 @@ CREATE TABLE "User" (
   -- source: placement.getRemixGalleryCardSummaries' storylines (internal/remixgallery/sql.go).
   "bannedAt"         timestamp(3),
   -- source: placement.getRemixGalleryVisibility's owner score (internal/remixgallery/visibility_sql.go).
-  meta               jsonb DEFAULT '{}'
+  meta               jsonb DEFAULT '{}',
+  -- source: modelVersion.donationGoal's creator opt-out (internal/donationgoal: SettingsSQL).
+  settings           jsonb DEFAULT '{}'
 );
 
 CREATE TABLE "Post" (
@@ -624,4 +626,28 @@ CREATE TABLE "ServiceDealFile" (
 CREATE TABLE "ServiceDealReviewImage" (
   "reviewId" integer NOT NULL,
   "imageId"  integer NOT NULL UNIQUE
+);
+
+-- source: modelVersion.donationGoal's lookup (internal/donationgoal: GoalsSQL, TotalsSQL).
+CREATE TABLE "DonationGoal" (
+  id               integer PRIMARY KEY,
+  "userId"         integer NOT NULL,
+  title            text NOT NULL,
+  description      text,
+  "goalAmount"     integer NOT NULL,
+  "entityType"     "PaidAccessEntityType",
+  "entityId"       integer,
+  "modelVersionId" integer,
+  "createdAt"      timestamp(3) NOT NULL DEFAULT now(),
+  active           boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE "Donation" (
+  id                  integer PRIMARY KEY,
+  "userId"            integer NOT NULL,
+  "donationGoalId"    integer NOT NULL,
+  amount              integer NOT NULL,
+  "buzzTransactionId" text NOT NULL DEFAULT '',
+  notes               text,
+  "createdAt"         timestamp(3) NOT NULL DEFAULT now()
 );

@@ -141,6 +141,8 @@ func PublicEndpoint(path string) string {
 		return EndpointVotableTags
 	case ProcedureEngagedModels:
 		return EndpointEngagedModels
+	case ProcedureDonationGoal:
+		return EndpointDonationGoal
 	}
 	return ""
 }
