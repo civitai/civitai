@@ -43,6 +43,7 @@ export function StickerPlacementBatchProvider({
   imageIds,
   children,
   alwaysFetch,
+  ignoreStickerFlags,
 }: {
   imageIds: number[];
   children: React.ReactNode;
@@ -55,12 +56,17 @@ export function StickerPlacementBatchProvider({
    * with no stickers on them and no error anywhere.
    */
   alwaysFetch?: boolean;
+  /**
+   * Fetch whatever the sticker flags say. For a surface whose placements are not stickers to the
+   * viewer: Tree Farm trees, whose ornaments hang for anyone who can play while the flags are mod-only.
+   */
+  ignoreStickerFlags?: boolean;
 }) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
   const revealed = useStickerRevealStore(stickersRevealed);
 
-  const enabled = !!features.stickers && !!features.stickerPlacement;
+  const enabled = !!ignoreStickerFlags || (!!features.stickers && !!features.stickerPlacement);
 
   const chunks = useMemo(
     () => (enabled ? chunkIds(imageIds, PLACEMENT_FETCH_CHUNK) : []),

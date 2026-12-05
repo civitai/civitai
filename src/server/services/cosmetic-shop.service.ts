@@ -1017,6 +1017,10 @@ export const getShopSectionsWithItems = async ({
 } & GetShopInput = {}) => {
   // 'Pack' rides in the same filter but is not a CosmeticType.
   const realTypes = (cosmeticTypes ?? []).filter((t): t is CosmeticType => t !== PACK_FILTER_VALUE);
+  // An event shelf reads its stickers too: Tree Farm ornaments are Stickers, sold to anyone who can
+  // play the event while the sticker flags stay mod-only. Non-ornament stickers are dropped below,
+  // and `eventItemVisible` drops the ornaments for a viewer who cannot play.
+  const stickersInQuery = stickersEnabled || !!event;
   // Creator items are only visible to flagged viewers, so blocks only matter
   // there; official items (createdById null) are never block-filtered.
   const blockedPairIds =
@@ -1059,14 +1063,14 @@ export const getShopSectionsWithItems = async ({
                 // overwrite the caller's requested types — with the flag off (the
                 // default for everyone), /shop?cosmeticTypes=Badge would return
                 // every non-sticker type instead of badges.
-                ...(realTypes.length > 0 || !stickersEnabled
+                ...(realTypes.length > 0 || !stickersInQuery
                   ? {
                       type: {
                         ...(realTypes.length > 0 ? { in: realTypes } : {}),
                         // Stickers stay out of the official shop until the flag is
                         // on. Rendering is unaffected — this hides the storefront
                         // entry only.
-                        ...(stickersEnabled ? {} : { not: CosmeticType.Sticker }),
+                        ...(stickersInQuery ? {} : { not: CosmeticType.Sticker }),
                       },
                     }
                   : {}),
@@ -1152,8 +1156,12 @@ export const getShopSectionsWithItems = async ({
         sectionsWithTagged
           .filter((s) => !(s.meta as CosmeticShopSectionMeta | null)?.communityHub)
           .map(async (section) => {
-            const items = section.items.filter((item) =>
-              isItemOfEvent(item.shopItem.cosmetic?.data, event)
+            const items = section.items.filter(
+              (item) =>
+                isItemOfEvent(item.shopItem.cosmetic?.data, event) &&
+                (stickersEnabled ||
+                  item.shopItem.cosmetic?.type !== CosmeticType.Sticker ||
+                  isOrnamentData(item.shopItem.cosmetic.data))
             );
             // Filtered here rather than in the query: the viewer's team comes from the event, not
             // the database. The shelf is the viewer's own colour, moderators included.
@@ -1381,7 +1389,13 @@ export const purchaseCosmeticShopItem = async ({
       // from a list is not the same as refused: with an item id in hand a buyer
       // could otherwise pay for a sticker they can't place, since the picker is
       // gated too. Refuse at the mutation, where the cosmetic is already loaded.
-      if (shopItem.cosmetic.type === CosmeticType.Sticker && !stickersEnabled) {
+      // A Tree Farm ornament is the exception: it is an event item, so
+      // assertEventShopItemPurchasable below refuses it to anyone who cannot play.
+      if (
+        shopItem.cosmetic.type === CosmeticType.Sticker &&
+        !stickersEnabled &&
+        !isOrnamentData(shopItem.cosmetic.data)
+      ) {
         throw throwBadRequestError(`This ${noun} is not available`);
       }
 

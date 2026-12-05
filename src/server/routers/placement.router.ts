@@ -1,6 +1,7 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import { eventViewerOf } from '~/server/events/event-viewer';
+import { findEventTreeByImage } from '~/server/events/tree-farm/tree-farm.service';
 import {
   actOnRemixGallerySubmissionSchema,
   declineOutOfBandRemixGallerySubmissionsSchema,
@@ -333,24 +334,28 @@ export const placementRouter = router({
    * same way it is refused a comment. Account state lives here; placement state
    * — the moderator suspension and the block pair — lives in `assertCanPlace`.
    */
-  createSticker: guardedProcedure.input(createStickerPlacementSchema).mutation(({ input, ctx }) => {
-    assertPlacementEnabled(ctx);
-    if (input.track && !ctx.features.stickerVideoTracks)
-      throw throwAuthorizationError('placement: moving stickers are not available yet');
-    return createStickerPlacement({
-      ...input,
-      // After the spread, and the schema has no `placerId` to strip anyway —
-      // both, because this is the id the whole free tier is scoped by and
-      // every check downstream is a statement about it rather than a check of
-      // it. Read off the payload it would spend someone else's daily
-      // allowance and place under their name with nothing raising.
-      placerId: ctx.user.id,
-      placerIsModerator: eventViewerOf(ctx).isModerator,
-      // From the request's own domain, never the input: `...input` spreads
-      // first, so a client-sent `spendType` cannot survive this line.
-      spendType: domainSpendType(ctx.features),
-    });
-  }),
+  createSticker: guardedProcedure
+    .input(createStickerPlacementSchema)
+    .mutation(async ({ input, ctx }) => {
+      // A tree on the Tree Farm line is not behind the sticker flags: placeOrnament takes only an
+      // owned ornament from a viewer who can play the event, so the event's own flag gates it.
+      if (!(await findEventTreeByImage(input.imageId))) assertPlacementEnabled(ctx);
+      if (input.track && !ctx.features.stickerVideoTracks)
+        throw throwAuthorizationError('placement: moving stickers are not available yet');
+      return createStickerPlacement({
+        ...input,
+        // After the spread, and the schema has no `placerId` to strip anyway —
+        // both, because this is the id the whole free tier is scoped by and
+        // every check downstream is a statement about it rather than a check of
+        // it. Read off the payload it would spend someone else's daily
+        // allowance and place under their name with nothing raising.
+        placerId: ctx.user.id,
+        placerIsModerator: eventViewerOf(ctx).isModerator,
+        // From the request's own domain, never the input: `...input` spreads
+        // first, so a client-sent `spendType` cannot survive this line.
+        spendType: domainSpendType(ctx.features),
+      });
+    }),
 
   /**
    * The one mutation here that is deliberately NOT flag-gated: turning the flag

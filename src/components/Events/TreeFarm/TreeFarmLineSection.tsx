@@ -31,7 +31,11 @@ export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
         title="The line"
         subtitle="Three trees, 20 ornaments each. A full tree ships to the feed."
       />
-      <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
+      <StickerPlacementBatchProvider
+        imageIds={trees.map((t) => t.imageId)}
+        alwaysFetch
+        ignoreStickerFlags
+      >
         <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
           {trees.map((tree) => (
             <TreeCard key={tree.treeId} tree={tree} now={now} />
