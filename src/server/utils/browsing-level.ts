@@ -277,3 +277,8 @@ export function downloadNameShowsSfwFace(req: NextApiRequest) {
     showsSfwFace(apiBrowsingLevel(req)) || modelFaceSite(getRequestBoardDomainColor(req)) === 'com'
   );
 }
+
+/** Whether `downloadNameShowsSfwFace` turns on the caller's region: only off a .com board. */
+export function downloadNameVariesByRegion(req: NextApiRequest) {
+  return modelFaceSite(getRequestBoardDomainColor(req)) !== 'com';
+}
