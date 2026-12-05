@@ -117,13 +117,18 @@ import {
   getViewableModelVersionIds,
 } from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
+import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import {
   modelFaceSite,
+  neutralVersionName,
+  neutralVersionText,
   resolveModelFace,
   servedModelFace,
   servedModelText,
   showsSfwFace,
+  withServedLinkedComponentNames,
 } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { getDisplayName } from '~/utils/string-helpers';
 import {
@@ -141,7 +146,10 @@ import { modelFileSelect } from '../selectors/modelFile.selector';
 import { getDownloadFilename, getFilesByEntity } from '../services/file.service';
 import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
-import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
+import {
+  assertBountyEntryFileUrlAllowed,
+  assertNotWeightsLockedElsewhere,
+} from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
@@ -186,6 +194,7 @@ export const getVersionsByIdsHandler = ({
   getVersionsByIds({
     ...input,
     browsingLevel: getRequestBrowsingLevel(ctx),
+    site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     viewer: ownerOrModeratorViewer(ctx),
   });
 
@@ -270,6 +279,10 @@ const loadModelVersion = async ({
             user: { select: { id: true } },
             availability: true,
             meta: true,
+            modelVersions: {
+              select: { id: true, status: true, publishedAt: true },
+              orderBy: { index: 'asc' },
+            },
           },
         },
         files: withFiles
@@ -368,6 +381,7 @@ const loadModelVersion = async ({
     const generationResources = await getResourceData(recommendedResourceIds, {
       user: ctx?.user,
       browsingLevel,
+      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     }).then((data) =>
       data.map((item) => {
         return withPairedStrength(
@@ -438,7 +452,13 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const { meta: modelMeta, nsfwLevel, sfwCoverImageId, ...model } = version.model;
+    const {
+      meta: modelMeta,
+      nsfwLevel,
+      sfwCoverImageId,
+      modelVersions: siblings,
+      ...model
+    } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
@@ -449,7 +469,20 @@ const loadModelVersion = async ({
       { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
     );
 
-    return {
+    // A neutral name renames every linked component; the editor keeps what the owner linked.
+    const servedLinkedComponents =
+      isOwnerOrMod || servedFace === 'neutral'
+        ? linkedComponents
+        : withServedLinkedComponentNames(
+            linkedComponents,
+            await getServedModelNames(
+              linkedComponents.map((c) => c.modelId),
+              modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+              showsSfwFace(browsingLevel)
+            )
+          );
+
+    const served = {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
       // Only the stored .red pair shows version notes.
@@ -488,7 +521,33 @@ const loadModelVersion = async ({
       >,
       settings: version.settings as RecommendedSettingsSchema | undefined,
       recommendedResources: generationResources,
-      linkedComponents,
+      linkedComponents: servedLinkedComponents,
+    };
+    // The owner's download name would show the stored name to a viewer served another one.
+    if (servedFace === 'face')
+      return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
+    if (servedFace !== 'neutral') return served;
+
+    // Numbered among the versions the model page lists, so both give it the same name.
+    const listedIds = siblings
+      .filter((sibling) =>
+        canViewModelVersionStatus({
+          viewer: ownerViewer,
+          ownerId: model.user.id,
+          modelStatus: model.status as ModelStatus,
+          versionStatus: sibling.status as ModelStatus,
+          publishedAt: sibling.publishedAt,
+        })
+      )
+      .map((sibling) => sibling.id);
+    const [neutral] = neutralVersionText(
+      [{ ...served, files: served.files ?? [] }],
+      getDisplayName(model.type)
+    );
+    return {
+      ...neutral,
+      name: neutralVersionName(listedIds, id),
+      files: served.files && neutral.files,
     };
   } catch (e) {
     if (e instanceof TRPCError) throw e;
@@ -547,13 +606,15 @@ async function getAwardedEntryFiles({ bountyId, userId }: { bountyId: number; us
     return null;
 
   const files = await getFilesByEntity({ id: entry.id, type: 'BountyEntry' });
-  for (const file of files)
+  for (const file of files) {
     assertBountyEntryFileUrlAllowed({
       url: file.url,
       authorId: entry.userId,
       userId,
       bountyEntryId: entry.id,
     });
+    await assertNotWeightsLockedElsewhere(file.url);
+  }
   return { entry, files };
 }
 

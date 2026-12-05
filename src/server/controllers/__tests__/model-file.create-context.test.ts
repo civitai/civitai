@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ModelFileService from '~/server/services/model-file.service';
 import '~/__tests__/mocks/logging.mock';
-import '~/__tests__/mocks/db.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { envMock } from '~/__tests__/mocks/env.mock';
 
 /**
@@ -63,6 +64,9 @@ const track = { modelFile: vi.fn().mockResolvedValue(undefined) };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // No version is weights-locked unless a test says so.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   // The fixtures are user 7's own uploads in these buckets, so the client url bound lets them through.
   envMock.set({
     S3_UPLOAD_ENDPOINT: 'https://r2.example.com',

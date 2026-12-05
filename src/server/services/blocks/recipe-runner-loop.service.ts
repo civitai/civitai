@@ -943,14 +943,32 @@ export async function linkAttempt(db: Kysely<DB>, runId: string, runUrn: string)
     WHERE run_id = ${runId} AND pd_run_urn IS NULL`.execute(db);
 }
 
+let loggedConfig = false;
+
+/**
+ * Once per process, which of the loop's settings are present: presence and a count, never a value.
+ * Logged set or unset alike, so a config change shows as a changed line, not as a warning going quiet.
+ */
+function logConfigOnce(pipeAuthorizations: Record<string, string>) {
+  if (loggedConfig) return;
+  loggedConfig = true;
+  log('info', 'recipe runner configured', {
+    index: env.RECIPE_RUNS_INDEX_URL ? 'set' : 'unset',
+    registry: env.RECIPE_RUNS_REGISTRY_URL ? 'set' : 'unset',
+    allowList: Object.keys(pipeAuthorizations).length,
+  });
+}
+
 /** The live loop's dependencies, or null when reads are not configured. */
 export function liveRecipeRunnerLoopDeps(db: Kysely<DB>): RecipeRunnerLoopDeps | null {
+  const pipeAuthorizations = pipeAuthorizationsFromEnv();
+  logConfigOnce(pipeAuthorizations);
   const reader = recipeRunsReader();
   if (!reader) return null;
   return {
     reader,
     call: callRecipeRuns,
-    pipeAuthorizations: pipeAuthorizationsFromEnv(),
+    pipeAuthorizations,
     authorizationUser: (id) => authorizationUser(db, id),
     resolveRecipeWorkflow,
     runnerAccessToken,

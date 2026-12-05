@@ -352,9 +352,11 @@ export function findFunctionSource(file: string, name: string): string | null {
 // carry WHO is asking. `ctx.cache`, `ctx.req`, `ctx.ip` etc. are deliberately absent:
 // they are not caller identity. Keep this list in step with `Context` in
 // `src/server/createContext.ts` when a new identity-bearing field is added.
-// `eventViewerOf(ctx)` / `eventUserOf(ctx)` are the session user, read through the credential.
+// `eventViewerOf(ctx)` / `eventUserOf(ctx)` and the credential views (`credentialViewer(ctx)`,
+// `credentialViews(ctx)`, `actsAsModerator(ctx)`, `ownerOrModeratorViewer(ctx)`) are the user,
+// read through the credential.
 const IDENTITY_SOURCE =
-  '\\bctx\\s*\\??\\.\\s*(user|features|session)\\b|\\bevent(?:Viewer|User)Of\\(\\s*ctx\\s*\\)';
+  '\\bctx\\s*\\??\\.\\s*(user|features|session)\\b|\\b(?:event(?:Viewer|User)Of|credentialViewer|credentialViews|actsAsModerator|ownerOrModeratorViewer)\\(\\s*ctx\\s*\\)';
 const IDENTITY_EXPR_RE = new RegExp(IDENTITY_SOURCE);
 const IDENTITY_EXPR_RE_G = new RegExp(IDENTITY_SOURCE, 'g');
 
@@ -679,8 +681,8 @@ const LEDGER: Record<string, LedgerEntry> = {
   'image.getResources': {
     status: 'gate-refuses-then-skips',
     why:
-      'getImageResourcesHandler forwards `viewer: ctx.user` into getImageResources, which reads ' +
-      'it only in assertImageVisibleToViewer, BEFORE the resource query: the viewer gets the ' +
+      'getImageResourcesHandler forwards `viewer` and `ownerView` (credential views of ctx.user) into getImageResources, ' +
+      'which reads them only in assertImageVisibleToViewer, BEFORE the resource query: the viewer gets the ' +
       'same rows or not-found. An image a signed-out viewer may also open answers the same for ' +
       'everyone and stays edge-cached; any other image answers 200 only to its owner or a ' +
       'moderator, so the handler sets ctx.cache.skip when the same read says it is not ' +
@@ -695,14 +697,18 @@ const LEDGER: Record<string, LedgerEntry> = {
     sharedRead: 'dbRead.$queryRaw',
     skipWhen: '!visibleSignedOut',
     identity: ['ctx.features', 'ctx.user'],
-    forwards: ['getImageResources|features|uses', 'getImageResources|viewer|uses'],
+    forwards: [
+      'getImageResources|features|uses',
+      'getImageResources|ownerView|uses',
+      'getImageResources|viewer|uses',
+    ],
     directUses: 0,
   },
   'image.getStats': {
     status: 'gate-refuses-then-skips',
     why:
-      'getImageStatsHandler forwards `viewer: ctx.user` and `features: ctx.features` into getImageStats, ' +
-      'which reads them only in assertImageVisibleToViewer, BEFORE the metric read: the viewer ' +
+      'getImageStatsHandler forwards `viewer` and `ownerView` (the credential views of ctx.user) and ' +
+      '`features: ctx.features` into getImageStats, which reads them only in assertImageVisibleToViewer, BEFORE the metric read: the viewer ' +
       'gets the same counts or not-found. An image a signed-out viewer may also open answers the ' +
       'same for everyone and stays edge-cached; any other image answers 200 only to a viewer the ' +
       'gate admits, so the handler sets ctx.cache.skip when the same read says it is not ' +
@@ -711,7 +717,11 @@ const LEDGER: Record<string, LedgerEntry> = {
     sharedRead: 'getImageMetricsObject(',
     skipWhen: '!visibleSignedOut',
     identity: ['ctx.features', 'ctx.user'],
-    forwards: ['getImageStats|features|uses', 'getImageStats|viewer|uses'],
+    forwards: [
+      'getImageStats|features|uses',
+      'getImageStats|ownerView|uses',
+      'getImageStats|viewer|uses',
+    ],
     directUses: 0,
   },
   'homeBlock.getHomeBlock': {

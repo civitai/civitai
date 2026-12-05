@@ -39,6 +39,7 @@ import { modelFileRouter } from '~/server/routers/model-file.router';
 import { modelVersionRouter } from '~/server/routers/model-version.router';
 import { modelRouter } from '~/server/routers/model.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 const OWNER = 7;
 const OTHER = 8;
@@ -75,16 +76,16 @@ function ctx(user: Viewer) {
   } as never;
 }
 
-const SURFACES: [string, (user: Viewer) => Promise<File[]>][] = [
+const SURFACES: [string, (user: Viewer, flags?: number) => Promise<File[]>][] = [
   [
     'model.getById',
-    async (user) => {
+    async (user, flags = 0) => {
       getModelHandler.mockResolvedValue({
         id: 1,
         user: { id: OWNER },
         status: 'Published',
         mode: null,
-        modelVersions: [{ id: VERSION, files: [weights()] }],
+        modelVersions: [{ id: VERSION, flags, files: [weights()] }],
       });
       // No excludeTrainingData: the caller does not opt out.
       const res = await modelRouter.createCaller(ctx(user)).getById({ id: 1 });
@@ -93,9 +94,10 @@ const SURFACES: [string, (user: Viewer) => Promise<File[]>][] = [
   ],
   [
     'modelVersion.getById',
-    async (user) => {
+    async (user, flags = 0) => {
       getModelVersionHandler.mockResolvedValue({
         id: VERSION,
+        flags,
         model: { user: { id: OWNER }, status: 'Published', mode: null },
         files: [weights()],
       });
@@ -107,8 +109,9 @@ const SURFACES: [string, (user: Viewer) => Promise<File[]>][] = [
   ],
   [
     'modelFile.getByVersionId',
-    async (user) => {
+    async (user, flags = 0) => {
       dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({
+        flags,
         model: { userId: OWNER },
       } as never);
       getFilesByVersionIdHandler.mockResolvedValue({
@@ -143,5 +146,15 @@ describe.each(SURFACES)('%s', (_, read) => {
     const [file] = await read(user);
 
     expect(file.metadata).toEqual(weights().metadata);
+  });
+
+  it.each([
+    ['the owner', { id: OWNER, isModerator: false }],
+    ['a moderator', { id: 1, isModerator: true }],
+  ])('gives %s no epoch URLs of a weights-locked version', async (__, user) => {
+    const [file] = await read(user, ModelVersionFlag.WeightsLocked);
+
+    expect(JSON.stringify(file)).not.toContain(EPOCH_URL);
+    expect(file.metadata).toMatchObject({ format: 'SafeTensor', fp: 'fp16' });
   });
 });

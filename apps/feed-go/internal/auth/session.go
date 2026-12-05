@@ -55,6 +55,16 @@ func (u *SessionUser) FilePreferences() (any, bool) {
 	return v, ok
 }
 
+// Deleted is JS truthiness of the cached session user's `deletedAt`, which protectedProcedure's
+// requireSignedIn reads (a deleted user is UNAUTHORIZED there). known is false for a value whose
+// truthiness this package does not read as JS does; absent is (false, true).
+func (u *SessionUser) Deleted() (deleted, known bool) {
+	if u == nil || u.raw == nil {
+		return false, true
+	}
+	return jsTruthy(u.raw["deletedAt"])
+}
+
 // Resolver turns a request into a viewer. It is deliberately narrow: any credential shape it does not
 // handle exactly as the main app does (an API key it cannot decide, an uncached session user) is a
 // fallback, never a guess. Session cookies are read as getHubSession reads them (readSessionToken in

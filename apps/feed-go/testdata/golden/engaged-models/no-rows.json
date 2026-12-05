@@ -1,0 +1,32 @@
+{
+  "name": "no-rows",
+  "userId": 7001,
+  "request": {
+    "input": "{\"json\":{\"modelIds\":[5],\"authed\":true}}"
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "engagements",
+        "sql": "select \"modelId\", \"type\" from \"ModelEngagement\" where \"userId\" = $1 and \"modelId\" in ($2)",
+        "args": [
+          7001,
+          5
+        ],
+        "rows": []
+      },
+      {
+        "name": "reviews",
+        "sql": "select \"ResourceReview\".\"modelId\", \"ResourceReview\".\"modelVersionId\" from \"ResourceReview\" where \"ResourceReview\".\"userId\" = $1 and \"ResourceReview\".\"recommended\" = $2 and \"ResourceReview\".\"modelId\" in ($3)",
+        "args": [
+          7001,
+          true,
+          5
+        ],
+        "rows": []
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"Recommended\":[]}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"Recommended\\\":1},[]]\"}}"
+  }
+}

@@ -6,6 +6,7 @@ import { addOnDemandRunStrategiesJob } from '~/server/jobs/add-on-demand-run-str
 import { announcementDismissalCleanupJob } from '~/server/jobs/announcement-dismissal-cleanup';
 import { fillModelFileTensorSummaryJob } from '~/server/jobs/fill-model-file-tensor-summary';
 import { voidOrphanedAppealsJob } from '~/server/jobs/void-orphaned-appeals';
+import { reviewVectorPurgeJob } from '~/server/jobs/review-vector-purge';
 import {
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
@@ -432,6 +433,7 @@ export const jobs: Job[] = [
   announcementDismissalCleanupJob,
   fillModelFileTensorSummaryJob,
   voidOrphanedAppealsJob,
+  reviewVectorPurgeJob,
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
   scanLabelCopyJob,

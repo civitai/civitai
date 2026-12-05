@@ -2409,7 +2409,7 @@ this service does not read, falls back:
 | several Authorization lines; a key with a byte outside printable ASCII | `bearer-multiple-headers`, `bearer-malformed` |
 | a header with no token part (the app resolves the cookies; answered with `FEED_GO_V1_IMAGES_SERVE_KEY_NONE`, below) | `v1-images-key-none` |
 | a scoped key short of MediaRead and AIServicesRead (answered signed out or as the user by `REST_SCOPE_ENFORCE`; answered with `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE`, below) | `v1-images-key-scope` |
-| a scoped key of a moderator (`REST_SCOPE_ENFORCE=enforce` withholds the flag) | `v1-images-key-scoped-moderator` |
+| a scoped key of a moderator (`applySessionScope` withholds the flag in every `REST_SCOPE_ENFORCE` mode) | `v1-images-key-scoped-moderator` |
 | a system account's write key | `bearer-system-account` |
 
 **`?token=` keys** (`FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`, default off; needs
@@ -2456,7 +2456,7 @@ The headers are PublicEndpoint's credentialed arm (`private`, `Vary: Authorizati
 | Switch (port) | Node (src/server/auth) | Answer | Still handed back |
 |---|---|---|---|
 | `FEED_GO_V1_IMAGES_SERVE_KEY_NONE` (`key-none`) | `readRequestBearerToken` returns `header.split(' ')[1]` for a truthy header: `Bearer` gives no token, the `?token=` is not read, and `resolveSession` reads the cookies | read as a request with no API credential: signed out with no cookie; a session cookie as §13.8.2 decides it (`v1-images-session-cookie` with `FEED_GO_V1_IMAGES_SERVE_SESSION` off). The headers stay the credentialed arm (`requestCarriesCallerCredentials` sees the header) | a moderator's session (`v1-images-session-moderator`), a session read that falls back |
-| `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE` (`key-scope`; needs `REST_SCOPE_ENFORCE` set, mirrored from the app's pods) | `applySessionScope(scope: {anyOf: [MediaRead, AIServicesRead]})`: `enforce` returns no session (`insufficient` defaults to `anonymous`: no 403); `off` and `report` return the session as resolved, and `credentialViews` gives the key neither view | `enforce`: signed out, the user not read; `off` / `report`: the key's user with neither view, as a scoped key | a moderator's key under `off` / `report` (`v1-images-key-scope-moderator`); `report`'s `rest-scope-decision` Axiom event is not written here |
+| `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE` (`key-scope`; needs `REST_SCOPE_ENFORCE` set, mirrored from the app's pods) | `applySessionScope(scope: {anyOf: [MediaRead, AIServicesRead]})`: `enforce` returns no session (`insufficient` defaults to `anonymous`: no 403); `off` and `report` return the session as resolved, a moderator's flag withheld, and `credentialViews` gives the key neither view | `enforce`: signed out, the user not read; `off` / `report`: the key's user with neither view, as a scoped key | a moderator's key under `off` / `report` (`v1-images-key-scope-moderator`); `report`'s `rest-scope-decision` Axiom event is not written here |
 | `FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY` (`oauth-key`; needs `FEED_GO_BEARER_KEY_MISS_FILL`) | the principal cache never holds a key with a `clientId` or of type `Access` (`isCacheableApiKey`), so `getSessionFromBearerToken` reads its row from the primary on every request; such a key is never `isFullScopeUserKey` | its row read as the miss fill reads it, cached nowhere, then decided as any key that is not a full-scope personal key (held to the route's scope; its user with neither view) | a moderator's token (`v1-images-key-scoped-moderator`), a due `lastUsedAt` write without `FEED_GO_BEARER_LAST_USED_WRITE`, an expiring token, the system user's |
 
 **The shadow.** The Node sampler mirrors a credentialed request only with
@@ -5678,8 +5678,8 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_ANSWER_METHOD` | answer a public `/api/search/*` request whose method is not POST with the Node route's wrapper answer (the preflight's 200, the 405; 18.3, the Route row) instead of the `method` hand-back (default off). A request Next could answer otherwise is handed back as `search-method-method`, `search-method-body`, `search-method-path` or `search-method-conditional` |
 | `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` | answer a public `/api/search/*` request from a blocked region with the handler's 451 (the API policy's status, Content-Type and body, `res.end`: no ETag) after MixedAuthEndpoint's headers (next.config's, `Vary: Authorization`, the CORS headers, the public `Cache-Control: public, s-maxage=300, stale-while-revalidate=150`), outcome `region_blocked`, instead of the `region-blocked` hand-back (default off). Only where the wrapper passes the request to the handler unchanged: a routed POST with no caller credential, no verified-crawler header, no `etag` query, a JSON Content-Type and a non-empty body that parses; any other is still handed back, its safe detail naming why (`method`, `path`, `credential`, `crawler`, `etag`, `content-type`, `body`). With `FEED_GO_SEARCH_SERVE_CREDENTIAL` on too, a request whose one `Authorization` line carries a bearer (no `?token=`) and that passes every other check is answered too, once the key's session resolves here to a user who is not banned, to nobody, or to a key short of a cookie session's views (`getApiAuthSession` never refuses a bearer session), with the wrapper's credentialed headers (`Vary: Authorization, Cookie`, `Cache-Control: max-age=0, private, no-cache`) |
 | `FEED_GO_SEARCH_SERVE_CREDENTIAL` | decide a public `/api/search/*` request's `Authorization` API key as MixedAuthEndpoint does (18.3, the Viewer row; `internal/server/sitesearch_credential.go`) instead of the `bearer-token` hand-back (default off). Inert without `FEED_GO_BEARER_AUTH` (every key stays `bearer-token`). A credentialed answer is not replayed by the serve-side parity sampler (`skipped_credential`) |
-| `FEED_GO_SEARCH_SERVE_OAUTH_KEY` | with `FEED_GO_SEARCH_SERVE_CREDENTIAL`, decide a public `/api/search/*` request's API key that the principal cache never holds (an OAuth client's key, an `Access` token: `isCacheableApiKey` false) instead of the `bearer-key-uncacheable` hand-back (default off; `internal/server/sitesearch_credential.go` `searchResolve`). Its row is read from the primary by the key-miss fill, as `getSessionFromBearerToken` reads it on every request, and cached nowhere. The route passes no `scope`, so `applySessionScope` holds it to `TokenScope.Full` under the app's `REST_SCOPE_ENFORCE`: under `enforce` a key short of Full is answered signed out (never refused: `insufficient` defaults to anonymous), one holding Full as its user with the moderator flag withheld; under `off` / `report` as its user. Either user reads with neither the owner's nor the moderator's view (`rest-viewer.ts`: `sitesearch.Session.KeyUser`) while the features, browsing level and rate window read the user. No OAuth scope-usage audit row is written on this route in Node (that is tRPC's `enforceTokenScope` only); the hourly `lastUsedAt` write is made as for any key (`FEED_GO_BEARER_LAST_USED_WRITE`, else `bearer-last-used`). With `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` a blocked region's request with such a key gets the 451. Startup refuses it without `REST_SCOPE_ENFORCE` set or `FEED_GO_BEARER_KEY_MISS_FILL`; eval mode forces it off |
-| `FEED_GO_SEARCH_SERVE_SCOPED_KEY` | with `FEED_GO_SEARCH_SERVE_CREDENTIAL`, decide a public `/api/search/*` request's API key that the principal cache holds but that is not a full-scope personal key (a scoped key, a `System` key, a `User` key holding Full plus another bit) instead of the `bearer-scoped-key` hand-back (default off; `internal/server/sitesearch_credential.go` `searchResolve`). Decided as `FEED_GO_SEARCH_SERVE_OAUTH_KEY` decides a key never cached: under `REST_SCOPE_ENFORCE=enforce` a key short of `TokenScope.Full` is answered signed out (never refused), one holding Full as its user with the moderator flag withheld; under `off` / `report` as its user (a moderator keeps the real flag for the features and browsing level). Either user reads with neither the owner's nor the moderator's view (`sitesearch.Session.KeyUser`), and the rate window reads the user. `withholdsModerator`'s exception (the system user's own keys) never reaches this: the principal read refuses a user id below 1. The switch adds no primary read (a key missing from the principal cache is the existing miss fill's, as for any key); the hourly `lastUsedAt` write is made as for any key. Disjoint from `FEED_GO_SEARCH_SERVE_OAUTH_KEY`'s keys: flip both together. Startup refuses it without `REST_SCOPE_ENFORCE` set |
+| `FEED_GO_SEARCH_SERVE_OAUTH_KEY` | with `FEED_GO_SEARCH_SERVE_CREDENTIAL`, decide a public `/api/search/*` request's API key that the principal cache never holds (an OAuth client's key, an `Access` token: `isCacheableApiKey` false) instead of the `bearer-key-uncacheable` hand-back (default off; `internal/server/sitesearch_credential.go` `searchResolve`). Its row is read from the primary by the key-miss fill, as `getSessionFromBearerToken` reads it on every request, and cached nowhere. The route passes no `scope`, so `applySessionScope` holds it to `TokenScope.Full` under the app's `REST_SCOPE_ENFORCE`: under `enforce` a key short of Full is answered signed out (never refused: `insufficient` defaults to anonymous), one holding Full as its user; under `off` / `report` as its user. In every mode the user's moderator flag is withheld, and either user reads with neither the owner's nor the moderator's view (`rest-viewer.ts`: `sitesearch.Session.KeyUser`) while the features, browsing level and rate window read the user. No OAuth scope-usage audit row is written on this route in Node (that is tRPC's `enforceTokenScope` only); the hourly `lastUsedAt` write is made as for any key (`FEED_GO_BEARER_LAST_USED_WRITE`, else `bearer-last-used`). With `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` a blocked region's request with such a key gets the 451. Startup refuses it without `REST_SCOPE_ENFORCE` set or `FEED_GO_BEARER_KEY_MISS_FILL`; eval mode forces it off |
+| `FEED_GO_SEARCH_SERVE_SCOPED_KEY` | with `FEED_GO_SEARCH_SERVE_CREDENTIAL`, decide a public `/api/search/*` request's API key that the principal cache holds but that is not a full-scope personal key (a scoped key, a `System` key, a `User` key holding Full plus another bit) instead of the `bearer-scoped-key` hand-back (default off; `internal/server/sitesearch_credential.go` `searchResolve`). Decided as `FEED_GO_SEARCH_SERVE_OAUTH_KEY` decides a key never cached: under `REST_SCOPE_ENFORCE=enforce` a key short of `TokenScope.Full` is answered signed out (never refused), one holding Full as its user; under `off` / `report` as its user. In every mode the user's moderator flag is withheld, so the features and browsing level read a non-moderator too, and either user reads with neither the owner's nor the moderator's view (`sitesearch.Session.KeyUser`), and the rate window reads the user. `withholdsModerator`'s exception (the system user's own keys) never reaches this: the principal read refuses a user id below 1. The switch adds no primary read (a key missing from the principal cache is the existing miss fill's, as for any key); the hourly `lastUsedAt` write is made as for any key. Disjoint from `FEED_GO_SEARCH_SERVE_OAUTH_KEY`'s keys: flip both together. Startup refuses it without `REST_SCOPE_ENFORCE` set |
 | `FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH` | with `FEED_GO_SEARCH_ANSWER_METHOD` on, also answer a non-POST `/api/search/*` request whose path Go keeps escaped (`url.URL.RawPath`: a media file name with spaces and parentheses, `GET /api/search/My%20Video%20(1).mp4`, the production shape of `search-method-path`) with the wrapper's 405 / preflight, where Next still routes it to the handler: every raw segment non-empty and decoding cleanly with decodeURIComponent (valid escapes, valid UTF-8), no decoded `.` or `..`, no `%2F`, not the sibling `token` route (default off: the `search-method-path` hand-back) |
 | `FEED_GO_SEARCH_ANSWER_INVALID` | answer a public `/api/search/*` POST that the handler's `route()` refuses, at Node's status and `SiteSearchError` code with this service's message, after the rate limit counted it and civitai.com's profanity check passed it (the 422 wins, over `siteSearchQueries` of the body as JSON.parse reads it; a body whose texts are not read as JSON.parse reads them is handed back): a body the zod schema certainly refuses (`sitesearch.Refused`: a kind, a bound, an option or a required key; 400 `invalid_search_request`), a path the catch-all receives as it came but does not route (`searchRouted`; 404 `not_found`, Node's own message; with a JSON body Next's parser accepts, or a body it reads as a UTF-8 string, `searchTextBody`, which route() never reads), an index the route does not search (403 `index_not_accessible`). An empty JSON body is read as `{}`, as Next's parser reads it (so the index route searches with no parameters). The charge is kept, as Node counts the request (default off: the `search-input-invalid`, `search-path` and `search-index` hand-backs) |
 | `FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION` | pass the search backend's 4xx (but 401 and 403) through at its status, as `postToSearch` does, when its body is a flat JSON object with name keys (each value compacted, as the 200's reshaping keeps a value's spelling); any other body, and every other non-200, stays `search-upstream-status` (default off) |
@@ -7160,10 +7160,17 @@ No moderator branch.
 Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
 viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
 signed-in session that is not an API key's user or banned, moderators included, when the hash holds
-all eight fields and the moderated list is there, in the legacy shape. It writes nothing and reads no
-flag: the compact shape (`hidden-prefs-compact` on) is never asked for, because the app evaluates that
-feature for the request (the same `features` object the procedure's context reads) and, when it is on,
-runs Node's resolver without calling here (`skipped_shape` on the app's prefetch counter).
+all eight fields and the moderated list is there. It writes nothing and reads no flag: the wire shape
+is named by the app (`x-feed-go-ssr-hidden-prefs-shape: compact | legacy`, written by the app from the
+request's own `hiddenPrefsCompact` feature, the `features` object the procedure's context reads, never
+forwarded from the page request).
+
+- `legacy`: the answer of §27.1.
+- `compact`: toCompactHiddenPreferences (`src/shared/hidden-preferences/compact.ts`) of it:
+  `__v: 2`, `hiddenTags`, `hiddenUsers`, `hiddenModels` and `hiddenModel3Ds` as their cached ids,
+  `hiddenImages` (the explicit ids, then the `id` of each implicit entry whose `tagId` is null or
+  absent, since the split is `img.tagId != null`), `hiddenImagesImplicit` (the implicit entries with a
+  non-null `tagId`, `0` included), `blockedUsers`, `blockedByUsers`.
 
 The answer is the viewer's own lists, so the viewer is decided twice and must agree: the app sends its
 page's viewer beside the forwarded headers (`x-feed-go-ssr-viewer`, written by the app, never forwarded
@@ -7176,11 +7183,12 @@ therefore never receives the signed-out (`-1`) lists.
 | `hidden-prefs-ssr-off`, `hidden-prefs-unconfigured` | the switch is off (nothing read); no cache wired |
 | `method`, `hidden-prefs-input` | not the synthetic GET; an input or a batch (the procedure takes none) |
 | `hidden-prefs-banned`, `hidden-prefs-api-key` | viewers not answered here |
+| `hidden-prefs-wire-shape` | the shape header absent, or neither `compact` nor `legacy` |
 | `hidden-prefs-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
 | `hidden-prefs-hash-failed` | the HGETALL failed (Node reads the database) |
 | `hidden-prefs-field-miss` | a field absent, empty, null or not unpacking (Node reads the database and writes it back) |
 | `hidden-prefs-moderated-miss` | the moderated list absent, unreadable or not unpacking (Node rebuilds it) |
-| `hidden-prefs-shape` | a field or the list that is not an array, or a user or tag entry that is not an object |
+| `hidden-prefs-shape` | a field or the list that is not an array, a user or tag entry that is not an object, or (compact) an implicit entry that is not an object |
 | `hidden-prefs-value` | a value superjson writes otherwise than the writer here (`jspack.Wire`) |
 
 ### 27.3 Flags and settings
@@ -7197,12 +7205,13 @@ app's flag off, or this switch.
 
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
-case's bytes, for seven cases: signed out, a full signed-in viewer, a moderator, nothing hidden, an
-entry already holding `hidden`, the compact flag on and a field missing (the last handed back here;
-the miss case records Node's database read and write-back; the compact case is the app's to answer, and
-`feed-go-ssr-prefetch-query.test.ts` pins that the app does not ask then). `TestHiddenPrefsSSRGolden`
-requires the envelope inside Node's superjson body, byte for byte, from the same bytes, with and
-without the crawler header; `TestHiddenPrefsSSRGoldenHandBacks` and
+case's bytes, for seven specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
+so toCompactHiddenPreferences runs): signed out, a full signed-in viewer, a moderator, nothing hidden,
+an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and a field
+missing (handed back here in both shapes; it records Node's database read and write-back).
+`TestHiddenPrefsSSRGolden` requires the envelope inside Node's superjson body, byte for byte, for all
+twelve served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
+pins that the app names the shape from its own features; `TestHiddenPrefsSSRGoldenHandBacks` and
 `TestHiddenPrefsSSRHandBacks` the named hand-backs.
 
 Known divergences: none in the body. Node's cache-health counters and spans count only the calls it
@@ -7307,6 +7316,472 @@ Known divergences, each accepted:
   degraded fetch looks up every id of the call (the same rows either way, unless the cache is stale);
 - a sale's edge: the answer is computed at this service's instant, Node's at its own, so a request within
   clock skew of a sale's start or end can differ;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 29. `storyline.getForPosts` (tRPC; served only behind `FEED_GO_SERVE_STORYLINE_POSTS`, default off)
+
+The storyline pill on post cards, the post page's chapter card and image detail's text slides: which of a
+page of posts are chapters of a storyline the viewer may open. Most calls come from image feeds:
+`ImagesProvider` wraps every feed in `StorylineBatchProvider`, which asks for each loaded page's post
+ids in chunks of up to `STORYLINE_POSTS_CHUNK` = 100 (mostly other users' posts), with the viewer's
+browsing level. The rest are one post per call (`useStorylineForPost`: the entry chip, the post page,
+image detail) and 100-post chunks of the viewer's own posts when continuing a storyline. On the 2026-12-03 tRPC Pyroscope ranking it was 1.70% of the pool's
+active-JS CPU (~103 calls/s, ~0.45 ms CPU per call); on 2026-12-04 (one hour,
+`civitai_app_trpc_caller_calls_total`) 87 calls/s, 76 of them from sessions and 11 signed out. Its Node
+CPU is the tRPC chain, the flag reads, the chapter statements (one when no post is a chapter, four
+otherwise, plus the participation statement when a chapter 1 hides its storyline), the row handling,
+and the viewer's excluded-users read, which Node runs on every call whether a chapter needs it or not. It
+writes nothing. No shadow: parity is pinned by fixtures the running Node service is checked against
+(§29.4).
+
+### 29.1 What the Node path does
+
+Router `storyline.getForPosts` (`storylineReadProcedure` = `publicProcedure` +
+`isFlagProtected('storylines')`, FORBIDDEN when the flag is off; input `getStorylinesForPostsSchema`:
+`postIds` up to `STORYLINE_FOR_POSTS_MAX` = 100 positive integers, `browsingLevel` an optional integer
+of at least 0). `applyDomainFeature` strips Blocked from a non-moderator's raw level and clamps it to
+the domain cap (signed in where mature content is not viewable: PG/PG13, an absent level becoming the
+cap); `storylineReaderLevel` gives a signed-in caller who sent none their saved level
+(`getRequestBrowsingLevel`), clamps again and holds the green domain to SFW.
+`getStorylinesForPosts` (`src/server/services/storyline.service.ts`):
+
+1. no ids is `{}`, before anything is read;
+2. concurrently, the chapters (`isFlipt('kysely-hot-reads-8')`: on, `readStorylineChaptersForPostsViaKysely`,
+   `src/server/services/hot-reads-8.reads.ts`: the chapters of the posts, then the storylines with their
+   owners alongside their chapter 1s, then every post those chapters name with its author; off, the
+   Prisma `findMany` twin, whose value `hot-reads-8.kysely-parity.test.ts` pins to the Kysely one) and `getViewerExcludedIds` (the hidden users, and a block either way, bounded
+   to `MAX_EXCLUDED_USER_IDS`, from the viewer's hidden-preferences hash, filled from the database on a
+   miss);
+3. `getParticipatingStorylineIds`: for the storylines the viewer does not own whose chapter 1 hides them
+   (`getStorylineRootHiddenReason`: removed, unpublished, unrated), one `$queryRaw` naming those the viewer
+   is an accepted collaborator of or wrote a standing chapter in;
+4. per chapter with its post: left out when removed (`isStorylineChapterRemoved`), when its storyline is
+   hidden (`isStorylineHidden`: no chapter 1, taken down, its owner banned, deleted, blocked or hidden,
+   or chapter 1 hiding it from a non-participant), when the story is outside the level
+   (`isStorylineOutsideLevel`: chapter 1's level, else the ceiling, raised to the title's rating), and,
+   unless the viewer wrote the post, when the post is unrated, outside the level or above the storyline's
+   ceiling (`storylineLevelAllowed` against `storylineCeiling`). The owner and a moderator skip the
+   storyline checks; a moderator also sees removed chapters.
+
+The answer is `{ [postId]: { chapterId, depth, storylineId, title } }`, post ids ascending (JS
+integer-key order). createContext's cache policy applies (nothing in the chain changes it).
+
+### 29.2 What is served, and what is handed back
+
+Served (`internal/storylineposts`, `computeStorylinePosts`): an unbatched GET with `{ postIds,
+browsingLevel? }` from a signed-in session that is not a moderator, an API key's user or banned, for
+whom the `storylines` flag is on (read per viewer from Flipt with the entity id and context Node's flags
+use, `fliptuser`, as §22 reads it). The level is the router's (`storylineposts.ReaderLevel`). The four
+Kysely statements and the participation statement are Node's text and arguments, on the replica. They
+are sent whichever chapter reader Node uses (`kysely-hot-reads-8` is not read here): the two readers
+return the same value (`StorylineChapter.postId` is unique, chapter 1 is unique per storyline, and
+`hot-reads-8.kysely-parity.test.ts` pins the Kysely twin to Prisma's payload against a real database),
+so only the statement text differs, never the answer, and a gate on the flag would hand back every call
+once the flag is retired (a key Flipt no longer has reads off). The viewer's hidden and blocked users
+are read from the hidden-preferences hash only when a chapter's answer depends on them (a chapter with
+its post, not removed, in a storyline the viewer does not own). A call naming no chapter is one
+statement and no cache read, but feed calls carry up to 100 posts of a page, so how many name a chapter
+is not known (§29.4). The answer is written in Node's key order, as superjson, or
+devalue for a web client that reads it. Chapter 1's publication is judged at the request's instant
+(`clock.Now`).
+
+| Reason | Why |
+|---|---|
+| `storyline-posts-off` | the switch is off (nothing is read) |
+| `storyline-posts-unconfigured` | no deps, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; outside the schema, or a level the middleware rewrites (a string, a JSON null, past int32); a key zod strips |
+| `storyline-posts-id` | a post id past int4 (Node binds it and Postgres refuses it: a 500, not modelled) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `storyline-posts-signed-out` | the client sends signed-out browsers to `/api/trpc`; not modelled |
+| `storyline-posts-banned`, `storyline-posts-api-key`, `storyline-posts-moderator` | viewers this port does not answer (a moderator's view skips the checks above and keeps Blocked) |
+| `storyline-posts-flag-off` | `storylines` off for the viewer: Node's FORBIDDEN, not written here |
+| `storyline-posts-flag-unknown` | the flag could not be read (no `FLIPT_URL`, a failed read): Node falls back to its static availability |
+| `storyline-posts-level-prefs-unread` | no level sent where nothing caps it, and the session's saved level holds a value of another kind |
+| `storyline-posts-hidden-prefs-miss`, `storyline-posts-hidden-prefs-failed` | the viewer's hidden or blocked users not cached (Node reads the database and fills the hash; never done here), or unreadable; only where the answer depends on them |
+| `storyline-posts-excluded-cap` | more than 30 000 distinct blocked ids, where Node's cap could drop some |
+| `storyline-posts-value` | a title holding U+2028 / U+2029 or invalid UTF-8 |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 29.3 Flags and settings
+
+`FEED_GO_SERVE_STORYLINE_POSTS` (default off). Every env name of this route starts
+`FEED_GO_STORYLINE_POSTS_` or is that switch (the deletion clock's `storyline-posts` label); it has no
+other today. The route shares
+the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`storyline-posts` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-storyline-posts`) and an exact-path edge route send
+`/api/trpc-go/storyline.getForPosts` here; nothing in this change does.
+
+### 29.4 Parity evidence and known divergences
+
+`testdata/golden/storyline-posts/` (written by `gen-storyline-posts.mjs`) holds per fixture the instant,
+the host, the input and session levels, the level, the hash, the statements (text, arguments, rows) and
+Node's answer as superjson and devalue: no chapter (one statement), no ids, chapters in two storylines
+(ids out of order and repeated), every removal and hiding reason (a removed chapter, a taken-down post,
+a banned author, a missing post, a taken-down storyline, a deleted owner, an owner blocked, blocking or
+hidden, no chapter 1, a storyline gone between statements), the reader's level (a post or story outside
+it, an unrated post, a title or moderator rating raising the story, the viewer's own post and storyline),
+the ceilings (minor-flagged, a multi-level post, Blocked, an unknown bit), chapter 1 hiding the storyline
+(unpublished, unrated, scheduled, removed in the viewer's own, Blocked, deleted) with and without
+participation, the saved level, and the green domain.
+`src/server/services/__tests__/storyline-for-posts.feed-go-golden.test.ts` runs the real middleware
+steps, `storylineReaderLevel` and `getStorylinesForPosts` over the same rows and hash at the same instant
+(with `kysely-hot-reads-8` on) and requires the same level, statements and bytes;
+`TestStorylinePostsGolden` requires the same of this route; `TestIntegrationServe` runs the statements on
+Postgres.
+
+Known divergences, each accepted:
+
+- the excluded users are read only where the answer depends on them, and never filled: a call whose
+  chapters do not need them is served whatever the hash holds, where Node reads it (and fills a miss)
+  on every call, failing the call when the read fails. A miss where they are needed is handed back, so
+  the Node call fills the hash for the viewer's next one (it lives 4 to 4.5 hours);
+- the `storylines` flag is evaluated by the Flipt server, not Node's in-process engine (§22.4 has the
+  same divergence and why it holds for this flag: segment-scoped to all users as of 2026-12-04);
+- chapter 1's publication is judged at this service's instant, Node's at its own: a chapter 1 published
+  within clock skew of the request can differ;
+- the chapter statements are always the Kysely ones: while `kysely-hot-reads-8` is off Node sends
+  Prisma's instead, with the same answer (§29.2);
+- the gap every Go-served tRPC route has (§9): `responseMeta`'s per-caller headers and the
+  `next.config.mjs` headers are not sent, and the client version is not read;
+- `feed_go_requests_total{feed_endpoint="storyline-posts"}` counts the calls served here; Node's own
+  counters count only the calls it still answers.
+
+Not measured before this change (each read once the route serves a canary share, from the fallback
+ledger by reason): the share of calls that name a chapter (only those read the hash and send more than
+one statement; a feed chunk of up to 100 posts names one far more often than a single-post call), and
+the hash's miss rate on those calls.
+
+## 30. `placement.getStickerPlacementsAndCounts` (tRPC; served only behind `FEED_GO_SERVE_STICKER_PLACEMENTS`, default off)
+
+The sticker overlay and the sticker count on every image card a signed-in viewer sees: one call per
+chunk of up to 100 image ids on screen (`StickerPlacementBatchProvider`, `useStickerPlacements`). Its
+Node CPU is the listing read, the per-row JSON parse and clamp, the kept-off check and the answer's
+serialization (the 2026-12-04 re-rank: 1.65% of the tRPC pool's active JS CPU plus ~0.76% as its share
+of batches, at 97.6 calls/s; 88.4 calls/s over the hour read below). Almost every call comes from a session: over an hour on 2026-12-04,
+`civitai_app_trpc_caller_calls_total{path="placement.getStickerPlacementsAndCounts"}` read 88.27/s
+`caller="session"` against 0.048/s `anon_browser` and 0 `anon_tool_ua`, so the signed-out hand-back
+costs almost nothing. The cosmetic cache the kept-off check leans on answers nearly every read: 311.8
+hits/s against 0.11 misses/s (`civitai_app_cache_{hit,miss}_total{cache_name="packed:caches:cosmetics2",
+cache_type="cachedArray"}`, all its readers, the same hour). It writes nothing. No shadow: parity is
+pinned by fixtures the running Node service is checked against (§30.4).
+
+### 30.1 What the Node path does
+
+Router `placement.getStickerPlacementsAndCounts` (`publicProcedure`, no meta, input
+`getStickerPlacementsSchema`, `{ imageIds: number[] }`: 1 to 100 positive integers) →
+`getStickerPlacementsAndCounts({ imageIds, viewerId: ctx.user?.id, isModerator })`
+(`src/server/services/sticker-placement.service.ts`):
+
+1. `listStickerPlacementRows` on `kyselyRead`: the `Placement` rows of surface `sticker`, target type
+   `image`, target in the ids (each bound, duplicates kept), approved, or pending with the viewer as
+   placer or owner; `id, targetId, placerId, ownerId, status, amount, free, data, createdAt`, ordered
+   by `createdAt`;
+2. each row's `data` through `parseStickerPlacementData` (null unless an object with a number
+   `cosmeticId` and finite `x`, `y`, `scale`, `rotation`; else every member as stored, then the
+   geometry clamped and `flip`/`opacity` defaulted, a member keeping its position);
+3. `keptOffPlacementIds` over the parsed rows: `cosmeticCache.fetch(distinct cosmeticIds, { bypassLocal:
+   true })` (`packed:caches:cosmetics2:<id>`, idKey `id`, a day's TTL, stale-while-revalidate,
+   notFound markers); only when some cosmetic carries `SfwPlacementsOnly | NsfwPlacementsOnly`, an
+   image `findMany` of the flagged rows' targets for `nsfwLevel` (a missing image is 0); a row is kept
+   off by `isStickerKeptOffImage` (unrated kept off either way, SFW-only off an unsafe image, NSFW-only
+   off a safe one);
+4. `placements`: the parsed rows not kept off (a moderator's keep them, marked `keptOff: true`), each
+   `{ id, imageId, placerId, ownerId, status, amount, free, placedAt, data: { ...data, comment:
+   undefined, commentHidden: undefined }, isPending, hasComment }`, where `hasComment` is a non-empty
+   string note not hidden from a viewer who is neither owner nor placer; `counts`: every approved row
+   not kept off (a row whose data does not parse still counted), image ids ascending.
+
+No Flipt flag is read on this path. createContext's cache policy applies (nothing in the chain changes
+it).
+
+### 30.2 What is served, and what is handed back
+
+Served (`internal/stickerplacements`, `computeStickerPlacements`): an unbatched GET with `{ imageIds }`
+(the client's `authed` accepted and ignored), each id within int4, from a signed-in session that is not
+a moderator, an API key's user or banned. The listing is Node's statement, text and parameters, on the
+replica. The cosmetics are read from the cache in one pipeline; the misses (no key, a debounce marker,
+an unreadable value, a failed read, and a stale entry, older than the cache's day) are looked up on the
+replica (`SELECT id, flags FROM "Cosmetic"`,
+the ids in Node's order) and **not written back**; the flagged rows' images are read on the replica
+(`SELECT id, "nsfwLevel" FROM "Image"`, the ids in Node's order).
+
+| Reason | Why |
+|---|---|
+| `sticker-placements-off` | the switch is off (nothing is read) |
+| `sticker-placements-unconfigured` | no cache reader, replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `imageIds`, not an array, empty, more than 100, an element that is not a positive integer); a key zod strips other than `authed` |
+| `sticker-placements-id` | an image id past int4 (Node binds it against an int4 column, which Postgres refuses) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `sticker-placements-signed-out` | createContext gives Node's signed-out answer the public TTL, and the client sends signed-out browsers to `/api/trpc` |
+| `sticker-placements-banned`, `sticker-placements-api-key` | a banned session's context and an API key's scope are not modelled |
+| `sticker-placements-moderator` | a moderator's listing keeps the kept-off rows, marked `keptOff`, which this port does not write |
+| `sticker-placements-cosmetic-id` | a parsed row's `cosmeticId` that is not a positive int4 (Node spells a key from it, and its lookup refuses a fraction) |
+| `sticker-placements-cosmetic-cache-id` | a cosmetic entry whose `id` is not the id it is filed under (Node keys entries by `id`) |
+| `sticker-placements-cosmetic-flags` | a cosmetic's `flags` present, not null and not an int32 number (Node's bitwise read is not modelled) |
+| `sticker-placements-value` | a value superjson writes otherwise than the writer here: a `-0`, a non-finite number or a lone surrogate in a row's `data`, a `__proto__` member |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 30.3 Flags and settings
+
+`FEED_GO_SERVE_STICKER_PLACEMENTS` (default off). Every env name of this route starts
+`FEED_GO_STICKER_PLACEMENTS_` or is that switch (the deletion clock's `sticker-placements` label). The
+route shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes,
+and `sticker-placements` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
+client's Go transport (Flipt `feed-go-transport-sticker-placements`) and an exact-path edge route send
+`/api/trpc-go/placement.getStickerPlacementsAndCounts` here; nothing in this change does.
+
+### 30.4 Parity evidence and known divergences
+
+`testdata/golden/sticker-placements/` (written by `gen-sticker-placements.mjs`) holds per fixture the
+input and viewer, the listing statement (Kysely's text and parameters, and the rows), the cosmetic
+cache entries (packed as Node writes them), the ids and rows of the two lookups, and Node's answer as
+superjson and devalue: the listing for a party and a non-party (a hidden note, a pending placement
+placed by and one owned by the viewer, geometry clamped and defaulted, a row that does not parse, extra
+members carried through, ids unsorted with a duplicate), the kept-off check (SFW-only and NSFW-only
+stickers on safe, unsafe, unrated and missing images, a withheld sticker, a notFound marker, a looked-up
+cosmetic), every cosmetic a miss (a debounce marker, a cosmetic with no row), and images nobody has
+stickered. `src/server/services/__tests__/sticker-placements.feed-go-golden.test.ts` runs the real
+service over the same rows and entries and requires the same statement, lookups and bytes;
+`TestStickerPlacementsGolden` requires the same of this route; `TestIntegrationServe` runs the three
+statements on Postgres.
+
+Known divergences, each accepted:
+
+- **No write-back.** A cosmetic miss looked up here is not cached; the cache's other readers (every
+  feed's cosmetic hydration) keep it warm, and its miss rate is about 0.04% of reads;
+- a stale cosmetic entry (older than its day) is looked up here on every read, where Node re-reads one
+  under a refresh lock and serves it stale to the readers that miss the lock. Looking it up is the safe
+  side: when a moderator's rating refresh fails, `invalidate()` keeps the old record with a backdated
+  `cachedAt`, so a stale entry may hold the flags the rating replaced, and trusting it would show a
+  sticker the rating keeps off until the entry expires (up to two days);
+- the two lookups are this port's own statements, where Node's are Prisma `findMany` reads of the same
+  rows (the cosmetic's whole record, of which the check reads `flags`);
+- rows with the same `createdAt` come in the order the replica returns them, for Node and here alike;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 31. `tag.getVotableTags` (tRPC; served only behind `FEED_GO_SERVE_VOTABLE_TAGS`, default off)
+
+The tags under an image on its page and in its card's tag strip, with their vote counts and the
+viewer's own vote: one call per image shown with its tags. Its Node CPU is the image's visibility
+statement, the cache read and unpack of the image's tag composites, the viewer's votes and the
+answer's serialization (in the 12-04 tRPC re-rank about 1.75% of the tRPC pool's active-JS CPU, plus
+about 0.35% as its share of batches, at ~41 calls/s). It writes nothing. No shadow: parity is pinned by
+fixtures the running Node handler is checked against (§31.4).
+
+What decides the served share (read-only, 2026-12-04/05): by caller over 24 h, sessions ~31.5 calls/s,
+API keys ~3.3, signed-out browsers ~2.7 (`civitai_app_trpc_caller_calls_total{path="tag.getVotableTags"}`),
+so sessions are ~84%. In 24 h of sampled access-log lines naming the procedure (39,381), none asked for
+`type: 'model'` and none sent `take` (the same pattern finds every `type: 'image'` line); ~3% were
+batched. `imageTagsCache` misses about half its reads in Redis (on the tRPC pool over 24 h: ~42 hits/s,
+~46 misses/s, `civitai_app_cache_{hit,miss}_total{cache_name="packed:caches:image-tags"}`; its per-pod L1
+answers almost nothing), so a port handing every miss back would serve half the calls: this one looks
+the miss up itself.
+
+### 31.1 What the Node path does
+
+Router `tag.getVotableTags` (`publicProcedure`, `.meta({ requiredScope: MediaRead })`, input
+`getVotableTagsSchema`, `{ type: 'model' | 'image', id: number, take?: number }`) →
+`getVotableTagsHandler` (`src/server/controllers/tag.controller.ts`): `getVotableTags({ ...input, userId:
+ownerOrModeratorViewer(ctx)?.id, isModerator: ctx.user?.isModerator, ownerSeesHeld:
+isSessionOrFullUserKey(ctx), music: !!ctx.features?.music })` (`src/server/services/tag.service.ts`).
+For an image:
+
+1. `assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld, music })`: an id past int4 is
+   NOT_FOUND; else the visibility statement (`imageVisibilityConditions`, through Kysely on the replica,
+   the songs clause when `music` is off); no row is NOT_FOUND; then, for a signed-in viewer who is not a
+   moderator, `amIBlockedByUser({ userId, targetUserId: owner })`: no owner or the viewer's own image is
+   never blocked (the cache is not read); else the viewer's `BlockedByUsers` cache (the hidden-preferences
+   hash field `blocked-by-users-2`, filled from the primary on a miss) names the owner: NOT_FOUND;
+2. `imageTagsCache.fetch(id)`: a createCachedObject over `packed:caches:image-tags:<id>` (idKey
+   `imageId`, ttl an hour, no stale-while-revalidate, notFound markers, a 15 s per-pod L1). A notFound
+   marker is no tags; no key or a debounce marker is a miss, looked up with `listImageTagsForImages` (one
+   Kysely statement on the replica, the `ImageTag` view's rows ordered score desc then tagId) and written
+   back. Entries are keyed by their own `imageId`;
+3. the first `take ?? 100` cached tags; if any is a WD14 tag, a Rekognition tag is kept only as a
+   Moderation tag or one of `alwaysIncludeTags`; each becomes `{ ...rest, id: tagId, type: tagType,
+   nsfwLevel: tagNsfwLevel, name: tagName }` (`source` dropped);
+4. for a signed-in viewer, `listImageTagVotes` (Kysely on the replica): a tag the viewer voted on gets
+   `vote` (1 above 0, else -1), the first row of its tag;
+5. kept: concrete, `lastUpvote` after now + 24 h (`constants.tagVoting.voteDuration`), the viewer's
+   upvote, or (a moderator only) `needsReview`.
+
+The model branch (`canViewerOpenModel`, `modelVotableTagsCache`, the model votes, the unlisted strip) is
+another path. createContext's cache policy applies (nothing in the chain changes it).
+
+### 31.2 What is served, and what is handed back
+
+Served (`internal/votabletags`, `computeVotableTags`): an unbatched GET with `{ type: 'image', id }`
+(the client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is
+not a moderator, an API key's user or banned (so the viewer is the session's user and `ownerSeesHeld` is
+true), the `music` flag read per viewer from Flipt. The visibility statement (Node's text and arguments,
+`commentv3.ImageVisibleOwner`), the blocked-by field, the cache entry and the votes are read together;
+then the block check, then a miss (no key, a debounce marker, an unreadable value, a failed read) looked
+up with Node's statement and **not written back**. The vote cutoff is computed at the request's instant
+(`clock.Now`). Each call past its hand-backs counts how the cache answered it in
+`feed_go_votable_tags_cache_total` (§31.4).
+
+| Reason | Why |
+|---|---|
+| `votable-tags-off` | the switch is off (nothing is read) |
+| `votable-tags-unconfigured` | no cache reader, replica, blocked-by reader or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a type not model or image, an id or a take not a number); a key zod strips other than `authed` |
+| `votable-tags-model` | `type: 'model'`: the model branch is not ported (the web client asks for images only) |
+| `votable-tags-id` | an id that is not a positive int4 (Node answers NOT_FOUND past int4 and runs the statement for any other) |
+| `votable-tags-take` | a `take` (Node slices at any number with JS slice semantics; the client never sends one) |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `votable-tags-signed-out` | another visibility statement and the public cache policy, and the client sends signed-out browsers to `/api/trpc` |
+| `votable-tags-banned`, `votable-tags-api-key` | a banned session's context and an API key's scope check and owner view are not modelled |
+| `votable-tags-moderator` | another visibility statement, no block check, and the `needsReview` tags |
+| `votable-tags-music-flag-unknown` | the viewer's `music` flag could not be read (the statement depends on it) |
+| `votable-tags-image-not-visible`, `votable-tags-owner-blocked` | Node's NOT_FOUND |
+| `votable-tags-prefs-miss`, `votable-tags-prefs-unread` | another user's image and the viewer's blocked-by list not cached (Node fills it from the primary) or unreadable |
+| `votable-tags-cache-id` | an entry whose `imageId` is not the id it is filed under (Node would look the id up) |
+| `votable-tags-cache-value` | `tags` not a list of objects; a tag without tagId, tagName, tagType or tagNsfwLevel; a rest key the answer's own keys overwrite in place (id, type, nsfwLevel, name, vote); a truthy `lastUpvote` that is not a Date |
+| `votable-tags-value` | an answer value superjson writes otherwise than the writer here (a nested value, a string that is not plain UTF-8, a number that is not finite, a Date past four-digit years) |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500.
+
+### 31.3 Flags and settings
+
+`FEED_GO_SERVE_VOTABLE_TAGS` (default off). Every other env name of this route starts
+`FEED_GO_VOTABLE_TAGS_` (none yet; the deletion clock's `votable-tags` label). The route shares the serve
+slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and `votable-tags` is
+a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go transport (Flipt
+`feed-go-transport-votable-tags`, web flag `feedGoTransportVotableTags`) and an exact-path edge route
+send `/api/trpc-go/tag.getVotableTags` here; nothing in this change does.
+
+### 31.4 Parity evidence and known divergences
+
+`testdata/golden/votable-tags/` (written by `gen-votable-tags.mjs`) holds per fixture the instant, the
+viewer, the music flag, the cache entry and blocked-by field (packed as Node writes them), the statements
+(text, arguments, rows) and Node's answer as superjson and devalue, or its NOT_FOUND: a cached image of
+another user with WD14 and Rekognition tags, an upvote after the cutoff, the viewer's up- and downvotes;
+a miss looked up on the viewer's own image with music off; a debounce marker with no rows; a notFound
+marker; 101 tags (the slice before the WD14 check); an image the viewer may not see; an owner who
+blocked the viewer. `src/server/services/__tests__/votable-tags.feed-go-golden.test.ts` runs the real
+handler over the same entries and rows at the same instant and requires the same statements and bytes;
+`TestVotableTagsGolden` requires the same of this route; `TestIntegrationLookupAndVotes` runs the lookup,
+the votes and the visibility statement on Postgres.
+
+Known divergences, each accepted:
+
+- **No write-back.** A miss served here is looked up and not cached. Node's other readers of the cache
+  (the image feeds' tags) keep filling it, but with Node answering none of these calls an image seen only
+  here misses on every view: one lookup per call (the `ImageTag` view for one image). At full ramp that
+  could add roughly 15-19 lookups/s (about half of the ~31-37 session calls/s miss today). `LookupSQL` is
+  Node's text byte for byte, so the replica's statement stats cannot tell this route's lookups from
+  Node's: this route counts its own, `feed_go_votable_tags_cache_total{feed_endpoint="votable-tags",
+  outcome}` (seeded at 0; `hit` an entry with tags, `not_found` a notFound marker, `lookup` a miss looked
+  up and not written back; the cache has no stale-while-revalidate, so nothing is served stale). **At the
+  10% transport step, the release owner reads `sum(rate(feed_go_votable_tags_cache_total{outcome="lookup"}[5m]))`
+  (this route's added replica lookups/s) and its share of all three outcomes (the miss ratio here, to
+  compare with Node's `civitai_app_cache_{hit,miss}_total{cache_name="packed:caches:image-tags"}`),
+  and extrapolates both by 10x before the next step.** A write-back (`{ ...entry, cachedAt }` EX an
+  hour, the notFound marker NX) is its own switch when needed;
+- the per-pod L1: Node may answer from a copy up to 15 s older than the Redis entry this route reads;
+- the vote cutoff: the answer is computed at this service's instant, Node's at its own, so an upvote
+  within clock skew of now + 24 h can differ;
+- the votes are read alongside the visibility statement, where Node reads them last: one statement more
+  on a call handed back as not visible or blocked;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 33. `user.getEngagedModelsByIds` (tRPC; served only behind `FEED_GO_SERVE_ENGAGED_MODELS`, default off)
+
+The engaged-model membership behind model cards, category cards and image resources: which of the
+model ids on screen the signed-in viewer has favorited, hidden, muted, asked to be notified about or
+recommended. The client asks once per page of ids it has not seen (at most 200 per call). Its Node CPU
+is the procedure chain, the two statements' row handling and the answer's serialization (on 2026-12-04,
+1.03% of the tRPC pool's active-JS CPU, ~31.4 calls/s, ~0.43 ms per call). Node keeps no cache for it,
+so the port reads the replica as Node does. It writes nothing. No shadow: parity is pinned by fixtures
+the running Node service is checked against (§33.4).
+
+### 33.1 What the Node path does
+
+Router `user.getEngagedModelsByIds` (`protectedProcedure`, `.meta({ requiredScope: UserRead })`, input
+`getEngagedModelsByIdsSchema`, `{ modelIds: number[] }` of 1 to 200 finite numbers) →
+`getUserEngagedModelsByIdsHandler` → `getUserEngagedModelsByIds({ id: ctx.user.id, modelIds })`
+(`src/server/services/user.service.ts`):
+
+1. protectedProcedure's isAuthed: signed out, or a user with `deletedAt`, is UNAUTHORIZED; a banned
+   user is FORBIDDEN;
+2. two statements on kyselyRead, concurrently: `listModelEngagements` (`select "modelId", "type" from
+   "ModelEngagement" where "userId" = $1 and "modelId" in (...)`) and `getResourceReviewsByUserId({
+   recommended: true, modelIds })` (`listUserRecommendedReviews`: `select "ResourceReview"."modelId",
+   "ResourceReview"."modelVersionId" from "ResourceReview" where "ResourceReview"."userId" = $1 and
+   "ResourceReview"."recommended" = $2 and "ResourceReview"."modelId" in (...)`). Kysely binds every id
+   as sent, duplicates included; neither statement has an ORDER BY;
+3. the engagement rows are reduced into `{ [type]: modelId[] }` (a key per type in the order the rows
+   first name it, each list in row order), then `Recommended` is set to the review rows' model ids in
+   row order (always present; a model recommended under two versions is listed twice).
+
+A failed statement is `throwDbError`'s 500. No feature flag is read. createContext's cache policy
+applies (nothing in the chain changes it).
+
+### 33.2 What is served, and what is handed back
+
+Served (`internal/engagedmodels`, `computeEngagedModels`): an unbatched GET with `{ modelIds }` (the
+client's `authed` accepted and ignored), each id an int4 (0 and negatives included: bound, matching
+nothing, as in Node), from a signed-in session that is not an API key's user, banned or deleted; a
+moderator is answered for their own id, as anyone. Both statements are sent with Node's text and
+arguments (the session's user id bound), concurrently, and the answer is assembled in row order.
+
+| Reason | Why |
+|---|---|
+| `engaged-models-off` | the switch is off (nothing is read) |
+| `engaged-models-unconfigured` | no replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `modelIds`, not an array, empty, more than 200, an element that is not a finite number); a key zod strips other than `authed` |
+| `engaged-models-id` | an id that is not an int4 (a fraction, out of range): Kysely binds it as sent and Postgres refuses the statement, Node's 500 |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `engaged-models-signed-out` | Node's UNAUTHORIZED; the web client never sends it signed out |
+| `engaged-models-banned` | isAuthed's FORBIDDEN |
+| `engaged-models-deleted` | the cached session user's `deletedAt` is truthy, or of a kind whose truthiness is not read here (requireSignedIn's UNAUTHORIZED) |
+| `engaged-models-api-key` | an API key's UserRead scope check is not modelled |
+| `engaged-models-type` | an engagement row whose `type` is not one of ModelEngagementType's four values (a key JS orders or treats otherwise is not modelled) |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500; no partial answer is written.
+
+### 33.3 Flags and settings
+
+`FEED_GO_SERVE_ENGAGED_MODELS` (default off). Every env name of this route starts
+`FEED_GO_ENGAGED_MODELS_` or is that switch (the deletion clock's `engaged-models` label). The route
+shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`engaged-models` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-engaged-models`) and an exact-path edge route send
+`/api/trpc-go/user.getEngagedModelsByIds` here; nothing in this change does.
+
+Measured 2026-12-04 (`civitai_app_trpc_caller_calls_total{path="user.getEngagedModelsByIds"}`, 1 h
+rate): 31.38 calls/s from `session` callers, 0.002/s `anon_browser`, none from `api_key` (the same
+metric reads 26.3/s `api_key` across all procedures, so the class is observable). The served share is
+therefore every signed-in browser call but the banned and deleted sessions'; the client sends at most
+200 positive ids (useEngagedModelMembership), so `engaged-models-id` is not expected from it.
+
+### 33.4 Parity evidence and known divergences
+
+`testdata/golden/engaged-models/` (written by `gen-engaged-models.mjs`) holds per fixture the viewer, the
+two statements (text, arguments, rows) and Node's answer as superjson and devalue: types keyed in
+first-seen order with a duplicate id, an id without rows and a model recommended twice; no rows; every
+type, one met again last, without `authed`; recommendations only; 200 ids with the int4 bounds, 0 and a
+negative id. `src/server/services/__tests__/engaged-models.feed-go-golden.test.ts` runs the real
+service, through the real Kysely query functions, over the same rows and requires the same statements
+and bytes; `TestEngagedModelsGolden` requires the same of this route (for a viewer and a moderator);
+`TestIntegrationServe` runs the statements on Postgres.
+
+Known divergences, each accepted:
+
+- **Row order is the replica's.** Neither statement orders its rows, so the lists (and the types' key
+  order) are in the order Postgres returns them; this port reads them in that order, as Node does, so
+  the same rows give the same bytes, but two executions of the statement (Node's and this one's) are
+  not guaranteed one order. The client reads the lists as sets;
+- each distinct id count is a distinct statement text (Kysely spells one placeholder per id), up to 200
+  shapes per statement. Node's driver sends them unnamed and keeps none; here both run unnamed too
+  (`engagedmodels.Unprepared`, pgx's `QueryExecModeExec`), so they never enter pgx's per-connection
+  statement cache and push out other routes' statements;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
 

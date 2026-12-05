@@ -13,6 +13,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
+	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
 
 // EndpointLabel names the endpoint label. Not `endpoint`: that is a reserved scrape target label (the
@@ -197,6 +198,10 @@ type Metrics struct {
 	// endpoint, class: auth.ImagesQueryTokenClasses), served or handed back alike. Seeded on the images
 	// route for every class; 0 with the switch off (nothing is read then).
 	V1ImagesQueryToken *prometheus.CounterVec
+	// VotableTagsCache counts how the image-tags cache answered each `tag.getVotableTags` call this
+	// service served past its hand-backs (feed_go_votable_tags_cache_total: endpoint votable-tags,
+	// outcome: votabletags.CacheOutcomes). `lookup` is a replica lookup not written back. Seeded.
+	VotableTagsCache *prometheus.CounterVec
 	// V1ImagesInputPort counts the public `GET /api/v1/images` ports of the input, method and crawler
 	// switches (feed_go_v1_images_input_port_total: endpoint, port: V1ImagesPorts, outcome: answered or
 	// handed-back), each only with its switch on. Seeded on the images route for every port and outcome.
@@ -264,6 +269,11 @@ func MetricsHandler(g prometheus.Gatherer, openMetrics bool) http.Handler {
 // ObserveCacheMiss is hydrate.MissCompute's Observe.
 func (m *Metrics) ObserveCacheMiss(cache, result string, n int) {
 	m.CacheMisses.WithLabelValues(cache, result).Add(float64(n))
+}
+
+// ObserveVotableTagsCache is votabletags.Deps.Observe.
+func (m *Metrics) ObserveVotableTagsCache(outcome string) {
+	m.VotableTagsCache.WithLabelValues(EndpointVotableTags, outcome).Inc()
 }
 
 // ObservePersonalLeadMiss is modelfeed.PersonalLeadStore's Observe.
@@ -486,6 +496,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_v1_images_query_token_total",
 			Help: "Public GET /api/v1/images requests carrying a token query value and no Authorization header, read with FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN on, by class: full (a cached full-scope personal key: decided as the same key in the header), scoped (any other cached key: decided as the header key), miss (no principal-cache entry and no ApiKey row to fill it from, possibly the webhook token, or a failed read: handed back v1-images-query-token-miss), signed-out (a provider or service token: answered signed out, or handed back v1-images-query-token-cookie with a session cookie), other (several token values, an ambiguous escape, a malformed value, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
+		VotableTagsCache: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_votable_tags_cache_total",
+			Help: "tag.getVotableTags calls past their hand-backs, by how the image-tags cache answered: hit (an entry with tags), not_found (a notFound marker: no tags, no statement), lookup (no key, a debounce marker, an unreadable value or a failed read: looked up on the replica with Node's own statement and not written back).",
+		}, []string{EndpointLabel, "outcome"}),
 		V1ImagesInputPort: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_images_input_port_total",
 			Help: "Public GET /api/v1/images requests a port switch decided, each counted only with its switch on, by port: input-number, input-username, input-period, input-type, input-ids, tags, date-cursor (FEED_GO_V1_IMAGES_ANSWER_*: the app's 400 written here, answered; a shape the port leaves, handed back under the port's reason), other-methods (FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a bodyless PUT, PATCH or DELETE computed as a GET, answered; a body or another method, handed back method-body / method-other), crawlers (FEED_GO_V1_IMAGES_SERVE_CRAWLERS: a crawler user agent's verified-crawler header decided here, answered; crawler-unreadable, handed back). For other-methods and crawlers, answered means computed onward: the page may still hand back for a reason of its own.",
@@ -657,8 +671,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointDonationGoal} {
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
 				m.TRPCEntry.WithLabelValues(e, entry, sess)
@@ -687,6 +701,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		for _, o := range []string{V1ImagesPortAnswered, V1ImagesPortHandedBack} {
 			m.V1ImagesInputPort.WithLabelValues(EndpointV1Images, p, o)
 		}
+	}
+	for _, o := range votabletags.CacheOutcomes {
+		m.VotableTagsCache.WithLabelValues(EndpointVotableTags, o)
 	}
 	for _, o := range feed.UsernameMissOutcomes {
 		m.V1ImagesUsernameMiss.WithLabelValues(EndpointV1Images, o)
@@ -864,24 +881,37 @@ func RequestFallbackReasons() map[string][]string {
 	userCreator := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// model.getActiveSales (activesales.go): the same set (activesales.ParseInput).
 	activeSales := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// storyline.getForPosts (storylineposts.go): the same set (storylineposts.ParseInput).
+	storylinePosts := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// placement.getStickerPlacementsAndCounts (stickerplacements.go): the same set
+	// (stickerplacements.ParseInput).
+	stickerPlacements := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// tag.getVotableTags (votabletags.go): the same set (votabletags.ParseInput).
+	votableTags := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// user.getEngagedModelsByIds (engagedmodels.go): the same set (engagedmodels.ParseInput).
+	engagedModels := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// modelVersion.donationGoal (donationgoal.go): the same set (donationgoal.ParseInput).
 	donationGoal := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	return map[string][]string{
-		EndpointAsPosts:         asPosts,
-		EndpointInfinite:        infinite,
-		EndpointModelGetAll:     modelGetAll,
-		EndpointV1Models:        v1Models,
-		EndpointV1ModelsID:      v1ModelsID,
-		EndpointV1Images:        v1Images,
-		EndpointSearch:          search,
-		EndpointHomeBlock:       homeBlock,
-		EndpointResourceSelect:  resourceSelect,
-		EndpointRemixCards:      remixCards,
-		EndpointCommentSection:  commentSection,
-		EndpointRemixVisibility: remixVisibility,
-		EndpointUserCreator:     userCreator,
-		EndpointActiveSales:     activeSales,
-		EndpointDonationGoal:    donationGoal,
+		EndpointAsPosts:           asPosts,
+		EndpointInfinite:          infinite,
+		EndpointModelGetAll:       modelGetAll,
+		EndpointV1Models:          v1Models,
+		EndpointV1ModelsID:        v1ModelsID,
+		EndpointV1Images:          v1Images,
+		EndpointSearch:            search,
+		EndpointHomeBlock:         homeBlock,
+		EndpointResourceSelect:    resourceSelect,
+		EndpointRemixCards:        remixCards,
+		EndpointCommentSection:    commentSection,
+		EndpointRemixVisibility:   remixVisibility,
+		EndpointUserCreator:       userCreator,
+		EndpointActiveSales:       activeSales,
+		EndpointStorylinePosts:    storylinePosts,
+		EndpointStickerPlacements: stickerPlacements,
+		EndpointVotableTags:       votableTags,
+		EndpointEngagedModels:     engagedModels,
+		EndpointDonationGoal:      donationGoal,
 	}
 }
 
@@ -908,11 +938,11 @@ func prefixed(prefix string, keys []string) []string {
 func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 
 // emptyReachable reports whether endpoint can count a trivial answer (served_empty, match_empty) in
-// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales or donation-goal, whose computes do not mark one, and on the single-model route
+// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements, votable-tags engaged-models or donation-goal, whose computes do not mark one, and on the single-model route
 // only in the shadow, as its trivial answer is the not-found body, which the public route answers as
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
-	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointDonationGoal &&
+	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointEngagedModels && endpoint != EndpointDonationGoal &&
 		(endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
@@ -1011,10 +1041,11 @@ func (m *Metrics) seedOutcomes() {
 // ServedEndpoints are the endpoints with a public route (each takes its serve slot from the one
 // shared pool): the three tRPC feed procedures, the two REST model routes, the REST images route, site
 // search, homeBlock.getHomeBlock, model.getResourceSelect, placement.getRemixGalleryCardSummaries,
-// commentv3.getSection, placement.getRemixGalleryVisibility, user.getCreator, model.getActiveSales and
-// modelVersion.donationGoal. Not every one is in Endpoints: those last eight have no shadow, so no
-// shadow series.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointDonationGoal}
+// commentv3.getSection, placement.getRemixGalleryVisibility, user.getCreator, model.getActiveSales,
+// storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags,
+// user.getEngagedModelsByIds and modelVersion.donationGoal. Not every one is in Endpoints: those last
+// twelve have no shadow, so no shadow series.
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal}
 
 // SSROnlyEndpoints are the endpoints answered only on the SSR serve endpoint (ssr_serve.go), with no
 // public route: hiddenPreferences.getHidden (DESIGN.md §27). They take a serve slot from the shared pool

@@ -80,7 +80,7 @@ function arrange({
   txQueryRaw.mockReset().mockResolvedValue([]);
   mockDbWrite.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
     fn({
-      collection: { update: mockDbWrite.collection.update },
+      collection: { update: mockDbWrite.collection.update, create: mockDbWrite.collection.create },
       image: { findUnique: txImageFindUnique },
       $queryRaw: txQueryRaw,
       tagsOnCollection: { deleteMany: vi.fn(), createMany: vi.fn() },
@@ -547,7 +547,10 @@ describe('upsertCollection authorization', () => {
     let committed = false;
     mockDbWrite.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => {
       const result = await fn({
-        collection: { update: mockDbWrite.collection.update },
+        collection: {
+          update: mockDbWrite.collection.update,
+          create: mockDbWrite.collection.create,
+        },
         tagsOnCollection: { deleteMany: vi.fn(), createMany: vi.fn() },
       });
       committed = true;

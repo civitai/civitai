@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ClickhouseClient from '~/server/clickhouse/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 
 /**
  * An anonymous download of an attachment on a live public article is signed by the delivery worker,
@@ -54,6 +55,9 @@ async function download(url: string) {
 
 beforeEach(() => {
   envMock.set({ UNAUTHENTICATED_DOWNLOAD: true });
+  installFakeCacheRedis();
+  // No version is weights-locked.
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   worker.mockClear();
   vi.stubGlobal('fetch', worker);
   dbMock.dbRead.article.findUnique.mockResolvedValue({

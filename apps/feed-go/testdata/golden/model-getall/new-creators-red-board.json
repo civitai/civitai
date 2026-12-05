@@ -928,6 +928,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "90|100|5001"
           },
           {
@@ -965,6 +966,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "70|80|5002"
           },
           {
@@ -1002,6 +1004,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "4|4|5009"
           }
         ],
@@ -1053,6 +1056,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "4|4|5009"
           }
         ],

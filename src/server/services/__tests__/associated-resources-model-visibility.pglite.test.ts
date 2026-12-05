@@ -12,6 +12,7 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
 import type { SessionUser } from '~/types/session';
+import type { ModelFaceSite } from '~/shared/utils/model-sfw-face';
 
 const FROM_OWNER = 7;
 const ITEM_OWNER = 20;
@@ -27,6 +28,7 @@ type Seed = {
   poi?: boolean;
   minor?: boolean;
   sfwName?: string | null;
+  nsfw?: boolean;
 };
 
 const MODELS = {
@@ -42,6 +44,13 @@ const MODELS = {
   minor: { id: 10, minor: true },
   unrated: { id: 11, nsfwLevel: 0 },
   tagged: { id: 12 },
+  // Mature, with a .com title but no .com cover: no complete .com face.
+  matureFaceless: {
+    id: 40,
+    nsfw: true,
+    nsfwLevel: NsfwLevel.PG | NsfwLevel.R,
+    sfwName: 'Clean title',
+  },
 } satisfies Record<string, Seed>;
 
 const PG = publicBrowsingLevelsFlag;
@@ -79,7 +88,8 @@ beforeAll(async () => {
       id int PRIMARY KEY, name text NOT NULL, type "ModelType" NOT NULL DEFAULT 'LORA',
       "nsfwLevel" int NOT NULL, "userId" int NOT NULL, status "ModelStatus" NOT NULL,
       availability "Availability" NOT NULL, mode "ModelModifier", poi boolean NOT NULL,
-      minor boolean NOT NULL DEFAULT false, "sfwName" text
+      minor boolean NOT NULL DEFAULT false, "sfwName" text, nsfw boolean NOT NULL DEFAULT false,
+      "sfwCoverImageId" int, meta jsonb NOT NULL DEFAULT '{}'
     );
     CREATE TABLE "Article" (id int PRIMARY KEY);
     CREATE TABLE "TagsOnModels" ("modelId" int NOT NULL, "tagId" int NOT NULL, PRIMARY KEY ("modelId", "tagId"));
@@ -98,8 +108,8 @@ beforeAll(async () => {
   }
   for (const [key, m] of Object.entries(MODELS) as [string, Seed][]) {
     await h.pg.query(
-      `INSERT INTO "Model" (id, name, "nsfwLevel", "userId", status, availability, mode, poi, minor, "sfwName")
-       VALUES ($1, $2, $3, $4, $5::"ModelStatus", $6::"Availability", $7::"ModelModifier", $8, $9, $10)`,
+      `INSERT INTO "Model" (id, name, "nsfwLevel", "userId", status, availability, mode, poi, minor, "sfwName", nsfw)
+       VALUES ($1, $2, $3, $4, $5::"ModelStatus", $6::"Availability", $7::"ModelModifier", $8, $9, $10, $11)`,
       [
         m.id,
         key,
@@ -111,6 +121,7 @@ beforeAll(async () => {
         m.poi ?? false,
         m.minor ?? false,
         m.sfwName ?? null,
+        m.nsfw ?? false,
       ]
     );
   }
@@ -144,7 +155,7 @@ const listed = async (
 ) =>
   (
     await getAssociatedResourcesSimple(
-      { fromId: FROM, type: 'Suggested', browsingLevel, ...addons },
+      { fromId: FROM, type: 'Suggested', browsingLevel, site: 'com', ...addons },
       readerOf(viewer),
       viewer
     )
@@ -208,10 +219,29 @@ describe('getAssociatedResourcesSimple model side', () => {
       expect(await listed(viewer, PG)).toContain(MODELS.live.id);
   });
 
+  const nameOn = async (site: ModelFaceSite, browsingLevel: number, id: number) => {
+    const { items } = await getAssociatedResourcesSimple(
+      { fromId: FROM, type: 'Suggested', browsingLevel, site },
+      readerOf(stranger),
+      stranger
+    );
+    const item = items.find((x) => x.resourceType === 'model' && x.item.id === id)?.item;
+    if (item && !('name' in item)) throw new Error('expected a model item');
+    return item?.name;
+  };
+
+  it('names a mature model with no complete .com face neutrally on .com, never by its stored name', async () => {
+    const id = MODELS.matureFaceless.id;
+    expect(await nameOn('com', PG, id)).toBe('LoRA on Civitai');
+    expect(await nameOn('com', ALL, id)).toBe('LoRA on Civitai');
+    expect(await nameOn('red', PG, id)).toBe('Clean title');
+    expect(await nameOn('red', ALL, id)).toBe('matureFaceless');
+  });
+
   it('names a model by its .com face at a safe level and by its own name at a mature one', async () => {
     const nameAt = async (browsingLevel: number) => {
       const { items } = await getAssociatedResourcesSimple(
-        { fromId: FROM, type: 'Suggested', browsingLevel },
+        { fromId: FROM, type: 'Suggested', browsingLevel, site: 'com' },
         readerOf(stranger),
         stranger
       );

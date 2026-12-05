@@ -697,6 +697,7 @@ type goldenModelRow struct {
 	Poi             bool            `json:"poi"`
 	Nsfw            bool            `json:"nsfw"`
 	NsfwLevel       int             `json:"nsfwLevel"`
+	ModelNsfwLevel  int             `json:"modelNsfwLevel"`
 	Status          string          `json:"status"`
 	CreatedAt       goldenTime      `json:"createdAt"`
 	LastVersionAt   goldenTime      `json:"lastVersionAt"`
@@ -758,12 +759,12 @@ func (g goldenModelVersionRow) row() []any {
 }
 
 var goldenModelColumns = []string{"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "type", "minor", "sfwOnly",
-	"poi", "nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode",
+	"poi", "nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode",
 	"availability", "rank", "userId", "cursorId"}
 
 func (g goldenModelRow) row() []any {
 	return []any{g.ID, g.Name, goldenPtr(g.SfwName), goldenPtr(g.CoverImageID), goldenPtr(g.SfwCoverImageID), g.Type,
-		g.Minor, g.SfwOnly, g.Poi, g.Nsfw, g.NsfwLevel, g.Status, goldenTimeVal(g.CreatedAt), goldenTimeVal(g.LastVersionAt),
+		g.Minor, g.SfwOnly, g.Poi, g.Nsfw, g.NsfwLevel, g.ModelNsfwLevel, g.Status, goldenTimeVal(g.CreatedAt), goldenTimeVal(g.LastVersionAt),
 		goldenTimeVal(g.PublishedAt), g.Locked, goldenJSONVal(g.Meta), goldenPtr(g.Mode), g.Availability, string(g.Rank),
 		g.UserID, g.CursorID}
 }

@@ -495,38 +495,37 @@ describe('the shop lists event-gated items per viewer', () => {
     ]);
   });
 
+  // Which images pass is the database's answer (stranger-cover-picker.pglite.test.ts); a
+  // moderator is sent the same section image as anyone.
   it.each([
     ['an anonymous viewer', {}],
     ['a moderator', { userId: BUYER_ID, isModerator: true }],
-  ])('serves %s a held section image with only that it is held', async (_, args) => {
-    const held = {
-      id: 1,
+  ])('sends %s only a servable section image, without its block provenance', async (_, args) => {
+    const image = (id: number) => ({
+      id,
       url: 'section.png',
       nsfwLevel: 1,
       userId: 999,
+      modelRestricted: false,
       ingestion: 'Scanned',
-      needsReview: 'csam',
-      blockedFor: 'csam',
+      needsReview: id === 2 ? 'csam' : null,
+      blockedFor: id === 2 ? 'csam' : null,
       meta: null,
-      metadata: {
-        width: 1,
-        ruleId: 'rule-csam-1',
-        ruleReason: 'csam hold',
-        blockPublishedAppId: 7,
-      },
-    };
+      metadata: { width: 1, ruleId: 'rule-1', ruleReason: 'reason', blockPublishedAppId: 7 },
+    });
+    dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({}, () => [{ id: 1 }]));
     mocks.sectionFindMany.mockResolvedValue([
-      { ...section(10, [listedItem(ORDINARY, { url: 'frame.png' })]), image: held },
+      { ...section(10, [listedItem(ORDINARY, { url: 'frame.png' })]), image: image(1) },
+      { ...section(20, [listedItem(99, { url: 'frame.png' })]), image: image(2) },
     ]);
 
-    const [shown] = await getShopSectionsWithItems(args);
+    const [servable, refused] = await getShopSectionsWithItems(args);
 
-    expect(shown.image).toMatchObject({
-      needsReview: 'review',
-      blockedFor: null,
-      metadata: { width: 1 },
-    });
-    expect(JSON.stringify(shown.image)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+    expect(servable.image).toMatchObject({ id: 1, metadata: { width: 1 } });
+    expect(refused.image).toBeNull();
+    expect(JSON.stringify([servable, refused])).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
   });
 
   // Justin, 2026-10-09: hats are bought only on the event page. The shop (and the homepage blocks
