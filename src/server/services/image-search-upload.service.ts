@@ -73,6 +73,10 @@ const recordKey = (uploadId: string) =>
 // Set apart from the record, and only once, so no save of an older copy of the record undoes it.
 const refusedKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:refused` as RedisKeyTemplateCache;
+// A later upload of the same blob gets a new signed url: each one prepared is kept, and the anchor
+// takes any of them. Set apart from the record so a concurrent save of the record cannot drop it.
+const urlKey = (uploadId: string, urlHash: string) =>
+  `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:url:${urlHash}` as RedisKeyTemplateCache;
 const refKey = (userId: number, blobId: string, source: SearchUploadSource) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD_REF}:${userId}:${blobId}:${source.kind}:${source.id}` as RedisKeyTemplateCache;
 const pendingKey = (userId: number) =>
@@ -210,8 +214,13 @@ export async function prepareSearchUpload({
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That is not an uploaded image.' });
 
   const existing = await redis.packed.get<string>(refKey(userId, blobId, source));
-  if (existing && (await redis.packed.get<SearchUploadRecord>(recordKey(existing))))
+  const reused = existing ? await redis.packed.get<SearchUploadRecord>(recordKey(existing)) : null;
+  if (existing && reused) {
+    const urlHash = hashUrl(url);
+    if (urlHash !== reused.urlHash)
+      await redis.set(urlKey(existing, urlHash), '1', { EX: secondsLeft(reused.createdAt) });
     return { uploadId: existing };
+  }
   const uploadId = randomUUID();
   // The scan timeout runs from before the submit, so a slow submit cannot stretch it.
   const createdAt = Date.now();
@@ -366,7 +375,11 @@ export async function resolveSearchUploadAnchor({
   isModerator: boolean;
 }) {
   const record = await ownedUpload(userId, uploadId);
-  if (uploadedSourceBlobId(url) !== record.blobId || hashUrl(url) !== record.urlHash)
+  const urlHash = hashUrl(url);
+  if (
+    uploadedSourceBlobId(url) !== record.blobId ||
+    (urlHash !== record.urlHash && !(await redis.exists(urlKey(uploadId, urlHash))))
+  )
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That is not the uploaded image.' });
   const { scan, decision } = await decide(uploadId, record, isModerator);
   if (decision.verdict !== 'ready' || scan?.state !== 'done')

@@ -448,6 +448,22 @@ describe('search upload status and search anchor', () => {
     await expect(anchor(false, `${BLOB_URL}?v=2`)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
+  it('searches from a later upload of the same blob, which comes back with a new signed url', async () => {
+    const again = `${BLOB_URL}?sig=second`;
+    await expect(
+      prepareSearchUpload({ userId: 5, url: again, source: SOURCE, req: {} as never })
+    ).resolves.toEqual({ uploadId });
+    await expect(anchor(false, again)).resolves.toEqual({
+      nsfwLevel: 1,
+      imageUrl: again,
+      pgOnly: false,
+    });
+    await expect(anchor()).resolves.toMatchObject({ imageUrl: BLOB_URL });
+    await expect(anchor(false, `${BLOB_URL}?sig=third`)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
   it('refuses a scan that finished after the timeout, read for the first time later', async () => {
     const late = scanned();
     (late.steps[0] as { completedAt: string }).completedAt = new Date(
