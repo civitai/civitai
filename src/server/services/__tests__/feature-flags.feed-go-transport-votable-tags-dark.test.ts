@@ -61,6 +61,7 @@ describe('feedGoTransportVotableTags is dark until its own Flipt key turns it on
         key === 'feed-go-transport-sticker-placements' ||
         key === 'feed-go-transport-engaged-models' ||
         key === 'feed-go-transport-donation-goal' ||
+        key === 'feed-go-transport-generation-data' ||
         key === 'feed-go-transport-placement-space' ||
         null
     );
@@ -77,6 +78,7 @@ describe('feedGoTransportVotableTags is dark until its own Flipt key turns it on
     expect(flags.feedGoTransportStickerPlacements).toBe(true);
     expect(flags.feedGoTransportEngagedModels).toBe(true);
     expect(flags.feedGoTransportDonationGoal).toBe(true);
+    expect(flags.feedGoTransportGenerationData).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBe(true);
     expect(flags.feedGoTransportVotableTags).toBeFalsy();
   });
@@ -98,6 +100,7 @@ describe('feedGoTransportVotableTags is dark until its own Flipt key turns it on
     expect(flags.feedGoTransportStickerPlacements).toBeFalsy();
     expect(flags.feedGoTransportEngagedModels).toBeFalsy();
     expect(flags.feedGoTransportDonationGoal).toBeFalsy();
+    expect(flags.feedGoTransportGenerationData).toBeFalsy();
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
   });
 });
