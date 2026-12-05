@@ -1,4 +1,6 @@
 import { getRequestCredential } from '~/server/auth/request-credential';
+import { modelFaceSite } from '~/shared/utils/model-sfw-face';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import { isMediaGenerationDataType } from '~/shared/utils/generation-data-access';
 import { getGenerationDataSchema } from '~/server/schema/generation.schema';
@@ -54,6 +56,7 @@ export default PublicEndpoint(
         query: queryInput.data,
         user: session?.user,
         browsingLevel: getRequestBrowsingLevel({ features, user: session?.user, req }),
+        site: modelFaceSite(getRequestBoardDomainColor(req)),
         // The media viewer carries the credential, because a token is not a session whatever owner or
         // moderator presents it. Of the request headers it carries only the host, which the domain cap
         // needs: the verified-crawler header is only stripped on proxied paths, and this route's

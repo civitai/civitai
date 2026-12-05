@@ -56,6 +56,11 @@ import {
 } from '~/server/utils/model-file-replace';
 import { assertClientFileUrlAllowed } from '~/server/utils/model-file-url-bound';
 import {
+  ModelVersionFlag,
+  isWeightsLocked,
+} from '~/shared/constants/model-version-flags.constants';
+import { bustWeightsLockedStorageKeysForVersion } from '~/server/services/weights-lock.service';
+import {
   cappedStudioDatasetVisibility,
   isStudioDataset,
   versionHasStudioDataset,
@@ -173,6 +178,8 @@ export async function getFilesForModelVersionCache(modelVersionIds: number[]) {
 }
 export async function deleteFilesForModelVersionCache(modelVersionId: number) {
   await filesForModelVersionCache.bust(modelVersionId);
+  // Every write that sets a file url must come through here, so a locked version's new key is locked at once.
+  await bustWeightsLockedStorageKeysForVersion(modelVersionId);
 }
 
 /** A new Training Data zip starts unrated, so it is not served before its scan rates it. */
@@ -395,6 +402,11 @@ export async function updateFile({
   };
 }
 
+const weightsLockedFileError = () =>
+  throwBadRequestError(
+    "This version's weights are locked, so its files can't be deleted or replaced until a moderator unlocks them."
+  );
+
 const replaceableFileSelect = {
   id: true,
   name: true,
@@ -474,13 +486,14 @@ async function replaceFileContent({
     // Lock the version so a training submit or a publish cannot interleave with the swap: both
     // write this row, so they either finish first (and the re-check refuses) or wait for us.
     const [version] = await tx.$queryRaw<
-      { status: ModelStatus; trainingStatus: TrainingStatus | null }[]
+      { status: ModelStatus; trainingStatus: TrainingStatus | null; flags: number }[]
     >`
-      SELECT status, "trainingStatus" FROM "ModelVersion"
+      SELECT status, "trainingStatus", flags FROM "ModelVersion"
       WHERE id = ${file.modelVersionId}::int
       FOR UPDATE
     `;
     if (!version) throw throwNotFoundError();
+    if (isWeightsLocked(version.flags)) throw weightsLockedFileError();
     assertVersionAcceptsNewUpload(version, file.type);
 
     const removed = await tx.$executeRaw`
@@ -609,6 +622,7 @@ export async function deleteFile({
       modelVersion: {
         select: {
           trainingStatus: true,
+          flags: true,
           model: {
             select: { status: true },
           },
@@ -618,6 +632,8 @@ export async function deleteFile({
   });
 
   if (!file) throw throwNotFoundError();
+  // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
+  if (!isModerator && isWeightsLocked(file.modelVersion.flags)) throw weightsLockedFileError();
 
   // A dataset under review, or denied, stays on record for moderators; only they may remove it.
   if (
@@ -667,6 +683,11 @@ export async function deleteFile({
     AND mv."modelId" = m.id
     AND mf.id = ${id}
     ${isModerator ? Prisma.empty : Prisma.raw(`AND m."userId" = ${userId}`)}
+    ${
+      isModerator
+        ? Prisma.empty
+        : Prisma.sql`AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) = 0`
+    }
     ${
       // Repeats the checks above at delete time, in case the run moved on in between.
       isModerator
@@ -888,6 +909,7 @@ export const getRecentTrainingData = async ({
             name: true,
             trainingStatus: true,
             trainingDetails: true,
+            flags: true,
             model: {
               select: {
                 id: true,
@@ -911,10 +933,12 @@ export const getRecentTrainingData = async ({
     }
 
     return {
-      items: data.map((file) => {
-        const item = { ...file, metadata: withoutServerOnlyKeys(file.metadata) };
-        // A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
-        return !isModerator && isModelDeletedOrTakenDown(file.modelVersion.model)
+      items: data.map(({ modelVersion: { flags, ...modelVersion }, ...file }) => {
+        const item = { ...file, modelVersion, metadata: withoutServerOnlyKeys(file.metadata) };
+        // A deleted or taken-down model's epoch urls are withheld from everyone but moderators, and
+        // a weights-locked version's from everyone.
+        return isWeightsLocked(flags) ||
+          (!isModerator && isModelDeletedOrTakenDown(modelVersion.model))
           ? withoutEpochUrls([item])[0]
           : item;
       }),

@@ -1,7 +1,10 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import type { BareNotification } from '~/server/notifications/base.notifications';
-import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import {
+  OFF_SITE_READER,
+  populateNotificationDetails,
+} from '~/server/notifications/detail-fetchers';
 import { getPushTitle } from '~/server/notifications/push.constants';
 import { getNotificationMessage } from '~/server/notifications/utils.notifications';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
@@ -26,7 +29,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
     type: n.type,
     details: n.details,
   }));
-  await populateNotificationDetails(bare, { showSfwFace: true });
+  await populateNotificationDetails(bare, OFF_SITE_READER);
 
   const results = bare.map((n) => {
     const prepared = getNotificationMessage(n);

@@ -339,7 +339,11 @@ export const getProfileAboutHandler = async ({
 }) => {
   try {
     if (await blockedViewer(ctx, input.userId)) return { about: null, pinnedItems: [] };
-    return await getProfileAbout({ userId: input.userId, viewerId: ctx.user?.id });
+    return await getProfileAbout({
+      userId: input.userId,
+      viewerId: ctx.user?.id,
+      isModerator: actsAsModerator(ctx),
+    });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

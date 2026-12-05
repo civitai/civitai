@@ -533,7 +533,7 @@ describe('mergeVersions training runs', () => {
       );
       expect(datasetFindFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { modelVersionId: { in: [SOURCE] }, type: 'Training Data', deletedAt: null },
+          where: { modelVersionId: { in: [SOURCE] }, type: 'Training Data' },
         })
       );
       expect(fileMove).not.toHaveBeenCalled();

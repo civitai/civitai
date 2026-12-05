@@ -47,7 +47,12 @@ type ModelModActivity = {
 
 type ModelVersionModActivity = {
   entityType: 'modelVersion';
-  activity: TagActivities | 'review' | `trainingData:${'approve' | 'deny'}` | 'revokeEarlyAccess';
+  activity:
+    | TagActivities
+    | 'review'
+    | `trainingData:${'approve' | 'deny'}`
+    | 'revokeEarlyAccess'
+    | 'setWeightsLocked';
 };
 
 type ImageTagModActivity = {
