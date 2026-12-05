@@ -265,8 +265,7 @@ export const toggleReactionHandler = async ({
         const judgingCrucibleIds = await getJudgingCrucibleIdsForImage({
           imageId: input.entityId,
           viewerId: ctx.user.id,
-          isModerator: ctx.user.isModerator,
-          asModerator: actsAsModerator(ctx),
+          isModerator: actsAsModerator(ctx),
           isGreen: !!ctx.features?.isGreen,
         });
         if (!judgingCrucibleIds.length) throw error;
