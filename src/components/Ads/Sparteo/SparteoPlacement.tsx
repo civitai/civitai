@@ -2,7 +2,13 @@ import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import type { AdFrameProps } from '~/components/Ads/ad-frame';
 import { AdFrame } from '~/components/Ads/ad-frame';
-import { BANNER_SIZES, FEED_SIZES, SIDE_SIZES, SIDE_TALL_SIZES } from '~/components/Ads/AdUnit';
+import {
+  BANNER_SIZES,
+  FEED_SIZES,
+  SIDE_SIZES,
+  SIDE_TALL_SIZES,
+  STICKY_FOOTER_SIZES,
+} from '~/components/Ads/AdUnit';
 import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
 
 // Sparteo targets these class names on its side: renaming one stops ads filling there, with no error.
@@ -11,6 +17,7 @@ export const SPARTEO_PLACEMENTS = {
   'side-tall': { className: 'civ-p-side-tall', lutSizes: SIDE_TALL_SIZES },
   side: { className: 'civ-p-side', lutSizes: SIDE_SIZES },
   feed: { className: 'civ-p-feed', sizes: FEED_SIZES },
+  'sticky-footer': { className: 'civ-p-sticky-footer', lutSizes: STICKY_FOOTER_SIZES },
 } satisfies Record<string, Pick<AdFrameProps, 'sizes' | 'lutSizes'> & { className: string }>;
 
 export type SparteoPlacementName = keyof typeof SPARTEO_PLACEMENTS;
