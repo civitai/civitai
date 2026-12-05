@@ -60,7 +60,7 @@ func rec(id int64, name, typ, source string, concrete bool, last any) superjson.
 // ids is the answer's tag ids, in order.
 func ids(t *testing.T, out []any) []int64 {
 	t.Helper()
-	var got []int64
+	got := make([]int64, 0, len(out))
 	for _, o := range out {
 		v, _ := o.(superjson.Object).Get("id")
 		got = append(got, v.(int64))
@@ -235,9 +235,9 @@ func visibleRow(owner int) testkit.Route {
 	}}
 }
 
-func votesRoute(rows ...[]any) testkit.Route {
+func votesRoute() testkit.Route {
 	return testkit.Route{Match: `from "TagsOnImageVote"`, Rows: func([]any) (*testkit.Rows, error) {
-		return testkit.NewRows([]string{"tagId", "vote"}, rows...), nil
+		return testkit.NewRows([]string{"tagId", "vote"}), nil
 	}}
 }
 

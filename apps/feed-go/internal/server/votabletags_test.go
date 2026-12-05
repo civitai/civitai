@@ -16,15 +16,16 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
 
-// votableCase is the golden fixture name: an image another user owns, cached, the blocked-by list read.
-func votableCase(t *testing.T, name string) votableFixture {
+// votableCase is the golden fixture `cached-wd-filter`: an image another user owns, cached, the
+// blocked-by list read.
+func votableCase(t *testing.T) votableFixture {
 	t.Helper()
 	for _, fx := range loadVotableFixtures(t) {
-		if fx.Name == name {
+		if fx.Name == "cached-wd-filter" {
 			return fx
 		}
 	}
-	t.Fatalf("no votable-tags fixture %s", name)
+	t.Fatal("no votable-tags fixture cached-wd-filter")
 	return votableFixture{}
 }
 
@@ -32,7 +33,7 @@ func votableCase(t *testing.T, name string) votableFixture {
 // read; on without the cache, the replica, the blocked-by reader or the resolver,
 // `votable-tags-unconfigured`.
 func TestVotableTagsOffAndUnconfigured(t *testing.T) {
-	fx := votableCase(t, "cached-wd-filter")
+	fx := votableCase(t)
 	for _, k := range []struct {
 		name   string
 		mutate func(*Server)
@@ -64,7 +65,7 @@ func TestVotableTagsOffAndUnconfigured(t *testing.T) {
 // crawler, a banned session, an API key's user, a moderator, and any viewer whose music flag cannot be
 // read (no reader, or a failed read).
 func TestVotableTagsViewerHandBacks(t *testing.T) {
-	fx := votableCase(t, "cached-wd-filter")
+	fx := votableCase(t)
 	for _, k := range []struct {
 		name    string
 		user    *auth.SessionUser
@@ -98,7 +99,7 @@ func TestVotableTagsViewerHandBacks(t *testing.T) {
 // Inputs the schema refuses, or this port does not answer, are handed back before anything is read;
 // so is any method but GET.
 func TestVotableTagsInputHandBacks(t *testing.T) {
-	fx := votableCase(t, "cached-wd-filter")
+	fx := votableCase(t)
 	for in, reason := range map[string]string{
 		`{"json":{}}`:                                      "input-invalid",
 		`{"json":{"id":1}}`:                                "input-invalid",
@@ -136,7 +137,7 @@ func TestVotableTagsInputHandBacks(t *testing.T) {
 func TestVotableTagsPrefsHandBacks(t *testing.T) {
 	defer clock.Reset()
 	clock.Freeze(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC))
-	fx := votableCase(t, "cached-wd-filter")
+	fx := votableCase(t)
 	for _, k := range []struct {
 		name   string
 		mutate func(*votableFixture)
@@ -183,7 +184,7 @@ func TestVotableTagsPrefsHandBacks(t *testing.T) {
 func TestVotableTagsEntryUnderAnotherIDHandedBack(t *testing.T) {
 	defer clock.Reset()
 	clock.Freeze(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC))
-	fx := votableCase(t, "cached-wd-filter")
+	fx := votableCase(t)
 	reg := prometheus.NewRegistry()
 	s, rdb, up, db := votableServer(t, reg, fx)
 	rdb.SetString(votabletags.Key+":4310001", jspack.Pack(jspack.O("imageId", 4310002.0, "notFound", true)))
