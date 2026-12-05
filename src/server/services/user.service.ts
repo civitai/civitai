@@ -186,6 +186,7 @@ import {
 import { createNotification } from '~/server/services/notification.service';
 import { createBuzzTransactionMany } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   EVENT_POINTS_EXCLUDED_FROM_META_KEY,
   UserFlag,
@@ -1604,6 +1605,25 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
+  if (removeModels && actorId === user.id) {
+    await runStep('log-self-deleted-weights-locked', async () => {
+      const locked = await dbWrite.$queryRaw<{ modelId: number; versionId: number }[]>`
+        SELECT mv."modelId", mv.id AS "versionId"
+        FROM "ModelVersion" mv
+        JOIN "Model" m ON m.id = mv."modelId"
+        WHERE m."userId" = ${user.id} AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) <> 0
+      `;
+      if (!locked.length) return;
+      logToAxiom({
+        name: 'self-deleted-weights-locked',
+        type: 'info',
+        source: 'deleteUser',
+        count: locked.length,
+        modelIds: [...new Set(locked.map((r) => r.modelId))],
+        versionIds: locked.map((r) => r.versionId),
+      });
+    });
+  }
   // A restored account must not get its run authorizations back (restoreUser revokes them again).
   await runStep('revoke-runner-authorizations', () =>
     revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
@@ -2268,6 +2288,7 @@ export const removeAllContent = async ({
       Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
     ),
   });
+  // Locked models included: the weights lock never blocks a moderator's removal.
   await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;

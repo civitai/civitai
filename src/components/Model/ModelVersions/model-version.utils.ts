@@ -12,6 +12,7 @@ import {
 } from '@civitai/buzz';
 import { isVersionDownloadableFor } from '~/shared/utils/model-version-download';
 import { ModelUsageControl, type ModelType } from '~/shared/utils/prisma/enums';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { handleTRPCError, trpc } from '~/utils/trpc';
 
 export const useQueryModelVersionsEngagement = (
@@ -59,6 +60,7 @@ export type ModelVersionPermissionData = {
   id: number;
   baseModel?: string;
   usageControl?: ModelUsageControl | null;
+  flags?: number;
   canGenerate?: boolean;
   paidAccess?: ModelVersionPaidAccessDto | null;
   viewerHoldsDownload?: boolean;
@@ -72,6 +74,7 @@ export const toModelVersionPermissionData = (
   id: version.id,
   baseModel: version.baseModel,
   usageControl: version.usageControl,
+  flags: version.flags,
   canGenerate: version.canGenerate,
   paidAccess: version.paidAccess,
   viewerHoldsDownload: version.viewerHoldsDownload,
@@ -129,12 +132,13 @@ export const useModelVersionPermission = ({
   const isOwnerOrMod =
     modelVersion?.model?.user?.id === currentUser?.id || currentUser?.isModerator;
   const isDownloadable =
-    !modelVersion.usageControl ||
-    isVersionDownloadableFor({
-      usageControl: modelVersion.usageControl,
-      isOwnerOrMod: !!isOwnerOrMod,
-      holdsDownload: !!modelVersion.viewerHoldsDownload,
-    });
+    !isWeightsLocked(modelVersion.flags ?? 0) &&
+    (!modelVersion.usageControl ||
+      isVersionDownloadableFor({
+        usageControl: modelVersion.usageControl,
+        isOwnerOrMod: !!isOwnerOrMod,
+        holdsDownload: !!modelVersion.viewerHoldsDownload,
+      }));
   const isSelectableInGenerator =
     modelVersion?.usageControl !== ModelUsageControl.InternalGeneration;
 

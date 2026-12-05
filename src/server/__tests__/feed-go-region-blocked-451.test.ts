@@ -132,6 +132,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'v1-images',
         'v1-models',
         'v1-models-id',
+        'votable-tags',
       ].sort()
     );
   });

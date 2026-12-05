@@ -1,3 +1,4 @@
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { dbWrite } from '~/server/db/client';
 import type { MoveAssetInput } from '~/server/schema/training.schema';
 import { resolveOwnedApprovedTrainingCheckpoint } from '~/server/services/orchestrator/training/approved-checkpoint';
@@ -34,6 +35,7 @@ export async function moveAsset({
       meta: true,
       status: true,
       trainingStatus: true,
+      flags: true,
       model: { select: { userId: true } },
       files: { where: { type: 'Training Data', deletedAt: null }, select: { metadata: true } },
     },
@@ -41,6 +43,9 @@ export async function moveAsset({
   if (!version) throw throwNotFoundError(`No model version with id ${modelVersionId}`);
   const ownerId = version.model.userId;
   if (ownerId !== userId && !isModerator) throw throwAuthorizationError();
+  // A weights-locked version's epochs are copied for no one, moderators included.
+  if (isWeightsLocked(version.flags))
+    throw throwAuthorizationError("This version's weights are locked.");
   // Before any copy: the checkpoint becomes the version's model file, which a published version no
   // longer takes.
   assertVersionAcceptsNewUpload(version, 'Model');

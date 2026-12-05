@@ -1,6 +1,7 @@
 import { ownerViewerId } from '~/server/auth/full-user-credential';
 import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
 import { componentFileTypes } from '~/server/common/constants';
 import { EntityAccessPermission, UploadType } from '~/server/common/enums';
@@ -52,6 +53,7 @@ import {
   isModelDeleted,
   isModelTakenDown,
   isVersionPublished,
+  isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
 
 export const getFilesByEntity = async ({ id, ids, type }: GetFilesByEntitySchema) => {
@@ -396,6 +398,7 @@ export const getFileForModelVersion = async ({
   attribution,
   redCapable,
   showSfwFace = false,
+  weightsLockExempt,
 }: {
   modelVersionId: number;
   type?: ModelFileType;
@@ -430,6 +433,9 @@ export const getFileForModelVersion = async ({
    *  Training Data file rated above PG13 or not fully rated is not-found for anyone but its owner
    *  or a moderator. */
   redCapable: boolean;
+  /** The CSAM report archiver's own server-side fetch, the one path the weights lock exempts.
+   *  Every other check still applies. */
+  weightsLockExempt?: 'csam-report';
 }): Promise<ModelVersionFileResult> => {
   // The version and its model. The read's inner join drops a version whose model row was
   // hard-deleted (an orphaned foreign key), so that version is `not-found` (404), not a 500.
@@ -473,6 +479,10 @@ export const getFileForModelVersion = async ({
   const canDownload = noAuth || isMod || isOwner || isVersionPublished(modelVersion);
 
   if (!canDownload) return { status: 'not-found' };
+  // After the not-found gates, so a caller who can't see the version can't learn it is locked;
+  // before every exception below (grant, buyer), and it binds owners and moderators too.
+  if (isVersionWeightsLocked(modelVersion) && weightsLockExempt !== 'csam-report')
+    return { status: 'downloads-disabled' };
 
   let grantedDownload = false;
   if (modelVersion.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
@@ -625,6 +635,10 @@ export const getFileForModelVersion = async ({
     { modelId: modelVersion.model.id, model: modelVersion.model, modelVersion, file, versionFiles },
     served
   );
+  // The lock protects the bytes, not the row: a file sharing a locked version's url is refused on
+  // any version.
+  if (weightsLockExempt !== 'csam-report' && (await isWeightsLockedStorageKey(file.url)))
+    return { status: 'downloads-disabled' };
   try {
     const { url, urlExpiryDate } = await resolveDownloadUrl(file.id, file.url, filename, {
       direct,

@@ -256,15 +256,17 @@ async function writeBoard(key: string, members: { score: number; value: string }
   await multi.exec();
 }
 
+/** The top-10 boards list only opted-in players; `treesShipped`, the goal and the rungs count everyone. */
 async function writeBoards(rows: BoardRow[], treesShipped: number) {
   const keys = boardKeys();
+  const listed = rows.filter((row) => row.optedIn);
   await writeBoard(
     keys.ornaments,
-    rows.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
+    listed.map((row) => ({ score: row.ornaments, value: String(row.userId) }))
   );
   await writeBoard(
     keys.trees,
-    rows
+    listed
       .filter((row) => row.trees > 0)
       .map((row) => ({ score: row.trees, value: String(row.userId) }))
   );
@@ -533,11 +535,14 @@ async function readOrEmpty<T>(name: string, empty: T, read: () => Promise<T>, op
   }
 }
 
+/** No rows unless the viewer is opted in. */
 export async function getTreeFarmLeaderboard({
   board,
   limit = 10,
+  viewerId,
   onDegraded,
-}: { board: TreeFarmBoard; limit?: number } & Degraded) {
+}: { board: TreeFarmBoard; limit?: number; viewerId?: number } & Degraded) {
+  if (!viewerId) return { updatedAt: null, rows: [] };
   const key = boardKeys()[board];
   const take = Math.min(Math.max(limit, 1), BOARD_LIMIT);
   const { entries, updatedAt } = await readOrEmpty(
@@ -554,7 +559,16 @@ export async function getTreeFarmLeaderboard({
   );
   if (!updatedAt) onDegraded?.();
 
-  const userIds = entries.map((entry) => Number(entry.value));
+  // Empty on failure: an unread opt-in lists nobody, not everybody.
+  const listed = await readOrEmpty(
+    'tree-farm-leaderboard-listed',
+    new Set<number>(),
+    () => listedOnRoster([viewerId, ...entries.map((entry) => Number(entry.value))]),
+    { onDegraded }
+  );
+  if (!listed.has(viewerId)) return { updatedAt, rows: [] };
+  const shown = entries.filter((entry) => listed.has(Number(entry.value)));
+  const userIds = shown.map((entry) => Number(entry.value));
   const [userMap, ornaments] = await Promise.all([
     readOrEmpty(
       'tree-farm-leaderboard-users',
@@ -573,8 +587,8 @@ export async function getTreeFarmLeaderboard({
   let rank = 0;
   return {
     updatedAt,
-    rows: entries.map((entry, index) => {
-      if (index === 0 || entry.score !== entries[index - 1].score) rank = index + 1;
+    rows: shown.map((entry, index) => {
+      if (index === 0 || entry.score !== shown[index - 1].score) rank = index + 1;
       const userId = Number(entry.value);
       return {
         rank,
@@ -586,13 +600,16 @@ export async function getTreeFarmLeaderboard({
   };
 }
 
-/** One page of the roster, best first, from the job's Redis boards. */
+/** One page of the roster, best first, from the job's Redis boards. No rows unless the viewer is opted in. */
 export async function getTreeFarmRoster({
   sort,
   cursor = 0,
   limit = 24,
+  viewerId,
   onDegraded,
-}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number } & Degraded) {
+}: { sort: TreeFarmRosterSort; cursor?: number; limit?: number; viewerId?: number } & Degraded) {
+  const hidden = { updatedAt: null, total: 0, nextCursor: null, items: [] };
+  if (!viewerId) return hidden;
   const keys = rosterKeys();
   const take = Math.min(Math.max(limit, 1), ROSTER_PAGE_MAX);
   const page = await readOrEmpty(
@@ -633,10 +650,11 @@ export async function getTreeFarmRoster({
   const listed = await readOrEmpty(
     'tree-farm-roster-listed',
     new Set<number>(),
-    () => listedOnRoster(page.entries.map((entry) => Number(entry.value))),
+    () => listedOnRoster([viewerId, ...page.entries.map((entry) => Number(entry.value))]),
     { onDegraded }
   );
-  const userIds = [...listed];
+  if (!listed.has(viewerId)) return hidden;
+  const userIds = page.entries.map((entry) => Number(entry.value)).filter((id) => listed.has(id));
   const [userMap, showcase, shelves] = await Promise.all([
     readOrEmpty(
       'tree-farm-roster-users',
@@ -780,7 +798,7 @@ async function myRank(key: string, userId: number) {
 
 /**
  * Lists or unlists the caller on the roster. The setting is the record; the next board refresh
- * lists them. Unlisting also removes them from the roster boards immediately.
+ * lists them. Unlisting also removes them from the roster and top-10 boards immediately.
  */
 export async function setTreeFarmRosterOptIn(userId: number, optIn: boolean) {
   await patchUserSettings(userId, {
@@ -789,7 +807,9 @@ export async function setTreeFarmRosterOptIn(userId: number, optIn: boolean) {
   });
   if (!optIn) {
     const value = String(userId);
-    await Promise.all(Object.values(rosterKeys()).map((key) => redis.zRem(key, value)));
+    const { ornaments, trees } = boardKeys();
+    const keys = [...Object.values(rosterKeys()), ornaments, trees];
+    await Promise.all(keys.map((key) => redis.zRem(key, value)));
   }
   return { optedIn: optIn };
 }
@@ -809,6 +829,7 @@ export async function getMyTreeFarmRanks(userId: number) {
       trees: { rank: number | null; count: number };
     },
     async () => {
+      if (!(await listedOnRoster([userId])).has(userId)) return { ornaments: none, trees: none };
       const [ornaments, trees] = await Promise.all([
         myRank(keys.ornaments, userId),
         myRank(keys.trees, userId),

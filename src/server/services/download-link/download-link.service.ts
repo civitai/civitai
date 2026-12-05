@@ -82,6 +82,7 @@ const REFUSAL_STATUS: Record<MintError, number> = {
   unauthorized: 403,
   'in-review': 403,
   'unsupported-file': 400,
+  'weights-locked': 403,
   'rate-limited': 429,
 };
 
@@ -304,13 +305,18 @@ export async function mintProviderLink(
     fileId,
     ttlSeconds: PROVIDER_LINK_TTL_SECONDS,
   };
-  const result = await mintOne(credential, item, { kind: 'provider', provider }, now, () =>
-    takeMintBudget(
-      `cred:${credentialKey(credential)}`,
-      1,
-      env.DOWNLOAD_LINK_MINT_LIMIT_PER_CREDENTIAL,
-      now
-    ).then((budget) => budget.allowed)
+  const result = await mintOne(
+    credential,
+    item,
+    { kind: 'provider', provider, credential },
+    now,
+    () =>
+      takeMintBudget(
+        `cred:${credentialKey(credential)}`,
+        1,
+        env.DOWNLOAD_LINK_MINT_LIMIT_PER_CREDENTIAL,
+        now
+      ).then((budget) => budget.allowed)
   );
   // Mini asks on every call; a reuse is the common answer and says nothing new.
   if (!result.ok || !result.reused) logMint(credential, item, result);
@@ -429,7 +435,7 @@ export async function fetchDownloadLink({
     const check = await checkGenerationFetch({
       modelVersionId: link.modelVersionId,
       fileId: link.fileId,
-      principal: { kind: 'provider', provider: link.provider },
+      principal: { kind: 'provider', provider: link.provider, credential },
       cacheReads: true,
     });
     if (check.ok && check.fileId !== link.fileId) return refuseUse(link.linkId, 'not-found', fetch);
