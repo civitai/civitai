@@ -214,6 +214,8 @@ export async function getCreatorAnnouncements({
       // other one. Without this the profile shows both, which is a browsing-boundary
       // leak rather than a double-render.
       ...(domain ? { domain: { hasSome: [DomainColor.all, domain] } } : {}),
+      // A ban hides the profile banner, and this is that banner after the migration.
+      ...(asModerator || viewerId === userId ? {} : { user: { bannedAt: null } }),
       AND: includeHidden ? [] : [activeAnnouncementWhere(now)],
     },
     select: creatorAnnouncementSelect,
@@ -382,6 +384,8 @@ function followedAnnouncementsWhere({
     profileOnly: false,
     userId: authorIds ? { in: authorIds } : { not: null },
     user: {
+      // A ban hides the author's banner from their profile, and from their followers here.
+      bannedAt: null,
       // engagedUsers = rows where this author is the TARGET, i.e. their followers.
       // engagingUsers is the other direction (follows the author made) and would
       // return a plausible, wrong feed.

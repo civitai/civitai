@@ -117,6 +117,7 @@ export function ProfileHeader({ username }: { username: string }) {
       !shouldShowProfileMessage({
         message: profile.message,
         userMuted: user.muted,
+        userBanned: !!user.bannedAt,
         announcementCount: announcements.length,
       })
     ) {

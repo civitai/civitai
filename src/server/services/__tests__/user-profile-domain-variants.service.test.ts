@@ -67,8 +67,12 @@ const SFW = {
   sfwCoverImage: image(2),
 };
 
-function setProfile(overrides: Record<string, unknown> = {}) {
+function setProfile(
+  overrides: Record<string, unknown> = {},
+  userOverrides: Record<string, unknown> = {}
+) {
   userFindUniqueOrThrow.mockResolvedValue({
+    ...userOverrides,
     id: USER_ID,
     username: 'creator',
     meta: {},
@@ -267,5 +271,37 @@ describe('getUserWithProfile — showcase sections hidden on a site', () => {
     expect(await ids({ id: USER_ID, domain: 'red', sessionUserId: 5, isModerator: true })).toEqual(
       all
     );
+  });
+});
+
+describe('getUserWithProfile — a banned user', () => {
+  beforeEach(() =>
+    setProfile({ location: 'somewhere' }, { bannedAt: new Date('2026-03-03T00:00:00Z') })
+  );
+
+  it.each(['green', 'blue'] as const)(
+    'withholds the announcement, bio, location and cover image from a visitor on %s',
+    async (domain) => {
+      const { profile } = await getUserWithProfile({ id: USER_ID, domain, sessionUserId: 5 });
+
+      expect(profile.message).toBeNull();
+      expect(profile.messageAddedAt).toBeNull();
+      expect(profile.location).toBeNull();
+      expect(profile.bio).toBeNull();
+      expect(profile.coverImageId).toBeNull();
+      expect(profile.coverImage).toBeNull();
+    }
+  );
+
+  it.each([
+    ['the owner', { sessionUserId: USER_ID }],
+    ['a moderator', { sessionUserId: 5, isModerator: true }],
+  ])('still serves them to %s', async (_label, actor) => {
+    const { profile } = await getUserWithProfile({ id: USER_ID, domain: 'blue', ...actor });
+
+    expect(profile.message).toBe('mature announcement');
+    expect(profile.bio).toBe('mature bio');
+    expect(profile.location).toBe('somewhere');
+    expect(profile.coverImage?.id).toBe(1);
   });
 });

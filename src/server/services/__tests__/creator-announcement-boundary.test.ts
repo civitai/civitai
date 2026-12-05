@@ -199,6 +199,37 @@ describe('creator announcement service pins the author and the surface', () => {
   });
 });
 
+describe("a banned author's announcements", () => {
+  const whereFor = async (viewer: { viewerId?: number; asModerator?: boolean }) => {
+    await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      ...viewer,
+    });
+    return dbMock.dbRead.announcement.findMany.mock.calls.at(-1)![0]!.where as {
+      user?: unknown;
+    };
+  };
+
+  it('are withheld from a visitor', async () => {
+    expect((await whereFor({})).user).toEqual({ bannedAt: null });
+    expect((await whereFor({ viewerId: AUTHOR + 1 })).user).toEqual({ bannedAt: null });
+  });
+
+  it("are left out of a follower's feed", async () => {
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR + 1 });
+    const where = dbMock.dbRead.announcement.findMany.mock.calls.at(-1)![0]!.where as {
+      user: { bannedAt?: unknown };
+    };
+    expect(where.user.bannedAt).toBeNull();
+  });
+
+  it('still reach the author and a moderator', async () => {
+    expect((await whereFor({ viewerId: AUTHOR })).user).toBeUndefined();
+    expect((await whereFor({ viewerId: AUTHOR + 1, asModerator: true })).user).toBeUndefined();
+  });
+});
+
 describe('the allowance gates a notifying announcement and not a profile-only one', () => {
   it('rejects a new announcement when the score floor is not met', async () => {
     vi.mocked(getAnnouncementAllowance).mockResolvedValueOnce({

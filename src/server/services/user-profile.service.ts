@@ -234,6 +234,9 @@ export const getUserWithProfile = async ({
     const defaultCoverImage = shapeCoverImage(profile?.coverImage ?? null);
     const sfwCoverImage = shapeCoverImage(profile?.sfwCoverImage ?? null);
 
+    // A ban hides the rest of the profile; what the user wrote about themselves goes with it.
+    // Links are already dropped for a banned user by the read itself.
+    const hideOwnText = !!user.bannedAt && !canEdit;
     const green = domain === 'green';
     const useSfwBio = green && profile?.sfwBio != null;
     const useSfwMessage = green && profile?.sfwMessage != null;
@@ -301,12 +304,18 @@ export const getUserWithProfile = async ({
         showcaseSections: showcaseSections.filter(
           (section) => !hiddenSectionKeys.has(customShowcaseKey(section.id))
         ),
-        bio: (useSfwBio ? profile?.sfwBio : profile?.bio) ?? null,
-        message: (useSfwMessage ? profile?.sfwMessage : profile?.message) ?? null,
-        messageAddedAt:
-          (useSfwMessage ? profile?.sfwMessageAddedAt : profile?.messageAddedAt) ?? null,
-        coverImageId: (useSfwCoverImage ? profile?.sfwCoverImageId : profile?.coverImageId) ?? null,
-        coverImage: useSfwCoverImage ? sfwCoverImage : defaultCoverImage,
+        location: hideOwnText ? null : profile?.location ?? null,
+        bio: hideOwnText ? null : (useSfwBio ? profile?.sfwBio : profile?.bio) ?? null,
+        message: hideOwnText
+          ? null
+          : (useSfwMessage ? profile?.sfwMessage : profile?.message) ?? null,
+        messageAddedAt: hideOwnText
+          ? null
+          : (useSfwMessage ? profile?.sfwMessageAddedAt : profile?.messageAddedAt) ?? null,
+        coverImageId: hideOwnText
+          ? null
+          : (useSfwCoverImage ? profile?.sfwCoverImageId : profile?.coverImageId) ?? null,
+        coverImage: hideOwnText ? null : useSfwCoverImage ? sfwCoverImage : defaultCoverImage,
         // Both stored variants, for the profile editor only. A visitor on the green
         // domain must never receive the mature copy it is being shown instead of.
         defaultBio: canEdit ? profile?.bio ?? null : null,
