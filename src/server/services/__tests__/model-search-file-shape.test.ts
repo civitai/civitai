@@ -295,4 +295,38 @@ describe('runModelSearch (GET /api/v1/models) — files named under the stored f
       'storedword_pruned_fp16.safetensors'
     );
   });
+
+  it("names files under the .com face when the caller is held to it, and drops the owner's name", async () => {
+    const [base] = (await mockGetModelsWithVersions()).items;
+    const [version] = base.modelVersions;
+    mockGetModelsWithVersions.mockResolvedValue({
+      items: [
+        {
+          ...base,
+          modelVersions: [
+            {
+              ...version,
+              files: version.files.map((f: any) =>
+                f.id === 11 ? { ...f, overrideName: 'owner-name.safetensors' } : f
+              ),
+            },
+          ],
+        },
+      ],
+      nextCursor: undefined,
+    });
+    const result = await runModelSearch(
+      { limit: 10 },
+      {
+        browsingLevel: sfwBrowsingLevelsFlag,
+        nsfwImagePassthrough: true,
+        baseUrlOrigin: 'https://civitai.red',
+        redCapable: true,
+        fileShowSfwFace: true,
+      }
+    );
+    const file = (result.items[0] as any).modelVersions[0].files.find((f: any) => f.id === 11);
+    expect(file.name).toBe('Embedding_pruned_fp16.safetensors');
+    expect(file.overrideName).toBeNull();
+  });
 });
