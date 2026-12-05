@@ -9,6 +9,7 @@ import type { SemanticArticleSearchInput } from '~/server/schema/semantic-articl
 import { getInfiniteArticlesSchema } from '~/server/schema/article.schema';
 import { articleSemanticEligibleWhere } from '~/server/search-index/articles.search-index';
 import { getArticles } from '~/server/services/article.service';
+import { withCandidateCache } from '~/server/services/semantic-candidate-cache';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import {
@@ -209,13 +210,18 @@ export async function searchSemanticArticles({
     excludedUserIds,
     range: { key: 'publishedAt', gte: publishedSince(input.period) },
   };
+  const cachedSource = withCandidateCache(
+    'articles',
+    candidateSource,
+    user?.isModerator ? 'mod' : 'user'
+  );
   // Refused before any search: the audit may run it after the response, for its row only.
   if (queryRefused)
     return audit.refused(
       'refused_query',
       none,
       browsingLevel,
-      refusedTextCandidates(candidateSource, {
+      refusedTextCandidates(cachedSource, {
         text: input.query,
         filter,
         viewer: { isModerator: !!user?.isModerator },
@@ -283,7 +289,7 @@ export async function searchSemanticArticles({
   };
 
   // Articles holding every query word first, title matches ahead of body ones, then by meaning.
-  const ranked = withWordMatchesFirst(candidateSource, 'search_text', undefined, {
+  const ranked = withWordMatchesFirst(cachedSource, 'search_text', undefined, {
     order: { order: byTitleMatch, logName: 'semantic-article-search' },
   });
   const search = auditedTextCandidates({

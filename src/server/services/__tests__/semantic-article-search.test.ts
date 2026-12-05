@@ -1,5 +1,6 @@
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
@@ -126,6 +127,7 @@ const ranking =
   };
 
 beforeEach(() => {
+  installFakeCacheRedis();
   h.isFlipt.mockReset().mockResolvedValue(false);
   h.evalBoolean.mockReset().mockReturnValue({ enabled: false });
   h.fliptClient = { evaluateBoolean: () => h.evalBoolean() };
@@ -145,6 +147,9 @@ beforeEach(() => {
   dbMock.dbRead.articleEngagement.findMany.mockClear();
   dbMock.dbRead.collectionItem.findMany.mockClear();
 });
+
+// The database lives for the whole file; a test that retitles articles must not rank a later one.
+afterEach(() => harness.pg.exec(`UPDATE "Article" SET title = ''`));
 
 const MOD = { id: 501, isModerator: true } as SessionUser;
 const search = (ids: number[], browsingLevel = 1, user?: SessionUser) =>
@@ -657,4 +662,5 @@ describeSemanticAuditContract({
   recorded: h.recordAudit,
   narrowToMinor: () => h.includesInappropriate.mockReturnValue('minor'),
   refuse: () => h.includesInappropriate.mockReturnValue('poi'),
+  ownCache: true,
 });
