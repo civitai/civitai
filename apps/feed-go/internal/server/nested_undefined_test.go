@@ -21,6 +21,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
@@ -92,6 +93,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 		// No input schema: any key is read past, to the request's next gate.
 		{ProcedureCheckNotifications, func(s *Server, r *http.Request) error { _, err := s.computeCheckNotifications(ctx, r); return err },
 			"x", "verified-bot", "other"},
+		{ProcedureGenerationData, func(s *Server, r *http.Request) error { _, err := s.computeGenerationData(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -113,7 +116,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			DonationGoal:      &donationgoal.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
 			PlacementSpace:    &placementspace.Deps{Primary: &testkit.DB{}, Replica: &testkit.DB{}},
 			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
-			CheckNotifications: &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
+			CheckNotifications:  &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
+			GenerationDataRoute: &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
 		}
 	}
 	for _, rt := range routes {
@@ -217,6 +221,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/associated.go":         1,
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
 		"internal/server/checknotifications.go": 1,
+		"internal/server/generationdata.go":     1,
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)

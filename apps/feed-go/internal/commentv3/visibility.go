@@ -143,6 +143,49 @@ func ImageVisibleOwner(ctx context.Context, db Querier, imageID, viewerID int, m
 	return owner, true, nil
 }
 
+// ImageVisibleRow is the row assertImageVisibleToViewer's statement returns: the image's owner,
+// rating, post, scan state and block reason.
+type ImageVisibleRow struct {
+	UserID     int
+	NsfwLevel  int
+	PostID     *int
+	Ingestion  string
+	BlockedFor *string
+}
+
+// ImageVisible runs the same statement as ImageVisibleOwner (imageVisibleStmt) and returns its row, or
+// nil when it returns none (Node then answers NOT_FOUND). Its owner block check is the caller's. Read by
+// image.getGenerationData (internal/generationdata), whose media rule reads the rating, the scan state
+// and the block reason.
+func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int, music bool) (*ImageVisibleRow, error) {
+	sql, args := imageVisibleStmt(imageID, viewerID, music)
+	rows, err := queryMaps(ctx, db, rawStmt(sql, args))
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	r := rows[0]
+	var out ImageVisibleRow
+	if out.UserID, err = toInt(r["userId"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image userId: %w", err)
+	}
+	if out.NsfwLevel, err = toInt(r["nsfwLevel"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image nsfwLevel: %w", err)
+	}
+	if out.PostID, err = toIntPtr(r["postId"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image postId: %w", err)
+	}
+	if out.Ingestion, err = toString(r["ingestion"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image ingestion: %w", err)
+	}
+	if out.BlockedFor, err = toStringPtr(r["blockedFor"]); err != nil {
+		return nil, fmt.Errorf("commentv3: image blockedFor: %w", err)
+	}
+	return &out, nil
+}
+
 // assertReadable is assertSectionReadable for the request: nil and the entity's owner when the
 // viewer may read the section, else a hand-back (Node answers NOT_FOUND).
 //

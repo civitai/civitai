@@ -147,6 +147,8 @@ func PublicEndpoint(path string) string {
 		return EndpointPlacementSpace
 	case ProcedureCheckNotifications:
 		return EndpointCheckNotifications
+	case ProcedureGenerationData:
+		return EndpointGenerationData
 	}
 	return ""
 }

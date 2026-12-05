@@ -167,6 +167,10 @@ type Config struct {
 	// the public route (DESIGN.md §34). Off, every request there is the `donation-goal-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeDonationGoal bool
+	// ServeGenerationData is FEED_GO_SERVE_GENERATION_DATA (default off): compute
+	// `image.getGenerationData` on the public route (DESIGN.md §36). Off, every request there is the
+	// `generation-data-off` fallback, proxied to the Node app unchanged.
+	ServeGenerationData bool
 	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
 	// the public route (DESIGN.md §32). Off, every request there is the `placement-space-off` fallback,
 	// proxied to the Node app unchanged.
@@ -986,6 +990,7 @@ func Load() (*Config, error) {
 		ServeVotableTags:                 boolEnv("FEED_GO_SERVE_VOTABLE_TAGS", false),
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
+		ServeGenerationData:              boolEnv("FEED_GO_SERVE_GENERATION_DATA", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
