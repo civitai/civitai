@@ -49,7 +49,9 @@ type FileMetadata = {
  */
 function preferCurrentFiles<T extends { deletedAt?: Date | null }>(files: T[]): T[] {
   const current = files.filter((file) => file.deletedAt == null);
-  return current.length ? current : files;
+  if (current.length) return current;
+  // Latest removal first, so a score tie goes to the dataset that replaced the others.
+  return [...files].sort((a, b) => Number(b.deletedAt) - Number(a.deletedAt));
 }
 
 /**
