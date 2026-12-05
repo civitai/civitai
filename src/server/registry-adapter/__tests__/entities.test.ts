@@ -319,7 +319,6 @@ describe('buildEntities', () => {
         tokens: ['api-key', 'oauth'],
       },
       api: { version: 'v1' },
-      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -349,7 +348,6 @@ describe('buildEntities', () => {
         scopes: ['apps:storage'],
       },
       api: { version: 'v1' },
-      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -376,7 +374,6 @@ describe('buildEntities', () => {
         scopes: ['ai:write:budgeted'],
       },
       api: { version: 'v1' },
-      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -403,7 +400,6 @@ describe('buildEntities', () => {
         scopes: ['AppBlocksSubmit'],
       },
       api: { version: 'v1' },
-      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -611,7 +607,7 @@ describe('buildEntities', () => {
           tokens: ['api-key', 'oauth'],
         },
         api: { version: 'v1' },
-        health: SITE_HEALTH,
+        health: undefined,
         app: undefined,
       },
       [STORAGE_URN]: {
@@ -622,7 +618,7 @@ describe('buildEntities', () => {
           scopes: ['apps:storage'],
         },
         api: { version: 'v1' },
-        health: SITE_HEALTH,
+        health: undefined,
         app: undefined,
       },
       [WORKFLOWS_URN]: {
@@ -633,7 +629,7 @@ describe('buildEntities', () => {
           scopes: ['ai:write:budgeted'],
         },
         api: { version: 'v1' },
-        health: SITE_HEALTH,
+        health: undefined,
         app: undefined,
       },
       [SUBMIT_URN]: {
@@ -644,7 +640,7 @@ describe('buildEntities', () => {
           scopes: ['AppBlocksSubmit'],
         },
         api: { version: 'v1' },
-        health: SITE_HEALTH,
+        health: undefined,
         app: undefined,
       },
       [SEARCH_URN]: {
@@ -689,8 +685,31 @@ describe('buildEntities', () => {
     });
     expect(versioned.length).toBe(5);
     for (const [urn, version, path] of versioned) {
-      expect({ urn, segments: path.split('/') }).toEqual({ urn, segments: expect.arrayContaining([version]) });
+      expect({ urn, segments: path.split('/') }).toEqual({
+        urn,
+        segments: expect.arrayContaining([version]),
+      });
     }
+  });
+
+  it('app data takes api.version from its endpoint path, and has none without a version segment', () => {
+    const v2 = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appDataUrl: 'https://data.invalid/data/v2',
+    });
+    const bare = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appDataUrl: 'https://data.invalid/data',
+    });
+    const api = (sets: typeof v2) =>
+      (
+        (sets.get(SERVICE) ?? []).find((e) => e.urn === 'urn:apps.civitai.com:service/app-data@1')!
+          .body as {
+          api?: unknown;
+        }
+      ).api;
+    expect(api(v2)).toEqual({ version: 'v2' });
+    expect(api(bare)).toBeUndefined();
   });
 
   it('the hub health URL sits beside the token endpoint under the issuer path, and only there', () => {

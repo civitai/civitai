@@ -296,7 +296,16 @@ function entity(urn: string, schema: string, body: unknown): Entity {
  * The site's unauthenticated health route: `src/pages/api/readyz.ts`, 200 once the server is
  * warm. (`/api/live`, `/api/ready` and `/api/health` need the probe token.)
  */
+// The site's readiness route says whether a web server is warm; it is the runtime's health. The
+// /api/v1 services carry no health URL: that route is not served by the servers they run on.
 const siteHealth = (baseUrl: string) => ({ url: `${baseUrl}/api/readyz` });
+
+// The version segment of an endpoint path (…/data/v1 → v1), so api.version cannot disagree with
+// an endpoint set from the environment. No segment, no api field.
+function pathApi(endpoint: string): { api?: { version: string } } {
+  const version = new URL(endpoint).pathname.split('/').find((s) => /^v\d+$/.test(s));
+  return version ? { api: { version } } : {};
+}
 
 /** The hub's token endpoint path, under its issuer ({@link blockTokenExchangeEndpoint}). */
 const HUB_TOKEN_PATH = '/api/auth/oauth/token';
@@ -390,7 +399,7 @@ export function appDataEntity(endpoint: string): Entity {
     // AppDataRead; its writes, and a block token's calls, the app's storage scope). No `health`:
     // its health routes are not part of its public API.
     auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
-    api: { version: 'v1' },
+    ...pathApi(endpoint),
   });
 }
 
@@ -425,7 +434,6 @@ export function appCatalogEntity(baseUrl: string): Entity {
       tokens: ['api-key', 'oauth'],
     },
     api: { version: 'v1' },
-    health: siteHealth(baseUrl),
   });
 }
 
@@ -462,7 +470,6 @@ export function appStorageEntity(baseUrl: string): Entity {
       scopes: ['apps:storage'],
     },
     api: { version: 'v1' },
-    health: siteHealth(baseUrl),
   });
 }
 
@@ -495,7 +502,6 @@ export function appWorkflowsEntity(baseUrl: string): Entity {
       scopes: ['ai:write:budgeted'],
     },
     api: { version: 'v1' },
-    health: siteHealth(baseUrl),
   });
 }
 
@@ -528,7 +534,6 @@ export function appSubmitEntity(baseUrl: string): Entity {
       scopes: ['AppBlocksSubmit'],
     },
     api: { version: 'v1' },
-    health: siteHealth(baseUrl),
   });
 }
 

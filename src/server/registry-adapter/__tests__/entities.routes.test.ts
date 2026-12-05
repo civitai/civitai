@@ -421,22 +421,6 @@ describe('every health URL resolves to an unauthenticated route of this repo', (
         'https://site.example/api/readyz',
         'src/pages/api/readyz.ts',
       ],
-      'urn:apps.civitai.com:service/app-catalog@1': [
-        'https://site.example/api/readyz',
-        'src/pages/api/readyz.ts',
-      ],
-      'urn:apps.civitai.com:service/app-storage@1': [
-        'https://site.example/api/readyz',
-        'src/pages/api/readyz.ts',
-      ],
-      'urn:apps.civitai.com:service/app-workflows@1': [
-        'https://site.example/api/readyz',
-        'src/pages/api/readyz.ts',
-      ],
-      'urn:apps.civitai.com:service/app-submit@1': [
-        'https://site.example/api/readyz',
-        'src/pages/api/readyz.ts',
-      ],
       'urn:apps.civitai.com:service/block-token-exchange@1': [
         'https://hub.example/api/health',
         'apps/auth/src/routes/api/health/+server.ts',

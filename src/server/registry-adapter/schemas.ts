@@ -111,7 +111,7 @@ export const ENTITY_SCHEMA_DOCUMENTS: ReadonlyArray<Record<string, unknown>> = [
             uniqueItems: true,
             examples: [['app-block', 'oauth', 'api-key']],
             description:
-              "The kinds of credential the service accepts: app-block (an App Block token), oauth (a Civitai OAuth access token), api-key (a Civitai API key). Each is sent under scheme.",
+              'The kinds of credential the service accepts: app-block (an App Block token), oauth (a Civitai OAuth access token), api-key (a Civitai API key). Each is sent under scheme.',
           },
           scopes: {
             type: 'array',
@@ -125,6 +125,7 @@ export const ENTITY_SCHEMA_DOCUMENTS: ReadonlyArray<Record<string, unknown>> = [
       api: {
         type: 'object',
         description: "The version of the service's API.",
+        required: ['version'],
         properties: {
           version: {
             type: 'string',

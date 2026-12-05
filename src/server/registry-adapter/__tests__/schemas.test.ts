@@ -202,7 +202,7 @@ describe('the schemas of our own entities', () => {
     }
   );
 
-  it('the app search entity fills every field a service body can carry, and the schema can refuse it', () => {
+  it('the service bodies together fill every field a service body can carry, and the schema can refuse each', () => {
     const sets = buildEntities([], {
       baseUrl: 'https://site.example',
       appSearchUrl: 'https://search.invalid/search',
@@ -250,8 +250,9 @@ describe('the schemas of our own entities', () => {
     const validate = compiled(sets)(SERVICE_SCHEMA);
     const storage = services.find((e) => e.urn === 'urn:apps.civitai.com:service/app-storage@1');
     const body = storage!.body as Record<string, unknown>;
-    expect(Object.keys(body)).toEqual(expect.arrayContaining(['auth', 'api', 'health']));
+    expect(Object.keys(body)).toEqual(expect.arrayContaining(['auth', 'api']));
     expect(validate(body)).toBe(true);
+    expect(validate({ ...body, health: { url: 'https://site.example/h' } })).toBe(true);
     // A platform service's body with an owning app validates: the field is ready for app services.
     expect(validate({ ...body, app: 'urn:apps.civitai.com:app/orbit-notes' })).toBe(true);
     const auth = body.auth as Record<string, unknown>;
@@ -262,6 +263,7 @@ describe('the schemas of our own entities', () => {
       { auth: { ...auth, tokens: ['oauth', 'oauth'] } },
       { auth: { ...auth, scopes: [7] } },
       { api: { version: 1 } },
+      { api: {} },
       { health: {} },
       { health: { url: 7 } },
       { app: 7 },
