@@ -20,6 +20,7 @@ import {
   setFeedGoTransportRemixVisibilityEnabled,
   setFeedGoTransportUserCreatorEnabled,
   setFeedGoTransportActiveSalesEnabled,
+  setFeedGoTransportVotableTagsEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -54,10 +55,12 @@ const USER_CREATOR = 'user.getCreator';
 const USER_CREATOR_INPUT = { id: 101 };
 const ACTIVE_SALES = 'model.getActiveSales';
 const ACTIVE_SALES_INPUT = { ids: [7, 8, 9] };
+const VOTABLE_TAGS = 'tag.getVotableTags';
+const VOTABLE_TAGS_INPUT = { id: 42, type: 'image' };
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
- * flag is off (the card summaries, the gallery visibility, the comment section and the sale badges batch
- * in the cohort; the resource picker's callers pass skipBatch).
+ * flag is off (the card summaries, the gallery visibility, the comment section, the sale badges and the
+ * image tags batch in the cohort; the resource picker's callers pass skipBatch).
  */
 const CALLER_BATCHED = new Set([
   REMIX_CARDS,
@@ -65,6 +68,7 @@ const CALLER_BATCHED = new Set([
   COMMENT_SECTION,
   REMIX_VISIBILITY,
   ACTIVE_SALES,
+  VOTABLE_TAGS,
 ]);
 
 const allTransport = (enabled: boolean) => {
@@ -78,6 +82,7 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportRemixVisibilityEnabled(enabled);
   setFeedGoTransportUserCreatorEnabled(enabled);
   setFeedGoTransportActiveSalesEnabled(enabled);
+  setFeedGoTransportVotableTagsEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -93,6 +98,7 @@ beforeEach(() => {
   setFeedGoTransportRemixVisibilityEnabled(false);
   setFeedGoTransportUserCreatorEnabled(false);
   setFeedGoTransportActiveSalesEnabled(false);
+  setFeedGoTransportVotableTagsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -118,6 +124,7 @@ afterEach(() => {
   setFeedGoTransportRemixVisibilityEnabled(false);
   setFeedGoTransportUserCreatorEnabled(false);
   setFeedGoTransportActiveSalesEnabled(false);
+  setFeedGoTransportVotableTagsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -145,7 +152,7 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these ten', () => {
+it('the Go-transport procedures are exactly these eleven', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'commentv3.getSection',
     'homeBlock.getHomeBlock',
@@ -156,6 +163,7 @@ it('the Go-transport procedures are exactly these ten', () => {
     'model.getResourceSelect',
     'placement.getRemixGalleryCardSummaries',
     'placement.getRemixGalleryVisibility',
+    'tag.getVotableTags',
     'user.getCreator',
   ]);
 });
@@ -277,6 +285,16 @@ describe('the /api/trpc-go rewrite', () => {
     expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreatorShopFees')).toBeUndefined();
     expect(rewriteFor(rewrites, '/api/trpc-go/user.getById')).toBeUndefined();
     expect(rewriteFor(rewrites, `/api/trpc-go/user.getCreator,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the image tags back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/tag.getVotableTags')?.destination).toBe(
+      '/api/trpc/tag.getVotableTags'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/tag.getVotableTagsX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/tag.getTrending')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/tag.getVotableTags,${ORDINARY}`)).toBeUndefined();
   });
 
   it('sends the sale badges back to /api/trpc (literal paths), and aliases nothing near it', async () => {
@@ -1149,6 +1167,82 @@ describe('feedGoTransportActiveSales', () => {
     expect(sent[0].url).toContain('/api/trpc/model.getById?');
     expect(sent[1].url).toContain('/api/trpc-go/model.getActiveSales?'); // positive control
     expect(sent[2].url).toContain('/api/trpc/model.getActiveSales?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportVotableTags`: the same transport for `tag.getVotableTags` (an image's tags), behind
+ * its OWN flag. Its callers batch it in the cohort while the flag is off; on the Go path it is a single
+ * unbatched GET. Literal paths.
+ */
+describe('feedGoTransportVotableTags', () => {
+  it('OFF (the default): the tags go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/tag.getVotableTags as a GET', async () => {
+    signIn();
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/tag.getVotableTags?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/tag.getVotableTags?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the tags', async () => {
+    signIn();
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+    setFeedGoTransportVotableTagsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/tag.getVotableTags?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/tag.getVotableTags?');
     expect(sent[2].url).not.toContain('/api/trpc-go');
   });
 });
