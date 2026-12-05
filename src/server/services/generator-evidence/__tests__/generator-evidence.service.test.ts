@@ -833,6 +833,7 @@ describe('preserveGeneratorEvidence', () => {
 
         expect(filedIds()).toEqual([OUTPUT, SOURCE]);
         expect(filedJob().storedInputs).toBe('not-confirmed-no-run-counts');
+        expect(filedJob().declaredInputs).toEqual([SOURCE]);
         expect(
           result.counts['workflows whose manifest does not confirm their stored inputs were read']
         ).toBe(1);
