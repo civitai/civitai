@@ -36,7 +36,7 @@ submit failure (including a 408) leaves the attempt `unknown` with its external 
 attempt keeps counting its full reservation (over-counting, never under-counting) for the rest of
 its cap period, unless it is resolved by hand sooner: the App Blocks owner looks up the user's
 workflows for its external id and moves it to `submitted` (the reconciler then settles it) or
-`refunded`. It alarms once it is an hour old and every five hours after, until it is older than the
+`refunded`. It alarms once it is an hour old and every six hours after, until it is older than the
 longest cap period and counts against nothing. A same-key retry gets no credit for it
 and is refused `cap` while it holds the headroom. Two attempts that get back the same workflow id
 (a retry the orchestrator deduped) both count it, and an alarm asks for the duplicate to be

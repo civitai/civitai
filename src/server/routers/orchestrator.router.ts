@@ -1,6 +1,7 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { withholdTrainingOutputs } from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import { acceptGenerationLicense } from '~/server/services/generation-license.service';
 import { generatorAcceptsBoostRequired } from '~/server/services/generation/coverage-source';
@@ -755,7 +756,7 @@ export const orchestratorRouter = router({
       const image = await getImage({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
       });
       if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
 

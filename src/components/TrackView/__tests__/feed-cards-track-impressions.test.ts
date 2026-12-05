@@ -88,6 +88,8 @@ const EXEMPT: Record<string, string> = {
   // which tracks.
   'components/Image/Infinite/ImagesInfinite.tsx:<inline>': 'SongRow tracks itself',
   'pages/collections/[collectionId]/review.tsx:CollectionItemGridItem': 'moderation review queue',
+  'components/Collections/components/CollectionSelectMode.tsx:SelectableCollectionItem':
+    "owner's select mode for bulk remove, not a feed",
   'pages/moderator/research/rater-sanity.tsx:ImageGridItem': 'moderator tool',
 };
 

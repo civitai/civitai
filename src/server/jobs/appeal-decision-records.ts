@@ -15,6 +15,8 @@ import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { csamInBlockedFor } from '~/server/common/image-visibility';
 import { immediateRemovalSql } from '~/server/utils/image-removal-mode';
 import { createJob } from './job';
+import { dbKV } from '~/server/db/db-helpers';
+import { sweepV3Shadow, v3ClickHouseSubjectDelete, type V3SweepDeps } from './v3-shadow-sweep';
 
 /** Upkeep for "AppealDecisionRecord" (see the `appeal_decision_record` trigger migration). */
 
@@ -157,14 +159,28 @@ export async function sweepExcludedRecords(store?: AppealTrainingStore | null) {
  * and drops the stored text of models deleted since they were judged. Inert until the label store
  * migration is applied.
  */
-export async function sweepLabelStore() {
+export async function sweepLabelStore(pageSize = BATCH) {
   const [{ present }] = await dbWrite.$queryRaw<{ present: boolean }[]>`
     SELECT to_regclass('label_store.subject') IS NOT NULL AS present
   `;
   if (!present) return 0;
-  // excludedImageRow's rule (also label_store.image_excluded), with the report sets read once: per
-  // subject, it scans CsamReport more than once.
-  const [{ excluded }] = await dbWrite.$queryRaw<{ excluded: number }[]>`
+  let excluded = 0;
+  let after: string | null = '0';
+  while (after !== null) {
+    const page = await excludeImageSubjectsPage(after, pageSize);
+    excluded += page.excluded;
+    after = page.last;
+  }
+  return excluded + (await sweepRemovedModelText());
+}
+
+/**
+ * One page of image subjects, by id after `after`: excludedImageRow's rule (also label_store.image_excluded), with
+ * the report sets read once per page, since per subject it scans CsamReport more than once. `last` is null once
+ * there are no more subjects.
+ */
+async function excludeImageSubjectsPage(after: string, pageSize: number) {
+  const [page] = await dbWrite.$queryRaw<{ excluded: number; last: string | null }[]>`
     WITH reported_images AS (
       SELECT DISTINCT ri.id FROM (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) ri
     ),
@@ -172,11 +188,13 @@ export async function sweepLabelStore() {
       SELECT DISTINCT c."userId" FROM "CsamReport" c WHERE c."userId" IS NOT NULL
     ),
     subjects AS (
-      SELECT s."subjectId", s."ownerHash", s.snapshot->>'url' AS url,
+      SELECT s."id", s."subjectId", s."ownerHash", s.snapshot->>'url' AS url,
         CASE WHEN s."subjectId" ~ '^[0-9]{1,10}$' AND s."subjectId"::bigint <= 2147483647
           THEN s."subjectId"::int END AS "imageId"
       FROM label_store.subject s
-      WHERE s."subjectType" = 'image' AND s."excludedAt" IS NULL
+      WHERE s."subjectType" = 'image' AND s."excludedAt" IS NULL AND s."id" > ${after}::bigint
+      ORDER BY s."id"
+      LIMIT ${pageSize}
     ),
     hit AS (
       SELECT DISTINCT s."subjectId"
@@ -200,9 +218,11 @@ export async function sweepLabelStore() {
               OR so.id::text IN (SELECT id FROM reported_images))
         )
     )
-    SELECT coalesce(sum(label_store.exclude('image', "subjectId", 'safety')), 0)::int AS excluded FROM hit
+    SELECT
+      (SELECT coalesce(sum(label_store.exclude('image', "subjectId", 'safety')), 0) FROM hit)::int AS excluded,
+      (SELECT max("id") FROM subjects)::text AS last
   `;
-  return excluded + (await sweepRemovedModelText());
+  return page;
 }
 
 // A model's judged text is its owner's, and may name a real person: once the model is deleted, the
@@ -703,7 +723,7 @@ export async function recordRestoredLevels() {
   return { restored, corrected };
 }
 
-export async function runAppealDecisionRecords(lookup?: RemovalLabelLookup) {
+export async function runAppealDecisionRecords(lookup?: RemovalLabelLookup, v3Deps?: V3SweepDeps) {
   // The store first: deleting a record also excludes its image from the store, under a vaguer reason.
   const storeExcluded = await sweepLabelStore().catch((e: Error) => {
     logToAxiom({
@@ -714,10 +734,54 @@ export async function runAppealDecisionRecords(lookup?: RemovalLabelLookup) {
     });
     return 0;
   });
+  // Its own leg, so its failure fails the job (a stale erasure window must be loud), after the rest has run.
+  const v3 = await (v3Deps ? Promise.resolve(v3Deps) : v3SweepDeps()).then(sweepV3Shadow).then(
+    (counts) => ({ counts, error: null }),
+    (error: Error) => ({ counts: null, error })
+  );
   const { swept, labels, expired, objects } = await sweepExcludedRecords();
   const labelled = await fillRemovalLabels(lookup);
   const { restored, corrected } = await recordRestoredLevels();
-  return { swept, labels, expired, objects, storeExcluded, labelled, restored, corrected };
+  if (v3.error) throw v3.error;
+  return {
+    swept,
+    labels,
+    expired,
+    objects,
+    storeExcluded,
+    v3: v3.counts,
+    labelled,
+    restored,
+    corrected,
+  };
+}
+
+const V3_SWEEP_JOB_KEY = 'v3-shadow-sweep';
+const V3_SWEEP_FIRST_RUN_KEY = 'v3-shadow-sweep-first-run';
+
+// kyselyDb is loaded on first use: this module is imported by jobs whose tests mock env without the logging keys
+// kyselyDb reads at import.
+async function v3SweepDeps(): Promise<V3SweepDeps> {
+  return {
+    db: (await import('~/server/db/kyselyDb')).kyselyWrite,
+    deleteClickHouse: async (subjects) => {
+      // A skipped ClickHouse delete followed by the label_store delete would strand the rows: fail instead.
+      if (!clickhouse) throw new Error('V3 shadow sweep: ClickHouse is not configured');
+      await clickhouse.command(v3ClickHouseSubjectDelete(subjects));
+    },
+    lastSuccess: async () => {
+      const stored = await dbKV.get<number>(V3_SWEEP_JOB_KEY);
+      return stored ? new Date(stored) : null;
+    },
+    recordSuccess: (at) => dbKV.set(V3_SWEEP_JOB_KEY, at.getTime()),
+    firstRun: async (now) => {
+      const stored = await dbKV.get<number>(V3_SWEEP_FIRST_RUN_KEY);
+      if (stored) return new Date(stored);
+      await dbKV.set(V3_SWEEP_FIRST_RUN_KEY, now.getTime());
+      return now;
+    },
+    now: () => new Date(),
+  };
 }
 
 export const appealDecisionRecordsJob = createJob('appeal-decision-records', '40 4 * * *', () =>

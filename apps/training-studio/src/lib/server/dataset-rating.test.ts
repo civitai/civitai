@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionUser } from '@civitai/auth';
 
 const store = vi.hoisted(() => new Map<string, unknown>());
+/** The EX each plain `set` last gave a key. */
+const expiries = vi.hoisted(() => new Map<string, number | undefined>());
 const redisDown = vi.hoisted(() => ({ value: false }));
 const flag = vi.hoisted(() => ({ variant: null as string | null }));
 const invokeScan = vi.hoisted(() => vi.fn());
@@ -33,9 +35,10 @@ vi.mock('./redis', () => {
       mGet: async (keys: string[]) => keys.map((k) => store.get(k) ?? null),
       set: async (k: string, v: unknown) => void store.set(k, v),
     },
-    set: async (k: string, v: unknown, opts?: { NX?: boolean }) => {
+    set: async (k: string, v: unknown, opts?: { NX?: boolean; EX?: number }) => {
       if (opts?.NX && store.has(k)) return null;
       store.set(k, v);
+      expiries.set(k, opts?.EX);
       return 'OK';
     },
     del: async (k: string) => Number(store.delete(k)),
@@ -115,6 +118,7 @@ const refused = (status: number, retryAfter?: string) =>
 
 beforeEach(() => {
   store.clear();
+  expiries.clear();
   redisDown.value = false;
   flag.variant = null;
   invokeScan.mockReset();
@@ -342,7 +346,7 @@ describe('the rating job', () => {
     expect(summary).toMatchObject({ images: 5, skipped: 3, calls: 2, rated: 2, fallbacks: 0 });
   });
 
-  it('a blob sent once is not sent again by a later job, whatever came back', async () => {
+  it('a blob sent once is not sent again by a later job while its marker stands, whatever came back', async () => {
     const rate = vi.fn(async () => ({ rating: null }));
     await runRatingJob(client, ['a.png', 'b.png'], rate);
     const again = await runRatingJob(client, ['a.png', 'b.png'], rate);
@@ -356,6 +360,26 @@ describe('the rating job', () => {
     const again = await runRatingJob(client, ['a.png'], rate);
     expect(rate).toHaveBeenCalledTimes(2);
     expect(again).toMatchObject({ calls: 1, alreadySent: 0 });
+  });
+
+  it('🔴 a send with no verdict is retried after 10 minutes, doubling per try, never past 7 days', async () => {
+    const rate = vi.fn(async () => ({ rating: null }));
+    const marker = 'sent:radio-alpha:m1:a.png';
+    const ttls: (number | undefined)[] = [];
+    for (let i = 0; i < 12; i++) {
+      await runRatingJob(client, ['a.png'], rate);
+      ttls.push(expiries.get(marker));
+      store.delete(marker); // the marker expires
+    }
+    expect(rate).toHaveBeenCalledTimes(12);
+    expect(ttls.slice(0, 4)).toEqual([600, 1200, 2400, 4800]);
+    expect(ttls.at(-1)).toBe(7 * 24 * 60 * 60);
+  });
+
+  it('a send that reached nothing leaves no retry count behind', async () => {
+    const rate = vi.fn(async () => ({ rating: null, notSent: true as const }));
+    await runRatingJob(client, ['a.png'], rate);
+    expect(store.has('sent:radio-alpha:m1:a.png:tries')).toBe(false);
   });
 
   it('stops at the deadline, leaving unreached images unrated', async () => {
@@ -522,6 +546,7 @@ describe('the daily allowance', () => {
 
 // Axiom drops a top-level key that isn't a field on this dataset, so these counters must ride in payload.
 const PAYLOAD_ONLY = [
+  'notSent',
   'rated',
   'fallbacks',
   'rateLimited',
@@ -545,6 +570,7 @@ describe('what reaches Axiom', () => {
     expect(log.payload).toEqual({
       alreadySent: 0,
       rerun: false,
+      notSent: 0,
       rated: 1,
       fallbacks: 0,
       rateLimited: 0,
@@ -581,11 +607,46 @@ describe('what reaches Axiom', () => {
 });
 
 it('gives back the allowance for images a job did not reach', async () => {
-  // Every call is rate-limited past the deadline, so each worker makes one call and the rest go unreached.
-  scan.mockImplementation(async () => refused(429, '60'));
+  // Each call fails after the deadline, so each worker makes one call and the rest go unreached.
+  scan.mockImplementation(() => new Promise((r) => setTimeout(() => r(refused(502)), 50)));
   warmDatasetRating('t', 12, 1, ['a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png'], 'c', 30);
   const day = new Date().toISOString().slice(0, 10);
   await vi.waitFor(() => expect(store.get(`daily:calls:12:${day}`)).toBe(2));
+});
+
+it('gives back the allowance for a call the main app refused, since nothing was rated', async () => {
+  scan.mockImplementation(async () => refused(429, '60'));
+  warmDatasetRating('t', 14, 1, ['a.png', 'b.png', 'c.png'], 'c', 30);
+  const day = new Date().toISOString().slice(0, 10);
+  await vi.waitFor(() => expect(scan).toHaveBeenCalled());
+  await vi.waitFor(() => expect(store.get(`daily:calls:14:${day}`)).toBe(0));
+});
+
+it('🔴 after the all-users limit refuses, the pod sends nothing for any user until the pause ends', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    // Before every other test's clock, so the pause it leaves behind has ended for them.
+    vi.setSystemTime(new Date('2000-01-01T00:00:00Z'));
+    scan.mockImplementation(async () =>
+      Response.json({ global: true }, { status: 429, headers: { 'retry-after': '18000' } })
+    );
+    warmDatasetRating('t', 30, 1, ['a.png'], 'c', 30);
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(axiomLog.mock.calls.some(([d]) => (d as { userId?: number }).userId === 30)).toBe(true)
+    );
+    // Another user's look within the pause sends nothing.
+    warmDatasetRating('t', 31, 1, ['b.png'], 'c', 30);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(scan).toHaveBeenCalledTimes(1);
+    // The pod pauses for at most 5 minutes, however long the window has left.
+    vi.setSystemTime(new Date('2000-01-01T00:05:01Z'));
+    scan.mockResolvedValue(false);
+    warmDatasetRating('t', 31, 1, ['b.png'], 'c', 30);
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(2));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('gives the allowance back to the day it was claimed on, across UTC midnight', async () => {
@@ -599,7 +660,8 @@ it('gives the allowance back to the day it was claimed on, across UTC midnight',
       return refused(429, '60');
     });
     warmDatasetRating('t', 13, 1, ['a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png'], 'c', 30);
-    await vi.waitFor(() => expect(store.get('daily:calls:13:2026-11-12')).toBe(2));
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.get('daily:calls:13:2026-11-12')).toBe(0));
     expect(store.has('daily:calls:13:2026-11-13')).toBe(false);
   } finally {
     vi.useRealTimers();

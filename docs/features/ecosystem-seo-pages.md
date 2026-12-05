@@ -37,6 +37,7 @@ GET /ecosystems/[key]                       (SSR via createServerSideProps)
 No NSFW content renders on these pages — they're indexable and ad-safe.
 
 - **Every generic query** filters `Model.nsfw = false` **and** `ModelMetric.nsfwLevel <= 1` (PG only). Model-level flag alone isn't enough; the metric-level `nsfwLevel` catches models that carry SFW flags but accumulated R+ imagery.
+- **Exception: the "generated" stat** (`getEcosystemStats`) sums `ModelVersionMetric.generationCount` over every **checkpoint version** in the ecosystem whose model is published, NSFW-flagged and unpublished versions included, since those generations still happened. Each generation runs on exactly one checkpoint, so it is counted once. It is a usage total and shows no content. Engine ecosystems accrue no metric and fall back to the count of on-site media made with them.
 - **Featured images** are curated by ID, and **re-checked against `Image.nsfwLevel` at fetch time** — a later re-rating can't leak a now-explicit image onto a live page. An image that fails the check is dropped, not rendered.
 - Featured model IDs are likewise re-validated (`nsfw = false`) on fetch.
 

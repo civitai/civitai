@@ -7103,7 +7103,7 @@ export const getEntityCoverImage = async ({
     eventDecorations.find((x) => x.entity === entityType)?.decorations[entityId] ?? null;
 
   return attachTagsToImages(images, tagsVar).map((i) => ({
-    ...i,
+    ...imageForViewer(i, viewer?.isModerator === true),
     cosmetic: cosmetics[i.id],
     eventDecoration: eventDecorationOf(i.entityType, i.entityId),
   }));
