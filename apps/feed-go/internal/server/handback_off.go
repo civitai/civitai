@@ -54,6 +54,7 @@ var trpcProcedures = map[string]string{
 	EndpointRemixVisibility: ProcedureRemixVisibility,
 	EndpointUserCreator:     ProcedureUserCreator,
 	EndpointActiveSales:     ProcedureActiveSales,
+	EndpointDonationGoal:    ProcedureDonationGoal,
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with
@@ -224,6 +225,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointRemixVisibility: "FEED_GO_FALLBACK_URL",
 	EndpointUserCreator:     "FEED_GO_FALLBACK_URL",
 	EndpointActiveSales:     "FEED_GO_FALLBACK_URL",
+	EndpointDonationGoal:    "FEED_GO_FALLBACK_URL",
 }
 
 // CheckHandBackOff refuses a FEED_GO_HANDBACK_OFF naming anything but a public route's endpoint label

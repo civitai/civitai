@@ -40,6 +40,7 @@ var wantNowReads = map[string]int{
 	"server/commentv3.go":              1, // commentv3.getSection: the showcase window (commentv3.ShowcaseMayBeLive)
 	"server/usercreator.go":            1, // user.getCreator: the showcase window (commentv3.ShowcaseMayBeLive)
 	"server/activesales.go":            1, // model.getActiveSales: the instant the sale windows are read at
+	"server/donationgoal.go":           1, // modelVersion.donationGoal: the release time and the gate's window
 	"v1models/build.go":                1, // /api/v1/models time filters
 }
 

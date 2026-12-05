@@ -16,6 +16,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
+	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
@@ -70,6 +71,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureActiveSales, func(s *Server, r *http.Request) error { _, err := s.computeActiveSales(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedureDonationGoal, func(s *Server, r *http.Request) error { _, err := s.computeDonationGoal(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -84,6 +87,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			RemixGallery: &remixgallery.Deps{Primary: &testkit.DB{}}, CommentSection: &commentv3.Deps{},
 			UserCreator:    &usercreator.Deps{Cache: testkit.NewRedis()},
 			ActiveSales:    &activesales.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			DonationGoal:   &donationgoal.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
 			AllowedOrigins: allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 		}
 	}
@@ -179,6 +183,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/commentv3.go":       1,
 		"internal/server/usercreator.go":     1,
 		"internal/server/activesales.go":     1,
+		"internal/server/donationgoal.go":    1,
 		"internal/server/associated.go":      1,
 		"internal/server/empty_hydrate.go":   1, // requestFilterKeys (the empty-hydrate note's keys)
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
+	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
@@ -451,6 +452,14 @@ type Server struct {
 	// public route. Off, every request there is the `active-sales-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeActiveSales bool
+	// DonationGoal serves the public `modelVersion.donationGoal` route with ServeDonationGoal
+	// (donationgoal.go); nil (or no Cache or Replica) = every request there is the
+	// `donation-goal-unconfigured` fallback.
+	DonationGoal *donationgoal.Deps
+	// ServeDonationGoal is FEED_GO_SERVE_DONATION_GOAL (default off): compute `modelVersion.donationGoal` on
+	// the public route. Off, every request there is the `donation-goal-off` fallback (proxied to the Node
+	// app) before anything is computed or a serve slot taken.
+	ServeDonationGoal bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
@@ -833,6 +842,8 @@ type Server struct {
 	computeUserCreatorFn func(context.Context, *http.Request) (*computed, error)
 	// computeActiveSalesFn replaces computeActiveSales (tests only).
 	computeActiveSalesFn func(context.Context, *http.Request) (*computed, error)
+	// computeDonationGoalFn replaces computeDonationGoal (tests only).
+	computeDonationGoalFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
 	computeHiddenPrefsFn func(context.Context, *http.Request) (*computed, error)
 	// computeRemixVisibilityFn replaces computeRemixVisibility (tests only).
