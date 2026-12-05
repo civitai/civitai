@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -82,10 +83,16 @@ func sub(status, metadata, productMetadata string) []any {
 	return row
 }
 
+// callsMu guards the statements a scenario records.
+var callsMu sync.Mutex
+
 func (sc scenario) db(calls *[]string) *testkit.DB {
 	route := func(match string, rows func([]any) (*testkit.Rows, error)) testkit.Route {
 		return testkit.Route{Match: match, Rows: func(args []any) (*testkit.Rows, error) {
+			// Serve reads the config, the score and the subscriptions concurrently.
+			callsMu.Lock()
 			*calls = append(*calls, match)
+			callsMu.Unlock()
 			if sc.fail != "" && strings.Contains(match, sc.fail) {
 				return nil, errors.New("read failed")
 			}
