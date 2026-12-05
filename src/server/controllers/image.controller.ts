@@ -111,6 +111,7 @@ import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
   canViewImageMedia,
+  credentialViewer,
   keepCrawlerAnswerOutOfEdgeCache,
   viewerCanSeeImageMedia,
   withoutMedia,
@@ -1401,7 +1402,7 @@ export const getImageStatsHandler = async ({
   try {
     const { stats, visibleSignedOut } = await getImageStats({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,
@@ -1427,7 +1428,7 @@ export const getImageResourcesHandler = async ({
   try {
     const { resources, visibleSignedOut, variesBySignIn } = await getImageResources({
       ...input,
-      viewer: ctx.user,
+      viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       features: ctx.features,
@@ -1504,7 +1505,7 @@ export const getImageContestCollectionDetailsHandler = async ({
   try {
     // A scoped key is no owner here: no rejection reasons, own scores or permission bypass.
     const userId = ownerOrModeratorViewer(ctx)?.id;
-    const isModerator = ctx.user?.isModerator;
+    const isModerator = actsAsModerator(ctx);
     // An image the viewer may not open gets the same answer as an id with no contest entries.
     const image = await assertImageVisibleToViewer({
       id: input.id,

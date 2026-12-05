@@ -260,7 +260,7 @@ describe('getGenerationData - image visibility', () => {
     expect(assertImageVisibleToViewer).toHaveBeenCalledWith({
       id: 1,
       userId: undefined,
-      isModerator: undefined,
+      isModerator: false,
       music: false,
     });
   });
