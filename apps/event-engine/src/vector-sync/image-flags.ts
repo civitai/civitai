@@ -21,12 +21,18 @@ function csamInBlockedForSql(blockedFor: string): string {
     )`;
 }
 
+/** A bare table alias, checked because the SQL splices it as written. */
+export function sqlAlias(name: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(name)) throw new Error(`Bad table alias: ${name}`);
+  return name;
+}
+
 /**
  * The "Image" row aliased `image` is under CSAM review, blocked as CSAM, or listed on a CsamReport.
  * Never NULL, so NOT of it is safe on an unflagged image.
  */
 export function csamFlaggedImageSql(image: string): string {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  sqlAlias(image);
   return `COALESCE(((${image}."needsReview" = 'csam' OR ${csamInBlockedForSql(
     `${image}."blockedFor"`
   )}) OR (${image}.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})), false)`;
