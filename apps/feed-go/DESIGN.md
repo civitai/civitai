@@ -7160,10 +7160,17 @@ No moderator branch.
 Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
 viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
 signed-in session that is not an API key's user or banned, moderators included, when the hash holds
-all eight fields and the moderated list is there, in the legacy shape. It writes nothing and reads no
-flag: the compact shape (`hidden-prefs-compact` on) is never asked for, because the app evaluates that
-feature for the request (the same `features` object the procedure's context reads) and, when it is on,
-runs Node's resolver without calling here (`skipped_shape` on the app's prefetch counter).
+all eight fields and the moderated list is there. It writes nothing and reads no flag: the wire shape
+is named by the app (`x-feed-go-ssr-hidden-prefs-shape: compact | legacy`, written by the app from the
+request's own `hiddenPrefsCompact` feature, the `features` object the procedure's context reads, never
+forwarded from the page request).
+
+- `legacy`: the answer of §27.1.
+- `compact`: toCompactHiddenPreferences (`src/shared/hidden-preferences/compact.ts`) of it:
+  `__v: 2`, `hiddenTags`, `hiddenUsers`, `hiddenModels` and `hiddenModel3Ds` as their cached ids,
+  `hiddenImages` (the explicit ids, then the `id` of each implicit entry whose `tagId` is null or
+  absent, since the split is `img.tagId != null`), `hiddenImagesImplicit` (the implicit entries with a
+  non-null `tagId`, `0` included), `blockedUsers`, `blockedByUsers`.
 
 The answer is the viewer's own lists, so the viewer is decided twice and must agree: the app sends its
 page's viewer beside the forwarded headers (`x-feed-go-ssr-viewer`, written by the app, never forwarded
@@ -7176,11 +7183,12 @@ therefore never receives the signed-out (`-1`) lists.
 | `hidden-prefs-ssr-off`, `hidden-prefs-unconfigured` | the switch is off (nothing read); no cache wired |
 | `method`, `hidden-prefs-input` | not the synthetic GET; an input or a batch (the procedure takes none) |
 | `hidden-prefs-banned`, `hidden-prefs-api-key` | viewers not answered here |
+| `hidden-prefs-wire-shape` | the shape header absent, or neither `compact` nor `legacy` |
 | `hidden-prefs-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
 | `hidden-prefs-hash-failed` | the HGETALL failed (Node reads the database) |
 | `hidden-prefs-field-miss` | a field absent, empty, null or not unpacking (Node reads the database and writes it back) |
 | `hidden-prefs-moderated-miss` | the moderated list absent, unreadable or not unpacking (Node rebuilds it) |
-| `hidden-prefs-shape` | a field or the list that is not an array, or a user or tag entry that is not an object |
+| `hidden-prefs-shape` | a field or the list that is not an array, a user or tag entry that is not an object, or (compact) an implicit entry that is not an object |
 | `hidden-prefs-value` | a value superjson writes otherwise than the writer here (`jspack.Wire`) |
 
 ### 27.3 Flags and settings
@@ -7197,12 +7205,13 @@ app's flag off, or this switch.
 
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
-case's bytes, for seven cases: signed out, a full signed-in viewer, a moderator, nothing hidden, an
-entry already holding `hidden`, the compact flag on and a field missing (the last handed back here;
-the miss case records Node's database read and write-back; the compact case is the app's to answer, and
-`feed-go-ssr-prefetch-query.test.ts` pins that the app does not ask then). `TestHiddenPrefsSSRGolden`
-requires the envelope inside Node's superjson body, byte for byte, from the same bytes, with and
-without the crawler header; `TestHiddenPrefsSSRGoldenHandBacks` and
+case's bytes, for seven specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
+so toCompactHiddenPreferences runs): signed out, a full signed-in viewer, a moderator, nothing hidden,
+an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and a field
+missing (handed back here in both shapes; it records Node's database read and write-back).
+`TestHiddenPrefsSSRGolden` requires the envelope inside Node's superjson body, byte for byte, for all
+twelve served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
+pins that the app names the shape from its own features; `TestHiddenPrefsSSRGoldenHandBacks` and
 `TestHiddenPrefsSSRHandBacks` the named hand-backs.
 
 Known divergences: none in the body. Node's cache-health counters and spans count only the calls it
