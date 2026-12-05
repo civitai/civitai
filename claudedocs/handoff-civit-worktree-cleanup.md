@@ -10,27 +10,25 @@ Read the SAFE TO REMOVE and KEEP sections before removing anything. The command 
 
 ## Goal
 
-Reduce accumulated Civitai worktrees safely and improve the repo-owned cleanup tool so its report is fast and locked trees stay protected. Cleanup remains manual at work-completion time; no scheduled auto-deletion.
+Reduce accumulated Civitai worktrees safely and improve the repo-owned cleanup tool. Cleanup remains manual at work-completion time; no scheduled auto-deletion.
 
-- **closing-condition:** `judgement` — Zach reviews the final `wt stale` evidence and confirms every removed tree was clean, covered by a merged same-repo PR, inactive, and unlocked; remaining trees have a specific keep reason.
+- **closing-condition:** `check` — The worktree self-tests pass; after cleanup resumes against a stable report, a final `wt stale` has no in-scope SAFE TO REMOVE candidates, with every removal done through `wt rm`.
 
 ## State now
 
-- Branch: `docs/civit-worktree-cleanup`, created with the repo's `wt new` from `origin/main`; no PR yet.
-- The primary checkout is clean on `main`, but was 113 commits behind `origin/main`; continue in this feature worktree, not the primary checkout.
-- The current worktree audit did not complete: the prior `wt stale` attempt timed out at 2 minutes and a longer attempt had not produced a report by the checkpoint.
-- No worktrees were removed from the Civitai repo in this round.
-- No Muster task was resolved for this session; no task field is recorded.
+- Branch: `docs/civit-worktree-cleanup`; implementation commit `e9ad1efb2d`, merged with the updated `origin/main` at `f5ccdf3f5b`; no PR yet.
+- Implemented: batched GitHub PR-status lookups, lock reasons in KEEP, and unconditional `wt rm` refusal for locked trees (even with `--force`).
+- The two worktree self-tests and CLI-verbs self-test pass on the merged tree. The port check reports no affected Go ports.
+- The latest read-only `wt stale` run exited 0, but a path-set comparison immediately afterward found one candidate had disappeared during the scan. No worktrees have been removed by this session; cleanup is paused per the stop-on-change decision.
 
 ## Next steps
 
-1. Batch the GitHub PR-status lookup and make locked worktrees a KEEP reason in the Civitai dev-server worktree lifecycle tool; add reachable regression tests. Repo: Civitai; files: `.claude/skills/dev-server/scripts/worktree.mjs`, `.claude/skills/dev-server/scripts/worktree.selftest.mjs`; forcing: user.
-2. Re-run the candidate report, review each row, and remove only approved safe candidates through `wt rm`; leave all others with their keep reason. Repo: Civitai; files: none expected; forcing: user.
+1. Open a draft PR for the cleanup-tool and docs changes, then review its CI. Repo: Civitai; files: `.claude/skills/dev-server/scripts/worktree.mjs`, `.claude/skills/dev-server/scripts/worktree.selftest.mjs`, `.claude/skills/dev-server/scripts/worktree-remove.integration.selftest.mjs`, `.claude/skills/dev-server/cli.mjs`, `docs/dev/worktrees.md`; forcing: user.
+2. Resume cleanup only after a fresh `wt stale` path set matches `git worktree list --porcelain`; remove approved in-scope candidates in batches of 25 via `wt rm`, stopping on any refusal or changed state. Repo: Civitai; files: none expected; forcing: user.
 
 ## Defects (batched)
 
-- `wt stale` performs one `gh pr list --head <branch>` call per worktree; large worktree sets make the read-only report slow.
-- Git's `locked` marker is parsed by the listing code but is not carried into the inspection rows or used as a keep/refusal reason.
+- The two listed tool defects are fixed in the current branch; no unresolved tool defect remains from this batch.
 
 ## Gotchas / decisions / dead-ends
 
@@ -43,7 +41,10 @@ Reduce accumulated Civitai worktrees safely and improve the repo-owned cleanup t
 
 ```bash
 node .claude/skills/dev-server/scripts/worktree.selftest.mjs
+node .claude/skills/dev-server/scripts/worktree-remove.integration.selftest.mjs
+node .claude/skills/dev-server/scripts/cli-verbs.selftest.mjs
 node .claude/skills/dev-server/cli.mjs wt stale
+git worktree list --porcelain
 ```
 
-The self-test must cover batch lookup and locked-tree retention; the real report must show locked trees only under KEEP. Any deletion uses `wt rm` after reviewing that tree's current state.
+For every removal, review the current row and use `wt rm` without `--force` or `--stop-server`.
