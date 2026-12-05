@@ -39,6 +39,7 @@ type FeedSearchFlags = Partial<
     | 'semanticBountySearch'
     | 'videoFeedSearch'
     | 'semanticVideoSearch'
+    | 'music'
   >
 >;
 
@@ -64,6 +65,7 @@ const FEED_SEARCH = {
     profilePathname: '/user/[username]/articles',
   },
   bounties: { flag: 'semanticBountySearch', pathname: '/bounties', profilePathname: undefined },
+  songs: { flag: 'music', pathname: '/music', profilePathname: undefined },
 } as const satisfies Partial<
   Record<
     SearchIndexKey,
@@ -133,9 +135,13 @@ export function searchSectionFromPath(path: string) {
   return section === 'user' && username && isFeedTab ? tab : section;
 }
 
-/** The section the header bar's target follows: on /videos, the Images target, whose search there runs on the video index. */
+/**
+ * The section the header bar's target follows: on /videos, the Images target, whose search there
+ * runs on the video index; on /music, the Songs target while the bar offers it.
+ */
 export function searchSectionFor(path: string, features: FeedSearchFlags) {
   const section = searchSectionFromPath(path);
+  if (section === 'music' && features.music) return 'songs';
   return section === 'videos' && videoFeedSearchOn(features) ? 'images' : section;
 }
 

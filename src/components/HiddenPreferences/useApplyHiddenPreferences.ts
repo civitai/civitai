@@ -358,6 +358,7 @@ export function filterPreferences<
           browsingLevel,
         },
       };
+    case 'songs':
     case 'images':
       const images = value.filter((image) => {
         const userId = image.userId ?? image.user?.id;
@@ -1067,6 +1068,7 @@ type BaseCrucible = {
 
 export type BaseDataTypeMap = {
   images: BaseImage[];
+  songs: BaseImage[];
   models: BaseModel[];
   articles: BaseArticle[];
   users: BaseUser[];
