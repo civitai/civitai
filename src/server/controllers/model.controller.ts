@@ -592,7 +592,7 @@ export const getModelHandler = async ({
         // for everyone else.
         flags: ctx.user?.isModerator ? version.flags : undefined,
         wildcardSetId,
-        // A file's custom download name is the owner's text, like the stored model name.
+        // The owner's download name would show the stored name to a viewer served another one.
         files: (withSfwFace
           ? files.map((file) => ({ ...file, overrideName: null }))
           : files) as Array<Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }>,

@@ -520,7 +520,7 @@ const loadModelVersion = async ({
       recommendedResources: generationResources,
       linkedComponents: servedLinkedComponents,
     };
-    // A file's custom download name is the owner's text, like the stored model name.
+    // The owner's download name would show the stored name to a viewer served another one.
     if (servedFace === 'face')
       return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
     if (servedFace !== 'neutral') return served;

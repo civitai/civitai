@@ -85,8 +85,18 @@ describe('getServedModelNames', () => {
     expect([...served.models]).toEqual([[MODEL, 'off']]);
     expect(flag.mock.calls).toEqual([[FLAG]]);
     // Only a model that can be served a face other than its own is read.
-    expect(dbMock.dbRead.model.findMany.mock.calls[0][0]).toMatchObject({
+    expect(dbMock.dbRead.model.findMany.mock.calls[0][0]).toEqual({
       where: { id: { in: [MODEL, MODEL_2] }, OR: [{ sfwName: { not: null } }, { nsfw: true }] },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        nsfw: true,
+        nsfwLevel: true,
+        sfwName: true,
+        sfwCoverImageId: true,
+        meta: true,
+      },
     });
     expectNoKyselyRead();
   });

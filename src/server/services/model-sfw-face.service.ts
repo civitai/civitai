@@ -76,7 +76,6 @@ export async function getServedModelNames(
   showSfwFace: boolean
 ): Promise<ServedModelNames> {
   const ids = [...new Set(modelIds)];
-  // On .red a viewer browsing mature content gets every model's stored names.
   if (!ids.length || (site === 'red' && !showSfwFace)) return noServedNames;
   const models = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
     ? await readModelFacesViaKysely((await loadKyselyDb()).kyselyRead, ids)
