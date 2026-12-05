@@ -75,7 +75,14 @@ Listing is opt-in, as on the team rosters: `treeFarm.setRosterOptIn` writes
 `settings.eventRosterOptIn[treefarm2026]`, and `treeFarm.getMyRosterOptIn` reads it back. An
 opt-in shows on the next job run. An opt-out takes the player off the roster boards, and each
 roster read drops anyone no longer opted in, so they leave the board within the edge cache's
-lifetime (about a minute). The top-10 leaderboards are not opt-in.
+lifetime (about a minute).
+
+The top-10 leaderboards (`treeFarm.getLeaderboard`) use the same opt-in and are hidden as well:
+they list only opted-in players, and a viewer who is signed out or has not opted in gets no rows.
+`treeFarm.getMyRanks` returns no rank for a player who has not opted in. An opt-out takes the
+player off both boards at once. Because the answer depends on the viewer, `getLeaderboard` is not
+edge-cached. Trees shipped, the community goal and the milestone rungs still count everyone.
+Opt-in defaults to off, so the boards start empty.
 
 ## Community goal milestones
 
