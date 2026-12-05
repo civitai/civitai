@@ -41,8 +41,10 @@ CREATE TABLE "User" (
   "profilePictureId" integer UNIQUE,
   -- source: placement.getRemixGalleryCardSummaries' storylines (internal/remixgallery/sql.go).
   "bannedAt"         timestamp(3),
-  -- source: placement.getRemixGalleryVisibility's owner score (internal/remixgallery/visibility_sql.go).
-  meta               jsonb DEFAULT '{}'
+  -- source: placement.getRemixGalleryVisibility's and placement.getSpace's owner score (internal/placement/reads.go).
+  meta               jsonb DEFAULT '{}',
+  -- source: modelVersion.donationGoal's creator opt-out (internal/donationgoal: SettingsSQL).
+  settings           jsonb DEFAULT '{}'
 );
 
 CREATE TABLE "Post" (
@@ -284,7 +286,8 @@ CREATE TABLE "Placement" (
   data         jsonb NOT NULL DEFAULT '{}',
   status       text NOT NULL,
   "resolvedAt" timestamp(3),
-  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go); free also the
+  -- reserved free-slot count placement.getSpace reads (internal/placement/reads.go).
   "placerId"   integer NOT NULL DEFAULT 0,
   -- source: placement.getStickerPlacementsAndCounts (internal/stickerplacements).
   "ownerId"    integer NOT NULL DEFAULT 0,
@@ -479,13 +482,13 @@ CREATE TABLE "PlacementSpace" (
   "entityId"   integer NOT NULL,
   mode         text NOT NULL,
   settings     jsonb,
-  -- source: placement.getRemixGalleryVisibility (internal/remixgallery/visibility_sql.go).
+  -- source: placement.getRemixGalleryVisibility and placement.getSpace (internal/placement/reads.go).
   price        integer,
   "freeSlots"  integer
 );
 
--- placement.getRemixGalleryVisibility: the placement config, and the owner's subscriptions
--- (internal/remixgallery/visibility_sql.go).
+-- placement.getRemixGalleryVisibility and placement.getSpace: the placement config, and the owner's
+-- subscriptions (internal/placement/reads.go).
 CREATE TABLE "KeyValue" (
   key   text PRIMARY KEY,
   value jsonb NOT NULL
@@ -622,4 +625,28 @@ CREATE TABLE "ServiceDealFile" (
 CREATE TABLE "ServiceDealReviewImage" (
   "reviewId" integer NOT NULL,
   "imageId"  integer NOT NULL UNIQUE
+);
+
+-- source: modelVersion.donationGoal's lookup (internal/donationgoal: GoalsSQL, TotalsSQL).
+CREATE TABLE "DonationGoal" (
+  id               integer PRIMARY KEY,
+  "userId"         integer NOT NULL,
+  title            text NOT NULL,
+  description      text,
+  "goalAmount"     integer NOT NULL,
+  "entityType"     "PaidAccessEntityType",
+  "entityId"       integer,
+  "modelVersionId" integer,
+  "createdAt"      timestamp(3) NOT NULL DEFAULT now(),
+  active           boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE "Donation" (
+  id                  integer PRIMARY KEY,
+  "userId"            integer NOT NULL,
+  "donationGoalId"    integer NOT NULL,
+  amount              integer NOT NULL,
+  "buzzTransactionId" text NOT NULL DEFAULT '',
+  notes               text,
+  "createdAt"         timestamp(3) NOT NULL DEFAULT now()
 );

@@ -15,9 +15,12 @@ import {
   setFeedGoTransportRemixVisibilityEnabled,
   setFeedGoTransportUserCreatorEnabled,
   setFeedGoTransportActiveSalesEnabled,
+  setFeedGoTransportDonationGoalEnabled,
   setFeedGoTransportStorylinePostsEnabled,
   setFeedGoTransportStickerPlacementsEnabled,
   setFeedGoTransportVotableTagsEnabled,
+  setFeedGoTransportEngagedModelsEnabled,
+  setFeedGoTransportPlacementSpaceEnabled,
 } from '~/utils/trpc-go-transport';
 import { setTrpcUnifiedBatchWindowEnabled } from '~/utils/trpc-batch-window';
 import { setClientShadowCompareEnabled } from '~/utils/trpc-shadow-compare';
@@ -127,6 +130,7 @@ export const FeatureFlagsProvider = ({
   // `feedGoTransportRemixCards` / `feedGoTransportResourceSelect` / `feedGoTransportCommentSection` /
   // `feedGoTransportRemixVisibility` / `feedGoTransportUserCreator` / `feedGoTransportActiveSales` /
   // `feedGoTransportStorylinePosts` / `feedGoTransportStickerPlacements` / `feedGoTransportVotableTags` /
+  // `feedGoTransportEngagedModels` / `feedGoTransportDonationGoal` / `feedGoTransportPlacementSpace` /
   // `clientShadowCompare` to the tRPC
   // link. Written while rendering, so the searches InstantSearch starts from the first commit's
   // effects already go the right way. Browser only: on the server this module flag would be shared
@@ -145,9 +149,12 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportRemixVisibilityEnabled(!!featureFlags.feedGoTransportRemixVisibility);
     setFeedGoTransportUserCreatorEnabled(!!featureFlags.feedGoTransportUserCreator);
     setFeedGoTransportActiveSalesEnabled(!!featureFlags.feedGoTransportActiveSales);
+    setFeedGoTransportDonationGoalEnabled(!!featureFlags.feedGoTransportDonationGoal);
     setFeedGoTransportStorylinePostsEnabled(!!featureFlags.feedGoTransportStorylinePosts);
     setFeedGoTransportStickerPlacementsEnabled(!!featureFlags.feedGoTransportStickerPlacements);
     setFeedGoTransportVotableTagsEnabled(!!featureFlags.feedGoTransportVotableTags);
+    setFeedGoTransportEngagedModelsEnabled(!!featureFlags.feedGoTransportEngagedModels);
+    setFeedGoTransportPlacementSpaceEnabled(!!featureFlags.feedGoTransportPlacementSpace);
     setClientShadowCompareEnabled(!!featureFlags.clientShadowCompare);
     setFeedEventsEnabled(impressionTelemetryOn(featureFlags));
     setGenerationDataRequiresLogin(!!featureFlags.generationDataRequiresLogin);

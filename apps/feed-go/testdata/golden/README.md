@@ -504,6 +504,40 @@ fixtures.
 GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-engaged-models.mjs   # from the repo root
 ```
 
+## donation-goal
+
+`donation-goal/*.json` hold `modelVersion.donationGoal` (DESIGN.md §34), written by
+`gen-donation-goal.mjs`: per fixture the instant, the viewer (signed in, neither the owner nor a
+moderator), the input, the cache entries the path reads (the public donation-goal entry, the paid-access
+entry, a creator-membership entry; each as JSON with `$date` markers and as msgpackr-packed base64), the
+rows its reads answer with (the visibility row, a paid-access row, the goal owner's settings), the lookup
+statements the goal cache sends for an id it does not hold (text, arguments, rows; the two Kysely ones
+compiled by kysely itself), and Node's answer as superjson and devalue. The visibility gate, the lookup's
+assembly and the display filters are transcriptions;
+`src/server/services/__tests__/donation-goal.feed-go-golden.test.ts` runs the real gate and service over
+the same entries and rows at the same instant and requires the same statements and bytes.
+`internal/server/donationgoal_golden_test.go` holds feed-go's public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-donation-goal.mjs   # from the repo root
+```
+
+## placement-space
+
+`placement-space/*.json` hold `placement.getSpace` for a sticker space on an image (DESIGN.md §32), written
+by `gen-placement-space.mjs`: per fixture the input, the statements Node sends with
+`placement-space-read-cache` off (text, arguments, pool and the rows each answers; a space row's
+`settings` with its keys in jsonb's order) and Node's answer as superjson and devalue. The statements and
+the value (resolvePlacementSpaceFor, getPlacementConfig, placementPriceRange, getCapTierViaKysely,
+displayedReservedFreeSlots) are transcriptions; `src/server/services/__tests__/placement-space.feed-go-golden.test.ts`
+runs the real router procedure over the same rows and requires the same statements and bytes.
+`internal/placementspace/golden_test.go` and `internal/server/placementspace_golden_test.go` hold feed-go's
+`Serve` and public route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-placement-space.mjs   # from the repo root
+```
+
 ## user-creator
 
 `user-creator/cases.json` holds `user.getCreator` (DESIGN.md §26), written by `gen-user-creator.mjs`

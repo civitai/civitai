@@ -3,7 +3,9 @@
  * `feedGoTransportInfinite`, `feedGoTransportHomeBlock`, `feedGoTransportRemixCards`,
  * `feedGoTransportResourceSelect`, `feedGoTransportCommentSection`, `feedGoTransportRemixVisibility`,
  * `feedGoTransportUserCreator`, `feedGoTransportActiveSales`, `feedGoTransportStorylinePosts`,
- * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`),
+ * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`,
+ * `feedGoTransportEngagedModels`, `feedGoTransportDonationGoal`,
+ * `feedGoTransportPlacementSpace`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -28,9 +30,12 @@ let feedGoTransportCommentSectionEnabled = false;
 let feedGoTransportRemixVisibilityEnabled = false;
 let feedGoTransportUserCreatorEnabled = false;
 let feedGoTransportActiveSalesEnabled = false;
+let feedGoTransportDonationGoalEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
 let feedGoTransportVotableTagsEnabled = false;
+let feedGoTransportEngagedModelsEnabled = false;
+let feedGoTransportPlacementSpaceEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
@@ -51,9 +56,12 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'placement.getRemixGalleryVisibility': () => feedGoTransportRemixVisibilityEnabled,
   'user.getCreator': () => feedGoTransportUserCreatorEnabled,
   'model.getActiveSales': () => feedGoTransportActiveSalesEnabled,
+  'modelVersion.donationGoal': () => feedGoTransportDonationGoalEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
   'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
+  'user.getEngagedModelsByIds': () => feedGoTransportEngagedModelsEnabled,
+  'placement.getSpace': () => feedGoTransportPlacementSpaceEnabled,
 };
 
 /** Procedures a Go-transport flag can move (whichever flag is on). */
@@ -127,6 +135,11 @@ export function setFeedGoTransportActiveSalesEnabled(enabled: boolean) {
   feedGoTransportActiveSalesEnabled = enabled;
 }
 
+/** `feedGoTransportDonationGoal`: `modelVersion.donationGoal`. */
+export function setFeedGoTransportDonationGoalEnabled(enabled: boolean) {
+  feedGoTransportDonationGoalEnabled = enabled;
+}
+
 /** `feedGoTransportStorylinePosts`: `storyline.getForPosts`. */
 export function setFeedGoTransportStorylinePostsEnabled(enabled: boolean) {
   feedGoTransportStorylinePostsEnabled = enabled;
@@ -140,4 +153,14 @@ export function setFeedGoTransportStickerPlacementsEnabled(enabled: boolean) {
 /** `feedGoTransportVotableTags`: `tag.getVotableTags`. */
 export function setFeedGoTransportVotableTagsEnabled(enabled: boolean) {
   feedGoTransportVotableTagsEnabled = enabled;
+}
+
+/** `feedGoTransportEngagedModels`: `user.getEngagedModelsByIds`. */
+export function setFeedGoTransportEngagedModelsEnabled(enabled: boolean) {
+  feedGoTransportEngagedModelsEnabled = enabled;
+}
+
+/** `feedGoTransportPlacementSpace`: `placement.getSpace`. */
+export function setFeedGoTransportPlacementSpaceEnabled(enabled: boolean) {
+  feedGoTransportPlacementSpaceEnabled = enabled;
 }

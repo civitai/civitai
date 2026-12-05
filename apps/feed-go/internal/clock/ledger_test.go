@@ -42,6 +42,7 @@ var wantNowReads = map[string]int{
 	"server/activesales.go":            1, // model.getActiveSales: the instant the sale windows are read at
 	"server/storylineposts.go":         1, // storyline.getForPosts: chapter 1's publication (getStorylineRootHiddenReason)
 	"server/votabletags.go":            1, // tag.getVotableTags: the instant the vote cutoff is computed at
+	"server/donationgoal.go":           1, // modelVersion.donationGoal: the release time and the gate's window
 	"v1models/build.go":                1, // /api/v1/models time filters
 }
 
