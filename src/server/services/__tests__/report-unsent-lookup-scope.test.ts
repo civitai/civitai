@@ -685,6 +685,7 @@ describe('a second report folded into an unsent one', () => {
         blobId,
         role: 'input' as const,
         status: 'preserved' as const,
+        evidenceKey: `k-${blobId}`,
       })),
     });
 
@@ -754,6 +755,71 @@ describe('a second report folded into an unsent one', () => {
         }
       ).generatedImages[0];
       expect([job.storedInputs, job.missingInputs]).toEqual(expected);
+    });
+
+    const foldedJobs = async (before: unknown[], after: unknown[]) => {
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: { generatorEvidence: { version: 1 }, generatedImages: before },
+      });
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: { generatorEvidence: { version: 1 }, generatedImages: after as never },
+      });
+      const jobs = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { jobId: string; storedInputs?: string; missingInputs?: string[] }[];
+        }
+      ).generatedImages;
+      return Object.fromEntries(
+        jobs.map((job) => [job.jobId, [job.storedInputs, job.missingInputs]])
+      );
+    };
+
+    it.each<[string, unknown[], unknown[]]>([
+      [
+        'held by another workflow of the earlier filing',
+        [
+          entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] }),
+          { ...entry({ held: ['B'] }), jobId: 'wf-b' },
+        ],
+        [entry({ storedInputs: 'from-manifest' })],
+      ],
+      [
+        'held by another workflow of the later filing',
+        [entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] })],
+        [{ ...entry({ held: ['B'] }), jobId: 'wf-b' }],
+      ],
+    ])(
+      'an input another workflow of the report holds is not missing: %s',
+      async (_, before, after) => {
+        const jobs = await foldedJobs(before, after);
+
+        expect(jobs['wf-a']).toEqual(['from-manifest', undefined]);
+      }
+    );
+
+    it('an input excluded with no copy of it stays missing', async () => {
+      const excludedStub = {
+        blobId: 'B',
+        role: 'input',
+        status: 'excluded',
+        fromManifest: true,
+      };
+      const jobs = await foldedJobs(
+        [entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] })],
+        [
+          {
+            ...entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] }),
+            blobs: [excludedStub],
+          },
+        ]
+      );
+
+      expect(jobs['wf-a']).toEqual(['from-manifest-partial', ['B']]);
     });
   });
 

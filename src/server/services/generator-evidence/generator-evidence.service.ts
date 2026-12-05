@@ -43,6 +43,7 @@ import {
   evidenceVersion,
   GENERATOR_EVIDENCE_VERSION,
   generatorEvidenceReportWhere,
+  holdsCopy,
   holdsCopyStatus,
   isGeneratorEvidenceDetails,
 } from '~/server/services/generator-evidence/evidence-meta';
@@ -246,6 +247,7 @@ export async function preserveGeneratorEvidence(
   let copies = new Map<string, AdoptableCopy>();
   let declared: DeclaredInput[] = [];
   const manifestWorkflows = new Set<string>();
+  const invalidKeyWorkflows = new Set<string>();
   let readStored = false;
   const declaredCounts: Record<string, number> = {};
   if (input.manifestKey) {
@@ -257,7 +259,8 @@ export async function preserveGeneratorEvidence(
     copies = manifest.copies;
     declared = manifest.inputs;
     for (const workflowId of manifest.workflowIds) manifestWorkflows.add(workflowId);
-    readStored = !!manifest.storedInputs;
+    readStored = manifest.storedInputs?.unrecognized === 0;
+    for (const workflowId of manifest.invalidKeyWorkflows) invalidKeyWorkflows.add(workflowId);
     declaredCounts[DECLARED_COUNTS.invalidKey] = manifest.dropped.invalidKey;
     declaredCounts[DECLARED_COUNTS.stepName] = manifest.dropped.stepName;
     declaredCounts[DECLARED_COUNTS.unrecognized] = manifest.storedInputs?.unrecognized ?? 0;
@@ -298,31 +301,18 @@ export async function preserveGeneratorEvidence(
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
-  let notAdopted = 0;
+  const declaredIds: string[][] = [];
   for (const job of jobs) {
     const outputIds = job.refs.flatMap((r) =>
       r.kind === 'blob' && r.role === 'output' ? [r.blobId] : []
     );
     const read = await Promise.all(job.refs.map((ref) => limit(() => storedBlobFor(ref))));
     const blobs = read.filter((blob): blob is StoredEvidenceBlob => !!blob);
-    // A declared input the report holds no copy of: not adopted, or filed as blocked.
-    const missing = job.refs.flatMap((ref, i) =>
-      ref.kind === 'blob' && declaredRefs.has(ref) && !holdsCopyStatus(read[i]?.status)
-        ? [ref.blobId]
-        : []
+    declaredIds.push(
+      job.refs.flatMap((ref) => (ref.kind === 'blob' && declaredRefs.has(ref) ? [ref.blobId] : []))
     );
-    notAdopted += missing.length;
     const { refs: _refs, ...rest } = job;
-    stored.push({ ...rest, blobs, ...(job.source === 'workflow' && storedInputsOf(job, missing)) });
-
-    function storedInputsOf(job: EvidenceJob, missing: string[]) {
-      let storedInputs: StoredInputs;
-      if (!input.manifestKey) storedInputs = 'not-read-no-manifest';
-      else if (!manifestWorkflows.has(job.jobId)) storedInputs = 'not-read-not-in-manifest';
-      else if (!readStored) storedInputs = 'not-confirmed-no-run-counts';
-      else storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
-      return { storedInputs, ...(missing.length > 0 && { missingInputs: missing }) };
-    }
+    stored.push({ ...rest, blobs });
 
     async function adoptFromManifest(ref: EvidenceRef & { kind: 'blob' }) {
       const copy = copies.get(ref.blobId);
@@ -397,6 +387,25 @@ export async function preserveGeneratorEvidence(
       return blob;
     }
   }
+
+  // A declared input is missing only if no job of the report, filed now or before, holds its copy.
+  const held = new Set<string>();
+  for (const blob of [...kept.values(), ...stored.flatMap((job) => job.blobs)])
+    if (holdsCopy(blob)) held.add(blob.blobId);
+  let notAdopted = 0;
+  stored.forEach((job, i) => {
+    if (job.source !== 'workflow') return;
+    const missing = [...new Set(declaredIds[i])].filter((id) => !held.has(id));
+    notAdopted += missing.length;
+    let storedInputs: StoredInputs;
+    if (!input.manifestKey) storedInputs = 'not-read-no-manifest';
+    else if (!manifestWorkflows.has(job.jobId)) storedInputs = 'not-read-not-in-manifest';
+    else if (!readStored || invalidKeyWorkflows.has(job.jobId))
+      storedInputs = 'not-confirmed-no-run-counts';
+    else storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
+    job.storedInputs = storedInputs;
+    if (missing.length) job.missingInputs = missing;
+  });
 
   const counts: Record<string, number> = {};
   for (const job of stored)

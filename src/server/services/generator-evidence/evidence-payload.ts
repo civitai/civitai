@@ -7,7 +7,7 @@ import type {
 } from '~/server/services/generator-evidence/evidence-meta';
 import {
   EVIDENCE_MEDIA_TYPES,
-  holdsCopyStatus,
+  holdsCopy,
 } from '~/server/services/generator-evidence/evidence-meta';
 import { escapeXml, xmlSafe, xmlText } from '~/server/services/ncmec-xml';
 import type { StoredEvidenceBlob } from '~/server/services/generator-evidence/preserve-blob';
@@ -199,34 +199,39 @@ export function evidenceReportInfo(details: GeneratorEvidenceDetails) {
     counts.external &&
       `${counts.external} input file(s) came from another source and are not attached.`,
     counts.excluded && EXCLUDED_FILES_NOTICE,
-    ...details.generatedImages.map(unretrievedInputsLine),
+    ...unretrievedInputsLines(details.generatedImages),
   ].filter((line): line is string => !!line);
 }
 
 /**
- * One line for a generation workflow whose input files were not all retrieved. The wording is fixed:
- * facts only, no reason. A line that would not be true of the workflow is not written.
+ * One line per generation workflow whose input files were not all retrieved. The wording is fixed:
+ * facts only, no reason.
  */
-function unretrievedInputsLine(job: StoredEvidenceJob) {
-  if (job.source !== 'workflow' || !job.storedInputs || job.storedInputs === 'from-manifest')
-    return null;
-  const id = job.workflowId ?? job.jobId;
-  const retrieved = new Set(
-    job.blobs.flatMap((blob) =>
-      blob.role === 'input' && holdsCopyStatus(blob.status) ? [blob.blobId] : []
-    )
-  ).size;
-  const missing = new Set(job.missingInputs ?? []).size;
-  if (missing)
-    return `Generation workflow ${id}: ${retrieved} of ${
-      retrieved + missing
-    } input files were retrieved when this report was prepared; the rest were not.`;
-  if (job.storedInputs === 'from-manifest-partial') return null;
-  if (retrieved)
-    return `Generation workflow ${id}: ${retrieved} input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
-  return job.storedInputs === 'not-confirmed-no-run-counts'
-    ? `Generation workflow ${id}: its input files were not retrieved when this report was prepared.`
-    : `Generation workflow ${id}: no record of its input files was found when this report was prepared.`;
+function unretrievedInputsLines(jobs: StoredEvidenceJob[]) {
+  const held = new Set(
+    jobs.flatMap((job) => job.blobs.flatMap((blob) => (holdsCopy(blob) ? [blob.blobId] : [])))
+  );
+  return jobs.map((job) => {
+    if (job.source !== 'workflow' || !job.storedInputs) return null;
+    const id = job.workflowId ?? job.jobId;
+    const known = new Set([
+      ...job.blobs.flatMap((blob) => (blob.role === 'input' ? [blob.blobId] : [])),
+      ...(job.missingInputs ?? []),
+    ]);
+    const m = known.size;
+    const n = [...known].filter((blobId) => held.has(blobId)).length;
+    if (job.storedInputs === 'from-manifest' || job.storedInputs === 'from-manifest-partial')
+      return n < m
+        ? `Generation workflow ${id}: ${n} of ${m} input files were retrieved when this report was prepared; the rest were not.`
+        : null;
+    if (m === 0)
+      return job.storedInputs === 'not-confirmed-no-run-counts'
+        ? `Generation workflow ${id}: its input files were not retrieved when this report was prepared.`
+        : `Generation workflow ${id}: no input files were retrieved when this report was prepared; whether it had any input files could not be confirmed.`;
+    if (n === m)
+      return `Generation workflow ${id}: ${n} input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
+    return `Generation workflow ${id}: ${n} of ${m} known input files were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
+  });
 }
 
 export type VerifiedEvidence =

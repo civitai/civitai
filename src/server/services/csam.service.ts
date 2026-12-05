@@ -10,7 +10,7 @@ import type {
 import type { GeneratorEvidenceDetails } from '~/server/services/generator-evidence/evidence-meta';
 import { isRecord } from '~/server/services/generator-evidence/evidence-refs';
 import {
-  holdsCopyStatus,
+  holdsCopy,
   isGeneratorEvidenceDetails,
 } from '~/server/services/generator-evidence/evidence-meta';
 import { clickhouse } from '~/server/clickhouse/client';
@@ -167,38 +167,48 @@ function foldGeneratedImages(stored: unknown, added: GeneratedImagesEntry[] | un
       foldStoredInputs(kept, entry);
     }
   }
-  return [...byJob.values(), ...loose];
+  return [...settleMissingInputs([...byJob.values()]), ...loose];
 }
 
 const MANIFEST_READ = new Set(['from-manifest', 'from-manifest-partial']);
 
+const stringIds = (value: unknown) =>
+  Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+
 /**
- * A workflow's stored inputs were read if any filing read them. The inputs still missing are those any
- * filing declared that the folded report holds no copy of, so a later filing neither hides a gap
- * nor clears one it did not fill.
+ * A workflow's stored inputs were read if any filing read them. Its missing inputs are those any
+ * filing declared, so a later filing neither hides a gap nor clears one it did not fill.
  */
 function foldStoredInputs(kept: Record<string, unknown>, entry: Record<string, unknown>) {
   const states = [kept.storedInputs, entry.storedInputs];
   if (!states.some(Boolean)) return;
-  const ids = (value: unknown) =>
-    Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
-  const held = new Set(
-    (Array.isArray(kept.blobs) ? kept.blobs : []).flatMap((blob) =>
-      isRecord(blob) && typeof blob.blobId === 'string' && holdsCopyStatus(blob.status)
-        ? [blob.blobId]
-        : []
-    )
-  );
-  const missing = [...new Set([...ids(kept.missingInputs), ...ids(entry.missingInputs)])].filter(
-    (id) => !held.has(id)
-  );
+  kept.missingInputs = [
+    ...new Set([...stringIds(kept.missingInputs), ...stringIds(entry.missingInputs)]),
+  ];
   if (states.some((state) => MANIFEST_READ.has(state as string)))
-    kept.storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
+    kept.storedInputs = 'from-manifest';
   else if (states.includes('not-confirmed-no-run-counts'))
     kept.storedInputs = 'not-confirmed-no-run-counts';
   else kept.storedInputs = entry.storedInputs ?? kept.storedInputs;
-  if (missing.length) kept.missingInputs = missing;
-  else delete kept.missingInputs;
+}
+
+/** An input is missing only while no job of the folded report holds a copy of it. */
+function settleMissingInputs(jobs: Record<string, unknown>[]) {
+  const held = new Set(
+    jobs.flatMap((job) =>
+      (Array.isArray(job.blobs) ? job.blobs : []).flatMap((blob) =>
+        isRecord(blob) && typeof blob.blobId === 'string' && holdsCopy(blob) ? [blob.blobId] : []
+      )
+    )
+  );
+  return jobs.map((job) => {
+    if (!job.storedInputs) return job;
+    const { missingInputs, ...rest } = job;
+    const missing = stringIds(missingInputs).filter((id) => !held.has(id));
+    if (MANIFEST_READ.has(rest.storedInputs as string))
+      rest.storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
+    return { ...rest, ...(missing.length > 0 && { missingInputs: missing }) };
+  });
 }
 
 /** The new form's answers win, except that a real-minor depiction is never downgraded. */

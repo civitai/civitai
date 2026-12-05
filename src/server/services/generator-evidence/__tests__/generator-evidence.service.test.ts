@@ -908,6 +908,22 @@ describe('preserveGeneratorEvidence', () => {
           ...over,
         });
 
+        it('is still missing when the report only holds an exclusion of it with no copy', async () => {
+          pendingWith(held({ status: 'excluded', evidenceKey: undefined, fromManifest: true }));
+          const store = memoryStore({
+            [MANIFEST]: manifestOf(row(), inputRow({ status: 'gone', objectKey: undefined })),
+            [COPY]: bytes,
+          });
+
+          const result = await preserveRun(store);
+
+          expect(filedJob()).toMatchObject({
+            storedInputs: 'from-manifest-partial',
+            missingInputs: [SOURCE],
+          });
+          expect(result.counts['declared inputs not adopted']).toBe(1);
+        });
+
         it('is not marked manifest-only when the generator named it before', async () => {
           pendingWith(held());
           const store = memoryStore({ [MANIFEST]: manifestOf(row(), inputRow()), [COPY]: bytes });
@@ -1027,6 +1043,48 @@ describe('preserveGeneratorEvidence', () => {
         const result = await preserveRun(store);
 
         expect(result.counts['stored inputs at a path the run does not recognise']).toBe(3);
+      });
+
+      it('does not call a workflow read when the run found inputs at a path it does not recognise', async () => {
+        const store = memoryStore({
+          [MANIFEST]: Buffer.from([row(), countsRow(1)].join('\n') + '\n'),
+          [COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        expect(filedJob().storedInputs).toBe('not-confirmed-no-run-counts');
+      });
+
+      it('does not call a workflow read when the manifest names one of its inputs by an invalid key', async () => {
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(row(), inputRow({ imageId: '../escape.png' })),
+          [COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        expect(filedJob().storedInputs).toBe('not-confirmed-no-run-counts');
+      });
+
+      it("still calls a workflow read when only another workflow's input has an invalid key", async () => {
+        const served = vi.mocked(globalThis.fetch).getMockImplementation()!;
+        vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+          String(input).includes(`${USER}-20261102000000000000`)
+            ? new Response(null, { status: 404 })
+            : served(input, init)
+        );
+        const store = memoryStore({
+          [MANIFEST]: manifestOf(
+            row(),
+            inputRow({ workflowId: `${USER}-20261102000000000000`, imageId: '../escape.png' })
+          ),
+          [COPY]: bytes,
+        });
+
+        await preserveRun(store);
+
+        expect(filedJob()).toMatchObject({ jobId: WORKFLOW, storedInputs: 'from-manifest' });
       });
     });
   });

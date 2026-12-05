@@ -22,6 +22,10 @@ export const EVIDENCE_MEDIA_TYPES = new Set([
 /** A file in this state has its own copy in the evidence store (an exclusion keeps the copy). */
 export const holdsCopyStatus = (status: unknown) => status === 'preserved' || status === 'excluded';
 
+/** The report holds this file's bytes: an exclusion of a file never copied holds nothing. */
+export const holdsCopy = (blob: { status?: unknown; evidenceKey?: unknown } | null | undefined) =>
+  !!blob && holdsCopyStatus(blob.status) && !!blob.evidenceKey;
+
 /** Report-level state of a report filed with preserved generator evidence, in `details.generatorEvidence`. */
 export type GeneratorEvidenceMeta = {
   version: typeof GENERATOR_EVIDENCE_VERSION;
@@ -39,13 +43,14 @@ export type StoredEvidenceJob = Omit<EvidenceJob, 'refs'> & {
    * read of a workflow can leave them out, and only a preserve run's manifest carries them.
    */
   storedInputs?: StoredInputs;
-  /** For a workflow: the inputs a manifest declared that the report holds no copy of, by blob id. */
+  /** For a workflow: the inputs a manifest declared that no job of the report holds a copy of, by blob id. */
   missingInputs?: string[];
 };
 
 /**
- * `not-confirmed-no-run-counts`: the manifest has no counts row with an unrecognised-shape count, so
- * nothing says its run read the stored workflow; any inputs it declares are still filed.
+ * `not-confirmed-no-run-counts`: nothing confirms the run read the stored workflow whole. The manifest
+ * has no counts row with an unrecognised-shape count, that count is above zero, or it names an input
+ * of this workflow by an invalid key. Any inputs it declares are still filed.
  */
 export type StoredInputs =
   | 'from-manifest'

@@ -201,79 +201,90 @@ describe('the report line for a workflow whose input files were not all retrieve
     evidenceReportInfo({ generatorEvidence: { version: 1 }, generatedImages: jobs });
   const input = (blobId: string, status: StoredEvidenceBlob['status'] = 'preserved') =>
     ({ blobId, role: 'input', status, evidenceKey: `k-${blobId}` } as StoredEvidenceBlob);
+  // An input known only from a manifest, with no copy: a blocked stub, or one a moderator excluded.
+  const stub = (blobId: string, status: StoredEvidenceBlob['status'] = 'blocked-unreadable') =>
+    ({ blobId, role: 'input', status, fromManifest: true } as StoredEvidenceBlob);
+
+  const ZERO = `Generation workflow ${ID}: no input files were retrieved when this report was prepared; whether it had any input files could not be confirmed.`;
+  const NOT_RETRIEVED = `Generation workflow ${ID}: its input files were not retrieved when this report was prepared.`;
+  const SOME_OF = (n: number, m: number) =>
+    `Generation workflow ${ID}: ${n} of ${m} input files were retrieved when this report was prepared; the rest were not.`;
+  const GAP = (n: number) =>
+    `Generation workflow ${ID}: ${n} input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
+  const SOME_OF_KNOWN = (n: number, m: number) =>
+    `Generation workflow ${ID}: ${n} of ${m} known input files were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
 
   it.each<[string, Partial<StoredEvidenceJob>, string[]]>([
-    [
-      'no manifest, nothing retrieved',
-      { storedInputs: 'not-read-no-manifest' },
-      [
-        `Generation workflow ${ID}: no record of its input files was found when this report was prepared.`,
-      ],
-    ],
-    [
-      'not in the supplied manifest, nothing retrieved',
-      { storedInputs: 'not-read-not-in-manifest' },
-      [
-        `Generation workflow ${ID}: no record of its input files was found when this report was prepared.`,
-      ],
-    ],
-    [
-      'a manifest that does not confirm the read, nothing retrieved',
-      { storedInputs: 'not-confirmed-no-run-counts' },
-      [
-        `Generation workflow ${ID}: its input files were not retrieved when this report was prepared.`,
-      ],
-    ],
+    // The manifest confirms the read.
+    ['every known input retrieved', { storedInputs: 'from-manifest', blobs: [input('IN1')] }, []],
     [
       'some declared inputs missing',
       {
         storedInputs: 'from-manifest-partial',
         missingInputs: ['M1', 'M2'],
-        // M1 is the run's blocked input: filed with no copy, so it is not retrieved.
-        blobs: [
-          input('IN1'),
-          { blobId: 'M1', role: 'input', status: 'blocked-unreadable', fromManifest: true },
-        ],
+        blobs: [input('IN1'), stub('M1')],
       },
-      [
-        `Generation workflow ${ID}: 1 of 3 input files were retrieved when this report was prepared; the rest were not.`,
-      ],
+      [SOME_OF(1, 3)],
     ],
     [
-      'a manifest that does not confirm the read, some inputs missing',
+      'an input the generator read names that the report holds no copy of',
+      { storedInputs: 'from-manifest', blobs: [input('IN1'), input('IN2', 'gone')] },
+      [`1 file(s) had already expired from the generator's storage.`, SOME_OF(1, 2)],
+    ],
+    [
+      'an input excluded with no copy of it',
+      { storedInputs: 'from-manifest', blobs: [input('IN1'), stub('M1', 'excluded')] },
+      [SOME_OF(1, 2)],
+    ],
+    // Nothing confirms the workflow had no other inputs.
+    ['no manifest, no known input', { storedInputs: 'not-read-no-manifest' }, [ZERO]],
+    [
+      'not in the supplied manifest, no known input',
+      { storedInputs: 'not-read-not-in-manifest' },
+      [ZERO],
+    ],
+    [
+      'a manifest that does not confirm the read, no known input',
+      { storedInputs: 'not-confirmed-no-run-counts' },
+      [NOT_RETRIEVED],
+    ],
+    [
+      'no manifest, every known input retrieved',
+      { storedInputs: 'not-read-no-manifest', blobs: [input('IN1')] },
+      [GAP(1)],
+    ],
+    [
+      'an unconfirmed read, every known input retrieved',
+      { storedInputs: 'not-confirmed-no-run-counts', blobs: [input('IN1'), input('IN2')] },
+      [GAP(2)],
+    ],
+    [
+      'an unconfirmed read, some known inputs missing',
       {
         storedInputs: 'not-confirmed-no-run-counts',
         missingInputs: ['M1'],
         blobs: [input('IN1'), input('IN2', 'excluded')],
       },
-      [
-        EXCLUDED_FILES_NOTICE,
-        `Generation workflow ${ID}: 2 of 3 input files were retrieved when this report was prepared; the rest were not.`,
-      ],
+      [EXCLUDED_FILES_NOTICE, SOME_OF_KNOWN(2, 3)],
     ],
     [
-      'every declared input retrieved',
-      { storedInputs: 'from-manifest', blobs: [input('IN1')] },
-      [],
-    ],
-    // The report holds input files, but nothing confirms there were no others.
-    [
-      'no manifest, but the generator read named inputs',
-      { storedInputs: 'not-read-no-manifest', blobs: [input('IN1')] },
-      [
-        `Generation workflow ${ID}: 1 input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`,
-      ],
-    ],
-    [
-      'an unconfirmed read that retrieved inputs, none known missing',
-      { storedInputs: 'not-confirmed-no-run-counts', blobs: [input('IN1'), input('IN2')] },
-      [
-        `Generation workflow ${ID}: 2 input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`,
-      ],
+      'no manifest, no known input retrieved',
+      { storedInputs: 'not-read-no-manifest', blobs: [input('IN1', 'unavailable')] },
+      [`1 file(s) could not be read for this report.`, SOME_OF_KNOWN(0, 1)],
     ],
     ['a filing from before stored inputs were recorded', {}, []],
   ])('%s', (_, over, expected) => {
     expect(linesFor(job(over))).toEqual(expected);
+  });
+
+  it('counts an input as retrieved when another workflow of the report holds its copy', () => {
+    const other = '7-20261102000000000000';
+    const lines = linesFor(
+      job({ storedInputs: 'from-manifest-partial', missingInputs: ['X'] }),
+      job({ jobId: other, workflowId: other, storedInputs: 'from-manifest', blobs: [input('X')] })
+    );
+
+    expect(lines).toEqual([]);
   });
 
   it('writes one line per affected workflow and none for a trigger', () => {
@@ -285,7 +296,7 @@ describe('the report line for a workflow whose input files were not all retrieve
     );
 
     expect(lines).toEqual([
-      `Generation workflow ${ID}: no record of its input files was found when this report was prepared.`,
+      ZERO,
       `Generation workflow ${other}: its input files were not retrieved when this report was prepared.`,
     ]);
   });

@@ -84,6 +84,7 @@ export function parseManifest(text: string, key: string, userId: number) {
   const inputs: DeclaredInput[] = [];
   // Counted per input, not per row: a run writes one row for each step that used a file.
   const invalidKeys = new Set<string>();
+  const invalidKeyWorkflows = new Set<string>();
   const droppedStepNames = new Set<string>();
   let storedInputs: { unrecognized: number } | undefined;
   for (const line of text.split('\n')) {
@@ -110,8 +111,10 @@ export function parseManifest(text: string, key: string, userId: number) {
     const imageId = str(row.imageId);
     // An external input has no key, and is not this run's to declare.
     if (row.kind === 'input' && workflowId && imageId) {
-      if (!isBlobKey(imageId)) invalidKeys.add(`${workflowId}|${imageId}`);
-      else {
+      if (!isBlobKey(imageId)) {
+        invalidKeys.add(`${workflowId}|${imageId}`);
+        invalidKeyWorkflows.add(workflowId);
+      } else {
         let stepName = str(row.stepName);
         if (stepName && !STEP_NAME.test(stepName)) {
           droppedStepNames.add(`${workflowId}|${imageId}|${stepName}`);
@@ -142,6 +145,7 @@ export function parseManifest(text: string, key: string, userId: number) {
     triggers: [...triggers.values()],
     inputs,
     dropped: { invalidKey: invalidKeys.size, stepName: droppedStepNames.size },
+    invalidKeyWorkflows,
     storedInputs,
   };
 }
