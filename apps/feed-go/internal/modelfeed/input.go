@@ -153,6 +153,10 @@ type Input struct {
 	// (`priceMax != null`); a maximum of 0 is a bound (free models only).
 	PriceMin int
 	PriceMax *int
+	// Downloadable is `downloadable` (booleanString; read only with Ports.Downloadable, otherwise a
+	// truthy value falls back): the page is held to the models with a Published version whose
+	// usageControl is Download (civitai#11689).
+	Downloadable bool
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -217,6 +221,10 @@ type Ports struct {
 	// range, DESIGN.md §15.2.23). Off, a bound getModelsRaw filters on is the `input-priceMin` /
 	// `input-priceMax` fallback.
 	Price bool
+	// Downloadable is FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE: compute a request with `downloadable`
+	// (the Download Available filter, DESIGN.md §15.2.25). Off, a truthy one is the
+	// `input-downloadable` fallback.
+	Downloadable bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).

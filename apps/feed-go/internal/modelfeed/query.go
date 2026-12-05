@@ -107,6 +107,9 @@ type PageQuery struct {
 	// Public versions under HidePrivate. PriceMin 0 is no lower bound, a nil PriceMax no upper one.
 	PriceMin int
 	PriceMax *int
+	// Downloadable is `downloadable` (Input.Downloadable): the page is held to the models with a
+	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
+	Downloadable bool
 }
 
 // SQL is one statement and its arguments.

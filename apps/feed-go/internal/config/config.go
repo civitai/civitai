@@ -265,6 +265,10 @@ type Config struct {
 	// `priceMin` / `priceMax` (the price range). Off, a bound getModelsRaw filters on is the
 	// `input-priceMin` / `input-priceMax` fallback.
 	GetAllServePrice bool
+	// GetAllServeInputDownloadable is FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE (default off): compute a
+	// model.getAll request with `downloadable` (the Download Available filter). Off, a truthy one is
+	// the `input-downloadable` fallback.
+	GetAllServeInputDownloadable bool
 	// GetAllServePendingHeld is FEED_GO_GETALL_SERVE_PENDING_HELD (default off): a model.getAll
 	// `pending` request reads its showcase images with the review-hold rule getImagesForModelVersion
 	// applies (civitai#11443): a signed-in viewer on a session or a full-scope key sees their own
