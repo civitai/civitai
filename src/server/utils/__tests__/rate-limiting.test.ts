@@ -30,7 +30,9 @@ const { failOpenSpy, guardCall, sysRedis, redis } = vi.hoisted(() => {
   });
   return {
     failOpenSpy: vi.fn(),
-    guardCall: vi.fn((_fn: string, op: () => Promise<unknown>) => op()),
+    guardCall: vi.fn((_fn: string, op: () => Promise<unknown>, _opts?: { deadlineMs?: number }) =>
+      op()
+    ),
     sysRedis: clientSurface(),
     redis: clientSurface(),
   };
