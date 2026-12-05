@@ -313,6 +313,13 @@ describe('buildEntities', () => {
         limit: 'List only: apps per page, 1 to 50. 20 unless given.',
         cursor: "List only: the previous page's metadata.nextCursor.",
       },
+      auth: {
+        required: false,
+        scheme: 'bearer',
+        tokens: ['api-key', 'oauth', 'civitai-session'],
+      },
+      api: { version: 'v1' },
+      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -335,6 +342,14 @@ describe('buildEntities', () => {
         author: "List only: me, for the viewer's own documents only.",
         'where[field]': 'List only: only the documents whose declared index field equals this.',
       },
+      auth: {
+        required: true,
+        scheme: 'bearer',
+        tokens: ['app-block', 'oauth'],
+        scopes: ['apps:storage'],
+      },
+      api: { version: 'v1' },
+      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -354,6 +369,14 @@ describe('buildEntities', () => {
         cursor: "query only: the previous page's cursor.",
         limit: 'query only: workflows per page, 1 to 50. 20 unless given.',
       },
+      auth: {
+        required: true,
+        scheme: 'bearer',
+        tokens: ['app-block'],
+        scopes: ['ai:write:budgeted'],
+      },
+      api: { version: 'v1' },
+      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -373,6 +396,14 @@ describe('buildEntities', () => {
         id: 'GET /submissions: one submission, by its publishRequestId.',
         blockId: "GET /submissions: only this app's submissions, by its slug.",
       },
+      auth: {
+        required: true,
+        scheme: 'bearer',
+        tokens: ['api-key', 'oauth'],
+        scopes: ['AppBlocksSubmit'],
+      },
+      api: { version: 'v1' },
+      health: { url: 'https://site.example/api/readyz' },
     });
   });
 
@@ -419,6 +450,7 @@ describe('buildEntities', () => {
         requested_token_type:
           'urn:ietf:params:oauth:token-type:access_token if given; nothing else.',
       },
+      health: { url: 'https://hub.invalid/api/health' },
     });
   });
 
@@ -442,6 +474,7 @@ describe('buildEntities', () => {
         category: 'Only apps of this category.',
         limit: 'How many results at most, 1 to 50. 20 unless given.',
       },
+      auth: { required: false },
     });
     // The endpoint is the one given, not derived from the site's base URL.
     const other = buildEntities([], { ...ON, appSearchUrl: 'https://elsewhere.invalid/s' });
@@ -492,6 +525,8 @@ describe('buildEntities', () => {
         sort: "Shared collection's list only: key or -key. key unless given.",
         author: "Shared collection's list only: me, for the viewer's own records only.",
       },
+      auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
+      api: { version: 'v1' },
     });
     // No `reads`: its records are of each app's own collection schemas, not one schema's.
     expect(Object.keys(data.body as object)).not.toContain('reads');
@@ -548,6 +583,110 @@ describe('buildEntities', () => {
       'token-exchange',
     ]);
     for (const e of services) expect(e.schemas).toEqual([SERVICE]);
+  });
+
+  // The ledger of the machine-readable fields, every service at once: literals read off each
+  // route's auth code (its wrapper, its scope gate), never off this builder or the descriptions.
+  // A service gaining, losing or changing a token kind, scope, version or health route fails here.
+  it('🔴 auth, api, health and app of every service', () => {
+    const out = buildEntities([], {
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.invalid/search',
+      appDataUrl: 'https://data.invalid/data/v1',
+      blockTokenExchangeUrl: 'https://hub.invalid/api/auth/oauth/token',
+    });
+    const fields = Object.fromEntries(
+      (out.get(SERVICE) ?? []).map((e) => {
+        const { auth, api, health, app } = e.body as Record<string, unknown>;
+        return [e.urn, { auth, api, health, app }];
+      })
+    );
+    const SITE_HEALTH = { url: 'https://site.example/api/readyz' };
+    expect(fields).toEqual({
+      [RUNTIME_URN]: { auth: undefined, api: undefined, health: SITE_HEALTH, app: undefined },
+      [CATALOG_URN]: {
+        auth: {
+          required: false,
+          scheme: 'bearer',
+          tokens: ['api-key', 'oauth', 'civitai-session'],
+        },
+        api: { version: 'v1' },
+        health: SITE_HEALTH,
+        app: undefined,
+      },
+      [STORAGE_URN]: {
+        auth: {
+          required: true,
+          scheme: 'bearer',
+          tokens: ['app-block', 'oauth'],
+          scopes: ['apps:storage'],
+        },
+        api: { version: 'v1' },
+        health: SITE_HEALTH,
+        app: undefined,
+      },
+      [WORKFLOWS_URN]: {
+        auth: {
+          required: true,
+          scheme: 'bearer',
+          tokens: ['app-block'],
+          scopes: ['ai:write:budgeted'],
+        },
+        api: { version: 'v1' },
+        health: SITE_HEALTH,
+        app: undefined,
+      },
+      [SUBMIT_URN]: {
+        auth: {
+          required: true,
+          scheme: 'bearer',
+          tokens: ['api-key', 'oauth'],
+          scopes: ['AppBlocksSubmit'],
+        },
+        api: { version: 'v1' },
+        health: SITE_HEALTH,
+        app: undefined,
+      },
+      [SEARCH_URN]: {
+        auth: { required: false },
+        api: undefined,
+        health: undefined,
+        app: undefined,
+      },
+      [DATA_URN]: {
+        auth: { required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] },
+        api: { version: 'v1' },
+        health: undefined,
+        app: undefined,
+      },
+      [EXCHANGE_URN]: {
+        auth: undefined,
+        api: undefined,
+        health: { url: 'https://hub.invalid/api/health' },
+        app: undefined,
+      },
+    });
+    // An omitted field is absent from the body, never present as undefined or null.
+    for (const e of out.get(SERVICE) ?? []) {
+      const undefinedKeys = Object.entries(e.body as object)
+        .filter(([, v]) => v === undefined)
+        .map(([k]) => k);
+      expect(undefinedKeys, e.urn).toEqual([]);
+    }
+  });
+
+  it('the hub health URL sits beside the token endpoint under the issuer path, and only there', () => {
+    const at = (url: string) =>
+      (
+        serviceOf(buildEntities([], { ...ON, blockTokenExchangeUrl: url }), EXCHANGE_URN).body as {
+          health?: unknown;
+        }
+      ).health;
+    expect(at('https://hub.invalid/auth/api/auth/oauth/token')).toEqual({
+      url: 'https://hub.invalid/auth/api/health',
+    });
+    // Not the hub's token endpoint: no health URL is guessed for it.
+    expect(at('https://hub.invalid/oauth/token')).toBeUndefined();
   });
 
   it('rev changes with the body and only with it', () => {
