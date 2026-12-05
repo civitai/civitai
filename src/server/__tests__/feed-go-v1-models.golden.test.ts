@@ -556,11 +556,13 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
       const id = f.world.usernames?.[args?.where?.username];
       return id ? { id } : null;
     });
-    // getModelsRaw's `tag` lookup: the replica's Tag row by its (unique, exact) name.
-    dbMock.dbRead.tag.findUnique.mockImplementation(async (args: any) => {
-      const id = f.world.tagIdsByName?.[args?.where?.name];
-      return id ? { id } : null;
-    });
+    // getModelsRaw's `tag` lookup: the replica's Tag rows by their (unique, exact) names.
+    dbMock.dbRead.tag.findMany.mockImplementation(async (args: any) =>
+      ((args?.where?.name?.in ?? []) as string[]).flatMap((name) => {
+        const id = f.world.tagIdsByName?.[name];
+        return id ? [{ id }] : [];
+      })
+    );
     // trainingDataListing's statement: captured, and answered with the fixture's rows of the
     // candidate versions (`ANY($1::int[])`). The versions' curated showcase read is answered empty:
     // no fixture curates a showcase, so each version keeps its own images.
