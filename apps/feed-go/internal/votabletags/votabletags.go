@@ -453,7 +453,19 @@ func tagWire(t superjson.Object, votes []vote) (superjson.Object, int, error) {
 // do (ReasonValue).
 func checkValue(v any) error {
 	switch t := v.(type) {
-	case nil, bool, int64:
+	case nil, bool:
+		return nil
+	case int64:
+		// msgpackr decodes an integer past 2^53 as a BigInt, which superjson writes otherwise.
+		if t > maxSafeInteger || t < -maxSafeInteger {
+			return fallback.Newf(ReasonValue, "%d", t)
+		}
+		return nil
+	case uint64:
+		// UnpackOrdered's unsigned integers (msgpack uint8 and up, so a tag id past 127).
+		if t > maxSafeInteger {
+			return fallback.Newf(ReasonValue, "%d", t)
+		}
 		return nil
 	case string:
 		if !utf8.ValidString(t) || strings.ContainsAny(t, "  ") {
@@ -473,6 +485,9 @@ func checkValue(v any) error {
 	}
 	return fallback.Newf(ReasonValue, "a %T", v)
 }
+
+// maxSafeInteger is Number.MAX_SAFE_INTEGER.
+const maxSafeInteger = 1<<53 - 1
 
 // truthy is JS truthiness for a decoded value.
 func truthy(v any) bool {

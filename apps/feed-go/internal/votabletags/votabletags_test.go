@@ -215,6 +215,8 @@ func TestAnswerHandBacks(t *testing.T) {
 		"NaN":                    {with("score", math.NaN()), ReasonValue},
 		"negative zero":          {with("score", math.Copysign(0, -1)), ReasonValue},
 		"a nested object":        {with("extra", superjson.Object{}), ReasonValue},
+		"an unsafe uint64":       {with("upVotes", uint64(1<<53)), ReasonValue},
+		"an unsafe int64":        {with("downVotes", int64(-1<<53)), ReasonValue},
 		"a sub-millisecond Date": {with("lastUpvote", now.Add(-time.Hour+time.Microsecond)), ReasonValue},
 	} {
 		_, err := answer([]superjson.Object{c.tag}, nil, now)
@@ -384,5 +386,28 @@ func TestCachedTagsShapes(t *testing.T) {
 		if got := fallback.Reason(err); got != c.reason || (c.reason == "" && !hit) {
 			t.Errorf("%s: %q hit %v (%v), want %q", c.name, got, hit, err, c.reason)
 		}
+	}
+}
+
+// UnpackOrdered decodes msgpack uint8 and up (128 or more) as uint64: such a tag id, score or count is
+// an ordinary number in the answer, and a vote on that tag id still matches. (The golden fixture
+// slice-before-wd-check has scores past 127.)
+func TestAnswerUnsignedIntegers(t *testing.T) {
+	r := superjson.Object{
+		{Key: "tagId", Val: uint64(1000)}, {Key: "tagName", Val: "n"}, {Key: "tagType", Val: "Label"},
+		{Key: "score", Val: uint64(200)}, {Key: "tagNsfwLevel", Val: int64(1)}, {Key: "concrete", Val: false},
+		{Key: "source", Val: "User"},
+	}
+	out, err := answer([]superjson.Object{r}, []vote{{1000, 1}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := superjson.SerializeBuffer(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"json":[{"score":200,"concrete":false,"id":1000,"type":"Label","nsfwLevel":1,"name":"n","vote":1}]}`
+	if string(b.Bytes()) != want {
+		t.Errorf("\n got %s\nwant %s", b.Bytes(), want)
 	}
 }
