@@ -15,18 +15,14 @@ import { booleanString } from '~/utils/zod-helpers';
  * dataset is marked unavailable again, and Private.
  *
  * GET /api/admin/temp/requeue-studio-zip-datasets?token=<WEBHOOK_TOKEN>
- *   &reason=<one of REQUEUEABLE_REASONS>   (default "run has no blob dataset")
+ *   &reason=<one of REQUEUEABLE_REASONS>   (default "run has no blob dataset"; "failed" matches every
+ *                                          "failed: <message>" reason)
  *   &dryRun=true|false   (default true)
  *   &limit=500           rows per call (default 500, max 5000)
  */
 
-const REQUEUEABLE_REASONS = [
-  DATASET_UNAVAILABLE_REASONS.noBlobDataset,
-  DATASET_UNAVAILABLE_REASONS.workflowGone,
-  // Upstream error text (lib-storage, the orchestrator) as it was recorded.
-  failedReason('Upload aborted.'),
-  failedReason('Unauthorized'),
-] as const;
+const FAILED = 'failed';
+const REQUEUEABLE_REASONS = [...Object.values(DATASET_UNAVAILABLE_REASONS), FAILED] as const;
 
 const schema = z.object({
   reason: z.enum(REQUEUEABLE_REASONS).default(DATASET_UNAVAILABLE_REASONS.noBlobDataset),
@@ -43,7 +39,11 @@ export default WebhookEndpoint(async (req, res) => {
     .where('type', '=', 'Training Data')
     .where('sizeKB', '=', 0)
     .where(sql<boolean>`url = metadata->>'selectedEpochUrl'`)
-    .where(sql<boolean>`metadata->'datasetArchive'->>'reason' = ${reason}`)
+    .where(
+      reason === FAILED
+        ? sql<boolean>`metadata->'datasetArchive'->>'reason' LIKE ${failedReason('%')}`
+        : sql<boolean>`metadata->'datasetArchive'->>'reason' = ${reason}`
+    )
     .orderBy('id', 'desc')
     .limit(limit);
 
