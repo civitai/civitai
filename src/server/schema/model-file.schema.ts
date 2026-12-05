@@ -198,9 +198,8 @@ export const hasOfficialFileOfSizeSchema = z.object({
 export type HasOfficialFileOfSizeInput = z.infer<typeof hasOfficialFileOfSizeSchema>;
 
 /**
- * A version's current files, or all of them when none is current. An owner's removed Training Data
- * (`deletedAt` set) stays readable to moderators until it is purged, but never wins over the
- * dataset that replaced it.
+ * A version's current files, or all of them when none is current. A soft-deleted dataset stays a
+ * fallback for moderators but never outranks its replacement.
  */
 export function preferCurrentFiles<T extends { deletedAt?: Date | null }>(files: T[]): T[] {
   const current = files.filter((file) => file.deletedAt == null);

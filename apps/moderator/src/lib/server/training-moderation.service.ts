@@ -44,20 +44,19 @@ type FileMetadata = {
 };
 
 /**
- * A version can carry several `Training Data` files and only one of them holds the run that matters.
- * Ported from the main app's `pickBestTrainingFile` — the scoring, not just "the first row": picking
- * differently shows a moderator a workflow id that belongs to a different attempt.
- */
-/**
- * A version's current files, or all of them when none is current. An owner's removed Training Data
- * (`deletedAt` set) stays readable to moderators until it is purged, but never wins over the
- * dataset that replaced it.
+ * A version's current files, or all of them when none is current. A soft-deleted dataset stays a
+ * fallback for moderators but never outranks its replacement.
  */
 function preferCurrentFiles<T extends { deletedAt?: Date | null }>(files: T[]): T[] {
   const current = files.filter((file) => file.deletedAt == null);
   return current.length ? current : files;
 }
 
+/**
+ * A version can carry several `Training Data` files and only one of them holds the run that matters.
+ * Ported from the main app's `pickBestTrainingFile` — the scoring, not just "the first row": picking
+ * differently shows a moderator a workflow id that belongs to a different attempt.
+ */
 function pickBestTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
   all: T[]
 ): T | undefined {

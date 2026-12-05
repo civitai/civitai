@@ -1,3 +1,4 @@
+import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -5,7 +6,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 const deleteFilesForModelVersionCache = vi.hoisted(() => vi.fn());
 vi.mock('~/server/services/model-file.service', () => ({ deleteFilesForModelVersionCache }));
 
-const { setStudioDatasetShare, trainingDataShareFromQuery } = await import(
+const { getStudioDatasetShare, setStudioDatasetShare, trainingDataShareFromQuery } = await import(
   '~/server/services/training-data-share.service'
 );
 
@@ -136,5 +137,38 @@ describe('setStudioDatasetShare', () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
     await expect(setStudioDatasetShare(70, shared, owner)).resolves.toBe(false);
     expect(dbMock.dbWrite.modelFile.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('a Studio dataset the owner replaced', () => {
+  // The replace keeps the old row, soft-deleted, and the new row carries the same selectedEpochUrl.
+  let pg: PGlite;
+  beforeEach(async () => {
+    pg = new PGlite();
+    await pg.exec(`
+      CREATE TABLE "ModelFile" (
+        id int PRIMARY KEY, "modelVersionId" int NOT NULL, type text NOT NULL,
+        "sizeKB" double precision NOT NULL, metadata jsonb, "deletedAt" timestamp(3)
+      );
+      INSERT INTO "ModelFile" VALUES
+        (1, 70, 'Training Data', 1024, '{"selectedEpochUrl":"https://orch.example/E","ownRights":false}', now()),
+        (2, 70, 'Training Data', 2048, '{"selectedEpochUrl":"https://orch.example/E","ownRights":true,"shareDataset":true}', NULL);
+    `);
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      const query = Prisma.sql(strings, ...(values as never[]));
+      return (await pg.query(query.text, query.values)).rows;
+    }) as never);
+  });
+
+  it('reads the choice from the current row, not the replaced one', async () => {
+    expect(await getStudioDatasetShare(70)).toMatchObject(shared);
+  });
+
+  it('records the choice on the current row, not the replaced one', async () => {
+    await setStudioDatasetShare(70, { ownRights: true, shareDataset: false });
+    expect(written().where).toEqual({ id: 2 });
   });
 });

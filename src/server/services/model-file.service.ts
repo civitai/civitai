@@ -434,9 +434,8 @@ const replaceableFileSelect = {
 type ReplaceableFile = Prisma.ModelFileGetPayload<{ select: typeof replaceableFileSelect }>;
 
 /**
- * An owner's Training Data stays on record for moderators when the owner deletes it or uploads new
- * content behind it: the row is kept with `deletedAt` set, and purge-replaced-files removes the row
- * and its object later.
+ * An owner's Training Data is soft-deleted rather than removed, whether the owner deletes it or
+ * uploads new content behind it, so moderators can still audit it.
  */
 const keepsRemovedFile = (type: string, isModerator?: boolean) =>
   type === 'Training Data' && !isModerator;
