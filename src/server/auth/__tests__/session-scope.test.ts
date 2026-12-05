@@ -385,6 +385,15 @@ describe('REST_SCOPE_ENFORCE', () => {
     expect(first).not.toBe(createHash('sha256').update('41').digest('hex').slice(0, 16));
   });
 
+  it.each(['off', 'report'] as const)(
+    '%s keeps moderator rights for a full personal key',
+    async (mode) => {
+      setEnv({ REST_SCOPE_ENFORCE: mode });
+      bearerKey(TokenScope.Full, { user: { id: USER_ID, isModerator: true } });
+      expect((await resolve(bearerRequest()))?.user?.isModerator).toBe(true);
+    }
+  );
+
   it('off neither refuses nor logs, and still withholds moderator rights', async () => {
     setEnv({ REST_SCOPE_ENFORCE: 'off' });
     bearerKey(TokenScope.ModelsRead, { user: { id: USER_ID, isModerator: true } });

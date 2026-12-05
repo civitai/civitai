@@ -357,7 +357,8 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOption
 // REST_SCOPE_ENFORCE (enforce: imagesKey answered it already): "" (FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE
 // off) hands it back `v1-images-key-scope`; `off` and `report` pass the session as resolved, so the
 // key's user reads with neither view, as a scoped key's does (credentialViews), and a moderator is
-// handed back `v1-images-key-scope-moderator` (its flag stays on the session there).
+// handed back `v1-images-key-scope-moderator` (applySessionScope withholds its flag in every mode; that
+// hand-back is not yet ported).
 func imagesKeyScope(u *SessionUser, marks ImagesViewer, enforcement, class string) (ImagesViewer, string, error) {
 	switch enforcement {
 	case "off", "report":
