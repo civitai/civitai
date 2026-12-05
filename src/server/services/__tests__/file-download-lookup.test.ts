@@ -1,6 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 // Type-only: erased at runtime, so the dynamic-import warm-up in each describe
 // (which is what keeps the heavy module graph off the per-test timeout) still
 // does the actual loading. Replaces inline `typeof import(...)` annotations,
@@ -108,7 +111,8 @@ vi.mock('~/server/services/paid-access.service', () => ({
 // "genuinely unresolvable URL" case the fix must turn into a 404 (`not-found`),
 // NOT a 500 (`error`).
 const resolveDownloadUrlMock = vi.fn();
-vi.mock('~/utils/delivery-worker', () => ({
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<typeof DeliveryWorker>()),
   resolveDownloadUrl: resolveDownloadUrlMock,
 }));
 
@@ -143,6 +147,7 @@ function publishedModelVersion(overrides: Record<string, unknown> = {}) {
     requireAuth: false,
     usageControl: 'Download',
     baseModel: 'SD 1.5',
+    flags: 0,
     ...overrides,
   };
 }
@@ -156,6 +161,15 @@ function unpublishedModelVersion(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+// The storage urls of every weights-locked version's files, as the locked-key read returns them.
+let lockedUrls: string[] = [];
+beforeEach(() => {
+  installFakeCacheRedis();
+  lockedUrls = [];
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    lockedUrls.map((url) => ({ url }))) as never);
+});
 
 const aFile = {
   id: 55,
@@ -1310,6 +1324,122 @@ describe('getFileForModelVersion — a file that failed its scan', () => {
       await statusFor({ pickleScanResult: 'Error', virusScanResult: 'Success' }, member),
       await statusFor({ pickleScanResult: 'Pending', virusScanResult: 'Pending' }, member),
     ]).toEqual(['success', 'success']);
+  });
+});
+
+describe('getFileForModelVersion — a weights-locked version', () => {
+  let getFileForModelVersion: typeof FileService.getFileForModelVersion;
+  beforeAll(async () => {
+    ({ getFileForModelVersion } = await import('../file.service'));
+  }, 60000);
+
+  beforeEach(() => {
+    versionRead.mockReset();
+    listDownloadFilesMock.mockReset();
+    hasEntityAccessMock.mockReset();
+    resolveDownloadUrlMock.mockReset();
+    getPaidAccessMock.mockReset();
+
+    listDownloadFilesMock.mockResolvedValue([
+      { ...aFile, pickleScanResult: 'Success', virusScanResult: 'Success' },
+    ]);
+    // A grant carrying every permission bit, a buyer's download included.
+    hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: -1 }]);
+    getPaidAccessMock.mockResolvedValue({});
+    resolveDownloadUrlMock.mockResolvedValue({ url: 'https://cdn/ok', urlExpiryDate: new Date() });
+  });
+
+  const owner = { id: 999 };
+  const member = { id: 5 };
+  const moderator = { id: 6, isModerator: true };
+
+  const statusesFor = async (version: Record<string, unknown>) => {
+    versionRead.mockResolvedValue(publishedModelVersion(version));
+    const statuses: string[] = [];
+    for (const user of [moderator, owner, member]) {
+      const result = await getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'download-route', actor: 'user' },
+        redCapable: false,
+      });
+      statuses.push(result.status);
+    }
+    return statuses;
+  };
+
+  it('refuses a moderator, the owner and a member holding a download grant', async () => {
+    for (const usageControl of ['Download', 'Generation']) {
+      expect(await statusesFor({ usageControl, flags: ModelVersionFlag.WeightsLocked })).toEqual([
+        'downloads-disabled',
+        'downloads-disabled',
+        'downloads-disabled',
+      ]);
+    }
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
+  // A caller who can't see the version must not learn that it exists and is locked.
+  it("answers a caller who can't see a locked version exactly as for a missing one", async () => {
+    const fetchAs = (user: Record<string, unknown>) =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user,
+        attribution: { caller: 'download-route', actor: 'user' },
+        redCapable: false,
+      });
+    versionRead.mockResolvedValue(undefined);
+    const missing = await fetchAs(member);
+    expect(missing).toEqual({ status: 'not-found' });
+
+    const flags = ModelVersionFlag.WeightsLocked;
+    versionRead.mockResolvedValue(unpublishedModelVersion({ flags }));
+    expect(await fetchAs(member)).toEqual(missing);
+    expect((await fetchAs(owner)).status).toBe('downloads-disabled');
+
+    const deleted = publishedModelVersion({ flags });
+    versionRead.mockResolvedValue({ ...deleted, model: { ...deleted.model, status: 'Deleted' } });
+    expect(await fetchAs(member)).toEqual(missing);
+    expect(await fetchAs(owner)).toEqual(missing);
+    expect((await fetchAs(moderator)).status).toBe('downloads-disabled');
+  });
+
+  it('still serves an unlocked Generation-Only version to a moderator and the owner only', async () => {
+    expect(await statusesFor({ usageControl: 'Generation', flags: 0 })).toEqual([
+      'success',
+      'success',
+      'downloads-disabled',
+    ]);
+  });
+
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it("refuses everyone a file of an unlocked version that shares a locked version's url", async () => {
+    lockedUrls = [aFile.url];
+    expect(await statusesFor({ usageControl: 'Download', flags: 0 })).toEqual([
+      'downloads-disabled',
+      'downloads-disabled',
+      'downloads-disabled',
+    ]);
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("serves the CSAM report archiver's fetch, and refuses the same moderator without it", async () => {
+    // A locked version's own files are in the locked-key set, so the url check must exempt it too.
+    lockedUrls = [aFile.url];
+    versionRead.mockResolvedValue(
+      publishedModelVersion({ usageControl: 'Download', flags: ModelVersionFlag.WeightsLocked })
+    );
+    const fetchAs = (weightsLockExempt?: 'csam-report') =>
+      getFileForModelVersion({
+        modelVersionId: 1,
+        user: moderator,
+        attribution: { caller: 'other', actor: 'internal' },
+        redCapable: true,
+        weightsLockExempt,
+      });
+
+    expect((await fetchAs('csam-report')).status).toBe('success');
+    expect((await fetchAs()).status).toBe('downloads-disabled');
   });
 });
 

@@ -37,7 +37,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "modelId" int, "trainingStatus" text, "uploadType" "ModelUploadType",
     name text, "trainingDetails" jsonb, status "ModelStatus" DEFAULT 'Draft',
     "trainedWords" text[] DEFAULT '{}', "createdAt" timestamp(3) DEFAULT now(),
-    "updatedAt" timestamp(3) DEFAULT now()
+    "updatedAt" timestamp(3) DEFAULT now(), flags int NOT NULL DEFAULT 0
   );
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY, "modelVersionId" int, url text, name text, "overrideName" text, type text,
