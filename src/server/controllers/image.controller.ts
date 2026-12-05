@@ -178,8 +178,9 @@ export const moderateImageHandler = async ({
 }) => {
   try {
     // Delegated to the moderator spoke, which owns image moderation now: block/unblock + every side effect
-    // (pHash blocklist, DeleteTOS analytics, tos-violation notification, gallery/comic invalidation). We stay the thin authed proxy because the client callers (NeedsReviewBadge,
-    // UnblockImage) can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
+    // (pHash blocklist, DeleteTOS analytics, tos-violation notification, gallery/comic invalidation).
+    // We stay the thin authed proxy because the client callers (NeedsReviewBadge, UnblockImage)
+    // can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
     // live caller sets them, and the spoke derives the same values via mapToViolationType + report details.
     await moderatorApp.imageModerate({
       ids: input.ids,
