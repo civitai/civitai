@@ -825,6 +825,14 @@ type Server struct {
 	// SearchAnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets
 	// MixedAuthEndpoint's 403 here (nodeanswer.SearchBanned); off, the `search-banned` hand-back.
 	SearchAnswerBanned bool
+	// SearchAnswerUnknownKey is FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH
+	// and SearchServeCredential, and does anything only with FEED_GO_BEARER_KEY_MISS_FILL): on the
+	// PUBLIC `/api/search/*` route, an API key the primary has no ApiKey row for (auth.UnknownKey) is
+	// searched signed out with the credentialed headers, as Node answers it, instead of handed back
+	// `bearer-key-unknown`; with SearchAnswerRegionBlocked a blocked region's such request gets the 451
+	// (searchUnknownKey; DESIGN.md §16.15). Counted (feed_go_v1_unknown_key_total, feed_endpoint
+	// site-search) on or off. Off, the route behaves exactly as before it existed.
+	SearchAnswerUnknownKey bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler

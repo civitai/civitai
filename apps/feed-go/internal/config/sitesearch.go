@@ -108,6 +108,16 @@ type SiteSearch struct {
 	// AnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets the
 	// wrapper's 403 here (getApiAuthSession's refusal), instead of the `search-banned` hand-back.
 	AnswerBanned bool
+	// AnswerUnknownKey is FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY (default off): a public request whose API key
+	// the primary has no ApiKey row for (FEED_GO_BEARER_KEY_MISS_FILL's read found none: an unknown,
+	// deleted or expired key) is searched signed out with the credentialed headers, as Node answers it
+	// (getSessionFromBearerToken returns null and MixedAuthEndpoint's headers are a header read), instead
+	// of handed back (`bearer-key-unknown`); with AnswerRegionBlocked, a blocked region's such request
+	// gets the handler's 451 with those headers (DESIGN.md §16.15, §18.7). Needs FEED_GO_BEARER_AUTH and
+	// FEED_GO_SEARCH_SERVE_CREDENTIAL (ValidateUnknownKey); inert without FEED_GO_BEARER_KEY_MISS_FILL
+	// (no miss is read, so none is ever unknown). The env name's FEED_GO_SEARCH_ prefix ties it to the
+	// site-search route alone.
+	AnswerUnknownKey bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -143,6 +153,7 @@ func LoadSiteSearch() SiteSearch {
 		AnswerBodyParser:        boolEnv("FEED_GO_SEARCH_ANSWER_BODY_PARSER", false),
 		StripUnknownKeys:        boolEnv("FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", false),
 		AnswerBanned:            boolEnv("FEED_GO_SEARCH_ANSWER_BANNED", false),
+		AnswerUnknownKey:        boolEnv("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY", false),
 		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
 		MetadataAPIKeyNext:      strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY_NEXT")),
 	}
@@ -157,6 +168,25 @@ func (c SiteSearch) Validate() error {
 	}
 	if c.Serve && c.Host == "" {
 		return errors.New("FEED_GO_SERVE_SEARCH is on without NEXT_PUBLIC_SEARCH_HOST: the public /api/search route reads the search backend the Node app reads")
+	}
+	return nil
+}
+
+// ValidateUnknownKey refuses FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY without bearerAuth (FEED_GO_BEARER_AUTH:
+// no API key is resolved, so none is ever found to have no row) or without
+// FEED_GO_SEARCH_SERVE_CREDENTIAL (the route hands back every API credential as `bearer-token` before
+// reading it): either way the setting would claim what it cannot do.
+func (c SiteSearch) ValidateUnknownKey(bearerAuth bool) error {
+	if !c.AnswerUnknownKey {
+		return nil
+	}
+	switch {
+	case !bearerAuth && !c.ServeCredential:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH and FEED_GO_SEARCH_SERVE_CREDENTIAL: site search reads no API key without both")
+	case !bearerAuth:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH: site search reads API keys with the key resolver that switch turns on")
+	case !c.ServeCredential:
+		return errors.New("FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY is on without FEED_GO_SEARCH_SERVE_CREDENTIAL: site search hands back every API credential unread without that switch")
 	}
 	return nil
 }

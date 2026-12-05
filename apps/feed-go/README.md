@@ -292,7 +292,12 @@ caches from the primary and decides it as any non-full key (DESIGN.md §13.8.1, 
 routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back
 (`bearer-key-unknown`); a `?token=` sent with a session cookie is still handed back
 (`v1-unknown-key-cookie`, it may be the webhook token) (DESIGN.md §16.15;
-`feed_go_v1_unknown_key_total`). A list request
+`feed_go_v1_unknown_key_total`). `FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY` (default off; needs
+`FEED_GO_BEARER_AUTH` and `FEED_GO_SEARCH_SERVE_CREDENTIAL`, and acts only with
+`FEED_GO_BEARER_KEY_MISS_FILL`) does the same on `POST /api/search/*`: the signed-out search with the
+credentialed headers, or a blocked region's 451 with them with `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED`,
+instead of `bearer-key-unknown`; a `?token=` stays `bearer-query-token` (DESIGN.md §16.15). A refused
+key's fallback log line carries `key_hash8`, the first 8 hex characters of its hash, never the key. A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a

@@ -1147,6 +1147,9 @@ func run(log *slog.Logger) error {
 	if err := sc.Validate(); err != nil {
 		return err
 	}
+	if err := sc.ValidateUnknownKey(cfg.BearerAuth); err != nil {
+		return err
+	}
 	searchDeps := &server.SearchDeps{Rate: cache, KeyPrefix: cfg.CacheKeyPrefix}
 	searchProfanity, err := searchProfanityChecker(ctx, cfg, sc, cache, reg, log)
 	if err != nil {
@@ -1470,7 +1473,9 @@ func run(log *slog.Logger) error {
 		SearchStripUnknownKeys: sc.StripUnknownKeys,
 		// FEED_GO_SEARCH_ANSWER_BANNED: the wrapper's 403 to a banned session written here.
 		SearchAnswerBanned: sc.AnswerBanned,
-		RequestBudget:      cfg.RequestBudget,
+		// FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY: an API key with no ApiKey row, searched signed out.
+		SearchAnswerUnknownKey: sc.AnswerUnknownKey,
+		RequestBudget:          cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
 		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
