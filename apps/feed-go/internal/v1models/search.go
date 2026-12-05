@@ -356,16 +356,11 @@ func (c *MeiliClient) search(ctx context.Context, req SearchRequest) ([]int, err
 // call is one search call's POST, re-sent once with the next key while the keys are rotated: the 2xx
 // body (at most max bytes), else an error.
 func (c *MeiliClient) call(ctx context.Context, target string, body []byte, max int) ([]byte, error) {
-	key := c.keys.Key()
-	status, raw, err := c.post(ctx, target, body, key, max)
+	status, raw, err := c.keys.Send(func(key string) (int, []byte, error) {
+		return c.post(ctx, target, body, key, max)
+	})
 	if err != nil {
 		return nil, err
-	}
-	if retry, ok := c.keys.RetryKey(key, status, raw); ok {
-		if status, raw, err = c.post(ctx, target, body, retry, max); err != nil {
-			return nil, err
-		}
-		c.keys.Resent(retry, status, raw)
 	}
 	if status < 200 || status > 299 {
 		return nil, fmt.Errorf("search: status %d", status)
