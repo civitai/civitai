@@ -86,7 +86,7 @@ type world struct {
 	exists bool
 	goals  [][]any
 	totals [][]any
-	// paid is the PaidAccess row's endsAt (a *time.Time or nil), when there is a row.
+	// paid is the PaidAccess row's endsAt (a time.Time or nil), when there is a row.
 	paid []any
 	// settings are the goal owner's settings by user id (nil: SQL NULL); a user absent has no row.
 	settings map[int][]byte
@@ -97,7 +97,7 @@ type world struct {
 // published is a visible version's row.
 func published() []any {
 	at := now.Add(-24 * time.Hour)
-	return []any{"Published", &at, "Public", ownerID, "Published", "Public", false}
+	return []any{"Published", at, "Public", ownerID, "Published", "Public", false}
 }
 
 func (w *world) db() *testkit.DB {
@@ -241,11 +241,11 @@ func TestServeGateWindow(t *testing.T) {
 		"ended":                      {paidEntry(ms - 1), nil, false},
 		"no end (permanent)":         {paidEntry(nil), nil, false},
 		"no gate (notFound marker)":  {jspack.Pack(jspack.O("entityId", float64(versionID), "notFound", true)), nil, false},
-		"row: a millisecond out":     {nil, []any{ptr(now.Add(time.Millisecond))}, true},
-		"row: ends now":              {nil, []any{ptr(now)}, false},
+		"row: a millisecond out":     {nil, []any{endsAt(now.Add(time.Millisecond))}, true},
+		"row: ends now":              {nil, []any{endsAt(now)}, false},
 		"row: no end":                {nil, []any{nil}, false},
 		"no row (free)":              {nil, nil, false},
-		"a debounce marker: the row": {jspack.Pack(jspack.O("entityId", float64(versionID), "debounce", true)), []any{ptr(now.Add(time.Hour))}, true},
+		"a debounce marker: the row": {jspack.Pack(jspack.O("entityId", float64(versionID), "debounce", true)), []any{endsAt(now.Add(time.Hour))}, true},
 	} {
 		rdb := testkit.NewRedis()
 		rdb.SetString(KeyGoals+":501", goalEntry(goal()))
@@ -263,7 +263,9 @@ func TestServeGateWindow(t *testing.T) {
 	}
 }
 
-func ptr(t time.Time) *time.Time { return &t }
+// endsAt is a PaidAccess endsAt value as the row holds it: testkit scans a time.Time into the *time.Time
+// destination, as pgx does a timestamp.
+func endsAt(t time.Time) any { return t }
 
 // The creator opt-out reads the GOAL's user (not the model's owner): hidden only while their settings
 // hold a truthy hideDonationGoals (as JS reads it) and their membership entry is true.
@@ -370,7 +372,7 @@ func TestServeLooksUpAMiss(t *testing.T) {
 func TestServeCacheFailures(t *testing.T) {
 	rdb := shown()
 	rdb.Err = errors.New("cluster down")
-	w := &world{version: published(), exists: true, paid: []any{ptr(now.Add(time.Hour))}, settings: map[int][]byte{},
+	w := &world{version: published(), exists: true, paid: []any{endsAt(now.Add(time.Hour))}, settings: map[int][]byte{},
 		goals: [][]any{{goalID, 5000, "Train v2", true, goalUser, createdAt, "GPU hours", versionID}}, totals: [][]any{{goalID, 1250}}}
 	if got, err := serve(t, rdb, w); err != nil || got != shownBody {
 		t.Errorf("cluster down: %s, %v; want the looked-up goal", got, err)
