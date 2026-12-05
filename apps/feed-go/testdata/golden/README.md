@@ -489,6 +489,21 @@ feed-go's public route to the same fixtures.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-storyline-posts.mjs   # from the repo root
 ```
 
+## engaged-models
+
+`engaged-models/*.json` hold `user.getEngagedModelsByIds` (DESIGN.md §33), written by
+`gen-engaged-models.mjs`: per fixture the viewer's id, the input, the two statements Node sends (text,
+arguments and the rows the replica answers with: the engagements and the recommended reviews among the
+ids) and Node's answer as superjson and devalue. The statements (as Kysely compiles them) and the reduce
+are transcriptions; `src/server/services/__tests__/engaged-models.feed-go-golden.test.ts` runs the real
+service, through the real Kysely query functions, over the same rows and requires the same statements
+and bytes. `internal/server/engagedmodels_golden_test.go` holds feed-go's public route to the same
+fixtures.
+
+```bash
+GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-engaged-models.mjs   # from the repo root
+```
+
 ## user-creator
 
 `user-creator/cases.json` holds `user.getCreator` (DESIGN.md §26), written by `gen-user-creator.mjs`

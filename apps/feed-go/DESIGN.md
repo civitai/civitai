@@ -7681,3 +7681,97 @@ Known divergences, each accepted:
   on a call handed back as not visible or blocked;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+## 33. `user.getEngagedModelsByIds` (tRPC; served only behind `FEED_GO_SERVE_ENGAGED_MODELS`, default off)
+
+The engaged-model membership behind model cards, category cards and image resources: which of the
+model ids on screen the signed-in viewer has favorited, hidden, muted, asked to be notified about or
+recommended. The client asks once per page of ids it has not seen (at most 200 per call). Its Node CPU
+is the procedure chain, the two statements' row handling and the answer's serialization (on 2026-12-04,
+1.03% of the tRPC pool's active-JS CPU, ~31.4 calls/s, ~0.43 ms per call). Node keeps no cache for it,
+so the port reads the replica as Node does. It writes nothing. No shadow: parity is pinned by fixtures
+the running Node service is checked against (§33.4).
+
+### 33.1 What the Node path does
+
+Router `user.getEngagedModelsByIds` (`protectedProcedure`, `.meta({ requiredScope: UserRead })`, input
+`getEngagedModelsByIdsSchema`, `{ modelIds: number[] }` of 1 to 200 finite numbers) →
+`getUserEngagedModelsByIdsHandler` → `getUserEngagedModelsByIds({ id: ctx.user.id, modelIds })`
+(`src/server/services/user.service.ts`):
+
+1. protectedProcedure's isAuthed: signed out, or a user with `deletedAt`, is UNAUTHORIZED; a banned
+   user is FORBIDDEN;
+2. two statements on kyselyRead, concurrently: `listModelEngagements` (`select "modelId", "type" from
+   "ModelEngagement" where "userId" = $1 and "modelId" in (...)`) and `getResourceReviewsByUserId({
+   recommended: true, modelIds })` (`listUserRecommendedReviews`: `select "ResourceReview"."modelId",
+   "ResourceReview"."modelVersionId" from "ResourceReview" where "ResourceReview"."userId" = $1 and
+   "ResourceReview"."recommended" = $2 and "ResourceReview"."modelId" in (...)`). Kysely binds every id
+   as sent, duplicates included; neither statement has an ORDER BY;
+3. the engagement rows are reduced into `{ [type]: modelId[] }` (a key per type in the order the rows
+   first name it, each list in row order), then `Recommended` is set to the review rows' model ids in
+   row order (always present; a model recommended under two versions is listed twice).
+
+A failed statement is `throwDbError`'s 500. No feature flag is read. createContext's cache policy
+applies (nothing in the chain changes it).
+
+### 33.2 What is served, and what is handed back
+
+Served (`internal/engagedmodels`, `computeEngagedModels`): an unbatched GET with `{ modelIds }` (the
+client's `authed` accepted and ignored), each id an int4 (0 and negatives included: bound, matching
+nothing, as in Node), from a signed-in session that is not an API key's user, banned or deleted; a
+moderator is answered for their own id, as anyone. Both statements are sent with Node's text and
+arguments (the session's user id bound), concurrently, and the answer is assembled in row order.
+
+| Reason | Why |
+|---|---|
+| `engaged-models-off` | the switch is off (nothing is read) |
+| `engaged-models-unconfigured` | no replica or resolver wired |
+| `method`, `input-envelope`, `input-invalid`, `input-unknown-key` | not a GET, a batch or an envelope the app reads differently; the schema's 400 (no `modelIds`, not an array, empty, more than 200, an element that is not a finite number); a key zod strips other than `authed` |
+| `engaged-models-id` | an id that is not an int4 (a fraction, out of range): Kysely binds it as sent and Postgres refuses the statement, Node's 500 |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares |
+| `engaged-models-signed-out` | Node's UNAUTHORIZED; the web client never sends it signed out |
+| `engaged-models-banned` | isAuthed's FORBIDDEN |
+| `engaged-models-deleted` | the cached session user's `deletedAt` is truthy, or of a kind whose truthiness is not read here (requireSignedIn's UNAUTHORIZED) |
+| `engaged-models-api-key` | an API key's UserRead scope check is not modelled |
+| `engaged-models-type` | an engagement row whose `type` is not one of ModelEngagementType's four values (a key JS orders or treats otherwise is not modelled) |
+
+A failed statement is an error (`error` hand-back), as Node's is a 500; no partial answer is written.
+
+### 33.3 Flags and settings
+
+`FEED_GO_SERVE_ENGAGED_MODELS` (default off). Every env name of this route starts
+`FEED_GO_ENGAGED_MODELS_` or is that switch (the deletion clock's `engaged-models` label). The route
+shares the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
+`engaged-models` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's Go
+transport (Flipt `feed-go-transport-engaged-models`) and an exact-path edge route send
+`/api/trpc-go/user.getEngagedModelsByIds` here; nothing in this change does.
+
+Measured 2026-12-04 (`civitai_app_trpc_caller_calls_total{path="user.getEngagedModelsByIds"}`, 1 h
+rate): 31.38 calls/s from `session` callers, 0.002/s `anon_browser`, none from `api_key` (the same
+metric reads 26.3/s `api_key` across all procedures, so the class is observable). The served share is
+therefore every signed-in browser call but the banned and deleted sessions'; the client sends at most
+200 positive ids (useEngagedModelMembership), so `engaged-models-id` is not expected from it.
+
+### 33.4 Parity evidence and known divergences
+
+`testdata/golden/engaged-models/` (written by `gen-engaged-models.mjs`) holds per fixture the viewer, the
+two statements (text, arguments, rows) and Node's answer as superjson and devalue: types keyed in
+first-seen order with a duplicate id, an id without rows and a model recommended twice; no rows; every
+type, one met again last, without `authed`; recommendations only; 200 ids with the int4 bounds, 0 and a
+negative id. `src/server/services/__tests__/engaged-models.feed-go-golden.test.ts` runs the real
+service, through the real Kysely query functions, over the same rows and requires the same statements
+and bytes; `TestEngagedModelsGolden` requires the same of this route (for a viewer and a moderator);
+`TestIntegrationServe` runs the statements on Postgres.
+
+Known divergences, each accepted:
+
+- **Row order is the replica's.** Neither statement orders its rows, so the lists (and the types' key
+  order) are in the order Postgres returns them; this port reads them in that order, as Node does, so
+  the same rows give the same bytes, but two executions of the statement (Node's and this one's) are
+  not guaranteed one order. The client reads the lists as sets;
+- each distinct id count is a distinct statement text (Kysely spells one placeholder per id), up to 200
+  shapes per statement. Node's driver sends them unnamed and keeps none; here both run unnamed too
+  (`engagedmodels.Unprepared`, pgx's `QueryExecModeExec`), so they never enter pgx's per-connection
+  statement cache and push out other routes' statements;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
+  (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.

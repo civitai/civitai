@@ -57,6 +57,7 @@ var trpcProcedures = map[string]string{
 	EndpointStorylinePosts:    ProcedureStorylinePosts,
 	EndpointStickerPlacements: ProcedureStickerPlacements,
 	EndpointVotableTags:       ProcedureVotableTags,
+	EndpointEngagedModels:     ProcedureEngagedModels,
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with
@@ -230,6 +231,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointStorylinePosts:    "FEED_GO_FALLBACK_URL",
 	EndpointStickerPlacements: "FEED_GO_FALLBACK_URL",
 	EndpointVotableTags:       "FEED_GO_FALLBACK_URL",
+	EndpointEngagedModels:     "FEED_GO_FALLBACK_URL",
 }
 
 // CheckHandBackOff refuses a FEED_GO_HANDBACK_OFF naming anything but a public route's endpoint label
