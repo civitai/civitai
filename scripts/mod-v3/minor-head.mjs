@@ -253,7 +253,7 @@ else {
     const pos = rows.filter((r) => r.y === '1');
     const blocked = (rs) => rs.filter((r) => status.get(Number(r.imageId)) === 'skipped-blocked');
     const k = blocked(pos).length;
-    // A Blocked id sent before the embed skipped Blocked is a step-failed row, not skipped-blocked: show every reason.
+    // A Blocked id sent before the embed skipped Blocked has a failed row, not skipped-blocked: show every reason.
     const positivesWithoutVectorByStatus = {};
     for (const r of pos.filter((r) => !vectorOf.has(Number(r.imageId)))) {
       const s = status.get(Number(r.imageId)) ?? 'no failed.csv row';

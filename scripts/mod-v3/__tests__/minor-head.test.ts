@@ -51,7 +51,10 @@ function runHead(
     join(dir, 'detector.csv'),
     [
       'imageId,scanned,triggered,score,animeLabel',
-      ...rows.map(([id, , y], i) => `${id},1,${i % 10 === 0 ? y : 0},0.3,anime`),
+      // Ids divisible by 4 are real (a label off the anime list), the rest anime.
+      ...rows.map(
+        ([id, , y], i) => `${id},1,${i % 10 === 0 ? y : 0},0.3,${id % 4 === 0 ? 'photo' : 'anime'}`
+      ),
     ].join('\n')
   );
   const out = join(dir, 'head');
@@ -168,7 +171,16 @@ describe('minor-head.mjs', () => {
       blockedShareOfPositives: 0.4,
       positivesWithoutVectorByStatus: { 'skipped-blocked': 4, 'step-failed:failed': 1 },
     });
-    expect(metrics.blockedLoss.eval.anime.positivesBlocked).toBe(4);
+    // 202 and 206 are anime, 204 and 208 real.
+    expect(metrics.blockedLoss.eval.anime.positivesBlocked).toBe(2);
+    expect(metrics.blockedLoss.eval.real.positivesBlocked).toBe(2);
+    // Ruled = eval + train less scanner negatives: 10 + 20 positives, never train_scan or scanner rows.
+    expect(metrics.blockedLoss.ruled.all).toMatchObject({
+      rows: 60,
+      positives: 30,
+      positivesWithVector: 25,
+      positivesBlocked: 4,
+    });
     expect(metrics.holdout.all.ruling.at05).toMatchObject({ tp: 5, fn: 0, n: 14 });
   });
 
