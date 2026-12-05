@@ -94,6 +94,20 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_feed_go_transport_sticker_placements).toBe('false');
   });
 
+  it('carries the generation-data transport cohort under its exact Loki field name', () => {
+    // A wire string: the generation data's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_generation_data`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({
+      feedGoTransportGenerationData: true,
+      feedGoTransportDonationGoal: false,
+    });
+    expect(on.exp_feed_go_transport_generation_data).toBe('true');
+    expect(on.exp_feed_go_transport_donation_goal).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportDonationGoal: true });
+    expect(off.exp_feed_go_transport_generation_data).toBe('false');
+    expect(off.exp_feed_go_transport_donation_goal).toBe('true');
+  });
+
   it('carries the donation-goal transport cohort under its exact Loki field name', () => {
     // A wire string: the donation goal's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_donation_goal`. Its own flag, independent of the others.
