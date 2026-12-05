@@ -298,10 +298,9 @@ export async function processImageScanWorkflow({
   // The verdict is persisted; throwing here would 400 a finished webhook and have
   // the orchestrator re-run it. Log and fall through to the signal send.
   try {
-    // Terminal outcome reached (Scanned or Blocked, or a refused lift that leaves the row as
-    // stored, which a later scan does not change) — drop the ImageScan JobQueue row so it doesn't linger as a stale
-    // entry until the ingest-images cron happens to prune it. Error scans take the
-    // early-return branches above and stay queued for retry.
+    // Terminal outcome reached (Scanned, Blocked, or a refused lift) — drop the ImageScan
+    // JobQueue row so it doesn't linger as a stale entry until the ingest-images cron happens to
+    // prune it. Error scans take the early-return branches above and stay queued for retry.
     await removeImageScanJobQueue([image.id]);
 
     await recordImageScan({

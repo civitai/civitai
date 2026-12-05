@@ -657,9 +657,9 @@ async function logScanAfterReview(image: ScanImage, toUpdate: Prisma.ImageUpdate
 }
 
 /**
- * The withheld leg that kept a lifting verdict off the row, with the row as stored; undefined
- * when `skippedOtherwise` (SQL over "Image") skipped it or it is not withheld; null when the read
- * failed.
+ * The withheld leg that kept a lifting verdict off the row, with the row as stored.
+ * - undefined: no row, `skippedOtherwise` (SQL over "Image") skipped it, or it is not withheld.
+ * - null: the read failed.
  */
 async function withheldLegOfSkippedLift(imageId: number, skippedOtherwise: Prisma.Sql) {
   const row = await dbWrite.$queryRaw<
