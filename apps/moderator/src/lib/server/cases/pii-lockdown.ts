@@ -20,12 +20,13 @@ export type PiiLockdown = 'ok' | 'open' | 'no-role';
  *
  * `open`: it can read a closed table or the Legal view, or write any case table or view (both feed views
  * are auto-updatable, so a write on one is a write on a closed table), directly, through PUBLIC, or
- * through a role it can SET ROLE to; or it can't read the definitions it is meant to. A view that doesn't exist yet passes, so
- * a deploy that lands before the schema re-run doesn't block case data. `no-role`: the role doesn't
- * exist, so there is nothing to be open to.
+ * through a role it can SET ROLE to; or it can't read the definitions it is meant to. A view that
+ * doesn't exist yet passes, so a deploy that lands before the schema re-run doesn't block case data.
+ * `no-role`: the role doesn't exist, so there is nothing to be open to.
  *
- * Also `open` when the Legal role (if it exists) can read anything but its view, or write anything,
- * directly or through a role it can SET ROLE to: the `closed` column of the Legal read-back.
+ * Also `open` when the Legal role (if it exists) can read any of those tables or views but its own, or
+ * write any of them, directly or through a role it can SET ROLE to: the `closed` column of the Legal
+ * read-back. A new case table or view must be added to the lists here to be checked.
  */
 export async function readPiiLockdown(db: Kysely<unknown>): Promise<PiiLockdown> {
   const { rows } = await sql<{ ok: boolean | null }>`

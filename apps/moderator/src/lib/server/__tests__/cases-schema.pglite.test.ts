@@ -437,7 +437,7 @@ describe('cases/schema.sql', () => {
 
   describe('Legal DMCA notice view', () => {
     // Never an uploader, a content hash, the parties or the messages: a column added here is disclosed to
-    // the Legal desk.
+    // the Legal desk. Decided in civitai/civitai#11759.
     const LEGAL_COLUMNS = [
       'case_id',
       'public_ref',
@@ -587,7 +587,8 @@ describe('cases/schema.sql', () => {
     it.each([
       ['a read of a case table', `GRANT SELECT ON case_record TO internal_tools_legal`],
       ['a write on its view', `GRANT UPDATE ON case_legal_dmca_notice_v TO internal_tools_legal`],
-      ['a read through PUBLIC', `GRANT SELECT ON case_party TO PUBLIC`],
+      // The read-only role may read the definitions, so only the Legal check can call this one open.
+      ['a read through PUBLIC', `GRANT SELECT ON process_definition TO PUBLIC`],
       [
         'a read through SET ROLE',
         `CREATE ROLE readers; GRANT SELECT ON case_target TO readers;
