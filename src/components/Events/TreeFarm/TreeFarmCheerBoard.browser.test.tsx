@@ -156,8 +156,8 @@ describe('the event page celebration board', () => {
     expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
   });
 
-  // Opting in or out changes what these boards return to the viewer (civitai/civitai#11748 gates
-  // them to opted-in viewers), so a board already on screen must refetch when the switch flips.
+  // The boards' content depends on the viewer's opt-in, so a board already on screen must refetch
+  // when the switch flips.
   test('refetches the boards when the switch flips', async () => {
     let optedIn = false;
     wire = installTrpcWire({
@@ -188,6 +188,22 @@ describe('the event page celebration board', () => {
     await expect.element(page.getByText('snowmaker')).toBeVisible();
     await expect.poll(() => wire?.callsTo('treeFarm.getLeaderboard').length).toBe(2);
     await expect.poll(() => wire?.callsTo('treeFarm.getMyRanks').length).toBe(2);
+  });
+
+  test('signed out: a sign-in invitation, with no roster or opt-in fetch', async () => {
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => roster,
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn: true }),
+    });
+    mounted = await renderWithTrpcWire(<TreeFarmLeaderboardPreview signedIn={false} />, {
+      viewer: VIEWER,
+      flags: {},
+    });
+    await expect.element(page.getByRole('link', { name: 'Sign in to join' })).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(wire?.callsTo('treeFarm.getMyRosterOptIn')).toHaveLength(0);
+    expect(wire?.callsTo('treeFarm.getRoster')).toHaveLength(0);
+    expect(page.getByText('snowmaker').all()).toHaveLength(0);
   });
 
   test('falls back to the invitation when the opt-in status cannot be read', async () => {
