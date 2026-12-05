@@ -455,6 +455,13 @@ describe('the roster', () => {
     expect(storedHas(2)).toEqual([false, false, false]);
   });
 
+  it('keeps an opted-out placer off the roster while the owned read fails', async () => {
+    await h.pg.exec(`UPDATE "User" SET settings = '{}' WHERE id = 2`);
+    dbMock.dbRead.cosmeticShopItem.findMany.mockRejectedValue(new Error('db down'));
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(storedHas(2)).toEqual([false, false, false]);
+  });
+
   // The roster is written before the rungs, so a rung failure cannot leave it to expire.
   it('writes the roster boards even when the rung step throws', async () => {
     fake.zsets.clear();
