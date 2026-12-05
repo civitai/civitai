@@ -221,7 +221,9 @@ function unretrievedInputsLine(job: StoredEvidenceJob) {
     return `Generation workflow ${id}: ${retrieved} of ${
       retrieved + missing
     } input files were retrieved when this report was prepared; the rest were not.`;
-  if (retrieved || job.storedInputs === 'from-manifest-partial') return null;
+  if (job.storedInputs === 'from-manifest-partial') return null;
+  if (retrieved)
+    return `Generation workflow ${id}: ${retrieved} input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
   return job.storedInputs === 'not-confirmed-no-run-counts'
     ? `Generation workflow ${id}: its input files were not retrieved when this report was prepared.`
     : `Generation workflow ${id}: no record of its input files was found when this report was prepared.`;

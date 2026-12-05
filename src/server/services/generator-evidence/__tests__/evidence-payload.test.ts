@@ -256,16 +256,20 @@ describe('the report line for a workflow whose input files were not all retrieve
       { storedInputs: 'from-manifest', blobs: [input('IN1')] },
       [],
     ],
-    // No line would be true: the report holds input files, so "no record" or "not retrieved" is false.
+    // The report holds input files, but nothing confirms there were no others.
     [
       'no manifest, but the generator read named inputs',
       { storedInputs: 'not-read-no-manifest', blobs: [input('IN1')] },
-      [],
+      [
+        `Generation workflow ${ID}: 1 input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`,
+      ],
     ],
     [
       'an unconfirmed read that retrieved inputs, none known missing',
-      { storedInputs: 'not-confirmed-no-run-counts', blobs: [input('IN1')] },
-      [],
+      { storedInputs: 'not-confirmed-no-run-counts', blobs: [input('IN1'), input('IN2')] },
+      [
+        `Generation workflow ${ID}: 2 input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`,
+      ],
     ],
     ['a filing from before stored inputs were recorded', {}, []],
   ])('%s', (_, over, expected) => {
