@@ -92,13 +92,9 @@
  *   REGISTRY_ADAPTER_SIGNING_KEY   a base64url 32-byte Ed25519 seed; when set, the `service`
  *                                  stream's entities are signed (`signing.ts`) and the keys are
  *                                  served at /.well-known/jwks.json, named by the protected
- *                                  resource metadata. Unset: nothing is signed. A malformed key, or
- *                                  a seq store that cannot be reached, sends entities unsigned and
- *                                  is logged; it never stops the adapter
- *   REGISTRY_ADAPTER_SIGNING_RETIRED_KEYS
- *                                  comma-separated base64url 32-byte public keys of rotated-out
- *                                  signing keys, still listed in the JWKS; a malformed one is
- *                                  skipped and logged
+ *                                  resource metadata when that is served. Unset: nothing is signed.
+ *                                  A malformed key, or a seq store that cannot be reached, sends
+ *                                  entities unsigned and is logged; it never stops the adapter
  *   REGISTRY_ADAPTER_POLICY_ENFORCE "1" (with REGISTRY_ADAPTER_POLICY_URL): a signed-in user's
  *                                  subscription streams the service's audience instead, waiting
  *                                  at most the timeout above, and this source's own on any
@@ -239,12 +235,10 @@ function main() {
   const signingConfig = parseSigningConfig(process.env);
   for (const line of signingConfig.warnings) console.warn('registry-adapter: WARNING:', line);
   const signingKey = signingConfig.key;
-  const signing = signingKey
-    ? signingPublication(signingKey, signingConfig.retired, resourceUrl)
-    : undefined;
+  const signing = signingKey ? signingPublication(signingKey) : undefined;
   console.log(
     signingKey
-      ? `registry-adapter: signing ON, key ${signingKey.kid} (${signingConfig.retired.length} retired)`
+      ? `registry-adapter: signing ON, key ${signingKey.kid}`
       : 'registry-adapter: signing off (no usable REGISTRY_ADAPTER_SIGNING_KEY)'
   );
   const signer = signingKey

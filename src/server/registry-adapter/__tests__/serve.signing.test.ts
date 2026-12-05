@@ -37,58 +37,56 @@ async function get(path: string, opts: ServeOptions) {
   };
 }
 
-function signingWithKey(resourceUrl?: string) {
-  const seed = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }).d as string;
-  const retired = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x as string;
-  const config = parseSigningConfig({
-    REGISTRY_ADAPTER_SIGNING_KEY: seed,
-    REGISTRY_ADAPTER_SIGNING_RETIRED_KEYS: retired,
-  });
-  return { publication: signingPublication(config.key!, config.retired, resourceUrl), retired };
+/** A publication of a key made in the test, and that key's public `x`. */
+function signingWithKey() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const seed = privateKey.export({ format: 'jwk' }).d as string;
+  const config = parseSigningConfig({ REGISTRY_ADAPTER_SIGNING_KEY: seed });
+  return {
+    publication: signingPublication(config.key!),
+    x: publicKey.export({ format: 'jwk' }).x as string,
+  };
 }
 
-const resource = { resource: 'https://apps.civitai.com', issuers: ['https://auth.example'] };
+const resource = { resource: 'https://apps.civitai.com/', issuers: ['https://auth.example'] };
 
 describe('signing keys on the HTTP binding', () => {
-  it('🔴 with a key: /.well-known/jwks.json lists the current and retired keys, with CORS', async () => {
-    const { publication, retired } = signingWithKey();
+  it('🔴 with a key: /.well-known/jwks.json lists the current key, with CORS', async () => {
+    const { publication, x } = signingWithKey();
+    const res = await get('/.well-known/jwks.json', { resource, signing: publication });
+    expect(res).toEqual({
+      status: 200,
+      cors: '*',
+      cache: 'public, max-age=300',
+      body: {
+        keys: [{ kty: 'OKP', crv: 'Ed25519', x, kid: jwkThumbprint(x), alg: 'EdDSA', use: 'sig' }],
+      },
+    });
+  });
+
+  it('🔴 with a key and no auth resource: the JWKS is still served', async () => {
+    const { publication, x } = signingWithKey();
     const res = await get('/.well-known/jwks.json', { signing: publication });
     expect(res.status).toBe(200);
-    expect(res.cors).toBe('*');
-    expect(res.cache).toBe('public, max-age=300');
-    const keys = res.body.keys as Array<Record<string, unknown>>;
-    expect(keys).toHaveLength(2);
-    expect(keys[0]).toEqual({
-      kty: 'OKP',
-      crv: 'Ed25519',
-      x: keys[0].x,
-      kid: jwkThumbprint(keys[0].x as string),
-      alg: 'EdDSA',
-      use: 'sig',
-    });
-    expect(keys[1]).toMatchObject({ x: retired, kid: jwkThumbprint(retired) });
+    expect(res.body.keys).toEqual([expect.objectContaining({ x, kid: jwkThumbprint(x) })]);
   });
 
-  it('🔴 with a key and NO auth resource: the metadata is served, naming the JWKS', async () => {
+  it('with a key and no auth resource: no metadata, as today', async () => {
     const { publication } = signingWithKey();
-    const res = await get('/.well-known/oauth-protected-resource', { signing: publication });
-    expect(res.status).toBe(200);
-    expect(res.cors).toBe('*');
-    expect(res.body).toEqual({
-      resource: 'https://apps.civitai.com',
-      jwks_uri: 'https://apps.civitai.com/.well-known/jwks.json',
-      resource_signing_alg_values_supported: ['EdDSA'],
-    });
+    expect(
+      await get('/.well-known/oauth-protected-resource', { signing: publication })
+    ).toMatchObject({ status: 400, body: { error: 'bad_request' } });
   });
 
-  it('with a key and an auth resource: both extensions in one document', async () => {
-    const { publication } = signingWithKey('https://apps.civitai.com');
+  it('🔴 with a key and an auth resource: the metadata names the JWKS under the resource', async () => {
+    const { publication } = signingWithKey();
     const res = await get('/.well-known/oauth-protected-resource', {
       resource,
       signing: publication,
     });
+    expect(res.cors).toBe('*');
     expect(res.body).toEqual({
-      resource: 'https://apps.civitai.com',
+      resource: 'https://apps.civitai.com/',
       authorization_servers: ['https://auth.example'],
       bearer_methods_supported: ['header'],
       jwks_uri: 'https://apps.civitai.com/.well-known/jwks.json',
@@ -99,7 +97,7 @@ describe('signing keys on the HTTP binding', () => {
   it('without a key: the metadata is what it was (invariant)', async () => {
     const res = await get('/.well-known/oauth-protected-resource', { resource });
     expect(res.body).toEqual({
-      resource: 'https://apps.civitai.com',
+      resource: 'https://apps.civitai.com/',
       authorization_servers: ['https://auth.example'],
       bearer_methods_supported: ['header'],
     });

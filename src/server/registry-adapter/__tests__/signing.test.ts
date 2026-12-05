@@ -20,10 +20,10 @@ import {
   signEntity,
   signingKeyFromSeed,
   signingPublication,
-  verifyEntity,
 } from '~/server/registry-adapter/signing';
 import { APP_SCHEMA, SERVICE_SCHEMA } from '~/server/registry-adapter/urn';
 import { LIVE_JWKS, LIVE_SIGNED_ENTITY } from './signing.fixture';
+import { verifyEntity } from './signing.verify';
 
 /** A fresh Ed25519 key, made in the test: its seed as the env var takes it, and its public `x`. */
 function testKey() {
@@ -105,12 +105,8 @@ describe('parseSigningConfig', () => {
   });
 
   it('unset or empty: no key and no warning', () => {
-    expect(parseSigningConfig({})).toEqual({ key: undefined, retired: [], warnings: [] });
-    expect(parseSigningConfig({ REGISTRY_ADAPTER_SIGNING_KEY: '' })).toEqual({
-      key: undefined,
-      retired: [],
-      warnings: [],
-    });
+    expect(parseSigningConfig({})).toEqual({ warnings: [] });
+    expect(parseSigningConfig({ REGISTRY_ADAPTER_SIGNING_KEY: '' })).toEqual({ warnings: [] });
   });
 
   it.each([
@@ -125,38 +121,12 @@ describe('parseSigningConfig', () => {
     expect(config.warnings).toHaveLength(1);
     expect(config.warnings[0]).not.toContain(raw);
   });
-
-  it('lists retired public keys, skipping a malformed one and the current key', () => {
-    const current = testKey();
-    const old = testKey();
-    const config = parseSigningConfig({
-      REGISTRY_ADAPTER_SIGNING_KEY: current.seed,
-      REGISTRY_ADAPTER_SIGNING_RETIRED_KEYS: ` ${old.x} ,not-a-key,${current.x},,${old.x}`,
-    });
-    expect(config.retired.map((k) => k.kid)).toEqual([jwkThumbprint(old.x)]);
-    expect(config.retired[0]).toMatchObject({ kty: 'OKP', crv: 'Ed25519', x: old.x, use: 'sig' });
-    expect(config.warnings).toEqual([
-      'REGISTRY_ADAPTER_SIGNING_RETIRED_KEYS entry 2 is not a base64url 32-byte key; skipped',
-    ]);
-  });
 });
 
 describe('signingPublication', () => {
-  it('serves the JWKS under the resource URL, current key first, then the retired ones', () => {
+  it('serves the current key alone', () => {
     const { key } = loadedKey();
-    const old = testKey();
-    const [retired] = parseSigningConfig({ REGISTRY_ADAPTER_SIGNING_RETIRED_KEYS: old.x }).retired;
-    const pub = signingPublication(key, [retired], 'https://registry-origin.example/');
-    expect(pub.resource).toBe('https://registry-origin.example');
-    expect(pub.jwksUri).toBe('https://registry-origin.example/.well-known/jwks.json');
-    expect(pub.jwks.keys.map((k) => k.kid)).toEqual([key.kid, jwkThumbprint(old.x)]);
-  });
-
-  it('without a resource URL, under https://{iss}', () => {
-    const { key } = loadedKey();
-    expect(signingPublication(key, []).jwksUri).toBe(
-      'https://apps.civitai.com/.well-known/jwks.json'
-    );
+    expect(signingPublication(key)).toEqual({ jwks: { keys: [key.publicJwk] } });
   });
 });
 

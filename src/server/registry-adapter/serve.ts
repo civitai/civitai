@@ -21,10 +21,10 @@
  *     is anonymous. `invalid_token` before the stream is 401 with its JSON body and a
  *     `WWW-Authenticate: Bearer error=…` header; after, an `error` event, at the token's expiry or
  *     when a re-check finds it revoked (or `cursor_expired` when the user's ratings changed). `/.well-known/oauth-protected-resource` is served when a
- *     resource or a signing key is configured.
- *   - Signing (`signing.ts`): with a signing key, `/.well-known/jwks.json` serves its public keys,
- *     and the metadata names it (`jwks_uri`). Every JSON route answers with
- *     `Access-Control-Allow-Origin: *`.
+ *     resource is configured.
+ *   - Signing (`signing.ts`): with a signing key, `/.well-known/jwks.json` serves its public key,
+ *     whether or not a resource is configured, and the metadata, where it is served, names it
+ *     (`jwks_uri`). Every JSON route answers with `Access-Control-Allow-Origin: *`.
  *
  * Served as HTTP/1.1, which the spec allows ("HTTP/1.1 works"); see `grpc.ts` for why the gRPC
  * binding has its own port.
@@ -68,9 +68,8 @@ const HEARTBEAT_MS = 15_000;
 const HEARTBEAT_FRAME = Buffer.from(': heartbeat\n\n', 'utf8');
 const CORS = { 'access-control-allow-origin': '*' };
 /**
- * How long a consumer may cache the JWKS. A rotated-out key stays listed (retired), so a cached
- * copy still verifies what it signed; a new key's `kid` is not in an older copy, and the spec has
- * a consumer fetch the JWKS again for a `kid` it does not know.
+ * How long a consumer may cache the JWKS. A new key's `kid` is not in an older copy, and the spec
+ * has a consumer fetch the JWKS again for a `kid` it does not know.
  */
 const JWKS_CACHE_CONTROL = 'public, max-age=300';
 
@@ -252,8 +251,8 @@ export type ServeOptions = {
   policyEnforce?: PolicyEnforcer;
   /**
    * The signing keys' publication (`signing.ts`): set only while a signing key is. The JWKS is
-   * served at `/.well-known/jwks.json`, and the protected resource metadata, with its `jwks_uri`,
-   * is served whether or not `resource` is set.
+   * served at `/.well-known/jwks.json` whether or not `resource` is set; the protected resource
+   * metadata, still served only with `resource`, then names it (`jwks_uri`).
    */
   signing?: SigningPublication;
 };
@@ -267,8 +266,8 @@ export function handleRequest(
   return async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true });
-    if (url.pathname === PROTECTED_RESOURCE_PATH && (opts.resource || opts.signing)) {
-      return sendJson(res, 200, protectedResourceMetadata(opts.resource, opts.signing));
+    if (url.pathname === PROTECTED_RESOURCE_PATH && opts.resource) {
+      return sendJson(res, 200, protectedResourceMetadata(opts.resource, !!opts.signing));
     }
     if (url.pathname === JWKS_PATH && opts.signing) {
       return sendJson(res, 200, opts.signing.jwks, { 'cache-control': JWKS_CACHE_CONTROL });

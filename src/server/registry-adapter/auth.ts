@@ -31,6 +31,7 @@ import {
 } from '~/server/registry-adapter/audience';
 import type { ErrorCode } from '~/server/registry-adapter/protocol';
 import { ProtocolError, cursorExpired } from '~/server/registry-adapter/protocol';
+import { JWKS_PATH } from '~/server/registry-adapter/signing';
 
 /**
  * An OAuth client-id allowlist from deploy configuration: ids separated by commas or whitespace.
@@ -309,24 +310,23 @@ export type ResourceConfig = {
 };
 
 /** What signing adds to the metadata (`signingPublication` in `signing.ts`). */
-export type SigningMetadataConfig = { resource: string; jwksUri: string };
-
 /**
- * The protected resource metadata (RFC 9728): the auth extension's fields when a resource is
- * configured, and the signing extension's (`jwks_uri`, `resource_signing_alg_values_supported`)
- * when a signing key is. With only signing, `resource` is the signer's own URL.
+ * The protected resource metadata (RFC 9728), and with `signing` (a signing key is set) the
+ * signing extension's `jwks_uri`, under the resource URL, and `resource_signing_alg_values_supported`.
  */
 export function protectedResourceMetadata(
-  config: ResourceConfig | undefined,
-  signing?: SigningMetadataConfig
+  config: ResourceConfig,
+  signing = false
 ): Record<string, unknown> {
   return {
-    resource: config?.resource ?? signing?.resource,
-    ...(config
-      ? { authorization_servers: config.issuers, bearer_methods_supported: ['header'] }
-      : {}),
+    resource: config.resource,
+    authorization_servers: config.issuers,
+    bearer_methods_supported: ['header'],
     ...(signing
-      ? { jwks_uri: signing.jwksUri, resource_signing_alg_values_supported: ['EdDSA'] }
+      ? {
+          jwks_uri: `${config.resource.replace(/\/+$/, '')}${JWKS_PATH}`,
+          resource_signing_alg_values_supported: ['EdDSA'],
+        }
       : {}),
   };
 }
