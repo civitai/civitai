@@ -1,0 +1,41 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { summarizeTrainingTags, TRAINING_TAG_LIMITS } from './training-tags';
+
+// The golden fixtures are the spec the scanner port must also pass; each one is hand-written.
+const dir = join(__dirname, 'training-tags.fixtures');
+const fixtures = readdirSync(dir)
+  .filter((f) => f.endsWith('.json'))
+  .map((f) => ({ file: f, ...JSON.parse(readFileSync(join(dir, f), 'utf8')) }));
+
+describe('summarizeTrainingTags golden fixtures', () => {
+  it('has fixtures to run', () => {
+    expect(fixtures.length).toBeGreaterThanOrEqual(14);
+  });
+
+  it.each(fixtures)('$file: $description', ({ input, expected }) => {
+    expect(summarizeTrainingTags(input)).toEqual(expected);
+  });
+});
+
+describe('summarizeTrainingTags bounds', () => {
+  it('caps distinct tags and marks the summary truncated', () => {
+    const tags: Record<string, number> = {};
+    for (let i = 0; i < TRAINING_TAG_LIMITS.distinctTags + 10; i++) tags[`tag ${i}`] = 1;
+    const out = summarizeTrainingTags({ ss_tag_frequency: { d: tags } });
+    expect(out.distinctTags).toBe(TRAINING_TAG_LIMITS.distinctTags);
+    expect(out.truncated).toBe(true);
+  });
+
+  it('caps datasets and tag length', () => {
+    const maps: Record<string, Record<string, number>> = {};
+    for (let i = 0; i < TRAINING_TAG_LIMITS.datasets + 1; i++)
+      maps[`set${i}`] = { ['x'.repeat(500)]: 1 };
+    const out = summarizeTrainingTags({ ss_tag_frequency: maps });
+    expect(out.datasets).toHaveLength(TRAINING_TAG_LIMITS.datasets);
+    expect(out.tags[0].tag).toHaveLength(TRAINING_TAG_LIMITS.tagLength);
+    expect(out.tags[0].count).toBe(TRAINING_TAG_LIMITS.datasets);
+    expect(out.truncated).toBe(true);
+  });
+});
