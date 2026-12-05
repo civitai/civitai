@@ -287,7 +287,8 @@ func (r *Resolver) ListCredentialViewer(ctx context.Context, req *http.Request) 
 // OauthConsent row it reads after is the spend limit alone) is never isFullScopeUserKey (an OAuth
 // client's key has an `oauth` subject; an `Access` token is no `User` key), so searchViewer gives the
 // search no viewer: withModeratorRightsFor withholds a moderator's rights from it (withholdsModerator
-// keeps them only for the system user's `apiKey` subject, and readPrincipal refuses that user). Node's
+// keeps them only for the system user's read-only `apiKey` subject, and readPrincipal refuses that
+// user). Node's
 // body is the signed-out one, whatever its user, as for a scoped key: class ListKeyUncacheable, nil.
 func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, opts ListOptions) (class string, viewer *SessionUser, err error) {
 	opts.ScopedUser = false

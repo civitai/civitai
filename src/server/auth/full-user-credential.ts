@@ -92,7 +92,8 @@ export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
 /**
  * Whether a moderator presenting this bearer credential loses moderator rights: they come only
  * through a full-scope personal key. The internal system account keeps its rights by id on its own
- * keys only while they hold read scopes alone: a write bit takes them away.
+ * keys only while they hold at least one read scope and nothing else: a write bit, or no bit at
+ * all, takes them away.
  */
 export function withholdsModerator(
   user: { id: number; isModerator?: boolean | null },
@@ -104,6 +105,7 @@ export function withholdsModerator(
     user.id === constants.system.user.id &&
     credential?.subject?.type === 'apiKey' &&
     scope != null &&
+    scope !== TokenScope.None &&
     hasScope(TokenScopePresets.ReadOnly, scope)
   );
 }

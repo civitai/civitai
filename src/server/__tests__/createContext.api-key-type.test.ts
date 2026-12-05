@@ -139,6 +139,15 @@ describe('createContext moderator rights by credential', () => {
     expect(await moderatorFlag(system, userKey(readWrite, 9))).toBe(false);
   });
 
+  it.each([
+    ['no scope bit', TokenScope.None],
+    ['a scope outside every known bit', 1n << 62n],
+  ])("withholds the system account's on its key with %s", async (_, tokenScope) => {
+    const system = { id: constants.system.user.id, isModerator: true };
+    const key = { ...userKey(TokenScope.ModelsRead, 9), tokenScope };
+    expect(await moderatorFlag(system, key)).toBe(false);
+  });
+
   it("withholds the system account's on an app token", async () => {
     const system = { id: constants.system.user.id, isModerator: true };
     const oauth = {
