@@ -882,19 +882,25 @@ async function handler(
     publishedAt: modelVersion.publishedAt,
     size: targetFile.sizeKB, // nullable
     fileType: targetFile.type,
-    // Same name the download route serves, not the stored targetFile.name.
-    fileName: safeDecodeURIComponent(
-      servedModelFileName(
-        {
-          modelId: modelVersion.modelId,
-          model: { name: modelVersion.modelName, type: modelVersion.type },
-          modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
-          file: targetFile,
-          versionFiles: files,
-        },
-        fileServed
-      )
-    ),
+    // A viewer gets the name the download route serves. The orchestrator is not a viewer, and
+    // neutral names repeat across models, so one job's resources could share a file name.
+    fileName: orchestrator
+      ? targetFile.name
+      : safeDecodeURIComponent(
+          servedModelFileName(
+            {
+              modelId: modelVersion.modelId,
+              model: { name: modelVersion.modelName, type: modelVersion.type },
+              modelVersion: {
+                name: modelVersion.versionName,
+                trainedWords: modelVersion.trainedWords,
+              },
+              file: targetFile,
+              versionFiles: files,
+            },
+            fileServed
+          )
+        ),
     // nullable - hashes (all available hash types)
     hashes: targetFile.hashes,
     downloadUrls: withholdEpochUrl ? [] : downloadUrls, // nullable
