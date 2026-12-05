@@ -289,7 +289,7 @@ func TestV1WithMetaGenerationDataMark(t *testing.T) {
 func TestChargeV1Meta(t *testing.T) {
 	ctx := context.Background()
 	req := func(ip string) *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/api/v1/images?withMeta=true", nil)
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/images?withMeta=true", nil)
 		if ip != "" {
 			r.Header.Set("Cf-Connecting-Ip", ip)
 		}
