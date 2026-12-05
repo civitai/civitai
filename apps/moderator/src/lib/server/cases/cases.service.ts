@@ -10,7 +10,7 @@ import { readPiiLockdown, type PiiLockdown } from './pii-lockdown';
 import { defaultSendDeps, sendBatch } from './send-notice';
 
 const LOCKDOWN_MESSAGES: Record<Exclude<PiiLockdown, 'ok'>, string> = {
-  open: 'The read-only database role can reach case data (run the read-back in apps/moderator/cases/schema.sql). Case data stays hidden and imports stay off until an infra owner closes it.',
+  open: 'The read-only or Legal database role can reach more case data than it should (run the read-backs in apps/moderator/cases/schema.sql). Case data stays hidden and imports stay off until an infra owner closes it.',
   'no-role':
     'The read-only database role does not exist yet, so the access check cannot pass. Case data stays hidden and imports stay off until it is created and cases/schema.sql is re-run.',
 };
