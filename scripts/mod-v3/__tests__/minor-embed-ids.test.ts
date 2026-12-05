@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { embedIds, moneyOrCallbacks, pickTodo } from '../minor-embed';
+import {
+  assertMediaCacheUrl,
+  embedIds,
+  imageUrl,
+  moneyOrCallbacks,
+  pickTodo,
+} from '../minor-embed';
 
 // Desk, 2026-12-03: train_scan stays out of this run's embed (data minimisation); the list must be exact.
 const csv = [
@@ -62,5 +68,25 @@ describe('pickTodo', () => {
   it('refuses a picked id that is not on the embed list', () => {
     expect(() => pickTodo([1, 2, 3], new Set(), '3,9')).toThrow('not on the embed list');
     expect(() => pickTodo([1, 2, 3], new Set(), '3,')).toThrow('not on the embed list');
+  });
+});
+
+describe('assertMediaCacheUrl', () => {
+  const key = '00000000-0000-0000-0000-000000000000.jpeg';
+  it('passes a url built on the one-segment prod base', () => {
+    expect(() =>
+      assertMediaCacheUrl(imageUrl('https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA', key))
+    ).not.toThrow();
+  });
+  it('refuses a base without its path segment, another host, and a key holding a slash', () => {
+    expect(() => assertMediaCacheUrl(imageUrl('https://image.civitai.com', key))).toThrow(
+      '3 path segments, need 4'
+    );
+    expect(() => assertMediaCacheUrl(imageUrl('https://images.example/one', key))).toThrow(
+      'host not image.civitai.com'
+    );
+    expect(() =>
+      assertMediaCacheUrl(imageUrl('https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA', `a/${key}`))
+    ).toThrow('6 path segments, need 4');
   });
 });

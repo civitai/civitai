@@ -38,7 +38,7 @@ export const MAX_TOTAL_STEPS = 1;
  * Steps this build has sent, counted across every run whatever its --out, so a fresh --out cannot reset the
  * limit. The path is fixed: a box without its folder refuses to send rather than creating one.
  */
-export const DIAG_MARKER = 'D:/mod-v3-minor/work/diag2-steps.json';
+export const DIAG_MARKER = 'D:/mod-v3-minor/work/diag3-steps.json';
 /** A fresh marker for a fresh build: the first build's steps were counted in its own marker. */
 const DIAG_SEED = 0;
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
@@ -65,6 +65,22 @@ export const redact = (value: unknown) =>
 export function imageUrl(base: string, key: string) {
   const name = key.replaceAll('%', '').replace(/\.[^./]*$/, '');
   return `${base}/${key}/${IMAGE_PARAMS}/${name}.jpeg`;
+}
+
+/**
+ * The orchestrator fetches an image through its media cache only when the url is on image.civitai.com with
+ * exactly 4 path segments; any other url goes to the worker raw, and the raw fetch fails. A base without its
+ * path segment builds 3-segment urls, so every step fails.
+ */
+export function assertMediaCacheUrl(url: string) {
+  const { hostname, pathname } = new URL(url);
+  const segments = pathname.split('/').filter((s) => s.trim()).length;
+  if (hostname !== 'image.civitai.com' || segments !== 4)
+    throw new Error(
+      `image url would skip the orchestrator media cache (${
+        hostname === 'image.civitai.com' ? 'host ok' : 'host not image.civitai.com'
+      }, ${segments} path segments, need 4): set NEXT_PUBLIC_IMAGE_LOCATION to the prod image base`
+    );
 }
 
 export function workflowBody(items: { imageId: number; url: string }[]) {
@@ -281,6 +297,7 @@ async function main() {
   if (!setsPath || !out || !process.env.DATABASE_URL || !base?.startsWith('https://'))
     throw new Error('--sets, --out, DATABASE_URL and an https NEXT_PUBLIC_IMAGE_LOCATION required');
   if (!dryRun && !endpoint) throw new Error('ORCHESTRATOR_ENDPOINT required');
+  assertMediaCacheUrl(imageUrl(base, 'probe.jpeg'));
   const clientId = clientIdEnv && process.env[clientIdEnv];
   const clientSecret = clientSecretEnv && process.env[clientSecretEnv];
   const tokenUrl = arg('--token-url');
@@ -389,6 +406,8 @@ async function main() {
       const items = rows
         .filter((r) => !/^[a-z]+:/i.test(r.url))
         .map((r) => ({ imageId: Number(r.id), url: imageUrl(base, r.url) }));
+      // Before the marker or the sent count moves: a url that would go raw stops the run with nothing sent.
+      for (const it of items) assertMediaCacheUrl(it.url);
       const skipped = slice.filter((id) => !items.some((it) => it.imageId === id));
       if (!dryRun && skipped.length)
         appendFileSync(failPath, skipped.map((id) => `${id},not_sent\n`).join(''));

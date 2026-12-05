@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { spawn } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createRequire } from 'module';
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
@@ -21,12 +21,15 @@ afterEach(async () => {
   cleanup = [];
 });
 
+/** The public prod image base, as in the apps' .env.example: one path segment. */
+const PROD_IMAGE_BASE = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA';
+
 type Call = { method?: string; url?: string; body: string };
 /** A replica with two images, a fake orchestrator answering with `answer`, and a runner for the script. */
 async function harness(answer: (req: IncomingMessage, res: ServerResponse, body: string) => void) {
   const db = await PGlite.create();
   await db.exec(`CREATE TABLE "Image" (id int, url text, type text);
-    INSERT INTO "Image" VALUES (11, 'a/b.jpeg', 'image'), (12, 'c/d.jpeg', 'image');`);
+    INSERT INTO "Image" VALUES (11, 'b.jpeg', 'image'), (12, 'd.jpeg', 'image'), (13, 'x/y.jpeg', 'image');`);
   const pg = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0 });
   await pg.start();
   const pgPort = (pg as unknown as { server: { address(): AddressInfo } }).server.address().port;
@@ -49,11 +52,11 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
 
   const dir = mkdtempSync(join(tmpdir(), 'minor-embed-e2e-'));
   cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, 'sets.csv'), 'imageId,set\n11,eval\n12,train\n');
+  writeFileSync(join(dir, 'sets.csv'), 'imageId,set\n11,eval\n12,train\n13,train\n');
   // The marker is a fixed 'D:/...' path; off Windows it resolves under the child's cwd.
   mkdirSync(join(dir, 'D:/mod-v3-minor/work'), { recursive: true });
 
-  const run = (outDir: string, onlyIds = '11') => {
+  const run = (outDir: string, onlyIds = '11', imageBase = PROD_IMAGE_BASE) => {
     const child = spawn(
       process.execPath,
       [
@@ -71,7 +74,7 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
           TEST_TOKEN: 'static-test-token',
           DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres?sslmode=disable`,
           ORCHESTRATOR_ENDPOINT: `http://127.0.0.1:${(orch.address() as AddressInfo).port}`,
-          NEXT_PUBLIC_IMAGE_LOCATION: 'https://images.invalid',
+          NEXT_PUBLIC_IMAGE_LOCATION: imageBase,
         },
       }
     );
@@ -79,7 +82,7 @@ async function harness(answer: (req: IncomingMessage, res: ServerResponse, body:
     child.stderr.on('data', (chunk) => (err += chunk));
     return new Promise<[unknown, string]>((done) => child.on('exit', (code) => done([code, err])));
   };
-  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/diag2-steps.json') };
+  return { dir, calls, run, marker: join(dir, 'D:/mod-v3-minor/work/diag3-steps.json') };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -192,6 +195,26 @@ describe.skipIf(process.platform === 'win32')('minor-embed end to end', () => {
       'DELETE /v2/consumer/workflows/wf-1'
     );
     expect(h.calls.some((c) => c.url?.startsWith('/v1/consumer/jobs/query'))).toBe(false);
+  }, 60_000);
+
+  // Desk, 2026-12-04: every diag step failed because the base had no path segment, so the url skipped the
+  // orchestrator's media cache and the worker's raw fetch 404'd. Such a base must send nothing.
+  it('refuses an image base without its path segment before sending or counting anything', async () => {
+    const h = await harness((_req, res) => json(res, 500, {}));
+    const [status, stderr] = await h.run(join(h.dir, 'vectors'), '11', 'https://image.civitai.com');
+    expect(stderr).toContain('3 path segments, need 4');
+    expect(status).not.toBe(0);
+    expect(h.calls).toHaveLength(0);
+    expect(existsSync(h.marker)).toBe(false);
+  }, 60_000);
+
+  it('refuses a stored key whose url would skip the media cache, with nothing sent', async () => {
+    const h = await harness((_req, res) => json(res, 500, {}));
+    const [status, stderr] = await h.run(join(h.dir, 'vectors'), '13');
+    expect(stderr).toContain('6 path segments, need 4');
+    expect(status).not.toBe(0);
+    expect(h.calls).toHaveLength(0);
+    expect(existsSync(h.marker)).toBe(false);
   }, 60_000);
 
   it('refuses --only-ids naming more than one id', async () => {
