@@ -48,7 +48,8 @@ const SCHEMA = `
     "takenDownAt" timestamp(3), "takenDownById" int
   );
   CREATE TABLE "Cosmetic" (
-    id int PRIMARY KEY, name text NOT NULL, source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
+    id int PRIMARY KEY, name text NOT NULL, type text NOT NULL DEFAULT 'Badge',
+    source text NOT NULL, data jsonb NOT NULL DEFAULT '{}',
     "availableStart" timestamp(3), "availableEnd" timestamp(3), "availableQuery" text
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);

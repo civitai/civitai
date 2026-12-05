@@ -102,7 +102,6 @@ vi.mock('~/server/services/image.service', () => ({
   imagesForModelVersionsCache: { refresh: vi.fn() },
   enqueueImageIngestion: mockEnqueueImageIngestion,
   requeueUnverifiedImages: mockRequeueUnverifiedImages,
-  invalidateManyImageExistence: vi.fn(),
   purgeResizeCache: mockPurgeResizeCache,
   queueImageSearchIndexUpdate: vi.fn(),
 }));

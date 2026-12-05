@@ -24,6 +24,7 @@ const goal = (treesShipped: number): TreeFarmGoal => ({
   treesShipped,
   claimsCloseAt: new Date('2027-01-08T00:00:00Z'),
   milestones: [rung('m1', 10, treesShipped >= 10), rung('m2', 50, treesShipped >= 50)],
+  lockedMilestones: [],
 });
 
 const mineFor = (reason: TreeFarmMyMilestone['reason']): TreeFarmMyMilestone[] => [
@@ -146,5 +147,36 @@ describe('a nameplate reward', () => {
   test('previews on a placeholder when signed out', async () => {
     await renderNameplate();
     await expect.element(page.getByText('Your name')).toBeVisible();
+  });
+});
+
+describe('the locked milestones', () => {
+  test('list each later rung by name and kind, marked Locked, with no target', async () => {
+    await renderWithProviders(
+      <ScriptedTrpcNetwork answer={() => undefined} staleTime={Infinity}>
+        <TreeFarmGoalSection
+          goal={{
+            ...goal(12),
+            lockedMilestones: [
+              {
+                id: 'frame-anim',
+                name: 'Tree Farm Twinkle Frame (Animated)',
+                type: 'ProfileDecoration',
+              },
+              { id: 'badge-anim', name: 'Tree Farm Badge (Animated)', type: 'Badge' },
+            ],
+          }}
+          mine={[]}
+          signedIn
+          onClaimed={noop}
+        />
+      </ScriptedTrpcNetwork>
+    );
+    const rows = page.getByTestId('locked-milestone');
+    await expect
+      .element(rows.nth(0))
+      .toHaveTextContent(/^\?Tree Farm Twinkle FrameAnimated avatar frameLocked$/);
+    await expect.element(rows.nth(1)).toHaveTextContent(/^\?Tree Farm BadgeAnimated badgeLocked$/);
+    expect(rows.elements()).toHaveLength(2);
   });
 });
