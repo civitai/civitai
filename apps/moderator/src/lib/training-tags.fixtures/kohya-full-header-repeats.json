@@ -1,0 +1,43 @@
+{
+  "description": "a full kohya header with both tag keys and repeats: the image count comes from ss_dataset_dirs img_count (102), not ss_num_train_images (204, which counts repeats)",
+  "input": {
+    "ss_v2": "False",
+    "ss_num_train_images": "204",
+    "ss_dataset_dirs": "{\"img\": {\"n_repeats\": 2, \"img_count\": 102}}",
+    "ss_datasets": "[{\"is_dreambooth\": true, \"num_train_images\": 204, \"tag_frequency\": {\"img\": {\"red apple\": 96, \"blue sky\": 63, \"stone wall\": 63, \"green field\": 28}}}]",
+    "ss_tag_frequency": "{\"img\": {\"red apple\": 96, \"blue sky\": 63, \"stone wall\": 63, \"green field\": 28}}",
+    "ss_output_name": "example",
+    "modelspec.title": "example"
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": 102,
+    "datasets": [
+      {
+        "name": "img",
+        "imageCount": 102,
+        "tagCount": 4
+      }
+    ],
+    "tags": [
+      {
+        "tag": "red apple",
+        "count": 96
+      },
+      {
+        "tag": "blue sky",
+        "count": 63
+      },
+      {
+        "tag": "stone wall",
+        "count": 63
+      },
+      {
+        "tag": "green field",
+        "count": 28
+      }
+    ],
+    "distinctTags": 4,
+    "truncated": false
+  }
+}

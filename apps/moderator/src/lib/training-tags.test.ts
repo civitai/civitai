@@ -11,7 +11,7 @@ const fixtures = readdirSync(dir)
 
 describe('summarizeTrainingTags golden fixtures', () => {
   it('has fixtures to run', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(14);
+    expect(fixtures.length).toBeGreaterThanOrEqual(15);
   });
 
   it.each(fixtures)('$file: $description', ({ input, expected }) => {
