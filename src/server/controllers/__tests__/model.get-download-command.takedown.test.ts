@@ -346,8 +346,8 @@ describe('model.getDownloadCommand on a weights-locked version', () => {
     const missing = await errorFor(OTHER_USER);
     expect(missing).toMatchObject({ code: 'NOT_FOUND' });
 
-    const lock = async (model: { status?: string; poi?: boolean }) => {
-      givenModel(model, 'Download');
+    const lock = async (model: { status?: string; poi?: boolean }, versionStatus?: string) => {
+      givenModel(model, 'Download', undefined, versionStatus);
       const version = await dbMock.dbRead.modelVersion.findFirst();
       dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({ ...version, flags: 128 } as never);
     };
@@ -359,6 +359,11 @@ describe('model.getDownloadCommand on a weights-locked version', () => {
     await lock({ poi: true });
     expect(await errorFor(OTHER_USER)).toEqual(missing);
     expect(await errorFor(OWNER)).toMatchObject({ code: 'UNAUTHORIZED' });
+
+    await lock({}, 'Unpublished');
+    expect(await errorFor(OTHER_USER)).toEqual(missing);
+    expect(await errorFor(OWNER)).toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(await errorFor(MODERATOR)).toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
   it('control: a moderator still gets an unlocked Generation-Only version', async () => {

@@ -1469,6 +1469,12 @@ export const getDownloadCommandHandler = async ({
       )
     )
       throw throwNotFoundError();
+    const canDownload =
+      modelVersion.model.mode !== ModelModifier.Archived &&
+      (ctx.user?.isModerator ||
+        isVersionPublished(modelVersion) ||
+        modelVersion.model.userId === ctx.user?.id);
+    if (!canDownload) throw throwNotFoundError();
     // After the not-found gates, so a caller who can't see the version can't learn it is locked.
     if (isVersionWeightsLocked(modelVersion))
       throw throwAuthorizationError('Downloads are locked for this version');
@@ -1524,13 +1530,6 @@ export const getDownloadCommandHandler = async ({
           });
     if (!file) throw throwNotFoundError();
 
-    const isMod = ctx.user?.isModerator;
-    const userId = ctx.user?.id;
-    const canDownload =
-      modelVersion.model.mode !== ModelModifier.Archived &&
-      (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
-
-    if (!canDownload) throw throwNotFoundError();
     // The lock protects the bytes, not the row: a file sharing a locked version's url is refused here
     // too, the additional files included.
     const sentUrls = [
