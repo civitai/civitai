@@ -4,9 +4,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // chat rate limiters. The per-user counter lives on sysRedis (chat) or on the cache
 // client (download, `counterStore: 'cache'`); the limit hash is on sysRedis either way.
 // Three contracts matter operationally:
-//   (a) it must FAIL OPEN on any sysRedis error/timeout (serve, don't throw / don't
-//       block) — a wedged sys half-open otherwise 429/500s every download for the
-//       pod's lifetime; and
+//   (a) it must FAIL OPEN on any error/timeout from either client (serve, don't throw /
+//       don't block) — a wedged half-open otherwise 429/500s every download for the
+//       pod's lifetime;
 //   (b) the happy-path counting/limit semantics (GET+TTL in one MULTI); and
 //   (c) a cache counter never touches sysRedis for the count, and a sys counter
 //       never touches the cache client.
