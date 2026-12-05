@@ -5,11 +5,7 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import type { LookupFunction } from 'node:net';
 
-import {
-  isPrivateIp,
-  isPublicHttpsUrl,
-  PRIVATE_HOSTNAME_PATTERNS,
-} from '~/server/utils/ssrf-hostname';
+import { checkPublicUrl, isPrivateIp } from '~/server/utils/ssrf-hostname';
 
 /**
  * SSRF-hardened server-side fetch — the ONE guarded outbound-fetch primitive for
@@ -20,15 +16,17 @@ import {
  * user-supplied URL with it through `safeUnfurl` (`safe-unfurl.ts`), which hands it
  * this function as `opts.fetch`.
  *
- * Controls (all enforced on every hop):
- *   1. LEXICAL — https-only + `isPublicHttpsUrl` (rejects hex/int/octal IPv4,
- *      IPv4-mapped IPv6, dot-less/reserved hosts) AND reject URL userinfo
- *      (`user:pass@host`).
+ * Controls (enforced on every hop; 5-7 are safeFetch's — safeRequest has one
+ * deadline for the whole chain and never reads the body):
+ *   1. LEXICAL — `checkPublicUrl` (rejects dot-less/reserved hosts; for safeFetch
+ *      also https-only and every IP literal, including hex/int/octal IPv4 and
+ *      IPv4-mapped IPv6; safeRequest takes http too and vets IP literals with
+ *      `isPrivateIp`) AND reject URL userinfo (`user:pass@host`).
  *   2. DNS — resolve the host to ALL A/AAAA addresses and reject if ANY resolves
  *      to a private/loopback/link-local/unique-local/metadata range.
  *   3. CONNECTION PINNING (closes the DNS-rebinding TOCTOU) — the outbound socket
  *      is pinned to the EXACT validated IP via a per-request `lookup` override on
- *      `https.request`. Node's own connect path calls our `lookup`, which returns
+ *      `https.request` / `http.request`. Node's own connect path calls our `lookup`, which returns
  *      the address we validated in step 2 — so the byte we validated IS the byte
  *      we connect to. There is NO second, undici/OS resolution of the
  *      attacker-controlled name at connect time to race (the classic
@@ -36,7 +34,8 @@ import {
  *      answer PUBLIC to the check and PRIVATE to the connect). SNI + the `Host`
  *      header still carry the real hostname (Node derives both from `hostname`,
  *      not from the pinned IP), so TLS cert validation is against the hostname.
- *   4. REDIRECTS — followed MANUALLY at most `maxRedirects` (default 2) hops; each
+ *   4. REDIRECTS — followed MANUALLY at most `maxRedirects` (safeFetch default 2,
+ *      safeRequest default 3) hops; each
  *      hop re-runs the FULL lexical + DNS guard AND re-pins to that hop's freshly
  *      validated IP before any socket is opened to it (a redirect to a private
  *      host is rejected before it is ever connected).
@@ -48,13 +47,15 @@ import {
  *   7. CONTENT-TYPE — a per-call allowlist (text/html for the page; image/* for
  *      the image), matched by prefix on the final response.
  *
- * No cookies, credentials, or auth headers are ever sent (no cookie jar; only a
+ * safeFetch sends no cookies, credentials or auth headers (no cookie jar; only a
  * neutral UA + Accept), so a redirect can't be used to exfiltrate ambient creds.
+ * safeRequest sends the CALLER's headers (e.g. a webhook's Basic auth) over http or
+ * https, and drops `Authorization` when a redirect changes the origin.
  */
 
 export type SafeFetchErrorCode =
   | 'invalid_url' // lexical reject (non-https, bad host shape, userinfo)
-  | 'blocked_host' // DNS resolved to a private/reserved address
+  | 'blocked_host' // host is, or DNS resolved to, a private/reserved address
   | 'dns_failure' // host didn't resolve
   | 'too_many_redirects'
   | 'bad_status' // non-2xx (and non-followed-3xx) response
@@ -128,7 +129,7 @@ function assertLexicallySafe(raw: string): URL {
   if (parsed.username || parsed.password) {
     throw new SafeFetchError('invalid_url', 'URL must not contain credentials (user:pass@host)');
   }
-  const lexical = isPublicHttpsUrl(raw);
+  const lexical = checkPublicUrl(raw);
   if (!lexical.ok) throw new SafeFetchError('invalid_url', lexical.reason);
   return parsed;
 }
@@ -465,39 +466,29 @@ export type SafeRequestOptions = {
 export type SafeRequestResult = { status: number; finalUrl: string };
 
 /**
- * Lexical check for {@link safeRequest}: http(s) only, no userinfo, and a host that is either an
- * IP literal (vetted by `isPrivateIp` before connecting) or a public dotted name.
+ * Lexical check for {@link safeRequest}: http(s), no userinfo, and a host that is a public IP
+ * literal or a public dotted name. One trailing dot is dropped from `host`, so a fully-qualified
+ * `example.com.` passes and `localhost.` still fails the dot-less check.
  */
-function assertRequestUrlShape(raw: string): URL {
+function assertRequestUrlShape(raw: string): { parsed: URL; host: string } {
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
     throw new SafeFetchError('invalid_url', 'unparseable URL');
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new SafeFetchError('invalid_url', 'must be http or https');
-  }
   if (parsed.username || parsed.password) {
     throw new SafeFetchError('invalid_url', 'URL must not contain credentials (user:pass@host)');
   }
-  const host = checkedHostname(parsed);
-  if (isIP(host)) return parsed;
-  if (!host.includes('.') || host.endsWith('.')) {
-    throw new SafeFetchError('invalid_url', 'hostname must be a public dotted name');
+  const lexical = checkPublicUrl(raw, {
+    allowHttp: true,
+    allowIpLiteral: true,
+    stripTrailingDot: true,
+  });
+  if (!lexical.ok) {
+    throw new SafeFetchError(lexical.blockedIp ? 'blocked_host' : 'invalid_url', lexical.reason);
   }
-  if (PRIVATE_HOSTNAME_PATTERNS.some((re) => re.test(host))) {
-    throw new SafeFetchError('invalid_url', 'private/internal hostname');
-  }
-  return parsed;
-}
-
-/**
- * The host as {@link safeRequest} checks and resolves it: bare, with ONE trailing dot dropped so a
- * fully-qualified `example.com.` passes and `localhost.` still meets the dot-less/pattern checks.
- */
-function checkedHostname(parsed: URL): string {
-  return bareHostname(parsed).replace(/\.$/, '');
+  return { parsed, host: lexical.host };
 }
 
 const REDIRECT_KEEPS_METHOD = new Set([307, 308]);
@@ -526,8 +517,8 @@ export async function safeRequest(
   const deadlineAt = Date.now() + opts.timeoutMs;
 
   for (let hop = 0; ; hop++) {
-    const parsed = assertRequestUrlShape(currentUrl);
-    const validated = await resolveAndValidateHost(checkedHostname(parsed));
+    const { parsed, host } = assertRequestUrlShape(currentUrl);
+    const validated = await resolveAndValidateHost(host);
 
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new SafeFetchError('timeout', 'overall deadline exceeded');

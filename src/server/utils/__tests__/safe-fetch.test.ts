@@ -36,7 +36,7 @@ function fakeResponse({ status = 200, headers = {}, chunks = [] as string[] }: F
   return Object.assign(stream, { statusCode: status, headers: lower });
 }
 
-/** The options passed to each `https.request` call (assert pinning on these). */
+/** The options passed to each `https.request` / `http.request` call (assert pinning on these). */
 let capturedOptions: any[] = [];
 /** The body handed to each request's `end()`, by hop. */
 let capturedBodies: Array<string | undefined> = [];

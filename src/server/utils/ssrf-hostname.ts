@@ -49,14 +49,56 @@ export const PRIVATE_HOSTNAME_PATTERNS = [
 ];
 
 export function isPublicHttpsUrl(raw: string): { ok: true } | { ok: false; reason: string } {
+  const r = checkPublicUrl(raw);
+  return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+}
+
+export type PublicUrlOptions = {
+  /** Accept `http:` as well as `https:`. */
+  allowHttp?: boolean;
+  /**
+   * Accept an IP-literal host when {@link isPrivateIp} says it is public; a non-public one fails
+   * with `blockedIp: true`. Without this, every IP literal is refused.
+   */
+  allowIpLiteral?: boolean;
+  /** Drop ONE trailing dot (a fully-qualified name) before checking the host. */
+  stripTrailingDot?: boolean;
+};
+
+export type PublicUrlCheck =
+  | { ok: true; url: URL; host: string }
+  | { ok: false; reason: string; blockedIp?: true };
+
+/**
+ * The one lexical scheme + host-shape check for a user-supplied URL. `host` is the hostname as
+ * checked: IPv6 brackets removed, a trailing dot removed when `stripTrailingDot` is set.
+ */
+export function checkPublicUrl(raw: string, opts: PublicUrlOptions = {}): PublicUrlCheck {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
     return { ok: false, reason: 'malformed URL' };
   }
-  if (url.protocol !== 'https:') return { ok: false, reason: 'must be https' };
-  const hostname = url.hostname;
+  if (opts.allowHttp) {
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      return { ok: false, reason: 'must be http or https' };
+    }
+  } else if (url.protocol !== 'https:') {
+    return { ok: false, reason: 'must be https' };
+  }
+  const hostname = opts.stripTrailingDot ? url.hostname.replace(/\.$/, '') : url.hostname;
+
+  if (opts.allowIpLiteral) {
+    // The URL parser normalises every IPv4 spelling (hex, octal, integer) to a dotted quad and
+    // keeps IPv6 in brackets, so these two shapes are every IP literal it can yield.
+    const v6 = hostname.match(/^\[(.*)\]$/);
+    if (v6 || /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) {
+      const ip = v6 ? v6[1] : hostname;
+      if (isPrivateIp(ip)) return { ok: false, reason: 'non-public IP literal', blockedIp: true };
+      return { ok: true, url, host: ip };
+    }
+  }
 
   // Single-string IPv4 literals (audit B4): WHATWG URL accepts dot-less
   // forms like `0x7f000001` and `2130706433` (the integer form of 127.0.0.1)
@@ -96,7 +138,7 @@ export function isPublicHttpsUrl(raw: string): { ok: true } | { ok: false; reaso
   if (/^0[0-7]+(\.[0-7]+)+$/.test(hostname)) {
     return { ok: false, reason: 'octal IPv4 literals are not permitted' };
   }
-  return { ok: true };
+  return { ok: true, url, host: hostname };
 }
 
 // ---------------------------------------------------------------------------
