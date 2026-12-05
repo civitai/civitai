@@ -298,9 +298,9 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     evidence: 'folded into a held state in SQL',
   },
   'src/server/services/comics/chapter-visibility.ts#coverBlockSelect': {
-    decision: 'stripped',
+    decision: 'viewer-applied',
     sites: 1,
-    evidence: 'withServableCover: blockLeavesMedia admits only a null or owner-exempt reason',
+    evidence: 'withServableCover: imageForViewer',
   },
   'src/server/services/comics/chapter-visibility.ts#panelImageVisibilitySelect': {
     decision: 'viewer-applied',
