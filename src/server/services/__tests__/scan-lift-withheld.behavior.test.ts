@@ -529,6 +529,7 @@ describe.each(WEBHOOKS)('a scan verdict from $name', (log) => {
 const dbCalls = () =>
   dbMock.dbWrite.$queryRaw.mock.calls.length +
   dbMock.dbWrite.$executeRaw.mock.calls.length +
+  dbMock.dbWrite.$executeRawUnsafe.mock.calls.length +
   dbMock.dbRead.$queryRaw.mock.calls.length;
 
 describe('the side effects of a refused scan verdict', () => {
@@ -554,8 +555,11 @@ describe('the side effects of a refused scan verdict', () => {
     dbMock.dbWrite.$queryRaw.mock.calls.some(([strings]) =>
       (strings as unknown as string[]).join('').includes(fragment)
     );
-  const tighten = (minor: boolean) =>
-    applyIngestionSideEffects({ image, outcome: { ...refused, tightened: { minor } } } as never);
+  const tighten = (minor: boolean, postId: number | null = 9) =>
+    applyIngestionSideEffects({
+      image: { ...image, postId },
+      outcome: { ...refused, tightened: { minor } },
+    } as never);
   // The images index is retired; the search Update reaches the database through the songs queue.
   const SEARCH_UPDATE = 'SELECT id, type::text FROM "Image"';
   // A written minor flag requeues the models showing the image without first reading the flag.
@@ -582,4 +586,20 @@ describe('the side effects of a refused scan verdict', () => {
     expect(queried(MINOR_REQUEUE)).toBe(false);
     expect(queried('FROM "Article"')).toBe(true);
   });
+
+  it.each([
+    [9, true],
+    [null, false],
+  ])(
+    'recomputes the level of the post (%s) of an image a refused verdict tightened: %s',
+    async (postId, onPost) => {
+      await tighten(false, postId);
+      const recomputed = dbMock.dbWrite.$executeRawUnsafe.mock.calls.some(([sql]) =>
+        String(sql).includes(`update_post_nsfw_levels(ARRAY[${postId}])`)
+      );
+      expect(recomputed).toBe(onPost);
+      // bustCachesForPosts reads the post's model before busting its caches.
+      expect(queried('m."userId" = p."userId"')).toBe(onPost);
+    }
+  );
 });
