@@ -9,7 +9,8 @@ import { stripComments } from '../../../../test/strip-comments';
 /**
  * Every read of `Image.blockedFor` / `Image.needsReview` in the server, keyed by file and enclosing
  * declaration, with what keeps the reason from a non-moderator. A new key, or a changed site count
- * under a known key, fails here until someone traces it and records the decision.
+ * under a known key, fails here until someone traces it and records the decision. The rule it
+ * enforces: docs/features/image-rating.md, "Who can see it".
  *
  * - viewer-applied: every client-bound row passes through `imageForViewer`.
  * - projected: the client gets an explicit shape that names neither field.
