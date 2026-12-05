@@ -271,3 +271,34 @@ describe('POST /api/v1/model-versions/by-hash — downloadUrl host', () => {
     }
   });
 });
+
+describe('POST /api/v1/model-versions/by-hash — served model names', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    envState.isProd = true;
+  });
+
+  it('reads the served names once per request, not once per matched file', async () => {
+    const rows = [1, 2, 3].map((n) => {
+      const row = modelVersion();
+      return {
+        modelVersion: {
+          ...row,
+          id: 4240 + n,
+          modelId: 70 + n,
+          files: row.files.map((f: (typeof FILES)[number]) => ({ ...f, modelVersionId: 4240 + n })),
+        },
+      };
+    });
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue(rows as never);
+    dbMock.dbRead.model.findMany.mockResolvedValue([] as never);
+
+    const res = await invokeByHash({ host: 'civitai.com' });
+
+    expect(res.body).toHaveLength(3);
+    expect(dbMock.dbRead.model.findMany).toHaveBeenCalledTimes(1);
+    expect(dbMock.dbRead.model.findMany.mock.calls[0][0]).toMatchObject({
+      where: { id: { in: [71, 72, 73] } },
+    });
+  });
+});

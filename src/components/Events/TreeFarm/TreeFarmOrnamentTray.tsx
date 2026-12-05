@@ -1,4 +1,5 @@
 import { Text, UnstyledButton } from '@mantine/core';
+import { IconCheck } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
@@ -55,9 +56,13 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
     );
   if (available.length === 0)
     return (
-      <Text size="sm" c="gray.3">
-        All hung today. Back {formatDate(mine.nextResetAt, 'MMM D, h:mm A')}.
-      </Text>
+      <div className="flex justify-center">
+        <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/35 px-3.5 py-1.5 text-sm text-gray-2">
+          <IconCheck size={14} aria-hidden className="text-gray-4" />
+          All hung today · back
+          <b className="text-yellow-3">{formatDate(mine.nextResetAt, 'MMM D, h:mm A')}</b>
+        </span>
+      </div>
     );
 
   const tile = (cosmeticId: number, spent: boolean) => {

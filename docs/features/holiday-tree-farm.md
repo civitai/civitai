@@ -27,6 +27,9 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   takes ornaments only. The client sticker pickers (chat, comments, image placement) read the
   user's cosmetics and still list owned ornaments, which placement then refuses; hiding them there is
   front-end work. The server's owned-sticker cache leaves them out.
+- **Not behind the sticker flags.** `stickers` and `stickerPlacement` stay mod-only. The event shelf
+  lists ornaments, the shop sells them, and a tree on the line takes them for anyone who can play
+  the event; every other sticker stays behind the flags.
 - **Once a day per ornament.** Owning an ornament lets a player hang it once per UTC day; nothing is
   consumed. Several different ornaments from one player may go on one tree.
 - **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.
@@ -56,6 +59,23 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 | `treeFarm2026`      | moderators | Who can play (with the event window and preview, via event access).                                                                        |
 | `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
 | `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
+
+## Cheer Board
+
+`treeFarm.getRoster` pages the players who opted in, sorted by ornaments owned, ornaments placed or trees helped
+ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
+The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
+Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
+left out of the count and the shelf. Players excluded from leaderboards are not listed. All three
+sorts list the same players, everyone opted in who owns or has placed an ornament, with 0 for a
+count they lack. If the owned count fails, the job keeps the last owned counts of players who
+placed an ornament, and owners who placed none drop off until it recovers.
+
+Listing is opt-in, as on the team rosters: `treeFarm.setRosterOptIn` writes
+`settings.eventRosterOptIn[treefarm2026]`, and `treeFarm.getMyRosterOptIn` reads it back. An
+opt-in shows on the next job run. An opt-out takes the player off the roster boards, and each
+roster read drops anyone no longer opted in, so they leave the board within the edge cache's
+lifetime (about a minute). The top-10 leaderboards are not opt-in.
 
 ## Community goal milestones
 

@@ -2,6 +2,8 @@ import type { NextApiRequest } from 'next';
 import type { Context } from '~/server/createContext';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { modelFaceSite, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { parseVerifiedBotHeader, VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import {
@@ -255,4 +257,15 @@ export function relatedPostsBrowsingLevel(
 /** The levels the public API v1 serves: every level, or only the safe ones in a restricted region. */
 export function apiBrowsingLevel(req: NextApiRequest) {
   return isRegionRestricted(getRegion(req)) ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag;
+}
+
+/**
+ * Whether a downloaded file is named under the model's .com face: in a restricted region, or on a
+ * civitai.com request, which names the file as the model page lists it. API v1 advertises the
+ * name the download serves.
+ */
+export function downloadNameShowsSfwFace(req: NextApiRequest) {
+  return (
+    showsSfwFace(apiBrowsingLevel(req)) || modelFaceSite(getRequestBoardDomainColor(req)) === 'com'
+  );
 }

@@ -126,6 +126,8 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'remix-gallery-cards',
         'remix-gallery-visibility',
         'resource-select',
+        'sticker-placements',
+        'storyline-posts',
         'user-creator',
         'v1-images',
         'v1-models',

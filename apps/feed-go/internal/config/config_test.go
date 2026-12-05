@@ -456,6 +456,23 @@ func TestLoadResourceSelectServeOfficialPinDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_STORYLINE_POSTS is off unless set to a true value (DESIGN.md §29).
+func TestLoadServeStorylinePostsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STORYLINE_POSTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStorylinePosts != want {
+			t.Errorf("FEED_GO_SERVE_STORYLINE_POSTS=%q -> %v, want %v", in, c.ServeStorylinePosts, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_ACTIVE_SALES is off unless set to a true value (DESIGN.md §28).
 func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -469,6 +486,23 @@ func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 		}
 		if c.ServeActiveSales != want {
 			t.Errorf("FEED_GO_SERVE_ACTIVE_SALES=%q -> %v, want %v", in, c.ServeActiveSales, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_STICKER_PLACEMENTS is off unless set to a true value (DESIGN.md §30).
+func TestLoadServeStickerPlacementsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STICKER_PLACEMENTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStickerPlacements != want {
+			t.Errorf("FEED_GO_SERVE_STICKER_PLACEMENTS=%q -> %v, want %v", in, c.ServeStickerPlacements, want)
 		}
 	}
 }
